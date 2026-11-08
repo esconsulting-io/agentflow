@@ -522,6 +522,7 @@ async def publish_proposal(
     consumed_revision: int,
     now: datetime,
 ) -> CompletionReviewState:
+    from framework.execution.runtime_scope_snapshot import require_runtime_scope_snapshot
     from framework.services.outbox_handlers import HANDLER_TRIGGER_CHILD_MESSAGE_WAKE
     from framework.services.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
     from framework.services.sub_agent_messaging_service import _reserve_parent_message_wake
@@ -533,6 +534,10 @@ async def publish_proposal(
         metadata, config = row["metadata"], row["metadata"]["config"]
         state = _state(metadata)
         _require_live(row, state, now)
+        try:
+            runtime_scope_snapshot = require_runtime_scope_snapshot(metadata, owner="completion-review child wake")
+        except (TypeError, ValueError) as exc:
+            raise CompletionReviewError(str(exc)) from exc
         if (
             part.part_type != "agent_text"
             or part.conversation_id != config["conversation_id"]
@@ -632,6 +637,9 @@ async def publish_proposal(
             "completion_review": {"proposal_part_id": part.id},
             "model_policy_overlay": metadata["model_policy_overlay"],
             "budget_context": metadata["budget_context"],
+            "runtime_scope_snapshot": (
+                runtime_scope_snapshot.to_payload() if runtime_scope_snapshot is not None else None
+            ),
         }
         outbox_id = await enqueue_outbox_in_session(session, HANDLER_TRIGGER_CHILD_MESSAGE_WAKE, outbox_payload)
         review_deadline = min(now + timedelta(seconds=REVIEW_TIMEOUT_SECONDS), state.execution_deadline)

@@ -16,6 +16,7 @@ from framework.batch.provider_batches import (
     is_provider_batch_request,
     validate_provider_batch_request,
 )
+from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
 
 MAX_RESULTS_LIMIT = 10_000
@@ -44,7 +45,9 @@ async def submit_async_operation(
     if current_user.runtime_budget_context is None:
         raise HTTPException(status_code=503, detail="Budget context is unavailable for batch execution.")
     model_policy_overlay = capture_runtime_model_policy_overlay(current_user)
+    runtime_scope_snapshot = RuntimeScopeSnapshot.capture(current_user)
     expected_overlay = model_policy_overlay.to_payload() if model_policy_overlay is not None else None
+    expected_scope_snapshot = runtime_scope_snapshot.to_payload() if runtime_scope_snapshot is not None else None
     if is_provider_batch_request(request):
         try:
             await validate_provider_batch_request(request, tenant, principal=current_user)
@@ -62,6 +65,11 @@ async def submit_async_operation(
                 raise HTTPException(
                     status_code=409,
                     detail="An existing batch job was created under a different runtime model policy.",
+                )
+            if existing_metadata.get("runtime_scope_snapshot", object()) != expected_scope_snapshot:
+                raise HTTPException(
+                    status_code=409,
+                    detail="An existing batch job was created under a different runtime scope.",
                 )
             _require_idempotent_budget_context(
                 existing_metadata,
@@ -84,6 +92,7 @@ async def submit_async_operation(
         retry_item_indexes=retry_item_indexes,
         budget_context=current_user.runtime_budget_context.model_dump(mode="json", by_alias=True),
         model_policy_overlay=model_policy_overlay,
+        runtime_scope_snapshot=runtime_scope_snapshot,
     )
 
     try:
@@ -106,6 +115,11 @@ async def submit_async_operation(
                     raise HTTPException(
                         status_code=409,
                         detail="An existing batch job was created under a different runtime model policy.",
+                    ) from exc
+                if existing_metadata.get("runtime_scope_snapshot", object()) != expected_scope_snapshot:
+                    raise HTTPException(
+                        status_code=409,
+                        detail="An existing batch job was created under a different runtime scope.",
                     ) from exc
                 try:
                     _require_idempotent_budget_context(

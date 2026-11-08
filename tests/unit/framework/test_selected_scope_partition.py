@@ -175,6 +175,14 @@ def test_request_selected_scope_survives_reauthentication_but_not_other_principa
     assert current_runtime_scope_partition() == expected
     assert current_personal_scope_partition() == expected
 
+    from framework.context.tool_context import build_internal_proxy_principal
+    from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
+
+    proxy = build_internal_proxy_principal(tenant_id="mariana_tek", user_id=_admin().user_id)
+    snapshot = RuntimeScopeSnapshot.capture(proxy)
+    assert snapshot is not None
+    assert snapshot.runtime_scope_path == tuple(_EAST_RIVER)
+
     other = _admin().model_copy(
         update={
             "identity": PrincipalRef(

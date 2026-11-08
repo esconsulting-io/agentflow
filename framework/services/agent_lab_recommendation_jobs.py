@@ -22,6 +22,7 @@ from framework.execution.model_policy_snapshot import (
     require_runtime_model_policy_overlay,
     runtime_model_policy_overlay_scope,
 )
+from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_lab_recommendations import (
     AgentLabEvidenceSnapshot,
@@ -91,6 +92,7 @@ async def enqueue_agent_lab_recommendation(
             tenant_id=tenant_id,
             idempotency_key=f"{RECOMMENDATION_OPERATION}:{attempt_id}",
             model_policy_overlay=model_policy_overlay,
+            runtime_scope_snapshot=capture_current_runtime_scope_snapshot(),
             config={
                 "session_id": session_id,
                 "attempt_id": attempt_id,

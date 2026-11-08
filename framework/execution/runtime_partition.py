@@ -48,7 +48,7 @@ _bound_scope_partition: ContextVar[_BoundScopePartition | None] = ContextVar("bo
 
 @dataclass(frozen=True, slots=True)
 class _RequestSelectedScope:
-    principal_key: tuple[str, str, str | None]
+    principal_key: tuple[str, str]
     provider: str
     scope_path: tuple[dict[str, Any], ...]
 
@@ -58,8 +58,10 @@ class _RequestSelectedScope:
 _request_selected_scope: ContextVar[_RequestSelectedScope | None] = ContextVar("request_selected_scope", default=None)
 
 
-def _principal_key(principal: AuthenticatedPrincipal) -> tuple[str, str, str | None]:
-    return (principal.tenant_name, principal.user_id, principal.token_use)
+def _principal_key(principal: AuthenticatedPrincipal) -> tuple[str, str]:
+    # Internal proxy principals carry the same verified human identity across
+    # queued work, but use a different token_use than the authenticated request.
+    return (principal.tenant_name, principal.user_id)
 
 
 def bind_request_selected_scope(principal: AuthenticatedPrincipal) -> None:

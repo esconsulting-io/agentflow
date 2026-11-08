@@ -19,6 +19,7 @@ from framework.batch.job_store import BatchJobOwnership, JobMetadata, create_job
 from framework.budget.context import BudgetContext
 from framework.database.migration_models import ConversationPart
 from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
+from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.knowledge.scope_policy import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.validation import require_non_empty_str
@@ -106,6 +107,7 @@ async def enqueue_child_message_wake_job(
     user_id: str,
     request: dict[str, Any],
     model_policy_overlay: RuntimeModelPolicyOverlay | None,
+    runtime_scope_snapshot: RuntimeScopeSnapshot | None,
     budget_context: BudgetContext,
 ) -> str:
     """Create the long-running parent wake in the outbox claim transaction."""
@@ -122,6 +124,7 @@ async def enqueue_child_message_wake_job(
             config=request,
             budget_context=budget_context.model_dump(mode="json", by_alias=True),
             model_policy_overlay=model_policy_overlay,
+            runtime_scope_snapshot=runtime_scope_snapshot,
         ),
     )
     if existing is not None:
@@ -131,6 +134,8 @@ async def enqueue_child_message_wake_job(
             or existing_metadata.get("config") != request
             or existing_metadata.get("model_policy_overlay")
             != (model_policy_overlay.to_payload() if model_policy_overlay is not None else None)
+            or existing_metadata.get("runtime_scope_snapshot")
+            != (runtime_scope_snapshot.to_payload() if runtime_scope_snapshot is not None else None)
         ):
             raise ValueError("Child-message wake job conflicts with its durable identity")
     return job_id

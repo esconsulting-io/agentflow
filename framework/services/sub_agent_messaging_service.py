@@ -53,6 +53,7 @@ from framework.database.migration_models import BatchJob, Conversation, Conversa
 from framework.exceptions import ToolError
 from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
 from framework.execution.runtime_partition import current_runtime_scope_partition
+from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.knowledge.scope_policy import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
@@ -153,6 +154,8 @@ class SubAgentJob:
     config: dict[str, Any]
     model_policy_overlay: RuntimeModelPolicyOverlay | None
     has_model_policy_overlay: bool
+    runtime_scope_snapshot: RuntimeScopeSnapshot | None
+    has_runtime_scope_snapshot: bool
 
     @property
     def status(self) -> str:
@@ -202,6 +205,8 @@ def _sub_agent_job(
             else None
         ),
         has_model_policy_overlay="model_policy_overlay" in metadata,
+        runtime_scope_snapshot=RuntimeScopeSnapshot.from_payload(metadata.get("runtime_scope_snapshot")),
+        has_runtime_scope_snapshot="runtime_scope_snapshot" in metadata,
     )
 
 
@@ -868,6 +873,8 @@ async def deliver_to_parent(
     sub_agent_name = job.tool_name
     if not job.has_model_policy_overlay:
         raise ValueError("Cannot wake a parent from a legacy sub-agent job without its model-policy projection")
+    if not job.has_runtime_scope_snapshot:
+        raise ValueError("Cannot wake a parent from a legacy sub-agent job without its runtime-scope snapshot")
 
     from framework.services.outbox_handlers import HANDLER_TRIGGER_CHILD_MESSAGE_WAKE
     from framework.services.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
@@ -912,6 +919,9 @@ async def deliver_to_parent(
                 wake_payload[KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY] = knowledge_base_scope.to_payload()
             wake_payload["model_policy_overlay"] = (
                 job.model_policy_overlay.to_payload() if job.model_policy_overlay is not None else None
+            )
+            wake_payload["runtime_scope_snapshot"] = (
+                job.runtime_scope_snapshot.to_payload() if job.runtime_scope_snapshot is not None else None
             )
             wake_outbox_id = await enqueue_outbox_in_session(
                 session,

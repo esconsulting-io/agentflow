@@ -416,6 +416,26 @@ migration refuses to downgrade. A full rollback requires restoring the
 pre-migration database backup together with the matching older image while all
 writers remain stopped.
 
+### Queued runtime-scope snapshot rollout
+
+Queued work now stores the originating runtime provider, verified scope path,
+effective config, and runtime context. Workers require that snapshot and restore
+it onto the internal proxy principal. A job without the field fails closed;
+there is no safe backfill because the original selected path and policy cannot
+be recovered from the tenant or conversation partition.
+
+Roll out readers first. Deploy workers that require and apply
+`runtime_scope_snapshot` while writers still omit it, then allow legacy queued
+jobs to fail or remove them. After every worker has the reader, deploy writers
+that persist the snapshot and verify no old worker remains before admitting
+new scoped jobs. This prevents an older worker from silently dropping the
+snapshot from a newly queued job. The same rule applies to delayed sleep-time
+maintenance: each new maintenance claim pins its runtime scope snapshot in the
+progress row, and restart recovery only schedules rows with an explicitly
+recorded snapshot. Existing progress rows have no trustworthy snapshot and stay
+ineligible for restart recovery; no path or policy is inferred from a null
+conversation partition.
+
 ### First-deploy wave for the context-ledger stack
 
 The context-ledger stack that ships with revision `0209` changes two persisted

@@ -17,7 +17,7 @@ from framework.batch.processor import (
     process_async_job,
 )
 from framework.budget.providers import tenant_budget_context
-from framework.context.tool_context import clear_context as clear_tool_context, get_agent_name
+from framework.context.tool_context import clear_context as clear_tool_context, get_agent_name, get_auth_principal
 from framework.database.connection import set_current_tenant
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.identity.principal import PrincipalRef
@@ -35,6 +35,7 @@ async def _process_unrestricted_async_job(*args, **kwargs):
     kwargs["request_payload"] = {
         "model_policy_overlay": None,
         "budget_context": tenant_budget_context("tenant_a").model_dump(mode="json", by_alias=True),
+        "runtime_scope_snapshot": None,
         **kwargs["request_payload"],
     }
     return await _process_async_job(*args, **kwargs)
@@ -200,6 +201,7 @@ async def test_process_artifact_goal_follow_up_job_runs_artifact_action_follow_u
         "seed_part_id": "msg_art_art_1_email_sent_evt_1",
         "model_policy_overlay": None,
         "budget_context": tenant_budget_context("tenant_a").model_dump(mode="json", by_alias=True),
+        "runtime_scope_snapshot": None,
     }
 
     with (
@@ -261,6 +263,7 @@ async def test_process_artifact_goal_follow_up_job_runs_goal_progress_follow_up(
                 "artifact_action_part_id": "ctx_action_art_1_email_sent_evt_1",
                 "model_policy_overlay": None,
                 "budget_context": tenant_budget_context("tenant_a").model_dump(mode="json", by_alias=True),
+                "runtime_scope_snapshot": None,
             },
             tenant_id="tenant_a",
             user_id=_USER_123,
@@ -297,6 +300,7 @@ async def test_process_artifact_goal_follow_up_job_marks_failed_when_payload_con
                 "artifact_action_part_id": "ctx_action_art_1_email_sent_evt_1",
                 "model_policy_overlay": None,
                 "budget_context": tenant_budget_context("tenant_a").model_dump(mode="json", by_alias=True),
+                "runtime_scope_snapshot": None,
             },
             tenant_id="tenant_a",
             user_id=None,
@@ -1401,13 +1405,18 @@ async def test_process_async_job_runs_queued_tool_in_the_queuing_conversation_pa
     scope = ConversationCreationScope(
         path=[
             ConversationScopeSegment(
-                provider="directory", scope_type="account", scope_id="account-a", display_name="Original account"
+                provider="scope-provider", scope_type="account", scope_id="account-123", display_name="Original account"
             )
         ]
     )
-    partition = canonical_scope_partition(
-        "tenant_a", [{"provider": "directory", "scopeType": "account", "scopeId": "account-a"}]
-    )
+    scope_path = [{"provider": "scope-provider", "scopeType": "account", "scopeId": "account-123"}]
+    partition = canonical_scope_partition("tenant_a", scope_path)
+    runtime_scope = {
+        "runtime_provider": "scope-provider",
+        "runtime_scope_path": scope_path,
+        "runtime_effective_config": {"settings": {"model": {"selectedChatAgentId": "agent-scoped"}}},
+        "runtime_context": {"provider": "scope-provider", "scopePath": scope_path},
+    }
     tool_obj = _tool_entry()
     agent = _FakeAgent(name="MainAgent", tools={"search_web": tool_obj}, sub_agents={})
     payload = {
@@ -1422,12 +1431,23 @@ async def test_process_async_job_runs_queued_tool_in_the_queuing_conversation_pa
         "tool_auth": "service",
         "tool_supports_async": True,
         "tool_runtime": ToolRuntimeSnapshot.from_request_context(RuntimeContext()).to_payload(),
+        "runtime_scope_snapshot": runtime_scope,
     }
-    observed: list[tuple[str | None, str | None]] = []
+    observed: list[tuple[str | None, str | None, str | None, tuple[dict[str, object], ...], dict[str, object]]] = []
 
     async def _observe_partition(**_kwargs) -> None:
         assert current_runtime_creation_scope("tenant_a", partition) == scope
-        observed.append((current_runtime_scope_partition(), current_personal_scope_partition()))
+        principal = get_auth_principal()
+        assert principal is not None
+        observed.append(
+            (
+                current_runtime_scope_partition(),
+                current_personal_scope_partition(),
+                principal.runtime_provider,
+                principal.runtime_scope_path,
+                principal.runtime_effective_config,
+            )
+        )
 
     with (
         patch("framework.batch.processor.get_status", new=AsyncMock(return_value={"status": "queued"})),
@@ -1448,7 +1468,15 @@ async def test_process_async_job_runs_queued_tool_in_the_queuing_conversation_pa
         )
 
     get_conversation.assert_awaited_once_with("conv_scoped")
-    assert observed == [(partition, partition)]
+    assert observed == [
+        (
+            partition,
+            partition,
+            "scope-provider",
+            ({"provider": "scope-provider", "scopeType": "account", "scopeId": "account-123"},),
+            {"settings": {"model": {"selectedChatAgentId": "agent-scoped"}}},
+        )
+    ]
     assert current_runtime_scope_partition() is None
 
 

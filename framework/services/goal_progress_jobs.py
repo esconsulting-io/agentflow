@@ -9,6 +9,7 @@ from framework.batch.job_store import JobMetadata, create_job
 from framework.database.connection import get_current_tenant
 from framework.evals.context import active_eval_environment
 from framework.execution.runtime_budget_snapshot import capture_current_runtime_budget_context_payload
+from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
 from framework.execution.scoped_runtime import capture_current_runtime_model_policy_overlay
 from framework.goals.models import GoalSnapshot
 from framework.logging.enhanced_logger import get_logger
@@ -62,6 +63,7 @@ async def enqueue_goal_progress_follow_up(
             f"{GOAL_PROGRESS_FOLLOW_UP_OPERATION}:{snapshot.goal.id}:{snapshot.goal.version}:{reason_key}"
         ),
         model_policy_overlay=capture_current_runtime_model_policy_overlay(),
+        runtime_scope_snapshot=capture_current_runtime_scope_snapshot(),
     )
     await create_job(job_id, run_user_id, [], metadata)
     logger.info(

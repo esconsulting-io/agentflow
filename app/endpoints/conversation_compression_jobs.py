@@ -24,6 +24,7 @@ from framework.batch.job_store import (
     mark_failed as mark_batch_job_failed,
     save_results as save_batch_job_results,
 )
+from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
 
 MANUAL_COMPRESSION_JOB_OPERATION = "conversation_compression"
 MANUAL_COMPRESSION_JOB_PREFIX = "manual_conversation_compression"
@@ -162,6 +163,7 @@ async def prepare_manual_compression_job(
             "description": "Compressing older messages while preserving recent context",
             "managed_by": SELF_MANAGED_JOB_MARKER,
         },
+        runtime_scope_snapshot=capture_current_runtime_scope_snapshot(),
     )
 
     job_items = [{"conversation_id": conversation_id, "agent_id": agent_id}]

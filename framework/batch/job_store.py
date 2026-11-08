@@ -36,6 +36,7 @@ from framework.batch.subtree_cancellation import (
 )
 from framework.database.connection import get_database
 from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
+from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
 from framework.services.execution_contract import (
@@ -140,6 +141,13 @@ class _UnsetModelPolicyOverlay:
 _UNSET_MODEL_POLICY_OVERLAY = _UnsetModelPolicyOverlay()
 
 
+class _UnsetRuntimeScopeSnapshot:
+    __slots__ = ()
+
+
+_UNSET_RUNTIME_SCOPE_SNAPSHOT = _UnsetRuntimeScopeSnapshot()
+
+
 def _chunked(items: list[Any], size: int) -> Iterable[list[Any]]:
     for index in range(0, len(items), size):
         yield items[index : index + size]
@@ -160,6 +168,10 @@ class JobMetadata:
         default=_UNSET_MODEL_POLICY_OVERLAY,
         repr=False,
     )
+    runtime_scope_snapshot: RuntimeScopeSnapshot | None | _UnsetRuntimeScopeSnapshot = field(
+        default=_UNSET_RUNTIME_SCOPE_SNAPSHOT,
+        repr=False,
+    )
 
     def to_json(self) -> str:
         payload = {
@@ -175,6 +187,14 @@ class JobMetadata:
                 raise TypeError("model_policy_overlay must be RuntimeModelPolicyOverlay or None")
             payload["model_policy_overlay"] = (
                 self.model_policy_overlay.to_payload() if self.model_policy_overlay is not None else None
+            )
+        if not isinstance(self.runtime_scope_snapshot, _UnsetRuntimeScopeSnapshot):
+            if self.runtime_scope_snapshot is not None and not isinstance(
+                self.runtime_scope_snapshot, RuntimeScopeSnapshot
+            ):
+                raise TypeError("runtime_scope_snapshot must be RuntimeScopeSnapshot or None")
+            payload["runtime_scope_snapshot"] = (
+                self.runtime_scope_snapshot.to_payload() if self.runtime_scope_snapshot is not None else None
             )
         if self.retry_of_job_id is not None:
             payload["retry_of_job_id"] = self.retry_of_job_id
@@ -667,7 +687,11 @@ async def create_job_in_session(
             return None
         existing_job = dict(row._mapping)
         existing_metadata: Any = existing_job.get("metadata")
-        if "model_policy_overlay" in metadata_payload or "budget_context" in metadata_payload:
+        if (
+            "model_policy_overlay" in metadata_payload
+            or "budget_context" in metadata_payload
+            or "runtime_scope_snapshot" in metadata_payload
+        ):
             if isinstance(existing_metadata, str):
                 existing_metadata = json.loads(existing_metadata)
             if not isinstance(existing_metadata, dict):
@@ -682,6 +706,13 @@ async def create_job_in_session(
             or existing_metadata["budget_context"] != metadata_payload["budget_context"]
         ):
             raise ValueError("An existing queued job has a different budget_context and cannot be reused safely")
+        if "runtime_scope_snapshot" in metadata_payload and (
+            "runtime_scope_snapshot" not in existing_metadata
+            or existing_metadata["runtime_scope_snapshot"] != metadata_payload["runtime_scope_snapshot"]
+        ):
+            raise ValueError(
+                "An existing queued job has a different runtime_scope_snapshot and cannot be reused safely"
+            )
         return existing_job
 
     item_insert = sa.text(

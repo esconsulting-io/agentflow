@@ -21,7 +21,7 @@ from app.endpoints._artifact_response import (
     artifacts_to_responses,
 )
 from app.endpoints.artifact_action_routes import register_artifact_action_routes
-from app.endpoints.execution_principal import bind_selected_scope_partition
+from app.endpoints.execution_principal import bind_selected_scope_partition, get_execution_principal
 from app.endpoints.knowledge_base_scope import bind_knowledge_base_scope_authority
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.request_context import (
@@ -50,6 +50,7 @@ from framework.context.tool_context import get_knowledge_base_scope
 from framework.database.base import ArtifactCatalogChangedError, ArtifactContentConflict, ArtifactData
 from framework.database.connection import get_database
 from framework.exceptions import ArtifactActionEventLimitError, OptimisticLockError, ToolError
+from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.execution.scoped_runtime import runtime_model_policy_overlay
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
@@ -407,13 +408,14 @@ async def update_artifact_state(
     # atomic state/action-event write. Otherwise a transient scope-provider
     # failure can strand a deterministic action event that a retry will not
     # recreate.
-    await _set_request_tool_context(current_user=current_user, credentials=credentials)
+    execution_user = await get_execution_principal(http_request, current_user)
+    await _set_request_tool_context(current_user=execution_user, credentials=credentials)
     await bind_knowledge_base_scope_authority(http_request, current_user)
     try:
         state_result = await ArtifactService.update_artifact_state_for_user_with_action_events(
             artifact_id=artifact_id,
             state=body.state,
-            user_id=current_user.user_id,
+            user_id=execution_user.user_id,
         )
         artifact, action_events, review_marker = state_result
     except ArtifactContentConflict as exc:
@@ -441,7 +443,7 @@ async def update_artifact_state(
     await _queue_goal_progress_for_artifact_state_actions(
         conversation_id=artifact.conversation_id,
         action_events=action_events,
-        current_user=current_user,
+        current_user=execution_user,
         credentials=credentials,
         source="state_patch",
         context_already_prepared=True,
@@ -585,21 +587,22 @@ async def record_artifact_action(
     # idempotent action. A stale/temporarily unavailable selected scope must not
     # leave a committed action whose deterministic replay can never enqueue its
     # follow-up or goal progress.
-    await _set_request_tool_context(current_user=current_user, credentials=credentials)
+    execution_user = await get_execution_principal(http_request, current_user)
+    await _set_request_tool_context(current_user=execution_user, credentials=credentials)
     await bind_knowledge_base_scope_authority(http_request, current_user)
     knowledge_base_scope = get_knowledge_base_scope()
-    model_policy_overlay = runtime_model_policy_overlay(current_user)
+    model_policy_overlay = runtime_model_policy_overlay(execution_user)
     follow_up_part_id = None
     outbox_intent = None
     if triggers_follow_up:
-        if current_user.runtime_budget_context is None:
+        if execution_user.runtime_budget_context is None:
             raise HTTPException(status_code=503, detail="Budget context is unavailable for artifact follow-up.")
         follow_up_part_id = artifact_action_follow_up_part_id(
             artifact_id=artifact.id, action_name=body.action_name, event_id=body.event_id
         )
         follow_up_payload: dict[str, Any] = {
             "conversation_id": artifact.conversation_id,
-            "user_id": current_user.user_id,
+            "user_id": execution_user.user_id,
             "artifact_id": artifact.id,
             "artifact_type": artifact.artifact_type,
             "label": spec.label,
@@ -614,7 +617,13 @@ async def record_artifact_action(
         follow_up_payload["model_policy_overlay"] = (
             model_policy_overlay.to_payload() if model_policy_overlay is not None else None
         )
-        follow_up_payload["budget_context"] = current_user.runtime_budget_context.model_dump(mode="json", by_alias=True)
+        runtime_scope_snapshot = RuntimeScopeSnapshot.capture(execution_user)
+        follow_up_payload["runtime_scope_snapshot"] = (
+            runtime_scope_snapshot.to_payload() if runtime_scope_snapshot is not None else None
+        )
+        follow_up_payload["budget_context"] = execution_user.runtime_budget_context.model_dump(
+            mode="json", by_alias=True
+        )
         outbox_intent = (HANDLER_ARTIFACT_ACTION_FOLLOW_UP, follow_up_payload)
     try:
         part_id, is_new_action = await write_artifact_action_part(

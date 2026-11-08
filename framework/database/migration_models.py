@@ -907,6 +907,8 @@ class ConversationMaintenanceProgress(Base):
     claim_token = Column(postgresql.UUID(as_uuid=True))
     claimed_through_seq = Column(BigInteger)
     claim_scope_partition_key = Column(Text)
+    runtime_scope_snapshot = Column(postgresql.JSONB())
+    runtime_scope_snapshot_recorded = Column(Boolean, nullable=False, server_default=sa.false())
     review_digest = Column(String(64))
     application_outcome = Column(Text)
     last_outcome = Column(Text)

@@ -130,6 +130,7 @@ from framework.execution.model_policy_snapshot import (
 from framework.execution.runtime_budget_snapshot import require_runtime_budget_context
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution.runtime_partition import bound_scope_partition
+from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot, require_runtime_scope_snapshot
 from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
 from framework.knowledge.sources.url_safety import (
     PublicNetworkResolver,
@@ -636,7 +637,9 @@ async def _record_provider_batch_usage_event(
             usage_source = "provider_terminal_results"
     requested_model = request_model(request)
     served_model = model
-    budget_context = await _provider_batch_job_budget_context(job_id=job_id, tenant_id=tenant_id)
+    budget_context, runtime_scope_snapshot, missing_scope_snapshot = await _provider_batch_usage_context(
+        job_id=job_id, tenant_id=tenant_id
+    )
     if provider_cost is not None:
         execution_charge = ExecutionCharge(
             source="provider_receipt",
@@ -731,6 +734,7 @@ async def _record_provider_batch_usage_event(
             tenant_id=tenant_id,
             user_id=owner_user_id,
             runtime_budget_context=budget_context,
+            runtime_scope_snapshot=runtime_scope_snapshot,
         )
         if owner_user_id
         else None
@@ -777,6 +781,7 @@ async def _record_provider_batch_usage_event(
                 "request_counts": provider_metadata.get("request_counts"),
                 "item_count": provider_metadata.get("item_count"),
                 "usage_source": usage_source,
+                "runtime_scope_snapshot_unavailable": missing_scope_snapshot,
             },
             event_created_at=job_created_at,
         )
@@ -1124,7 +1129,9 @@ def _completion_request_with_fallback_item(
     if current is not None:
         return current
     payload = {
-        key: value for key, value in request_payload.items() if key not in {"model_policy_overlay", "budget_context"}
+        key: value
+        for key, value in request_payload.items()
+        if key not in {"model_policy_overlay", "budget_context", "runtime_scope_snapshot"}
     }
     payload.setdefault("items", [{"content": ""}])
     return CompletionRequest.model_validate(payload)
@@ -1190,6 +1197,7 @@ async def process_batch_job(
     try:
         model_policy_overlay = require_runtime_model_policy_overlay(request_payload, owner="batch completion job")
         budget_context = require_runtime_budget_context(request_payload, owner="batch completion job")
+        runtime_scope_snapshot = require_runtime_scope_snapshot(request_payload, owner="batch completion job")
         resolved_tenant_id = require_non_empty_str(tenant_id, "tenant_id")
         resolved_user_id = require_non_empty_str(user_id, "user_id")
         cancellation_token = await register_call(batch_call_id, tenant=tenant_id, user_id=user_id)
@@ -1238,6 +1246,7 @@ async def process_batch_job(
                 tenant_id=resolved_tenant_id,
                 user_id=resolved_user_id,
                 runtime_budget_context=budget_context,
+                runtime_scope_snapshot=runtime_scope_snapshot,
             )
             principal_token = current_auth_principal.set(batch_principal)
             try:
@@ -1359,8 +1368,10 @@ async def process_batch_job(
         await deregister_call(batch_call_id)
 
 
-async def _provider_batch_job_budget_context(*, job_id: str, tenant_id: str) -> BudgetContext:
-    """Restore the funding context verified when the job was submitted, never the worker's."""
+async def _provider_batch_job_context(
+    *, job_id: str, tenant_id: str
+) -> tuple[BudgetContext, RuntimeScopeSnapshot | None]:
+    """Restore the caller's funding and scope snapshots, never the worker's."""
     job = await get_status(job_id)
     if job is None:
         raise ProviderBatchError(f"Provider batch job {job_id} is missing")
@@ -1368,9 +1379,35 @@ async def _provider_batch_job_budget_context(*, job_id: str, tenant_id: str) -> 
     if metadata["tenant_id"] != tenant_id:
         raise ProviderBatchError(f"Provider batch job {job_id} belongs to a different tenant")
     try:
-        return BudgetContext.model_validate(metadata.get("budget_context"))
+        budget_context = BudgetContext.model_validate(metadata.get("budget_context"))
     except ValidationError as exc:
         raise ProviderBatchError(f"Provider batch job {job_id} has no valid trusted funding context") from exc
+    try:
+        runtime_scope_snapshot = require_runtime_scope_snapshot(metadata, owner="provider batch job")
+    except ValueError as exc:
+        raise ProviderBatchError(f"Provider batch job {job_id} has no valid runtime scope snapshot") from exc
+    return budget_context, runtime_scope_snapshot
+
+
+async def _provider_batch_usage_context(
+    *, job_id: str, tenant_id: str
+) -> tuple[BudgetContext, RuntimeScopeSnapshot | None, bool]:
+    """Load funding for unavoidable spend accounting, allowing an unrecoverable legacy scope marker."""
+    job = await get_status(job_id)
+    if job is None:
+        raise ProviderBatchError(f"Provider batch job {job_id} is missing")
+    metadata = job.get("metadata")
+    if not isinstance(metadata, dict) or metadata.get("tenant_id") != tenant_id:
+        raise ProviderBatchError(f"Provider batch job {job_id} belongs to a different tenant")
+    try:
+        budget_context = BudgetContext.model_validate(metadata.get("budget_context"))
+    except ValidationError as exc:
+        raise ProviderBatchError(f"Provider batch job {job_id} has no valid trusted funding context") from exc
+    try:
+        runtime_scope_snapshot = require_runtime_scope_snapshot(metadata, owner="provider batch job")
+    except ValueError:
+        return budget_context, None, True
+    return budget_context, runtime_scope_snapshot, False
 
 
 async def _admit_provider_batch_attempt(
@@ -1390,12 +1427,15 @@ async def _admit_provider_batch_attempt(
     """
     model = request_model(request)
     work_items, _response_format = build_provider_batch_work_items(request)
-    budget_context = await _provider_batch_job_budget_context(job_id=ownership.job_id, tenant_id=tenant_id)
+    budget_context, runtime_scope_snapshot = await _provider_batch_job_context(
+        job_id=ownership.job_id, tenant_id=tenant_id
+    )
     principal_token = current_auth_principal.set(
         build_internal_proxy_principal(
             tenant_id=tenant_id,
             user_id=owner_user_id,
             runtime_budget_context=budget_context,
+            runtime_scope_snapshot=runtime_scope_snapshot,
         )
     )
     try:
@@ -1475,6 +1515,7 @@ async def process_provider_batch_submission(
     try:
         model_policy_overlay = require_runtime_model_policy_overlay(request_payload, owner="provider batch job")
         budget_context = require_runtime_budget_context(request_payload, owner="provider batch job")
+        runtime_scope_snapshot = require_runtime_scope_snapshot(request_payload, owner="provider batch job")
         owner_user_id = require_non_empty_str(user_id, "user_id")
         pending_items = await get_pending_items(job_id)
         if not pending_items:
@@ -1488,6 +1529,7 @@ async def process_provider_batch_submission(
             tenant_id=tenant_id,
             user_id=owner_user_id,
             runtime_budget_context=budget_context,
+            runtime_scope_snapshot=runtime_scope_snapshot,
         )
         principal_token = current_auth_principal.set(batch_principal)
         try:
@@ -1729,6 +1771,18 @@ async def _poll_owned_provider_batch_job(
             )
             if accounting_retry is not None:
                 return accounting_retry
+            try:
+                require_runtime_scope_snapshot(metadata, owner="provider batch job")
+            except ValueError:
+                failed = await fail_provider_batch_poll(
+                    ownership,
+                    "Legacy provider batch has no runtime scope snapshot and cannot safely deliver results",
+                    poll_result.provider_metadata,
+                    poll_result.item_results,
+                )
+                if failed:
+                    await _deliver_batch_webhook(job_id=job_id, request=request, status="failed", tenant_id=tenant_id)
+                return failed
             completed = await complete_provider_batch_poll(
                 ownership,
                 poll_result.provider_metadata,
@@ -2002,6 +2056,11 @@ async def process_async_job(
         if operation == SUBTREE_CANCELLATION_OPERATION
         else require_runtime_budget_context(request_payload, owner=f"{operation} job")
     )
+    runtime_scope_snapshot = (
+        None
+        if operation == SUBTREE_CANCELLATION_OPERATION
+        else require_runtime_scope_snapshot(request_payload, owner=f"{operation} job")
+    )
     set_full_context(
         bearer_token=None,
         tenant_id=resolved_tenant_id,
@@ -2011,6 +2070,7 @@ async def process_async_job(
             tenant_id=resolved_tenant_id,
             user_id=resolved_user_id,
             runtime_budget_context=budget_context,
+            runtime_scope_snapshot=runtime_scope_snapshot,
         ),
     )
     partition_binding = contextlib.ExitStack()
@@ -2940,6 +3000,7 @@ async def process_artifact_goal_follow_up_job(
         owner="artifact or question follow-up job",
     )
     budget_context = require_runtime_budget_context(request_payload, owner="artifact or question follow-up job")
+    runtime_scope_snapshot = require_runtime_scope_snapshot(request_payload, owner="artifact or question follow-up job")
     ownership = await mark_processing(job_id)
     if ownership is None:
         logger.info(
@@ -2963,6 +3024,7 @@ async def process_artifact_goal_follow_up_job(
                 tenant_id=resolved_tenant_id,
                 user_id=resolved_user_id,
                 runtime_budget_context=budget_context,
+                runtime_scope_snapshot=runtime_scope_snapshot,
             ),
         )
         operation = require_non_empty_str(request_payload.get("operation"), "operation")
@@ -4303,8 +4365,8 @@ async def _finalize_kb_ingest_job(ownership: BatchJobOwnership) -> tuple[int, in
 
 async def _kb_job_budget_context(
     *, job_id: str, tenant_id: str, operation: str, request_payload: dict[str, Any]
-) -> BudgetContext:
-    """Restore the verified submission snapshot, never the worker's ambient context."""
+) -> tuple[BudgetContext, RuntimeScopeSnapshot | None, str]:
+    """Restore the verified funding and scope snapshots, never the worker's ambient context."""
     job = await get_status(job_id)
     if job is None:
         raise ValueError("KB job is missing")
@@ -4316,9 +4378,17 @@ async def _kb_job_budget_context(
     ):
         raise ValueError("KB job metadata does not match the requested operation")
     try:
-        return BudgetContext.model_validate(metadata.get("budget_context"))
+        budget_context = BudgetContext.model_validate(metadata.get("budget_context"))
     except ValidationError as exc:
         raise ValueError("KB job has no valid trusted funding context") from exc
+    runtime_scope_snapshot = require_runtime_scope_snapshot(metadata, owner=f"{operation} job")
+    if (
+        "runtime_scope_snapshot" in request_payload
+        and request_payload["runtime_scope_snapshot"] != metadata["runtime_scope_snapshot"]
+    ):
+        raise ValueError("KB job request runtime_scope_snapshot conflicts with job metadata")
+    user_id = require_non_empty_str(job.get("created_by_user_id"), "user_id")
+    return budget_context, runtime_scope_snapshot, user_id
 
 
 async def process_kb_ingest_job(
@@ -4352,10 +4422,19 @@ async def process_kb_ingest_job(
         return
     heartbeat_stop = asyncio.Event()
     heartbeat_task = _start_processing_lease_heartbeat(ownership=ownership, role="kb_ingest", stop_event=heartbeat_stop)
+    principal_token = None
 
     try:
-        context = await _kb_job_budget_context(
+        context, runtime_scope_snapshot, user_id = await _kb_job_budget_context(
             job_id=job_id, tenant_id=tenant_id, operation="kb_ingest", request_payload=request_payload
+        )
+        principal_token = current_auth_principal.set(
+            build_internal_proxy_principal(
+                tenant_id=tenant_id,
+                user_id=user_id,
+                runtime_budget_context=context,
+                runtime_scope_snapshot=runtime_scope_snapshot,
+            )
         )
         with budget_context_scope(context):
             kb_id = request_payload.get("kb_id")
@@ -4480,6 +4559,8 @@ async def process_kb_ingest_job(
         await mark_failed(ownership, str(exc))
         raise
     finally:
+        if principal_token is not None:
+            current_auth_principal.reset(principal_token)
         heartbeat_stop.set()
         with contextlib.suppress(asyncio.CancelledError):
             await heartbeat_task
@@ -4507,9 +4588,18 @@ async def process_kb_index_job(
         return
     heartbeat_stop = asyncio.Event()
     heartbeat_task = _start_processing_lease_heartbeat(ownership=ownership, role=operation, stop_event=heartbeat_stop)
+    principal_token = None
     try:
-        context = await _kb_job_budget_context(
+        context, runtime_scope_snapshot, user_id = await _kb_job_budget_context(
             job_id=job_id, tenant_id=tenant_id, operation=operation, request_payload=request_payload
+        )
+        principal_token = current_auth_principal.set(
+            build_internal_proxy_principal(
+                tenant_id=tenant_id,
+                user_id=user_id,
+                runtime_budget_context=context,
+                runtime_scope_snapshot=runtime_scope_snapshot,
+            )
         )
         with budget_context_scope(context):
             await runner(ownership=ownership, request_payload=request_payload, tenant_id=tenant_id)
@@ -4519,6 +4609,8 @@ async def process_kb_index_job(
         await mark_failed(ownership, str(exc))
         raise
     finally:
+        if principal_token is not None:
+            current_auth_principal.reset(principal_token)
         heartbeat_stop.set()
         with contextlib.suppress(asyncio.CancelledError):
             await heartbeat_task

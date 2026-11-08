@@ -20,6 +20,7 @@ async def test_background_follow_up_dispatch_payload_restores_job_model_policy(e
         "budget_context": tenant_budget_context("tenant-a").model_dump(mode="json", by_alias=True),
         "operation": "tool_async",
         "model_policy_overlay": model_policy_overlay,
+        "runtime_scope_snapshot": None,
         "config": {
             "conversation_id": "conversation-a",
             "tool_call_id": "call-a",

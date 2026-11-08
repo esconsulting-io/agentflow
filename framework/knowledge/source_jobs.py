@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from framework.batch.job_store import BatchJobAlreadyExists, JobMetadata, create_job_in_session
 from framework.budget.context import BudgetContext
 from framework.database.connection import get_async_session, get_current_tenant
+from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
 from framework.knowledge.source_files import (
     SourceFileInput,
     SourceGenerationConflict,
@@ -177,6 +178,7 @@ async def submit_uploaded_source_job(
                 config={"kb_id": str(kb_id)},
                 tenant_id=tenant_id,
                 budget_context=budget_context.model_dump(mode="json", by_alias=True),
+                runtime_scope_snapshot=capture_current_runtime_scope_snapshot(),
             ),
         )
         if existing is not None:
@@ -225,6 +227,7 @@ async def submit_failed_source_retry_job(
                 config={"kb_id": str(kb_id)},
                 tenant_id=tenant_id,
                 budget_context=budget_context.model_dump(mode="json", by_alias=True),
+                runtime_scope_snapshot=capture_current_runtime_scope_snapshot(),
             ),
         )
         if existing is not None:

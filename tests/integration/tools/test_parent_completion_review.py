@@ -179,6 +179,18 @@ async def test_parent_review_revises_same_task_and_accepts_without_another_child
     children, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails if repeated review writes duplicate parts/proposals or revise/accept reruns the wrong work."""
+    from framework.services import outbox_service
+    from framework.services.outbox_handlers import HANDLER_TRIGGER_CHILD_MESSAGE_WAKE
+
+    real_enqueue = outbox_service.enqueue_outbox_in_session
+    queued_payloads: list[dict[str, Any]] = []
+
+    async def capture_child_wake_payload(session, handler_name: str, payload: dict[str, Any]) -> str:
+        if handler_name == HANDLER_TRIGGER_CHILD_MESSAGE_WAKE:
+            queued_payloads.append(payload.copy())
+        return await real_enqueue(session, handler_name, payload)
+
+    monkeypatch.setattr(outbox_service, "enqueue_outbox_in_session", capture_child_wake_payload)
     scenario = ParentReviewScenario()
     harness: BackgroundChildren = await children(scenario)
     try:
@@ -231,6 +243,13 @@ async def test_parent_review_revises_same_task_and_accepts_without_another_child
         assert first_review["phase"] == "awaiting_review"
         assert first_review["proposal_revision"] == first_review["input_revision"]
         assert first_checkpoint["turn"] == scenario.child_model_calls
+        wake_payload = next(
+            payload
+            for payload in queued_payloads
+            if payload.get("completion_review", {}).get("proposal_part_id") == first_review["proposal_part_id"]
+        )
+        assert "runtime_scope_snapshot" in wake_payload
+        assert wake_payload["runtime_scope_snapshot"] == first_job["metadata"]["runtime_scope_snapshot"]
 
         scenario.allow_revision.set()
         await harness.wait_for_status(task_id, {"completed"})

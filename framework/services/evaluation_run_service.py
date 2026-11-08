@@ -58,6 +58,7 @@ from framework.database.migration_models import (
 from framework.evals.builtin_environments import register_builtin_eval_environments
 from framework.evals.datasets import EvaluationQuestionInput, QuestionTurn
 from framework.evals.question_sets import find_packaged_question_set
+from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
 from framework.extensions.eval_environments import eval_environment_registry
 from framework.identity.principal import AuthenticatedPrincipal
@@ -994,6 +995,7 @@ class EvaluationRunService:
                 },
                 budget_context=budget_context.model_dump(mode="json", by_alias=True),
                 model_policy_overlay=capture_runtime_model_policy_overlay(execution_principal),
+                runtime_scope_snapshot=RuntimeScopeSnapshot.capture(execution_principal),
             ),
         )
 

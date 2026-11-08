@@ -97,7 +97,12 @@ async def test_pending_selection_accepts_integer_subclasses_used_by_config_wrapp
 async def test_pending_selection_costs_one_statement_regardless_of_how_much_work_is_pending(monkeypatch, pending_count):
     """Fails when selection reintroduces per-conversation I/O, so a tick's cost grows with the tenant."""
     rows = [
-        {"conversation_id": f"conversation-{index}", "owner_user_id": f"user-{index}", "agent_id": None}
+        {
+            "conversation_id": f"conversation-{index}",
+            "owner_user_id": f"user-{index}",
+            "agent_id": None,
+            "runtime_scope_snapshot": None,
+        }
         for index in range(pending_count)
     ]
     session = _install(monkeypatch, rows)
@@ -111,6 +116,9 @@ async def test_pending_selection_costs_one_statement_regardless_of_how_much_work
         "max_streak": maintenance_progress.MAX_NO_PROGRESS_STREAK,
         "scoped_maintenance_enabled": False,
     }
+    assert "c.scope_partition_key IS NULL" in session.statements[0][0]
+    assert "p.runtime_scope_snapshot->'runtime_scope_path' = '[]'::jsonb" in session.statements[0][0]
+    assert "p.runtime_scope_snapshot_recorded IS TRUE" in session.statements[0][0]
     assert len(pending) == pending_count
     assert all(isinstance(item, PendingMaintenance) and item.agent_id is None for item in pending)
 
@@ -121,12 +129,56 @@ async def test_pending_selection_returns_the_owner_and_agent_the_scheduler_needs
     _install(
         monkeypatch,
         [
-            {"conversation_id": "conversation-1", "owner_user_id": "user-1", "agent_id": "agent-1"},
-            {"conversation_id": "conversation-2", "owner_user_id": "user-2", "agent_id": None},
+            {
+                "conversation_id": "conversation-1",
+                "owner_user_id": "user-1",
+                "agent_id": "agent-1",
+                "runtime_scope_snapshot": None,
+            },
+            {
+                "conversation_id": "conversation-2",
+                "owner_user_id": "user-2",
+                "agent_id": None,
+                "runtime_scope_snapshot": None,
+            },
         ],
     )
 
     assert await select_pending_maintenance(settle_delay_seconds=30, limit=100) == [
         PendingMaintenance(conversation_id="conversation-1", user_id="user-1", agent_id="agent-1"),
         PendingMaintenance(conversation_id="conversation-2", user_id="user-2", agent_id=None),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_pending_selection_restores_the_persisted_runtime_scope_snapshot(monkeypatch):
+    from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
+
+    payload = {
+        "runtime_provider": "bridge",
+        "runtime_scope_path": [{"provider": "bridge", "scopeType": "account", "scopeId": "account-1"}],
+        "runtime_effective_config": {"settings": {"model": {"selectedChatAgentId": "agent-1"}}},
+        "runtime_context": {"provider": "bridge"},
+    }
+    _install(
+        monkeypatch,
+        [
+            {
+                "conversation_id": "conversation-1",
+                "owner_user_id": "user-1",
+                "agent_id": "agent-1",
+                "runtime_scope_snapshot": payload,
+            }
+        ],
+    )
+
+    pending = await select_pending_maintenance(settle_delay_seconds=30, limit=10)
+
+    assert pending == [
+        PendingMaintenance(
+            conversation_id="conversation-1",
+            user_id="user-1",
+            agent_id="agent-1",
+            runtime_scope_snapshot=RuntimeScopeSnapshot.from_payload(payload),
+        )
     ]

@@ -215,6 +215,12 @@ async def answer_nonblocking_question(
         ),
         "budget_context": principal.runtime_budget_context.model_dump(mode="json", by_alias=True),
     }
+    from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
+
+    runtime_scope_snapshot = RuntimeScopeSnapshot.capture(principal)
+    follow_up_payload["runtime_scope_snapshot"] = (
+        runtime_scope_snapshot.to_payload() if runtime_scope_snapshot is not None else None
+    )
     db = await get_database()
     async with db.async_session_factory() as session, session.begin():
         transitioned = await session.execute(

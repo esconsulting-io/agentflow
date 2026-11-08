@@ -26,6 +26,12 @@ async def test_idempotent_batch_reuse_rejects_different_budget_context(monkeypat
         "metadata": {
             "budget_context": original_context.model_dump(mode="json", by_alias=True),
             "model_policy_overlay": None,
+            "runtime_scope_snapshot": {
+                "runtime_provider": None,
+                "runtime_scope_path": [],
+                "runtime_effective_config": {},
+                "runtime_context": {},
+            },
         },
     }
     lookup = AsyncMock(side_effect=[None, existing] if concurrent_insert else [existing])
@@ -52,3 +58,45 @@ async def test_idempotent_batch_reuse_rejects_different_budget_context(monkeypat
     assert exc_info.value.status_code == 409
     assert exc_info.value.detail == "An existing batch job was created under a different runtime budget context."
     assert lookup.await_count == (2 if concurrent_insert else 1)
+
+
+async def test_idempotent_insert_race_rejects_different_runtime_scope(monkeypatch) -> None:
+    current_context = tenant_budget_context("selected-funder")
+    existing = {
+        "id": "batch-original",
+        "status": "queued",
+        "total_items": 1,
+        "metadata": {
+            "budget_context": current_context.model_dump(mode="json", by_alias=True),
+            "model_policy_overlay": None,
+            "runtime_scope_snapshot": {
+                "runtime_provider": "xplor",
+                "runtime_scope_path": [{"provider": "xplor", "scopeType": "account", "scopeId": "account-a"}],
+                "runtime_effective_config": {},
+                "runtime_context": {},
+            },
+        },
+    }
+    lookup = AsyncMock(side_effect=[None, existing])
+    monkeypatch.setattr(batch_helpers, "find_job_by_idempotency_key", lookup)
+    monkeypatch.setattr(
+        batch_helpers,
+        "create_job",
+        AsyncMock(side_effect=sa_exc.IntegrityError("INSERT", {}, RuntimeError("duplicate key"))),
+    )
+    principal = AuthenticatedPrincipal(
+        identity=PrincipalRef(provider="test", issuer="test://issuer", subject="user-1", kind="human"),
+        tenant_name="tenant-1",
+        runtime_budget_context=current_context,
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        await batch_helpers.submit_async_operation(
+            CompletionRequest(items=[{"content": "classify this"}]),
+            principal,
+            idempotency_key="stable-request",
+        )
+
+    assert exc_info.value.status_code == 409
+    assert exc_info.value.detail == "An existing batch job was created under a different runtime scope."
+    assert lookup.await_count == 2

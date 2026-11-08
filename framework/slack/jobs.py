@@ -15,6 +15,7 @@ from framework.batch.job_store import (
     run_with_processing_lease,
 )
 from framework.database.connection import tenant_context
+from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
 from framework.security.redaction import redact_text
 from framework.services.slack_integration_service import get_slack_integration_service
 from framework.slack.interactive import normalize_regenerate_action
@@ -40,7 +41,12 @@ async def queue_slack_turn(*, tenant_id: str, request: SlackTurnJob, delivery_id
             job_id=job_id,
             user_id=request.linked_principal_id,
             items=[],
-            metadata=JobMetadata(operation="slack_turn", tenant_id=tenant_id, config=request.model_dump(mode="json")),
+            metadata=JobMetadata(
+                operation="slack_turn",
+                tenant_id=tenant_id,
+                config=request.model_dump(mode="json"),
+                runtime_scope_snapshot=capture_current_runtime_scope_snapshot(),
+            ),
         )
     return job_id
 

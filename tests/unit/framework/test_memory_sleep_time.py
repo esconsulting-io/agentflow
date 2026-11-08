@@ -638,7 +638,13 @@ def _reset_state(monkeypatch):
     sleep_time._pricing_blocked_tenants.clear()
 
 
-def _patch_sleep_time_runtime(monkeypatch, *, captured_coros: list, scope_partition_key: str | None = None) -> None:
+def _patch_sleep_time_runtime(
+    monkeypatch,
+    *,
+    captured_coros: list,
+    scope_partition_key: str | None = None,
+    reenrollment_flags: list[bool] | None = None,
+) -> None:
     def _capture(coro, *, description, on_error=None):  # noqa: ARG001
         captured_coros.append(coro)
         return None
@@ -652,7 +658,10 @@ def _patch_sleep_time_runtime(monkeypatch, *, captured_coros: list, scope_partit
 
     wiki_progress = {}
 
-    async def claim(conversation, _user, operation):
+    async def claim(conversation, _user, operation, *, allow_fresh_owner_activity=False):
+        assert isinstance(allow_fresh_owner_activity, bool)
+        if reenrollment_flags is not None:
+            reenrollment_flags.append(allow_fresh_owner_activity)
         progress = _last_creation_seq if operation == "memory" else wiki_progress
         return MaintenanceClaim(
             conversation,
@@ -788,6 +797,8 @@ async def test_pause_allows_started_memory_to_settle_but_prevents_next_wiki_call
 
 @pytest.mark.asyncio
 async def test_sleep_time_rebinds_canonical_actor_through_internal_proxy(monkeypatch):
+    from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
+
     captured: list = []
     bound_context: dict = {}
     _patch_sleep_time_runtime(monkeypatch, captured_coros=captured)
@@ -796,6 +807,12 @@ async def test_sleep_time_rebinds_canonical_actor_through_internal_proxy(monkeyp
         issuer="https://issuer.example",
         subject="auth0|memory-user",
         kind="human",
+    )
+    scope_snapshot = RuntimeScopeSnapshot(
+        runtime_provider="acme",
+        runtime_scope_path=({"provider": "acme", "scopeType": "workspace", "scopeId": "w-1"},),
+        runtime_effective_config={"workspace_id": "w-1"},
+        runtime_context={"workspace": {"id": "w-1"}},
     )
 
     def _capture_context(**kwargs):
@@ -811,7 +828,13 @@ async def test_sleep_time_rebinds_canonical_actor_through_internal_proxy(monkeyp
         return SimpleNamespace(get_conversation_parts=AsyncMock(return_value=[]))
 
     with patch("framework.database.connection.get_database", new=_fake_get_db):
-        schedule_memory_creation("conv-canonical", actor.user_id, "tenant-1", agent_id=None)
+        schedule_memory_creation(
+            "conv-canonical",
+            actor.user_id,
+            "tenant-1",
+            agent_id=None,
+            runtime_scope_snapshot=scope_snapshot,
+        )
         await captured[0]
 
     principal = bound_context["auth_principal"]
@@ -822,6 +845,51 @@ async def test_sleep_time_rebinds_canonical_actor_through_internal_proxy(monkeyp
     assert principal.delegated_actor.identity == actor
     assert principal.credential_identity.provider == "agentflow"
     assert principal.token_use == "internal_proxy"
+    assert principal.runtime_provider == "acme"
+    assert principal.runtime_scope_path == scope_snapshot.runtime_scope_path
+    assert principal.runtime_effective_config == scope_snapshot.runtime_effective_config
+    assert principal.runtime_context == scope_snapshot.runtime_context
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("explicit_snapshot", "token_use", "expected_reenrollment"),
+    [
+        pytest.param(False, None, True, id="fresh-request"),
+        pytest.param(True, None, False, id="worker-continuation"),
+        pytest.param(False, "internal_proxy", False, id="internal-proxy"),
+    ],
+)
+async def test_sleep_time_reenrolls_legacy_progress_only_from_fresh_owner_activity(
+    monkeypatch, explicit_snapshot, token_use, expected_reenrollment
+):
+    from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
+    from framework.identity.principal import AuthenticatedPrincipal
+
+    flags: list[bool] = []
+    captured = []
+    actor = PrincipalRef(provider="auth0", issuer="https://issuer.example", subject="auth0|scope-owner", kind="human")
+    scope_path = ({"provider": "directory", "scopeType": "account", "scopeId": "account-a"},)
+    principal = AuthenticatedPrincipal(
+        identity=actor,
+        tenant_name="tenant-1",
+        runtime_provider="directory",
+        runtime_scope_path=scope_path,
+        runtime_effective_config={},
+        runtime_context={},
+        token_use=token_use,
+    )
+    _patch_sleep_time_runtime(monkeypatch, captured_coros=captured, reenrollment_flags=flags)
+    monkeypatch.setattr(sleep_time.settings, "AGENTFLOW_SLEEP_TIME_ENABLED", True)
+    monkeypatch.setattr("framework.context.tool_context.get_auth_principal", lambda: principal)
+    fake_db = SimpleNamespace(get_conversation_parts=AsyncMock(return_value=[]))
+    explicit = {"runtime_scope_snapshot": RuntimeScopeSnapshot.capture(principal)} if explicit_snapshot else {}
+
+    schedule_memory_creation("conv-legacy", actor.user_id, "tenant-1", **explicit)
+    with patch("framework.database.connection.get_database", new=AsyncMock(return_value=fake_db)):
+        await captured.pop()
+
+    assert flags == [expected_reenrollment, expected_reenrollment]
 
 
 @pytest.mark.asyncio
@@ -1195,7 +1263,8 @@ async def test_disabled_memory_skips_creation_but_still_invokes_wiki_curation(mo
     _patch_sleep_time_runtime(monkeypatch, captured_coros=captured)
     partition = "scope:v1:sha256:" + "a" * 64
 
-    async def claim_with_scope(conversation, user, operation):
+    async def claim_with_scope(conversation, user, operation, *, allow_fresh_owner_activity=False):
+        assert isinstance(allow_fresh_owner_activity, bool)
         return MaintenanceClaim(
             conversation,
             operation,

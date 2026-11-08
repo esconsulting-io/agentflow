@@ -71,6 +71,7 @@ def _artifact_progress_payload() -> dict[str, str]:
         "conversation_id": "conv_1",
         "artifact_action_part_id": "ctx_action_art_1_sent",
         "model_policy_overlay": None,
+        "runtime_scope_snapshot": None,
         "budget_context": tenant_budget_context("tenant_1").model_dump(mode="json", by_alias=True),
     }
 
@@ -110,6 +111,7 @@ async def test_artifact_follow_up_job_restores_persisted_kb_authority(
             "seed_part_id": "seed-1",
             "knowledge_base_scope": projection.to_payload(),
             "model_policy_overlay": None,
+            "runtime_scope_snapshot": None,
             "budget_context": tenant_budget_context("tenant_1").model_dump(mode="json", by_alias=True),
         },
         tenant_id="tenant_1",

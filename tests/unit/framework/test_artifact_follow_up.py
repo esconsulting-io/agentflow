@@ -139,6 +139,7 @@ async def test_enqueue_artifact_action_follow_up_job_uses_batch_jobs():
             seed_part_id="msg_art_art_123_choice_selected_evt_abc",
             knowledge_base_scope=_kb_scope(),
             model_policy_overlay=None,
+            runtime_scope_snapshot=None,
             budget_context=tenant_budget_context("tenant_1"),
         )
 
@@ -176,6 +177,7 @@ async def test_enqueue_goal_progress_after_artifact_action_job_uses_batch_jobs()
             artifact_action_part_id="ctx_action_art_123_choice_selected_evt_abc",
             knowledge_base_scope=_kb_scope(),
             model_policy_overlay=None,
+            runtime_scope_snapshot=None,
             budget_context=tenant_budget_context("tenant_1"),
         )
 
@@ -215,6 +217,7 @@ async def test_enqueue_artifact_action_follow_up_job_logs_and_propagates_create_
             summary={"choice": "Plan A"},
             seed_part_id="msg_art_art_123_choice_selected_evt_abc",
             model_policy_overlay=None,
+            runtime_scope_snapshot=None,
             budget_context=tenant_budget_context("tenant_1"),
         )
 

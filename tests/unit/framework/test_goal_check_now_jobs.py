@@ -123,6 +123,7 @@ async def test_batch_worker_routes_goal_check_now_job_to_reassessment_processor(
                 "tenant_id": TENANT_ID,
                 "model_policy_overlay": None,
                 "budget_context": tenant_budget_context(TENANT_ID).model_dump(mode="json", by_alias=True),
+                "runtime_scope_snapshot": None,
                 "config": {
                     "background_auth_mode": "internal_proxy",
                     "conversation_id": CONVERSATION_ID,

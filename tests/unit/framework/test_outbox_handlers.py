@@ -23,6 +23,7 @@ from asyncpg.exceptions import (
 import pytest
 from sqlalchemy.exc import IntegrityError
 
+from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
 from framework.plugins.contracts import ScopeRef
 from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL
@@ -166,6 +167,13 @@ async def test_artifact_action_follow_up_handler_enqueues_batch_job(monkeypatch)
         )
     )
     budget_context = tenant_budget_context("tenant")
+    scope_snapshot = RuntimeScopeSnapshot(
+        runtime_provider="bridge",
+        runtime_scope_path=({"provider": "bridge", "scopeType": "account", "scopeId": "account-a"},),
+        runtime_effective_config={},
+        runtime_context={},
+    )
+
     await _artifact_action_follow_up(
         {
             "conversation_id": "conv_1",
@@ -181,6 +189,7 @@ async def test_artifact_action_follow_up_handler_enqueues_batch_job(monkeypatch)
             "knowledge_base_scope": knowledge_base_scope.to_payload(),
             "model_policy_overlay": None,
             "budget_context": budget_context.model_dump(mode="json", by_alias=True),
+            "runtime_scope_snapshot": scope_snapshot.to_payload(),
         }
     )
 
@@ -203,6 +212,7 @@ async def test_artifact_action_follow_up_handler_enqueues_batch_job(monkeypatch)
         knowledge_base_scope=knowledge_base_scope,
         model_policy_overlay=None,
         budget_context=budget_context,
+        runtime_scope_snapshot=scope_snapshot,
     )
 
 
@@ -222,6 +232,13 @@ async def test_goal_progress_artifact_action_handler_enqueues_batch_job(monkeypa
         )
     )
     budget_context = tenant_budget_context("tenant")
+    scope_snapshot = RuntimeScopeSnapshot(
+        runtime_provider="bridge",
+        runtime_scope_path=({"provider": "bridge", "scopeType": "account", "scopeId": "account-a"},),
+        runtime_effective_config={},
+        runtime_context={},
+    )
+
     await _goal_progress_after_artifact_action(
         {
             "conversation_id": "conv_1",
@@ -230,6 +247,7 @@ async def test_goal_progress_artifact_action_handler_enqueues_batch_job(monkeypa
             "knowledge_base_scope": knowledge_base_scope.to_payload(),
             "model_policy_overlay": None,
             "budget_context": budget_context.model_dump(mode="json", by_alias=True),
+            "runtime_scope_snapshot": scope_snapshot.to_payload(),
         }
     )
 
@@ -245,6 +263,7 @@ async def test_goal_progress_artifact_action_handler_enqueues_batch_job(monkeypa
         knowledge_base_scope=knowledge_base_scope,
         model_policy_overlay=None,
         budget_context=budget_context,
+        runtime_scope_snapshot=scope_snapshot,
     )
 
 

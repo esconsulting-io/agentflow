@@ -584,6 +584,7 @@ async def _artifact_action_follow_up(payload: dict[str, Any]) -> None:
     )
     from framework.execution.model_policy_snapshot import require_runtime_model_policy_overlay
     from framework.execution.runtime_budget_snapshot import require_runtime_budget_context
+    from framework.execution.runtime_scope_snapshot import require_runtime_scope_snapshot
     from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
 
     user_id = require_non_empty_str(payload.get("user_id"), "user_id")
@@ -619,6 +620,7 @@ async def _artifact_action_follow_up(payload: dict[str, Any]) -> None:
         seed_part_id=require_non_empty_str(payload.get("seed_part_id"), "seed_part_id"),
         knowledge_base_scope=knowledge_base_scope,
         model_policy_overlay=require_runtime_model_policy_overlay(payload, owner="artifact-action follow-up outbox"),
+        runtime_scope_snapshot=require_runtime_scope_snapshot(payload, owner="artifact-action follow-up outbox"),
         budget_context=require_runtime_budget_context(payload, owner="artifact-action follow-up outbox"),
     )
 
@@ -631,6 +633,7 @@ async def _goal_progress_after_artifact_action(payload: dict[str, Any]) -> None:
     )
     from framework.execution.model_policy_snapshot import require_runtime_model_policy_overlay
     from framework.execution.runtime_budget_snapshot import require_runtime_budget_context
+    from framework.execution.runtime_scope_snapshot import require_runtime_scope_snapshot
     from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
 
     user_id = require_non_empty_str(payload.get("user_id"), "user_id")
@@ -655,6 +658,7 @@ async def _goal_progress_after_artifact_action(payload: dict[str, Any]) -> None:
         artifact_action_part_id=artifact_action_part_id,
         knowledge_base_scope=knowledge_base_scope,
         model_policy_overlay=require_runtime_model_policy_overlay(payload, owner="goal-progress follow-up outbox"),
+        runtime_scope_snapshot=require_runtime_scope_snapshot(payload, owner="goal-progress follow-up outbox"),
         budget_context=require_runtime_budget_context(payload, owner="goal-progress follow-up outbox"),
     )
 
@@ -662,6 +666,7 @@ async def _goal_progress_after_artifact_action(payload: dict[str, Any]) -> None:
 async def _question_answer_follow_up(payload: dict[str, Any]) -> None:
     from framework.execution.model_policy_snapshot import require_runtime_model_policy_overlay
     from framework.execution.runtime_budget_snapshot import require_runtime_budget_context
+    from framework.execution.runtime_scope_snapshot import require_runtime_scope_snapshot
     from framework.services.question_answer_follow_up import enqueue_question_answer_follow_up_job
 
     await enqueue_question_answer_follow_up_job(
@@ -669,6 +674,7 @@ async def _question_answer_follow_up(payload: dict[str, Any]) -> None:
         user_id=require_non_empty_str(payload.get("user_id"), "user_id"),
         request_id=require_non_empty_str(payload.get("request_id"), "request_id"),
         model_policy_overlay=require_runtime_model_policy_overlay(payload, owner="question-answer follow-up outbox"),
+        runtime_scope_snapshot=require_runtime_scope_snapshot(payload, owner="question-answer follow-up outbox"),
         budget_context=require_runtime_budget_context(payload, owner="question-answer follow-up outbox"),
     )
 
@@ -697,6 +703,7 @@ async def _trigger_background_follow_up(payload: dict[str, Any], *, session: Any
 async def _trigger_child_message_wake(payload: dict[str, Any], *, session: Any) -> OutboxPostCommit:
     from framework.execution.model_policy_snapshot import require_runtime_model_policy_overlay
     from framework.execution.runtime_budget_snapshot import require_runtime_budget_context
+    from framework.execution.runtime_scope_snapshot import require_runtime_scope_snapshot
     from framework.knowledge.scope_policy import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY
     from framework.services.child_message_wake_jobs import (
         CHILD_MESSAGE_WAKE_OPERATION,
@@ -724,12 +731,14 @@ async def _trigger_child_message_wake(payload: dict[str, Any], *, session: Any) 
         user_id=user_id,
         request=request,
         model_policy_overlay=model_policy_overlay,
+        runtime_scope_snapshot=require_runtime_scope_snapshot(payload, owner="child-message wake outbox"),
         budget_context=budget_context,
     )
     request_payload = {
         "operation": CHILD_MESSAGE_WAKE_OPERATION,
         **request,
         "model_policy_overlay": (model_policy_overlay.to_payload() if model_policy_overlay is not None else None),
+        "runtime_scope_snapshot": payload["runtime_scope_snapshot"],
         "budget_context": budget_context.model_dump(mode="json", by_alias=True),
     }
 

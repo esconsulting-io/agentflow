@@ -37,6 +37,7 @@ async def _process_unrestricted_batch_job(*args, **kwargs):
             {
                 "model_policy_overlay": None,
                 "budget_context": tenant_budget_context("tenant_a").model_dump(mode="json", by_alias=True),
+                "runtime_scope_snapshot": None,
                 **args[1],
             },
             *args[2:],
@@ -45,6 +46,7 @@ async def _process_unrestricted_batch_job(*args, **kwargs):
         kwargs["request_payload"] = {
             "model_policy_overlay": None,
             "budget_context": tenant_budget_context("tenant_a").model_dump(mode="json", by_alias=True),
+            "runtime_scope_snapshot": None,
             **kwargs["request_payload"],
         }
     return await _process_batch_job(*args, **kwargs)
@@ -58,7 +60,9 @@ def _kb_job_status(job_id: str) -> dict:
             "tenant_id": "tenant_a",
             "config": {"kb_id": "kb_1"},
             "budget_context": tenant_budget_context("tenant_a").model_dump(mode="json", by_alias=True),
+            "runtime_scope_snapshot": None,
         },
+        "created_by_user_id": _BATCH_USER_ID,
     }
 
 
@@ -921,16 +925,26 @@ async def test_kb_worker_rejects_invalid_funding_before_index_mutation(monkeypat
 @pytest.mark.asyncio
 @pytest.mark.parametrize("operation", ["kb_ingest", "kb_refresh", "kb_reindex"])
 async def test_kb_worker_restores_persisted_funding_and_resets_ambient_context(monkeypatch, operation):
-    """A provider inside each job sees its original funder, regardless of worker state."""
+    """A provider inside each job sees its original funder and scope, regardless of worker state."""
     ownership = make_batch_job_ownership("kb-funding-valid")
     funding = tenant_budget_context("shared-funding-pool")
     ambient = tenant_budget_context("unrelated-worker")
+    scope_snapshot = {
+        "runtime_provider": "bridge",
+        "runtime_scope_path": [{"provider": "bridge", "scopeType": "account", "scopeId": "account-1"}],
+        "runtime_effective_config": {"settings": {"model": {"selectedChatAgentId": "agent-scoped"}}},
+        "runtime_context": {"provider": "bridge"},
+    }
     job = _kb_job_status(ownership.job_id)
-    job["metadata"].update(operation=operation, budget_context=funding.model_dump(mode="json", by_alias=True))
+    job["metadata"].update(
+        operation=operation,
+        budget_context=funding.model_dump(mode="json", by_alias=True),
+        runtime_scope_snapshot=scope_snapshot,
+    )
     seen = []
 
     async def funded_work(**_kwargs):
-        seen.append(get_current_budget_context())
+        seen.append((get_current_budget_context(), get_auth_principal()))
         return {"document_id": "new-document"}
 
     monkeypatch.setattr(processor_module, "get_status", AsyncMock(return_value=job))
@@ -956,4 +970,7 @@ async def test_kb_worker_restores_persisted_funding_and_resets_ambient_context(m
                 job_id=ownership.job_id, request_payload={"kb_id": "kb_1"}, tenant_id="tenant_a", operation=operation
             )
         assert get_current_budget_context() == ambient
-    assert seen == [funding]
+    assert seen[0][0] == funding
+    assert seen[0][1].runtime_provider == "bridge"
+    assert seen[0][1].runtime_scope_path == tuple(scope_snapshot["runtime_scope_path"])
+    assert seen[0][1].runtime_effective_config == scope_snapshot["runtime_effective_config"]

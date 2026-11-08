@@ -18,6 +18,7 @@ from framework.budget.context import BudgetContext
 from framework.context.tool_context import get_knowledge_base_scope
 from framework.database.base import ArtifactData
 from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
+from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
 from framework.execution.scoped_runtime import runtime_model_policy_overlay
 from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
 from framework.logging.enhanced_logger import get_logger
@@ -90,6 +91,10 @@ async def queue_goal_progress_after_artifact_action(
     if knowledge_base_scope is not None:
         payload[KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY] = knowledge_base_scope.to_payload()
     payload["model_policy_overlay"] = model_policy_overlay.to_payload() if model_policy_overlay is not None else None
+    runtime_scope_snapshot = capture_current_runtime_scope_snapshot()
+    payload["runtime_scope_snapshot"] = (
+        runtime_scope_snapshot.to_payload() if runtime_scope_snapshot is not None else None
+    )
     payload["budget_context"] = budget_context.model_dump(mode="json", by_alias=True)
     await enqueue_outbox(
         HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION,
@@ -149,12 +154,12 @@ async def queue_goal_progress_for_artifact_state_actions(
         return
 
     knowledge_base_scope = get_knowledge_base_scope()
-    model_policy_overlay = runtime_model_policy_overlay(current_user)
-    budget_context = current_user.runtime_budget_context
-    if budget_context is None:
-        raise ValueError("Artifact goal progress requires the caller's trusted budget context")
     if not context_already_prepared:
         try:
+            if http_request is not None:
+                from app.endpoints.execution_principal import get_execution_principal
+
+                current_user = await get_execution_principal(http_request, current_user)
             await set_request_tool_context(current_user=current_user, credentials=credentials)
             if http_request is not None:
                 await bind_knowledge_base_scope_authority(http_request, current_user)
@@ -168,6 +173,10 @@ async def queue_goal_progress_for_artifact_state_actions(
             )
             safe_increment("artifact.goal_progress.context_failed", tags=[f"source:{source}"])
             return
+    model_policy_overlay = runtime_model_policy_overlay(current_user)
+    budget_context = current_user.runtime_budget_context
+    if budget_context is None:
+        raise ValueError("Artifact goal progress requires the caller's trusted budget context")
     for event in action_events:
         queue_kwargs: dict[str, Any] = {}
         if knowledge_base_scope is not None:

@@ -40,12 +40,15 @@ from framework.batch.processor import (
     process_provider_batch_submission,
 )
 from framework.batch.provider_batches import ProviderBatchError, is_provider_batch_request
+from framework.context.tool_context import build_internal_proxy_principal, current_auth_principal
+from framework.execution.runtime_scope_snapshot import require_runtime_scope_snapshot
 from framework.llm.model_registry import is_initial_catalog_refresh_complete, is_model_catalog_ready
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import MetricsClient
 from framework.security.redaction import redact_text
 from framework.services.goal_continuation_reconciliation import reconcile_stale_goal_continuations
 from framework.services.question_answer_follow_up import QUESTION_ANSWER_FOLLOW_UP_OPERATION
+from framework.utils.validation import require_non_empty_str
 from framework.workers.base import PollingWorker, TenantWorker
 from framework.workers.batch_capacity import (
     BatchJobBackgroundCapacity,
@@ -97,6 +100,15 @@ def _request_payload_from_job(job: dict[str, Any], metadata: dict[str, Any] | No
         payload["model_policy_overlay"] = metadata["model_policy_overlay"]
     else:
         payload.pop("model_policy_overlay", None)
+    if isinstance(metadata, dict) and "runtime_scope_snapshot" in metadata:
+        if (
+            "runtime_scope_snapshot" in payload
+            and payload["runtime_scope_snapshot"] != metadata["runtime_scope_snapshot"]
+        ):
+            raise ValueError("Job config runtime_scope_snapshot conflicts with job metadata")
+        payload["runtime_scope_snapshot"] = metadata["runtime_scope_snapshot"]
+    else:
+        payload.pop("runtime_scope_snapshot", None)
     operation = metadata.get("operation") if isinstance(metadata, dict) else None
     budget_context_operations = {"evaluation_run", "agent_lab_recommendation", "kb_ingest", "kb_refresh", "kb_reindex"}
     if isinstance(metadata, dict) and "budget_context" in metadata and operation not in budget_context_operations:
@@ -451,16 +463,32 @@ class BatchJobWorker(PollingWorker):
                         extra={"job_id": job_id, "tenant": self.tenant},
                     )
                     return
+
+                async def run_kb_creation() -> None:
+                    scope_snapshot = require_runtime_scope_snapshot(request_payload, owner="KB creation job")
+                    user_id = require_non_empty_str(job.get("created_by_user_id"), "user_id")
+                    principal_token = current_auth_principal.set(
+                        build_internal_proxy_principal(
+                            tenant_id=require_non_empty_str(self.tenant, "tenant_id"),
+                            user_id=user_id,
+                            runtime_scope_snapshot=scope_snapshot,
+                        )
+                    )
+                    try:
+                        await process_kb_creation_job(
+                            job_id=job_id,
+                            operation_id=request_payload["operation_id"],
+                            tenant_id=self.tenant,
+                        )
+                    finally:
+                        current_auth_principal.reset(principal_token)
+
                 dispatched = self._dispatch_background_job(
                     job_id=job_id,
                     claim_generation=claim_generation,
                     operation="kb_create",
                     task_name=f"kb_create_{job_id}",
-                    awaitable_factory=lambda: process_kb_creation_job(
-                        job_id=job_id,
-                        operation_id=request_payload["operation_id"],
-                        tenant_id=self.tenant,
-                    ),
+                    awaitable_factory=run_kb_creation,
                 )
                 if dispatched:
                     logger.info("Dispatched KB creation job", extra={"job_id": job_id, "tenant": self.tenant})
@@ -564,13 +592,15 @@ class BatchJobWorker(PollingWorker):
             elif operation == "slack_turn":
                 from framework.slack.jobs import process_slack_turn_job
 
+                slack_request_payload = dict(request_payload)
+                slack_request_payload.pop("runtime_scope_snapshot", None)
                 self._dispatch_background_job(
                     job_id=job_id,
                     claim_generation=claim_generation,
                     operation=operation,
                     task_name=f"slack_turn_{job_id}",
                     awaitable_factory=lambda: process_slack_turn_job(
-                        job_id=job_id, tenant_id=self.tenant, request_payload=request_payload
+                        job_id=job_id, tenant_id=self.tenant, request_payload=slack_request_payload
                     ),
                 )
             elif operation in ASYNC_JOB_OPERATIONS:

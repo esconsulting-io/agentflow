@@ -17,6 +17,7 @@ from framework.budget.context import BudgetContext
 from framework.database.connection import get_current_tenant
 from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import error_payload_from_exception, redact_text
 from framework.services.agent_chat_runtime import conversation_run_freshness, settle_conversation_run
@@ -53,6 +54,7 @@ async def enqueue_question_answer_follow_up_job(
     user_id: str,
     request_id: str,
     model_policy_overlay: RuntimeModelPolicyOverlay | None,
+    runtime_scope_snapshot: RuntimeScopeSnapshot | None,
     budget_context: BudgetContext,
 ) -> str:
     """Durably enqueue the long-running root-agent follow-up for one answer."""
@@ -66,6 +68,7 @@ async def enqueue_question_answer_follow_up_job(
         config={"conversation_id": conversation_id, "request_id": request_id},
         budget_context=budget_context.model_dump(mode="json", by_alias=True),
         model_policy_overlay=model_policy_overlay,
+        runtime_scope_snapshot=runtime_scope_snapshot,
     )
     try:
         await create_job(job_id, user_id, [], metadata)

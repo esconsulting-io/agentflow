@@ -35,6 +35,7 @@ from framework.execution.model_policy_snapshot import (
 )
 from framework.execution.runtime_budget_snapshot import require_runtime_budget_context
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from framework.execution.runtime_scope_snapshot import require_runtime_scope_snapshot
 from framework.logging.enhanced_logger import get_logger
 from framework.services.conversation_root_turn_service import fence_current_root_turn
 from framework.tools.runtime_context import ToolRuntimeSnapshot
@@ -122,6 +123,7 @@ async def enqueue_background_follow_up_job(
         owner="background completion source job",
     )
     budget_context = require_runtime_budget_context(metadata, owner="background completion source job")
+    runtime_scope_snapshot = require_runtime_scope_snapshot(metadata, owner="background completion source job")
     if operation == "tool_async":
         snapshot = ToolRuntimeSnapshot.from_payload(config["tool_runtime"])
     elif operation == "sub_agent_async":
@@ -157,6 +159,7 @@ async def enqueue_background_follow_up_job(
             config=request,
             budget_context=budget_context.model_dump(mode="json", by_alias=True),
             model_policy_overlay=model_policy_overlay,
+            runtime_scope_snapshot=runtime_scope_snapshot,
         ),
     )
     if existing is not None:
@@ -167,6 +170,9 @@ async def enqueue_background_follow_up_job(
         raise ValueError("Background follow-up config model_policy_overlay conflicts with job metadata")
     dispatch_payload["model_policy_overlay"] = serialized_overlay
     dispatch_payload["budget_context"] = budget_context.model_dump(mode="json", by_alias=True)
+    dispatch_payload["runtime_scope_snapshot"] = (
+        runtime_scope_snapshot.to_payload() if runtime_scope_snapshot is not None else None
+    )
     return job_id, dispatch_payload
 
 
@@ -404,9 +410,11 @@ async def process_background_follow_up_job(
     async def work(ownership: BatchJobOwnership) -> str:
         overlay = require_runtime_model_policy_overlay(request_payload, owner="background follow-up job")
         budget_context = require_runtime_budget_context(request_payload, owner="background follow-up job")
+        runtime_scope_snapshot = require_runtime_scope_snapshot(request_payload, owner="background follow-up job")
         payload = dict(request_payload)
         payload.pop("model_policy_overlay")
         payload.pop("budget_context")
+        payload.pop("runtime_scope_snapshot")
         request = BackgroundFollowUpPayload.model_validate(payload)
         if (
             request.child_job_id != request.completion.job_id
@@ -422,6 +430,7 @@ async def process_background_follow_up_job(
                 tenant_id=tenant_id,
                 user_id=request.user_id,
                 runtime_budget_context=budget_context,
+                runtime_scope_snapshot=runtime_scope_snapshot,
             ),
         )
         with runtime_model_policy_overlay_scope(overlay):

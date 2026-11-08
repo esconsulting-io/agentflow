@@ -24,6 +24,7 @@ from framework.batch.job_store import (
     save_results,
 )
 from framework.database.connection import get_database
+from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
 from framework.knowledge.system_kbs import SystemKBCatalogBusy
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
@@ -101,6 +102,7 @@ async def enqueue_system_kb_reindex(
         # needs its own key; the tenant lock and active-job query deduplicate
         # concurrent submissions, including jobs from older workers.
         idempotency_key=f"{SYSTEM_KB_REINDEX_IDEMPOTENCY_KEY}:{job_id}",
+        runtime_scope_snapshot=capture_current_runtime_scope_snapshot(),
     )
 
     db = await get_database()

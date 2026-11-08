@@ -25,6 +25,7 @@ from framework.cancellation import OperationCancelled, deliver_call_cancellation
 from framework.database.connection import get_database
 from framework.database.migration_models import BatchJob, BatchJobItem
 from framework.execution.runtime_partition import current_runtime_scope_partition
+from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
 from framework.services.execution_contract import TERMINAL_OUTCOME_INCOMPLETE, TERMINAL_OUTCOME_USER_STOPPED
 from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.validation import require_non_empty_str
@@ -212,6 +213,7 @@ async def enqueue_retained_root_stops_in_session(
                         tenant_id=tenant_id,
                         config=config,
                         retry_of_job_id=stop.retry_of_job_id,
+                        runtime_scope_snapshot=capture_current_runtime_scope_snapshot(),
                     ).to_json()
                 ),
                 "created_at": datetime.now(timezone.utc),
@@ -290,6 +292,7 @@ async def enqueue_subtree_cancellation_job_in_session(
             tenant_id=tenant_id,
             config=config,
             retry_of_job_id=retry_of_job_id,
+            runtime_scope_snapshot=capture_current_runtime_scope_snapshot(),
         ),
     )
     return job_id, {"operation": SUBTREE_CANCELLATION_OPERATION, **config}

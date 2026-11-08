@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
+from uuid import UUID
 
 import pytest
 
@@ -13,6 +15,8 @@ from framework.batch.provider_batches import ProviderBatchError
 from framework.budget.providers import tenant_budget_context
 from framework.execution.model_policy_snapshot import require_runtime_model_policy_overlay
 from framework.execution.runtime_budget_snapshot import require_runtime_budget_context
+from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot, require_runtime_scope_snapshot
+from framework.identity.principal import canonical_principal_id
 from framework.services.goal_continuation_jobs import GOAL_CONTINUATION_FOLLOW_UP_OPERATION
 from framework.services.goal_continuation_reconciliation import GoalContinuationReconciliationResult
 from framework.services.goal_progress_jobs import GOAL_PROGRESS_FOLLOW_UP_OPERATION
@@ -60,6 +64,8 @@ def test_batch_worker_ignores_config_only_model_projection_so_legacy_job_fails_c
         require_runtime_model_policy_overlay(request_payload, owner="legacy test job")
     with pytest.raises(ValueError, match="missing budget_context"):
         require_runtime_budget_context(request_payload, owner="legacy test job")
+    with pytest.raises(ValueError, match="missing runtime_scope_snapshot"):
+        require_runtime_scope_snapshot(request_payload, owner="legacy test job")
 
 
 def test_batch_worker_forwards_only_the_persisted_budget_snapshot() -> None:
@@ -79,6 +85,78 @@ def test_batch_worker_forwards_only_the_persisted_budget_snapshot() -> None:
             {"request_payload": {"budget_context": {"provider": "forged"}}},
             {"budget_context": budget_context.model_dump(mode="json", by_alias=True)},
         )
+
+
+def test_batch_worker_forwards_only_the_persisted_runtime_scope_snapshot() -> None:
+    scope = RuntimeScopeSnapshot(
+        runtime_provider="bridge",
+        runtime_scope_path=({"provider": "bridge", "scopeType": "account", "scopeId": "account-a"},),
+        runtime_effective_config={"settings": {"model": {"selectedChatAgentId": "agent-a"}}},
+        runtime_context={"provider": "bridge"},
+    )
+    payload = _request_payload_from_job(
+        {"request_payload": {"operation": "tool_async"}},
+        {"operation": "tool_async", "runtime_scope_snapshot": scope.to_payload()},
+    )
+
+    assert require_runtime_scope_snapshot(payload, owner="test job") == scope
+    with pytest.raises(ValueError, match="conflicts with job metadata"):
+        _request_payload_from_job(
+            {"request_payload": {"runtime_scope_snapshot": None}},
+            {"runtime_scope_snapshot": scope.to_payload()},
+        )
+
+
+@pytest.mark.asyncio
+async def test_batch_worker_strips_trusted_scope_metadata_before_slack_request_validation(monkeypatch):
+    from pydantic import ValidationError
+
+    from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
+    from framework.slack.jobs import SlackTurnJob
+
+    worker = BatchJobWorker(tenant="tenant_a")
+    request = SlackTurnJob(
+        bot_id=UUID("00000000-0000-4000-8000-000000000001"),
+        kind="event",
+        payload={"type": "event_callback"},
+        linked_principal_id="auth0|slack-user",
+    )
+    request_payload = request.model_dump(mode="json")
+    snapshot = RuntimeScopeSnapshot(
+        runtime_provider="directory",
+        runtime_scope_path=({"provider": "directory", "scopeType": "account", "scopeId": "account-a"},),
+        runtime_effective_config={},
+        runtime_context={},
+    )
+    dispatched: dict[str, object] = {}
+    slack_dispatcher = SimpleNamespace(dispatch_event_callback=AsyncMock(return_value=None))
+    monkeypatch.setattr(worker, "_dispatch_background_job", lambda **kwargs: dispatched.update(kwargs) or True)
+    job = {
+        "id": "slack-turn-1",
+        "metadata": {
+            "operation": "slack_turn",
+            "config": request_payload,
+            "runtime_scope_snapshot": snapshot.to_payload(),
+        },
+    }
+
+    async def run_operation(operation, _ownership):
+        await operation
+
+    with (
+        patch("framework.slack.jobs.mark_processing", new=AsyncMock(return_value=object())),
+        patch("framework.slack.jobs._linked_principal_id", new=AsyncMock(return_value="auth0|slack-user")),
+        patch("framework.slack.http_dispatcher.get_slack_http_dispatcher", return_value=slack_dispatcher),
+        patch("framework.slack.jobs.run_with_processing_lease", new=AsyncMock(side_effect=run_operation)),
+        patch("framework.slack.jobs.mark_failed", new=AsyncMock()),
+        patch("framework.slack.jobs.mark_completed", new=AsyncMock()),
+    ):
+        await worker._process_job(job)
+        await dispatched["awaitable_factory"]()
+
+    slack_dispatcher.dispatch_event_callback.assert_awaited_once_with(request_payload["payload"], "tenant_a")
+    with pytest.raises(ValidationError, match="runtime_scope_snapshot"):
+        SlackTurnJob.model_validate(request_payload | {"runtime_scope_snapshot": snapshot.to_payload()})
 
 
 @pytest.mark.asyncio
@@ -216,6 +294,56 @@ async def test_batch_worker_passes_agent_lab_funding_and_policy_projection():
         tenant_id="tenant_a",
         budget_context=job["metadata"]["budget_context"],
     )
+
+
+@pytest.mark.asyncio
+async def test_kb_creation_worker_restores_the_queued_runtime_scope():
+    from framework.context.tool_context import get_auth_principal
+
+    worker = BatchJobWorker(tenant="tenant_a")
+    scope = RuntimeScopeSnapshot(
+        runtime_provider="bridge",
+        runtime_scope_path=({"provider": "bridge", "scopeType": "account", "scopeId": "account-a"},),
+        runtime_effective_config={"settings": {"model": {"selectedChatAgentId": "agent-a"}}},
+        runtime_context={"provider": "bridge"},
+    )
+    user_id = canonical_principal_id(
+        provider="auth0", issuer="https://tenant.auth0.test", subject="user_123", kind="human"
+    )
+    observed = []
+    dispatched = []
+
+    async def process_creation(**_kwargs):
+        observed.append(get_auth_principal())
+
+    def dispatch(**kwargs):
+        dispatched.append(kwargs["awaitable_factory"])
+        return True
+
+    with (
+        patch("framework.knowledge.creation.creation_operations_enabled", return_value=True),
+        patch("framework.knowledge.creation.process_kb_creation_job", new=AsyncMock(side_effect=process_creation)),
+        patch.object(worker, "_dispatch_background_job", side_effect=dispatch),
+    ):
+        await worker._process_job(
+            {
+                "id": "kb-create-scoped",
+                "claim_generation": 0,
+                "created_by_user_id": user_id,
+                "request_payload": {"operation_id": "operation-1"},
+                "metadata": {
+                    "operation": "kb_create",
+                    "tenant_id": "tenant_a",
+                    "runtime_scope_snapshot": scope.to_payload(),
+                },
+            }
+        )
+        await dispatched.pop()()
+
+    assert len(observed) == 1
+    assert observed[0].runtime_provider == "bridge"
+    assert observed[0].runtime_scope_path == scope.runtime_scope_path
+    assert observed[0].runtime_effective_config == scope.runtime_effective_config
 
 
 @pytest.mark.asyncio

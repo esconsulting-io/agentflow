@@ -17,6 +17,7 @@ from framework.services.outbox_handlers import (
     HANDLER_ARTIFACT_ACTION_FOLLOW_UP,
     HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION,
 )
+from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
 
@@ -146,6 +147,7 @@ async def test_artifact_action_goal_progress_queue_uses_outbox(monkeypatch: pyte
             "artifact_action_part_id": "ctx_action_art_1_sent",
             "knowledge_base_scope": projection.to_payload(),
             "model_policy_overlay": None,
+            "runtime_scope_snapshot": None,
             "budget_context": tenant_budget_context("tenant_1").model_dump(mode="json", by_alias=True),
         },
     )
@@ -156,6 +158,15 @@ async def test_artifact_action_resolves_scope_before_committing_follow_up_event(
 ) -> None:
     artifact = SimpleNamespace(id="art_1", artifact_type="choice_card", conversation_id="conv_1")
     current_user = SimpleNamespace(user_id="auth0|user_1", runtime_budget_context=tenant_budget_context("tenant_1"))
+    effective_config = {"settings": {"model": {"selectedChatAgentId": "agent-scoped"}}}
+    scoped_user = authenticated_principal_fixture(
+        user_id="auth0|user_1",
+        tenant_name="tenant_1",
+        runtime_provider="xplor",
+        runtime_scope_path=({"provider": "xplor", "scopeType": "account", "scopeId": "account-a"},),
+        runtime_effective_config=effective_config,
+        runtime_context={"provider": "xplor"},
+    )
     projection = KnowledgeBaseScopeProjection(
         authority=KnowledgeBaseScopeAuthority(
             selected_path=(ScopeRef(provider="xplor", scope_type="account", scope_id="account-a"),)
@@ -175,6 +186,7 @@ async def test_artifact_action_resolves_scope_before_committing_follow_up_event(
     monkeypatch.setattr(artifacts, "_validate_action_summary", lambda **kwargs: kwargs["summary"])
     monkeypatch.setattr(artifacts, "artifact_review_marker_projection", lambda _spec: None)
     monkeypatch.setattr(artifacts, "_set_request_tool_context", AsyncMock())
+    monkeypatch.setattr(artifacts, "get_execution_principal", AsyncMock(return_value=scoped_user))
     monkeypatch.setattr(artifacts, "bind_knowledge_base_scope_authority", bind_scope)
     monkeypatch.setattr(artifacts, "get_knowledge_base_scope", lambda: projection)
     monkeypatch.setattr(artifacts, "write_artifact_action_part", write_action)
@@ -198,7 +210,7 @@ async def test_artifact_action_resolves_scope_before_committing_follow_up_event(
         HANDLER_ARTIFACT_ACTION_FOLLOW_UP,
         {
             "conversation_id": "conv_1",
-            "user_id": "auth0|user_1",
+            "user_id": scoped_user.user_id,
             "artifact_id": "art_1",
             "artifact_type": "choice_card",
             "label": "Choice",
@@ -209,6 +221,12 @@ async def test_artifact_action_resolves_scope_before_committing_follow_up_event(
             "seed_part_id": "msg_art_art_1_choice_selected_evt_1",
             "knowledge_base_scope": projection.to_payload(),
             "model_policy_overlay": None,
+            "runtime_scope_snapshot": {
+                "runtime_provider": "xplor",
+                "runtime_scope_path": [{"provider": "xplor", "scopeType": "account", "scopeId": "account-a"}],
+                "runtime_effective_config": effective_config,
+                "runtime_context": {"provider": "xplor"},
+            },
             "budget_context": tenant_budget_context("tenant_1").model_dump(mode="json", by_alias=True),
         },
     )

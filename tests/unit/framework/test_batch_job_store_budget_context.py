@@ -8,6 +8,7 @@ import pytest
 
 from framework.batch.job_store import JobMetadata, create_job_in_session
 from framework.budget.providers import tenant_budget_context
+from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast, pytest.mark.asyncio]
 
@@ -43,6 +44,40 @@ async def test_reused_job_id_rejects_a_different_budget_context() -> None:
                 operation="tool_async",
                 budget_context=new_context.model_dump(mode="json", by_alias=True),
             ),
+        )
+
+    assert session.execute.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_reused_job_id_rejects_a_different_runtime_scope_snapshot() -> None:
+    original_scope = RuntimeScopeSnapshot(
+        runtime_provider="bridge",
+        runtime_scope_path=({"provider": "bridge", "scopeType": "account", "scopeId": "account-a"},),
+        runtime_effective_config={},
+        runtime_context={},
+    )
+    new_scope = RuntimeScopeSnapshot(
+        runtime_provider="bridge",
+        runtime_scope_path=({"provider": "bridge", "scopeType": "account", "scopeId": "account-b"},),
+        runtime_effective_config={},
+        runtime_context={},
+    )
+    existing_job = {
+        "id": "job-stable",
+        "metadata": json.dumps({"operation": "tool_async", "runtime_scope_snapshot": original_scope.to_payload()}),
+    }
+    session = SimpleNamespace(
+        execute=AsyncMock(side_effect=[_Result(None), _Result(SimpleNamespace(_mapping=existing_job))])
+    )
+
+    with pytest.raises(ValueError, match="different runtime_scope_snapshot"):
+        await create_job_in_session(
+            session,
+            job_id="job-stable",
+            user_id="user-1",
+            items=[],
+            metadata=JobMetadata(operation="tool_async", runtime_scope_snapshot=new_scope),
         )
 
     assert session.execute.await_count == 2

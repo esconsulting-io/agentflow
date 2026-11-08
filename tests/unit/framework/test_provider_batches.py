@@ -1188,6 +1188,7 @@ _SUBMISSION_PAYLOAD = {
     "model": "openai/gpt-4.1-mini",
     "model_policy_overlay": None,
     "budget_context": _TEST_BUDGET_CONTEXT,
+    "runtime_scope_snapshot": None,
 }
 
 
@@ -1483,12 +1484,13 @@ async def test_submitted_provider_poll_routes_each_closed_result_branch(
             "model": "openai/gpt-4.1-mini",
         },
         metadata={
+            "runtime_scope_snapshot": None,
             "provider_batch": {
                 "provider": "openai",
                 "model": "openai/gpt-4.1-mini",
                 "provider_batch_id": "batch-1",
                 "item_count": 1,
-            }
+            },
         },
         tenant_id="tenant-a",
         owner_user_id=_BATCH_OWNER_ID,
@@ -1523,6 +1525,66 @@ async def test_submitted_provider_poll_routes_each_closed_result_branch(
     else:
         deliver_webhook.assert_awaited_once()
         assert deliver_webhook.await_args.kwargs["status"] == expected_terminal_status
+
+
+async def test_completed_legacy_provider_batch_is_accounted_then_terminally_failed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ownership = make_provider_poll_ownership("legacy-provider-job")
+    result = ProviderBatchCompleted(
+        provider_metadata={"provider_status": "completed"},
+        item_results=[
+            {
+                "index": 0,
+                "success": True,
+                "result": {"score": 0.8},
+                "error": None,
+                "usage": {"input_tokens": 2, "output_tokens": 1, "total_tokens": 3},
+            }
+        ],
+    )
+    record_usage = AsyncMock()
+    release_poll = AsyncMock(return_value=True)
+    complete_poll = AsyncMock(return_value=True)
+    fail_poll = AsyncMock(return_value=True)
+    deliver_webhook = AsyncMock()
+    monkeypatch.setattr(processor, "poll_provider_batch", AsyncMock(return_value=result))
+    monkeypatch.setattr(processor, "_record_provider_batch_usage_event", record_usage)
+    monkeypatch.setattr(processor, "release_provider_poll_lease", release_poll)
+    monkeypatch.setattr(processor, "complete_provider_batch_poll", complete_poll)
+    monkeypatch.setattr(processor, "fail_provider_batch_poll", fail_poll)
+    monkeypatch.setattr(processor, "verify_provider_poll_ownership", AsyncMock(return_value=True))
+    monkeypatch.setattr(processor, "_deliver_batch_webhook", deliver_webhook)
+
+    await processor.poll_submitted_provider_batch_job(
+        ownership=ownership,
+        request_payload={
+            "execution_mode": "provider_batch",
+            "operation": "sentiment",
+            "model": "openai/gpt-4.1-mini",
+        },
+        metadata={
+            "provider_batch": {
+                "provider": "openai",
+                "model": "openai/gpt-4.1-mini",
+                "provider_batch_id": "batch-legacy",
+                "item_count": 1,
+            }
+        },
+        tenant_id="tenant-a",
+        owner_user_id=_BATCH_OWNER_ID,
+    )
+
+    record_usage.assert_awaited_once()
+    fail_poll.assert_awaited_once_with(
+        ownership,
+        "Legacy provider batch has no runtime scope snapshot and cannot safely deliver results",
+        result.provider_metadata,
+        result.item_results,
+    )
+    complete_poll.assert_not_awaited()
+    deliver_webhook.assert_awaited_once()
+    assert deliver_webhook.await_args.kwargs["status"] == "failed"
 
 
 async def test_failed_provider_batch_without_spend_evidence_stays_submitted(
@@ -1938,12 +2000,13 @@ async def test_completed_openai_provider_poll_records_batch_usage(monkeypatch: p
             "model": "openai/gpt-5.4",
         },
         metadata={
+            "runtime_scope_snapshot": None,
             "provider_batch": {
                 "provider": "openai",
                 "model": "openai/gpt-5.4-mini",
                 "provider_batch_id": "batch-1",
                 "item_count": 1,
-            }
+            },
         },
         tenant_id="tenant-a",
         owner_user_id=_BATCH_OWNER_ID,

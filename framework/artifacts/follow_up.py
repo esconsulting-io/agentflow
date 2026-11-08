@@ -17,6 +17,7 @@ from framework.budget.context import BudgetContext
 from framework.database.connection import get_current_tenant
 from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.goals.models import GoalCheckpoint, GoalSnapshot
 from framework.knowledge.scope_policy import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, KnowledgeBaseScopeProjection
 from framework.logging.enhanced_logger import get_logger
@@ -109,6 +110,7 @@ async def enqueue_artifact_action_follow_up_job(
     seed_part_id: str,
     knowledge_base_scope: KnowledgeBaseScopeProjection | None = None,
     model_policy_overlay: RuntimeModelPolicyOverlay | None,
+    runtime_scope_snapshot: RuntimeScopeSnapshot | None,
     budget_context: BudgetContext,
 ) -> str:
     """Durably enqueue the long-running root-agent follow-up for an artifact action."""
@@ -142,6 +144,7 @@ async def enqueue_artifact_action_follow_up_job(
             config=config,
             budget_context=budget_context.model_dump(mode="json", by_alias=True),
             model_policy_overlay=model_policy_overlay,
+            runtime_scope_snapshot=runtime_scope_snapshot,
         ),
     )
     return job_id
@@ -154,6 +157,7 @@ async def enqueue_goal_progress_after_artifact_action_job(
     artifact_action_part_id: str,
     knowledge_base_scope: KnowledgeBaseScopeProjection | None = None,
     model_policy_overlay: RuntimeModelPolicyOverlay | None,
+    runtime_scope_snapshot: RuntimeScopeSnapshot | None,
     budget_context: BudgetContext,
 ) -> str:
     """Durably enqueue goal progress after a persisted artifact action."""
@@ -179,6 +183,7 @@ async def enqueue_goal_progress_after_artifact_action_job(
             config=config,
             budget_context=budget_context.model_dump(mode="json", by_alias=True),
             model_policy_overlay=model_policy_overlay,
+            runtime_scope_snapshot=runtime_scope_snapshot,
         ),
     )
     return job_id

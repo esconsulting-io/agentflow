@@ -132,7 +132,13 @@ async def test_competing_continuations_keep_one_successor_and_own_history(
             job_id,
             user_id,
             [],
-            JobMetadata(operation="sub_agent_async", config=config, tenant_id=tenant, model_policy_overlay=None),
+            JobMetadata(
+                operation="sub_agent_async",
+                config=config,
+                tenant_id=tenant,
+                model_policy_overlay=None,
+                runtime_scope_snapshot=None,
+            ),
         )
         seq = await db.reserve_conversation_part_seq_block(conv.id, 4)
         for scope, text, offset in [(call_id, "Reached 5 of 6", 0), ("unrelated", "OTHER CHILD SECRET", 1)]:
@@ -355,7 +361,11 @@ async def test_continuation_rolls_back_job_and_request_when_query_persistence_fa
         user_id,
         [],
         JobMetadata(
-            operation="sub_agent_async", config=config, tenant_id=get_current_tenant(), model_policy_overlay=None
+            operation="sub_agent_async",
+            config=config,
+            tenant_id=get_current_tenant(),
+            model_policy_overlay=None,
+            runtime_scope_snapshot=None,
         ),
     )
     ownership = await mark_processing(job_id)
@@ -379,6 +389,8 @@ async def test_continuation_rolls_back_job_and_request_when_query_persistence_fa
                         config=config,
                         model_policy_overlay=None,
                         has_model_policy_overlay=True,
+                        runtime_scope_snapshot=None,
+                        has_runtime_scope_snapshot=True,
                     ),
                     message="Continue",
                     runtime=runtime,
@@ -429,7 +441,13 @@ async def test_continuation_rechecks_current_editor_scope_before_exposing_or_cop
                 task_id,
                 actor,
                 [],
-                JobMetadata(operation="sub_agent_async", config=config, tenant_id=tenant, model_policy_overlay=None),
+                JobMetadata(
+                    operation="sub_agent_async",
+                    config=config,
+                    tenant_id=tenant,
+                    model_policy_overlay=None,
+                    runtime_scope_snapshot=None,
+                ),
             )
             seq = await db.reserve_conversation_part_seq_block(conv.id, 1)
             request_id = build_execution_part_id(conv.id, call_id)
@@ -471,6 +489,7 @@ async def test_continuation_rechecks_current_editor_scope_before_exposing_or_cop
                     config={**config, "tool_call_id": runnable_call},
                     tenant_id=tenant,
                     model_policy_overlay=None,
+                    runtime_scope_snapshot=None,
                 ),
             )
             # JSON numbers must not become apparently valid task coordinates through SQL text extraction.
@@ -485,6 +504,7 @@ async def test_continuation_rechecks_current_editor_scope_before_exposing_or_cop
                         config={**config, "tool_call_id": malformed_call, field: 123},
                         tenant_id=tenant,
                         model_policy_overlay=None,
+                        runtime_scope_snapshot=None,
                     ),
                 )
             ownership = await mark_processing(task_id)

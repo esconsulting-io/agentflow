@@ -67,7 +67,8 @@ async def _rows(db, identity):
     async with db.async_session_factory() as session:
         result = await session.execute(
             sa.text("""
-            SELECT operation, completed_seq, claim_token, claim_scope_partition_key, last_outcome
+            SELECT operation, completed_seq, claim_token, claim_scope_partition_key, last_outcome,
+                   runtime_scope_snapshot, runtime_scope_snapshot_recorded
             FROM conversation_maintenance_progress WHERE conversation_id = :id ORDER BY operation
         """),
             {"id": identity},
@@ -205,6 +206,147 @@ async def test_scoped_claim_retains_and_fences_the_exact_partition(conversation,
     assert not await progress.finish_maintenance(claim, completed_seq=claim.through_seq, outcome="wiki_unchanged")
 
 
+async def test_fresh_owner_activity_reenrolls_legacy_progress_and_refreshes_scope(conversation, monkeypatch):
+    """Fresh same-partition activity can refresh scope without resetting progress or stealing a claim."""
+    from framework.context.tool_context import current_auth_principal
+    from framework.database.connection import get_current_tenant
+    from framework.execution.runtime_partition import current_runtime_scope_partition
+    from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
+    from framework.identity.principal import AuthenticatedPrincipal, parse_canonical_principal_id
+    from framework.services.runtime_scope_policy_snapshot_service import canonical_scope_partition
+
+    db, identity, user = conversation
+
+    async def memory_progress_row():
+        return next(row for row in await _rows(db, identity) if row["operation"] == "memory")
+
+    monkeypatch.setattr(progress.settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", True)
+    eligible_since = await _make_pre_epoch(db, identity)
+    scope_path = [{"provider": "directory", "scopeType": "account", "scopeId": "account-a"}]
+    partition = canonical_scope_partition(get_current_tenant(), scope_path)
+    async with db.async_session_factory() as session:
+        await session.execute(
+            sa.text(
+                "UPDATE conversations SET scope_partition_key = :partition, "
+                "next_conversation_part_seq = 3 WHERE id = :id"
+            ),
+            {"id": identity, "partition": partition},
+        )
+        await session.execute(
+            sa.text("UPDATE conversation_parts SET started_at = :before WHERE conversation_id = :id"),
+            {"id": identity, "before": eligible_since - timedelta(days=1)},
+        )
+        await session.execute(
+            sa.text("""
+            INSERT INTO conversation_parts (id, conversation_id, part_type, seq, content, started_at)
+            VALUES (:part, :id, 'user', 2, 'A new scoped owner turn.', :after)
+        """),
+            {"part": f"{identity}-new-owner-turn", "id": identity, "after": eligible_since + timedelta(seconds=1)},
+        )
+        await session.execute(
+            sa.text("""
+            INSERT INTO conversation_maintenance_progress
+                (conversation_id, operation, structural_version, completed_seq,
+                 runtime_scope_snapshot, runtime_scope_snapshot_recorded)
+            VALUES (:id, 'memory', 0, 0, NULL, false)
+        """),
+            {"id": identity},
+        )
+        await session.commit()
+
+    principal = AuthenticatedPrincipal(
+        identity=parse_canonical_principal_id(user),
+        tenant_name=get_current_tenant(),
+        runtime_provider="directory",
+        runtime_scope_path=tuple(scope_path),
+        runtime_effective_config={"settings": {"model": {"selectedChatAgentId": "agent-a"}}},
+        runtime_context={"provider": "directory", "scopePath": scope_path},
+    )
+    expected_snapshot = RuntimeScopeSnapshot.capture(principal)
+    principal_token = current_auth_principal.set(principal)
+    try:
+        assert current_runtime_scope_partition() == partition
+        # A recovery-style claim cannot infer the missing original scope.
+        assert await progress.claim_maintenance(identity, user, "memory") is None
+        before = await memory_progress_row()
+        assert before["completed_seq"] == 0
+        assert before["runtime_scope_snapshot"] is None
+        assert before["runtime_scope_snapshot_recorded"] is False
+
+        claim = await progress.claim_maintenance(identity, user, "memory", allow_fresh_owner_activity=True)
+
+        assert claim is not None
+        assert (claim.after_seq, claim.through_seq) == (1, 2)
+        assert claim.scope_partition_key == partition
+        after = await memory_progress_row()
+        assert after["completed_seq"] == 1
+        assert after["runtime_scope_snapshot_recorded"] is True
+        assert RuntimeScopeSnapshot.from_payload(after["runtime_scope_snapshot"]) == expected_snapshot
+
+        claim = await _prepare(db, claim)
+        assert await progress.finish_maintenance(claim, completed_seq=2, outcome="unchanged")
+        async with db.async_session_factory() as session:
+            await session.execute(
+                sa.text(
+                    "INSERT INTO conversation_parts (id, conversation_id, part_type, seq, content) "
+                    "VALUES (:part, :id, 'user', 3, 'A fresh turn with updated runtime configuration.')"
+                ),
+                {"part": f"{identity}-fresh-config-turn", "id": identity},
+            )
+            await session.execute(
+                sa.text("UPDATE conversations SET next_conversation_part_seq = 4 WHERE id = :id"),
+                {"id": identity},
+            )
+            await session.commit()
+
+        principal_b = principal.model_copy(
+            update={
+                "runtime_effective_config": {"settings": {"model": {"selectedChatAgentId": "agent-b"}}},
+                "runtime_context": {"provider": "directory", "scopePath": scope_path, "requestTag": "B"},
+            }
+        )
+        expected_snapshot_b = RuntimeScopeSnapshot.capture(principal_b)
+        principal_b_token = current_auth_principal.set(principal_b)
+        try:
+            assert current_runtime_scope_partition() == partition
+            refreshed_claim = await progress.claim_maintenance(
+                identity, user, "memory", allow_fresh_owner_activity=True
+            )
+            assert refreshed_claim is not None
+            assert (refreshed_claim.after_seq, refreshed_claim.through_seq) == (2, 3)
+            assert refreshed_claim.scope_partition_key == partition
+            refreshed = await memory_progress_row()
+            assert refreshed["completed_seq"] == 2
+            assert refreshed["claim_token"] == refreshed_claim.token
+            assert RuntimeScopeSnapshot.from_payload(refreshed["runtime_scope_snapshot"]) == expected_snapshot_b
+
+            principal_c = principal.model_copy(
+                update={
+                    "runtime_effective_config": {"settings": {"model": {"selectedChatAgentId": "agent-c"}}},
+                    "runtime_context": {"provider": "directory", "scopePath": scope_path, "requestTag": "C"},
+                }
+            )
+            principal_c_token = current_auth_principal.set(principal_c)
+            try:
+                assert current_runtime_scope_partition() == partition
+                assert (
+                    await progress.claim_maintenance(identity, user, "memory", allow_fresh_owner_activity=True) is None
+                )
+            finally:
+                current_auth_principal.reset(principal_c_token)
+
+            still_owned = await memory_progress_row()
+            assert still_owned["completed_seq"] == 2
+            assert still_owned["claim_token"] == refreshed_claim.token
+            assert RuntimeScopeSnapshot.from_payload(still_owned["runtime_scope_snapshot"]) == expected_snapshot_b
+            refreshed_claim = await _prepare(db, refreshed_claim)
+            assert await progress.finish_maintenance(refreshed_claim, completed_seq=3, outcome="unchanged")
+        finally:
+            current_auth_principal.reset(principal_b_token)
+    finally:
+        current_auth_principal.reset(principal_token)
+
+
 async def test_pre_epoch_history_enrolls_at_the_boundary_without_replaying_it(conversation):
     """New activity restores maintenance for an old conversation; its back-transcript stays unreviewed."""
     db, identity, user = conversation
@@ -275,8 +417,11 @@ async def test_pending_scan_selects_unclaimed_behind_conversations_and_leaves_cl
         await session.execute(
             sa.text("""
             INSERT INTO conversation_maintenance_progress
-                (conversation_id, operation, structural_version, completed_seq)
-            VALUES (:complete, 'memory', 0, 1), (:claimed, 'memory', 0, -1), (:unsettled, 'memory', 0, -1)
+                (conversation_id, operation, structural_version, completed_seq,
+                 runtime_scope_snapshot, runtime_scope_snapshot_recorded)
+            VALUES (:complete, 'memory', 0, 1, NULL, true),
+                   (:claimed, 'memory', 0, -1, NULL, true),
+                   (:unsettled, 'memory', 0, -1, NULL, true)
         """),
             {"complete": others["complete"], "claimed": others["claimed"], "unsettled": others["unsettled"]},
         )
@@ -360,8 +505,8 @@ async def test_the_scan_the_wakeup_check_and_the_claim_agree_on_what_is_pending(
                 sa.text("""
                 INSERT INTO conversation_maintenance_progress
                     (conversation_id, operation, structural_version, completed_seq,
-                     failure_streak, retry_not_before)
-                VALUES (:id, 'memory', 0, :completed, :failure_streak, :retry_not_before)
+                     failure_streak, retry_not_before, runtime_scope_snapshot, runtime_scope_snapshot_recorded)
+                VALUES (:id, 'memory', 0, :completed, :failure_streak, :retry_not_before, NULL, true)
             """),
                 {
                     "id": other,
@@ -498,8 +643,9 @@ async def test_pending_scan_rotates_an_attempted_conversation_behind_the_rest_of
             await session.execute(
                 sa.text("""
                 INSERT INTO conversation_maintenance_progress
-                    (conversation_id, operation, structural_version, completed_seq, updated_at)
-                VALUES (:id, 'memory', 0, -1, now() - interval '1 day')
+                    (conversation_id, operation, structural_version, completed_seq, updated_at,
+                     runtime_scope_snapshot, runtime_scope_snapshot_recorded)
+                VALUES (:id, 'memory', 0, -1, now() - interval '1 day', NULL, true)
             """),
                 {"id": other},
             )
@@ -1090,10 +1236,15 @@ async def test_new_turn_wakeup_survives_an_in_flight_claim(conversation, process
     monkeypatch.setattr(sleep_time, "_create_user_only", memory)
     real_claim = sleep_time.claim_maintenance
 
-    async def memory_claim_only(conversation_id, user_id, operation):
+    async def memory_claim_only(conversation_id, user_id, operation, *, allow_fresh_owner_activity=False):
         if operation == "wiki":
             return None
-        return await real_claim(conversation_id, user_id, operation)
+        return await real_claim(
+            conversation_id,
+            user_id,
+            operation,
+            allow_fresh_owner_activity=allow_fresh_owner_activity,
+        )
 
     monkeypatch.setattr(sleep_time, "claim_maintenance", memory_claim_only)
 

@@ -21,6 +21,7 @@ from sqlalchemy import text
 
 from config import settings
 from framework.database.connection import get_async_session
+from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot, capture_current_runtime_scope_snapshot
 from framework.utils.async_tasks import await_cancellation_safe
 from framework.utils.background_retry import (
     BACKOFF_SECONDS_SQL as _BACKOFF_SECONDS_SQL,
@@ -122,7 +123,8 @@ current_maintenance_claim: ContextVar[MaintenanceClaim | None] = ContextVar("mai
 
 # The one definition of "this enrolled operation has unclaimed work": no claim
 # is held and a live, top-level persisted part exists beyond the durable cursor,
-# on a conversation that is still an active, unpartitioned maintenance subject.
+# on a conversation that is active and either physically partitioned under the
+# enabled policy or has no selected scope path in the legacy namespace.
 # The existence check deliberately does not use the block-reserved conversation
 # sequence counter: unused reservations are not work and must not keep an idle
 # conversation pending forever. Every site that decides whether maintenance
@@ -133,7 +135,12 @@ current_maintenance_claim: ContextVar[MaintenanceClaim | None] = ContextVar("mai
 # excluded: a claim and a wake-up bind one user, the scan accepts any owned
 # conversation, and that is the only axis on which the three legitimately differ.
 _CLAIMABLE_WORK = (
-    "c.is_active AND (:scoped_maintenance_enabled OR c.scope_partition_key IS NULL) "
+    "c.is_active AND ("
+    ":scoped_maintenance_enabled OR (c.scope_partition_key IS NULL AND ("
+    "p.runtime_scope_snapshot IS NULL OR p.runtime_scope_snapshot->'runtime_scope_path' = '[]'::jsonb"
+    "))"
+    ") "
+    "AND p.runtime_scope_snapshot_recorded IS TRUE "
     "AND p.claim_token IS NULL "
     "AND EXISTS ("
     "SELECT 1 FROM conversation_parts pending_part "
@@ -171,14 +178,37 @@ def maintenance_usage_context(*, agent_id: str | None = None):
     )
 
 
-async def claim_maintenance(conversation_id: str, user_id: str, operation: Operation) -> MaintenanceClaim | None:
+async def claim_maintenance(
+    conversation_id: str,
+    user_id: str,
+    operation: Operation,
+    *,
+    allow_fresh_owner_activity: bool = False,
+) -> MaintenanceClaim | None:
     """Claim one operation in two bounded statements, without holding a pool slot during provider I/O."""
+    if not isinstance(allow_fresh_owner_activity, bool):
+        raise TypeError("allow_fresh_owner_activity must be a bool")
+    current_scope_partition_key = None
+    if allow_fresh_owner_activity:
+        from framework.execution.runtime_partition import current_runtime_scope_partition
+
+        # The scheduling boundary sets this only for a fresh, matching human
+        # request. The async worker runs under an internal proxy principal by
+        # the time it reaches this claim.
+        current_scope_partition_key = current_runtime_scope_partition()
     token = uuid4()
+    runtime_scope_snapshot = capture_current_runtime_scope_snapshot()
+    runtime_scope_snapshot_payload = (
+        json.dumps(runtime_scope_snapshot.to_payload()) if runtime_scope_snapshot is not None else "null"
+    )
     params = {
         "conversation": conversation_id,
         "user": user_id,
         "operation": operation,
         "token": token,
+        "runtime_scope_snapshot": runtime_scope_snapshot_payload,
+        "allow_fresh_owner_activity": allow_fresh_owner_activity,
+        "current_scope_partition_key": current_scope_partition_key,
         **_claimable_params(),
     }
     claim: MaintenanceClaim | None = None
@@ -200,7 +230,8 @@ async def claim_maintenance(conversation_id: str, user_id: str, operation: Opera
             await session.execute(
                 text("""
                 INSERT INTO conversation_maintenance_progress
-                    (conversation_id, operation, structural_version, completed_seq)
+                    (conversation_id, operation, structural_version, completed_seq,
+                     runtime_scope_snapshot, runtime_scope_snapshot_recorded)
                 SELECT c.id, :operation, c.structural_version, (
                     SELECT COALESCE(
                         MIN(part.seq) FILTER (WHERE part.started_at >= e.eligible_since) - 1,
@@ -208,15 +239,62 @@ async def claim_maintenance(conversation_id: str, user_id: str, operation: Opera
                         -1
                     )
                     FROM conversation_parts part WHERE part.conversation_id = c.id
-                )
+                ), CAST(:runtime_scope_snapshot AS jsonb), true
                 FROM conversations c CROSS JOIN conversation_maintenance_epoch e
                 WHERE c.id = :conversation AND c.owner_user_id = :user AND c.is_active
                   AND (:scoped_maintenance_enabled OR c.scope_partition_key IS NULL)
-                  AND NOT EXISTS (
-                      SELECT 1 FROM conversation_maintenance_progress enrolled
-                      WHERE enrolled.conversation_id = c.id AND enrolled.operation = :operation
+                  AND (NOT :allow_fresh_owner_activity OR
+                       c.scope_partition_key IS NOT DISTINCT FROM :current_scope_partition_key)
+                  AND (
+                      NOT EXISTS (
+                          SELECT 1 FROM conversation_maintenance_progress enrolled
+                          WHERE enrolled.conversation_id = c.id AND enrolled.operation = :operation
+                      )
+                      OR (
+                          :allow_fresh_owner_activity
+                          AND EXISTS (
+                              SELECT 1 FROM conversation_maintenance_progress refresh
+                              WHERE refresh.conversation_id = c.id AND refresh.operation = :operation
+                                AND refresh.claim_token IS NULL
+                                AND (
+                                    refresh.runtime_scope_snapshot_recorded IS FALSE
+                                    OR refresh.runtime_scope_snapshot IS DISTINCT FROM
+                                       CAST(:runtime_scope_snapshot AS jsonb)
+                                )
+                          )
+                      )
                   )
-                ON CONFLICT (conversation_id, operation) DO NOTHING
+                ON CONFLICT (conversation_id, operation) DO UPDATE
+                SET structural_version = CASE
+                        WHEN conversation_maintenance_progress.runtime_scope_snapshot_recorded IS FALSE
+                        THEN EXCLUDED.structural_version
+                        ELSE conversation_maintenance_progress.structural_version
+                    END,
+                    completed_seq = CASE
+                        WHEN conversation_maintenance_progress.runtime_scope_snapshot_recorded IS FALSE
+                        THEN EXCLUDED.completed_seq
+                        ELSE conversation_maintenance_progress.completed_seq
+                    END,
+                    claimed_through_seq = CASE
+                        WHEN conversation_maintenance_progress.runtime_scope_snapshot_recorded IS FALSE
+                        THEN NULL
+                        ELSE conversation_maintenance_progress.claimed_through_seq
+                    END,
+                    claim_scope_partition_key = CASE
+                        WHEN conversation_maintenance_progress.runtime_scope_snapshot_recorded IS FALSE
+                        THEN NULL
+                        ELSE conversation_maintenance_progress.claim_scope_partition_key
+                    END,
+                    runtime_scope_snapshot = EXCLUDED.runtime_scope_snapshot,
+                    runtime_scope_snapshot_recorded = true,
+                    updated_at = now()
+                WHERE :allow_fresh_owner_activity
+                  AND conversation_maintenance_progress.claim_token IS NULL
+                  AND (
+                      conversation_maintenance_progress.runtime_scope_snapshot_recorded IS FALSE
+                      OR conversation_maintenance_progress.runtime_scope_snapshot IS DISTINCT FROM
+                         EXCLUDED.runtime_scope_snapshot
+                  )
             """),
                 params,
             )
@@ -225,11 +303,17 @@ async def claim_maintenance(conversation_id: str, user_id: str, operation: Opera
                 UPDATE conversation_maintenance_progress p
                 SET claim_token = :token, claimed_through_seq = c.next_conversation_part_seq - 1,
                     claim_scope_partition_key = c.scope_partition_key,
+                    runtime_scope_snapshot = CAST(:runtime_scope_snapshot AS jsonb),
+                    runtime_scope_snapshot_recorded = true,
                     structural_version = c.structural_version,
                     last_outcome = 'running', updated_at = now()
                 FROM conversations c
                 WHERE p.conversation_id = :conversation AND p.operation = :operation
                   AND c.id = p.conversation_id AND c.owner_user_id = :user
+                  AND (NOT :allow_fresh_owner_activity OR
+                       c.scope_partition_key IS NOT DISTINCT FROM :current_scope_partition_key)
+                  AND p.runtime_scope_snapshot_recorded IS TRUE
+                  AND p.runtime_scope_snapshot IS NOT DISTINCT FROM CAST(:runtime_scope_snapshot AS jsonb)
                   AND {_CLAIMABLE_WORK}
                 RETURNING p.completed_seq, p.claimed_through_seq, p.structural_version,
                           p.claim_scope_partition_key
@@ -1027,6 +1111,7 @@ class PendingMaintenance:
     conversation_id: str
     user_id: str
     agent_id: str | None
+    runtime_scope_snapshot: RuntimeScopeSnapshot | None = None
 
 
 async def select_pending_maintenance(*, settle_delay_seconds: int, limit: int) -> list[PendingMaintenance]:
@@ -1052,13 +1137,14 @@ async def select_pending_maintenance(*, settle_delay_seconds: int, limit: int) -
     async with get_async_session() as session:
         result = await session.execute(
             text(f"""
-                SELECT c.id AS conversation_id, c.owner_user_id, c.agent_id
+                SELECT c.id AS conversation_id, c.owner_user_id, c.agent_id, p.runtime_scope_snapshot
                 FROM conversation_maintenance_progress p
                 JOIN conversations c ON c.id = p.conversation_id
                 WHERE c.owner_user_id IS NOT NULL
+                  AND c.scope_partition_key IS NULL
                   AND {_CLAIMABLE_WORK}
                   AND c.updated_at <= now() - (:delay * interval '1 second')
-                GROUP BY c.id, c.owner_user_id, c.agent_id
+                GROUP BY c.id, c.owner_user_id, c.agent_id, p.runtime_scope_snapshot
                 ORDER BY min(p.updated_at) ASC, c.id ASC
                 LIMIT :limit
             """),
@@ -1070,6 +1156,7 @@ async def select_pending_maintenance(*, settle_delay_seconds: int, limit: int) -
             conversation_id=str(row["conversation_id"]),
             user_id=str(row["owner_user_id"]),
             agent_id=str(row["agent_id"]) if row["agent_id"] is not None else None,
+            runtime_scope_snapshot=RuntimeScopeSnapshot.from_payload(row["runtime_scope_snapshot"]),
         )
         for row in rows
     ]

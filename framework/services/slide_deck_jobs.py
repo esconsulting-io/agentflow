@@ -10,6 +10,7 @@ from framework.batch.job_store import (
     run_with_processing_lease,
 )
 from framework.database.connection import tenant_context
+from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
 from framework.knowledge.sources.slide_deck import prepare_slide_deck
 from framework.security.redaction import redact_text
 
@@ -28,6 +29,7 @@ async def enqueue_slide_deck(file_id: str, *, tenant: str, user_id: str | None) 
                 tenant_id=tenant,
                 idempotency_key=f"{OPERATION}:{file_id}",
                 config={"file_id": file_id},
+                runtime_scope_snapshot=capture_current_runtime_scope_snapshot(),
             ),
         )
 

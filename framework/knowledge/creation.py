@@ -39,6 +39,10 @@ from framework.database.migration_models import (
     KBCreationTransitionModel,
     KnowledgeBaseModel,
 )
+from framework.execution.runtime_scope_snapshot import (
+    RuntimeScopeSnapshot,
+    capture_current_runtime_scope_snapshot,
+)
 from framework.knowledge.creation_ownership import (
     CreationConflictError,
     CreationWorkerOwnership,
@@ -123,6 +127,13 @@ def _normalize_name(name: str) -> str:
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _operation_runtime_scope_snapshot(operation: KBCreationOperationModel) -> RuntimeScopeSnapshot | None:
+    runtime_context = operation.runtime_context
+    if not isinstance(runtime_context, dict) or "runtime_scope_snapshot" not in runtime_context:
+        raise ValueError("Knowledge-base creation operation is missing its original runtime scope snapshot")
+    return RuntimeScopeSnapshot.from_payload(runtime_context["runtime_scope_snapshot"])
 
 
 def _cancellation_requested(operation: KBCreationOperationModel, attempt: KBCreationAttemptModel) -> bool:
@@ -385,6 +396,10 @@ async def begin_operation_with_status(
         raise ValueError("At least one source manifest is required")
     if source_processing_config is not None and "source_config" in settings:
         raise ValueError("Source configuration must have one owner")
+    if "runtime_scope_snapshot" in runtime_context:
+        raise ValueError("runtime_scope_snapshot is server-owned")
+    runtime_scope_snapshot = capture_current_runtime_scope_snapshot()
+    runtime_scope_snapshot_payload = runtime_scope_snapshot.to_payload() if runtime_scope_snapshot is not None else None
     # The fingerprint covers the request's content identity only. object_key is
     # storage identity — even stable object keys are not part of content — so
     # including it would make every replay of an identical request look like
@@ -395,6 +410,9 @@ async def begin_operation_with_status(
             "source_type": source_type,
             "settings": settings,
             "knowledge_base_binding": runtime_context.get("knowledge_base_binding"),
+            "runtime_scope_path": (
+                list(runtime_scope_snapshot.runtime_scope_path) if runtime_scope_snapshot is not None else None
+            ),
             "manifests": [
                 {
                     "source_type": manifest.source_type,
@@ -464,7 +482,11 @@ async def begin_operation_with_status(
                 if source_processing_config is None
                 else {**settings, "source_config": source_processing_config}
             ),
-            runtime_context={"version": 1, **runtime_context},
+            runtime_context={
+                "version": 1,
+                **runtime_context,
+                "runtime_scope_snapshot": runtime_scope_snapshot_payload,
+            },
             owner_protocol_version=1 if owner_scope is not None else None,
             owner_provider=owner_scope.provider if owner_scope is not None else None,
             owner_scope_type=owner_scope.scope_type if owner_scope is not None else None,
@@ -651,6 +673,7 @@ async def finalize_staging_operation(
                     tenant_id=tenant_id,
                     idempotency_key=f"{operation.id}:1",
                     config={"operation_id": str(operation.id), "runtime_context_version": 1},
+                    runtime_scope_snapshot=_operation_runtime_scope_snapshot(operation),
                 ),
             )
         await session.commit()
@@ -995,6 +1018,7 @@ async def retry_operation(
                 tenant_id=tenant_id,
                 idempotency_key=f"{operation.id}:{attempt.number}",
                 config={"operation_id": str(operation.id), "runtime_context_version": 1},
+                runtime_scope_snapshot=_operation_runtime_scope_snapshot(operation),
             ),
         )
         await session.commit()
@@ -1784,6 +1808,19 @@ async def recover_creation_operations(tenant_id: str) -> dict[str, int]:
                 continue
             if _recover_cancelled_stale_attempt_locked(session, operation, attempt):
                 continue
+            try:
+                runtime_scope_snapshot = _operation_runtime_scope_snapshot(operation)
+            except ValueError:
+                _advance_locked(
+                    session,
+                    operation,
+                    attempt,
+                    "cleanup_pending",
+                    actor_type="recovery",
+                    outcome_code="legacy_runtime_scope_unavailable",
+                )
+                recovered += 1
+                continue
             previous = attempt.status
             attempt.status = "queued"
             attempt.stage = "queued"
@@ -1811,6 +1848,7 @@ async def recover_creation_operations(tenant_id: str) -> dict[str, int]:
                     operation="kb_create",
                     tenant_id=tenant_id,
                     config={"operation_id": str(operation.id), "runtime_context_version": 1},
+                    runtime_scope_snapshot=runtime_scope_snapshot,
                 ),
             )
             recovered += 1
@@ -2166,6 +2204,7 @@ async def process_kb_creation_job(*, job_id: str, operation_id: str, tenant_id: 
         if raw_budget_context is None:
             raise ValueError("Knowledge-base creation job is missing its trusted budget context")
         budget_context = BudgetContext.model_validate(raw_budget_context)
+        runtime_scope_snapshot = _operation_runtime_scope_snapshot(operation)
         if strict_knowledge_base_creation_enabled() and _operation_owner_scope(operation) is None:
             raise CreationConflictError("Creation requires a scoped knowledge-base operation")
         if not manifests:
@@ -2257,7 +2296,14 @@ async def process_kb_creation_job(*, job_id: str, operation_id: str, tenant_id: 
         # tenant-scoped service principal used by other background workers so
         # embedding admission and usage accounting receive the operation's
         # tenant, while preserving its snapshotted scoped budget attribution.
-        with service_principal_context(tenant_id), budget_context_scope(budget_context):
+        with (
+            service_principal_context(
+                tenant_id,
+                runtime_budget_context=budget_context,
+                runtime_scope_snapshot=runtime_scope_snapshot,
+            ),
+            budget_context_scope(budget_context),
+        ):
             resource_lease = await claim_generated_resources(creation_ownership, kb_id=operation.target_kb_id)
             rebuild = (
                 rebuild_provisional_kb(kb, file_sources=file_sources, creation_ownership=creation_ownership)

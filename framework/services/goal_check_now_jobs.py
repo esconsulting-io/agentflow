@@ -11,6 +11,7 @@ from framework.batch.job_store import (
 from framework.budget.context import BudgetContext
 from framework.database.connection import get_current_tenant
 from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
+from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
 from framework.goals.models import GoalSnapshot
 from framework.logging.enhanced_logger import get_logger
 from framework.services.goal_background_run_guard import ensure_goal_background_run_slot
@@ -65,6 +66,7 @@ async def enqueue_goal_check_now(
         budget_context=budget_context.model_dump(mode="json", by_alias=True),
         idempotency_key=f"{GOAL_CHECK_NOW_OPERATION}:{goal.id}:{goal.version}",
         model_policy_overlay=model_policy_overlay,
+        runtime_scope_snapshot=capture_current_runtime_scope_snapshot(),
     )
     existing = await create_job(job_id, user_id, [], metadata)
     if existing is not None:

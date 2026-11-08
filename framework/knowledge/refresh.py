@@ -31,6 +31,7 @@ from framework.batch.job_store import (
 from framework.budget.context import BudgetContext
 from framework.context.tool_context import set_tenant_context
 from framework.database.connection import get_current_tenant, get_database, set_current_tenant
+from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
 from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.processing_status import write_processing_status
@@ -240,6 +241,7 @@ async def _submit_index_job(
         config={"kb_id": kb_id},
         tenant_id=tenant_id,
         budget_context=budget_context.model_dump(mode="json", by_alias=True),
+        runtime_scope_snapshot=capture_current_runtime_scope_snapshot(),
     )
 
     db = await get_database()

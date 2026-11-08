@@ -8,6 +8,7 @@ from framework.batch.job_store import JobMetadata, create_job
 from framework.budget.context import BudgetContext
 from framework.database.connection import get_current_tenant
 from framework.execution.model_policy_snapshot import RuntimeModelPolicyOverlay
+from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
 from framework.logging.enhanced_logger import get_logger
 
 GOAL_START_FOLLOW_UP_OPERATION = "goal_start_follow_up"
@@ -43,6 +44,7 @@ async def enqueue_goal_start_follow_up(
         budget_context=budget_context.model_dump(mode="json", by_alias=True),
         idempotency_key=f"{GOAL_START_FOLLOW_UP_OPERATION}:{goal_id}",
         model_policy_overlay=model_policy_overlay,
+        runtime_scope_snapshot=capture_current_runtime_scope_snapshot(),
     )
     await create_job(job_id, user_id, [], metadata)
     logger.info(

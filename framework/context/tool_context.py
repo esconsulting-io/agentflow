@@ -14,6 +14,7 @@ from threading import RLock
 from typing import TYPE_CHECKING, Any, Literal
 
 from framework.budget.context import BudgetContext
+from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.identity.principal import (
     AuthenticatedPrincipal,
     DelegatedActor,
@@ -727,7 +728,11 @@ def _background_budget_context(tenant_name: str, *, actor_identity: PrincipalRef
 
 
 def build_internal_proxy_principal(
-    *, tenant_id: str, user_id: str, runtime_budget_context: BudgetContext | None = None
+    *,
+    tenant_id: str,
+    user_id: str,
+    runtime_budget_context: BudgetContext | None = None,
+    runtime_scope_snapshot: RuntimeScopeSnapshot | None = None,
 ) -> AuthenticatedPrincipal:
     """Build the principal used by background workers acting through internal proxy auth."""
     validated_tenant_id = _validate_required_context_value(tenant_id, "tenant_id")
@@ -753,10 +758,16 @@ def build_internal_proxy_principal(
             if runtime_budget_context is not None
             else _background_budget_context(validated_tenant_id, actor_identity=actor_identity)
         ),
+        **(runtime_scope_snapshot.principal_updates() if runtime_scope_snapshot is not None else {}),
     )
 
 
-def build_service_principal(*, tenant_id: str) -> AuthenticatedPrincipal:
+def build_service_principal(
+    *,
+    tenant_id: str,
+    runtime_budget_context: BudgetContext | None = None,
+    runtime_scope_snapshot: RuntimeScopeSnapshot | None = None,
+) -> AuthenticatedPrincipal:
     """Build a tenant-scoped service principal for background jobs with no delegated human.
 
     Tenant-wide scheduled jobs act for the whole tenant with an explicit service
@@ -774,7 +785,12 @@ def build_service_principal(*, tenant_id: str) -> AuthenticatedPrincipal:
         tenant_name=validated_tenant_id,
         token_scopes=("agentflow:background_async",),
         token_use="internal_proxy",
-        runtime_budget_context=_background_budget_context(validated_tenant_id, actor_identity=service_identity),
+        runtime_budget_context=(
+            runtime_budget_context
+            if runtime_budget_context is not None
+            else _background_budget_context(validated_tenant_id, actor_identity=service_identity)
+        ),
+        **(runtime_scope_snapshot.principal_updates() if runtime_scope_snapshot is not None else {}),
     )
 
 
@@ -790,7 +806,12 @@ EVALUATION_SERVICE_IDENTITY = PrincipalRef(
 
 
 @contextmanager
-def service_principal_context(tenant_id: str) -> Iterator[None]:
+def service_principal_context(
+    tenant_id: str,
+    *,
+    runtime_budget_context: BudgetContext | None = None,
+    runtime_scope_snapshot: RuntimeScopeSnapshot | None = None,
+) -> Iterator[None]:
     """Scope a block to a tenant service principal, restoring prior context on exit.
 
     Sets only the tool-context tenant + auth principal that auth-aware tools read.
@@ -801,7 +822,13 @@ def service_principal_context(tenant_id: str) -> Iterator[None]:
     """
     validated_tenant_id = _validate_required_context_value(tenant_id, "tenant_id")
     tenant_token = current_tenant_id.set(validated_tenant_id)
-    principal_token = current_auth_principal.set(build_service_principal(tenant_id=validated_tenant_id))
+    principal_token = current_auth_principal.set(
+        build_service_principal(
+            tenant_id=validated_tenant_id,
+            runtime_budget_context=runtime_budget_context,
+            runtime_scope_snapshot=runtime_scope_snapshot,
+        )
+    )
     try:
         yield
     finally:

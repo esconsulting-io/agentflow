@@ -88,6 +88,7 @@ def _operation(*, status: str = "queued", version: int = 2, terminal_intent: str
         version=version,
         created_at=now,
         updated_at=now,
+        runtime_context={"version": 1, "runtime_scope_snapshot": None},
     )
 
 
@@ -748,6 +749,28 @@ async def test_recovery_requeues_stranded_queued_attempt(monkeypatch) -> None:
     create_job.assert_awaited_once()
     assert create_job.await_args.kwargs["job_id"] == f"kb_create_{operation.id}_1_recovery_2"
     assert "idempotency_key" not in create_job.await_args.kwargs
+
+
+async def test_recovery_discards_legacy_attempt_without_reconstructable_runtime_scope(monkeypatch) -> None:
+    operation = _operation(status="queued")
+    operation.created_by_user_id = "user-1"
+    operation.runtime_context = {"version": 1}
+    attempt = _attempt(status="queued")
+    attempt.operation_id = operation.id
+    attempt.updated_at = datetime.now(timezone.utc) - timedelta(minutes=20)
+    session = _Session(results=_recovery_scan_results(stale=[operation]))
+    create_job = AsyncMock()
+    monkeypatch.setattr(creation, "get_async_session", lambda: _SessionContext(session))
+    monkeypatch.setattr(creation, "_latest_attempt", AsyncMock(return_value=attempt))
+    monkeypatch.setattr(creation, "create_job_in_session", create_job)
+
+    result = await creation.recover_creation_operations("tenant-1")
+
+    assert result["recovered"] == 1
+    assert attempt.status == "cleanup_pending"
+    assert operation.status == "cleanup_pending"
+    assert session.added[0].outcome_code == "legacy_runtime_scope_unavailable"
+    create_job.assert_not_awaited()
 
 
 async def test_recovery_requeues_lease_expired_attempt(monkeypatch) -> None:

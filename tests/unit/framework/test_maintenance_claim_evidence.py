@@ -248,7 +248,8 @@ async def test_no_paid_provider_call_is_dispatched_before_the_review_digest_is_f
         content = json.dumps({"operations": []})
         return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
 
-    async def _claim(conversation, user, operation):
+    async def _claim(conversation, user, operation, *, allow_fresh_owner_activity=False):
+        assert isinstance(allow_fresh_owner_activity, bool)
         # Claim only the memory operation so the recorded sequence describes
         # exactly one maintenance operation's dispatch order.
         if operation != "memory":
@@ -366,7 +367,8 @@ async def test_only_a_failure_before_the_first_paid_call_hands_its_claim_back(
     async def _create_chat_completion(**_kwargs):
         raise RuntimeError("provider failed after the embedding was already charged")
 
-    async def _claim(conversation, user, operation):
+    async def _claim(conversation, user, operation, *, allow_fresh_owner_activity=False):
+        assert isinstance(allow_fresh_owner_activity, bool)
         if operation != "memory":
             return None
         return MaintenanceClaim(

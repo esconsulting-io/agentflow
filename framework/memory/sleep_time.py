@@ -23,6 +23,7 @@ from framework.database.base import (
     MemoryData,
     ShorthandMemoryError,
 )
+from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot, capture_current_runtime_scope_snapshot
 from framework.llm.litellm_service import ModelPricingMissingError
 from framework.llm.model_registry import background_reasoning_for_model
 from framework.llm.response_formats import strict_json_schema
@@ -61,6 +62,7 @@ _FILTERED_PART_TYPES = frozenset(
 _FILTERED_PART_STATUSES = frozenset({"streaming", "failed_partial", "cancelled_partial"})
 
 _MAX_TRACKED_CONVERSATIONS = 5000
+_CAPTURE_CURRENT_RUNTIME_SCOPE = object()
 
 # Monotonic counter per conversation to debounce rapid scheduling (LRU-bounded).
 _schedule_counter: OrderedDict[str, int] = OrderedDict()
@@ -504,9 +506,27 @@ def schedule_memory_creation(
     user_id: str,
     tenant_id: str,
     agent_id: str | None = None,
+    *,
+    runtime_scope_snapshot: RuntimeScopeSnapshot | None | object = _CAPTURE_CURRENT_RUNTIME_SCOPE,
 ) -> None:
     if not sleep_time_enabled(tenant_id):
         return
+    fresh_authenticated_activity = runtime_scope_snapshot is _CAPTURE_CURRENT_RUNTIME_SCOPE
+    if fresh_authenticated_activity:
+        from framework.context.tool_context import get_auth_principal
+
+        principal = get_auth_principal()
+        fresh_authenticated_activity = (
+            principal is not None
+            and principal.identity.kind == "human"
+            and principal.delegated_actor is None
+            and principal.token_use != "internal_proxy"
+            and principal.tenant_name == tenant_id
+            and principal.user_id == user_id
+        )
+        runtime_scope_snapshot = capture_current_runtime_scope_snapshot()
+    if runtime_scope_snapshot is not None and not isinstance(runtime_scope_snapshot, RuntimeScopeSnapshot):
+        raise TypeError("runtime_scope_snapshot must be a RuntimeScopeSnapshot or None")
     # Increment the local counter synchronously so rapid back-to-back calls
     # always see an updated value before the background task starts.
     local_gen = _schedule_counter.get(conversation_id, 0) + 1
@@ -558,7 +578,11 @@ def schedule_memory_creation(
             bearer_token=None,
             tenant_id=tenant_id,
             user_id=user_id,
-            auth_principal=build_internal_proxy_principal(tenant_id=tenant_id, user_id=user_id),
+            auth_principal=build_internal_proxy_principal(
+                tenant_id=tenant_id,
+                user_id=user_id,
+                runtime_scope_snapshot=runtime_scope_snapshot,
+            ),
         )
         set_current_tenant(tenant_id)
         try:
@@ -572,7 +596,12 @@ def schedule_memory_creation(
         for operation in ("memory", "wiki"):
             if not sleep_time_enabled(tenant_id):
                 return
-            claim = await claim_maintenance(conversation_id, user_id, operation)
+            claim = await claim_maintenance(
+                conversation_id,
+                user_id,
+                operation,
+                allow_fresh_owner_activity=fresh_authenticated_activity,
+            )
             if claim is None:
                 continue
             claim_context = current_maintenance_claim.set(claim)
@@ -740,7 +769,13 @@ def schedule_memory_creation(
                     _memory_outcome("continuation_check_error", level=logging.WARNING, error=repr(str(error)))
                     should_continue = True
             if should_continue:
-                schedule_memory_creation(conversation_id, user_id, tenant_id, agent_id)
+                schedule_memory_creation(
+                    conversation_id,
+                    user_id,
+                    tenant_id,
+                    agent_id,
+                    runtime_scope_snapshot=runtime_scope_snapshot,
+                )
 
     fire_and_forget(_create(), description="sleep-time memory creation")
 

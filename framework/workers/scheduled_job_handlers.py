@@ -559,6 +559,7 @@ async def handle_sleep_time_memory_recovery(tenant_id: str, config: dict[str, An
             conversation.user_id,
             tenant_id,
             conversation.agent_id,
+            runtime_scope_snapshot=conversation.runtime_scope_snapshot,
         )
     logger.info(
         f"sleep_time_memory_recovery scheduled {len(pending)} pending conversation(s) for tenant {tenant_id}",

@@ -64,6 +64,8 @@ async def continue_sub_agent(
     config = job.config
     if not job.has_model_policy_overlay:
         raise ValueError("Cannot continue a legacy sub-agent job without its model-policy projection")
+    if not job.has_runtime_scope_snapshot:
+        raise ValueError("Cannot continue a legacy sub-agent job without its runtime-scope snapshot")
     conversation_id = job.conversation_id
     previous_call_id = job.tool_call_id
     previous_task_id = job.task_id
@@ -121,6 +123,7 @@ async def continue_sub_agent(
                 tenant_id=runtime.identity.tenant_id,
                 budget_context=capture_current_runtime_budget_context_payload(),
                 model_policy_overlay=job.model_policy_overlay,
+                runtime_scope_snapshot=job.runtime_scope_snapshot,
             ),
         )
         if existing is not None:

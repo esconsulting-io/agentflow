@@ -84,6 +84,12 @@ async def test_worker_uses_durable_stages_and_publishes_once(monkeypatch, tmp_pa
         runtime_context={
             "version": 1,
             "budget_context": budget_context.model_dump(mode="json", by_alias=True, exclude_none=True),
+            "runtime_scope_snapshot": {
+                "runtime_provider": "bridge",
+                "runtime_scope_path": [{"provider": "bridge", "scopeType": "account", "scopeId": "account-1"}],
+                "runtime_effective_config": {"settings": {"model": {"selectedChatAgentId": "agent-1"}}},
+                "runtime_context": {"provider": "bridge"},
+            },
         },
     )
     manifest = SimpleNamespace(
@@ -129,7 +135,16 @@ async def test_worker_uses_durable_stages_and_publishes_once(monkeypatch, tmp_pa
         assert retained.media_type == "text/plain"
         rebuild_budget_contexts.append(get_current_budget_context())
         principal = get_auth_principal()
-        rebuild_tool_contexts.append((get_tenant_id(), principal.tenant_name if principal is not None else None))
+        rebuild_tool_contexts.append(
+            (
+                get_tenant_id(),
+                principal.tenant_name if principal is not None else None,
+                principal.identity.kind if principal is not None else None,
+                principal.runtime_provider if principal is not None else None,
+                principal.runtime_scope_path if principal is not None else None,
+                principal.runtime_effective_config if principal is not None else None,
+            )
+        )
         return {"doc-1"}
 
     monkeypatch.setattr(creation_runtime, "rebuild_provisional_kb", AsyncMock(side_effect=_rebuild))
@@ -153,7 +168,16 @@ async def test_worker_uses_durable_stages_and_publishes_once(monkeypatch, tmp_pa
     creation_runtime.rebuild_provisional_kb.assert_awaited_once()
     assert creation_runtime.rebuild_provisional_kb.call_args.args == (kb,)
     assert rebuild_budget_contexts == [budget_context]
-    assert rebuild_tool_contexts == [("tenant-1", "tenant-1")]
+    assert rebuild_tool_contexts == [
+        (
+            "tenant-1",
+            "tenant-1",
+            "service",
+            "bridge",
+            ({"provider": "bridge", "scopeType": "account", "scopeId": "account-1"},),
+            {"settings": {"model": {"selectedChatAgentId": "agent-1"}}},
+        )
+    ]
     job_store.mark_completed.assert_awaited_once_with(ownership)
     assert source.exists()
 
@@ -178,7 +202,8 @@ async def test_worker_retains_same_basename_sources_and_removes_owned_downloads(
         runtime_context={
             "budget_context": tenant_budget_context("tenant-1").model_dump(
                 mode="json", by_alias=True, exclude_none=True
-            )
+            ),
+            "runtime_scope_snapshot": None,
         },
     )
     source_bytes = b"enterprise readiness"
@@ -291,6 +316,7 @@ def _patch_worker_happy_path(monkeypatch, tmp_path, settings: dict) -> tuple[str
         runtime_context={
             "version": 1,
             "budget_context": budget_context.model_dump(mode="json", by_alias=True, exclude_none=True),
+            "runtime_scope_snapshot": None,
         },
     )
     manifest = SimpleNamespace(
@@ -467,7 +493,8 @@ async def test_stale_worker_does_not_compensate_replaced_attempt(monkeypatch) ->
         runtime_context={
             "budget_context": tenant_budget_context("tenant-1").model_dump(
                 mode="json", by_alias=True, exclude_none=True
-            )
+            ),
+            "runtime_scope_snapshot": None,
         },
     )
     fail_operation = AsyncMock(side_effect=creation.CreationConflictError("Creation worker lease was replaced"))
