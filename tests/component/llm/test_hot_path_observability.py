@@ -17,8 +17,10 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from framework.cancellation import OperationCancelled
 from framework.llm import litellm_service
-from framework.llm.litellm_service import LiteLLMService, _emit_llm_histograms_async
+from framework.llm.litellm_service import LiteLLMService, _emit_llm_histograms_async, _LLMSlotStream
+from framework.services.execution_contract import TERMINAL_OUTCOME_BLOCKED
 
 
 async def _async_noop(*args: Any, **kwargs: Any) -> None:  # noqa: ARG001
@@ -283,7 +285,10 @@ async def test_stream_accounting_cancellation_wins_over_stream_failure():
 
 
 @pytest.mark.asyncio
-async def test_stream_processing_closes_when_observability_is_cancelled():
+@pytest.mark.parametrize("cancel_at", ["iterator", "slot", "observability", "blocked-iterator"])
+async def test_stream_processing_closes_when_teardown_is_cancelled(cancel_at):
+    primary_error = OperationCancelled("blocked_stream", terminal_outcome=TERMINAL_OUTCOME_BLOCKED)
+
     async def text_stream():
         yield SimpleNamespace(
             choices=[
@@ -295,31 +300,84 @@ async def test_stream_processing_closes_when_observability_is_cancelled():
             usage=SimpleNamespace(prompt_tokens=1, completion_tokens=1),
             model="openai/gpt-5.4",
         )
+        if cancel_at == "blocked-iterator":
+            raise primary_error
 
+    closed = []
+
+    class ProviderIterator:
+        def __init__(self):
+            self.iterator = text_stream()
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            return await anext(self.iterator)
+
+        async def aclose(self):
+            closed.append("iterator")
+            await self.iterator.aclose()
+            if cancel_at in {"iterator", "blocked-iterator"}:
+                raise asyncio.CancelledError("iterator cleanup cancelled")
+
+    class ProviderCleanup:
+        async def aclose(self):
+            closed.append("slot")
+            if cancel_at == "slot":
+                raise asyncio.CancelledError("slot cleanup cancelled")
+
+    semaphore = asyncio.BoundedSemaphore(1)
+    await semaphore.acquire()
+    slot = _LLMSlotStream(ProviderCleanup(), semaphore)
     service = LiteLLMService()
     service.enable_cost_tracking = False
     response_metadata: dict[str, Any] = {}
+    span_cm = MagicMock()
 
     with (
         patch.object(litellm_service, "_record_llm_usage_event", new=_async_noop),
-        patch.object(service, "_finalize_stream_llmobs", side_effect=asyncio.CancelledError()),
+        patch.object(
+            service, "_record_stream_usage_accounting", wraps=service._record_stream_usage_accounting
+        ) as accounting,
+        patch.object(
+            service,
+            "_finalize_stream_llmobs",
+            side_effect=asyncio.CancelledError() if cancel_at == "observability" else None,
+        ) as observability,
         patch("framework.observability.metrics.MetricsClient.get", return_value=_RecordingClient()),
     ):
         wrapped = service._wrap_stream_with_metrics(
-            stream_generator=text_stream(),
+            stream_generator=ProviderIterator(),
             messages=[{"role": "user", "content": "hello"}],
             model="openai/gpt-5.4",
             context=None,
             stream=True,
             response_metadata=response_metadata,
+            span_cm=span_cm,
+            stream_cleanup=slot,
         )
-        with pytest.raises(asyncio.CancelledError):
+        with pytest.raises(OperationCancelled if cancel_at == "blocked-iterator" else asyncio.CancelledError) as error:
             async for _ in wrapped:
                 pass
 
+    if cancel_at == "blocked-iterator":
+        assert error.value is primary_error
+        assert error.value.terminal_outcome == TERMINAL_OUTCOME_BLOCKED
+    assert closed == ["iterator", "slot"]
+    assert not semaphore.locked()
+    accounting.assert_awaited_once()
+    assert accounting.await_args.kwargs["last_chunk_usage"].prompt_tokens == 1
+    assert accounting.await_args.kwargs["last_chunk_usage"].completion_tokens == 1
+    span_cm.__exit__.assert_called_once_with(None, None, None)
+    observability.assert_called_once()
     spans = response_metadata["_trace_diagnostics"]["stream_model_response"]["spans"]
-    stream_processing = next(span for span in spans if span["name"] == "stream_processing")
-    assert stream_processing["success"] is False
+    spans_by_name = {span["name"]: span for span in spans}
+    assert spans_by_name["usage_cost_accounting"]["success"] is True
+    assert spans_by_name["usage_cost_accounting"]["result"]["input_tokens"] == 1
+    assert spans_by_name["usage_cost_accounting"]["result"]["output_tokens"] == 1
+    assert spans_by_name["provider_stream_duration"]["success"] is (cancel_at == "observability")
+    assert spans_by_name["stream_processing"]["success"] is False
 
 
 def test_diagnostic_span_preserves_result_set_inside_context():

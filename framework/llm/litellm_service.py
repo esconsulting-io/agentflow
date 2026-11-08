@@ -7049,7 +7049,8 @@ class LiteLLMService:
 
         async def finalize_stream() -> None:
             nonlocal pending_read, stream_exhausted, provider_chunk_count, last_provider_chunk_perf
-            nonlocal provider_charge_final, stream_processing_span
+            nonlocal provider_charge_final, stream_processing_span, stream_exception
+            cleanup_cancellation: asyncio.CancelledError | None = None
             # Normal exhaustion already consumed all available evidence and
             # may have closed the slot-owned provider. Drain only early exits;
             # reading an exhausted LiteLLM wrapper again can read a closed body.
@@ -7110,9 +7111,16 @@ class LiteLLMService:
                             "provider_chunk_count": provider_chunk_count,
                         },
                     )
-            await _close_async_resource(stream_iter)
-            if stream_cleanup is not None:
-                await _close_async_resource(stream_cleanup)
+            # Closing either provider owner must not skip the other owner or
+            # the usage write. Propagate cancellation after accounting teardown.
+            for resource in (stream_iter, stream_cleanup):
+                if resource is None:
+                    continue
+                try:
+                    await _close_async_resource(resource)
+                except asyncio.CancelledError as exc:
+                    cleanup_cancellation = cleanup_cancellation or exc
+                    stream_exception = stream_exception or exc
             if (
                 not provider_charge_final
                 and isinstance(response_metadata.get("_provider_cost_receipt"), ProviderCostReceipt)
@@ -7202,8 +7210,8 @@ class LiteLLMService:
                 )
             _finish_diagnostic_span(
                 provider_stream_span,
-                success=completed,
-                error=None if completed else stream_exception,
+                success=completed and cleanup_cancellation is None,
+                error=stream_exception,
                 result={
                     "provider_chunk_count": provider_chunk_count,
                     "emitted_chunk_count": emitted_chunk_count,
@@ -7301,10 +7309,13 @@ class LiteLLMService:
             finally:
                 _finish_diagnostic_span(
                     stream_processing_span,
-                    success=completed and observability_error is None,
+                    success=completed and observability_error is None and cleanup_cancellation is None,
                     error=stream_exception or observability_error,
                     result={"provider_chunk_count": provider_chunk_count},
                 )
+            # An existing stream failure still owns its typed terminal outcome.
+            if cleanup_cancellation is not None and stream_exception is cleanup_cancellation:
+                raise cleanup_cancellation
 
         try:
             while True:
