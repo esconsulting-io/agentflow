@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, call, patch
 from uuid import UUID
 
 import pytest
@@ -43,6 +44,8 @@ def test_batch_worker_uses_short_configurable_poll_interval(monkeypatch):
     worker = BatchJobWorker(tenant="tenant_a")
     assert worker.poll_interval == 0.25
     assert batch_worker_poll_interval_seconds() == 0.25
+    monkeypatch.setenv("BATCH_WORKER_POLL_INTERVAL_SECONDS", "0.1")
+    assert BatchJobWorker(tenant="tenant_a").poll_interval == 0.1
 
 
 def test_batch_worker_cli_preserves_legacy_poll_interval_default(monkeypatch):
@@ -51,6 +54,14 @@ def test_batch_worker_cli_preserves_legacy_poll_interval_default(monkeypatch):
 
     assert args.poll_interval == CLI_DEFAULT_BATCH_WORKER_POLL_INTERVAL_SECONDS
     assert args.poll_interval == 10.0
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "0.05", "nan", "inf", "-inf", "not-a-number"])
+def test_batch_worker_rejects_invalid_poll_intervals(monkeypatch, value: str):
+    monkeypatch.setenv("BATCH_WORKER_POLL_INTERVAL_SECONDS", value)
+
+    with pytest.raises(ValueError, match="finite number greater than or equal to 0.1"):
+        BatchJobWorker(tenant="tenant_a")
 
 
 def test_batch_worker_ignores_config_only_model_projection_so_legacy_job_fails_closed() -> None:
@@ -160,17 +171,18 @@ async def test_batch_worker_strips_trusted_scope_metadata_before_slack_request_v
 
 
 @pytest.mark.asyncio
-async def test_batch_worker_polls_pending_jobs_with_tenant_scope():
+@pytest.mark.parametrize("recovered", [(0, 0), (2, 3)])
+async def test_batch_worker_polls_pending_jobs_with_tenant_scope(recovered):
     worker = BatchJobWorker(tenant="tenant_a")
 
     with (
         patch(
             "framework.workers.batch_worker.recover_stale_batch_jobs",
-            new=AsyncMock(return_value=0),
+            new=AsyncMock(return_value=recovered[0]),
         ) as recover_batch_mock,
         patch(
             "framework.workers.batch_worker.recover_stale_async_jobs",
-            new=AsyncMock(return_value=0),
+            new=AsyncMock(return_value=recovered[1]),
         ) as recover_async_mock,
         patch(
             "framework.workers.batch_worker.reconcile_stale_goal_continuations",
@@ -184,6 +196,7 @@ async def test_batch_worker_polls_pending_jobs_with_tenant_scope():
             "framework.workers.batch_worker.get_pending_jobs",
             new=AsyncMock(return_value=[]),
         ) as get_pending_jobs_mock,
+        patch("framework.workers.batch_worker._metrics") as metrics,
     ):
         await worker.poll()
 
@@ -192,11 +205,24 @@ async def test_batch_worker_polls_pending_jobs_with_tenant_scope():
     reconcile_mock.assert_awaited_once_with()
     claim_submitted_provider_jobs_mock.assert_awaited_once_with(tenant_id="tenant_a")
     get_pending_jobs_mock.assert_awaited_once_with(tenant_id="tenant_a", include_request_payload=False)
+    recovery_events = [
+        event for event in metrics.increment.call_args_list if event.args[0] == "worker.batch.stale_jobs_recovered"
+    ]
+    assert recovery_events == (
+        [call("worker.batch.stale_jobs_recovered", value=5, tags=["tenant:tenant_a"])] if recovered == (2, 3) else []
+    )
+    metrics.histogram.assert_not_called()
 
 
 @pytest.mark.asyncio
-async def test_batch_worker_dispatches_pending_jobs_before_goal_reconciliation():
+@pytest.mark.parametrize("oldest_age_seconds", [120, -5])
+async def test_batch_worker_dispatches_pending_jobs_before_goal_reconciliation(oldest_age_seconds):
     worker = BatchJobWorker(tenant="tenant_a")
+    now = datetime(2026, 11, 8, 12, tzinfo=timezone.utc)
+    pending = [
+        {"id": "job_1", "created_at": now - timedelta(seconds=oldest_age_seconds)},
+        {"id": "job_2", "created_at": now + timedelta(seconds=10)},
+    ]
     call_order: list[str] = []
 
     async def _process_job(_job):
@@ -214,12 +240,19 @@ async def test_batch_worker_dispatches_pending_jobs_before_goal_reconciliation()
             new=AsyncMock(side_effect=_reconcile),
         ),
         patch("framework.workers.batch_worker.claim_submitted_provider_jobs", new=AsyncMock(return_value=[])),
-        patch("framework.workers.batch_worker.get_pending_jobs", new=AsyncMock(return_value=[{"id": "job_1"}])),
+        patch("framework.workers.batch_worker.get_pending_jobs", new=AsyncMock(return_value=pending)),
+        patch("framework.workers.batch_worker.utc_now_aware", return_value=now),
+        patch("framework.workers.batch_worker._metrics") as metrics,
         patch.object(worker, "_process_job", new=AsyncMock(side_effect=_process_job)),
     ):
         await worker.poll()
 
-    assert call_order == ["process_job", "reconcile"]
+    assert call_order == ["process_job", "process_job", "reconcile"]
+    metrics.histogram.assert_called_once_with(
+        "worker.batch.oldest_queue_age_ms",
+        max(0, oldest_age_seconds) * 1000.0,
+        tags=["tenant:tenant_a"],
+    )
 
 
 @pytest.mark.asyncio

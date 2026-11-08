@@ -13,6 +13,7 @@ import argparse
 import asyncio
 from collections.abc import Awaitable, Callable, Coroutine
 import json
+import math
 import os
 import time
 from typing import Any
@@ -48,6 +49,7 @@ from framework.observability.metrics import MetricsClient
 from framework.security.redaction import redact_text
 from framework.services.goal_continuation_reconciliation import reconcile_stale_goal_continuations
 from framework.services.question_answer_follow_up import QUESTION_ANSWER_FOLLOW_UP_OPERATION
+from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.validation import require_non_empty_str
 from framework.workers.base import PollingWorker, TenantWorker
 from framework.workers.batch_capacity import (
@@ -77,10 +79,11 @@ def _positive_float_env(name: str, default: float) -> float:
         return default
     try:
         parsed = float(value)
-    except ValueError:
-        logger.warning(f"Ignoring invalid numeric value for {name}: {value!r}")
-        return default
-    return max(0.1, parsed)
+    except ValueError as exc:
+        raise ValueError(f"{name} must be a finite number greater than or equal to 0.1") from exc
+    if not math.isfinite(parsed) or parsed < 0.1:
+        raise ValueError(f"{name} must be a finite number greater than or equal to 0.1")
+    return parsed
 
 
 def batch_worker_poll_interval_seconds() -> float:
@@ -331,8 +334,14 @@ class BatchJobWorker(PollingWorker):
         try:
             self._reap_finished_tasks()
 
-            await recover_stale_batch_jobs(tenant_id=self.tenant)
+            recovered_batch_jobs = await recover_stale_batch_jobs(tenant_id=self.tenant)
             recovered_jobs = await recover_stale_async_jobs(tenant_id=self.tenant)
+            if recovered_batch_jobs or recovered_jobs:
+                _metrics.increment(
+                    "worker.batch.stale_jobs_recovered",
+                    value=recovered_batch_jobs + recovered_jobs,
+                    tags=tags,
+                )
             if recovered_jobs:
                 logger.warning(
                     "Recovered stale async batch jobs",
@@ -358,6 +367,12 @@ class BatchJobWorker(PollingWorker):
             pending_jobs = await get_pending_jobs(tenant_id=self.tenant, include_request_payload=False)
 
             if pending_jobs:
+                oldest_created_at = min(job["created_at"] for job in pending_jobs)
+                _metrics.histogram(
+                    "worker.batch.oldest_queue_age_ms",
+                    max(0.0, (utc_now_aware() - oldest_created_at).total_seconds() * 1000.0),
+                    tags=tags,
+                )
                 logger.info(f"Found {len(pending_jobs)} pending batch job(s) for tenant '{self.tenant}'")
                 for job in pending_jobs:
                     await self._process_job(job)
