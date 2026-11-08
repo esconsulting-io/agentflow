@@ -190,6 +190,7 @@ _TOOL_ERROR_CATEGORY_BY_TYPE: dict[str, AgentChatErrorCategory] = {
     "INTEGRATION_NOT_CONFIGURED": "tool_configuration",
     "YOUTUBE_API_KEY_MISSING": "tool_configuration",
     "GRAPHQL_AUTH_ERROR": "tool_auth",
+    "MCP_AUTH_REQUIRED": "tool_auth",
     "MCP_REAUTH_REQUIRED": "tool_auth",
     "RATE_LIMITED": "tool_rate_limit",
     "ToolNotFoundError": "tool_unavailable",
@@ -376,7 +377,7 @@ def _category_from_error(
         return _TOOL_ERROR_CATEGORY_BY_TYPE.get(error_type, "tool_failure")
     if transported_error_type and error_type in _TOOL_WRAPPER_ERROR_TYPES:
         return "tool_failure"
-    if transported_error_type and error_type == "ToolNotFoundError":
+    if transported_error_type and error_type in {"ToolNotFoundError", "MCP_AUTH_REQUIRED", "MCP_REAUTH_REQUIRED"}:
         return _TOOL_ERROR_CATEGORY_BY_TYPE[error_type]
     if error_type in {"PersistenceError", "PersistenceFailure"} or "could_not_save" in normalized_message:
         return "persistence_failure"

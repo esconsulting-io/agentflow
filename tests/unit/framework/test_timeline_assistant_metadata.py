@@ -10,17 +10,33 @@ pytestmark = [pytest.mark.unit]
 
 
 @pytest.mark.parametrize(
-    "stored,output",
+    "stored,output,expected",
     [
-        ({"error_message": "Failed"}, {"private_provider_debug": "Unrelated output"}),
+        (
+            {"error_message": "Failed"},
+            {"private_provider_debug": "Unrelated output"},
+            {
+                "error_message": "We couldn't complete your request. Please try again.",
+                "error_category": "internal_error",
+                "error_source": "agentflow",
+                "retryable": True,
+            },
+        ),
         (
             {"error_type": "PermissionDenied", "error_message": "Denied"},
             {"error_type": "MCP_AUTH_REQUIRED", "error_message": "Connect", "details": {"server_id": "other"}},
+            {
+                "error_type": "PermissionDenied",
+                "error_message": "We couldn't complete your request. Please try again.",
+                "error_category": "internal_error",
+                "error_source": "agentflow",
+                "retryable": True,
+            },
         ),
     ],
 )
-def test_error_projection_does_not_promote_unrelated_output_or_conflicting_errors(stored, output):
-    assert timeline_service._execution_error_content(stored, output) == stored
+def test_error_projection_does_not_promote_unrelated_output_or_conflicting_errors(stored, output, expected):
+    assert timeline_service._execution_error_content(stored, output) == expected
 
 
 def test_terminal_outcome_metadata_drops_invalid_persisted_values(monkeypatch: pytest.MonkeyPatch):

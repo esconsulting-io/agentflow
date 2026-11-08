@@ -8,6 +8,10 @@ import pytest
 from app.endpoints.conversations import _build_timeline_from_parts
 from framework.agents.tool_executor import _normalize_terminal_tool_dispatch_outcome
 from framework.database.base import AGENT_REASONING_PART_TYPE, AGENT_TEXT_PART_TYPE, ConversationPartData
+from framework.exceptions import ToolExecutionError
+from framework.models.executable import Event, EventType
+from framework.services.agent_chat_error_classifier import classify_agent_chat_error
+from framework.utils.sse import event_to_public_dict
 
 pytestmark = [pytest.mark.core]
 
@@ -192,13 +196,28 @@ def test_timeline_preserves_executable_auth_details_through_dispatch_persistence
         "reason": "missing_credential" if code == "MCP_AUTH_REQUIRED" else "reauth_required",
         "resume_safe": code == "MCP_AUTH_REQUIRED",
     }
-    result = {
-        "error_type": code,
-        "error_message": "Connect Linear to continue",
+    failure = ToolExecutionError(
+        message="Connect Linear to continue",
+        tool_name="connect_linear",
+        error_type=code,
+        is_retryable=False,
+        inputs={"api_key": "fixture-secret"},
+        details=details,
+    )
+    assert classify_agent_chat_error(exc=failure) == {
         "error_source": "tool",
-        "error_category": "tool_error",
+        "error_category": "tool_auth",
         "retryable": False,
-        "error_info": {"tool_name": "connect_linear", "inputs": {"api_key": "fixture-secret"}, "details": details},
+    }
+    # Cross the real exception serialization boundary without retaining the exception
+    # instance or classification: reload must recover the same actionable tool error.
+    serialized = failure.to_error_info().model_dump(mode="json", exclude_none=True)
+    result = {
+        "error_type": serialized["error_type"],
+        "error_message": serialized["error_message"],
+        "retryable": serialized["retryable"],
+        "request_id": "root",
+        "error_info": {key: serialized[key] for key in ("tool_name", "inputs", "details")},
         "executable": {"name": "connect_linear"},
         "private_provider_debug": "do not project arbitrary output",
     }
@@ -255,10 +274,20 @@ def test_timeline_preserves_executable_auth_details_through_dispatch_persistence
     error = next(event for event in events if event["type"] == "error")
     assert error["call_id"] == "blocked"
     assert error["parent_call_id"] == error["root_call_id"] == "root"
-    expected = {key: value for key, value in result.items() if key not in {"executable", "private_provider_debug"}}
-    expected["error_info"] = {**result["error_info"], "inputs": {"api_key": "[REDACTED]"}}
+    expected = {
+        "error_type": code,
+        "error_message": "Connect Linear to continue",
+        "error_source": "tool",
+        "error_category": "tool_auth",
+        "retryable": False,
+        "request_id": "root",
+        "error_info": {"tool_name": "connect_linear", "details": details},
+    }
     assert error["content"] == expected
-    assert result["error_info"]["inputs"] == {"api_key": "fixture-secret"}
+    live = event_to_public_dict(Event(EventType.ERROR, "blocked", "root", "root", result))
+    assert live["content"] == expected
+    assert result["error_info"]["inputs"] == {"api_key": "[REDACTED]"}
+    assert failure.inputs == {"api_key": "fixture-secret"}
 
 
 def test_timeline_uses_visible_assistant_part_for_message_identity_when_reasoning_arrives_last():
