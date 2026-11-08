@@ -303,6 +303,7 @@ async def _warm_sub_agent_prompt_blocks(
     *,
     eval_environment: str | None,
     is_evaluation: bool = False,
+    user_timezone: str | None = None,
 ) -> None:
     """Warm the prompt-block registry for this agent's sub-agents.
 
@@ -343,6 +344,7 @@ async def _warm_sub_agent_prompt_blocks(
                 db_prompt_blocks=db_prompt_blocks,
                 eval_environment=eval_environment,
                 is_evaluation=is_evaluation,
+                user_timezone=user_timezone,
             )
 
     # ``return_exceptions`` so one sub-agent with a broken prompt-block contract
@@ -367,6 +369,7 @@ async def _build_prompt_block_sources_for_agent(
     eval_environment: str | None = None,
     is_evaluation: bool = False,
     exclude_names: tuple[str, ...] = (),
+    user_timezone: str | None = None,
 ) -> tuple[Any, list[dict[str, Any]]]:
     if getattr(agent, "_db_agent_id", None):
         set_agent_id(agent._db_agent_id)
@@ -390,6 +393,7 @@ async def _build_prompt_block_sources_for_agent(
             "role": agent.role,
             "owner_agent_id": getattr(agent, "_db_agent_id", None),
             "exclude_names": exclude_names,
+            "user_timezone": user_timezone,
         }
         if db_prompt_blocks is not None:
             build_kwargs["db_prompt_blocks"] = db_prompt_blocks
@@ -1596,6 +1600,17 @@ async def _prepare_agent_chat_run(
     preparation_start = time.perf_counter()
     preparation_timings_ms: dict[str, float] = {}
     is_evaluation = eval_environment is not None or origin_type == EXPERIMENT_ORIGIN_TYPE
+    timezone_resolution_started_at = time.perf_counter()
+    settings_service = await get_settings_service()
+    user_timezone = (
+        eval_environment_timezone(eval_environment)
+        if is_evaluation
+        else await settings_service.resolve_user_timezone(
+            current_user.user_id,
+            client_timezone=request.client_timezone,
+            user_settings=user_settings,
+        )
+    )
     model_message = request.message
     conversation_metadata = conversation.metadata if isinstance(getattr(conversation, "metadata", None), dict) else {}
     set_conversation_id(conversation_id)
@@ -1607,6 +1622,8 @@ async def _prepare_agent_chat_run(
         duration_ms = round((time.perf_counter() - started_at) * 1000, 1)
         preparation_timings_ms[name] = duration_ms
         _emit_preparation_timing(name, duration_ms, surface=gather_label)
+
+    record_preparation_timing("resolve_user_timezone", timezone_resolution_started_at)
 
     def log_preparation_progress_failure(name: str, task: asyncio.Task[None]) -> None:
         if task.cancelled():
@@ -1931,6 +1948,7 @@ async def _prepare_agent_chat_run(
             db_prompt_blocks=loaded_db_prompt_blocks,
             eval_environment=eval_environment,
             is_evaluation=is_evaluation,
+            user_timezone=user_timezone,
             # An explicit Bedrock chat can load memory once, at dispatch. Keep
             # the initial snapshot for paths that can resume a provider chain.
             exclude_names=("user_memory",)
@@ -1962,7 +1980,11 @@ async def _prepare_agent_chat_run(
     conversation_recall_body = conversation_recall_task.result() if conversation_recall_task is not None else None
     fire_and_forget(
         _warm_sub_agent_prompt_blocks(
-            agent, all_db_prompt_blocks, eval_environment=eval_environment, is_evaluation=is_evaluation
+            agent,
+            all_db_prompt_blocks,
+            eval_environment=eval_environment,
+            is_evaluation=is_evaluation,
+            user_timezone=user_timezone,
         ),  # type: ignore[arg-type]
         description="sub_agent_prompt_block_warm",
     )
@@ -2046,7 +2068,6 @@ async def _prepare_agent_chat_run(
         has_images=has_images,
     )
     step_start = time.perf_counter()
-    settings_service = await get_settings_service()
     # Remember this turn's client timezone so the user's headless runs, SDK
     # calls, and scheduled jobs — which send none — can resolve one.
     if not is_evaluation:
@@ -2058,15 +2079,7 @@ async def _prepare_agent_chat_run(
     request_context = _build_request_context(
         current_user=current_user,
         user_settings=user_settings,
-        user_timezone=(
-            eval_environment_timezone(eval_environment)
-            if is_evaluation
-            else await settings_service.resolve_user_timezone(
-                current_user.user_id,
-                client_timezone=request.client_timezone,
-                user_settings=user_settings,
-            )
-        ),
+        user_timezone=user_timezone,
         user_profile=user_profile,
         prompt_configs=prompt_configs,
         session_context=request.session_context,

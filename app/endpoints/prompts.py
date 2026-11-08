@@ -958,6 +958,12 @@ async def _preview_system_prompt_for_agent(
         )
         await bind_knowledge_base_scope_authority(http_request, current_user)
         user_settings = await _load_user_settings(current_user.user_id)
+        settings_service = await get_settings_service()
+        user_timezone = await settings_service.resolve_user_timezone(
+            current_user.user_id,
+            client_timezone=request.client_timezone,
+            user_settings=user_settings,
+        )
         request.memory_policy = resolve_memory_policy(
             request.memory_policy,
             agent.config.memory_policy,
@@ -1126,6 +1132,7 @@ async def _preview_system_prompt_for_agent(
                     prompt_config=prompt_config if isinstance(prompt_config, dict) else None,
                     db_prompt_blocks=draft_db_prompt_blocks,
                     exclude_names=_RESOURCE_CATALOG_BLOCK_NAMES if prospective_context_blocks is not None else (),
+                    user_timezone=user_timezone,
                 )
             except ValueError as exc:
                 if not is_saved_prompt_config:
@@ -1243,7 +1250,6 @@ async def _preview_system_prompt_for_agent(
             has_images=has_images,
         )
 
-        settings_service = await get_settings_service()
         settings_service.capture_client_timezone(
             current_user.user_id,
             client_timezone=request.client_timezone,
@@ -1252,11 +1258,7 @@ async def _preview_system_prompt_for_agent(
         request_context = _build_request_context(
             current_user=current_user,
             user_settings=user_settings,
-            user_timezone=await settings_service.resolve_user_timezone(
-                current_user.user_id,
-                client_timezone=request.client_timezone,
-                user_settings=user_settings,
-            ),
+            user_timezone=user_timezone,
             user_profile=user_profile,
             prompt_configs=prompt_configs,
             session_context=request.session_context,

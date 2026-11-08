@@ -354,8 +354,10 @@ class SettingsService:
         before any settings read. Callers that already hold the merged document
         pass it as ``user_settings`` so the stored branch costs no second read.
         """
-        if client_timezone and client_timezone.strip():
-            return client_timezone
+        if client_timezone is not None:
+            validated_timezone = validate_timezone(client_timezone, field_name="client_timezone")
+            if validated_timezone:
+                return validated_timezone
         settings = user_settings if user_settings is not None else await self.get_settings(user_id)
         return settings["personalization"][DETECTED_TIMEZONE_FIELD] or None
 

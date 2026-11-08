@@ -16,6 +16,7 @@ from pydantic import (
     ConfigDict,
     Field,
     StrictBool,
+    StrictStr,
     StringConstraints,
     ValidationError,
     ValidationInfo,
@@ -103,7 +104,7 @@ from framework.models.prompt_chips import (
     PromptChip,
     PromptChipSource,
 )
-from framework.personalization import validate_style, validate_verbosity, validate_voice
+from framework.personalization import validate_style, validate_timezone, validate_verbosity, validate_voice
 from framework.prompts.block_registry import (
     invalidate_tenant_prompt_block_cache,
     validate_prompt_block_name,
@@ -1158,7 +1159,12 @@ def _validate_client_session_context(value: dict[str, Any]) -> dict[str, Any]:
     return value
 
 
+def _validate_client_timezone(value: str) -> str:
+    return validate_timezone(value, field_name="client_timezone")
+
+
 ClientSessionContext = Annotated[dict[str, Any], AfterValidator(_validate_client_session_context)]
+ClientTimezone = Annotated[StrictStr, AfterValidator(_validate_client_timezone)]
 
 
 class BaseAgentRequest(AgentRuntimeOverrides):
@@ -1290,7 +1296,7 @@ class BaseAgentRequest(AgentRuntimeOverrides):
     tool_pre_authorizations: list[ToolPreAuthorization] | None = None
 
     # Client context
-    client_timezone: str | None = None  # IANA timezone, e.g. "America/New_York"
+    client_timezone: ClientTimezone | None = None  # IANA timezone, e.g. "America/New_York"
     session_context: ClientSessionContext | None = None  # Namespaced client context (page, selection, etc.)
 
     # Regenerate marker. When set to a persisted user-message part id, the
@@ -2293,7 +2299,7 @@ class SystemPromptPreviewRequest(BaseModel):
     context_refs: list[dict[str, Any]] | None = None
     model: SupportedModelId | None = None
     image_detail: Literal["low", "high", "auto"] = "auto"
-    client_timezone: str | None = None
+    client_timezone: ClientTimezone | None = None
     session_context: ClientSessionContext | None = None
     memory_policy: MemoryPolicy | None = None
     prompt_blocks: list[InlinePromptBlock] | None = None
@@ -2329,7 +2335,7 @@ class ProspectiveSystemPromptPreviewRequest(AgentPromptPreviewDefinition):
     invocation_mode: AgentInvocationMode
     prompt_config: PromptConfigurationDraft
     message: str | None = Field(default="", max_length=AGENT_REQUEST_MESSAGE_MAX_CHARS)
-    client_timezone: str | None = None
+    client_timezone: ClientTimezone | None = None
 
     @model_validator(mode="after")
     def validate_create_only_mutations(self) -> "ProspectiveSystemPromptPreviewRequest":

@@ -354,7 +354,19 @@ async def test_resolve_user_timezone_is_none_when_nothing_is_known(monkeypatch):
     service, _ = await _timezone_service(monkeypatch)
 
     assert await service.resolve_user_timezone("user-1") is None
-    assert await service.resolve_user_timezone("user-1", client_timezone="   ") is None
+    assert await service.resolve_user_timezone("user-1", client_timezone="") is None
+    with pytest.raises(ValueError, match="valid IANA timezone"):
+        await service.resolve_user_timezone("user-1", client_timezone="   ")
+
+
+@pytest.mark.asyncio
+async def test_resolve_user_timezone_rejects_invalid_request_instead_of_falling_back(monkeypatch):
+    service, database = await _timezone_service(monkeypatch, stored="Europe/Berlin")
+
+    with pytest.raises(ValueError, match="valid IANA timezone"):
+        await service.resolve_user_timezone("user-1", client_timezone="Mars/Olympus_Mons")
+
+    assert database.get_calls == 0
 
 
 @pytest.mark.asyncio

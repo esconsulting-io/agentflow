@@ -1,0 +1,64 @@
+from __future__ import annotations
+
+import pytest
+
+from framework.agents import _prompt_mixin as prompt_mixin_module
+from framework.context.tool_context import clear_context
+from framework.prompts.block_registry import PromptBlockRegistration, PromptBlockRegistry, PromptContext
+from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
+
+pytestmark = [pytest.mark.unit, pytest.mark.fast]
+
+
+@pytest.fixture(autouse=True)
+def _clean_context():
+    clear_context()
+    yield
+    clear_context()
+
+
+@pytest.mark.asyncio
+async def test_runtime_prompt_context_exposes_timezone_and_scopes_cached_output(monkeypatch: pytest.MonkeyPatch):
+    registry = PromptBlockRegistry()
+    observed_timezones: list[str | None] = []
+
+    async def _timezone_block(ctx: PromptContext) -> str:
+        observed_timezones.append(ctx.user_timezone)
+        return ctx.user_timezone or "no timezone"
+
+    registry._register(
+        PromptBlockRegistration(
+            name="timezone_runtime_probe",
+            agents=["TimezoneAgent"],
+            builder=_timezone_block,
+        )
+    )
+    set_full_context_fixture(
+        bearer_token=None,
+        tenant_id="timezone-tenant",
+        user_id=canonical_test_user_id("timezone-user"),
+    )
+
+    async def _no_shared_redis():
+        return None
+
+    monkeypatch.setattr("framework.utils.redis_pool.get_shared_redis", _no_shared_redis)
+    monkeypatch.setattr(prompt_mixin_module, "prompt_block_registry", registry)
+
+    async def build_for_timezone(timezone: str) -> dict[str, str]:
+        return await prompt_mixin_module._build_prompt_blocks_for_request(
+            "TimezoneAgent",
+            names=["timezone_runtime_probe"],
+            metadata_overrides={},
+            eval_environment=None,
+            user_timezone=timezone,
+        )
+
+    new_york = await build_for_timezone("America/New_York")
+    berlin = await build_for_timezone("Europe/Berlin")
+    cached_new_york = await build_for_timezone("America/New_York")
+
+    assert "America/New_York" in new_york["timezone_runtime_probe"]
+    assert "Europe/Berlin" in berlin["timezone_runtime_probe"]
+    assert cached_new_york == new_york
+    assert observed_timezones == ["America/New_York", "Europe/Berlin"]

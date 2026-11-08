@@ -93,9 +93,10 @@ class PromptContext:
     personalization: dict[str, Any] | None = None
     memory_policy: dict[str, Any] | None = None
     available_tool_names: frozenset[str] | None = None
+    user_timezone: str | None = None
 
     @classmethod
-    def current(cls, *, agent_name: str) -> PromptContext:
+    def current(cls, *, agent_name: str, user_timezone: str | None = None) -> PromptContext:
         from framework.context.tool_context import (
             get_agent_id,
             get_memory_policy,
@@ -110,6 +111,7 @@ class PromptContext:
             tenant_id=get_tenant_id(),
             user_id=get_user_id(),
             agent_id=get_agent_id(),
+            user_timezone=user_timezone,
             personalization=get_personalization(),
             memory_policy=get_memory_policy(),
             available_tool_names=get_tools(),
@@ -517,6 +519,7 @@ class PromptBlockCacheKey:
     block_name: str
     scope_key: str | None = None
     evaluation_scope: tuple[bool, str | None] = (False, None)
+    user_timezone: str | None = None
 
 
 class PromptBlockRegistry:
@@ -909,7 +912,11 @@ class PromptBlockRegistry:
                 self._cache.pop(key, None)
 
     @staticmethod
-    def _cache_key(reg: PromptBlockRegistration, agent_name: str) -> PromptBlockCacheKey | None:
+    def _cache_key(
+        reg: PromptBlockRegistration,
+        agent_name: str,
+        user_timezone: str | None,
+    ) -> PromptBlockCacheKey | None:
         from framework.context.tool_context import get_tenant_id, get_user_id
         from framework.evals.context import active_prompt_eval_environment, evaluation_prompt_active
 
@@ -931,6 +938,7 @@ class PromptBlockRegistry:
             user_id=cache_user_id,
             agent_name=cache_agent_name,
             block_name=reg.name,
+            user_timezone=(user_timezone if _builder_takes_prompt_context(reg.builder) else None),
             scope_key=extra or None,
             evaluation_scope=(evaluation_prompt_active(), active_prompt_eval_environment()),
         )
@@ -958,6 +966,7 @@ class PromptBlockRegistry:
         cache_key: PromptBlockCacheKey,
         reg: PromptBlockRegistration,
         agent_name: str,
+        user_timezone: str | None,
     ) -> None:
         if cache_key in self._refresh_tasks:
             return
@@ -966,7 +975,7 @@ class PromptBlockRegistry:
             current_task = asyncio.current_task()
             try:
                 try:
-                    result = await self._run_builder_timed(reg, agent_name)
+                    result = await self._run_builder_timed(reg, agent_name, user_timezone)
                 except SkipPromptBlockCache:
                     return
                 except PromptBlockEmpty:
@@ -1010,6 +1019,7 @@ class PromptBlockRegistry:
         *,
         names: list[str] | None = None,
         metadata_overrides: dict[str, dict[str, Any]] | None = None,
+        user_timezone: str | None = None,
         raise_on_error: bool = False,
     ) -> dict[str, str]:
         """Build the agent's dynamic prompt blocks, running builders in parallel.
@@ -1064,7 +1074,7 @@ class PromptBlockRegistry:
             effective_mode = _resolve_registration_placement(reg, override).mode
             if reg.no_cache or effective_mode == "real_time":
                 continue
-            cache_key = self._cache_key(reg, agent_name)
+            cache_key = self._cache_key(reg, agent_name, user_timezone)
             if cache_key is None:
                 cache_keys[reg.name] = None
                 continue
@@ -1119,6 +1129,7 @@ class PromptBlockRegistry:
                             cache_key=cache_key,
                             reg=reg,
                             agent_name=agent_name,
+                            user_timezone=user_timezone,
                         )
                         self._emit_cache_metric("stale", reg.name)
                         if content:
@@ -1137,7 +1148,7 @@ class PromptBlockRegistry:
             }
 
         built = await asyncio.gather(
-            *(self._run_builder_with_timeout(reg, agent_name) for reg, _override in to_build),
+            *(self._run_builder_with_timeout(reg, agent_name, user_timezone) for reg, _override in to_build),
             return_exceptions=True,
         )
 
@@ -1204,9 +1215,10 @@ class PromptBlockRegistry:
     async def _run_builder_with_timeout(
         reg: PromptBlockRegistration,
         agent_name: str,
+        user_timezone: str | None,
     ) -> tuple[str | None, float]:
         return await asyncio.wait_for(
-            PromptBlockRegistry._run_builder_timed(reg, agent_name),
+            PromptBlockRegistry._run_builder_timed(reg, agent_name, user_timezone),
             timeout=_PROMPT_BLOCK_BUILDER_TIMEOUT_SECONDS,
         )
 
@@ -1214,13 +1226,16 @@ class PromptBlockRegistry:
     async def _run_builder_timed(
         reg: PromptBlockRegistration,
         agent_name: str,
+        user_timezone: str | None,
     ) -> tuple[str | None, float]:
         assert reg.builder is not None
         start = time.perf_counter()
         try:
             with prompt_block_name_context(reg.name), prompt_database_reads():
                 if _builder_takes_prompt_context(reg.builder):
-                    content = await reg.builder(PromptContext.current(agent_name=agent_name))
+                    content = await reg.builder(
+                        PromptContext.current(agent_name=agent_name, user_timezone=user_timezone)
+                    )
                 elif _builder_takes_agent_name(reg.builder):
                     content = await reg.builder(agent_name)
                 else:

@@ -116,6 +116,7 @@ async def _build_prompt_blocks_for_request(
     is_evaluation: bool = False,
     raise_on_error: bool = False,
     memory_policy: Mapping[str, Any] | None = None,
+    user_timezone: str | None = None,
 ) -> dict[str, str]:
     from framework.context.tool_context import get_memory_policy, set_memory_policy
     from framework.evals.context import eval_environment_prompt_catalog_scope
@@ -129,6 +130,7 @@ async def _build_prompt_blocks_for_request(
                 agent_name,
                 names=names,
                 metadata_overrides=metadata_overrides,
+                user_timezone=user_timezone,
                 raise_on_error=raise_on_error,
             )
         finally:
@@ -527,6 +529,7 @@ class PromptMixin:
                     is_evaluation=request_context.origin_type == "experiment",
                     raise_on_error=True,
                     memory_policy=request_context.memory_policy,
+                    user_timezone=request_context.user_timezone,
                 )
         except PromptBlockEmpty:
             rendered = {}
@@ -745,6 +748,7 @@ class PromptMixin:
                     eval_environment=ctx.eval_environment,
                     is_evaluation=ctx.origin_type == "experiment",
                     memory_policy=ctx.memory_policy,
+                    user_timezone=ctx.user_timezone,
                 )
                 if self.role == ExecutionType.SUB_AGENT:
                     try:

@@ -563,21 +563,34 @@ async def test_direct_custom_agent_chat_uses_own_instructions_and_injects_disclo
     from app.endpoints import execution as exec_mod
     from framework.agents.sub_agent import SubAgent
     from framework.models.executable import ExecutionContext
-    from framework.prompts.block_registry import PromptBlockRegistration, prompt_block_registry
+    from framework.prompts.block_registry import PromptBlockRegistration, PromptContext, prompt_block_registry
 
     agent = SubAgent(name="TestAgent", llm_service=object())
     agent._db_agent_id = str(uuid4())
+    monkeypatch.setattr(agent, "bind_runtime_artifact_types", AsyncMock())
     build_request_context = prep_mod._build_request_context
     _stub_auth_and_conversation(monkeypatch, exec_mod, agent)
     monkeypatch.setattr(prep_mod, "_build_request_context", build_request_context)
+    settings_service = await prep_mod.get_settings_service()
+    monkeypatch.setattr(settings_service, "capture_client_timezone", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(prep_mod, "get_settings_service", AsyncMock(return_value=settings_service))
     set_full_context_fixture(bearer_token=None, tenant_id="syncly", user_id=TEST_USER.user_id)
 
     async def disclosure():
         return "<qa_disclosure>Current assigned resources</qa_disclosure>"
 
+    observed_timezones: list[str | None] = []
+
+    async def timezone_context(context: PromptContext) -> str:
+        observed_timezones.append(context.user_timezone)
+        return f"<request_timezone>{context.user_timezone}</request_timezone>"
+
     monkeypatch.setattr(prompt_block_registry, "_blocks", {})
     prompt_block_registry._register(
         PromptBlockRegistration(name="qa_disclosure", builder=disclosure, configurable=True, no_cache=True)
+    )
+    prompt_block_registry._register(
+        PromptBlockRegistration(name="timezone_context", builder=timezone_context, configurable=True, no_cache=True)
     )
     rows = [
         {
@@ -606,14 +619,19 @@ async def test_direct_custom_agent_chat_uses_own_instructions_and_injects_disclo
     monkeypatch.setattr(
         prep_mod,
         "_load_prompt_configs",
-        AsyncMock(return_value={agent._db_agent_id: {"block_ids": ["instructions", "qa_disclosure"]}}),
+        AsyncMock(
+            return_value={agent._db_agent_id: {"block_ids": ["instructions", "qa_disclosure", "timezone_context"]}}
+        ),
     )
     monkeypatch.setattr(
         prep_mod, "_rebuild_chat_history_for_request", AsyncMock(return_value=([], None, "agent_chat", False, None))
     )
     prepared = await prep_mod._prepare_agent_chat_run(
         request=exec_mod.BaseAgentRequest(
-            message="Check current settings", message_id="message_prompt_ownership", stream=False
+            message="Check current settings",
+            message_id="message_prompt_ownership",
+            stream=False,
+            client_timezone="Asia/Tokyo",
         ),
         current_user=TEST_USER,
         agent=agent,
@@ -637,6 +655,8 @@ async def test_direct_custom_agent_chat_uses_own_instructions_and_injects_disclo
     assert "Own instructions" in system
     assert "Other agent instructions" not in system
     assert system.count("<qa_disclosure>") == 1
+    assert "<request_timezone>Asia/Tokyo</request_timezone>" in system
+    assert observed_timezones == ["Asia/Tokyo"]
 
 
 @pytest.mark.asyncio

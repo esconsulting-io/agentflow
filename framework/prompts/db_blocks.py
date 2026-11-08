@@ -317,6 +317,7 @@ async def build_registered_prompt_blocks(
     exclude_names: tuple[str, ...] = (),
     prompt_config: dict[str, Any] | None = None,
     db_prompt_blocks: list[dict[str, Any]] | None = None,
+    user_timezone: str | None = None,
 ) -> tuple[dict[str, str], list[dict[str, Any]]]:
     """Build local dynamic blocks using DB metadata overrides plus DB static rows."""
     if db_prompt_blocks is None:
@@ -366,6 +367,7 @@ async def build_registered_prompt_blocks(
         agent_name,
         names=names,
         metadata_overrides=metadata_overrides,
+        user_timezone=user_timezone,
     )
     return context_blocks, agent_db_prompt_blocks
 
