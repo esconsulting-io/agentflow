@@ -2852,7 +2852,7 @@ async def test_non_stream_completion_cost_uses_effective_service_tier_for_unsupp
     """Audit data must reflect the tier actually sent to the provider."""
     # Pin the cache TTL so the cache_write_ttl assertion is deterministic
     # regardless of ambient env (the default is 5m as of #509).
-    monkeypatch.setenv("ANTHROPIC_CACHE_TTL", "1h")
+    monkeypatch.setenv("ANTHROPIC_SYSTEM_PROMPT_CACHE_TTL", "1h")
     fake_response = SimpleNamespace(
         choices=[SimpleNamespace(message=SimpleNamespace(content="hi", tool_calls=None))],
         usage=SimpleNamespace(

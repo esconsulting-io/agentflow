@@ -82,7 +82,7 @@ def _short_ttl(monkeypatch):
     """Pin short-TTL marker so assertions on ``{"type": "ephemeral"}`` stay
     deterministic regardless of the project-wide default flipping.
     """
-    monkeypatch.setenv("ANTHROPIC_CACHE_TTL", "5m")
+    monkeypatch.setenv("ANTHROPIC_SYSTEM_PROMPT_CACHE_TTL", "5m")
     yield
 
 

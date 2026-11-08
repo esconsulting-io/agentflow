@@ -582,12 +582,13 @@ def render_report(results: list[dict[str, Any]], checks: dict[str, Any], stamp_c
     add("")
     add(f"- {TURNS} user turns per conversation; input cost only (output tokens are identical in both worlds).")
     add(
-        f"- Static tools+system prefix: {STATIC_PREFIX_TOKENS:,} tokens, written once at the shipped `1h` TTL "
-        "(`_DEFAULT_STATIC_ANTHROPIC_CACHE_TTL`). A1 measured the real prefix at 10,325 tokens for a "
+        f"- Static tools+system prefix: {STATIC_PREFIX_TOKENS:,} tokens, "
+        "written once at the historical experiment's `1h` TTL "
+        "(current system/tools default is `5m`). A1 measured the real prefix at 10,325 tokens for a "
         "45,918-char system prompt plus 3 tool schemas."
     )
     add(
-        "- History breakpoints use the shipped `5m` TTL (`_DEFAULT_HISTORY_ANTHROPIC_CACHE_TTL`), priced at the "
+        "- History breakpoints use the experiment's `5m` TTL (`_DEFAULT_HISTORY_ANTHROPIC_CACHE_TTL`), priced at the "
         "registry `cache_write` rate."
     )
     add(

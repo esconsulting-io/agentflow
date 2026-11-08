@@ -829,8 +829,8 @@ async def main() -> int:
             "env": {
                 "ANTHROPIC_PRIOR_TURN_CACHE": os.environ.get("ANTHROPIC_PRIOR_TURN_CACHE"),
                 "ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS": os.environ.get("ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS"),
-                "ANTHROPIC_CACHE_TTL": os.environ.get("ANTHROPIC_CACHE_TTL"),
-                "ANTHROPIC_HISTORY_CACHE_TTL": os.environ.get("ANTHROPIC_HISTORY_CACHE_TTL"),
+                "ANTHROPIC_SYSTEM_PROMPT_CACHE_TTL": os.environ.get("ANTHROPIC_SYSTEM_PROMPT_CACHE_TTL"),
+                "ANTHROPIC_CONVERSATION_HISTORY_CACHE_TTL": os.environ.get("ANTHROPIC_CONVERSATION_HISTORY_CACHE_TTL"),
             },
         },
         "arms": {

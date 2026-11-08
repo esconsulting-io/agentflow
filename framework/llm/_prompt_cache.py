@@ -18,8 +18,8 @@ stays focused on dispatch/streaming/accounting:
   ``_openai_prompt_cache_retention`` selects explicit retention on supported models
   from ``OPENAI_PROMPT_CACHE_RETENTION`` (24h by default).
 - **TTL.** ``resolve_anthropic_cache_ttls`` resolves both breakpoint classes'
-  5m vs 1h TTLs once per dispatch, from ``ANTHROPIC_CACHE_TTL`` /
-  ``ANTHROPIC_HISTORY_CACHE_TTL`` and the catalog's published Bedrock TTLs;
+  5m vs 1h TTLs once per dispatch, from ``ANTHROPIC_SYSTEM_PROMPT_CACHE_TTL`` /
+  ``ANTHROPIC_CONVERSATION_HISTORY_CACHE_TTL`` and the catalog's published Bedrock TTLs;
   ``_cache_control_marker`` then builds markers from that fixed pair, so no
   part of one request can be marked with a TTL another part disagrees with.
 - **Cost pricing.** ``_cache_write_quantities_for_pricing`` returns exact
@@ -156,23 +156,14 @@ def _emit_anthropic_cache_metric(
             )
 
 
-# Anthropic prompt-cache TTL defaults by breakpoint:
-#
-# * stable, tenant-shareable prefixes (system prompt and tool schemas) default
-#   to 1h so interactive pauses longer than 5 minutes still reuse the expensive
-#   static prefill;
-# * sliding conversation-history breakpoints default to 5m because their write
-#   position churns per conversation turn and is rarely tenant-shareable.
-#
-# ANTHROPIC_CACHE_TTL remains a static-prefix deployment override for
-# experiments/rollback. ANTHROPIC_HISTORY_CACHE_TTL exists only for explicit
-# history-breakpoint experiments; the legacy env no longer lengthens the
-# sliding breakpoints by accident.
+# Both breakpoint classes default to 5m to limit cache-write costs for short
+# interactive sessions. System prompts/tool schemas and conversation history
+# retain independent overrides for workloads that benefit from longer reuse.
 _VALID_ANTHROPIC_CACHE_TTLS: frozenset[str] = frozenset({"5m", "1h"})
-_DEFAULT_STATIC_ANTHROPIC_CACHE_TTL = "1h"
+_DEFAULT_STATIC_ANTHROPIC_CACHE_TTL = "5m"
 _DEFAULT_HISTORY_ANTHROPIC_CACHE_TTL = "5m"
-_STATIC_ANTHROPIC_CACHE_TTL_ENV = "ANTHROPIC_CACHE_TTL"
-_HISTORY_ANTHROPIC_CACHE_TTL_ENV = "ANTHROPIC_HISTORY_CACHE_TTL"
+_STATIC_ANTHROPIC_CACHE_TTL_ENV = "ANTHROPIC_SYSTEM_PROMPT_CACHE_TTL"
+_HISTORY_ANTHROPIC_CACHE_TTL_ENV = "ANTHROPIC_CONVERSATION_HISTORY_CACHE_TTL"
 
 
 def _effective_anthropic_cache_ttl(
@@ -182,9 +173,9 @@ def _effective_anthropic_cache_ttl(
 ) -> str:
     """Return the Anthropic prompt-cache TTL AgentFlow will send.
 
-    Defaults to the caller's breakpoint class when unset: 1h for stable
-    system/tools prefixes, 5m for sliding history breakpoints. A set-but-
-    unrecognized value fails loud rather than silently reverting, so an ops
+    Defaults to 5m for both stable system/tools prefixes and sliding history
+    breakpoints when unset. An unrecognized value fails loud rather than
+    silently reverting, so an ops
     typo can't quietly change cache cost — matching the sibling
     ``_prior_turn_cache_min_turns``.
     """
@@ -222,8 +213,8 @@ class AnthropicCacheTtls:
     prompt and tool definitions, ``history`` covers prior conversation turns.
 
     Both are resolved a single time, at the dispatch boundary, because both
-    depend on mutable process state — the ``ANTHROPIC_CACHE_TTL`` /
-    ``ANTHROPIC_HISTORY_CACHE_TTL`` environment variables and the model
+    depend on mutable process state — the ``ANTHROPIC_SYSTEM_PROMPT_CACHE_TTL`` /
+    ``ANTHROPIC_CONVERSATION_HISTORY_CACHE_TTL`` environment variables and the model
     catalog's published Bedrock TTLs. Resolving per content part let a catalog
     refresh or an env rotation land between two parts of the same request, so
     one request could emit 5m markers on some blocks and 1h on others while
@@ -258,10 +249,16 @@ def resolve_anthropic_cache_ttls(model_name: str | None) -> AnthropicCacheTtls:
         if isinstance(model_name, str) and _is_openrouter_claude_model(model_name)
         else _DEFAULT_STATIC_ANTHROPIC_CACHE_TTL
     )
-    return AnthropicCacheTtls(
+    ttls = AnthropicCacheTtls(
         static=_resolve_cache_ttl(model_name, static_default, _STATIC_ANTHROPIC_CACHE_TTL_ENV),
         history=_resolve_cache_ttl(model_name, _DEFAULT_HISTORY_ANTHROPIC_CACHE_TTL, _HISTORY_ANTHROPIC_CACHE_TTL_ENV),
     )
+    if ttls.static == "5m" and ttls.history == "1h":
+        raise ValueError(
+            f"{_HISTORY_ANTHROPIC_CACHE_TTL_ENV}='1h' requires {_STATIC_ANTHROPIC_CACHE_TTL_ENV}='1h': "
+            "longer-lived cache checkpoints must precede shorter-lived checkpoints"
+        )
+    return ttls
 
 
 def _cache_control_marker(ttl: str) -> dict[str, Any]:
@@ -970,7 +967,7 @@ def _apply_anthropic_prompt_cache(
 # ``_TOOLS_TO_RESPONSES_CACHE`` — strong ``tools_ref`` in the value keeps
 # the key alive, ``is tools`` check on hit guards against id recycling.
 # The cache_control marker (5m vs 1h ephemeral) is folded into the key as
-# a tuple so a mid-process TTL rotation (``ANTHROPIC_CACHE_TTL`` env flip)
+# a tuple so a mid-process TTL rotation (``ANTHROPIC_SYSTEM_PROMPT_CACHE_TTL`` env flip)
 # misses this cache and rebuilds — the whole point of making
 # ``_cache_control_marker`` read env every call. Model name is NOT in the
 # key because the output is byte-identical across Anthropic models.

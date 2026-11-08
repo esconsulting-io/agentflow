@@ -1,9 +1,8 @@
 """Unit tests for the Anthropic cache TTL config.
 
-The ``ANTHROPIC_CACHE_TTL`` environment variable controls which
-ephemeral-cache TTL the Anthropic breakpoints use. Unset defaults are
-breakpoint-specific: stable system/tool prefixes use 1h, while sliding history
-breakpoints use 5m. A set-but-unrecognized value fails loud (``ValueError``).
+The system-prompt and conversation-history environment variables independently
+control ephemeral-cache TTLs. Both default to 5m. A set-but-unrecognized value
+fails loud (``ValueError``).
 These tests exercise the marker-building helper, the effective-TTL resolver,
 the cost-accounting hook, and integration with the cache-marker application
 helpers so the defaults cannot accidentally regress.
@@ -32,8 +31,8 @@ pytestmark = pytest.mark.unit
 @pytest.fixture()
 def _clear_ttl_env(monkeypatch):
     """Ensure no inherited env var pollutes the default-case tests."""
-    monkeypatch.delenv("ANTHROPIC_CACHE_TTL", raising=False)
-    monkeypatch.delenv("ANTHROPIC_HISTORY_CACHE_TTL", raising=False)
+    monkeypatch.delenv("ANTHROPIC_SYSTEM_PROMPT_CACHE_TTL", raising=False)
+    monkeypatch.delenv("ANTHROPIC_CONVERSATION_HISTORY_CACHE_TTL", raising=False)
     yield
 
 
@@ -44,8 +43,8 @@ def _clear_ttl_env(monkeypatch):
 
 def test_effective_ttl_uses_breakpoint_default_when_unset(_clear_ttl_env):
     cases = [
-        ({}, "1h"),
-        ({"default_ttl": "5m", "env_var": "ANTHROPIC_HISTORY_CACHE_TTL"}, "5m"),
+        ({}, "5m"),
+        ({"default_ttl": "5m", "env_var": "ANTHROPIC_CONVERSATION_HISTORY_CACHE_TTL"}, "5m"),
     ]
     for kwargs, expected in cases:
         assert _effective_anthropic_cache_ttl(**kwargs) == expected, f"unexpected default for {kwargs!r}"
@@ -53,14 +52,14 @@ def test_effective_ttl_uses_breakpoint_default_when_unset(_clear_ttl_env):
 
 def test_effective_ttl_accepts_supported_explicit_values(monkeypatch):
     for configured_ttl in ("1h", "5m"):
-        monkeypatch.setenv("ANTHROPIC_CACHE_TTL", configured_ttl)
+        monkeypatch.setenv("ANTHROPIC_SYSTEM_PROMPT_CACHE_TTL", configured_ttl)
         assert _effective_anthropic_cache_ttl() == configured_ttl
 
 
 def test_effective_ttl_invalid_raises(monkeypatch):
     # A set-but-unrecognized value fails loud, like _prior_turn_cache_min_turns.
-    monkeypatch.setenv("ANTHROPIC_CACHE_TTL", "1d")
-    with pytest.raises(ValueError, match="ANTHROPIC_CACHE_TTL"):
+    monkeypatch.setenv("ANTHROPIC_SYSTEM_PROMPT_CACHE_TTL", "1d")
+    with pytest.raises(ValueError, match="ANTHROPIC_SYSTEM_PROMPT_CACHE_TTL"):
         _effective_anthropic_cache_ttl()
 
 
@@ -78,11 +77,11 @@ def test_cache_control_marker_renders_an_already_resolved_ttl():
 def test_resolve_cache_ttls_reads_env_once_per_breakpoint_class(_clear_ttl_env, monkeypatch):
     """Both classes resolve together, from their own env var and default."""
     assert resolve_anthropic_cache_ttls("anthropic/claude-sonnet-4-5-20250929") == AnthropicCacheTtls(
-        static="1h", history="5m"
+        static="5m", history="5m"
     )
 
-    monkeypatch.setenv("ANTHROPIC_CACHE_TTL", "  1H  ")
-    monkeypatch.setenv("ANTHROPIC_HISTORY_CACHE_TTL", "1h")
+    monkeypatch.setenv("ANTHROPIC_SYSTEM_PROMPT_CACHE_TTL", "  1H  ")
+    monkeypatch.setenv("ANTHROPIC_CONVERSATION_HISTORY_CACHE_TTL", "1h")
     assert resolve_anthropic_cache_ttls("anthropic/claude-sonnet-4-5-20250929") == AnthropicCacheTtls(
         static="1h", history="1h"
     )
@@ -90,15 +89,28 @@ def test_resolve_cache_ttls_reads_env_once_per_breakpoint_class(_clear_ttl_env, 
 
 def test_resolve_cache_ttls_is_inert_for_a_model_that_never_marks(_clear_ttl_env, monkeypatch):
     """A non-caching model emits no marker, so its TTL must not fail a request."""
-    monkeypatch.setenv("ANTHROPIC_CACHE_TTL", "1h")
+    monkeypatch.setenv("ANTHROPIC_SYSTEM_PROMPT_CACHE_TTL", "1h")
 
-    assert resolve_anthropic_cache_ttls("openai/gpt-5.4") == AnthropicCacheTtls(static="1h", history="5m")
+    assert resolve_anthropic_cache_ttls("openai/gpt-5.4") == AnthropicCacheTtls(static="5m", history="5m")
 
 
 def test_resolve_cache_ttls_invalid_raises(monkeypatch):
-    monkeypatch.setenv("ANTHROPIC_CACHE_TTL", "1d")
-    with pytest.raises(ValueError, match="ANTHROPIC_CACHE_TTL"):
-        resolve_anthropic_cache_ttls("anthropic/claude-sonnet-4-5-20250929")
+    cases = [
+        ({"ANTHROPIC_SYSTEM_PROMPT_CACHE_TTL": "1d"}, "ANTHROPIC_SYSTEM_PROMPT_CACHE_TTL"),
+        ({"ANTHROPIC_CONVERSATION_HISTORY_CACHE_TTL": "1d"}, "ANTHROPIC_CONVERSATION_HISTORY_CACHE_TTL"),
+        (
+            {"ANTHROPIC_SYSTEM_PROMPT_CACHE_TTL": "5m", "ANTHROPIC_CONVERSATION_HISTORY_CACHE_TTL": "1h"},
+            "longer-lived cache checkpoints must precede shorter-lived checkpoints",
+        ),
+    ]
+    for environment, error in cases:
+        with monkeypatch.context() as patch:
+            patch.delenv("ANTHROPIC_SYSTEM_PROMPT_CACHE_TTL", raising=False)
+            patch.delenv("ANTHROPIC_CONVERSATION_HISTORY_CACHE_TTL", raising=False)
+            for name, value in environment.items():
+                patch.setenv(name, value)
+            with pytest.raises(ValueError, match=error):
+                resolve_anthropic_cache_ttls("anthropic/claude-sonnet-4-5-20250929")
 
 
 # ---------------------------------------------------------------------------
@@ -242,16 +254,19 @@ def test_mark_content_parts_handles_string_and_list_shapes():
 
 
 def test_apply_prompt_cache_uses_current_static_ttl(_clear_ttl_env, monkeypatch):
+    # Retired names must not override the new default or explicit setting.
+    monkeypatch.setenv("ANTHROPIC_CACHE_TTL", "1h")
+    monkeypatch.setenv("ANTHROPIC_HISTORY_CACHE_TTL", "1h")
     cases = [
-        (None, {"type": "ephemeral", "ttl": "1h"}),
+        (None, {"type": "ephemeral"}),
         ("1h", {"type": "ephemeral", "ttl": "1h"}),
         ("5m", {"type": "ephemeral"}),
     ]
     for configured_ttl, expected in cases:
         if configured_ttl is None:
-            monkeypatch.delenv("ANTHROPIC_CACHE_TTL", raising=False)
+            monkeypatch.delenv("ANTHROPIC_SYSTEM_PROMPT_CACHE_TTL", raising=False)
         else:
-            monkeypatch.setenv("ANTHROPIC_CACHE_TTL", configured_ttl)
+            monkeypatch.setenv("ANTHROPIC_SYSTEM_PROMPT_CACHE_TTL", configured_ttl)
         messages = [{"role": "system", "content": "stable system prompt"}]
         result = _apply_anthropic_prompt_cache(
             messages,
@@ -274,11 +289,11 @@ def test_bedrock_static_cache_defaults_to_its_model_specific_5m_ttl(_clear_ttl_e
 
 
 def test_bedrock_rejects_explicit_1h_when_model_supports_only_5m(_clear_ttl_env, monkeypatch):
-    monkeypatch.setenv("ANTHROPIC_CACHE_TTL", "1h")
+    monkeypatch.setenv("ANTHROPIC_SYSTEM_PROMPT_CACHE_TTL", "1h")
 
     # The rejection now lands at the dispatch boundary, before any marker is
     # built, which is the point of resolving once per request.
-    with pytest.raises(ValueError, match="does not support configured ANTHROPIC_CACHE_TTL='1h'"):
+    with pytest.raises(ValueError, match="does not support configured ANTHROPIC_SYSTEM_PROMPT_CACHE_TTL='1h'"):
         resolve_anthropic_cache_ttls("bedrock/anthropic.claude-sonnet-4-20250514-v1:0")
 
 
@@ -291,7 +306,7 @@ def test_apply_tool_cache_default_ttl(_clear_ttl_env):
         ttls=resolve_anthropic_cache_ttls("anthropic/claude-sonnet-4-5-20250929"),
     )
 
-    assert result[-1]["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
+    assert result[-1]["cache_control"] == {"type": "ephemeral"}
 
 
 def test_apply_history_cache_uses_independent_history_ttl(_clear_ttl_env, monkeypatch):
@@ -299,12 +314,15 @@ def test_apply_history_cache_uses_independent_history_ttl(_clear_ttl_env, monkey
     monkeypatch.setenv("ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS", "1")
     cases = [
         ({}, {"type": "ephemeral"}),
-        ({"ANTHROPIC_CACHE_TTL": "1h"}, {"type": "ephemeral"}),
-        ({"ANTHROPIC_HISTORY_CACHE_TTL": "1h"}, {"type": "ephemeral", "ttl": "1h"}),
+        ({"ANTHROPIC_SYSTEM_PROMPT_CACHE_TTL": "1h"}, {"type": "ephemeral"}),
+        (
+            {"ANTHROPIC_SYSTEM_PROMPT_CACHE_TTL": "1h", "ANTHROPIC_CONVERSATION_HISTORY_CACHE_TTL": "1h"},
+            {"type": "ephemeral", "ttl": "1h"},
+        ),
     ]
     for environment, expected in cases:
-        monkeypatch.delenv("ANTHROPIC_CACHE_TTL", raising=False)
-        monkeypatch.delenv("ANTHROPIC_HISTORY_CACHE_TTL", raising=False)
+        monkeypatch.delenv("ANTHROPIC_SYSTEM_PROMPT_CACHE_TTL", raising=False)
+        monkeypatch.delenv("ANTHROPIC_CONVERSATION_HISTORY_CACHE_TTL", raising=False)
         for name, value in environment.items():
             monkeypatch.setenv(name, value)
         messages = [
@@ -330,7 +348,7 @@ def test_apply_prompt_cache_env_change_picked_up_between_requests(monkeypatch):
     settlement prices.
     """
     model = "anthropic/claude-sonnet-4-5-20250929"
-    monkeypatch.setenv("ANTHROPIC_CACHE_TTL", "1h")
+    monkeypatch.setenv("ANTHROPIC_SYSTEM_PROMPT_CACHE_TTL", "1h")
     result_a = _apply_anthropic_prompt_cache(
         [{"role": "system", "content": "stable"}],
         model,
@@ -338,7 +356,7 @@ def test_apply_prompt_cache_env_change_picked_up_between_requests(monkeypatch):
     )
     assert result_a[0]["content"][0]["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
 
-    monkeypatch.setenv("ANTHROPIC_CACHE_TTL", "5m")
+    monkeypatch.setenv("ANTHROPIC_SYSTEM_PROMPT_CACHE_TTL", "5m")
     result_b = _apply_anthropic_prompt_cache(
         [{"role": "system", "content": "stable"}],
         model,
@@ -350,7 +368,7 @@ def test_apply_prompt_cache_env_change_picked_up_between_requests(monkeypatch):
 def test_one_request_marks_every_part_with_the_same_ttl(monkeypatch):
     """The volatility this fix closes: env moving mid-request must not split a request."""
     model = "anthropic/claude-sonnet-4-5-20250929"
-    monkeypatch.setenv("ANTHROPIC_CACHE_TTL", "1h")
+    monkeypatch.setenv("ANTHROPIC_SYSTEM_PROMPT_CACHE_TTL", "1h")
     ttls = resolve_anthropic_cache_ttls(model)
 
     messages = _apply_anthropic_prompt_cache(
@@ -359,7 +377,7 @@ def test_one_request_marks_every_part_with_the_same_ttl(monkeypatch):
         ttls=ttls,
     )
     # The catalog/env move after the boundary resolved, mid-request.
-    monkeypatch.setenv("ANTHROPIC_CACHE_TTL", "5m")
+    monkeypatch.setenv("ANTHROPIC_SYSTEM_PROMPT_CACHE_TTL", "5m")
     tools = _apply_anthropic_tool_cache(
         [{"type": "function", "name": "search", "parameters": {"type": "object", "properties": {}}}],
         model,
@@ -372,7 +390,7 @@ def test_one_request_marks_every_part_with_the_same_ttl(monkeypatch):
 
 def test_apply_prompt_cache_noop_for_openai_regardless_of_ttl(monkeypatch):
     """TTL config only affects Anthropic — OpenAI calls still short-circuit."""
-    monkeypatch.setenv("ANTHROPIC_CACHE_TTL", "1h")
+    monkeypatch.setenv("ANTHROPIC_SYSTEM_PROMPT_CACHE_TTL", "1h")
     messages = [{"role": "system", "content": "stable"}]
     result = _apply_anthropic_prompt_cache(
         messages, "openai/gpt-5.4", ttls=resolve_anthropic_cache_ttls("openai/gpt-5.4")

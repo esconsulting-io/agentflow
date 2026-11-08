@@ -52,7 +52,7 @@ def _short_ttl(monkeypatch):
     project-wide default flips. These tests assert the marker shape
     (``{"type": "ephemeral"}``) — pinning 5m keeps that stable.
     """
-    monkeypatch.setenv("ANTHROPIC_CACHE_TTL", "5m")
+    monkeypatch.setenv("ANTHROPIC_SYSTEM_PROMPT_CACHE_TTL", "5m")
     yield
 
 

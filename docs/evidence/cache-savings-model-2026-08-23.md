@@ -14,8 +14,8 @@ The 1h column is not a registry field: `compute_cost` prices an Anthropic 1h cac
 ## Assumptions
 
 - 25 user turns per conversation; input cost only (output tokens are identical in both worlds).
-- Static tools+system prefix: 10,000 tokens, written once at the shipped `1h` TTL (`_DEFAULT_STATIC_ANTHROPIC_CACHE_TTL`). A1 measured the real prefix at 10,325 tokens for a 45,918-char system prompt plus 3 tool schemas.
-- History breakpoints use the shipped `5m` TTL (`_DEFAULT_HISTORY_ANTHROPIC_CACHE_TTL`), priced at the registry `cache_write` rate.
+- Static tools+system prefix: 10,000 tokens, written once at the historical experiment's `1h` TTL (current system/tools default is `5m`). A1 measured the real prefix at 10,325 tokens for a 45,918-char system prompt plus 3 tool schemas.
+- History breakpoints use the experiment's `5m` TTL (`_DEFAULT_HISTORY_ANTHROPIC_CACHE_TTL`), priced at the registry `cache_write` rate.
 - Write-visibility lag of 2 requests, from A1 observation 4: every observed hit came from a write made at least two requests earlier.
 - `<sent_at/>` stamp measured at 30 tokens per user turn on `anthropic/claude-sonnet-4-6` (rendered by the real `stamp_user_message`); charged in both worlds.
 - `<sent_at/>` stamp measured at 30 tokens per user turn on `anthropic/claude-haiku-4-5-20251001` (rendered by the real `stamp_user_message`); charged in both worlds.
