@@ -147,6 +147,17 @@ def is_cancelled_background_result(result: Any) -> bool:
     )
 
 
+_CANCELLED_SUB_AGENT_RESULT_GUIDANCE = (
+    "This notice establishes the cancelled terminal status, not a complete inventory of earlier work. "
+    "Completed tool effects may remain; cancellation does not undo them. "
+    "Before reporting effects or closing the assignment, inspect this original task_id with "
+    "get_sub_agent_progress when available and reconcile its retained activity. "
+    "If that activity cannot be inspected, disclose the coverage limit instead of claiming a complete "
+    "effects inventory. Use recorded results and tool contracts; do not infer zero effects from a "
+    "missing terminal result or an incomplete activity excerpt. "
+)
+
+
 def background_completion_prompt(
     *, role: str, tool_name: str, tool_call_id: str, job_id: str, result: Any, success: bool
 ) -> str:
@@ -156,13 +167,18 @@ def background_completion_prompt(
         status = "incomplete"
     else:
         status = "cancelled" if is_cancelled_background_result(result) else ("completed" if success else "failed")
+    result_guidance = (
+        _CANCELLED_SUB_AGENT_RESULT_GUIDANCE
+        if status == "cancelled" and role == "sub-agent"
+        else "The tool/sub-agent output is already in conversation history. "
+    )
     prompt = (
         f"A non-blocking {role} call you initiated has finished.\n"
         f"- name: {tool_name}\n"
         f"- call_id: {tool_call_id}\n"
         f"- task_id: {job_id}\n"
         f"- status: {status}\n\n"
-        "The tool/sub-agent output is already in conversation history. "
+        f"{result_guidance}"
         "Respond to the user with a concise update. "
         "If the delegated work was one step of a larger request, continue it now "
         "(dispatch the next tool/sub-agent or produce the deliverable). "
@@ -263,7 +279,9 @@ def manager_completion_notice(
         ),
         attrs={"tool_name": tool_name, "call_id": tool_call_id, "task_id": job_id, "status": status},
     )
+    result_guidance = _CANCELLED_SUB_AGENT_RESULT_GUIDANCE if status == "cancelled" and role == "sub-agent" else ""
     return (
         f"A non-blocking {role} call you initiated has finished with status {status}.\n\n{result_block}\n\n"
+        f"{result_guidance}"
         "Continue your assignment with this result. Do not re-run work that already succeeded."
     )
