@@ -8,6 +8,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from framework.artifacts.defaults import ArtifactDefault, ProgressPhrase, get_artifact_default
+from framework.artifacts.json_contract import canonical_json_hash
 from framework.artifacts.markers import ARTIFACT_ID_PATTERN
 from framework.artifacts.specs import ARTIFACT_TYPE_MAX_LENGTH, ARTIFACT_TYPE_PATTERN
 from framework.exceptions import ToolError
@@ -42,13 +43,19 @@ class ArtifactProgress(_ArtifactLivePayload):
 
 
 class ArtifactResultDelta(_ArtifactLivePayload):
-    """Structured partial result used to keep a durable artifact cache current."""
+    """Full replacement content snapshot, including partial generation snapshots."""
 
     type: Literal["artifact_result_delta"] = ARTIFACT_RESULT_DELTA_CONTENT_TYPE
     artifact_id: str = Field(pattern=ARTIFACT_ID_PATTERN.pattern)
     artifact_type: str = Field(pattern=ARTIFACT_TYPE_PATTERN.pattern, max_length=ARTIFACT_TYPE_MAX_LENGTH)
     conversation_id: str = Field(min_length=1)
     content: dict[str, Any]
+    content_hash: str | None = Field(
+        default=None,
+        strict=True,
+        pattern=r"^[0-9a-f]{64}$",
+        description="Canonical SHA-256 of this content snapshot; absent on older stored events.",
+    )
     state: dict[str, Any] | None = None
     preview: dict[str, Any] | None = None
     created_by_part_id: str | None = None
@@ -374,6 +381,7 @@ def artifact_result_delta_payload(
         artifact_type=artifact_type,
         conversation_id=conversation_id,
         content=content,
+        content_hash=canonical_json_hash(content),
         state=merged_state or None,
         preview=preview,
         created_by_part_id=_artifact_string_attr(artifact, "created_by_part_id"),

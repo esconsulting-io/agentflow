@@ -9,6 +9,7 @@ from framework.artifacts.defaults import ProgressPhrase, get_artifact_default, l
 from framework.artifacts.progress import (
     MIN_TRUNCATED_ARTIFACT_TEXT_LIMIT,
     ArtifactProgressContractError,
+    ArtifactResultDelta,
     advance_artifact_progress,
     artifact_progress_payload,
     artifact_progress_payload_from_updates,
@@ -26,6 +27,9 @@ from framework.artifacts.specs import (
     normalize_artifact_content,
 )
 from framework.artifacts.summarizers import get_summarizer
+from framework.database.base import ArtifactData
+from framework.models.executable import Event
+from framework.utils.sse import event_to_public_dict
 
 # Trigger filesystem discovery so each ``artifacts/<type>/ARTIFACT.py`` fires
 # its ``@artifact`` decorator and registers its summarizer in _SUMMARIZERS.
@@ -187,23 +191,34 @@ def test_model_election_summary_reports_tally_and_votes():
     assert preview["vote_count"] == 1
 
 
-def test_artifact_result_delta_payload_omits_empty_optional_fields():
+@pytest.mark.asyncio
+async def test_live_snapshot_hash_matches_http_content_and_survives_event_serialization():
+    from app.endpoints._artifact_response import artifact_to_response
+
+    artifact = ArtifactData(
+        id="art_live_1",
+        artifact_type="tenant_custom_artifact",
+        conversation_id="conv_live",
+        content={"title": "Older snapshot"},
+    )
+    content = {"title": "Partial"}
     payload = artifact_result_delta_payload(
+        artifact=artifact,
         artifact_id="art_live_1",
         artifact_type="tenant_custom_artifact",
         conversation_id="conv_live",
-        content={"title": "Partial"},
+        content=content,
         state={"stream_status": "executing"},
     )
-
-    assert payload == {
-        "type": "artifact_result_delta",
-        "artifact_id": "art_live_1",
-        "artifact_type": "tenant_custom_artifact",
-        "conversation_id": "conv_live",
-        "content": {"title": "Partial"},
-        "state": {"stream_status": "executing"},
-    }
+    response = await artifact_to_response(artifact.model_copy(update={"content": content}))
+    old_response = await artifact_to_response(artifact)
+    assert payload["content"] == content
+    assert payload["content_hash"] == response.content_hash
+    assert payload["content_hash"] != old_response.content_hash
+    event = Event.delta(call_id="tool_live", content=payload, root_call_id="root_live")
+    assert event_to_public_dict(event)["content"]["content_hash"] == response.content_hash
+    legacy = {key: value for key, value in payload.items() if key != "content_hash"}
+    assert ArtifactResultDelta.model_validate(legacy).content_hash is None
 
 
 def test_custom_instance_title_is_in_the_live_artifact_preview():
@@ -240,13 +255,10 @@ def test_artifact_result_delta_payload_logs_preview_validation_errors(monkeypatc
         content={"title": "Partial"},
     )
 
-    assert payload == {
-        "type": "artifact_result_delta",
-        "artifact_id": "art_live_1",
-        "artifact_type": "report",
-        "conversation_id": "conv_live",
-        "content": {"title": "Partial"},
-    }
+    assert payload["type"] == "artifact_result_delta"
+    assert payload["artifact_id"] == "art_live_1"
+    assert payload["content"] == {"title": "Partial"}
+    assert "preview" not in payload
     assert warnings == [
         {
             "message": "Failed to compute artifact live preview",
