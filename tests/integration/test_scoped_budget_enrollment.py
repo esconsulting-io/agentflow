@@ -333,17 +333,15 @@ async def test_preexisting_request_yields_to_an_in_progress_first_use(monkeypatc
 
 @pytest.mark.parametrize("registered", [True, False])
 async def test_normal_worker_provisions_only_registered_missing_scoped_policies(monkeypatch, registered):
-    async with operator_stack(monkeypatch) as (sessions, database, _, _, authority, _):
-        context = scoped_context()
+    async with operator_stack(monkeypatch) as (sessions, database, _, original, authority, _):
+        template = f"qa-{uuid.uuid4().hex}"
+        context = scoped_context().model_copy(update={"policy_template_id": template})
         await setup_scope(sessions, database, context)
         if registered:
-            register_budget_policy_template_default("default", BudgetPolicyDocument(monthly_cap_usd="137"))
-        async with sessions() as session:
-            await session.execute(sa.text("DELETE FROM budget_policy_active"))
-            await session.execute(sa.text("DELETE FROM budget_policy_versions"))
-            await session.commit()
-        with pytest.raises(AuthorityUnavailable, match="First-use budget initialization unavailable"):
-            await ensure_runtime_fence(sessions, authority, context=context, instant=datetime.now(timezone.utc))
+            register_budget_policy_template_default(template, BudgetPolicyDocument(monthly_cap_usd="137"))
+        fence = replace(original, subject_key=canonical_budget_subject_key(context))
+        await historical_event(sessions, fence, "0.10")
+        await requests.request_funder_enrollment(sessions, context=context, period_start=original.period_start)
         async with sessions() as session:
             assert await session.scalar(sa.text("SELECT count(*) FROM funder_enrollment_requests")) == 1
         monkeypatch.setattr(worker, "_users", AsyncMock(return_value=True))
@@ -356,7 +354,38 @@ async def test_normal_worker_provisions_only_registered_missing_scoped_policies(
         if registered:
             current = await load_runtime_fence(sessions, context=context, instant=datetime.now(timezone.utc))
             assert current.cap_usd == 25
+            assert (await authority.read(current)).settled_usd == Decimal("0.10")
         async with sessions() as session:
             assert await session.scalar(sa.text("SELECT count(*) FROM funder_enrollment_requests")) == (
                 0 if registered else 1
             )
+            if registered:
+                assert (
+                    await session.scalar(
+                        sa.text("SELECT policy_id FROM budget_policy_active WHERE policy_id=:template"),
+                        {"template": template},
+                    )
+                    == template
+                )
+            else:
+                assert (
+                    await session.scalar(
+                        sa.text("SELECT count(*) FROM budget_policy_versions WHERE policy_id=:template"),
+                        {"template": template},
+                    )
+                    == 0
+                )
+                assert (
+                    await session.scalar(
+                        sa.text(
+                            "SELECT count(*) FROM funder_authorities "
+                            "WHERE subject_key=:subject AND period_start=:period"
+                        ),
+                        {"subject": fence.subject_key, "period": fence.period_start},
+                    )
+                    == 0
+                )
+                assert await session.scalar(sa.text("SELECT sum(total_cost_usd) FROM llm_usage_events")) == Decimal(
+                    "0.10"
+                )
+                assert await session.scalar(sa.text("SELECT last_error FROM funder_enrollment_requests"))

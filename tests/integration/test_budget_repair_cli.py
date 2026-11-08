@@ -352,7 +352,9 @@ async def setup_scope(sessions, database, context):
         await session.commit()
 
     def definition(*, scope, document):
-        return ScopedBudgetFundingDefinition((context.funder_subject,), "default", Decimal(document["cap"]))
+        return ScopedBudgetFundingDefinition(
+            (context.funder_subject,), context.policy_template_id, Decimal(document["cap"])
+        )
 
     async def primary(*, principal, tenant_name, scope_path):
         if scope_path is None:
