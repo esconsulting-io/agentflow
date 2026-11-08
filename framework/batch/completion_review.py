@@ -533,8 +533,6 @@ async def publish_proposal(
         metadata, config = row["metadata"], row["metadata"]["config"]
         state = _state(metadata)
         _require_live(row, state, now)
-        if state.phase not in {"working", "revision_pending"} or consumed_revision != state.input_revision:
-            raise CompletionReviewNotReady("Proposal has not consumed newer owned input")
         if (
             part.part_type != "agent_text"
             or part.conversation_id != config["conversation_id"]
@@ -547,6 +545,32 @@ async def publish_proposal(
             or part.replaced_at is not None
         ):
             raise CompletionReviewError("Proposal does not identify this task's completed assistant output")
+        if (
+            state.phase == "awaiting_review"
+            and state.proposal_part_id == part.id
+            and state.proposal_revision == consumed_revision
+        ):
+            existing_row = await session.scalar(
+                sa.select(ConversationPart).where(ConversationPart.id == part.id).with_for_update()
+            )
+            existing = db._conversation_part_to_data(existing_row) if existing_row is not None else None
+            if (
+                existing is None
+                or existing.conversation_id != part.conversation_id
+                or existing.parent_call_id != part.parent_call_id
+                or existing.root_call_id != part.root_call_id
+                or existing.call_id != part.call_id
+                or existing.part_type != part.part_type
+                or existing.content != part.content
+                or existing.status != "completed"
+                or existing.error_info is not None
+                or existing.replaced_at is not None
+                or existing.extra_metadata.get("completion_proposal") is not True
+            ):
+                raise CompletionReviewError("Published proposal no longer matches its durable assistant output")
+            return state
+        if state.phase not in {"working", "revision_pending"} or consumed_revision != state.input_revision:
+            raise CompletionReviewNotReady("Proposal has not consumed newer owned input")
         if await has_unfinished_children_in_session(
             session, conversation_id=config["conversation_id"], parent_call_id=config["tool_call_id"]
         ):
