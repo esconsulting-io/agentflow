@@ -1,5 +1,7 @@
 """Contract for the NUL replacement applied before model and tool output reaches Postgres."""
 
+import pytest
+
 from framework.database.nul_characters import replace_nul_characters
 
 
@@ -25,3 +27,6 @@ def test_replaces_every_nul_in_nested_strings_and_keys_and_keeps_other_values() 
         },
         5,
     )
+
+    with pytest.raises(ValueError, match="merge distinct object keys"):
+        replace_nul_characters({"payload": {"key\x00": "first", "key\ufffd": "second"}})

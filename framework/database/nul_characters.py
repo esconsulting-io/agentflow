@@ -30,7 +30,14 @@ def replace_nul_characters(value: Any) -> tuple[Any, int]:
     if isinstance(value, dict):
         items = [(replace_nul_characters(key), replace_nul_characters(item)) for key, item in value.items()]
         count = sum(key_count + item_count for (_, key_count), (_, item_count) in items)
-        return ({key: item for (key, _), (item, _) in items}, count) if count else (value, 0)
+        if not count:
+            return value, 0
+        result = {}
+        for (key, _), (item, _) in items:
+            if key in result:
+                raise ValueError("NUL replacement would merge distinct object keys")
+            result[key] = item
+        return result, count
     if isinstance(value, list | tuple):
         replaced = [replace_nul_characters(item) for item in value]
         count = sum(item_count for _, item_count in replaced)
