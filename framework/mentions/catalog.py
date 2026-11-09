@@ -56,19 +56,8 @@ def _row_to_definition(row: dict[str, Any]) -> MentionDefinition:
     )
 
 
-def mention_type_to_dict(definition: MentionDefinition, *, include_source_config: bool = True) -> dict[str, Any]:
-    data = definition.model_dump(mode="json")
-    if not include_source_config:
-        del data["source_config"]
-    user_created = bool(definition.created_by_user_id)
-    data["locked"] = not user_created
-    data["source"] = "system" if definition.is_system else "tenant"
-    data["origin"] = "user" if user_created else "system"
-    return data
-
-
-def _with_availability(definition: MentionDefinition, enabled: bool | None) -> MentionDefinition:
-    return definition if enabled is None else definition.model_copy(update={"is_enabled": enabled})
+def _with_availability(definition: MentionDefinition, available: bool | None) -> MentionDefinition:
+    return definition if available is None else definition.model_copy(update={"available": available})
 
 
 async def read_mention_type_rows(
@@ -80,23 +69,23 @@ async def read_mention_type_rows(
 
 
 def mention_types_from_rows(
-    custom_rows: list[dict[str, Any]], availability_by_key: dict[str, bool], *, enabled_only: bool = False
+    custom_rows: list[dict[str, Any]], availability_by_key: dict[str, bool], *, include_unavailable: bool
 ) -> list[MentionDefinition]:
     """Validate and project detached catalog rows after the caller releases its lease."""
     definitions = [*get_builtin_mention_definitions(), *(_row_to_definition(row) for row in custom_rows)]
     definitions = [
         _with_availability(definition, availability_by_key.get(definition.key)) for definition in definitions
     ]
-    if enabled_only:
-        definitions = [definition for definition in definitions if definition.is_enabled]
+    if not include_unavailable:
+        definitions = [definition for definition in definitions if definition.available]
     return sorted(definitions, key=lambda definition: (definition.trigger, definition.label.lower(), definition.key))
 
 
 async def list_mention_types(
-    db, *, enabled_only: bool = False, session: AsyncSession | None = None
+    db, *, include_unavailable: bool, session: AsyncSession | None = None
 ) -> list[MentionDefinition]:
     rows, availability = await read_mention_type_rows(db, session=session)
-    return mention_types_from_rows(rows, availability, enabled_only=enabled_only)
+    return mention_types_from_rows(rows, availability, include_unavailable=include_unavailable)
 
 
 def _get_builtin_mention(id_or_key: str) -> MentionDefinition | None:
@@ -113,33 +102,40 @@ def _get_tenant_row_id(id_or_key: str) -> str | None:
         return None
 
 
-def resolve_mention_type(
-    custom_rows: list[dict[str, Any]], availability_by_key: dict[str, bool], id_or_key: str
+def find_mention_type_by_id(
+    custom_rows: list[dict[str, Any]], availability_by_key: dict[str, bool], mention_type_id: str
 ) -> MentionDefinition | None:
-    """``get_mention_type`` over already-read catalog rows.
-
-    Same order as the single-row lookup (system id, system key, tenant row id, tenant row key),
-    so a tenant row can never shadow a system definition. Only the matched row is validated:
-    like the single-row lookup, an unrelated malformed row cannot turn "not found" into an error.
-    """
-    definition = _get_builtin_mention(id_or_key)
+    """``get_mention_type_by_id`` over already-read catalog rows; only the matched row is validated."""
+    definition = get_builtin_mention_by_id().get(mention_type_id)
     if definition is None:
-        tenant_id = _get_tenant_row_id(id_or_key)
+        tenant_id = _get_tenant_row_id(mention_type_id)
         row = next((row for row in custom_rows if tenant_id is not None and row["id"] == tenant_id), None)
-        if row is None:
-            row = next((row for row in custom_rows if row["key"] == id_or_key), None)
         if row is None:
             return None
         definition = _row_to_definition(row)
     return _with_availability(definition, availability_by_key.get(definition.key))
 
 
+async def get_mention_type_by_id(db, mention_type_id: str) -> MentionDefinition | None:
+    """Look up a mention type by its canonical id: ``system:<key>`` for system types, the row UUID otherwise."""
+    definition = get_builtin_mention_by_id().get(mention_type_id)
+    if definition is None:
+        tenant_id = _get_tenant_row_id(mention_type_id)
+        row = None if tenant_id is None else await db.get_db_mention_type(id=tenant_id)
+        if row is None:
+            return None
+        definition = _row_to_definition(row)
+    return _with_availability(definition, await db.get_db_mention_type_availability(definition.key))
+
+
 async def get_mention_type(db, id_or_key: str) -> MentionDefinition | None:
-    """Look up a mention type by system id, system key, tenant row id, then tenant row key."""
+    """Look up a mention reference's type by system id, system key, tenant row id, then tenant row key.
+
+    Mention references in message content carry a type key or id; catalog routes use ``get_mention_type_by_id``.
+    """
     definition = _get_builtin_mention(id_or_key)
     if definition is not None:
-        enabled = await db.get_db_mention_type_availability(definition.key)
-        return _with_availability(definition, enabled)
+        return _with_availability(definition, await db.get_db_mention_type_availability(definition.key))
     tenant_id = _get_tenant_row_id(id_or_key)
     row = None if tenant_id is None else await db.get_db_mention_type(id=tenant_id)
     if row is None:
@@ -147,5 +143,4 @@ async def get_mention_type(db, id_or_key: str) -> MentionDefinition | None:
     if row is None:
         return None
     definition = _row_to_definition(row)
-    enabled = await db.get_db_mention_type_availability(definition.key)
-    return _with_availability(definition, enabled)
+    return _with_availability(definition, await db.get_db_mention_type_availability(definition.key))

@@ -2271,7 +2271,7 @@ class MentionTypeAvailabilityModel(Base):
     __tablename__ = "mention_type_availability"
 
     mention_type_key = Column(String(64), primary_key=True)
-    enabled = Column(Boolean, nullable=False)
+    available = Column(Boolean, nullable=False)
 
     __table_args__ = (CheckConstraint("mention_type_key ~ '^[a-z0-9_]+$'", name="check_mention_type_availability_key"),)
 

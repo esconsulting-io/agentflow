@@ -46,7 +46,7 @@ async def resolve_dynamic_mention_entities(refs: list[dict[str, Any]]) -> list[d
         if not definition_key:
             return None
         definition = definitions.get(definition_key)
-        if definition is None or definition.is_system or not definition.is_enabled:
+        if definition is None or definition.is_system or not definition.available:
             return None
         ref_id = _exact_ref_string(ref.get("ref_id"))
         if not ref_id:

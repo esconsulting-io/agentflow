@@ -4,11 +4,12 @@ import asyncio
 import json
 from uuid import uuid4
 
-from fastapi import HTTPException, Request
+from fastapi import Request
 from pydantic import ValidationError
 import pytest
 from sqlalchemy import event, text
 
+from app.api_errors import ApiError
 from app.endpoints import mention_types
 from framework.agents.agent_factory import AgentFactory
 from framework.database.connection import get_database
@@ -76,15 +77,15 @@ async def test_autocomplete_has_bounded_fresh_snapshot_and_releases_lease(proces
     def checkout(*_args):
         checkouts.append(1)
 
-    async def request(key=keys[0]):
+    async def request(mention_type_id=str(ids[0])):
         return await mention_types.search_agent_mention_type_options(
             Request({"type": "http", "method": "GET", "path": "/", "headers": []}),
-            id=agent_id,
-            id_or_key=key,
-            q="Fixture",
-            limit=10,
+            agent_id=agent_id,
+            mention_type_id=mention_type_id,
             current_user=principal,
             credentials=None,
+            q="Fixture",
+            limit=10,
         )
 
     event.listen(engine, "before_cursor_execute", query)
@@ -101,14 +102,14 @@ async def test_autocomplete_has_bounded_fresh_snapshot_and_releases_lease(proces
                     {"id": agent_id, "m": json.dumps({"mention_type_keys": keys[:count]})},
                 )
                 await session.commit()
-            for identity in (keys[0], str(ids[0]), str(ids[0]).upper(), ids[0].hex):
-                queries.clear()
-                checkouts.clear()
-                options = await request(identity)
-                assert len(options) == 1 and options[0]["id"] == "fixture"
-                assert len(queries) == 3 and len(checkouts) == 1
-                assert all(sql.lstrip().upper().startswith("SELECT") for sql in queries)
-                assert engine.pool.checkedout() == 0
+            queries.clear()
+            checkouts.clear()
+            options = await request()
+            assert len(options) == 1 and options[0].id == "fixture"
+            # The agent, the catalog rows, their availability, and the agent's selection, on one lease.
+            assert len(queries) == 4 and len(checkouts) == 1
+            assert all(sql.lstrip().upper().startswith("SELECT") for sql in queries)
+            assert engine.pool.checkedout() == 0
 
         # A concurrent atomic edit cannot mix definition rows with new availability.
         read, release = asyncio.Event(), asyncio.Event()
@@ -127,18 +128,18 @@ async def test_autocomplete_has_bounded_fresh_snapshot_and_releases_lease(proces
                 await asyncio.wait_for(read.wait(), timeout=5)
                 async with db.async_session_factory() as session:
                     await session.execute(text("UPDATE mention_types SET label='Edited' WHERE id=:id"), {"id": ids[0]})
-                    session.add(MentionTypeAvailabilityModel(mention_type_key=keys[0], enabled=False))
+                    session.add(MentionTypeAvailabilityModel(mention_type_key=keys[0], available=False))
                     await session.commit()
                 release.set()
-                assert (await asyncio.wait_for(pending, timeout=5))[0]["id"] == "fixture"
+                assert (await asyncio.wait_for(pending, timeout=5))[0].id == "fixture"
             finally:
                 release.set()
                 if not pending.done():
                     pending.cancel()
                 await asyncio.gather(pending, return_exceptions=True)
-        with pytest.raises(HTTPException) as error:
+        with pytest.raises(ApiError) as error:
             await request()
-        assert error.value.status_code == 404
+        assert (error.value.status_code, error.value.body.code) == (409, "mention_type_unavailable")
         async with db.async_session_factory() as session:
             await session.execute(
                 text("DELETE FROM mention_type_availability WHERE mention_type_key=:key"), {"key": keys[0]}
@@ -148,24 +149,15 @@ async def test_autocomplete_has_bounded_fresh_snapshot_and_releases_lease(proces
                 {"id": agent_id, "m": json.dumps({"mention_type_keys": []})},
             )
             await session.commit()
-        with pytest.raises(HTTPException) as error:
+        with pytest.raises(ApiError) as error:
             await request()
-        assert error.value.status_code == 404 and "for agent" in error.value.detail
-        async with db.async_session_factory() as session:
-            await session.execute(
-                text("UPDATE agents SET extra_metadata=CAST(:m AS json) WHERE id=:id"),
-                {"id": agent_id, "m": json.dumps({"mention_type_keys": ["missing_definition"]})},
-            )
-            await session.commit()
-        with pytest.raises(HTTPException) as error:
-            await request()
-        assert error.value.status_code == 500 and "missing_definition" in error.value.detail
+        assert (error.value.status_code, error.value.body.code) == (409, "mention_type_not_assigned")
         async with db.async_session_factory() as session:
             await session.execute(text("UPDATE agents SET is_active=false WHERE id=:id"), {"id": agent_id})
             await session.commit()
-        with pytest.raises(HTTPException) as error:
+        with pytest.raises(ApiError) as error:
             await request()
-        assert error.value.status_code == 404
+        assert (error.value.status_code, error.value.body.code) == (404, "agent_not_found")
         assert engine.pool.checkedout() == 0
     finally:
         event.remove(engine, "before_cursor_execute", query)
@@ -180,7 +172,7 @@ async def test_autocomplete_has_bounded_fresh_snapshot_and_releases_lease(proces
 
 
 async def test_unknown_mention_type_is_not_found_despite_an_unrelated_malformed_row(processing_tenant):
-    """Only the requested row decides 404; the single-lease read must not validate the others first."""
+    """Only the requested row decides 404 or 409; the single-lease read does not validate the others first."""
     db = await get_database()
     agent_id = str(uuid4())
     good, bad, disabled = uuid4(), uuid4(), uuid4()
@@ -210,18 +202,18 @@ async def test_unknown_mention_type_is_not_found_despite_an_unrelated_malformed_
                     drawer_config=drawer,
                 )
             )
-        session.add(MentionTypeAvailabilityModel(mention_type_key=disabled_key, enabled=False))
+        session.add(MentionTypeAvailabilityModel(mention_type_key=disabled_key, available=False))
         await session.commit()
 
-    async def request(identity):
+    async def request(mention_type_id):
         return await mention_types.search_agent_mention_type_options(
             Request({"type": "http", "method": "GET", "path": "/", "headers": []}),
-            id=agent_id,
-            id_or_key=identity,
-            q="Fixture",
-            limit=10,
+            agent_id=agent_id,
+            mention_type_id=mention_type_id,
             current_user=principal,
             credentials=None,
+            q="Fixture",
+            limit=10,
         )
 
     engine = db.engine.sync_engine
@@ -236,18 +228,19 @@ async def test_unknown_mention_type_is_not_found_despite_an_unrelated_malformed_
     event.listen(engine, "before_cursor_execute", query)
     event.listen(engine, "checkout", checkout)
     try:
-        for identity in ("missing_key", str(uuid4()), disabled_key, str(disabled)):
+        for identity, expected in (
+            (str(uuid4()), (404, "mention_type_not_found")),
+            (str(disabled), (409, "mention_type_unavailable")),
+        ):
             queries.clear()
             checkouts.clear()
-            with pytest.raises(HTTPException) as error:
+            with pytest.raises(ApiError) as error:
                 await request(identity)
-            assert error.value.status_code == 404, identity
-            assert error.value.detail == f"Mention type '{identity}' not found."
-            assert len(queries) == 3 and len(checkouts) == 1
-        # A type that exists still fails on the malformed row, as it did before the single-lease read.
-        for identity in (good_key, bad_key, str(bad)):
-            with pytest.raises(ValidationError):
-                await request(identity)
+            assert (error.value.status_code, error.value.body.code) == expected, identity
+            assert len(queries) == 4 and len(checkouts) == 1
+        # The requested malformed row fails loudly.
+        with pytest.raises(ValidationError):
+            await request(str(bad))
         assert engine.pool.checkedout() == 0
     finally:
         event.remove(engine, "before_cursor_execute", query)

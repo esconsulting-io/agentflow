@@ -131,7 +131,7 @@ async def resolve_entities(refs: list[dict[str, Any]], *, db: Any) -> ContextRef
         return ContextRefResolution([], [])
 
     availability = await db.list_db_mention_type_availability()
-    disabled_ref_types = {
+    unavailable_ref_types = {
         (definition.ref_config["system"], definition.ref_config["type"])
         for definition in get_builtin_mention_definitions()
         if availability.get(definition.key) is False
@@ -156,8 +156,8 @@ async def resolve_entities(refs: list[dict[str, Any]], *, db: Any) -> ContextRef
         if not isinstance(ref_id, str) or not ref_id.strip():
             continue
         normalized_system = system.strip()
-        if (normalized_system, ref_type.strip()) in disabled_ref_types:
-            unavailable.append(_unavailable(ref, "disabled"))
+        if (normalized_system, ref_type.strip()) in unavailable_ref_types:
+            unavailable.append(_unavailable(ref, "unavailable"))
             continue
         if normalized_system == "dynamic":
             # Dynamic mentions of the same id can still resolve to distinct

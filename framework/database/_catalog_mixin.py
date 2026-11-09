@@ -1,7 +1,7 @@
 # pyright: reportCallIssue=false, reportArgumentType=false
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 import json
 from typing import Any, Literal
 import uuid
@@ -15,6 +15,11 @@ from framework.database.errors import AgentsNotFoundError
 from framework.knowledge.exceptions import KnowledgeBaseQuarantinedError
 from framework.knowledge.scope_policy import owner_scope_from_columns
 from framework.logging.enhanced_logger import get_logger
+from framework.mentions.assignments import (
+    AGENT_MENTION_TYPE_KEYS_METADATA_KEY,
+    mention_type_keys_from_metadata,
+    selection_with,
+)
 from framework.plugins.contracts import ScopeRef
 from framework.services.agent_resource_tool_requirements import lock_catalog_resource_assignments
 from framework.services.agent_tool_requirements import (
@@ -22,6 +27,7 @@ from framework.services.agent_tool_requirements import (
     sync_agent_tool_requirements,
     sync_agents_for_tool_skill,
 )
+from framework.services.catalog_agent_associations import AgentRef
 from framework.services.catalog_ownership_activation import guard_owned_catalog_write, require_catalog_owner_writes
 from framework.services.execution_guard import RESOURCE_DEPENDENCY_EDIT_LOCK, acquire_locks, agent_lock_key
 from framework.skills.validation import validate_skill_frontmatter
@@ -1173,7 +1179,7 @@ class _ContentCatalogMixin:
         try:
             async with self.async_session_factory() as session:
                 result = await session.execute(
-                    text("SELECT enabled FROM mention_type_availability WHERE mention_type_key = :mention_type_key"),
+                    text("SELECT available FROM mention_type_availability WHERE mention_type_key = :mention_type_key"),
                     {"mention_type_key": mention_type_key},
                 )
                 return result.scalar_one_or_none()
@@ -1185,30 +1191,30 @@ class _ContentCatalogMixin:
         try:
             async with session_scope(self, session) as scoped_session:
                 result = await scoped_session.execute(
-                    text("SELECT mention_type_key, enabled FROM mention_type_availability")
+                    text("SELECT mention_type_key, available FROM mention_type_availability")
                 )
-                return {row.mention_type_key: row.enabled for row in result.fetchall()}
+                return {row.mention_type_key: row.available for row in result.fetchall()}
         except SQLAlchemyError as e:
             logger.error(f"Failed to list mention type availability: {e}")
             raise
 
-    async def set_db_mention_type_enabled(self, mention_type_key: str, enabled: bool) -> None:
+    async def set_db_mention_type_available(self, mention_type_key: str, available: bool) -> None:
         try:
             async with self.async_session_factory() as session:
                 await session.execute(
                     text(
                         """
-                        INSERT INTO mention_type_availability (mention_type_key, enabled)
-                        VALUES (:mention_type_key, :enabled)
+                        INSERT INTO mention_type_availability (mention_type_key, available)
+                        VALUES (:mention_type_key, :available)
                         ON CONFLICT (mention_type_key) DO UPDATE
-                        SET enabled = EXCLUDED.enabled
+                        SET available = EXCLUDED.available
                         """
                     ),
-                    {"mention_type_key": mention_type_key, "enabled": enabled},
+                    {"mention_type_key": mention_type_key, "available": available},
                 )
                 await session.commit()
         except SQLAlchemyError as e:
-            logger.error(f"Failed to set mention type {mention_type_key!r} enabled={enabled}: {e}")
+            logger.error(f"Failed to set mention type {mention_type_key!r} available={available}: {e}")
             raise
 
     async def create_db_mention_type(
@@ -1227,7 +1233,12 @@ class _ContentCatalogMixin:
         hover_config: dict[str, Any] | None = None,
         enrichment_config: dict[str, Any] | None = None,
         created_by_user_id: str | None,
+        agent_ids: Sequence[str],
     ) -> dict[str, Any]:
+        """Insert a mention type and assign it to ``agent_ids`` in one transaction.
+
+        Raises ``AgentsNotFoundError`` (writing nothing) when any agent is missing or inactive.
+        """
         mention_type_id = str(uuid.uuid4())
         params = {
             "id": mention_type_id,
@@ -1268,6 +1279,16 @@ class _ContentCatalogMixin:
                     params,
                 )
                 row = result.one()
+                missing = [
+                    agent_id
+                    for agent_id in agent_ids
+                    if not await self._update_agent_mention_selection_in_session(
+                        session, agent_id, lambda selection: selection_with(selection, key)
+                    )
+                ]
+                if missing:
+                    await session.rollback()
+                    raise AgentsNotFoundError(tuple(missing))
                 await session.commit()
                 return dict(row._mapping)
         except SQLAlchemyError as e:
@@ -1373,35 +1394,78 @@ class _ContentCatalogMixin:
             logger.error(f"Failed to update mention type {mention_type_id!r}: {e}")
             raise
 
-    async def list_agent_mention_type_references(self, mention_type_key: str) -> list[dict[str, str]]:
+    async def list_agent_mention_type_selections(
+        self, *, agent_id: str | None = None, session: AsyncSession | None = None
+    ) -> list[tuple[AgentRef, list[str] | None]]:
+        """Each active agent (or only ``agent_id``) with its stored mention type selection."""
         try:
-            async with self.async_session_factory() as session:
-                result = await session.execute(
+            async with session_scope(self, session) as scoped_session:
+                result = await scoped_session.execute(
                     text(
                         """
-                        SELECT id::text, name
+                        SELECT id::text, name, extra_metadata
                         FROM agents
                         WHERE is_active = true
-                          AND EXISTS (
-                            SELECT 1
-                            FROM jsonb_array_elements_text(
-                              CASE
-                                WHEN jsonb_typeof(extra_metadata::jsonb -> 'mention_type_keys') = 'array'
-                                THEN extra_metadata::jsonb -> 'mention_type_keys'
-                                ELSE '[]'::jsonb
-                              END
-                            ) AS mention_key(value)
-                            WHERE mention_key.value = :mention_type_key
-                          )
+                          AND (CAST(:agent_id AS text) IS NULL OR id = :agent_id)
                         ORDER BY lower(name), id
                         """
                     ),
-                    {"mention_type_key": mention_type_key},
+                    {"agent_id": agent_id},
                 )
-                return [{"id": row.id, "name": row.name} for row in result.fetchall()]
+                return [
+                    (AgentRef(id=row.id, name=row.name), mention_type_keys_from_metadata(row.extra_metadata))
+                    for row in result.fetchall()
+                ]
         except SQLAlchemyError as e:
-            logger.error(f"Failed to list agent references for mention type {mention_type_key!r}: {e}")
+            logger.error(f"Failed to list agent mention type selections: {e}")
             raise
+
+    async def update_agent_mention_type_selection(
+        self, agent_id: str, update: Callable[[list[str] | None], list[str] | None]
+    ) -> bool:
+        """Apply ``update`` to the agent's mention type selection under a row lock; ``False`` if it is not active."""
+        try:
+            async with self.async_session_factory() as session:
+                updated = await self._update_agent_mention_selection_in_session(session, agent_id, update)
+                await session.commit()
+                return updated
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to update mention type selection for agent {agent_id!r}: {e}")
+            raise
+
+    async def _update_agent_mention_selection_in_session(
+        self,
+        session: AsyncSession,
+        agent_id: str,
+        update: Callable[[list[str] | None], list[str] | None],
+    ) -> bool:
+        result = await session.execute(
+            text("SELECT extra_metadata FROM agents WHERE id = :agent_id AND is_active = true FOR UPDATE"),
+            {"agent_id": agent_id},
+        )
+        row = result.first()
+        if row is None:
+            return False
+        metadata = dict(row.extra_metadata or {})
+        current = mention_type_keys_from_metadata(metadata)
+        selection = update(current)
+        if selection == current:
+            return True
+        if selection is None:
+            metadata.pop(AGENT_MENTION_TYPE_KEYS_METADATA_KEY, None)
+        else:
+            metadata[AGENT_MENTION_TYPE_KEYS_METADATA_KEY] = selection
+        await session.execute(
+            text(
+                """
+                UPDATE agents
+                SET extra_metadata = CAST(:metadata AS json), updated_at = CURRENT_TIMESTAMP
+                WHERE id = :agent_id
+                """
+            ),
+            {"agent_id": agent_id, "metadata": json.dumps(metadata)},
+        )
+        return True
 
     async def delete_db_mention_type(self, mention_type_id: str) -> bool:
         try:
@@ -1423,6 +1487,22 @@ class _ContentCatalogMixin:
                 if mention_type_key is not None:
                     await session.execute(
                         text("DELETE FROM mention_type_availability WHERE mention_type_key = :mention_type_key"),
+                        {"mention_type_key": mention_type_key},
+                    )
+                    await session.execute(
+                        text(
+                            """
+                            UPDATE agents
+                            SET extra_metadata = jsonb_set(
+                                    extra_metadata::jsonb,
+                                    '{mention_type_keys}',
+                                    (extra_metadata::jsonb -> 'mention_type_keys') - :mention_type_key
+                                )::json,
+                                updated_at = CURRENT_TIMESTAMP
+                            WHERE jsonb_typeof(extra_metadata::jsonb -> 'mention_type_keys') = 'array'
+                              AND (extra_metadata::jsonb -> 'mention_type_keys') ? :mention_type_key
+                            """
+                        ),
                         {"mention_type_key": mention_type_key},
                     )
                 await session.commit()

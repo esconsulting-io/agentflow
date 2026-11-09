@@ -1008,8 +1008,7 @@ class TestModelOverrideValidation:
     def test_agent_config_update_openapi_only_advertises_documented_null_resets(self):
         properties = AgentConfigUpdate.model_json_schema()["properties"]
 
-        for field_name in ("prompt_chips", "mention_type_keys"):
-            assert "null" in {variant.get("type") for variant in properties[field_name]["anyOf"]}
+        assert "null" in {variant.get("type") for variant in properties["prompt_chips"]["anyOf"]}
         for field_name in ("description", "llm_config", "max_turns", "tool_ids", "tool_approval_overrides"):
             assert "anyOf" not in properties[field_name]
 

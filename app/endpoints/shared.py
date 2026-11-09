@@ -85,7 +85,6 @@ from framework.memory.recall import (
     build_archival_recall_items,
     build_archival_recall_metadata,
 )
-from framework.mentions.models import MENTION_KEY_PATTERN
 from framework.models.agent_models import (
     AGENT_TOOL_COUNT_DESCRIPTION,
     ReflectionAttemptCount,
@@ -185,9 +184,6 @@ def conflict_error(
 
 
 REQUEST_ID_LIST_MAX_ITEMS = 50
-AGENT_MENTION_TYPE_KEYS_METADATA_KEY = "mention_type_keys"
-MENTION_TYPE_KEYS_MAX_ITEMS = 100
-MENTION_KEY_RE = re.compile(MENTION_KEY_PATTERN)
 CALL_ID_MAX_LENGTH = 200
 CALL_ID_PATTERN = re.compile(r"^[A-Za-z0-9_.:-]+$")
 CONTEXT_REFS_MAX_ITEMS = 25
@@ -322,42 +318,6 @@ def validate_resource_uuid_ids(
         if resource_id != str(parsed):
             raise ValueError(f"'{field_name}' entries must be canonical UUIDs")
     return validated
-
-
-def validate_mention_type_keys(
-    value: list[str] | None,
-    field_name: str = AGENT_MENTION_TYPE_KEYS_METADATA_KEY,
-) -> list[str] | None:
-    if value is None:
-        return None
-    if len(value) > MENTION_TYPE_KEYS_MAX_ITEMS:
-        raise ValueError(f"'{field_name}' cannot contain more than {MENTION_TYPE_KEYS_MAX_ITEMS} entries")
-
-    validated: list[str] = []
-    seen: set[str] = set()
-    for raw in value:
-        if not isinstance(raw, str):
-            raise ValueError(f"'{field_name}' entries must be strings")
-        if not raw:
-            raise ValueError(f"'{field_name}' cannot contain empty values")
-        if raw != raw.strip():
-            raise ValueError(f"'{field_name}' entries cannot include leading or trailing whitespace")
-        if not MENTION_KEY_RE.fullmatch(raw):
-            raise ValueError(f"'{field_name}' entries must match {MENTION_KEY_PATTERN}")
-        if raw in seen:
-            raise ValueError(f"'{field_name}' contains duplicate value {raw!r}")
-        seen.add(raw)
-        validated.append(raw)
-    return validated
-
-
-def mention_type_keys_from_metadata(metadata: dict[str, Any] | None) -> list[str] | None:
-    value = (metadata or {}).get(AGENT_MENTION_TYPE_KEYS_METADATA_KEY)
-    if value is None:
-        return None
-    if not isinstance(value, list):
-        raise ValueError(f"agents.metadata.{AGENT_MENTION_TYPE_KEYS_METADATA_KEY} must be a list")
-    return validate_mention_type_keys(value, f"agents.metadata.{AGENT_MENTION_TYPE_KEYS_METADATA_KEY}")
 
 
 def _validate_network_allowlist(v: list[str] | None, field_name: str) -> list[str] | None:
@@ -1938,7 +1898,6 @@ class AgentConfigResponse(BaseModel):
     skill_ids: list[str]
     artifact_ids: list[str]
     guardrail_ids: list[str]
-    mention_type_keys: list[str] | None = None
     tool_count: int = Field(description=AGENT_TOOL_COUNT_DESCRIPTION)
     sub_agent_count: int
 
@@ -1974,7 +1933,6 @@ class AgentConfigUpdate(BaseModel):
     artifact_ids: list[str] | SkipJsonSchema[None] = None
     guardrail_ids: list[str] | SkipJsonSchema[None] = None
     tool_approval_overrides: dict[str, StrictBool] | SkipJsonSchema[None] = None
-    mention_type_keys: list[str] | None = None
 
     @model_validator(mode="after")
     def reject_ambiguous_null_updates(self) -> Self:
@@ -1986,7 +1944,6 @@ class AgentConfigUpdate(BaseModel):
         """
         nullable_fields = {
             "prompt_chips",
-            "mention_type_keys",
             "reflection_model",
             "reflection_criteria",
         }
@@ -2043,11 +2000,6 @@ class AgentConfigUpdate(BaseModel):
     @classmethod
     def validate_verbosity_setting(cls, value: str | None) -> str | None:
         return validate_verbosity(value) if value is not None else None
-
-    @field_validator("mention_type_keys")
-    @classmethod
-    def validate_mention_type_key_selection(cls, value: list[str] | None) -> list[str] | None:
-        return validate_mention_type_keys(value)
 
     @field_validator("llm_config")
     @classmethod

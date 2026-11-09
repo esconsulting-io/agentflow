@@ -147,7 +147,7 @@ async def test_slack_entity_resolution_preserves_global_25_ref_cap():
 
 
 @pytest.mark.asyncio
-async def test_disabled_builtin_mentions_are_not_resolved():
+async def test_unavailable_builtin_mentions_are_not_resolved():
     called = False
 
     @entity_resolvers.entity_resolver("knowledge_base")
@@ -222,11 +222,11 @@ async def test_resolver_failure_reports_every_ref_it_was_given():
 
 
 @pytest.mark.asyncio
-async def test_tenant_disabled_mention_is_reported_rather_than_skipped_silently():
+async def test_unavailable_mention_is_reported_rather_than_skipped_silently():
     resolved = await entity_resolvers.resolve_entities(
         [{"ref_system": "knowledge_base", "ref_type": "knowledge_base", "ref_id": "kb-1"}],
         db=_AvailabilityDb({"knowledge_base": False}),
     )
 
     assert resolved.entities == []
-    assert [entry["reason"] for entry in resolved.unavailable] == ["disabled"]
+    assert [entry["reason"] for entry in resolved.unavailable] == ["unavailable"]

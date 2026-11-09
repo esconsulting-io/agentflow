@@ -479,7 +479,7 @@ async def test_agent_config_rejects_invalid_knowledge_base_ids_before_scalar_upd
 
 
 @pytest.mark.asyncio
-async def test_agent_config_update_preserves_omitted_and_clears_null_mention_types(monkeypatch: pytest.MonkeyPatch):
+async def test_agent_config_update_preserves_agent_metadata(monkeypatch: pytest.MonkeyPatch):
     import importlib
     from pathlib import Path
     import sys
@@ -597,7 +597,6 @@ async def test_agent_config_update_preserves_omitted_and_clears_null_mention_typ
             icon="cpu_chip",
             icon_color="green",
             prompt_chips=None,
-            mention_type_keys=None,
             tool_ids=[tool_id],
             kb_ids=[kb_id],
             skill_ids=[skill_id],
@@ -608,7 +607,11 @@ async def test_agent_config_update_preserves_omitted_and_clears_null_mention_typ
     update_payload = db.update_agent_configuration_in_session.await_args.args[2]
     assert update_payload["description"] == "Updated description"
     assert update_payload["icon"] == "cpu_chip"
-    assert update_payload["metadata"] == {"existing": "value", "icon_color": "green"}
+    assert update_payload["metadata"] == {
+        "existing": "value",
+        "mention_type_keys": ["contact"],
+        "icon_color": "green",
+    }
     assert update_payload["prompt_chips"] is None
     assert "icon_color" not in update_payload
     assert db.update_agent_configuration_in_session.await_args.kwargs == {

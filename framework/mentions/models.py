@@ -176,7 +176,7 @@ class MentionDefinition(BaseModel):
     enrichment_config: dict[str, Any] = Field(default_factory=dict)
     ref_config: dict[str, str] = Field(default_factory=dict)
     is_system: bool = False
-    is_enabled: bool = True
+    available: bool = True
     created_by_user_id: str | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None

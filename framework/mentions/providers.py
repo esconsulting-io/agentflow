@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
 from html import escape
 from typing import Any, Protocol, TypedDict, runtime_checkable
 
@@ -290,6 +291,11 @@ def list_provider_metadata() -> list[dict[str, Any]]:
     ]
 
 
+def registered_provider(provider_key: str) -> MentionSearchProvider | None:
+    """The provider registered under ``provider_key``, or ``None`` when a stored type names one no longer shipped."""
+    return _PROVIDERS.get(provider_key)
+
+
 def get_provider(provider_key: str) -> MentionSearchProvider:
     provider = _PROVIDERS.get(provider_key)
     if provider is None:
@@ -326,21 +332,17 @@ async def require_mention_provider_available(provider: MentionSearchProvider) ->
         raise MentionSourceUnavailableError(reason)
 
 
-async def filter_available_mention_definitions(
-    definitions: list[MentionDefinition],
-) -> list[MentionDefinition]:
-    availability_by_provider: dict[str, bool] = {}
-    for definition in definitions:
-        provider = get_provider(definition.provider_key)
-        if provider.integration_id is None or provider.key in availability_by_provider:
-            continue
-        availability_by_provider[provider.key] = await _mention_provider_unavailable_reason(provider) is None
-    return [
-        definition
-        for definition in definitions
-        if get_provider(definition.provider_key).integration_id is None
-        or availability_by_provider[definition.provider_key]
-    ]
+async def connected_mention_providers(provider_keys: Iterable[str]) -> set[str]:
+    """The keys among ``provider_keys`` whose provider is registered and whose integration, if any, is configured.
+
+    One integration check per distinct provider, however many mention types share it.
+    """
+    connected: set[str] = set()
+    for provider_key in set(provider_keys):
+        provider = registered_provider(provider_key)
+        if provider is not None and await _mention_provider_unavailable_reason(provider) is None:
+            connected.add(provider_key)
+    return connected
 
 
 async def search_mentions(

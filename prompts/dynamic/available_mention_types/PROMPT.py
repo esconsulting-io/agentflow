@@ -52,7 +52,7 @@ async def render() -> str:
         db = await get_database()
         async with prompt_database_read(db), db.async_session_factory() as session:
             rows, availability = await read_mention_type_rows(db, session=session)
-        definitions = mention_types_from_rows(rows, availability, enabled_only=True)
+        definitions = mention_types_from_rows(rows, availability, include_unavailable=False)
     except Exception as e:  # noqa: BLE001 — block must render empty if the DB is partial/unavailable
         safe_increment("prompt_block.catalog_fetch_failed", tags=["resource:mention_type"])
         logger.debug(f"DB mention type fetch skipped: {e}")

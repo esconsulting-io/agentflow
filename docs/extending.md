@@ -278,7 +278,7 @@ attachment policies. New source tools need an explicit disposition before adding
 | --- | --- | --- |
 | Conversation recovery | `get_cached_result`, `search_current_conversation`, `search_past_conversations`, `read_conversation` | Required baseline; explicit history search/read works with automatic memory off. |
 | Attachments | `search_attachments`, `read_file` | Required baseline; authorization remains per file/user/conversation. |
-| Mentions | `get_mention_context` | Required baseline; enabled mention/resolver access remains enforced. |
+| Mentions | `get_mention_context` | Required baseline; available mention types and resolver access remain enforced. |
 | KBs | `retrieval`, `read_kb_document` | Assigned KB or authorized run KB scope adds both tools; neither is preselected on new agents. Independent retrieval also requires the source reader. Automatic mode and an empty run KB scope hide both callables. See the [KB audit](agent-resource-dependencies.md#knowledge-base-audit). |
 | Skills/artifacts | `load_skill`, `load_artifact_spec` | Assigned resource or authorized run resource scope; skills also declare their tool requirements. |
 | Delegation | `message_sub_agent`, `get_sub_agent_progress`, `stop_sub_agent`, `message_parent` | Active relationship requirements, with existing invocation visibility. |

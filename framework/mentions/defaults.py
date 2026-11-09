@@ -60,7 +60,7 @@ def system_mention_definition(
         display_config={} if display is None else display,
         hover_config={} if hover is None else hover,
         is_system=True,
-        is_enabled=True,
+        available=True,
     )
 
 

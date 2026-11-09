@@ -81,7 +81,7 @@ _UNRESOLVED_REASONS: dict[str, tuple[str, str, bool]] = {
         "MENTION_NOT_FOUND",
         False,
     ),
-    "disabled": ("Mention type `{key}` is not enabled for this tenant.", "MENTION_TYPE_DISABLED", False),
+    "unavailable": ("Mention type `{key}` is unavailable in this workspace.", "MENTION_TYPE_UNAVAILABLE", False),
     "unsupported": (
         "Mention type `{key}` cannot be resolved in this deployment: no resolver is registered for it.",
         "MENTION_TYPE_UNSUPPORTED",
@@ -144,7 +144,7 @@ def _mention_error(
         "search it for you, so tell the user instead of searching. For a file, read its content with "
         f"{ATTACHMENT_READER_TOOL_NAME} using the file id; to find files whose id you do not have, use "
         "search_attachments. For record types with a domain-specific information tool, prefer that tool for full "
-        "detail. Errors carry error_type MENTION_NOT_FOUND, MENTION_TYPE_UNKNOWN, MENTION_TYPE_DISABLED, "
+        "detail. Errors carry error_type MENTION_NOT_FOUND, MENTION_TYPE_UNKNOWN, MENTION_TYPE_UNAVAILABLE, "
         "MENTION_TYPE_UNSUPPORTED, MENTION_PROVIDER_ERROR or MENTION_PROVIDER_TIMEOUT; retry only when retryable "
         "is true."
     ),
@@ -164,13 +164,13 @@ async def get_mention_context(mention_type: MentionTypeKey, mention_id: MentionI
                 mention_id=mention_id,
                 reason="unknown_type",
             )
-        if not definition.is_enabled:
+        if not definition.available:
             raise _mention_error(
-                f"Mention type `{definition.key}` is not enabled for this tenant.",
-                error_type="MENTION_TYPE_DISABLED",
+                f"Mention type `{definition.key}` is unavailable in this workspace.",
+                error_type="MENTION_TYPE_UNAVAILABLE",
                 mention_type=definition.key,
                 mention_id=mention_id,
-                reason="disabled",
+                reason="unavailable",
             )
 
         resolution = await resolve_entities([_context_ref(definition, mention_id)], db=db)

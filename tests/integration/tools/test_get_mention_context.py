@@ -135,6 +135,7 @@ async def seeded() -> AsyncIterator[Seeded]:
                 provider_key="static",
                 source_config={"options": [{"id": "SUP-42", "name": "Billing outage", "subtitle": "P1"}]},
                 created_by_user_id=_U1,
+                agent_ids=[],
             )
         yield Seeded(
             tenant=tenant,
@@ -304,22 +305,22 @@ async def test_unknown_mention_type_is_a_typed_error(seeded: Seeded) -> None:
     }
 
 
-async def test_tenant_disabled_builtin_type_is_a_typed_error(seeded: Seeded) -> None:
-    """Fails when a tenant-disabled built-in type is resolved or reported as a missing entity."""
+async def test_unavailable_builtin_type_is_a_typed_error(seeded: Seeded) -> None:
+    """Fails when an unavailable built-in type is resolved or reported as a missing entity."""
     async with tenant_context(seeded.tenant):
         db = await get_database()
-        await db.set_db_mention_type_enabled("file", False)
+        await db.set_db_mention_type_available("file", False)
     try:
         error = _error(await _run(seeded, "file", seeded.file_u1))
     finally:
         async with tenant_context(seeded.tenant):
-            await (await get_database()).set_db_mention_type_enabled("file", True)
+            await (await get_database()).set_db_mention_type_available("file", True)
 
     assert error == {
-        "error_type": "MENTION_TYPE_DISABLED",
-        "error_message": "Mention type `file` is not enabled for this tenant.",
+        "error_type": "MENTION_TYPE_UNAVAILABLE",
+        "error_message": "Mention type `file` is unavailable in this workspace.",
         "retryable": False,
-        "details": {"mention_type": "file", "mention_id": seeded.file_u1, "reason": "disabled"},
+        "details": {"mention_type": "file", "mention_id": seeded.file_u1, "reason": "unavailable"},
     }
 
 
@@ -407,6 +408,7 @@ async def test_a_provider_failure_does_not_poison_another_type_with_the_same_id(
             provider_key="static",
             source_config={"options": [{"id": "SUP-42", "name": "Broken source"}]},
             created_by_user_id=_U1,
+            agent_ids=[],
         )
         async with db.async_session_factory() as session:
             await session.execute(

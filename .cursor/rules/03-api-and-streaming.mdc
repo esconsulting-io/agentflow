@@ -45,6 +45,7 @@ app/endpoints/
   agent_assignment_routes.py # agent_assignment_router: GET/PUT/DELETE /agents/{agent_id}/<type>
   artifact_types.py      # Artifact type catalog + agent artifact-type assignment
   guardrails.py          # Guardrail catalog + tenant settings + agent guardrail assignment
+  mention_types.py       # Mention type catalog + agent mention-type assignment + badge resolve/hover
   artifact_action_routes.py # Specialized artifact action routes (automation, podcast_episode)
   _artifact_automation.py   # Private helper for /artifacts/{id}/automation endpoints
   _artifact_podcast_episode.py # Private helper for /artifacts/{id}/podcast-episode endpoints
@@ -163,6 +164,10 @@ Every customer-facing route lives under **`/api/v1`**. Legacy prefixes (`/agent/
   `/api/v1/agents/{agent_id}/knowledge-bases[/{knowledge_base_id}]`
 - **Guardrails**: `/api/v1/guardrails`, `/api/v1/guardrails/{guardrail_id}` (slug id; PATCH is
   the tenant settings), `/api/v1/agents/{agent_id}/guardrails[/{guardrail_id}]` (PUT takes optional instance settings)
+- **Mention types**: `/api/v1/mention-types` (`include_unavailable`, `name`), `/api/v1/mention-types/{mention_type_id}`
+  (`system:<name>` or row UUID; PATCH includes `available`), `/api/v1/mention-types/{providers,editor-options,data-objects}`,
+  `/api/v1/mention-types/data-objects/preview`, `/api/v1/mention-types/{mention_type_id}/search`,
+  `/api/v1/agents/{agent_id}/mention-types[/{mention_type_id}[/search]]`, `/api/v1/mentions/{resolve,hover}`
 - **Service routes**: `/api/v1/{admin/budget,admin/usage,approvals,attachments,activity,batches,brand-profile,cancel,conversations,documents,files,knowledge-bases,llm,memory,questions,s3,settings,skills,tasks,tenant,artifacts,artifact-types,guardrails}/*`
 
 **Machine/third-party (fixed paths, NOT under `/api/v1`):**

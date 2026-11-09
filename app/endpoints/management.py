@@ -35,7 +35,6 @@ from app.endpoints.knowledge_bases.helpers import (
 )
 from app.endpoints.principal_guards import is_tenant_admin_principal, require_tenant_admin_principal
 from app.endpoints.shared import (
-    AGENT_MENTION_TYPE_KEYS_METADATA_KEY,
     AgentConfigResponse,
     AgentConfigUpdate,
     IntegrationDependencyRequest,
@@ -56,7 +55,6 @@ from app.endpoints.shared import (
     get_agent_registry,
     invalidate_runtime_caches_after_commit,
     logger,
-    mention_type_keys_from_metadata,
 )
 from app.endpoints.tool_permissions import require_tool_scope_for_machine
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
@@ -83,7 +81,6 @@ from framework.llm.model_registry import (
     require_tenant_owned_system_agent_llm_config_update,
 )
 from framework.mcp.service import McpService
-from framework.mentions.catalog import list_mention_types
 from framework.models.agent_models import AgentInfo
 from framework.models.approval_models import (
     ApprovalConfig,
@@ -454,10 +451,6 @@ def _build_agent_config_response(
     """Build an AgentConfigResponse from an agent and its resource junctions."""
     config = agent.config
     icon_color = getattr(agent, "icon_color", None) or getattr(config, "icon_color", None)
-    try:
-        mention_type_keys = mention_type_keys_from_metadata(getattr(config, "metadata", None))
-    except ValueError as exc:
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
     visible_tool_ids = exposed_tool_assignment_ids(tool_assignments)
     return AgentConfigResponse(
         name=agent.name,
@@ -486,7 +479,6 @@ def _build_agent_config_response(
         skill_ids=skill_ids,
         artifact_ids=artifact_ids,
         guardrail_ids=guardrail_ids,
-        mention_type_keys=mention_type_keys,
         tool_count=len(visible_tool_ids),
         sub_agent_count=len(agent.list_sub_agents()) if sub_agent_count is None else sub_agent_count,
     )
@@ -1272,16 +1264,6 @@ def _require_catalog_exposed_tool(tool_name: str, tool_identifier: str) -> None:
         raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
 
 
-async def _validate_agent_mention_type_keys(db: Any, mention_type_keys: list[str]) -> None:
-    known_mention_type_keys = {definition.key for definition in await list_mention_types(db)}
-    unknown_mention_type_keys = [key for key in mention_type_keys if key not in known_mention_type_keys]
-    if unknown_mention_type_keys:
-        raise HTTPException(
-            status_code=422,
-            detail=f"Unknown mention type keys: {', '.join(unknown_mention_type_keys)}",
-        )
-
-
 async def _apply_agent_config_updates(
     agent_id: str,
     config_update: AgentConfigUpdate,
@@ -1319,9 +1301,7 @@ async def _apply_agent_config_updates(
             except PermissionError as exc:
                 raise HTTPException(status_code=403, detail=str(exc)) from exc
 
-    mention_type_keys_was_set = "mention_type_keys" in config_update.model_fields_set
     prompt_chips_was_set = "prompt_chips" in config_update.model_fields_set
-    new_mention_type_keys = config_update.mention_type_keys if mention_type_keys_was_set else None
     updates = config_update.model_dump(exclude_none=True)
     if prompt_chips_was_set and config_update.prompt_chips is None:
         updates["prompt_chips"] = None
@@ -1383,24 +1363,8 @@ async def _apply_agent_config_updates(
     except (InvalidToolAssignmentsError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    updates.pop("mention_type_keys", None)
-    if mention_type_keys_was_set and new_mention_type_keys is not None:
-        await _validate_agent_mention_type_keys(db, new_mention_type_keys)
-
-    metadata_updates: dict[str, Any] = {}
-    metadata_deletes: set[str] = set()
     if "icon_color" in updates:
-        metadata_updates["icon_color"] = updates.pop("icon_color")
-    if mention_type_keys_was_set and new_mention_type_keys is None:
-        metadata_deletes.add(AGENT_MENTION_TYPE_KEYS_METADATA_KEY)
-    elif new_mention_type_keys is not None:
-        metadata_updates[AGENT_MENTION_TYPE_KEYS_METADATA_KEY] = new_mention_type_keys
-    if metadata_updates or metadata_deletes:
-        current_metadata = dict(existing_agent.metadata or {})
-        for key in metadata_deletes:
-            current_metadata.pop(key, None)
-        current_metadata.update(metadata_updates)
-        updates["metadata"] = current_metadata
+        updates["metadata"] = {**(existing_agent.metadata or {}), "icon_color": updates.pop("icon_color")}
 
     async with db.async_session_factory() as session:
         try:
