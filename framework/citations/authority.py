@@ -12,12 +12,13 @@ from dataclasses import dataclass
 import json
 from typing import Any, Literal
 
-from framework.citations.handles import MAX_CITATION_ORDINAL, citation_handle_ordinal, find_cite_references
+from framework.citations.handles import MAX_CITATION_ORDINAL, citation_handle_ordinal, referenced_ordinals
 from framework.citations.keys import CITATION_AUTHORITY_METADATA_KEY, CITATION_SOURCE_HINT_KEY
 from framework.citations.source_slots import citation_source_slots
 
 
-def _exact_id(value: Any) -> str:
+def validate_exact_id(value: Any) -> str:
+    """Return ``value`` if it is a non-empty string with no surrounding whitespace; raise otherwise."""
     if not isinstance(value, str) or not value or value != value.strip():
         raise ValueError("Citation provenance requires an exact identifier")
     return value
@@ -48,9 +49,6 @@ class CitationAuthority:
             "source_calls": list(self.source_calls),
         }
 
-    def select(self, ordinals: Iterable[int]) -> frozenset[int]:
-        return frozenset(self.ordinals).intersection(ordinals)
-
 
 def authority_from_metadata(
     metadata: Mapping[str, Any] | None, *, conversation_id: str, call_id: str | None
@@ -65,12 +63,14 @@ def authority_from_metadata(
     if type(value["version"]) is not int or value["version"] != 1 or value["call_id"] != call_id:
         raise ValueError("Citation authority does not belong to this response")
     sources = value["source_calls"]
-    if not isinstance(sources, list) or any(_exact_id(source) != source for source in sources):
+    if not isinstance(sources, list):
         raise ValueError("Invalid citation source provenance")
+    for source in sources:
+        validate_exact_id(source)
     if sources != sorted(set(sources)):
         raise ValueError("Citation source calls must be unique and ordered")
     return CitationAuthority(
-        _exact_id(conversation_id), _exact_id(call_id), _ordinals(value["ordinals"]), tuple(sources)
+        validate_exact_id(conversation_id), validate_exact_id(call_id), _ordinals(value["ordinals"]), tuple(sources)
     )
 
 
@@ -106,8 +106,8 @@ def search_source_hint(
     if any(slot["ordinal"] not in ordinals for slot in slots):
         raise ValueError("Citation projection introduced a source not owned by its producer")
     return {
-        "conversation_id": _exact_id(conversation_id),
-        "source_call_id": _exact_id(source_call_id),
+        "conversation_id": validate_exact_id(conversation_id),
+        "source_call_id": validate_exact_id(source_call_id),
         "kind": "search",
         "source_kind": source_kind,
         "slot_layout": slot_layout,
@@ -194,7 +194,7 @@ def admitted_citation_authority(
         kind: Literal["search", "response"] = hint["kind"]
         if (message.get("role"), kind) not in {("tool", "search"), ("assistant", "response")}:
             raise ValueError("Citation source is not an owned model input")
-        source_call = _exact_id(hint["source_call_id"])
+        source_call = validate_exact_id(hint["source_call_id"])
         if message.get("role") == "tool" and message.get("tool_call_id") != source_call:
             raise ValueError("Citation source does not belong to this tool response")
         allowed = frozenset(_ordinals(hint["ordinals"]))
@@ -227,16 +227,15 @@ def admitted_citation_authority(
                         continue  # An incomplete fitted projection admits no JSON references.
                 else:
                     response_texts = [text]
-                visible.update(
-                    citation_handle_ordinal(reference.handle)
-                    for response_text in response_texts
-                    for reference in find_cite_references(response_text)
-                    if reference.handle is not None
-                )
+                for response_text in response_texts:
+                    visible.update(referenced_ordinals(response_text))
         actual = allowed.intersection(visible)
         if actual:
             admitted.update(actual)
             source_calls.add(source_call)
     return CitationAuthority(
-        _exact_id(conversation_id), _exact_id(call_id), tuple(sorted(admitted)), tuple(sorted(source_calls))
+        validate_exact_id(conversation_id),
+        validate_exact_id(call_id),
+        tuple(sorted(admitted)),
+        tuple(sorted(source_calls)),
     )

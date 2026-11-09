@@ -29,6 +29,7 @@ from framework.citations.handles import (
     citation_handle_ordinal,
     find_cite_references,
     partial_cite_opener_start,
+    referenced_ordinals,
     render_cite_opener,
     render_cite_tag,
 )
@@ -62,17 +63,9 @@ def _unfinished_reference_start(text: str) -> int | None:
     return start if start is not None and _REF_ATTRIBUTE.search(text[start:]) else None
 
 
-def referenced_ordinals(text: str) -> frozenset[int]:
-    return frozenset(
-        citation_handle_ordinal(reference.handle)
-        for reference in find_cite_references(text)
-        if reference.handle is not None
-    )
-
-
 def _restricted(authority: CitationAuthority, texts: Iterable[str]) -> CitationAuthority:
     requested = {ordinal for text in texts for ordinal in referenced_ordinals(text)}
-    return replace(authority, ordinals=tuple(sorted(authority.select(requested))))
+    return replace(authority, ordinals=tuple(sorted(requested.intersection(authority.ordinals))))
 
 
 class CitationInvocation:
@@ -213,14 +206,14 @@ async def expand_owned_citation_messages(
             result.append(copied)
             continue
         invocation = CitationInvocation(scope, citations, surface=surface)
-        if message[CITATION_SOURCE_HINT_KEY]["kind"] == "search" and isinstance(content, str):
+        hint = message[CITATION_SOURCE_HINT_KEY]
+        if hint["kind"] == "search" and isinstance(content, str):
             try:
                 structured = json.loads(content)
             except json.JSONDecodeError:
                 # An evicted search contributes no structured evidence.
                 copied["content"] = content
             else:
-                hint = message[CITATION_SOURCE_HINT_KEY]
                 expanded = expand_source_slots(
                     structured,
                     source_kind=hint["source_kind"],
@@ -229,7 +222,7 @@ async def expand_owned_citation_messages(
                     expand=lambda handle, owner=invocation: owner.expand(f'<cite ref="{handle}"/>', strict=True),
                 )
                 copied["content"] = json.dumps(expanded, ensure_ascii=False)
-        elif message[CITATION_SOURCE_HINT_KEY].get("content_format") == "json" and isinstance(content, str):
+        elif hint.get("content_format") == "json" and isinstance(content, str):
             copied["content"] = json.dumps(
                 expand_citation_arguments(json.loads(content), invocation), ensure_ascii=False
             )

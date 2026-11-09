@@ -43,12 +43,14 @@ class CitationHandleContractError(ValueError):
 
 
 MAX_CITATION_ORDINAL = 999_999_999
-CITATION_HANDLE_PATTERN = re.compile(r"c[1-9][0-9]{0,8}")
+MAX_CITE_OPENER_CHARS = 2048
+_CITATION_HANDLE_REGEX = r"c[1-9][0-9]{0,8}"
+_CITATION_HANDLE_PATTERN = re.compile(_CITATION_HANDLE_REGEX)
 
 # An opening cite tag (self-closing or not). Attribute values are quoted, so a
 # ``>`` inside one never ends the tag.
 CITE_OPENER_PATTERN = re.compile(r"<cite(?=[\s/>])(?:\"[^\"]*\"|'[^']*'|[^\"'>])*>")
-_CITE_REF_OPENER_PATTERN = re.compile(r'<cite ref="(?P<handle>c[1-9][0-9]{0,8})"(?P<close> ?/)?>')
+_CITE_REF_OPENER_PATTERN = re.compile(rf'<cite ref="(?P<handle>{_CITATION_HANDLE_REGEX})"(?P<close> ?/)?>')
 _ATTRIBUTE_NAME_PATTERN = re.compile(r"""\s([^\s=/>"']+)\s*(?:=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+))?""")
 _CITE_TAG_NAME = "<cite"
 
@@ -105,17 +107,16 @@ class WebCitation:
 Citation = KbCitation | WebCitation
 
 
-def _required_text(payload: Mapping[str, Any], key: str) -> str:
-    value = payload.get(key)
+def _validate_citation_text(value: Any, key: str) -> str:
     if not isinstance(value, str) or not value:
         raise ValueError(f"citation {key!r} must be a non-empty string")
     return value
 
 
-def _optional_text(payload: Mapping[str, Any], key: str) -> str | None:
+def _optional_citation_text(payload: Mapping[str, Any], key: str) -> str | None:
     if key not in payload:
         return None
-    return _required_text(payload, key)
+    return _validate_citation_text(payload[key], key)
 
 
 def build_kb_citation(*, citation_id: Any, file: Any, chunk_index: Any) -> KbCitation:
@@ -123,8 +124,8 @@ def build_kb_citation(*, citation_id: Any, file: Any, chunk_index: Any) -> KbCit
     if isinstance(chunk_index, bool) or not isinstance(chunk_index, int) or chunk_index < 0:
         raise ValueError("kb citation chunk_index must be a non-negative integer")
     return KbCitation(
-        citation_id=_required_text({"id": citation_id}, "id"),
-        file=_required_text({"file": file}, "file") if file is not None else None,
+        citation_id=_validate_citation_text(citation_id, "id"),
+        file=_validate_citation_text(file, "file") if file is not None else None,
         chunk_index=chunk_index,
     )
 
@@ -135,9 +136,9 @@ def build_web_citation(citation: Mapping[str, Any]) -> WebCitation:
     if unknown or citation.get("type") != "web":
         raise ValueError(f"web citation must be a type='web' object with url/title/description, got {sorted(citation)}")
     return WebCitation(
-        url=_required_text(citation, "url"),
-        title=_optional_text(citation, "title"),
-        description=_optional_text(citation, "description"),
+        url=_validate_citation_text(citation.get("url"), "url"),
+        title=_optional_citation_text(citation, "title"),
+        description=_optional_citation_text(citation, "description"),
     )
 
 
@@ -149,7 +150,7 @@ def citation_from_json(payload: Mapping[str, Any]) -> Citation:
             raise ValueError(f"stored kb citation has unexpected fields {sorted(payload)}")
         return build_kb_citation(
             citation_id=payload["id"],
-            file=_optional_text(payload, "file"),
+            file=_optional_citation_text(payload, "file"),
             chunk_index=payload["chunk_index"],
         )
     if citation_type == "web":
@@ -164,7 +165,7 @@ def citation_handle(ordinal: int) -> str:
 
 
 def citation_handle_ordinal(handle: str) -> int:
-    if not isinstance(handle, str) or CITATION_HANDLE_PATTERN.fullmatch(handle) is None:
+    if not isinstance(handle, str) or _CITATION_HANDLE_PATTERN.fullmatch(handle) is None:
         raise ValueError(f"malformed citation handle {handle!r}")
     return int(handle[1:])
 
@@ -211,7 +212,13 @@ def find_cite_references(text: str) -> list[CiteReference]:
     return references
 
 
-MAX_CITE_OPENER_CHARS = 2048
+def referenced_ordinals(text: str) -> frozenset[int]:
+    """Ordinals of the well-formed cite references in ``text``."""
+    return frozenset(
+        citation_handle_ordinal(reference.handle)
+        for reference in find_cite_references(text)
+        if reference.handle is not None
+    )
 
 
 def partial_cite_opener_start(text: str) -> int | None:

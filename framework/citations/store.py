@@ -18,7 +18,7 @@ import json
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.citations.authority import CitationAuthority
+from framework.citations.authority import CitationAuthority, validate_exact_id
 from framework.citations.handles import (
     Citation,
     CitationHandleContractError,
@@ -26,12 +26,10 @@ from framework.citations.handles import (
     citation_from_json,
     citation_handle,
 )
-from framework.database.connection import get_async_session
+from framework.database.connection import get_async_session, require_canonical_tenant_session
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
-
-UNREADABLE_CITATION_HANDLE_EVENT = "citation.handle.unreadable"
 
 CitationSourceKey = tuple[CitationType, str]
 ConversationHandleKey = tuple[str, int]
@@ -97,7 +95,7 @@ def _distinct_citations(citations: Iterable[Citation]) -> list[Citation]:
     return list(by_key.values())
 
 
-def citation_identity_digest(identity: str) -> str:
+def _citation_identity_digest(identity: str) -> str:
     return hashlib.sha256(identity.encode("utf-8")).hexdigest()
 
 
@@ -107,7 +105,7 @@ def _entries_json(citations: Sequence[Citation]) -> str:
             {
                 "citation_type": citation.citation_type,
                 "source_identity": citation.source_identity,
-                "source_identity_digest": citation_identity_digest(citation.source_identity),
+                "source_identity_digest": _citation_identity_digest(citation.source_identity),
                 "citation": citation.to_json(),
             }
             for citation in citations
@@ -126,14 +124,13 @@ async def assign_citation_handles(
     conversation (a parent and its sub-agents searching at once), so two
     sources never draw the same number.
     """
-    if not isinstance(conversation_id, str) or not conversation_id or conversation_id != conversation_id.strip():
-        raise ValueError("citation handles require an exact conversation_id")
+    validate_exact_id(conversation_id)
     distinct = _distinct_citations(citations)
     if not distinct:
         return {}
     identities: dict[tuple[CitationType, str], str] = {}
     for citation in distinct:
-        key = (citation.citation_type, citation_identity_digest(citation.source_identity))
+        key = (citation.citation_type, _citation_identity_digest(citation.source_identity))
         if key in identities and identities[key] != citation.source_identity:
             raise CitationHandleContractError("Citation source identity digest collision")
         identities[key] = citation.source_identity
@@ -174,8 +171,6 @@ async def load_admitted_citations(
         return {}
     params = {"keys": json.dumps([{"conversation_id": cid, "ordinal": ordinal} for cid, ordinal in wanted])}
     if session is not None:
-        from framework.database.connection import require_canonical_tenant_session
-
         await require_canonical_tenant_session(session)
         rows = (await session.execute(_LOOKUP_SQL, params)).all()
     else:
@@ -190,7 +185,7 @@ async def load_admitted_citations(
             # render; its references resolve as unknown and are removed.
             logger.error(
                 f"Stored citation handle c{row.ordinal} is unreadable",
-                event=UNREADABLE_CITATION_HANDLE_EVENT,
+                event="citation.handle.unreadable",
                 data={
                     "conversation_id": row.conversation_id,
                     "ordinal": int(row.ordinal),

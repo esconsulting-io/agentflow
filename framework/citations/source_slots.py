@@ -5,6 +5,7 @@ from copy import deepcopy
 from typing import Any, Literal
 
 from framework.citations.handles import citation_handle, citation_handle_ordinal
+from framework.tools.result_bounding import parse_result_path
 
 SourceKind = Literal["retrieval", "search_web"]
 SourcePath = tuple[str | int, ...]
@@ -13,13 +14,8 @@ _MISSING = object()
 
 def _at(value: Any, path: SourcePath) -> Any:
     for token in path:
-        if (
-            isinstance(token, str)
-            and isinstance(value, Mapping)
-            and token in value
-            or type(token) is int
-            and isinstance(value, list)
-            and 0 <= token < len(value)
+        if (isinstance(token, str) and isinstance(value, Mapping) and token in value) or (
+            type(token) is int and isinstance(value, list) and 0 <= token < len(value)
         ):
             value = value[token]
         else:
@@ -117,7 +113,7 @@ def expand_source_slots(
     *,
     source_kind: SourceKind,
     slot_layout: Literal["natural", "model"],
-    expected_slots: Any,
+    expected_slots: list[dict[str, Any]],
     expand: Callable[[str], str],
 ) -> Any:
     copied = deepcopy(value)
@@ -130,8 +126,6 @@ def expand_source_slots(
 
 
 def _located_path(source: Any, locator: Mapping[str, Any]) -> SourcePath | None:
-    from framework.tools.result_bounding import parse_result_path
-
     if "path" in locator:
         return tuple(parse_result_path(locator["path"]))
     path: SourcePath = ()
