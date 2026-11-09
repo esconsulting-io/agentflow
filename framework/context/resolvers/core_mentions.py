@@ -109,7 +109,7 @@ async def _resolve_core_mentions(refs: list[dict[str, Any]]) -> list[dict[str, A
         if not isinstance(provider, (KnowledgeBaseMentionProvider, FileMentionProvider)):
             raise TypeError(f"Built-in mention provider {definition.provider_key!r} does not support batch hydration")
         await require_mention_provider_available(provider)
-        hydrated = await provider.hydrate_many(definition, [ref["ref_id"] for ref in refs])
+        hydrated = await provider.hydrate_many(definition, ref_ids=[ref["ref_id"] for ref in refs])
         searchable_ids: set[str] = set()
         failed_ids: set[str] = set()
         hydrated_ids = [ref_id for ref_id, item in hydrated.items() if item is not None]

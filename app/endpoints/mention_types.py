@@ -183,7 +183,7 @@ def _validate_definition_payload(
             detail=f"Mention provider '{provider.key}' is not available for tenant-configured mention types yet.",
         )
     try:
-        provider.validate_configurable_source(candidate.source_config)
+        provider.validate_source_config(candidate.source_config)
     except MentionProviderError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
     return candidate

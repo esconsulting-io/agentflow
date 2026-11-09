@@ -1467,7 +1467,7 @@ def test_mention_definition_rejects_repaired_structured_values():
     with pytest.raises(ValueError):
         MentionDefinition(id="preview", key="support_ticket", label="Support ticket", provider_key=" static")
 
-    with pytest.raises(ValueError, match="leading or trailing whitespace"):
+    with pytest.raises(ValueError, match="Input should be '@', '#' or '/'"):
         MentionDefinition(
             id="preview", key="support_ticket", label="Support ticket", provider_key="static", trigger=" @"
         )

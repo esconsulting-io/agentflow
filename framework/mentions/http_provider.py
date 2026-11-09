@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 import json
-from typing import Any
+from typing import Any, overload
 from urllib.parse import quote
 
 import httpx
@@ -56,19 +56,38 @@ HTTP_PROVIDER_CONFIG_SCHEMA: dict[str, Any] = {
 }
 
 
-def _string_config(config: Mapping[str, Any], key: str, *, required: bool = False) -> str:
-    value = config.get(key)
-    if value is None:
-        if required:
-            raise MentionProviderError(f"http provider source_config.{key} is required.")
-        return ""
-    if not isinstance(value, str) or value != value.strip() or not value.strip():
+_OPTIONAL_STRING_CONFIG_KEYS = (
+    "hydrate_url_template",
+    "results_path",
+    "id_path",
+    "name_path",
+    "subtitle_path",
+    "icon_path",
+    "icon_color_path",
+    "metadata_path",
+    "fields_path",
+    "content_path",
+)
+
+
+def _validate_string_config(config: Mapping[str, Any], key: str) -> None:
+    value = config[key]
+    if not isinstance(value, str) or not value or value != value.strip():
         raise MentionProviderError(f"http provider source_config.{key} must be a non-empty string.")
-    return value
 
 
-def _optional_path(config: Mapping[str, Any], key: str, default: str = "") -> str:
-    return _string_config({key: config.get(key, default) or default}, key) if config.get(key, default) else ""
+@overload
+def _config_path(config: Mapping[str, Any], key: str) -> str | None: ...
+
+
+@overload
+def _config_path(config: Mapping[str, Any], key: str, default: str) -> str: ...
+
+
+def _config_path(config: Mapping[str, Any], key: str, default: str | None = None) -> str | None:
+    """A validated optional path setting; ``default`` when the key is unset."""
+    value = config.get(key)
+    return default if value is None else value
 
 
 def _method(config: Mapping[str, Any]) -> str:
@@ -155,8 +174,8 @@ def _headers(config: Mapping[str, Any], fields: Mapping[str, str]) -> dict[str, 
 
 
 def _metadata(definition: MentionDefinition, row: dict[str, Any], config: Mapping[str, Any]) -> dict[str, Any]:
-    metadata_path = _optional_path(config, "metadata_path")
-    if metadata_path:
+    metadata_path = _config_path(config, "metadata_path")
+    if metadata_path is not None:
         raw_metadata = _extract_path(row, metadata_path)
         metadata = raw_metadata if isinstance(raw_metadata, dict) else {}
     else:
@@ -188,26 +207,15 @@ class HttpMentionProvider(MentionSearchProvider):
     config_schema = HTTP_PROVIDER_CONFIG_SCHEMA
 
     def validate_source_config(self, source_config: dict[str, Any]) -> None:
-        _string_config(source_config, "search_url_template", required=True)
-        hydrate_url = source_config.get("hydrate_url_template")
-        if hydrate_url is not None:
-            _string_config(source_config, "hydrate_url_template")
+        if source_config.get("search_url_template") is None:
+            raise MentionProviderError("http provider source_config.search_url_template is required.")
+        _validate_string_config(source_config, "search_url_template")
+        for key in _OPTIONAL_STRING_CONFIG_KEYS:
+            if source_config.get(key) is not None:
+                _validate_string_config(source_config, key)
         _method(source_config)
         _timeout(source_config)
         _headers(source_config, {})
-        for key in (
-            "results_path",
-            "id_path",
-            "name_path",
-            "subtitle_path",
-            "icon_path",
-            "icon_color_path",
-            "metadata_path",
-            "fields_path",
-            "content_path",
-        ):
-            if source_config.get(key) is not None:
-                _string_config(source_config, key)
         for key in ("body", "hydrate_body"):
             value = source_config.get(key)
             if value is not None and not isinstance(value, dict):
@@ -227,7 +235,7 @@ class HttpMentionProvider(MentionSearchProvider):
         fields = _template_fields(definition, query=query, limit=limit)
         payload = await self._request_json(
             config,
-            url_template=_string_config(config, "search_url_template", required=True),
+            url_template=config["search_url_template"],
             body_key="body",
             fields=fields,
         )
@@ -254,7 +262,6 @@ class HttpMentionProvider(MentionSearchProvider):
         if hydrate_url_template is None:
             return None
         self.validate_source_config(config)
-        hydrate_url_template = _string_config(config, "hydrate_url_template")
         fields = _template_fields(definition, ref_id=ref_id)
         payload = await self._request_json(
             config,
@@ -267,14 +274,13 @@ class HttpMentionProvider(MentionSearchProvider):
         if not isinstance(payload, dict):
             return None
 
-        fields_path = _optional_path(config, "fields_path")
-        raw_fields = _extract_path(payload, fields_path) if fields_path else payload
+        fields_path = _config_path(config, "fields_path")
+        raw_fields = payload if fields_path is None else _extract_path(payload, fields_path)
         hydrated_fields = raw_fields if isinstance(raw_fields, dict) else payload
-        content_path = _optional_path(config, "content_path")
-        content_value = _extract_path(payload, content_path) if content_path else None
+        content_path = _config_path(config, "content_path")
+        content_value = None if content_path is None else _extract_path(payload, content_path)
         content = content_value if isinstance(content_value, str) else None
-        name_path = _optional_path(config, "name_path", "name") or "name"
-        name = _row_string(payload, name_path, "name")
+        name = _row_string(payload, _config_path(config, "name_path", "name"), "name")
         if name is None:
             raise MentionProviderError("http provider hydration response must include a non-empty name.")
         return MentionHydrationResult(
@@ -323,8 +329,8 @@ class HttpMentionProvider(MentionSearchProvider):
             raise MentionProviderError("http provider returned non-JSON response.") from exc
 
     def _result_rows(self, payload: Any, config: Mapping[str, Any]) -> list[dict[str, Any]]:
-        results_path = _optional_path(config, "results_path", "data") or "data"
-        raw_rows = _extract_path(payload, results_path) if results_path else payload
+        results_path = _config_path(config, "results_path", "data")
+        raw_rows = _extract_path(payload, results_path)
         if isinstance(raw_rows, dict):
             raw_rows = raw_rows.get("data") or raw_rows.get("results") or raw_rows.get("items")
         if not isinstance(raw_rows, list):
@@ -337,18 +343,16 @@ class HttpMentionProvider(MentionSearchProvider):
         row: dict[str, Any],
         config: Mapping[str, Any],
     ) -> MentionOption | None:
-        id_path = _optional_path(config, "id_path", "id") or "id"
-        name_path = _optional_path(config, "name_path", "name") or "name"
-        option_id = _row_string(row, id_path, "id")
-        name = _row_string(row, name_path, "name")
+        option_id = _row_string(row, _config_path(config, "id_path", "id"), "id")
+        name = _row_string(row, _config_path(config, "name_path", "name"), "name")
         if option_id is None or name is None:
             return None
-        subtitle_path = _optional_path(config, "subtitle_path")
-        icon_path = _optional_path(config, "icon_path")
-        icon_color_path = _optional_path(config, "icon_color_path")
-        subtitle = _row_string(row, subtitle_path, "subtitle") if subtitle_path else None
-        icon = _row_string(row, icon_path, "icon") if icon_path else None
-        icon_color = _row_string(row, icon_color_path, "icon_color") if icon_color_path else None
+        subtitle_path = _config_path(config, "subtitle_path")
+        icon_path = _config_path(config, "icon_path")
+        icon_color_path = _config_path(config, "icon_color_path")
+        subtitle = None if subtitle_path is None else _row_string(row, subtitle_path, "subtitle")
+        icon = None if icon_path is None else _row_string(row, icon_path, "icon")
+        icon_color = None if icon_color_path is None else _row_string(row, icon_color_path, "icon_color")
         return MentionOption(
             id=option_id,
             name=name,

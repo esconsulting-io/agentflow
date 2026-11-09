@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from html import escape
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Protocol, TypedDict, runtime_checkable
 
 from framework.integrations.availability import get_integration_availability
 from framework.integrations.manifests import get_integration_manifest, is_integration_provider_id
@@ -25,11 +25,23 @@ class MentionDataObjectCatalogProvider(Protocol):
 
 
 class MentionProviderError(RuntimeError):
-    pass
+    """A mention provider cannot serve the request (misconfigured, unregistered, or upstream failure)."""
 
 
 class MentionSourceUnavailableError(MentionProviderError):
-    pass
+    """The integration backing a mention provider is not configured for this tenant."""
+
+
+class MentionContext(TypedDict):
+    """Hydrated mention rendered for the LLM context."""
+
+    system: str
+    type: str
+    ref_id: str
+    id: str
+    name: str
+    mention_type_id: str
+    content: str
 
 
 class MentionSearchProvider:
@@ -46,9 +58,6 @@ class MentionSearchProvider:
 
     def validate_source_config(self, source_config: dict[str, Any]) -> None:
         _ = source_config
-
-    def validate_configurable_source(self, source_config: dict[str, Any]) -> None:
-        self.validate_source_config(source_config)
 
     async def validate_configurable_source_available(self, source_config: dict[str, Any]) -> None:
         _ = source_config
@@ -255,10 +264,10 @@ def register_mention_provider(provider: MentionSearchProvider) -> None:
 
 
 def _register_core_mention_providers() -> None:
-    from framework.mentions.core_providers import get_core_mention_providers
+    from framework.mentions.core_providers import FileMentionProvider, KnowledgeBaseMentionProvider
     from framework.mentions.http_provider import HttpMentionProvider
 
-    for provider in [*get_core_mention_providers(), HttpMentionProvider()]:
+    for provider in (KnowledgeBaseMentionProvider(), FileMentionProvider(), HttpMentionProvider()):
         register_mention_provider(provider)
 
 
@@ -350,24 +359,8 @@ async def search_mentions(
 def _render_template(template: str, fields: dict[str, Any]) -> str:
     result = template
     for key, value in fields.items():
-        if isinstance(value, (dict, list, tuple, set)):
-            rendered = escape(str(value))
-        else:
-            rendered = escape("" if value is None else str(value))
-        result = result.replace("{" + key + "}", rendered)
+        result = result.replace("{" + key + "}", escape("" if value is None else str(value)))
     return result
-
-
-async def hydrate_mention(
-    definition: MentionDefinition,
-    *,
-    ref_id: str,
-    ref: dict[str, Any] | None = None,
-) -> MentionHydrationResult | None:
-    """Resolve a ref through its provider's scoped ``hydrate``; ``None`` when it is absent or not visible."""
-    provider = get_provider(definition.provider_key)
-    await require_mention_provider_available(provider)
-    return await provider.hydrate(definition, ref_id=ref_id, ref=ref)
 
 
 async def hydrate_mention_context(
@@ -375,8 +368,11 @@ async def hydrate_mention_context(
     *,
     ref_id: str,
     ref: dict[str, Any] | None = None,
-) -> dict[str, Any] | None:
-    hydrated = await hydrate_mention(definition, ref_id=ref_id, ref=ref)
+) -> MentionContext | None:
+    """Hydrate a ref through its provider and render it for the LLM; ``None`` when it is absent or not visible."""
+    provider = get_provider(definition.provider_key)
+    await require_mention_provider_available(provider)
+    hydrated = await provider.hydrate(definition, ref_id=ref_id, ref=ref)
     if hydrated is None:
         return None
     fields = {**hydrated.fields, "id": hydrated.id, "name": hydrated.name}

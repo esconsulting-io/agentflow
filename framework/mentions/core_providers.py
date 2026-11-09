@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from types import SimpleNamespace
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -11,7 +10,7 @@ from framework.context.tool_context import get_auth_principal, get_is_tenant_adm
 from framework.database.connection import get_database
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.knowledge.scope_policy import runtime_principal_can_read_owner
-from framework.knowledge_bases.registry import list_knowledge_bases
+from framework.knowledge_bases.registry import KnowledgeBase, list_knowledge_bases
 from framework.mentions.models import (
     MentionDefinition,
     MentionHydrationResult,
@@ -20,7 +19,6 @@ from framework.mentions.models import (
 )
 from framework.mentions.providers import MentionSearchProvider
 from framework.services.access_control_service import get_accessible_conversation_ids
-from framework.services.agent_tool_assignment_service import session_scope
 from framework.services.knowledge_base_scope_service import runtime_visible_knowledge_base_scope
 
 
@@ -49,6 +47,20 @@ def _ref_metadata(definition: MentionDefinition, **metadata: Any) -> dict[str, A
     }
 
 
+def _knowledge_base_is_mentionable(principal: Any, kb: KnowledgeBase, visible_ids: set[str]) -> bool:
+    """Whether ``principal`` may see ``kb`` through a mention: runtime scope, owner read access, and enablement."""
+    return (
+        kb.id in visible_ids
+        and runtime_principal_can_read_owner(principal, kb.owner_scope)
+        and runtime_resource_is_enabled(
+            principal,
+            resource_type="knowledge_base",
+            resource_name=kb.name,
+            resource_id=kb.id,
+        )
+    )
+
+
 class _DeveloperOwnedMentionProvider(MentionSearchProvider):
     generic_hydration_available = False
     custom_config_available = False
@@ -66,7 +78,7 @@ class KnowledgeBaseMentionProvider(_DeveloperOwnedMentionProvider):
         return (await self.hydrate_many(definition, ref_ids=[ref_id])).get(ref_id)
 
     async def hydrate_many(
-        self, definition: MentionDefinition, ref_ids: list[str]
+        self, definition: MentionDefinition, *, ref_ids: list[str]
     ) -> dict[str, MentionHydrationResult | None]:
         """Resolve KB identities with one catalog read and one scope projection."""
         unique_ref_ids = list(dict.fromkeys(ref_ids))
@@ -75,7 +87,7 @@ class KnowledgeBaseMentionProvider(_DeveloperOwnedMentionProvider):
         knowledge_bases = await list_knowledge_bases(
             db=db,
             agent_id=None,
-            scope=list(dict.fromkeys(ref_ids)),
+            scope=unique_ref_ids,
             user_id=None,
             include_private=get_is_tenant_admin(),
             enforce_read_policy=True,
@@ -86,17 +98,7 @@ class KnowledgeBaseMentionProvider(_DeveloperOwnedMentionProvider):
         results: dict[str, MentionHydrationResult | None] = {}
         for ref_id in unique_ref_ids:
             match = matches.get(ref_id)
-            if (
-                match is None
-                or ref_id not in visible_ids
-                or not runtime_principal_can_read_owner(principal, match.owner_scope)
-                or not runtime_resource_is_enabled(
-                    principal,
-                    resource_type="knowledge_base",
-                    resource_name=match.name,
-                    resource_id=match.id,
-                )
-            ):
+            if match is None or not _knowledge_base_is_mentionable(principal, match, visible_ids):
                 results[ref_id] = None
                 continue
             results[ref_id] = MentionHydrationResult(
@@ -131,14 +133,7 @@ class KnowledgeBaseMentionProvider(_DeveloperOwnedMentionProvider):
         normalized_query = query.casefold().strip()
         results: list[MentionOption] = []
         for kb in knowledge_bases:
-            if kb.id not in visible_ids or not runtime_principal_can_read_owner(current_user, kb.owner_scope):
-                continue
-            if not runtime_resource_is_enabled(
-                current_user,
-                resource_type="knowledge_base",
-                resource_name=kb.name,
-                resource_id=kb.id,
-            ):
+            if not _knowledge_base_is_mentionable(current_user, kb, visible_ids):
                 continue
             haystack = f"{kb.name} {kb.description or ''}".casefold()
             if normalized_query and normalized_query not in haystack:
@@ -173,16 +168,13 @@ class FileMentionProvider(_DeveloperOwnedMentionProvider):
     ) -> list[MentionOption]:
         current_user = context.current_user if context else None
         tenant = _exact_id(getattr(current_user, "tenant_name", None))
-        if current_user is None or tenant is None:
-            return []
-
         user_id = _exact_id(getattr(current_user, "user_id", None))
-        if user_id is None:
+        if context is None or tenant is None or user_id is None:
             return []
 
         attachments = await search_attachment_files(
             query=query.strip(),
-            agent_id=(context.agent_id if context else "") or "",
+            agent_id=context.agent_id or "",
             limit=limit,
             viewer_user_id=None if get_is_tenant_admin() else user_id,
             tenant=tenant,
@@ -219,18 +211,16 @@ class FileMentionProvider(_DeveloperOwnedMentionProvider):
         self, definition: MentionDefinition, *, ref_id: str, ref: dict[str, Any] | None = None
     ) -> MentionHydrationResult | None:
         _ = ref
-        return (await self.hydrate_many(definition, [ref_id])).get(ref_id)
+        return (await self.hydrate_many(definition, ref_ids=[ref_id])).get(ref_id)
 
     async def hydrate_many(
-        self, definition: MentionDefinition, ref_ids: list[str]
+        self, definition: MentionDefinition, *, ref_ids: list[str]
     ) -> dict[str, MentionHydrationResult]:
         _tenant_id, user_id = get_tenant_context()
         db = await get_database()
         async with db.async_session_factory() as session:
             metadata = await get_attachment_metadata_by_ids(list(dict.fromkeys(ref_ids)), session=session)
-            visible = await self._filter_visible_attachments(
-                list(metadata.values()), SimpleNamespace(user_id=user_id), session=session
-            )
+            visible = await self._filter_visible_attachments(list(metadata.values()), user_id, session=session)
         return {
             attachment["file_id"]: MentionHydrationResult(
                 id=attachment["file_id"],
@@ -248,11 +238,11 @@ class FileMentionProvider(_DeveloperOwnedMentionProvider):
         }
 
     async def _filter_visible_attachments(
-        self, attachments: list[dict[str, Any]], current_user: Any, *, session: AsyncSession | None = None
+        self, attachments: list[dict[str, Any]], user_id: str | None, *, session: AsyncSession
     ) -> list[dict[str, Any]]:
         if get_is_tenant_admin():
             return attachments
-        user_id = _exact_id(getattr(current_user, "user_id", None))
+        user_id = _exact_id(user_id)
         if user_id is None:
             return []
         conversation_ids = sorted(
@@ -262,9 +252,7 @@ class FileMentionProvider(_DeveloperOwnedMentionProvider):
                 if (conversation_id := _exact_id(attachment.get("conversation_id"))) is not None
             }
         )
-        db = await get_database()
-        async with session_scope(db, session) as scoped:
-            visible_conversations = await get_accessible_conversation_ids(conversation_ids, user_id, session=scoped)
+        visible_conversations = await get_accessible_conversation_ids(conversation_ids, user_id, session=session)
         return [
             attachment
             for attachment in attachments
@@ -274,7 +262,3 @@ class FileMentionProvider(_DeveloperOwnedMentionProvider):
                 else _exact_id(attachment.get("uploaded_by_user_id")) == user_id
             )
         ]
-
-
-def get_core_mention_providers() -> list[MentionSearchProvider]:
-    return [KnowledgeBaseMentionProvider(), FileMentionProvider()]

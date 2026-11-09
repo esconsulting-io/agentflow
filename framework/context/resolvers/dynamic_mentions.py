@@ -10,7 +10,7 @@ from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.mentions.catalog import get_mention_type
 from framework.mentions.models import MentionDefinition
-from framework.mentions.providers import hydrate_mention_context
+from framework.mentions.providers import MentionContext, hydrate_mention_context
 from framework.security.redaction import redact_text
 
 logger = get_logger()
@@ -41,7 +41,7 @@ async def resolve_dynamic_mention_entities(refs: list[dict[str, Any]]) -> list[d
         if definition_key:
             definitions[definition_key] = await get_mention_type(db, definition_key)
 
-    async def _resolve_one(ref: dict[str, Any]) -> dict[str, Any] | None:
+    async def _resolve_one(ref: dict[str, Any]) -> MentionContext | None:
         definition_key = _definition_key(ref)
         if not definition_key:
             return None

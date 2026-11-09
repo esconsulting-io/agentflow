@@ -141,7 +141,7 @@ def register_mention_definition(
     """Register one system mention definition using first-wins content semantics."""
     existing = _DEFINITIONS.get(definition.key)
     if existing is not None:
-        previous_layer, previous_source = _DEFINITION_SOURCES.get(definition.key, ("unknown", "unknown"))
+        previous_layer, previous_source = _DEFINITION_SOURCES[definition.key]
         logger.warning(
             f"Mention definition {definition.key!r} from {source or layer} shadows "
             f"{previous_layer} definition from {previous_source}; keeping the earlier version.",
