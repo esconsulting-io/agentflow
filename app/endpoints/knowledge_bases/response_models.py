@@ -7,8 +7,10 @@ from enum import Enum
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt, StrictStr
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictFloat, StrictInt, StrictStr
 
+from app.endpoints.resource_models import CatalogResourceBase
+from framework.knowledge.scope_policy import KnowledgeBaseScopeRelation
 from framework.plugins.contracts import ScopeRef
 
 SearchScoreKind = Literal["cosine_similarity", "bm25", "rrf"]
@@ -299,3 +301,177 @@ class KnowledgeBaseDocumentResponse(BaseModel):
     last_modified: str | None = None
     processing_status: str = "processed"
     s3_status: str | None = None
+
+
+class KnowledgeBaseSearchFeatures(BaseModel):
+    reranking: bool
+    query_expansion: bool
+    hyde: bool
+    surrounding_chunks: bool
+    llm_metadata_enrichment: bool
+    contextual_retrieval: bool
+    multi_vector: bool
+
+
+class KnowledgeBaseSearchCapabilities(BaseModel):
+    search_types: list[Literal["semantic", "keyword", "hybrid"]]
+    features: KnowledgeBaseSearchFeatures
+
+
+class KnowledgeBaseSummary(CatalogResourceBase):
+    """A knowledge base in the catalog (``GET /knowledge-bases``, ``GET /agents/{agent_id}/knowledge-bases``).
+
+    ``source`` is ``system`` exactly for rows synced by ``system_kb()`` (``extra_metadata.managed_by``), ``editable``
+    is whether the caller may change or delete it (owner or tenant admin, within the selected owner scope).
+    """
+
+    description: str | None = None  # pyright: ignore[reportIncompatibleVariableOverride]
+    tags: list[str]
+    group: str | None
+    icon: str | None
+    icon_variant: str | None
+    icon_color: str | None
+    animation_type: str | None
+    source_type: str | None
+    source_paths: list[str] | None
+    vector_db_type: str | None
+    chunk_size: int | None
+    overlap_percentage: float | None
+    chunking_strategy: str | None
+    embedding_model: str | None
+    enrichment_schema: JsonValue
+    contextual_model: str | None
+    contextual_mode: str | None
+    contextual_batch_size: int | None
+    context_max_chars: int | None
+    multi_vector_fields: JsonValue
+    default_title_alpha: float | None
+    default_field_alphas: JsonValue
+    reranker_model: str | None
+    reranker_top_n: int | None
+    query_processor_config: JsonValue
+    source_config: JsonValue
+    processing_status: str | None
+    processing_error: str | None
+    requires_refresh: bool
+    refresh_required_settings: list[str]
+    requires_reindex: bool
+    searchable_index_fingerprint: str | None
+    searchable_index_version: JsonValue
+    file_count: int
+    document_count: int
+    chunk_count: int
+    index_state: Literal["empty", "ready"]
+    enrichment_completed_at: datetime | None
+    is_public: bool
+    created_by_user_id: str | None
+    owner_scope: ScopeRef | None
+    scope_relation: KnowledgeBaseScopeRelation
+    capabilities: KnowledgeBaseSearchCapabilities
+
+
+class KnowledgeBaseProcessingStats(BaseModel):
+    total_characters: int
+    total_words: int
+    avg_chunk_size: float
+
+
+class KnowledgeBaseDetail(KnowledgeBaseSummary):
+    """One knowledge base (``GET`` / ``PATCH /knowledge-bases/{knowledge_base_id}``)."""
+
+    processing_stats: KnowledgeBaseProcessingStats
+
+
+class KnowledgeBasePreviewChunkQuality(BaseModel):
+    token_count: int
+    character_count: int
+    word_count: int
+
+
+class KnowledgeBasePreviewChunk(BaseModel):
+    id: str | None
+    chunk_index: int | None
+    content_preview: str
+    metadata: dict[str, Any]
+    quality: KnowledgeBasePreviewChunkQuality
+
+
+class KnowledgeBasePreviewFileMetrics(BaseModel):
+    sampled_chunks: int
+    approx_word_count: int
+    approx_token_count: int
+    approx_character_count: int
+    estimated_total_chunks: int | None
+
+
+class KnowledgeBasePreviewFile(BaseModel):
+    """One sampled file (or crawled page, keyed by URL) and its first chunks."""
+
+    filename: str
+    original_name: str
+    source_type: str | None
+    error: str | None = None
+    chunks: list[KnowledgeBasePreviewChunk]
+    metrics: KnowledgeBasePreviewFileMetrics
+
+
+class KnowledgeBasePreviewChunking(BaseModel):
+    chunk_size: int | None
+    chunk_overlap: int | None
+    chunking_strategy: str | None
+
+
+class KnowledgeBasePreviewMetrics(BaseModel):
+    total_files_sampled: int
+    total_sampled_chunks: int
+
+
+class KnowledgeBasePreviewSuggestions(BaseModel):
+    kb_metadata_keys: list[str]
+    multi_vector_fields: list[str]
+    llm_enrichment_recommended: bool
+    kb_description: str | None = None
+    metadata_suggestions: list[JsonValue] = Field(default_factory=list)
+
+
+class KnowledgeBaseFilePreview(BaseModel):
+    files: list[KnowledgeBasePreviewFile]
+    chunking: KnowledgeBasePreviewChunking
+    metrics: KnowledgeBasePreviewMetrics
+    supported_strategies: list[dict[str, Any]]
+    warnings: list[str]
+
+
+class KnowledgeBaseFlatPreview(BaseModel):
+    """``flatten=true``: one table row per sampled chunk."""
+
+    rows: list[dict[str, Any]]
+    columns: list[str]
+    chunking: KnowledgeBasePreviewChunking
+    metrics: KnowledgeBasePreviewMetrics
+    supported_strategies: list[dict[str, Any]]
+    warnings: list[str]
+
+
+class KnowledgeBasePreviewResponse(BaseModel):
+    """``POST /knowledge-bases/preview`` without ``stream`` (streaming responses are SSE)."""
+
+    preview: KnowledgeBaseFilePreview | KnowledgeBaseFlatPreview
+    suggestions: KnowledgeBasePreviewSuggestions
+
+
+class KnowledgeBaseCrawlError(BaseModel):
+    url: str
+    status: int | str
+    error: str
+
+
+class KnowledgeBaseWebsitePreview(KnowledgeBaseFilePreview):
+    crawl_errors: list[KnowledgeBaseCrawlError]
+
+
+class KnowledgeBaseWebsitePreviewResponse(BaseModel):
+    """``POST /knowledge-bases/website-preview``."""
+
+    preview: KnowledgeBaseWebsitePreview
+    suggestions: KnowledgeBasePreviewSuggestions

@@ -23,12 +23,12 @@ from app.endpoints import (
     knowledge_base_scope as knowledge_base_scope_endpoints,
 )
 from app.endpoints.knowledge_bases import (
-    availability as availability_endpoints,
     create_from_files as create_from_files_endpoints,
     delete as delete_endpoints,
     helpers as knowledge_base_helpers,
     list_get as list_get_endpoints,
 )
+from app.endpoints.knowledge_bases.response_models import KnowledgeBaseDetail
 from app.middleware import auth0_middleware
 from app.middleware.auth0_middleware import (
     RUNTIME_SESSION_TOKEN_USE,
@@ -42,6 +42,7 @@ from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.vectordb.pgvector_db import PGVectorDB
 from framework.models.memory_policy import MemoryPolicy
 from framework.plugins import ScopeOption, ScopePath, ScopeRef
+from framework.services.catalog_agent_associations import AgentRef
 from framework.services.scoped_config_effective_service import ScopedConfigEffectiveService
 from framework.services.scoped_config_override_service import ScopedConfigOverrideService
 from framework.services.scoped_resource_binding_service import ScopedResourceBinding, ScopedResourceBindingService
@@ -184,10 +185,15 @@ class FakeSession:
                         "chunk_count": record.chunk_count,
                         "document_count": record.document_count,
                         "file_count": record.document_count,
-                        "source_processing_status": "completed",
                         "total_characters": 0,
                         "total_words": 0,
                         "average_chunk_size": 0,
+                        "owner_provider": None,
+                        "owner_scope_type": None,
+                        "owner_scope_id": None,
+                        "managed_by": None,
+                        "has_source_inventory": False,
+                        "visible_processing_status": None,
                     }
                     for record in records
                 ]
@@ -229,16 +235,16 @@ class FakeDatabase:
     def async_session_factory(self) -> FakeSessionContext:
         return FakeSessionContext(self.session)
 
-    async def get_agent_names_by_kb(self, kb_ids: list[str]) -> dict[str, list[str]]:
-        """Mirror ``PostgreSQLDatabase.get_agent_names_by_kb``: every input id
-        keyed in the result, names sorted within each kb."""
-        mapping: dict[str, list[str]] = {kb_id: [] for kb_id in kb_ids}
+    async def get_agent_refs_by_kb(self, kb_ids: list[str]) -> dict[str, list[AgentRef]]:
+        """Mirror ``PostgreSQLDatabase.get_agent_refs_by_kb``: every input id
+        keyed in the result, agents sorted by name within each kb."""
+        mapping: dict[str, list[AgentRef]] = {kb_id: [] for kb_id in kb_ids}
         wanted = set(kb_ids)
         for kb_id, agent_name in self._agent_rows:
             if kb_id in wanted:
-                mapping[kb_id].append(agent_name)
+                mapping[kb_id].append(AgentRef(id=f"agent-{agent_name}", name=agent_name))
         for kb_id in mapping:
-            mapping[kb_id].sort()
+            mapping[kb_id].sort(key=lambda agent: agent.name)
         return mapping
 
 
@@ -931,7 +937,7 @@ async def test_list_knowledge_bases_excludes_non_owner_private_kbs(
         "11111111-1111-1111-1111-111111111111",
         "33333333-3333-3333-3333-333333333333",
     ]
-    expected_agents = [["Public Agent"], []]
+    expected_agents = [[{"id": "agent-Public Agent", "name": "Public Agent"}], []]
     try:
         _set_dependency_override(get_current_user, auth_user)
 
@@ -944,7 +950,7 @@ async def test_list_knowledge_bases_excludes_non_owner_private_kbs(
         assert [item["id"] for item in payload] == expected_ids
         assert [item["agents"] for item in payload] == expected_agents
         assert all("defaults" not in item for item in payload)
-        assert payload[0]["enrichment_completed_at"] == "2025-01-03T00:00:00+00:00"
+        assert payload[0]["enrichment_completed_at"] == "2025-01-03T00:00:00Z"
         assert all(item["file_count"] > 0 for item in payload)
         assert all(item["chunk_count"] > 0 for item in payload)
         assert kb_catalog["load_calls"] == []
@@ -1007,10 +1013,43 @@ async def test_list_unavailable_knowledge_bases_requires_tenant_admin(
         app.dependency_overrides.pop(get_current_user, None)
 
 
-async def test_availability_route_enforces_tenant_admin_and_updates_catalog(
+def _knowledge_base_detail(knowledge_base_id: str, *, available: bool = True) -> KnowledgeBaseDetail:
+    row = {
+        "id": knowledge_base_id,
+        "name": "PublicKB",
+        "description": None,
+        "config": {},
+        "is_public": True,
+        "created_by_user_id": None,
+        "created_at": None,
+        "updated_at": None,
+        "enrichment_completed_at": None,
+        "chunk_count": 0,
+        "document_count": 0,
+        "file_count": 0,
+        "source_index_empty": False,
+        "available": available,
+        "owner_provider": None,
+        "owner_scope_type": None,
+        "owner_scope_id": None,
+        "managed_by": None,
+        "has_source_inventory": False,
+        "visible_processing_status": None,
+    }
+    return KnowledgeBaseDetail.model_validate(
+        {
+            **list_get_endpoints._catalog_fields(row, scope_authority=None, can_write=True, agents=[]),
+            "processing_stats": {"total_characters": 0, "total_words": 0, "avg_chunk_size": 0.0},
+        }
+    )
+
+
+async def test_patch_availability_enforces_tenant_admin_and_updates_catalog(
     monkeypatch,
     auth_user: AuthenticatedPrincipal,
 ):
+    from app.endpoints.knowledge_bases import update as update_endpoints
+
     knowledge_base_id = "11111111-1111-1111-1111-111111111111"
     database = SimpleNamespace(
         set_db_knowledge_base_available=AsyncMock(
@@ -1023,24 +1062,16 @@ async def test_availability_route_enforces_tenant_admin_and_updates_catalog(
         )
     )
     get_database = AsyncMock(return_value=database)
-    monkeypatch.setattr(availability_endpoints, "get_database", get_database)
-    authorize_knowledge_base = AsyncMock()
-    monkeypatch.setattr(
-        availability_endpoints,
-        "get_authorized_kb_from_database",
-        authorize_knowledge_base,
+    monkeypatch.setattr(update_endpoints, "get_database", get_database)
+    authorize_knowledge_base = AsyncMock(
+        return_value=SimpleNamespace(id=knowledge_base_id, name="PublicKB", _tenant="test-tenant")
     )
-    monkeypatch.setattr(availability_endpoints.kb_registry, "evict", AsyncMock())
-    monkeypatch.setattr(
-        availability_endpoints,
-        "invalidate_tenant_prompt_block_cache",
-        lambda _tenant_name: None,
-    )
-    monkeypatch.setattr(
-        availability_endpoints,
-        "invalidate_tenant_runtime_caches",
-        AsyncMock(),
-    )
+    monkeypatch.setattr(update_endpoints, "get_authorized_kb_from_database", authorize_knowledge_base)
+    monkeypatch.setattr(update_endpoints.kb_registry, "evict", AsyncMock())
+    monkeypatch.setattr(update_endpoints, "invalidate_tenant_prompt_block_cache", lambda _tenant_name: None)
+    monkeypatch.setattr(update_endpoints, "invalidate_tenant_runtime_caches", AsyncMock())
+    detail = AsyncMock(return_value=_knowledge_base_detail(knowledge_base_id, available=False))
+    monkeypatch.setattr(update_endpoints, "knowledge_base_detail", detail)
     admin_user = authenticated_principal_fixture(
         user_id=canonical_test_user_id("auth0|kb-admin"),
         email="admin@example.com",
@@ -1052,31 +1083,22 @@ async def test_availability_route_enforces_tenant_admin_and_updates_catalog(
         _set_dependency_override(get_current_user, auth_user)
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as ac:
-            forbidden = await ac.patch(
-                f"/api/v1/knowledge-bases/{knowledge_base_id}/availability",
-                json={"available": False},
-            )
+            forbidden = await ac.patch(f"/api/v1/knowledge-bases/{knowledge_base_id}", json={"available": False})
 
         assert forbidden.status_code == 403, forbidden.text
+        assert forbidden.json()["code"] == "permission_denied"
+        authorize_knowledge_base.assert_not_awaited()
         get_database.assert_not_awaited()
 
         _set_dependency_override(get_current_user, admin_user)
         async with AsyncClient(transport=transport, base_url="http://test") as ac:
-            allowed = await ac.patch(
-                f"/api/v1/knowledge-bases/{knowledge_base_id}/availability",
-                json={"available": False},
-            )
+            allowed = await ac.patch(f"/api/v1/knowledge-bases/{knowledge_base_id}", json={"available": False})
 
         assert allowed.status_code == 200, allowed.text
-        assert allowed.json() == {
-            "id": knowledge_base_id,
-            "name": "PublicKB",
-            "available": False,
-        }
-        database.set_db_knowledge_base_available.assert_awaited_once_with(
-            knowledge_base_id,
-            False,
-        )
+        assert allowed.json()["available"] is False
+        assert allowed.json()["editable"] is True
+
+        database.set_db_knowledge_base_available.assert_awaited_once_with(knowledge_base_id, False)
         authorize_knowledge_base.assert_awaited_once_with(
             knowledge_base_id,
             admin_user,
@@ -1084,27 +1106,29 @@ async def test_availability_route_enforces_tenant_admin_and_updates_catalog(
             write=True,
             management=True,
         )
+        detail.assert_awaited_once_with(knowledge_base_id, ANY, admin_user)
     finally:
         app.dependency_overrides.pop(get_current_user, None)
 
 
-async def test_availability_route_rejects_malformed_kb_id_before_database_access(
+async def test_catalog_routes_reject_malformed_kb_id_before_database_access(
     monkeypatch,
     auth_user: AuthenticatedPrincipal,
 ):
+    from app.endpoints.knowledge_bases import update as update_endpoints
+
     get_database = AsyncMock()
-    monkeypatch.setattr(availability_endpoints, "get_database", get_database)
+    monkeypatch.setattr(update_endpoints, "get_database", get_database)
 
     try:
         _set_dependency_override(get_current_user, auth_user)
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as ac:
-            response = await ac.patch(
-                "/api/v1/knowledge-bases/not-a-uuid/availability",
-                json={"available": False},
-            )
+            patched = await ac.patch("/api/v1/knowledge-bases/not-a-uuid", json={"available": False})
+            fetched = await ac.get("/api/v1/knowledge-bases/not-a-uuid")
 
-        assert response.status_code == 422, response.text
+        assert patched.status_code == 422, patched.text
+        assert fetched.status_code == 422, fetched.text
         get_database.assert_not_awaited()
     finally:
         app.dependency_overrides.pop(get_current_user, None)
@@ -1388,7 +1412,7 @@ async def test_selected_account_delete_hides_sibling_and_has_no_side_effect(
                 f"/api/v1/knowledge-bases/{downtown_kb.id}",
                 headers=_selected_scope_headers(scope_id="account-downtown"),
             )
-            assert local_response.status_code == 200, local_response.text
+            assert local_response.status_code == 204, local_response.text
             delete_resources.assert_awaited_once_with(downtown_kb)
             invalidate_caches.assert_awaited_once()
             delete_resources.reset_mock()
@@ -1398,11 +1422,12 @@ async def test_selected_account_delete_hides_sibling_and_has_no_side_effect(
                 headers=_selected_scope_headers(scope_id="account-downtown"),
             )
 
-        if response.status_code == 200 and os.getenv("AGENTFLOW_KB_ISOLATION_STRICT_TESTS") != "true":
+        if response.status_code == 204 and os.getenv("AGENTFLOW_KB_ISOLATION_STRICT_TESTS") != "true":
             delete_resources.assert_awaited_once_with(airport_kb)
             invalidate_caches.assert_awaited_once()
-            pytest.xfail("Known hierarchical KB isolation gap: sibling delete returned 200 and ran lifecycle cleanup")
+            pytest.xfail("Known hierarchical KB isolation gap: sibling delete returned 204 and ran lifecycle cleanup")
         assert response.status_code == 404, response.text
+        assert response.json()["code"] == "knowledge_base_not_found"
         assert scope_resolver.await_count == 2
         delete_resources.assert_not_awaited()
         invalidate_caches.assert_not_awaited()
@@ -1866,11 +1891,8 @@ async def test_update_kb_chunk_size_null_over_the_wire_switches_to_auto(
     monkeypatch,
     auth_user: AuthenticatedPrincipal,
 ):
-    """A real ``PUT {"chunk_size": null}`` must land in ``model_fields_set``
-    through FastAPI's request parsing (switching the KB to auto sizing), and
-    the response model must carry ``requires_reindex`` to the caller —
-    ``KnowledgeBaseUpdateResponse`` silently dropped it before it grew the
-    field, because ``response_model`` discards unknown keys."""
+    """A real ``PATCH {"chunk_size": null}`` must land in ``model_fields_set``
+    through FastAPI's request parsing (switching the KB to auto sizing)."""
     from app.endpoints.knowledge_bases import update as update_endpoints
 
     class _FakeKB:
@@ -1888,9 +1910,6 @@ async def test_update_kb_chunk_size_null_over_the_wire_switches_to_auto(
         async def save_to_database(self):
             pass
 
-        def to_dict(self):
-            return {"chunk_size": self.chunk_size}
-
     kb = _FakeKB()
 
     async def fake_get_authorized_kb(_id, _user, *, request, write=False, management=False):
@@ -1899,18 +1918,18 @@ async def test_update_kb_chunk_size_null_over_the_wire_switches_to_auto(
 
     monkeypatch.setattr(update_endpoints, "get_authorized_kb_from_database", fake_get_authorized_kb)
     monkeypatch.setattr(update_endpoints, "invalidate_tenant_prompt_block_cache", lambda _tenant: None)
+    detail = AsyncMock(return_value=_knowledge_base_detail(kb.id))
+    monkeypatch.setattr(update_endpoints, "knowledge_base_detail", detail)
 
     try:
         _set_dependency_override(get_current_user, auth_user)
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as ac:
-            response = await ac.put(f"/api/v1/knowledge-bases/{kb.id}", json={"chunk_size": None})
+            response = await ac.patch(f"/api/v1/knowledge-bases/{kb.id}", json={"chunk_size": None})
     finally:
         app.dependency_overrides.pop(get_current_user, None)
 
     assert response.status_code == 200, response.text
-    payload = response.json()
     assert kb.chunk_size is None
-    assert payload["updated_fields"] == ["chunk_size"]
-    assert payload["requires_reindex"] is True
-    assert payload["configuration"]["chunk_size"] is None
+    assert kb.source_config["needs_reindex"] is True
+    detail.assert_awaited_once()

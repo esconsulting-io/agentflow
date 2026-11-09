@@ -3,7 +3,6 @@ from __future__ import annotations
 from pydantic import ValidationError
 import pytest
 
-from app.endpoints.knowledge_bases_catalog import KBSearchRequest as AgentKBSearchRequest
 from app.schemas.knowledge_bases import KBSearchRequest
 from framework.knowledge.vectordb.pgvector_db import PGVectorDB
 
@@ -13,11 +12,6 @@ pytestmark = pytest.mark.unit
 def test_kb_search_request_rejects_filters_sql() -> None:
     with pytest.raises(ValidationError, match="metadata_filters"):
         KBSearchRequest(query="support", filters_sql="chunk_metadata->>'region' = 'EU'")
-
-
-def test_agent_kb_search_request_rejects_filters_sql() -> None:
-    with pytest.raises(ValidationError, match="metadata_filters"):
-        AgentKBSearchRequest(query="support", filters_sql="chunk_metadata->>'region' = 'EU'")
 
 
 def test_pgvector_rejects_unknown_metadata_operator_for_direct_calls() -> None:

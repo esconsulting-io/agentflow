@@ -5,7 +5,6 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.schemas.knowledge_bases import (
-    AgentKBSearchRequest,
     KBSearchRequest,
     RetrievalOptions,
     resolve_agent_retrieval_options,
@@ -111,20 +110,6 @@ def test_kb_search_request_converts_to_search_params():
     assert params.alpha == 0.25
     assert params.rrf_k == 12
     assert params.conversation_history == history
-
-
-def test_agent_kb_search_request_uses_canonical_search_contract():
-    req = AgentKBSearchRequest(query="support", vector_weight=0.7)
-
-    params = req.to_search_params()
-
-    assert params.top_k == 10
-    assert params.search_type.value == "hybrid"
-    assert params.enable_mmr is True
-    assert params.mmr_lambda == 0.5
-    assert params.neighboring_chunks_count == 0
-    assert params.enable_surrounding_chunks is False
-    assert params.alpha == 0.7
 
 
 def test_retrieval_options_convert_to_search_params_with_defaults():

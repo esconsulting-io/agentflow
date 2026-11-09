@@ -118,7 +118,7 @@ async def test_assigned_resource_reads_preserve_admin_agent_access(
                             "message": "Tenant admin permission required for this agent.",
                             "details": None,
                         }
-                        if path.endswith(("/skills", "/artifact-types", "/guardrails"))
+                        if path.endswith(("/skills", "/artifact-types", "/knowledge-bases", "/guardrails"))
                         else {"detail": "Tenant admin permission required for this agent."}
                     )
     finally:

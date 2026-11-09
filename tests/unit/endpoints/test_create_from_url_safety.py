@@ -56,7 +56,7 @@ def client() -> TestClient:
 
 def test_create_from_url_rejects_private_network_targets_before_database(client: TestClient) -> None:
     response = client.post(
-        "/api/v1/knowledge-bases/create-from-url",
+        "/api/v1/knowledge-bases/from-url",
         data={
             "name": "private-url",
             "description": "should be rejected before KB config validation",
@@ -85,7 +85,7 @@ def test_all_kb_metadata_request_boundaries_reject_reserved_ownership_keys(
             {"files": ("test.txt", b"content", "text/plain")},
         ),
         (
-            "/api/v1/knowledge-bases/create-from-url",
+            "/api/v1/knowledge-bases/from-url",
             {"name": "forged-url", "website_url": "https://example.com", "kb_metadata": forged},
             None,
         ),
@@ -584,7 +584,7 @@ def test_create_from_url_persists_crawl_config_and_overlap(
     monkeypatch.setattr(create_from_url_module, "register_kb_in_registry", _noop_async)
 
     response = client.post(
-        "/api/v1/knowledge-bases/create-from-url",
+        "/api/v1/knowledge-bases/from-url",
         data={
             "name": "docs-kb",
             "description": "Documentation KB",
@@ -662,7 +662,7 @@ def test_create_from_url_validates_crawl_bounds(
         field: value,
     }
 
-    response = client.post("/api/v1/knowledge-bases/create-from-url", data=payload)
+    response = client.post("/api/v1/knowledge-bases/from-url", data=payload)
 
     assert response.status_code == 400
     assert expected_detail in response.text
@@ -717,7 +717,7 @@ def test_create_from_url_allows_single_page_no_delay_crawl(
     monkeypatch.setattr(create_from_url_module, "register_kb_in_registry", _noop_async)
 
     response = client.post(
-        "/api/v1/knowledge-bases/create-from-url",
+        "/api/v1/knowledge-bases/from-url",
         data={
             "name": "single-page-kb",
             "website_url": "https://docs.example.test/",
@@ -743,7 +743,7 @@ def test_create_from_url_rejects_non_string_pattern_items(
     monkeypatch.setattr(create_from_url_module, "assert_url_fetch_allowed", _allow_url)
 
     response = client.post(
-        "/api/v1/knowledge-bases/create-from-url",
+        "/api/v1/knowledge-bases/from-url",
         data={
             "name": "docs-kb",
             "website_url": "https://docs.example.test/",

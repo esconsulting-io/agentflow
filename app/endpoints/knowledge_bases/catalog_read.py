@@ -19,7 +19,8 @@ async def read_catalog_rows(
             WITH catalog AS MATERIALIZED (
                 SELECT k.id, k.name, k.description, k.config, k.is_public, k.created_by_user_id,
                        k.created_at, k.updated_at, k.enrichment_completed_at, k.available,
-                       k.source_index_empty, k.owner_provider, k.owner_scope_type, k.owner_scope_id
+                       k.source_index_empty, k.owner_provider, k.owner_scope_type, k.owner_scope_id,
+                       k.extra_metadata->>'managed_by' AS managed_by
                 FROM knowledge_bases k
                 {where_clause}
                 ORDER BY k.created_at DESC, k.id DESC
@@ -40,6 +41,7 @@ async def read_catalog_rows(
                 k.owner_provider,
                 k.owner_scope_type,
                 k.owner_scope_id,
+                k.managed_by,
                 indexed.chunk_count,
                 indexed.document_count,
                 indexed.total_characters, indexed.total_words, indexed.average_chunk_size,

@@ -3,13 +3,11 @@
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
-from fastapi import Request
 from httpx import ASGITransport, AsyncClient
 import pytest
 import sqlalchemy as sa
 
 from app.asgi import app
-from app.endpoints import knowledge_bases_catalog as catalog
 from app.middleware.auth0_middleware import get_current_user
 from framework.database.connection import get_async_session, get_current_tenant, get_database
 from framework.database.migration_models import Agent, AgentKnowledgeBases, KBDocumentModel, KnowledgeBaseModel
@@ -20,6 +18,15 @@ from tests.integration.test_kb_management_catalog import _assert_retained_source
 from tests.integration.test_kb_source_inventory import _with_denials
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]
+
+# Agent load, assigned-KB list, catalog facts, and the agents on those KBs; an empty list stops after the KB list.
+ATTACHED_CARD_STATEMENTS = 4
+EMPTY_LIST_STATEMENTS = 2
+CARD_FIELDS = ("id", "name", "description", "available", "file_count", "chunk_count")
+
+
+def _card(summary: dict) -> dict:
+    return {field: summary[field] for field in CARD_FIELDS}
 
 
 @pytest.fixture
@@ -89,7 +96,7 @@ async def test_attached_cards_match_catalog_and_overview_for_failed_empty_and_de
     finally:
         sa.event.remove(db.engine.sync_engine, "before_cursor_execute", record)
     assert response.status_code == 200, response.text
-    assert response.json() == [
+    assert [_card(item) for item in response.json()] == [
         {
             "id": owned.kb.id,
             "name": owned.kb.name,
@@ -99,7 +106,7 @@ async def test_attached_cards_match_catalog_and_overview_for_failed_empty_and_de
             "chunk_count": 1,
         }
     ]
-    assert len(statements) == 3, statements
+    assert len(statements) == ATTACHED_CARD_STATEMENTS, statements
 
 
 @pytest.mark.parametrize("kb_count", [0, 1, 8])
@@ -142,18 +149,16 @@ async def test_attached_counts_use_one_bulk_read_after_assignment_and_kb_denials
 
         sa.event.listen(db.engine.sync_engine, "before_cursor_execute", record)
         try:
-            result = await catalog.get_agent_knowledge_bases(
-                request=Request({"type": "http", "headers": []}),
-                id=agent_id,
-                current_user=principal,
-            )
+            response = await _agent_request(SimpleNamespace(agent_id=agent_id), principal)
         finally:
             sa.event.remove(db.engine.sync_engine, "before_cursor_execute", record)
+        assert response.status_code == 200, response.text
+        result = response.json()
         assert [item["id"] for item in result] == [str(key) for key in ids[:kb_count]]
         assert [(item["file_count"], item["chunk_count"]) for item in result] == (
             [(2, 3)] + [(0, 0)] * (kb_count - 1) if kb_count else []
         )
-        assert len(statements) == (3 if kb_count else 2), statements
+        assert len(statements) == (ATTACHED_CARD_STATEMENTS if kb_count else EMPTY_LIST_STATEMENTS), statements
         if kb_count:
             async with get_async_session() as session:
                 await session.execute(
@@ -166,16 +171,14 @@ async def test_attached_counts_use_one_bulk_read_after_assignment_and_kb_denials
             denied_principal = _with_denials(principal, [str(ids[0])], resource_type="knowledge_base")
             sa.event.listen(db.engine.sync_engine, "before_cursor_execute", record)
             try:
-                denied = await catalog.get_agent_knowledge_bases(
-                    request=Request({"type": "http", "headers": []}),
-                    id=agent_id,
-                    current_user=denied_principal,
-                )
+                denied_response = await _agent_request(SimpleNamespace(agent_id=agent_id), denied_principal)
             finally:
                 sa.event.remove(db.engine.sync_engine, "before_cursor_execute", record)
+            assert denied_response.status_code == 200, denied_response.text
+            denied = denied_response.json()
             assert [item["id"] for item in denied] == [str(key) for key in ids[1:kb_count]]
             assert [(item["file_count"], item["chunk_count"]) for item in denied] == [(0, 0)] * (kb_count - 1)
-            assert len(statements) == (3 if kb_count > 1 else 2), statements
+            assert len(statements) == (ATTACHED_CARD_STATEMENTS if kb_count > 1 else EMPTY_LIST_STATEMENTS), statements
     finally:
         async with get_async_session() as session:
             await session.execute(sa.delete(Agent).where(Agent.id == agent_id))
@@ -205,7 +208,7 @@ async def test_paused_assigned_kb_metadata_is_admin_only_and_still_obeys_signed_
         assert ordinary.json() == []
         management = await _agent_request(owned, admin, include_unavailable=True)
         assert management.status_code == 200, management.text
-        assert management.json() == [
+        assert [_card(item) for item in management.json()] == [
             {
                 "id": str(kb_id),
                 "name": kb_name,

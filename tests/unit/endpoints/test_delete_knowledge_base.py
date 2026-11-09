@@ -1,10 +1,12 @@
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from uuid import UUID
 
 from fastapi import HTTPException
 import pytest
 from starlette.requests import Request
 
+from app.api_errors import ApiError
 from app.endpoints.knowledge_bases import delete as delete_endpoint, helpers
 from app.middleware.auth0_middleware import RUNTIME_SESSION_TOKEN_USE
 from framework.knowledge.knowledge_base import KnowledgeBase
@@ -33,11 +35,11 @@ async def test_delete_failed_website_kb_does_not_initialize_its_source(monkeypat
         request=Request(
             {"type": "http", "method": "DELETE", "path": f"/api/v1/knowledge-bases/{kb.id}", "headers": []}
         ),
-        id=kb.id,
+        knowledge_base_id=UUID(kb.id),
         current_user=SimpleNamespace(user_id="auth0|owner"),
     )
 
-    assert response.message == f"Knowledge base '{kb.id}' deleted successfully"
+    assert response.status_code == 204
     metadata_loader.assert_awaited_once_with(kb.id, include_unavailable=True, include_empty=True, metadata_only=True)
     kb.initialize.assert_not_awaited()
     delete_resources.assert_awaited_once_with(kb)
@@ -91,15 +93,16 @@ async def test_delete_kb_rejects_signed_empty_kb_projection(monkeypatch: pytest.
     monkeypatch.setattr(delete_endpoint, "delete_kb_resources", delete_resources)
     monkeypatch.setattr(delete_endpoint, "invalidate_tenant_runtime_caches", invalidate_caches)
 
-    with pytest.raises(HTTPException) as exc_info:
+    with pytest.raises(ApiError) as exc_info:
         await delete_endpoint.delete_knowledge_base(
             request=Request(
                 {"type": "http", "method": "DELETE", "path": f"/api/v1/knowledge-bases/{kb.id}", "headers": []}
             ),
-            id=kb.id,
+            knowledge_base_id=UUID(kb.id),
             current_user=principal,
         )
 
     assert exc_info.value.status_code == 404
+    assert exc_info.value.body.code == "knowledge_base_not_found"
     delete_resources.assert_not_awaited()
     invalidate_caches.assert_not_awaited()

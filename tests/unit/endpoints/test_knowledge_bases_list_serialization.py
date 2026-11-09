@@ -2,61 +2,27 @@ from datetime import datetime, timezone
 
 import pytest
 
-from app.endpoints.knowledge_bases.list_get import _serialize_catalog_row
+from app.endpoints.knowledge_bases.list_get import _catalog_fields
+from app.endpoints.knowledge_bases.response_models import KnowledgeBaseSummary
 from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority
 from framework.plugins.contracts import ScopeRef
+from framework.services.catalog_agent_associations import AgentRef
 
 pytestmark = pytest.mark.unit
 
+NOW = datetime(2026, 7, 18, tzinfo=timezone.utc)
 
-def test_catalog_row_exposes_tenant_wide_availability():
-    now = datetime(2026, 7, 18, tzinfo=timezone.utc)
-    row = {
+
+def _row(**overrides: object) -> dict[str, object]:
+    return {
         "id": "kb-1",
-        "name": "Support",
-        "description": "Support handbook",
-        "config": {"embedding_model": "openai/text-embedding-3-large"},
-        "is_public": True,
-        "created_by_user_id": None,
-        "created_at": now,
-        "updated_at": now,
-        "enrichment_completed_at": None,
-        "chunk_count": 2,
-        "document_count": 1,
-        "file_count": 1,
-        "source_index_empty": False,
-        "available": False,
-        "owner_provider": "xplor",
-        "owner_scope_type": "hq",
-        "owner_scope_id": "hq-1",
-    }
-
-    serialized = _serialize_catalog_row(row)
-    assert serialized["available"] is False
-    assert serialized["embedding_model"] == "openai/text-embedding-3-large"
-    assert serialized["owner_scope"] == {
-        "provider": "xplor",
-        "scope_type": "hq",
-        "scope_id": "hq-1",
-    }
-    assert serialized["scope_relation"] == "unknown"
-    assert serialized["can_manage"] is False
-
-    legacy_serialized = _serialize_catalog_row({**row, "config": {}})
-    assert legacy_serialized["embedding_model"] is None
-
-
-def test_ownerless_legacy_catalog_row_is_manageable_when_caller_can_write():
-    now = datetime(2026, 7, 18, tzinfo=timezone.utc)
-    row = {
-        "id": "legacy-kb",
-        "name": "Legacy",
+        "name": "Policy",
         "description": None,
         "config": {},
         "is_public": True,
         "created_by_user_id": None,
-        "created_at": now,
-        "updated_at": now,
+        "created_at": NOW,
+        "updated_at": NOW,
         "enrichment_completed_at": None,
         "chunk_count": 0,
         "document_count": 0,
@@ -66,78 +32,86 @@ def test_ownerless_legacy_catalog_row_is_manageable_when_caller_can_write():
         "owner_provider": None,
         "owner_scope_type": None,
         "owner_scope_id": None,
+        "managed_by": None,
+        "has_source_inventory": False,
+        "visible_processing_status": None,
+        **overrides,
     }
 
-    serialized = _serialize_catalog_row(row, can_write=True)
 
-    assert serialized["owner_scope"] is None
-    assert serialized["scope_relation"] == "unknown"
-    assert serialized["can_manage"] is True
+def _summary(row: dict[str, object], **kwargs: object) -> KnowledgeBaseSummary:
+    fields = {"scope_authority": None, "can_write": False, "agents": [], **kwargs}
+    return KnowledgeBaseSummary.model_validate(_catalog_fields(row, **fields))  # type: ignore[arg-type]
+
+
+def test_catalog_row_exposes_tenant_wide_availability_and_standard_fields():
+    summary = _summary(
+        _row(
+            description="Support handbook",
+            config={"embedding_model": "openai/text-embedding-3-large"},
+            chunk_count=2,
+            document_count=1,
+            file_count=1,
+            available=False,
+            owner_provider="xplor",
+            owner_scope_type="hq",
+            owner_scope_id="hq-1",
+        ),
+        agents=[AgentRef(id="agent-1", name="Support Agent")],
+    )
+
+    assert summary.available is False
+    assert summary.embedding_model == "openai/text-embedding-3-large"
+    assert summary.owner_scope == ScopeRef(provider="xplor", scope_type="hq", scope_id="hq-1")
+    assert summary.scope_relation == "unknown"
+    assert summary.editable is False
+    assert summary.source == "custom"
+    assert summary.default_for_new_agent is False
+    assert [agent.model_dump() for agent in summary.agents] == [{"id": "agent-1", "name": "Support Agent"}]
+    assert _summary(_row()).embedding_model is None
+
+
+def test_only_system_kb_rows_are_system_sourced():
+    assert _summary(_row(managed_by="system_kb")).source == "system"
+    assert _summary(_row(managed_by="something_else")).source == "custom"
+
+
+def test_ownerless_legacy_catalog_row_is_editable_when_caller_can_write():
+    summary = _summary(_row(), can_write=True)
+
+    assert summary.owner_scope is None
+    assert summary.scope_relation == "unknown"
+    assert summary.editable is True
 
 
 def test_catalog_row_exposes_local_and_inherited_management_relations():
     product = ScopeRef(provider="xplor", scope_type="product", scope_id="product-1")
     account = ScopeRef(provider="xplor", scope_type="account", scope_id="account-1")
     authority = KnowledgeBaseScopeAuthority(selected_path=(product, account))
-    base_row = {
-        "id": "kb-1",
-        "name": "Policy",
-        "description": None,
-        "config": {},
-        "is_public": True,
-        "created_by_user_id": None,
-        "created_at": None,
-        "updated_at": None,
-        "enrichment_completed_at": None,
-        "chunk_count": 0,
-        "document_count": 0,
-        "file_count": 0,
-        "source_index_empty": False,
-        "available": True,
-        "owner_provider": "xplor",
-        "owner_scope_type": "product",
-        "owner_scope_id": "product-1",
-    }
+    base_row = _row(owner_provider="xplor", owner_scope_type="product", owner_scope_id="product-1")
 
-    inherited = _serialize_catalog_row(base_row, scope_authority=authority)
-    local = _serialize_catalog_row(
-        {
-            **base_row,
-            "owner_scope_type": "account",
-            "owner_scope_id": "account-1",
-        },
+    inherited = _summary(base_row, scope_authority=authority)
+    local = _summary(
+        {**base_row, "owner_scope_type": "account", "owner_scope_id": "account-1"},
         scope_authority=authority,
         can_write=True,
     )
 
-    assert (inherited["scope_relation"], inherited["can_manage"]) == ("inherited", False)
-    assert (local["scope_relation"], local["can_manage"]) == ("local", True)
+    assert (inherited.scope_relation, inherited.editable) == ("inherited", False)
+    assert (local.scope_relation, local.editable) == ("local", True)
 
 
-def test_catalog_row_does_not_offer_management_without_write_authority():
+def test_catalog_row_is_not_editable_without_write_authority():
     account = ScopeRef(provider="xplor", scope_type="account", scope_id="account-1")
     authority = KnowledgeBaseScopeAuthority(selected_path=(account,))
-    row = {
-        "id": "kb-1",
-        "name": "Policy",
-        "description": None,
-        "config": {},
-        "is_public": True,
-        "created_by_user_id": "another-user",
-        "created_at": None,
-        "updated_at": None,
-        "enrichment_completed_at": None,
-        "chunk_count": 0,
-        "document_count": 0,
-        "file_count": 0,
-        "source_index_empty": False,
-        "available": True,
-        "owner_provider": "xplor",
-        "owner_scope_type": "account",
-        "owner_scope_id": "account-1",
-    }
+    row = _row(
+        created_by_user_id="another-user",
+        owner_provider="xplor",
+        owner_scope_type="account",
+        owner_scope_id="account-1",
+    )
 
-    serialized = _serialize_catalog_row(row, scope_authority=authority, can_write=False)
+    summary = _summary(row, scope_authority=authority, can_write=False)
 
-    assert serialized["scope_relation"] == "local"
-    assert serialized["can_manage"] is False
+    assert summary.scope_relation == "local"
+    assert summary.editable is False

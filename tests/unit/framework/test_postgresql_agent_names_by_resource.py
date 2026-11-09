@@ -1,16 +1,17 @@
-"""Unit tests for the agent-name-by-resource junction helper.
+"""Unit tests for the agent-ref-by-resource junction helper.
 
-Pins the SQL emitted by ``PostgreSQLDatabase._get_agent_names_by_resource``
-and the public ``get_agent_names_by_{kb,skill,artifact}`` wrappers. The SPA's
+Pins the SQL emitted by ``PostgreSQLDatabase._get_agent_refs_by_resource``
+and the public ``get_agent_refs_by_{kb,skill,artifact}`` wrappers. The SPA's
 KB / Skills / Artifact-Types settings tables all read this output to render
 the per-resource Agents chip column; the contract is "every input id is
-keyed in the result, sorted agent names within each".
+keyed in the result, agents sorted by name within each".
 """
 
 from __future__ import annotations
 
 import pytest
 
+from framework.services.catalog_agent_associations import AgentRef
 from tests.utils.postgresql_helpers import make_postgresql_db
 
 
@@ -61,7 +62,7 @@ async def test_short_circuits_on_empty_input() -> None:
 
     db._async_session_factory = _SessionFactoryShouldNotBeCalled()
 
-    result = await db._get_agent_names_by_resource("agent_skills", "skill_id", [])
+    result = await db._get_agent_refs_by_resource("agent_skills", "skill_id", [])
     assert result == {}
 
 
@@ -77,7 +78,7 @@ async def test_keys_every_input_id_even_when_unbound() -> None:
         rows=[("11111111-2222-3333-4444-555555555555", "agent-1", "AccountAgent")],
     )
 
-    result = await db._get_agent_names_by_resource(
+    result = await db._get_agent_refs_by_resource(
         "agent_skills",
         "skill_id",
         [
@@ -87,7 +88,7 @@ async def test_keys_every_input_id_even_when_unbound() -> None:
     )
 
     assert result == {
-        "11111111-2222-3333-4444-555555555555": ["AccountAgent"],
+        "11111111-2222-3333-4444-555555555555": [AgentRef(id="agent-1", name="AccountAgent")],
         "22222222-3333-4444-5555-666666666666": [],
     }
 
@@ -102,7 +103,7 @@ async def test_emits_join_against_active_agents_with_uuid_array_binding() -> Non
     db = make_postgresql_db()
     db._async_session_factory = _FakeSessionFactory(captured, rows=[])
 
-    await db._get_agent_names_by_resource(
+    await db._get_agent_refs_by_resource(
         "agent_skills",
         "skill_id",
         ["11111111-2222-3333-4444-555555555555"],
@@ -130,7 +131,7 @@ async def test_public_wrappers_target_the_right_junctions() -> None:
     pair so an artifact-type lookup never accidentally selects from
     ``agent_skills`` or vice versa."""
     cases = [
-        ("get_agent_names_by_kb", "agent_knowledge_bases", "knowledge_base_id"),
+        ("get_agent_refs_by_kb", "agent_knowledge_bases", "knowledge_base_id"),
         ("get_agent_refs_by_skill", "agent_skills", "skill_id"),
         ("get_agent_refs_by_artifact", "agent_artifacts", "artifact_id"),
     ]

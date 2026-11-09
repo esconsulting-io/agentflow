@@ -1,17 +1,20 @@
-"""PUT /knowledge-bases/{id} contract: request coercion, website settings, and
+"""PATCH /knowledge-bases/{knowledge_base_id} contract: request coercion, website settings, and
 chunk_size (sent-as-null switches to auto sizing; omitted leaves the value unchanged)."""
 
 from unittest.mock import AsyncMock
+from uuid import UUID
 
-from fastapi import HTTPException
 from pydantic import ValidationError
 import pytest
 from starlette.requests import Request
 
+from app.api_errors import ApiError
 from app.endpoints.knowledge_bases import list_get as list_get_endpoint, update as update_endpoint
 from app.endpoints.knowledge_bases.update import UpdateKnowledgeBaseRequest
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+
+KB_ID = UUID("00000000-0000-4000-8000-0000000000b1")
 
 
 def _auth_user(tenant_name: str = "syncly") -> AuthenticatedPrincipal:
@@ -22,11 +25,7 @@ def _auth_user(tenant_name: str = "syncly") -> AuthenticatedPrincipal:
 
 class _FakeUpdateKB:
     def __init__(self, source_type: str = "website") -> None:
-        # `id` and `description` are surfaced in the endpoint's response dict
-        # (`app/endpoints/knowledge_bases/update.py:268-275`); the fixture must
-        # carry them or every successful update in this suite trips a 500 with
-        # `AttributeError: ... has no attribute 'id'`.
-        self.id = "kb-id"
+        self.id = str(KB_ID)
         self.name = "Test KB"
         self.description = "Test knowledge base"
         self.source_type = source_type
@@ -37,18 +36,13 @@ class _FakeUpdateKB:
         self.updated_at = None
         self._tenant = "syncly"
         self.saved = False
+        self.saved_description: str | None = None
         self.reranker_model = None
         self._reranker = None
 
     async def save_to_database(self) -> None:
         self.saved = True
-
-    def to_dict(self) -> dict[str, object]:
-        return {
-            "source_config": self.source_config,
-            "chunk_size": self.chunk_size,
-            "reranker_model": self.reranker_model,
-        }
+        self.saved_description = self.description
 
 
 @pytest.mark.asyncio
@@ -63,18 +57,18 @@ async def test_reranker_enable_omission_disable_persist_without_rebuilding(monke
         UpdateKnowledgeBaseRequest(reranker_model="cohere/rerank-v4.0-fast"),
         current_user=principal,
     )
-    assert enabled["configuration"]["reranker_model"] == "cohere/rerank-v4.0-fast"
+    assert enabled["reranker_model"] == "cohere/rerank-v4.0-fast"
     assert enabled["requires_reindex"] is False
     resolve.assert_awaited_once_with("syncly", "cohere/rerank-v4.0-fast", principal=principal, allow_fallback=False)
     omitted = await _run_update(
         monkeypatch, kb, UpdateKnowledgeBaseRequest(description="New description"), current_user=principal
     )
-    assert omitted["configuration"]["reranker_model"] == "cohere/rerank-v4.0-fast"
+    assert omitted["reranker_model"] == "cohere/rerank-v4.0-fast"
     kb._reranker = object()
     disabled = await _run_update(
         monkeypatch, kb, UpdateKnowledgeBaseRequest(reranker_model=None), current_user=principal
     )
-    assert disabled["configuration"]["reranker_model"] is None
+    assert disabled["reranker_model"] is None
     assert disabled["requires_reindex"] is False
     assert kb._reranker is None
 
@@ -87,9 +81,10 @@ async def test_disabled_reranker_is_rejected_without_persisting_or_changing_mode
     monkeypatch.setattr(
         update_endpoint, "resolve_tenant_model", AsyncMock(side_effect=TenantModelPolicyError("model disabled"))
     )
-    with pytest.raises(HTTPException) as rejected:
+    with pytest.raises(ApiError) as rejected:
         await _run_update(monkeypatch, kb, UpdateKnowledgeBaseRequest(reranker_model="cohere/rerank-v4.0-fast"))
     assert rejected.value.status_code == 422
+    assert rejected.value.body.code == "knowledge_base_model_not_allowed"
     assert kb.saved is False
     assert kb.reranker_model is None
 
@@ -104,9 +99,20 @@ async def _run_update(
     async def fake_get_authorized_kb_from_database(
         _id: str, _current_user, *, request: Request, write: bool = False, management: bool = False
     ) -> _FakeUpdateKB:
-        assert request.url.path == "/api/v1/knowledge-bases/kb-id"
+        assert request.url.path == f"/api/v1/knowledge-bases/{KB_ID}"
         assert write is True
         return kb
+
+    async def detail(knowledge_base_id: str, _request: Request, _user: AuthenticatedPrincipal) -> dict:
+        # The route answers with the re-read catalog detail; these fields mirror how it derives them.
+        assert knowledge_base_id == str(KB_ID)
+        source_config = kb.source_config or {}
+        return {
+            "requires_reindex": bool(source_config.get("needs_reindex")),
+            "requires_refresh": bool((source_config.get("website") or {}).get("needs_refresh")),
+            "chunk_size": kb.chunk_size,
+            "reranker_model": kb.reranker_model,
+        }
 
     async def allow_url(url: str) -> str:
         return url
@@ -114,9 +120,13 @@ async def _run_update(
     monkeypatch.setattr(update_endpoint, "get_authorized_kb_from_database", fake_get_authorized_kb_from_database)
     monkeypatch.setattr(update_endpoint, "assert_url_fetch_allowed", allow_url)
     monkeypatch.setattr(update_endpoint, "invalidate_tenant_prompt_block_cache", lambda _tenant: None)
-    request = Request({"type": "http", "method": "PUT", "path": "/api/v1/knowledge-bases/kb-id", "headers": []})
+    monkeypatch.setattr(update_endpoint, "knowledge_base_detail", detail)
+    request = Request({"type": "http", "method": "PATCH", "path": f"/api/v1/knowledge-bases/{KB_ID}", "headers": []})
     return await update_endpoint.update_knowledge_base(
-        request, body, id="kb-id", current_user=_auth_user() if current_user is None else current_user
+        request,
+        knowledge_base_id=KB_ID,
+        body=body,
+        current_user=_auth_user() if current_user is None else current_user,
     )
 
 
@@ -140,6 +150,11 @@ def test_update_request_rejects_invalid_payload(payload: dict[str, object], fiel
     with pytest.raises(ValidationError) as exc_info:
         UpdateKnowledgeBaseRequest(**payload)
     assert any(field in ".".join(str(loc) for loc in err["loc"]) for err in exc_info.value.errors())
+
+
+def test_update_request_rejects_unknown_fields() -> None:
+    with pytest.raises(ValidationError, match="name"):
+        UpdateKnowledgeBaseRequest.model_validate({"name": "Renamed"})
 
 
 def test_update_request_coerces_loose_inputs() -> None:
@@ -193,14 +208,6 @@ async def test_website_update_persists_valid_settings(monkeypatch: pytest.Monkey
         ],
     }
     assert response["requires_refresh"] is True
-    assert response["updated_fields"] == [
-        "website_url",
-        "max_crawl_depth",
-        "max_crawl_pages",
-        "crawl_delay",
-        "include_patterns",
-        "exclude_patterns",
-    ]
 
 
 @pytest.mark.asyncio
@@ -247,9 +254,8 @@ async def test_chunk_size_sent_as_null_switches_to_auto_and_persists(monkeypatch
 
     assert kb.chunk_size is None
     assert kb.saved is True
-    assert response["updated_fields"] == ["chunk_size"]
     assert response["requires_reindex"] is True
-    assert response["configuration"]["chunk_size"] is None
+    assert response["chunk_size"] is None
 
 
 @pytest.mark.asyncio
@@ -259,7 +265,7 @@ async def test_chunk_size_omitted_leaves_value_unchanged(monkeypatch: pytest.Mon
     response = await _run_update(monkeypatch, kb, UpdateKnowledgeBaseRequest.model_validate({"description": "renamed"}))
 
     assert kb.chunk_size == 1000
-    assert response["updated_fields"] == ["description"]
+    assert kb.saved_description == "renamed"
     assert response["requires_reindex"] is False
 
 
@@ -271,7 +277,7 @@ async def test_chunk_size_null_on_already_auto_kb_is_not_a_reindex(monkeypatch: 
     response = await _run_update(monkeypatch, kb, UpdateKnowledgeBaseRequest.model_validate({"chunk_size": None}))
 
     assert kb.chunk_size is None
-    assert response["updated_fields"] == ["chunk_size"]
+    assert kb.saved is True
     assert response["requires_reindex"] is False
 
 
@@ -303,7 +309,6 @@ async def test_image_policy_is_explicit_persisted_and_requires_reindex_only_when
     assert unchanged["requires_reindex"] is False
     changed = await _run_update(monkeypatch, kb, UpdateKnowledgeBaseRequest.model_validate({"image_text": candidate}))
     assert kb.saved and changed["requires_reindex"] is True
-    assert changed["updated_fields"] == ["image_text"]
     assert kb.source_config == {
         "file": {"image_text": candidate, "other_setting": "retain"},
         "unrelated": "retain",
@@ -317,10 +322,10 @@ async def test_image_policy_is_explicit_persisted_and_requires_reindex_only_when
 @pytest.mark.asyncio
 async def test_image_policy_rejects_non_file_source_before_other_updates(monkeypatch):
     kb = _FakeUpdateKB(source_type="website")
-    with pytest.raises(HTTPException) as rejected:
+    with pytest.raises(ApiError) as rejected:
         await _run_update(monkeypatch, kb, UpdateKnowledgeBaseRequest(description="Must not persist", image_text=None))
-    assert rejected.value.status_code == 400
-    assert rejected.value.detail == "Image processing settings require a file knowledge base"
+    assert rejected.value.status_code == 422
+    assert rejected.value.body.code == "knowledge_base_image_text_unsupported"
     assert not kb.saved and kb.description == "Test knowledge base"
 
 
@@ -343,15 +348,20 @@ def test_catalog_row_exposes_reindex_flag_from_source_config() -> None:
         "is_public": False,
         "created_by_user_id": None,
         "available": True,
+        "owner_provider": None,
+        "owner_scope_type": None,
+        "owner_scope_id": None,
+        "managed_by": None,
+        "has_source_inventory": False,
+        "visible_processing_status": None,
     }
 
-    assert list_get_endpoint._serialize_catalog_row(row)["requires_reindex"] is True
+    fields = list_get_endpoint._catalog_fields(row, scope_authority=None, can_write=False, agents=[])
+    assert fields["requires_reindex"] is True
 
 
 @pytest.mark.asyncio
 async def test_unavailable_explicit_image_model_preserves_existing_configuration(monkeypatch):
-    from fastapi import HTTPException
-
     from framework.services.tenant_llm_service import TenantModelPolicyError
 
     kb = _FakeUpdateKB(source_type="file")
@@ -366,10 +376,10 @@ async def test_unavailable_explicit_image_model_preserves_existing_configuration
             "image_text": {"version": "pdf-region-v2", "model": "anthropic/claude-sonnet-4-6"},
         }
     )
-    with pytest.raises(HTTPException) as error:
+    with pytest.raises(ApiError) as error:
         await _run_update(monkeypatch, kb, body, current_user=principal)
     assert error.value.status_code == 422
-    assert error.value.detail == "Selected model is unavailable."
+    assert error.value.body.message == "Selected model is unavailable."
     assert kb.source_config is existing
     assert kb.description == "Test knowledge base"
     assert kb.saved is False

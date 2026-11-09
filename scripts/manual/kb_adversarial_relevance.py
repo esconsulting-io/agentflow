@@ -158,7 +158,7 @@ async def main() -> None:
 
             deleted_kb_id = kb_id
             deleted = await client.delete(f"{BASE_URL}/api/v1/knowledge-bases/{deleted_kb_id}")
-            assert deleted.status_code == 200, deleted.text
+            assert deleted.status_code == 204, deleted.text
             kb_id = None
             missing = await client.get(f"{BASE_URL}/api/v1/knowledge-bases/{deleted_kb_id}")
             assert missing.status_code == 404, missing.text
@@ -168,7 +168,7 @@ async def main() -> None:
         finally:
             if kb_id is not None:
                 deleted = await client.delete(f"{BASE_URL}/api/v1/knowledge-bases/{kb_id}")
-                assert deleted.status_code in {200, 404}, deleted.text
+                assert deleted.status_code in {204, 404}, deleted.text
 
 
 if __name__ == "__main__":

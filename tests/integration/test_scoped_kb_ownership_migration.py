@@ -1006,7 +1006,7 @@ async def test_omitted_scope_catalog_and_assignments_exclude_classified_owners_p
 
             database = SimpleNamespace(
                 async_session_factory=async_sessionmaker(engine),
-                get_agent_names_by_kb=agents_by_kb,
+                get_agent_refs_by_kb=agents_by_kb,
             )
             monkeypatch.setattr(kb_catalog, "get_database", AsyncMock(return_value=database))
             monkeypatch.setattr(kb_helpers, "get_database", AsyncMock(return_value=database))
@@ -1023,7 +1023,7 @@ async def test_omitted_scope_catalog_and_assignments_exclude_classified_owners_p
                 offset=0,
                 search=None,
             )
-            assert [item["id"] for item in catalog] == [legacy_id]
+            assert [item.id for item in catalog] == [legacy_id]
             assert await kb_helpers.visible_knowledge_base_ids(request, principal, [scoped_id, legacy_id]) == [
                 legacy_id
             ]

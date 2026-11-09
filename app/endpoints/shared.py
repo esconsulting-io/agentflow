@@ -1,7 +1,7 @@
 """Shared components for agent endpoints."""
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from datetime import datetime, timezone
 import json
 import re
@@ -120,16 +120,10 @@ from framework.services.agent_chat_error_classifier import (
     error_part_extra_metadata,
 )
 from framework.services.agent_chat_runtime import terminal_error_response_flags
-from framework.services.agent_resource_tool_requirements import (
-    AgentResourceType,
-    attach_agent_resource_with_required_tools as attach_agent_resource_with_required_tools_in_transaction,
-)
-from framework.services.agent_tool_requirements import RequiredResourceError
 from framework.services.artifact_service import INTERNAL_ARTIFACT_TYPES, ArtifactService
 from framework.services.budget_warning_service import get_for_turn
 from framework.services.conversation_service import ConversationService, is_stale_conversation_run
 from framework.services.execution_service import ExecutionService
-from framework.services.knowledge_base_assignments import KnowledgeBaseAssignmentAuthorizer
 from framework.services.tool_pre_authorization import ToolPreAuthorization
 from framework.tools.integration_dependencies import (
     integration_dependencies_to_dicts,
@@ -2485,53 +2479,6 @@ async def invalidate_tenant_runtime_caches(*, tools: bool, operation: str) -> No
         tool_state=tool_registry,
         registry_factory=get_agent_registry,
     )
-
-
-async def attach_agent_resource_with_required_tools(
-    db: Any,
-    agent_db_id: str,
-    *,
-    operation: str,
-    resource_type: AgentResourceType,
-    resource_id: str,
-    authorize_kb_assignment: KnowledgeBaseAssignmentAuthorizer | None = None,
-) -> None:
-    """Attach one agent resource transactionally and invalidate runtime state."""
-    try:
-        authorization_kwargs = (
-            {"authorize_kb_assignment": authorize_kb_assignment} if authorize_kb_assignment is not None else {}
-        )
-        await attach_agent_resource_with_required_tools_in_transaction(
-            db,
-            agent_db_id,
-            resource_type=resource_type,
-            resource_id=resource_id,
-            **authorization_kwargs,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    await invalidate_agent_resource_runtime_cache(agent_db_id, tools=True, operation=operation)
-
-
-async def detach_agent_resource(
-    agent_db_id: str,
-    *,
-    operation: str,
-    unassign: Callable[[], Awaitable[bool]],
-    not_assigned_detail: str,
-) -> None:
-    """Detach or disable one agent resource and invalidate its runtime tree.
-
-    A resource another selection still includes is protected: the removal rolls
-    back and returns HTTP 409 naming the owners.
-    """
-    try:
-        removed = await unassign()
-    except RequiredResourceError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    if not removed:
-        raise HTTPException(status_code=404, detail=not_assigned_detail)
-    await invalidate_agent_resource_runtime_cache(agent_db_id, tools=False, operation=operation)
 
 
 async def invalidate_agent_runtime_cache(

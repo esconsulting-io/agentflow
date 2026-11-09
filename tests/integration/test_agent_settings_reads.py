@@ -51,6 +51,15 @@ async def _agent_guardrails(agent_id, user):
         return await guardrail_endpoints._list_agent_guardrails(agent, user, False, session)
 
 
+async def _agent_knowledge_bases(agent_id, user):
+    """The ``GET /agents/{agent_id}/knowledge-bases`` read path: one session for the agent and its KBs."""
+    async with agent_metadata_read_session(await get_database(), agent_id=agent_id) as session:
+        agent = await load_assignment_agent(agent_id, user, session=session)
+        return await knowledge_bases_catalog._list_agent_knowledge_bases(
+            agent, user, False, session, request=Request({"type": "http", "headers": []})
+        )
+
+
 async def _agent_artifact_types(agent_id, user):
     """The ``GET /agents/{agent_id}/artifact-types`` read path: one session for the agent and its types."""
     async with agent_metadata_read_session(await get_database(), agent_id=agent_id) as session:
@@ -136,7 +145,7 @@ async def test_settings_reads_are_independent_of_execution_graph(settings_rows, 
         raise AssertionError("A settings read constructed an execution graph")
 
     monkeypatch.setattr(AgentFactory, "create_from_db", forbidden)
-    for module in (knowledge_bases_catalog, prompts, management):
+    for module in (prompts, management):
         monkeypatch.setattr(module, "get_agent_by_id", forbidden)
     engine = db.engine.sync_engine
     sql, leases = [], []
@@ -193,14 +202,9 @@ async def test_settings_reads_are_independent_of_execution_graph(settings_rows, 
         assert {item.id for item in artifacts} == {str(id) for id in resource_ids}
         assigned_skills = await measure(lambda: _agent_skills(ids[0], user), 5, 1)
         assert {item.id for item in assigned_skills} == {str(id) for id in resource_ids}
-        kbs = await measure(
-            lambda: knowledge_bases_catalog.get_agent_knowledge_bases(
-                request=Request({"type": "http", "headers": []}), id=ids[0], current_user=user
-            ),
-            3,
-            2,  # Current KB custody counts follow scope authorization on a separate short lease.
-        )
-        assert {item["id"] for item in kbs} == {str(id) for id in resource_ids}
+        # Agent, assigned KBs, catalog facts and agent refs; the refs read takes its own short lease.
+        kbs = await measure(lambda: _agent_knowledge_bases(ids[0], user), 4, 2)
+        assert {item.id for item in kbs} == {str(id) for id in resource_ids}
         guardrails = await measure(lambda: _agent_guardrails(ids[0], user), 5, 1)
         assert guardrails and all(item.assignment.instance_id for item in guardrails)
         blocks = await measure(lambda: prompts.get_prompt_blocks(id=ids[0], _current_user=user), 3, 2)

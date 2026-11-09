@@ -198,7 +198,7 @@ async def _process_url_kb_in_background(kb, tenant_name: str) -> None:  # noqa: 
 
 
 @router.post(
-    "/create-from-url",
+    "/from-url",
     status_code=202,
     response_model=KnowledgeBaseUrlCreateResponse | KnowledgeBaseCreationOperationResponse,
     response_model_exclude_none=True,

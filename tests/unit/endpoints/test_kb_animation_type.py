@@ -1,5 +1,6 @@
 import io
 from unittest.mock import AsyncMock
+from uuid import UUID
 
 from fastapi import BackgroundTasks, HTTPException, Request, Response, UploadFile
 from pydantic import ValidationError
@@ -61,23 +62,23 @@ async def test_update_endpoint_persists_valid_animation_type(monkeypatch: pytest
     async def fake_get_authorized_kb_from_database(
         _id: str, _current_user, *, request: Request, write: bool = False, management: bool = False
     ) -> _FakeFileKB:
-        assert request.url.path == "/api/v1/knowledge-bases/kb-id"
         assert write is True
         return kb
 
     monkeypatch.setattr(update_endpoint, "get_authorized_kb_from_database", fake_get_authorized_kb_from_database)
     monkeypatch.setattr(update_endpoint, "invalidate_tenant_prompt_block_cache", lambda _tenant: None)
+    monkeypatch.setattr(update_endpoint, "knowledge_base_detail", AsyncMock(return_value="detail"))
 
     response = await update_endpoint.update_knowledge_base(
-        Request({"type": "http", "method": "PUT", "path": "/api/v1/knowledge-bases/kb-id", "headers": []}),
-        UpdateKnowledgeBaseRequest(animation_type="pulse_default"),
-        id="kb-id",
+        Request({"type": "http", "method": "PATCH", "path": "/api/v1/knowledge-bases/kb-id", "headers": []}),
+        knowledge_base_id=UUID("00000000-0000-4000-8000-0000000000c1"),
+        body=UpdateKnowledgeBaseRequest(animation_type="pulse_default"),
         current_user=_auth_user(),
     )
 
     assert kb.animation_type == "pulse_default"
     assert kb.saved is True
-    assert response["updated_fields"] == ["animation_type"]
+    assert response == "detail"
 
 
 @pytest.mark.asyncio

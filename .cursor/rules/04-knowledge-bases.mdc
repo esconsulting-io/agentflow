@@ -184,7 +184,7 @@ IDs; workspace file paths keep their separate limit. A filename or matching titl
 - **Config**: filter, settings
 
 ### Agent-Scoped
-- `app/endpoints/knowledge_bases_catalog.py` — `/agents/{id}/knowledge-bases/*` assignment/search operations
+- `app/endpoints/knowledge_bases_catalog.py` — `GET /agents/{agent_id}/knowledge-bases`, `PUT` / `DELETE /agents/{agent_id}/knowledge-bases/{knowledge_base_id}` (Endpoint Standard assignment router)
 - Agent runtime `knowledge_bases` requests are checked twice before retrieval: every requested KB must be assigned
   to the agent, and the caller must pass the same owner/public/admin read policy as direct KB reads.
 
@@ -194,7 +194,7 @@ POST /knowledge-bases/{id}/search
 Body: { query, search_type, limit, alpha, vector_weight, keyword_weight, metadata_filters, ... }
 Response: { documents: [{ id, content, metadata, score? }], total_results, search_metadata }
 ```
-- `KBSearchRequest`, `MultiKBSearchRequest`, `AgentKBSearchRequest`, and chat `RetrievalOptions` use strict
+- `KBSearchRequest`, `MultiKBSearchRequest`, and chat `RetrievalOptions` use strict
   Pydantic models (`extra="forbid"`): removed fields such as per-request `reranker_model` fail validation.
 - `filters_sql` is rejected; use structured `metadata_filters` instead.
 - Metadata filters preserve JSON scalar types: `false`, `0`, and `"0"` are distinct; `1` and `1.0` compare numerically.

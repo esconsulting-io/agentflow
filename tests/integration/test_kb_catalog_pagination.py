@@ -86,8 +86,8 @@ async def test_authorized_kb_page_preserves_counts_and_bounds_chunk_reads(
             offset=1,
             search=prefix,
         )
-        assert [row["id"] for row in result] == [str(ids[1]), str(ids[2])]
-        assert all(row["chunk_count"] == 300 and row["document_count"] == 2 for row in result)
+        assert [row.id for row in result] == [str(ids[1]), str(ids[2])]
+        assert all(row.chunk_count == 300 and row.document_count == 2 for row in result)
         assert len(captured) == 1
         statement, params = captured.pop()
         async with db.async_session_factory() as session:
@@ -174,8 +174,8 @@ async def test_kb_pages_with_tied_created_at_are_stable_and_disjoint(
                 page = await endpoint.list_knowledge_bases(
                     request, principal, include_unavailable=False, limit=limit, offset=offset, search=prefix
                 )
-                assert all(row["chunk_count"] == 4 and row["document_count"] == 2 for row in page)
-                seen.extend(row["id"] for row in page)
+                assert all(row.chunk_count == 4 and row.document_count == 2 for row in page)
+                seen.extend(row.id for row in page)
             return seen
 
         expected = [str(id_) for id_ in sorted(ids, reverse=True)]

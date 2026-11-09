@@ -1641,8 +1641,12 @@ class _AgentCatalogMixin:
             logger.error(f"Failed to get {resource_col}s for agents {agent_ids!r}: {e}")
             raise
 
-    async def get_agent_names_by_kb(self, kb_ids: list[str]) -> dict[str, list[str]]:
-        return await self._get_agent_names_by_resource("agent_knowledge_bases", "knowledge_base_id", kb_ids)
+    async def get_agent_refs_by_kb(
+        self, kb_ids: list[str], *, session: AsyncSession | None = None
+    ) -> dict[str, list[AgentRef]]:
+        return await self._get_agent_refs_by_resource(
+            "agent_knowledge_bases", "knowledge_base_id", kb_ids, session=session
+        )
 
     async def get_agent_refs_by_skill(
         self, skill_ids: list[str], *, session: AsyncSession | None = None
@@ -1704,18 +1708,6 @@ class _AgentCatalogMixin:
         self, artifact_ids: list[str], *, session: AsyncSession | None = None
     ) -> dict[str, list[AgentRef]]:
         return await self._get_agent_refs_by_resource("agent_artifacts", "artifact_id", artifact_ids, session=session)
-
-    async def _get_agent_names_by_resource(
-        self,
-        table: str,
-        resource_col: str,
-        resource_ids: list[str],
-        *,
-        session: AsyncSession | None = None,
-    ) -> dict[str, list[str]]:
-        """``{resource_id: [agent_name, ...]}``, the names of ``_get_agent_refs_by_resource``."""
-        refs = await self._get_agent_refs_by_resource(table, resource_col, resource_ids, session=session)
-        return {resource_id: [ref.name for ref in assigned] for resource_id, assigned in refs.items()}
 
     async def _get_agent_refs_by_resource(
         self,

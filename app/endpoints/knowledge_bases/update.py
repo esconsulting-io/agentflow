@@ -1,15 +1,22 @@
 from collections import defaultdict
 import json
 from pathlib import Path as PathLib
-from typing import Literal, Self, cast
+from typing import Annotated, Literal, Self, cast
 from urllib.parse import urlparse
 from uuid import UUID
 
-from fastapi import Body, Depends, File, Form, HTTPException, Path, Request, UploadFile  # type: ignore
+from fastapi import Body, Depends, File, Form, HTTPException, Path, Request, UploadFile, status  # type: ignore
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator, model_validator
 
+from app.api_errors import ApiError, api_error_responses
 from app.endpoints.knowledge_bases import logger, router
+from app.endpoints.knowledge_bases.api_errors import (
+    knowledge_base_api_errors,
+    knowledge_base_not_found,
+    require_knowledge_base_admin,
+)
 from app.endpoints.knowledge_bases.helpers import get_authorized_kb_from_database
+from app.endpoints.knowledge_bases.list_get import KnowledgeBaseIdPath, knowledge_base_detail
 from app.endpoints.knowledge_bases.processors import (
     MAX_KB_CHUNK_SIZE,
     MAX_KB_CRAWL_DELAY_SECONDS,
@@ -18,14 +25,19 @@ from app.endpoints.knowledge_bases.processors import (
     MIN_KB_CHUNK_SIZE,
     validate_kb_animation_type,
 )
-from app.endpoints.knowledge_bases.response_models import KnowledgeBaseUpdateResponse
+from app.endpoints.knowledge_bases.response_models import KnowledgeBaseDetail
+from app.endpoints.shared import invalidate_tenant_runtime_caches
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from framework.database.connection import get_database
+from framework.knowledge import kb_registry
+from framework.knowledge.exceptions import KnowledgeBaseQuarantinedError
 from framework.knowledge.icon_contract import validate_kb_icon
 from framework.knowledge.source_files import source_custody_exists
 from framework.knowledge.sources.image_text import ImageTextConfig
 from framework.knowledge.sources.url_safety import UnsafeUrlError, assert_url_fetch_allowed
 from framework.llm.operation_catalog import SUPPORTED_RERANK_MODEL_IDS
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
+from framework.services.agent_tool_requirements import RequiredToolError
 from framework.services.tenant_llm_service import TenantModelPolicyError, resolve_tenant_model
 from framework.utils.datetime_utils import utc_now_naive
 from framework.utils.file_utils import resolve_kb_upload_dir, resolve_path_under_root
@@ -178,9 +190,10 @@ def _cleanup_failed_uploads(paths: list[str]) -> None:
 
 
 class UpdateKnowledgeBaseRequest(BaseModel):
-    """Body for ``PUT /knowledge-bases/{id}``.
+    """Body for ``PATCH /knowledge-bases/{knowledge_base_id}``.
 
-    Every field is optional. For scalar fields, a non-None value means
+    Every field is optional. ``available`` pauses or resumes the KB in the catalog and requires a tenant admin; it
+    may not be null. For the other scalar fields, a non-None value means
     "update this field" and ``null`` / omission both mean "leave
     unchanged" — same as the old ``request.get(...) is not None``
     pattern. Exceptions distinguish "field was sent" (via
@@ -195,8 +208,9 @@ class UpdateKnowledgeBaseRequest(BaseModel):
     ``_coerce_float_at_least``).
     """
 
-    model_config = ConfigDict(extra="ignore")
+    model_config = ConfigDict(extra="forbid")
 
+    available: bool | None = Field(default=None, strict=True, description="Catalog availability (tenant admin)")
     description: str | None = None
     tags: list[str] | None = None
     group: str | None = None
@@ -265,6 +279,12 @@ class UpdateKnowledgeBaseRequest(BaseModel):
             return None
         return [item.strip() for item in value if isinstance(item, str) and item.strip()]
 
+    @model_validator(mode="after")
+    def _available_is_not_null(self) -> Self:
+        if "available" in self.model_fields_set and self.available is None:
+            raise ValueError("available must be true or false")
+        return self
+
 
 class UpdateKnowledgeBaseFilesJsonRequest(BaseModel):
     """Body for ``POST /knowledge-bases/{id}/update-files-json``."""
@@ -302,19 +322,30 @@ class UpdateKnowledgeBaseFilesJsonRequest(BaseModel):
         return self
 
 
-@router.put("/{id}", response_model=KnowledgeBaseUpdateResponse, response_model_exclude_none=True)
+@router.patch(
+    "/{knowledge_base_id}",
+    summary="Update a knowledge base",
+    response_model=KnowledgeBaseDetail,
+    responses=api_error_responses(403, 404, 409, 422),
+)
 async def update_knowledge_base(
     request: Request,
-    body: UpdateKnowledgeBaseRequest = Body(...),
-    id: str = Path(...),
-    current_user: AuthenticatedPrincipal = Depends(get_current_user),
-):
-    kb = await get_authorized_kb_from_database(id, current_user, request=request, write=True, management=True)
-
+    knowledge_base_id: KnowledgeBaseIdPath,
+    body: UpdateKnowledgeBaseRequest,
+    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],
+) -> KnowledgeBaseDetail:
+    id = str(knowledge_base_id)
     # ``model_fields_set`` lets us distinguish "field was sent" from
     # "field defaulted to None", so callers can intentionally clear a
     # list-typed field by sending [].
     sent = body.model_fields_set
+    if "available" in sent:
+        await require_knowledge_base_admin(
+            current_user, "Tenant admin permission required to change knowledge base availability."
+        )
+    with knowledge_base_api_errors(id):
+        kb = await get_authorized_kb_from_database(id, current_user, request=request, write=True, management=True)
+
     updated_fields: list[str] = []
     if "reranker_model" in sent and body.reranker_model is not None:
         try:
@@ -322,11 +353,15 @@ async def update_knowledge_base(
                 current_user.tenant_name, body.reranker_model, principal=current_user, allow_fallback=False
             )
         except TenantModelPolicyError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+            raise _model_not_allowed(exc) from exc
     if "image_text" in sent and (
         kb.source_type not in {"file", "pdf", "docx", "powerpoint", "excel"} or body.website_url is not None
     ):
-        raise HTTPException(status_code=400, detail="Image processing settings require a file knowledge base")
+        raise ApiError(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            "knowledge_base_image_text_unsupported",
+            "Image processing settings require a file knowledge base.",
+        )
 
     if "image_text" in sent and body.image_text is not None:
         try:
@@ -338,7 +373,7 @@ async def update_knowledge_base(
                 require_vision=True,
             )
         except TenantModelPolicyError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+            raise _model_not_allowed(exc) from exc
 
     for field in ("description", "tags", "group", "icon", "icon_color", "animation_type"):
         value = getattr(body, field)
@@ -390,7 +425,7 @@ async def update_knowledge_base(
             try:
                 safe_url = await assert_url_fetch_allowed(body.website_url)
             except UnsafeUrlError as e:
-                raise HTTPException(status_code=400, detail=str(e)) from e
+                raise ApiError(status.HTTP_422_UNPROCESSABLE_ENTITY, "knowledge_base_url_not_allowed", str(e)) from e
             # Re-saving an equivalent root URL (host case difference or a
             # root trailing slash) should not trigger a spurious recrawl.
             # Storage still uses safe_url unchanged.
@@ -441,6 +476,9 @@ async def update_knowledge_base(
             source_config["website"] = website_config
         kb.source_config = source_config
 
+    if "available" in sent:
+        await _set_knowledge_base_available(kb, bool(body.available), current_user)
+
     if "reranker_model" in sent:
         kb.reranker_model = body.reranker_model
         kb._reranker = None
@@ -459,19 +497,33 @@ async def update_knowledge_base(
         invalidate_tenant_prompt_block_cache(current_user.tenant_name)
         logger.info(f"Saved KB '{id}' updates to database: {', '.join(updated_fields)}")
 
-    result = {
-        "message": f"Knowledge base '{id}' updated successfully",
-        "id": kb.id,
-        "name": kb.name,
-        "description": kb.description,
-        "updated_fields": updated_fields,
-        "configuration": kb.to_dict(),
-    }
-    if kb.source_type == "website":
-        result["requires_refresh"] = bool(((kb.source_config or {}).get("website") or {}).get("needs_refresh"))
-    result["requires_reindex"] = bool((kb.source_config or {}).get("needs_reindex"))
     logger.info(f"Updated knowledge base '{id}': {', '.join(updated_fields)}")
-    return result
+    return await knowledge_base_detail(id, request, current_user)
+
+
+def _model_not_allowed(exc: TenantModelPolicyError) -> ApiError:
+    return ApiError(status.HTTP_422_UNPROCESSABLE_ENTITY, "knowledge_base_model_not_allowed", str(exc))
+
+
+async def _set_knowledge_base_available(kb, available: bool, current_user: AuthenticatedPrincipal) -> None:  # noqa: ANN001
+    db = await get_database()
+    try:
+        row = await db.set_db_knowledge_base_available(kb.id, available)
+    except KnowledgeBaseQuarantinedError as exc:
+        raise ApiError(
+            status.HTTP_409_CONFLICT,
+            "knowledge_base_quarantined",
+            "Knowledge base is quarantined and requires reviewed ownership recovery before enablement.",
+        ) from exc
+    except RequiredToolError as exc:
+        raise ApiError(status.HTTP_409_CONFLICT, "knowledge_base_required_tool_conflict", str(exc)) from exc
+    if row is None:
+        raise knowledge_base_not_found(kb.id)
+    # Always repair caches on a successful retry. A prior request may have
+    # committed the value and lost its response before invalidation completed.
+    await kb_registry.evict(str(row["id"]), str(row["name"]))
+    invalidate_tenant_prompt_block_cache(current_user.tenant_name)
+    await invalidate_tenant_runtime_caches(tools=True, operation="knowledge base availability update")
 
 
 async def _reject_retained_source_update(kb_id: str) -> None:

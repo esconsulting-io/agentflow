@@ -79,7 +79,7 @@ async def test_management_catalog_respects_empty_kb_owner_and_read_authority(
     elif caller == "denied":
         principal = _with_denials(owner, [kb.id], resource_type="knowledge_base")
     before = await list_source_files(kb_id=UUID(kb.id))
-    response = await _request(principal, "GET", params={"management": True})
+    response = await _request(principal, "GET", params={"management_view": True})
     assert response.status_code == 200, response.text
     body = response.json()
     assert [item["id"] for item in body] == ([kb.id] if visible else [])
@@ -95,8 +95,6 @@ async def test_management_catalog_respects_empty_kb_owner_and_read_authority(
     assert detail.status_code == (200 if visible else 404), detail.text
     if visible:
         assert detail.json()["processing_stats"] == {
-            "total_files": 1,
-            "total_chunks": 0,
             "total_characters": 0,
             "total_words": 0,
             "avg_chunk_size": 0.0,
@@ -104,7 +102,7 @@ async def test_management_catalog_respects_empty_kb_owner_and_read_authority(
         assert detail.json()["index_state"] == "empty"
         assert "files" not in detail.json()
     else:
-        assert detail.json()["detail"] == f"Knowledge base '{kb.id}' not found"
+        assert detail.json()["code"] == "knowledge_base_not_found"
     runtime = await _request(principal, "GET")
     assert runtime.status_code == 200 and runtime.json() == []
     assert await list_source_files(kb_id=UUID(kb.id)) == before
@@ -156,7 +154,7 @@ async def _assert_retained_source_counts(source_kb, owner, source_count):
 
     sa.event.listen(db.engine.sync_engine, "before_cursor_execute", record)
     try:
-        response = await _request(principal, "GET", params={"management": True})
+        response = await _request(principal, "GET", params={"management_view": True})
     finally:
         sa.event.remove(db.engine.sync_engine, "before_cursor_execute", record)
     assert response.status_code == 200, response.text
@@ -179,8 +177,6 @@ async def _assert_retained_source_counts(source_kb, owner, source_count):
     assert len(statements) == 3, statements
     assert detail.json()["processing_status"] == row["processing_status"]
     assert detail.json()["processing_stats"] == {
-        "total_files": source_count + 2,
-        "total_chunks": 1,
         "total_characters": len("Original searchable evidence"),
         "total_words": 3,
         "avg_chunk_size": float(len("Original searchable evidence")),
@@ -221,7 +217,7 @@ async def test_catalog_projects_visible_sources_independently_of_global_job_stat
                 {"id": UUID(kb.id), "state": state},
             )
             await session.commit()
-        response = await _request(principal, "GET", params={"management": True})
+        response = await _request(principal, "GET", params={"management_view": True})
         assert response.status_code == 200, response.text
         row = response.json()[0]
         assert row["processing_status"] == expected
@@ -245,7 +241,7 @@ async def test_catalog_filters_signed_kb_decisions_before_pagination_and_preserv
     try:
         await _set_access(denied, owner, scope_id="athens")
         principal = _with_denials(owner, [denied.id], resource_type="knowledge_base")
-        response = await _request(principal, "GET", params={"management": True, "limit": 1})
+        response = await _request(principal, "GET", params={"management_view": True, "limit": 1})
         assert response.status_code == 200, response.text
         assert [row["id"] for row in response.json()] == [kb.id]
         decisions = principal.runtime_context["effectiveConfigDetail"]["resourceDecisions"]
@@ -262,7 +258,7 @@ async def test_catalog_filters_signed_kb_decisions_before_pagination_and_preserv
                 }
             }
         )
-        response = await _request(principal, "GET", params={"management": True, "limit": 1})
+        response = await _request(principal, "GET", params={"management_view": True, "limit": 1})
         assert response.status_code == 200, response.text
         assert [row["id"] for row in response.json()] == [kb.id]
     finally:
@@ -275,22 +271,23 @@ async def test_empty_metadata_and_availability_updates_preserve_index_state(
     source_kb, owner, processing_tenant, monkeypatch
 ):
     """Editing or pausing an empty KB cannot reactivate search or rewrite its retained source generations."""
-    from app.endpoints.knowledge_bases import availability
+    from app.endpoints.knowledge_bases import update as update_endpoint
 
     kb, database = source_kb
     await _set_access(kb, owner, public=True)
     await _publish_empty(kb, database)
     before = await list_source_files(kb_id=UUID(kb.id))
-    update = await _request(owner, "PUT", f"/{kb.id}", json={"description": "Updated empty source guidance"})
+    update = await _request(owner, "PATCH", f"/{kb.id}", json={"description": "Updated empty source guidance"})
     assert update.status_code == 200, update.text
-    assert update.json()["updated_fields"] == ["description"]
-    assert update.json()["configuration"]["description"] == "Updated empty source guidance"
+    assert update.json()["description"] == "Updated empty source guidance"
+    assert update.json()["editable"] is True
     reader = authenticated_principal_fixture(user_id="auth0|catalog-reader", tenant_name=processing_tenant)
-    read_only = await _request(reader, "PUT", f"/{kb.id}", json={"description": "Unauthorized public edit"})
+    read_only = await _request(reader, "PATCH", f"/{kb.id}", json={"description": "Unauthorized public edit"})
     assert read_only.status_code == 404, read_only.text
-    assert read_only.json()["detail"] == f"Knowledge base '{kb.id}' not found"
-    forbidden = await _request(owner, "PATCH", f"/{kb.id}/availability", json={"available": False})
+    assert read_only.json()["code"] == "knowledge_base_not_found"
+    forbidden = await _request(owner, "PATCH", f"/{kb.id}", json={"available": False})
     assert forbidden.status_code == 403, forbidden.text
+    assert forbidden.json()["code"] == "permission_denied"
     admin = authenticated_principal_fixture(
         user_id="auth0|catalog-admin", tenant_name=processing_tenant, token_scopes=("agentflow:admin",)
     )
@@ -298,11 +295,11 @@ async def test_empty_metadata_and_availability_updates_preserve_index_state(
     async def invalidate(**_kwargs):
         return None
 
-    monkeypatch.setattr(availability, "invalidate_tenant_runtime_caches", invalidate)
+    monkeypatch.setattr(update_endpoint, "invalidate_tenant_runtime_caches", invalidate)
     for available in (False, False, True):
-        response = await _request(admin, "PATCH", f"/{kb.id}/availability", json={"available": available})
+        response = await _request(admin, "PATCH", f"/{kb.id}", json={"available": available})
         assert response.status_code == 200, response.text
-        assert response.json() == {"id": kb.id, "name": kb.name, "available": available}
+        assert (response.json()["id"], response.json()["available"]) == (kb.id, available)
         async with get_async_session() as session:
             row = (
                 await session.execute(
@@ -323,13 +320,13 @@ async def test_provisional_kb_is_absent_from_management_reads_and_mutations(sour
     async with get_async_session() as session:
         await session.execute(sa.text("UPDATE knowledge_bases SET is_active=false WHERE id=:id"), {"id": UUID(kb.id)})
         await session.commit()
-    catalog = await _request(owner, "GET", params={"management": True})
+    catalog = await _request(owner, "GET", params={"management_view": True})
     assert catalog.status_code == 200 and catalog.json() == []
     detail = await _request(owner, "GET", f"/{kb.id}")
     assert detail.status_code == 404, detail.text
-    update = await _request(owner, "PUT", f"/{kb.id}", json={"description": "Must not publish"})
+    update = await _request(owner, "PATCH", f"/{kb.id}", json={"description": "Must not publish"})
     assert update.status_code == 404, update.text
-    assert update.json()["detail"] == f"Knowledge base '{kb.id}' not found"
+    assert update.json()["code"] == "knowledge_base_not_found"
     db = await get_database()
     assert await db.set_db_knowledge_base_available(kb.id, True) is None
 

@@ -36,7 +36,7 @@ async def catalog(monkeypatch):
                     available boolean DEFAULT true, source_index_empty boolean DEFAULT false,
                     owner_provider text, owner_scope_type text, owner_scope_id text,
                     created_at timestamptz DEFAULT now(), updated_at timestamptz DEFAULT now(),
-                    enrichment_completed_at timestamptz
+                    enrichment_completed_at timestamptz, extra_metadata jsonb
                 ) ON COMMIT DROP
             """)
         )
@@ -84,14 +84,14 @@ async def catalog(monkeypatch):
             async with CountedSession(bind=connection) as value:
                 yield value
 
-        async def agent_names(identifiers):
+        async def agent_refs(identifiers):
             return {identifier: [] for identifier in identifiers}
 
         monkeypatch.setattr(metadata_routes, "get_async_session", session)
         monkeypatch.setattr(
             list_get,
             "get_database",
-            AsyncMock(return_value=SimpleNamespace(async_session_factory=session, get_agent_names_by_kb=agent_names)),
+            AsyncMock(return_value=SimpleNamespace(async_session_factory=session, get_agent_refs_by_kb=agent_refs)),
         )
         monkeypatch.setattr(KnowledgeBase, "initialize", AsyncMock(side_effect=AssertionError("Read initialized KB")))
         yield SimpleNamespace(connection=connection, ids=ids, owner=owner, reads=reads)

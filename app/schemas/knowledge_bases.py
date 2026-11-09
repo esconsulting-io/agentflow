@@ -190,10 +190,6 @@ class MultiKBSearchRequest(KBSearchRequest):
     )
 
 
-class AgentKBSearchRequest(KBSearchRequest):
-    """Agent-scoped KB search uses the same strict contract as tenant-wide search."""
-
-
 class RetrievalOptions(BaseModel):
     """Optional per-run retrieval overrides for agent chat requests."""
 
@@ -307,7 +303,7 @@ def resolve_agent_retrieval_options(
 
 
 def _search_params_from_request(
-    request: KBSearchRequest | AgentKBSearchRequest,
+    request: KBSearchRequest,
     *,
     conversation_history: list[dict[str, Any]] | None,
     top_k: int | None,

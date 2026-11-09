@@ -15,7 +15,7 @@ app/endpoints/
   execution.py           # Agent execution and chat
   capabilities.py        # Capability overrides
   conversations.py       # Conversation management
-  knowledge_bases_catalog.py  # Agent-scoped KB assignment/search operations
+  knowledge_bases_catalog.py  # Agent KB assignment (on the Endpoint Standard)
   budget.py              # Admin tenant/user LLM budget endpoints
   cancellation.py        # Request cancellation
   llm.py                 # Direct LLM service access
@@ -95,7 +95,9 @@ Sub-resource content stays nested and typed: `/skills/{skill_id}/files/{file_pat
 | `DELETE /agents/{agent_id}/<type>/{<type>_id}` | Unassign, idempotent: 204 even when it was not assigned. |
 
 - Build these with `agent_assignment_router(AgentAssignmentSpec(...))` (`app/endpoints/agent_assignment_routes.py`);
-  it authorizes before loading the agent and hands the type's callables the loaded agent.
+  it authorizes before loading the agent and hands the type's callables the loaded agent. A type whose authority
+  depends on the request (knowledge bases: the selected owner scope) sets `request_scoped=True`, and its callables
+  also receive `request=`.
 - An assignment is present or absent. No "disable registration" toggles (`.../enabled`). The database may remember
   that a user removed a system default so upgrades do not re-add it; that is storage, not API.
 - These routes are the only way to change assignments after creation; no `*_ids` full-replace lists on agent
@@ -146,7 +148,6 @@ Every customer-facing route lives under **`/api/v1`**. Legacy prefixes (`/agent/
 - **Execution**: `/api/v1/agent/{agent_id}/chat`
 - **Tools**: `/api/v1/agent/{agent_id}/tools/{tool_id}/run`
 - **Sub-agents**: `/api/v1/agent/{agent_id}/subagents/{subagent_id}/*`
-- **Agent KB assignment/search**: `/api/v1/agents/{id}/knowledge-bases/*`
 - **Document viewer**: `/api/v1/documents/viewer`
 - **Prompts**: `/api/v1/agent/{agent_id}/prompts/*`, `/api/v1/prompt-blocks/*`
 - **Capabilities**: `/api/v1/agent/{agent_id}/capability/*`
@@ -155,6 +156,11 @@ Every customer-facing route lives under **`/api/v1`**. Legacy prefixes (`/agent/
   `/api/v1/skills/{skill_id}/files/{file_path}`, `/api/v1/skills/preview`, `/api/v1/agents/{agent_id}/skills[/{skill_id}]`
 - **Artifact types** (Endpoint Standard): `/api/v1/artifact-types`, `/api/v1/artifact-types/{artifact_type_id}`,
   `/api/v1/artifact-types/from-draft`, `/api/v1/agents/{agent_id}/artifact-types[/{artifact_type_id}]`
+- **Knowledge bases** (Endpoint Standard, catalog routes): `/api/v1/knowledge-bases` (`management_view`, `name`,
+  `search`, `limit`, `offset`), `/api/v1/knowledge-bases/{knowledge_base_id}` (PATCH includes `available`),
+  `/api/v1/knowledge-bases/from-url`, `/api/v1/knowledge-bases/preview`, `/api/v1/knowledge-bases/website-preview`,
+  `/api/v1/agents/{agent_id}/knowledge-bases[/{knowledge_base_id}]`. Content routes under `/knowledge-bases/{id}/*`
+  have not moved yet.
 - **Guardrails** (Endpoint Standard): `/api/v1/guardrails`, `/api/v1/guardrails/{guardrail_id}` (slug id; PATCH is
   the tenant settings), `/api/v1/agents/{agent_id}/guardrails[/{guardrail_id}]` (PUT takes optional instance settings)
 - **Service routes**: `/api/v1/{admin/budget,admin/usage,approvals,attachments,activity,batches,brand-profile,cancel,conversations,documents,files,knowledge-bases,llm,memory,questions,s3,settings,skills,tasks,tenant,artifacts,artifact-types,guardrails}/*`

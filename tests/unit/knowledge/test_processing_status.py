@@ -3,7 +3,7 @@ from uuid import uuid4
 
 import pytest
 
-from app.endpoints.knowledge_bases.list_get import _serialize_catalog_row
+from app.endpoints.knowledge_bases.list_get import _catalog_fields
 from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.processing_status import get_processing_status
@@ -41,8 +41,12 @@ def test_catalog_and_runtime_report_only_recorded_status(source_type, status):
         "owner_provider": None,
         "owner_scope_type": None,
         "owner_scope_id": None,
+        "managed_by": None,
+        "has_source_inventory": False,
+        "visible_processing_status": None,
     }
-    assert _serialize_catalog_row(row)["processing_status"] == status
+    fields = _catalog_fields(row, scope_authority=None, can_write=False, agents=[])
+    assert fields["processing_status"] == status
     assert kb.to_dict()["processing_status"] == status
 
 

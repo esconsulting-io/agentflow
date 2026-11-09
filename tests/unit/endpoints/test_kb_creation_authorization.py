@@ -130,7 +130,7 @@ async def test_url_creation_authorizes_before_mode_selection_and_side_effects(
 
     response = await _post_as(
         _principal(is_admin=is_admin),
-        "/api/v1/knowledge-bases/create-from-url",
+        "/api/v1/knowledge-bases/from-url",
         data={
             "name": "authorized-url-kb",
             "website_url": "https://docs.example.test",
@@ -162,7 +162,7 @@ async def test_url_creation_authorizes_before_mode_selection_and_side_effects(
             },
         ),
         (
-            "/api/v1/knowledge-bases/create-from-url",
+            "/api/v1/knowledge-bases/from-url",
             create_from_url,
             {"data": {"name": "scoped-url-kb", "website_url": "https://docs.example.test"}},
         ),
