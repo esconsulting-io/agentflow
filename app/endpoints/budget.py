@@ -309,7 +309,17 @@ def _enabled_guardrails(current_user: AuthenticatedPrincipal) -> set[str]:
     return set(context.enabled_guardrail_kinds)
 
 
-def _require_user_budget_capability(current_user: AuthenticatedPrincipal) -> None:
+def _require_user_budget_capability(current_user: AuthenticatedPrincipal, user_ids: list[str] | None = None) -> None:
+    from framework.budget.principals import is_slack_bot_principal
+    from framework.identity.principal import parse_canonical_principal_id
+
+    if user_ids and all(is_slack_bot_principal(user_id) for user_id in user_ids):
+        if any(
+            parse_canonical_principal_id(user_id).issuer != f"agentflow://slack-bots/{current_user.tenant_name}"
+            for user_id in user_ids
+        ):
+            raise HTTPException(status_code=400, detail="Bot budgets must belong to this tenant.")
+        return
     if "user" not in _enabled_guardrails(current_user):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User budgets are not available.")
 
@@ -799,8 +809,8 @@ async def list_user_budgets(
 ) -> UserBudgetListResponse:
     """Return the resolved tenant and user caps for requested users."""
     await require_tenant_admin_principal(current_user, detail="Tenant admin permission required for budget settings.")
-    _require_user_budget_capability(current_user)
     validated_user_ids = [_validate_user_id_for_request(value) for value in user_id] if user_id else None
+    _require_user_budget_capability(current_user, validated_user_ids)
     return await _list_user_budgets_payload(current_user, validated_user_ids)
 
 
@@ -811,10 +821,10 @@ async def query_user_budgets(
 ) -> UserBudgetListResponse:
     """Return per-user budget caps using a JSON body for large tenant user sets."""
     await require_tenant_admin_principal(current_user, detail="Tenant admin permission required for budget settings.")
-    _require_user_budget_capability(current_user)
     validated_user_ids = (
         [_validate_user_id_for_request(value) for value in request.user_ids] if request.user_ids is not None else None
     )
+    _require_user_budget_capability(current_user, validated_user_ids)
     return await _list_user_budgets_payload(current_user, validated_user_ids, limit=request.limit)
 
 
@@ -860,8 +870,8 @@ async def update_user_budget(
     """Upsert a user's monthly LLM budget override."""
     await require_tenant_admin_principal(current_user, detail="Tenant admin permission required for budget settings.")
     audit = budget_mutation_metadata(current_user, http_request, reason=request.reason)
-    _require_user_budget_capability(current_user)
     user_id = _validate_user_id_for_request(request.user_id)
+    _require_user_budget_capability(current_user, [user_id])
     monthly_budget = await set_user_monthly_budget(
         user_id,
         request.user_cap_usd,

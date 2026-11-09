@@ -73,12 +73,16 @@ from config.settings import (
 )
 from framework.billing.scoped_usage_metrics import scope_usage_metrics_queries
 from framework.billing.usage_rows import USAGE_ROWS_CTE as _USAGE_ROWS_CTE
+from framework.budget.policy_store import BudgetPolicyNotProvisionedError, get_active_budget_policy_in_session
+from framework.budget.principals import has_individual_budget, is_slack_bot_principal
 from framework.budget.providers import tenant_budget_context
+from framework.budget.user_admission import user_caps_in_session
 from framework.database import DatabaseInterface
 from framework.database.connection import get_database
 from framework.database.errors import DatabaseBusyError
 from framework.database.tenant_registry import sessions_are_admission_leases
 from framework.identity.display import PrincipalDisplay, load_principal_displays
+from framework.identity.principal import parse_canonical_principal_id
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.tracing import start_span
 from framework.services.execution_contract import (
@@ -89,6 +93,7 @@ from framework.services.execution_contract import (
 )
 from framework.services.tenant_config_service import get_tenant_monthly_cap
 from framework.services.user_budget_service import list_user_monthly_budgets
+from framework.slack.identity import slack_bot_identity
 
 logger = get_logger()
 
@@ -390,6 +395,36 @@ def _user_budget_lookup_id(user_id: str | None) -> str | None:
     return user_id
 
 
+async def _load_slack_bot_displays(
+    session: Any,
+    *,
+    tenant: str,
+    principal_ids: list[str],
+    include_roster: bool = False,
+) -> dict[str, PrincipalDisplay]:
+    """Read bot names once; only unrestricted tenant reports may include unused bots."""
+    bot_ids = [parse_canonical_principal_id(id_).subject for id_ in principal_ids if is_slack_bot_principal(id_)]
+    if not include_roster and not bot_ids:
+        return {}
+    rows = await session.execute(
+        sa.text(
+            "SELECT id, name FROM slack_bots "
+            "WHERE (:include_roster AND is_active) OR id = ANY(CAST(:bot_ids AS uuid[])) ORDER BY id"
+        ),
+        {"include_roster": include_roster, "bot_ids": bot_ids},
+    )
+    displays = {}
+    for row in rows.mappings():
+        principal_id = slack_bot_identity(tenant, uuid.UUID(str(row["id"]))).user_id
+        displays[principal_id] = PrincipalDisplay(
+            principal_id=principal_id,
+            kind="service",
+            display_name=row["name"],
+            profile_status="known",
+        )
+    return displays
+
+
 class UsageTotals(DecimalCompatibilityResponse):
     cost_usd: LegacyDecimal = Decimal(0)
     cost_usd_exact: ExactDecimal = Decimal(0)
@@ -450,6 +485,7 @@ class UsageByDayModel(UsageByModel):
 class UsageByUser(DecimalCompatibilityResponse):
     user_id: str | None
     principal_type: str
+    principal: PrincipalDisplay | None = None
     cost_usd: LegacyDecimal = Decimal(0)
     cost_usd_exact: ExactDecimal = Decimal(0)
     requests: int = 0
@@ -527,9 +563,10 @@ class UsageFunderDiagnostic(UsageAdmissionBalance):
     active_attempts: int
 
 
-class UsageHumanDiagnostic(UsageAdmissionBalance):
+class UsageIndividualDiagnostic(UsageAdmissionBalance):
     principal_id: str
-    principal_kind: Literal["human"] = "human"
+    principal_kind: Literal["human", "service"]
+    principal: PrincipalDisplay | None = None
     limit_enabled: bool
     can_update: bool
 
@@ -546,7 +583,7 @@ class UsageEnforcementDiagnosticsResponse(BaseModel):
     user_scope: Literal["tenant_month"] = "tenant_month"
     user_budget_enabled: bool
     projection_revision: str
-    principals: list[UsageHumanDiagnostic]
+    principals: list[UsageIndividualDiagnostic]
     next_cursor: str | None
 
 
@@ -560,8 +597,8 @@ class UsageEnforcementQuery(BaseModel):
     def exact_user_ids(cls, values: list[str]) -> list[str]:
         from framework.budget.diagnostics import diagnostic_user_kind
 
-        if any(diagnostic_user_kind(value) != "human" for value in values):
-            raise ValueError("Human admission diagnostics require human identities")
+        if any(not has_individual_budget(diagnostic_user_kind(value), value) for value in values):
+            raise ValueError("Admission diagnostics require human or Slack bot identities")
         return values
 
 
@@ -1643,9 +1680,10 @@ async def _admission_diagnostics_response(
         current_user, detail="Tenant admin permission required for usage enforcement diagnostics."
     )
     context = current_user.runtime_budget_context or tenant_budget_context(current_user.tenant_name)
+    db = await get_database()
     try:
         page = await read_admission_diagnostics(
-            (await get_database()).async_session_factory,
+            db.async_session_factory,
             tenant=current_user.tenant_name,
             context=context,
             limit=limit,
@@ -1662,6 +1700,10 @@ async def _admission_diagnostics_response(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     state, fence = page.funder, page.funder.fence
     can_update_user = "user" in _enabled_guardrails(current_user)
+    async with _usage_metric_query_gate(db), db.async_session_factory() as session:
+        bot_displays = await _load_slack_bot_displays(
+            session, tenant=current_user.tenant_name, principal_ids=[row.user_id for row in page.principals]
+        )
     return UsageEnforcementDiagnosticsResponse(
         scope_key=page.scope_key,
         tenant_name=current_user.tenant_name,
@@ -1684,10 +1726,12 @@ async def _admission_diagnostics_response(
         user_budget_enabled=page.user_budget_enabled,
         projection_revision=page.projection_revision,
         principals=[
-            UsageHumanDiagnostic(
+            UsageIndividualDiagnostic(
                 principal_id=row.user_id,
+                principal_kind="service" if is_slack_bot_principal(row.user_id) else "human",
+                principal=bot_displays.get(row.user_id),
                 limit_enabled=row.cap is not None,
-                can_update=can_update_user,
+                can_update=can_update_user or is_slack_bot_principal(row.user_id),
                 settled_usd=row.settled,
                 reserved_usd=row.reserved,
                 authorized_usd=row.settled + row.reserved,
@@ -1707,7 +1751,7 @@ async def get_usage_enforcement_reconciliation(
     cursor: Annotated[str | None, Query(min_length=1, max_length=2048)] = None,
     current_user: AuthenticatedPrincipal = Depends(_resolve_scoped_budget_principal),
 ) -> UsageEnforcementDiagnosticsResponse:
-    """Sequential monthly admission observations, with an explicit tenant-wide human roster page."""
+    """Sequential monthly admission observations for the tenant's human and bot roster."""
     return await _admission_diagnostics_response(current_user, limit=limit, cursor=cursor)
 
 
@@ -1997,6 +2041,25 @@ async def get_usage_summary(
         user_id = _usage_user_id(row["user_id"])
         if user_id:
             user_ids_set.add(user_id)
+    async with _usage_metric_query_gate(db), db.async_session_factory() as session:
+        bot_displays = await _load_slack_bot_displays(
+            session,
+            tenant=tenant,
+            principal_ids=sorted(user_ids_set),
+            include_roster=entitlement.mode == "all",
+        )
+        bot_budget_ids = sorted(
+            user_id for user_id in user_ids_set | bot_displays.keys() if is_slack_bot_principal(user_id)
+        )
+        bot_caps = {}
+        if bot_budget_ids:
+            try:
+                policy = await get_active_budget_policy_in_session(session, policy_id=context.policy_template_id)
+            except BudgetPolicyNotProvisionedError as exc:
+                raise HTTPException(503, "Bot budget policy is not provisioned.") from exc
+            bot_caps = await user_caps_in_session(session, policy=policy, user_ids=bot_budget_ids)
+    if entitlement.mode == "all":
+        user_ids_set.update(bot_displays)
     user_ids = sorted(user_ids_set)
     user_budget_ids = sorted(
         lookup_id for user_id in user_ids if (lookup_id := _user_budget_lookup_id(user_id)) is not None
@@ -2015,17 +2078,20 @@ async def get_usage_summary(
     ) -> None:
         budget_lookup_id = _user_budget_lookup_id(user_id)
         user_override = user_budget_overrides.get(budget_lookup_id) if budget_lookup_id else None
-        user_cap = _money(user_override if user_override is not None else LLM_BUDGET_PER_USER)
-        has_user_cap = budget_lookup_id is not None
+        user_cap = _money(
+            bot_caps.get(budget_lookup_id, user_override if user_override is not None else LLM_BUDGET_PER_USER)
+        )
+        has_user_cap = budget_lookup_id is not None and has_individual_budget(principal_type, budget_lookup_id)
         durable_user_spend = durable_user_spends.get(user_id, Decimal(0)) if user_id else Decimal(0)
         recorded_monthly_spend = durable_user_spend if user_id else Decimal(0)
         by_user.append(
             UsageByUser(
                 user_id=user_id,
                 principal_type=principal_type,
+                principal=bot_displays.get(user_id) if user_id is not None else None,
                 cost_usd=range_cost_usd,
                 requests=range_requests,
-                budget_editable=budget_lookup_id is not None,
+                budget_editable=has_user_cap,
                 user_cap_usd=user_cap if has_user_cap else None,
                 tenant_cap_usd=cap,
                 recorded_monthly_cost_usd=durable_user_spend,
@@ -2057,10 +2123,10 @@ async def get_usage_summary(
         )
     )
     for user_id in monthly_only_user_ids:
-        monthly_user_row = monthly_user_spend_by_id[user_id]
+        monthly_user_row = monthly_user_spend_by_id.get(user_id)
         append_user_row(
             user_id=user_id,
-            principal_type=monthly_user_row["principal_type"],
+            principal_type=monthly_user_row["principal_type"] if monthly_user_row is not None else "service",
             range_cost_usd=Decimal(0),
             range_requests=0,
         )
@@ -3101,6 +3167,7 @@ async def get_usage_metrics(
                 principal_ids=principal_ids,
                 partition_keys=None if entitlement.mode == "all" else entitlement.conversation_scope_partition_keys,
             )
+            profiles.update(await _load_slack_bot_displays(profile_session, tenant=tenant, principal_ids=principal_ids))
     for item in by_user:
         item.principal = profiles.get(item.user_id) if item.user_id is not None else None
 

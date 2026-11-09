@@ -15,6 +15,7 @@ from framework.budget.funder_authority import AuthorityUnavailable, FunderState
 from framework.budget.funder_delivery import SessionFactory, bounded_session, require_tenant
 from framework.budget.funder_runtime import load_runtime_fence, runtime_authority
 from framework.budget.policy_store import get_active_budget_policy_in_session
+from framework.budget.principals import SLACK_BOT_PRINCIPAL_SQL_PATTERN, has_individual_budget
 from framework.budget.user_admission import user_caps_in_session
 from framework.budget.user_redis import UserCounter, UserRedisCounter
 from framework.identity.principal import PrincipalKind, parse_canonical_principal_id
@@ -48,10 +49,13 @@ _ROSTER = """
         FROM provider_attempt_evidence
         WHERE tenant_name=:tenant
           AND coalesce(budget_period_start, date_trunc('month',created_at AT TIME ZONE 'UTC')::date)=:period
-          AND evidence #>> '{dispatch_evidence,funding,principal_type}'='human'
+          AND (evidence #>> '{dispatch_evidence,funding,principal_type}'='human'
+               OR (evidence #>> '{dispatch_evidence,funding,principal_type}'='service'
+                   AND evidence #>> '{dispatch_evidence,funding,user_id}' LIKE :bot_pattern))
         UNION
         SELECT user_id FROM llm_usage_events
-        WHERE tenant_name=:tenant AND user_id IS NOT NULL AND (principal_type='human' OR principal_type IS NULL)
+        WHERE tenant_name=:tenant AND user_id IS NOT NULL AND (principal_type='human' OR principal_type IS NULL
+               OR (principal_type='service' AND user_id LIKE :bot_pattern))
           AND coalesce(budget_period_start,date_trunc('month',created_at AT TIME ZONE 'UTC')::date)=:period
         UNION
         SELECT user_id FROM user_budget_config
@@ -113,13 +117,19 @@ async def read_admission_diagnostics(
         if user_ids is not None:
             if cursor is not None:
                 raise ValueError("Requested user batches do not use roster cursors")
-            if any(diagnostic_user_kind(user_id) != "human" for user_id in user_ids):
+            if any(not has_individual_budget(diagnostic_user_kind(user_id), user_id) for user_id in user_ids):
                 raise ValueError("Human admission diagnostics require human identities")
             ids = list(dict.fromkeys(user_ids))
         else:
             raw_ids = await session.scalars(
                 sa.text(_ROSTER),
-                {"tenant": tenant, "period": fence.period_start, "after": after, "limit": limit + 1},
+                {
+                    "tenant": tenant,
+                    "period": fence.period_start,
+                    "after": after,
+                    "limit": limit + 1,
+                    "bot_pattern": SLACK_BOT_PRINCIPAL_SQL_PATTERN,
+                },
             )
             try:
                 scanned = [(value, diagnostic_user_kind(value)) for value in raw_ids]
@@ -127,7 +137,7 @@ async def read_admission_diagnostics(
                 raise AuthorityUnavailable("Human admission roster contains an invalid persisted identity") from exc
             has_more = len(scanned) > limit
             scanned = scanned[:limit]
-            ids = [value for value, kind in scanned if kind == "human"]
+            ids = [value for value, kind in scanned if has_individual_budget(kind, value)]
             if has_more:
                 next_cursor = json.dumps({"guard": guard, "after": scanned[-1][0]}, separators=(",", ":"))
         if len(ids) > 500 or not 1 <= limit <= 500:

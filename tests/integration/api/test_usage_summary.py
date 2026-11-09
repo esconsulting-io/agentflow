@@ -1829,28 +1829,97 @@ async def test_by_user_preserves_exact_recorded_user_ids(authed_client):
 
 @pytest.mark.asyncio
 async def test_by_user_reports_user_and_tenant_caps_separately(authed_client):
-    """User rows expose both independent caps when the tenant budget is lower."""
+    """Human and bot rows expose real spend, labels and separate caps, including unused bots."""
+    from framework.budget.policy import BudgetPolicyDocument
+    from framework.budget.policy_store import ensure_budget_policy_in_session
+    from framework.budget.providers import tenant_budget_context
+    from framework.database.migration_models import SlackBot
     from framework.services.tenant_config_service import set_tenant_monthly_budget
     from framework.services.user_budget_service import set_user_monthly_budget
+    from framework.slack.identity import slack_bot_identity
 
-    await set_tenant_monthly_budget(10.0, updated_by=canonical_test_user_id("auth0|admin"))
-    await set_user_monthly_budget(
-        canonical_test_user_id("auth0|alice"), 12.5, updated_by=canonical_test_user_id("auth0|admin")
+    bot_id, unused_bot_id = uuid.uuid4(), uuid.uuid4()
+    bot_principal = slack_bot_identity(TENANT, bot_id).user_id
+    unused_bot_principal = slack_bot_identity(TENANT, unused_bot_id).user_id
+    agent_id = f"usage-bot-agent-{uuid.uuid4().hex}"
+    policy_id = f"slack-usage-{uuid.uuid4().hex}"
+    context = tenant_budget_context(TENANT).model_copy(update={"policy_template_id": policy_id})
+    app.dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
+        user_id=canonical_test_user_id("dev|local-dev-user"),
+        email="admin@example.com",
+        tenant_name=TENANT,
+        runtime_budget_context=context,
     )
-    await _insert_event(user_id=canonical_test_user_id("auth0|alice"), principal_type="human", total_cost_usd=1.25)
-
+    db = await get_database()
     try:
+        async with db.async_session_factory() as session:
+            await session.execute(
+                sa.text(
+                    "INSERT INTO agents (id, name, is_system_agent, is_active) "
+                    "VALUES (:id, 'Bot usage agent', false, true)"
+                ),
+                {"id": agent_id},
+            )
+            await ensure_budget_policy_in_session(
+                session,
+                policy_id=policy_id,
+                default_document=BudgetPolicyDocument(
+                    monthly_cap_usd=10, user_budget_enabled=False, user_monthly_cap_usd=Decimal("17.25")
+                ),
+            )
+            session.add_all(
+                [
+                    SlackBot(id=bot_id, agent_id=agent_id, name="Alec"),
+                    SlackBot(id=unused_bot_id, agent_id=agent_id, name="Idle bot"),
+                ]
+            )
+            await session.commit()
+        await set_tenant_monthly_budget(10.0, updated_by=canonical_test_user_id("auth0|admin"))
+        await set_user_monthly_budget(
+            canonical_test_user_id("auth0|alice"), 12.5, updated_by=canonical_test_user_id("auth0|admin")
+        )
+        await _insert_event(user_id=canonical_test_user_id("auth0|alice"), principal_type="human", total_cost_usd=1.25)
+        await set_user_monthly_budget(bot_principal, Decimal("5"), updated_by=canonical_test_user_id("auth0|admin"))
+        await _insert_event(user_id=bot_principal, principal_type="service", total_cost_usd=Decimal("0.75"))
+
         async with authed_client as client:
             r = await client.get("/api/v1/admin/usage/summary?range=7d")
 
         assert r.status_code == 200
-        alice = _json_with_exact_money(r)["by_user"][0]
+        rows = {row["user_id"]: row for row in _json_with_exact_money(r)["by_user"]}
+        alice = rows[canonical_test_user_id("auth0|alice")]
+        bot = rows[bot_principal]
+        assert bot["principal"]["display_name"] == "Alec"
+        assert bot["principal_type"] == "service"
+        assert bot["requests"] == 1
+        assert bot["cost_usd"] == Decimal("0.75")
+        assert bot["recorded_monthly_cost_usd"] == Decimal("0.75")
+        assert bot["budget_editable"] is True
+        assert bot["user_cap_usd"] == Decimal("5")
+        assert bot["tenant_cap_usd"] == Decimal("10")
+        assert bot["user_cap_remaining_usd"] == Decimal("4.25")
+        unused = rows[unused_bot_principal]
+        assert unused["principal"]["display_name"] == "Idle bot"
+        assert unused["requests"] == 0
+        assert unused["cost_usd"] == 0
+        assert unused["budget_editable"] is True
+        assert unused["user_cap_usd"] == Decimal("17.25")
+        assert unused["user_cap_remaining_usd"] == Decimal("17.25")
         assert alice["user_cap_usd"] == pytest.approx(12.5)
         assert alice["tenant_cap_usd"] == pytest.approx(10.0)
         assert alice["user_cap_remaining_usd"] == pytest.approx(11.25)
         assert alice["user_cap_percent_used"] == pytest.approx(10.0)
     finally:
         await set_tenant_monthly_budget(None, updated_by=canonical_test_user_id("auth0|admin"))
+        async with db.async_session_factory() as session:
+            await session.execute(sa.delete(SlackBot).where(SlackBot.id.in_([bot_id, unused_bot_id])))
+            await session.execute(sa.text("DELETE FROM user_budget_config WHERE user_id = :id"), {"id": bot_principal})
+            await session.execute(sa.text("DELETE FROM agents WHERE id = :id"), {"id": agent_id})
+            await session.execute(sa.text("DELETE FROM budget_policy_active WHERE policy_id = :id"), {"id": policy_id})
+            await session.execute(
+                sa.text("DELETE FROM budget_policy_versions WHERE policy_id = :id"), {"id": policy_id}
+            )
+            await session.commit()
 
 
 @pytest.mark.asyncio

@@ -14,13 +14,16 @@ from framework.artifacts.markers import iter_artifact_markers
 from framework.attachments import collect_file_ids_from_artifact_content
 from framework.attachments.policy import MAX_ATTACHMENT_FILE_COUNT, MAX_ATTACHMENT_FILE_SIZE_BYTES
 from framework.logging.enhanced_logger import get_logger
+from framework.security.redaction import redact_text
 from framework.services.agent_chat_runtime import resolve_agent_db_id_by_name_or_id
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from framework.services.slack_integration_service import (
     SlackIntegrationService,
+    SlackUserLinkAssignmentConflictError,
     get_slack_integration_service,
 )
+from framework.services.slack_workspace_access_service import SlackWorkspaceAccessService
 from framework.slack.agent_bridge import SLACK_CONVERSATION_ORIGIN_TYPE, SlackAgentBridge, SlackOutputDeliveryError
 from framework.slack.assistant_surface import (
     SLACK_ASSISTANT_LOADING_MESSAGES,
@@ -42,6 +45,7 @@ from framework.slack.follow_up_prompts import (
     build_slack_follow_up_messages,
     generate_slack_follow_up_prompts,
 )
+from framework.slack.identity import slack_bot_identity
 from framework.slack.interactive import (
     INTERRUPTED_NOTICE_TEXT,
     REGENERATE_ALREADY_UPDATED_TEXT,
@@ -102,8 +106,8 @@ class _ResolvedTurnContext:
     """Installation/user resolution shared by the turn and regenerate paths.
 
     ``slack_client``/``bot_token`` are always present (the installation gate passed).
-    ``principal_user_id`` is ``None`` when the Slack user is not linked to an AgentFlow user;
-    each caller maps that to its own distinct unmapped-user notice.
+    ``principal_user_id`` identifies the linked account or verified workspace member.
+    It is absent when neither access path is authorized.
     """
 
     slack_client: Any
@@ -111,6 +115,8 @@ class _ResolvedTurnContext:
     principal_user_id: str | None
     email: str | None
     display_name: str | None
+    charged_principal_id: str | None = None
+    access_error: str | None = None
 
     @property
     def is_mapped(self) -> bool:
@@ -170,14 +176,59 @@ class SlackAgentTurnHandler:
                 slack_team_id=slack_team_id,
                 slack_user_id=slack_user_id,
             )
+        await self._integration_service.require_bot(tenant_id=self._tenant_id)
+        charged_principal_id = slack_bot_identity(self._tenant_id, self._integration_service.bot_id).user_id
+        member = None
+        access = SlackWorkspaceAccessService()
+        if await access.enabled(tenant_id=self._tenant_id, team_id=slack_team_id):
+            if slack_user_id is None:
+                raise ValueError("Workspace bot requests require a Slack member.")
+            try:
+                member = await access.verify_member(
+                    slack_client=slack_client,
+                    team_id=slack_team_id,
+                    user_id=slack_user_id,
+                )
+            except (ValueError, SlackStreamError) as exc:
+                return _ResolvedTurnContext(
+                    slack_client,
+                    tokens.bot_token,
+                    None,
+                    None,
+                    None,
+                    access_error=f"Workspace bot access could not be verified: {redact_text(str(exc))}",
+                )
+            if user_link is None:
+                matched_principal = await access.matching_principal(
+                    tenant_id=self._tenant_id,
+                    team_id=slack_team_id,
+                    user_id=slack_user_id,
+                    email=member.email,
+                )
+                if matched_principal is not None:
+                    try:
+                        user_link = await self._integration_service.upsert_user_link(
+                            tenant_id=self._tenant_id,
+                            slack_team_id=slack_team_id,
+                            slack_user_id=slack_user_id,
+                            principal_id=matched_principal,
+                            email=member.email,
+                            display_name=member.display_name,
+                            linked_by_user_id=charged_principal_id,
+                        )
+                    except SlackUserLinkAssignmentConflictError:
+                        logger.warning(
+                            "Automatic Slack account match conflicts with an existing link",
+                            event="slack_account_match_conflict",
+                        )
+        resolved_user = user_link if user_link is not None else member
         return _ResolvedTurnContext(
             slack_client=slack_client,
             bot_token=tokens.bot_token,
-            principal_user_id=str(user_link.principal_id) if user_link is not None else None,
-            email=user_link.email if user_link is not None and isinstance(user_link.email, str) else None,
-            display_name=(
-                user_link.display_name if user_link is not None and isinstance(user_link.display_name, str) else None
-            ),
+            principal_user_id=str(resolved_user.principal_id) if resolved_user is not None else None,
+            email=resolved_user.email if resolved_user is not None else None,
+            display_name=resolved_user.display_name if resolved_user is not None else None,
+            charged_principal_id=charged_principal_id,
         )
 
     def _build_runtime(self, context: _ResolvedTurnContext) -> AgentFlowSlackRuntimeService:
@@ -186,6 +237,7 @@ class SlackAgentTurnHandler:
             principal_user_id=_require_mapped(context.principal_user_id),
             email=context.email,
             name=context.display_name,
+            charged_principal_id=context.charged_principal_id,
         )
 
     async def _resolve_runtime_agent_id(self, conversation_id: str | None = None) -> str:
@@ -231,7 +283,7 @@ class SlackAgentTurnHandler:
                 context.slack_client,
                 channel_id=turn.channel_id,
                 thread_ts=turn.thread_ts,
-                text=UNMAPPED_SLACK_USER_MESSAGE,
+                text=context.access_error or UNMAPPED_SLACK_USER_MESSAGE,
             )
             return
         principal_id = _require_mapped(context.principal_user_id)
@@ -386,7 +438,7 @@ class SlackAgentTurnHandler:
             await context.slack_client.chat_postEphemeral(
                 channel=turn.channel_id,
                 user=turn.user_id,
-                text=UNMAPPED_SLACK_USER_MESSAGE,
+                text=context.access_error or UNMAPPED_SLACK_USER_MESSAGE,
             )
             return
         # Posting verifies channel participation before a paid turn, and its
@@ -435,7 +487,9 @@ class SlackAgentTurnHandler:
             slack_user_id=action.clicked_by_user_id,
         )
         if not context.is_mapped:
-            await self._notice_failure(context.slack_client, action, UNMAPPED_SLACK_USER_MESSAGE)
+            await self._notice_failure(
+                context.slack_client, action, context.access_error or UNMAPPED_SLACK_USER_MESSAGE
+            )
             return
         principal_id = _require_mapped(context.principal_user_id)
         slack_client = context.slack_client

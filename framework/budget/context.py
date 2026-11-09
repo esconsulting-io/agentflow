@@ -160,6 +160,9 @@ class BudgetContext(BaseModel):
     """
 
     provider: str = Field(min_length=1, max_length=128)
+    charged_principal_id: str | None = Field(
+        default=None, alias="chargedPrincipalId", max_length=512, exclude_if=lambda value: value is None
+    )
     funder_subject: BudgetSubject = Field(alias="funderSubject")
     actor_subject: BudgetSubject | None = Field(default=None, alias="actorSubject")
     attribution_subject: BudgetSubject | None = Field(default=None, alias="attributionSubject")
@@ -184,6 +187,17 @@ class BudgetContext(BaseModel):
     )
 
     model_config = ConfigDict(extra="forbid", frozen=True, populate_by_name=True)
+
+    @field_validator("charged_principal_id")
+    @classmethod
+    def _charged_principal(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        from framework.budget.principals import is_slack_bot_principal
+
+        if not is_slack_bot_principal(value):
+            raise ValueError("An explicit charged principal must identify a Slack bot")
+        return value
 
     @model_validator(mode="before")
     @classmethod

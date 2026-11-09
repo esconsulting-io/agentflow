@@ -4376,12 +4376,13 @@ async def arm_provider_dispatch_accounting(
     principal = get_auth_principal()
     if principal is not None and principal.tenant_name != tenant_id:
         raise LLMUsageAccountingError("Provider dispatch tenant does not match the authenticated principal")
+    funding_context = _budget_context_for_provider_attempt(context)
     funding = AttemptFundingEvidence(
         tenant_id=tenant_id,
         captured_at=datetime.now(timezone.utc),
-        context=_budget_context_for_provider_attempt(context),
-        user_id=get_usage_principal_id(),
-        principal_type=get_usage_principal_type(),
+        context=funding_context,
+        user_id=get_usage_principal_id(budget_context=funding_context),
+        principal_type=get_usage_principal_type(budget_context=funding_context),
         run_budget=principal.runtime_run_budget if principal is not None else None,
     )
     admission_fence = None
@@ -4389,7 +4390,8 @@ async def arm_provider_dispatch_accounting(
     # A native provider batch is chat traffic submitted in bulk, so it follows
     # the same cap rollout switch as the local batch path's chat completions.
     enforce_budget = (
-        operation not in {"chat_completion", "responses_api", PROVIDER_BATCH_DISPATCH_OPERATION}
+        (funding_context is not None and funding_context.charged_principal_id is not None)
+        or operation not in {"chat_completion", "responses_api", PROVIDER_BATCH_DISPATCH_OPERATION}
         or config_settings.AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED
     )
     budget_log_data = {

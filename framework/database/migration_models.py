@@ -1157,6 +1157,16 @@ class SlackInstallation(Base):
     )
 
 
+class SlackWorkspaceAccess(Base):
+    """Tenant-admin authorization shared by every bot installed in one workspace."""
+
+    __tablename__ = "slack_workspace_access"
+    slack_team_id = Column(String(64), primary_key=True)
+    enabled = Column(Boolean, nullable=False, server_default=sa.false())
+    updated_by_user_id = Column(String(255), nullable=False)
+    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now())
+
+
 class SlackOAuthState(Base):
     """Short-lived Slack OAuth CSRF state bound to a tenant admin install flow."""
 

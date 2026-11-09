@@ -246,9 +246,12 @@ async def test_user_link_unlink_is_workspace_shared_bot_scoped_and_relinkable(pr
             await session.commit()
 
 
-@pytest.mark.parametrize("pending_file_error", [None, "file_not_found", "file_deleted"])
+@pytest.mark.parametrize(
+    "pending_file_error,workspace_member",
+    [(None, False), ("file_not_found", False), ("file_deleted", False), (None, True)],
+)
 async def test_file_delivery_resumes_saved_upload_without_regenerating_and_rejects_relinked_user(
-    processing_tenant, monkeypatch, pending_file_error
+    processing_tenant, monkeypatch, pending_file_error, workspace_member
 ):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
@@ -310,13 +313,24 @@ async def test_file_delivery_resumes_saved_upload_without_regenerating_and_rejec
         app_id="AOUTPUT",
         installed_by_user_id="test-admin",
     )
-    await bot.upsert_user_link(
-        tenant_id=processing_tenant,
-        slack_team_id=team_id,
-        slack_user_id="UAUTHOR",
-        principal_id=canonical_test_user_id("author"),
-        email="author@example.test",
+    from framework.services.slack_workspace_access_service import SlackWorkspaceAccessService
+    from framework.slack.identity import slack_member_identity
+
+    author_id = (
+        slack_member_identity(team_id, "UAUTHOR").user_id if workspace_member else canonical_test_user_id("author")
     )
+    if workspace_member:
+        await SlackWorkspaceAccessService().set_enabled(
+            tenant_id=processing_tenant, team_id=team_id, enabled=True, updated_by="test-admin"
+        )
+    else:
+        await bot.upsert_user_link(
+            tenant_id=processing_tenant,
+            slack_team_id=team_id,
+            slack_user_id="UAUTHOR",
+            principal_id=author_id,
+            email="author@example.test",
+        )
     slack_ids = {"image.png": "FIMAGE", "notes.txt": "FTEXT"}
     # An existing private completion must not be repeated when only the post needs retrying.
     completed = set(slack_ids.values()) if pending_file_error is None else set()
@@ -326,6 +340,19 @@ async def test_file_delivery_resumes_saved_upload_without_regenerating_and_rejec
     fail_text_upload = True
 
     class Slack:
+        async def users_info(self, *, user):
+            assert user == "UAUTHOR"
+            return {
+                "ok": True,
+                "user": {
+                    "id": user,
+                    "team_id": team_id,
+                    "deleted": False,
+                    "is_bot": False,
+                    "profile": {"real_name": "Alec"},
+                },
+            }
+
         async def files_getUploadURLExternal(self, *, filename, length):
             nonlocal fail_text_upload
             assert length == 3
@@ -384,7 +411,7 @@ async def test_file_delivery_resumes_saved_upload_without_regenerating_and_rejec
         channel_id="COUTPUT",
         thread_ts=None,
         user_id="UAUTHOR",
-        principal_user_id=canonical_test_user_id("author"),
+        principal_user_id=author_id,
         conversation_id=conversation_id,
         parts=[
             file_delivery.SlackOutputPart(kind=kind, value=value)
@@ -493,10 +520,21 @@ async def test_file_delivery_resumes_saved_upload_without_regenerating_and_rejec
     author_link = await bot.find_user_link_by_slack_user(
         tenant_id=processing_tenant, slack_team_id=team_id, slack_user_id="UAUTHOR"
     )
-    assert author_link is not None
-    assert await bot.deactivate_user_link(
-        tenant_id=processing_tenant, link_id=author_link.id, updated_by_user_id=canonical_test_user_id("admin")
-    )
+    if workspace_member:
+        assert author_link is None
+        await SlackWorkspaceAccessService().set_enabled(
+            tenant_id=processing_tenant, team_id=team_id, enabled=False, updated_by="test-admin"
+        )
+        with pytest.raises(TerminalOutboxError, match="no longer linked or authorized"):
+            await file_delivery.share_file(saved.payload)
+        await SlackWorkspaceAccessService().set_enabled(
+            tenant_id=processing_tenant, team_id=team_id, enabled=True, updated_by="test-admin"
+        )
+    else:
+        assert author_link is not None
+        assert await bot.deactivate_user_link(
+            tenant_id=processing_tenant, link_id=author_link.id, updated_by_user_id=canonical_test_user_id("admin")
+        )
     await bot.upsert_user_link(
         tenant_id=processing_tenant,
         slack_team_id=team_id,
@@ -535,7 +573,12 @@ async def test_durable_slash_jobs_use_each_bound_agent_and_linked_human(processi
 
     async def chat(*, request, id, current_user, credentials):
         assert current_user.runtime_budget_context.funder_subject.subject_id == processing_tenant
-        assert current_user.runtime_budget_context.guardrail_identity.user_id == actor
+        from framework.slack.identity import slack_bot_identity
+
+        payer = slack_bot_identity(processing_tenant, uuid.UUID(request.origin_metadata["slack_bot_id"])).user_id
+        assert current_user.runtime_budget_context.guardrail_identity.user_id == payer
+        assert current_user.runtime_budget_context.charged_principal_id == payer
+        assert current_user.runtime_budget_context.actor_subject.subject_id == actor
         calls.append((id, current_user.user_id, request.message, request.origin_metadata["slack_bot_id"]))
         return {"conversation_id": "unused-text-only", "assistant_message": "An ordinary agent reply"}
 
@@ -648,4 +691,152 @@ async def test_durable_slash_jobs_use_each_bound_agent_and_linked_human(processi
     assert status == "failed"
     await process_slack_turn_job(job_id=interrupted_id, tenant_id=processing_tenant, request_payload=config)
     assert len(calls) == 2
+    get_encryption_service.cache_clear()
+
+
+async def test_workspace_access_authorizes_unlinked_members_and_seeds_distinct_bot_budgets(
+    processing_tenant, monkeypatch
+):
+    """Workspace access persists across bots; membership never grants personal integration credentials."""
+    from decimal import Decimal
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from fastapi import FastAPI
+    import httpx
+    import sqlalchemy as sa
+
+    from app.endpoints import budget, slack_admin
+    from app.slack_turn_handler import SlackAgentTurnHandler
+    from framework.context.tool_context import current_auth_principal, get_effective_user_subject
+    from framework.database.migration_models import SlackUserLink, UserBudgetConfig
+    from framework.identity.principal import AuthenticatedPrincipal
+    from framework.services.slack_workspace_access_service import SlackWorkspaceAccessService
+    from framework.slack.identity import slack_bot_identity, slack_member_identity
+    from framework.tools.auth import require_tool_runtime_policy
+    from tests.fixtures.principals import authenticated_principal_fixture
+
+    monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)
+    get_encryption_service.cache_clear()
+    services = [SlackIntegrationService(bot_id=uuid.uuid4()) for _ in range(2)]
+    team, member_id = "TWORKSPACE", "UALEC"
+    ids = [str(uuid.uuid4()), str(uuid.uuid4())]
+    async with get_async_session() as session:
+        session.add_all([Agent(id=id_, name=f"Workspace bot {i}") for i, id_ in enumerate(ids)])
+        await session.commit()
+    for i, service in enumerate(services):
+        await service.save_bot(
+            tenant_id=processing_tenant,
+            agent_id=ids[i],
+            name=f"Bot {i}",
+            commands=[],
+            bot_scopes=["chat:write", "users:read", "users:read.email"],
+            is_active=True,
+            updated_by_user_id="owner",
+        )
+        await service.save_installation(
+            tenant_id=processing_tenant,
+            slack_team_id=team,
+            bot_token=f"xoxb-local-{i}",
+            app_id=f"ALOCAL{i}",
+            installed_by_user_id="owner",
+            bot_scopes=["chat:write"],
+        )
+    admin = authenticated_principal_fixture(
+        user_id="owner", tenant_name=processing_tenant, token_scopes=("agentflow:admin",)
+    )
+    api = FastAPI()
+    api.include_router(slack_admin.router)
+    api.include_router(budget.router)
+    api.dependency_overrides[slack_admin.get_current_principal] = lambda: admin
+    api.dependency_overrides[budget._resolve_scoped_budget_principal] = lambda: admin
+    policy = SlackWorkspaceAccessService()
+    bot_ids = [slack_bot_identity(processing_tenant, service.bot_id).user_id for service in services]
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api), base_url="http://test") as client:
+        path = f"/admin/slack/workspaces/{team}/access"
+        response = await client.put(path, params={"bot_id": str(services[0].bot_id)}, json={"enabled": True})
+        assert response.status_code == 409
+        assert not await policy.enabled(tenant_id=processing_tenant, team_id=team)
+        for i, service in enumerate(services):
+            await service.save_installation(
+                tenant_id=processing_tenant,
+                slack_team_id=team,
+                bot_token=f"xoxb-local-{i}",
+                app_id=f"ALOCAL{i}",
+                installed_by_user_id="owner",
+                bot_scopes=["chat:write", "users:read", "users:read.email"],
+            )
+        response = await client.put(path, params={"bot_id": str(services[0].bot_id)}, json={"enabled": True})
+        assert response.status_code == 200, response.text
+        for i, service in enumerate(services):
+            result = await client.get(path, params={"bot_id": str(service.bot_id)})
+            assert result.json() == {
+                "enabled": True,
+                "slack_team_id": team,
+                "bot_principal_id": bot_ids[i],
+                "missing_scopes": [],
+            }
+        human_caps_off = admin.model_copy(
+            update={
+                "runtime_budget_context": admin.runtime_budget_context.model_copy(
+                    update={"enabled_guardrail_kinds": ()}
+                )
+            }
+        )
+        api.dependency_overrides[budget._resolve_scoped_budget_principal] = lambda: human_caps_off
+        saved = await client.put("/admin/budget/users", json={"user_id": bot_ids[0], "user_cap_usd": "7.50"})
+        assert saved.status_code == 200, saved.text
+        reloaded = await client.post("/admin/budget/users/query", json={"user_ids": bot_ids})
+        assert reloaded.status_code == 200, reloaded.text
+        assert {row["user_id"]: row["user_cap_usd"] for row in reloaded.json()["users"]}[bot_ids[0]] == 7.5
+        denied = await client.post("/admin/budget/users/query", json={"user_ids": [admin.user_id]})
+        assert denied.status_code == 404
+    await policy.set_enabled(tenant_id=processing_tenant, team_id=team, enabled=True, updated_by=admin.user_id)
+    async with get_async_session() as session:
+        assert await session.scalar(
+            sa.select(UserBudgetConfig.monthly_budget_usd).where(UserBudgetConfig.user_id == bot_ids[0])
+        ) == Decimal("7.50")
+        assert await session.scalar(sa.select(sa.func.count()).select_from(SlackUserLink)) == 0
+
+    slack = SimpleNamespace(
+        users_info=AsyncMock(
+            return_value={
+                "ok": True,
+                "user": {
+                    "id": member_id,
+                    "team_id": team,
+                    "is_bot": False,
+                    "deleted": False,
+                    "profile": {"real_name": "Alec", "email": "alec@workspace.test"},
+                },
+            }
+        )
+    )
+    for i, service in enumerate(services):
+        handler = SlackAgentTurnHandler(tenant_id=processing_tenant, slack_client=slack, integration_service=service)
+        resolved = await handler._resolve_turn_context(slack_team_id=team, slack_user_id=member_id)
+        assert resolved.principal_user_id == slack_member_identity(team, member_id).user_id
+        assert resolved.charged_principal_id == bot_ids[i]
+        principal = AuthenticatedPrincipal(
+            identity=slack_member_identity(team, member_id), tenant_name=processing_tenant
+        )
+        token = current_auth_principal.set(principal)
+        try:
+            assert get_effective_user_subject() is None
+            for auth in ("internal", "user"):
+                with pytest.raises(ValueError, match="connected personal account"):
+                    require_tool_runtime_policy(tool_name="personal", auth=auth, supports_async=False, blocking=True)
+            assert (
+                require_tool_runtime_policy(
+                    tool_name="generate_image", auth="service", supports_async=True, blocking=True
+                )
+                == "service"
+            )
+        finally:
+            current_auth_principal.reset(token)
+    async with get_async_session() as session:
+        assert await session.scalar(sa.select(sa.func.count()).select_from(SlackUserLink)) == 0
+    await policy.set_enabled(tenant_id=processing_tenant, team_id=team, enabled=False, updated_by=admin.user_id)
+    resolved = await handler._resolve_turn_context(slack_team_id=team, slack_user_id=member_id)
+    assert resolved.principal_user_id is None
     get_encryption_service.cache_clear()

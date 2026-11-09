@@ -30,16 +30,23 @@ async def test_slack_runtime_rejects_bare_auth0_subject() -> None:
         )
 
 
-async def test_slack_runtime_adapter_invokes_existing_chat_path(monkeypatch) -> None:
+@pytest.mark.parametrize("workspace_access", [False, True])
+async def test_slack_runtime_adapter_invokes_existing_chat_path(monkeypatch, workspace_access) -> None:
     captured: dict[str, Any] = {}
 
     async def fake_chat(**kwargs: Any) -> dict[str, Any]:
         captured.update(kwargs)
         return {"events": [{"type": "delta", "content": "hello"}], "conversation_id": "conv-slack"}
 
+    from uuid import UUID
+
+    from framework.slack.identity import slack_bot_identity
+
+    bot_id = slack_bot_identity("tenant-a", UUID("6dc1ee48-3877-4ab7-a9e6-1a62ff72820b")).user_id
     service = AgentFlowSlackRuntimeService(
         tenant_id="tenant-a",
         principal_user_id=_PRINCIPAL_USER_ID,
+        charged_principal_id=bot_id if workspace_access else None,
         email="alice@example.com",
         name="Alice",
         agent_chat_func=fake_chat,
@@ -71,7 +78,8 @@ async def test_slack_runtime_adapter_invokes_existing_chat_path(monkeypatch) -> 
     assert captured["current_user"].user_id == _PRINCIPAL_USER_ID
     budget = captured["current_user"].runtime_budget_context
     assert budget.funder_subject.subject_id == "tenant-a"
-    assert budget.guardrail_identity.user_id == _PRINCIPAL_USER_ID
+    assert budget.guardrail_identity.user_id == (bot_id if workspace_access else _PRINCIPAL_USER_ID)
+    assert budget.charged_principal_id == (bot_id if workspace_access else None)
     assert budget.actor_subject.subject_id == _PRINCIPAL_USER_ID
     payload = captured["request"]
     assert payload.stream is True

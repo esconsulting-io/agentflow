@@ -313,3 +313,51 @@ async def test_user_cap_lowered_during_workspace_reserve_blocks_dispatch(monkeyp
         assert (state.settled_usd, state.reserved_usd, state.active_attempts) == (0, 0, 0)
         async with sessions() as session:
             assert await session.scalar(sa.text("SELECT phase FROM provider_attempt_evidence")) == "rejected"
+
+
+async def test_slack_bot_limit_survives_settlement_and_rebuild_with_human_caps_disabled(monkeypatch):
+    from framework.slack.identity import slack_bot_identity
+    from tests.integration.test_durable_attempt_evidence import record
+
+    async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
+        bot_id = slack_bot_identity("es268-disposable", uuid.uuid4()).user_id
+        other_bot_id = slack_bot_identity("es268-disposable", uuid.uuid4()).user_id
+        async with sessions() as session:
+            await session.execute(
+                sa.insert(UserBudgetConfig).values(
+                    [
+                        {"user_id": bot_id, "monthly_budget_usd": Decimal("1")},
+                        {"user_id": other_bot_id, "monthly_budget_usd": Decimal("2000")},
+                    ]
+                )
+            )
+            await session.commit()
+        bot_context = context.model_copy(update={"charged_principal_id": bot_id})
+        other_context = context.model_copy(update={"charged_principal_id": other_bot_id})
+        candidates = [await prepared(bot_context, ceiling=Decimal("0.60")) for _ in range(2)]
+        results = await asyncio.gather(
+            *(admit_prepared_attempt(sessions, authority, candidate, fence) for candidate in candidates),
+            return_exceptions=True,
+        )
+        assert sum(isinstance(result, UserReservationDenied) for result in results) == 1
+        accepted = [
+            candidate
+            for candidate, result in zip(candidates, results, strict=True)
+            if not isinstance(result, BaseException)
+        ]
+        assert len(accepted) == 1
+        await record(accepted[0])
+        await deliver_funder_events(sessions, authority, tenant_id="es268-disposable")
+        await user_baseline(sessions, authority, fence)
+        after_restart = await prepared(bot_context, ceiling=Decimal("0.76"))
+        with pytest.raises(UserReservationDenied, match="user_capacity"):
+            await admit_prepared_attempt(sessions, authority, after_restart, fence)
+        independent = await prepared(other_context, ceiling=Decimal("1.10"))
+        await admit_prepared_attempt(sessions, authority, independent, fence)
+        tenant_denied = await prepared(other_context, ceiling=Decimal("1001"))
+        with pytest.raises(ReservationDenied) as error:
+            await admit_prepared_attempt(sessions, authority, tenant_denied, fence)
+        assert type(error.value) is ReservationDenied
+        state = await authority.read(fence)
+        assert state.settled_usd == Decimal("0.25")
+        assert state.reserved_usd == Decimal("1.10")

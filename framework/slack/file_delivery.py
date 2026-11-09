@@ -16,7 +16,9 @@ from framework.services.outbox_service import (
     register_outbox_handler,
 )
 from framework.services.slack_integration_service import get_slack_integration_service
+from framework.services.slack_workspace_access_service import SlackWorkspaceAccessError, SlackWorkspaceAccessService
 from framework.slack.block_kit import markdown_text_block
+from framework.slack.identity import slack_member_identity
 from framework.slack.stream_sink import delete_slack_message
 
 _UPLOAD = "slack_upload_file"
@@ -76,10 +78,22 @@ async def _delivery_client(delivery: SlackResponseDelivery) -> AsyncWebClient:
         slack_team_id=delivery.team_id,
         slack_user_id=delivery.user_id,
     )
-    if link is None or str(link.principal_id) != delivery.principal_user_id:
-        raise TerminalOutboxError("Slack requester is no longer linked.")
     tokens = await service.get_installation_tokens(tenant_id=delivery.tenant_id, slack_team_id=delivery.team_id)
-    return AsyncWebClient(token=tokens.bot_token, retry_handlers=[])
+    client = AsyncWebClient(token=tokens.bot_token, retry_handlers=[])
+    if link is not None:
+        if str(link.principal_id) != delivery.principal_user_id:
+            raise TerminalOutboxError("Slack requester is no longer linked.")
+    else:
+        access = SlackWorkspaceAccessService()
+        if delivery.principal_user_id != slack_member_identity(
+            delivery.team_id, delivery.user_id
+        ).user_id or not await access.enabled(tenant_id=delivery.tenant_id, team_id=delivery.team_id):
+            raise TerminalOutboxError("Slack requester is no longer linked or authorized by the workspace.")
+        try:
+            await access.verify_member(slack_client=client, team_id=delivery.team_id, user_id=delivery.user_id)
+        except SlackWorkspaceAccessError as exc:
+            raise TerminalOutboxError(str(exc)) from exc
+    return client
 
 
 async def upload_file(payload: dict[str, Any], *, session: Any) -> None:

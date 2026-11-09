@@ -10,8 +10,11 @@ from starlette.responses import StreamingResponse
 
 from app.endpoints.execution import BaseAgentRequest, chat_with_agent
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from framework.budget.context import BudgetGuardrailIdentity
+from framework.budget.principals import is_slack_bot_principal
+from framework.budget.providers import tenant_budget_context
 from framework.database.connection import set_current_tenant
-from framework.extensions.budget_context import resolve_budget_context
+from framework.extensions.budget_context import attach_budget_actor, resolve_budget_context
 from framework.identity.principal import parse_canonical_principal_id
 from framework.plugins.principal_adapter import to_plugin_auth_principal
 from framework.services.agent_chat_runtime import resolve_agent_db_id_by_name_or_id
@@ -36,6 +39,7 @@ class AgentFlowSlackRuntimeService:
         principal_user_id: str,
         email: str | None = None,
         name: str | None = None,
+        charged_principal_id: str | None = None,
         agent_chat_func: AgentChatFunc = chat_with_agent,
     ) -> None:
         identity = parse_canonical_principal_id(principal_user_id)
@@ -49,6 +53,14 @@ class AgentFlowSlackRuntimeService:
             name=name,
         )
         self._agent_chat_func = agent_chat_func
+        if charged_principal_id is not None:
+            charged = parse_canonical_principal_id(charged_principal_id)
+            if (
+                not is_slack_bot_principal(charged_principal_id)
+                or charged.issuer != f"agentflow://slack-bots/{tenant_id}"
+            ):
+                raise ValueError("Charged Slack bot must belong to the runtime tenant")
+        self._charged_principal_id = charged_principal_id
         self.last_conversation_id: str | None = None
 
     async def stream_turn(self, request: SlackRuntimeRequest) -> AsyncIterator[dict[str, Any]]:
@@ -58,11 +70,26 @@ class AgentFlowSlackRuntimeService:
         if agent_id is None:
             raise RuntimeError(f"Slack runtime agent ref '{request.agent_ref}' could not be resolved for tenant")
 
-        budget_context = await resolve_budget_context(
-            principal=to_plugin_auth_principal(self._principal),
-            tenant_name=self._principal.tenant_name,
-            scope_path=None,
-        )
+        actor = to_plugin_auth_principal(self._principal)
+        if self._charged_principal_id is None:
+            budget_context = await resolve_budget_context(
+                principal=actor,
+                tenant_name=self._principal.tenant_name,
+                scope_path=None,
+            )
+        else:
+            budget_context = tenant_budget_context(self._principal.tenant_name)
+            budget_context = budget_context.model_copy(
+                update={
+                    "charged_principal_id": self._charged_principal_id,
+                    "guardrail_identity": BudgetGuardrailIdentity.resolved(
+                        budget_context.funder_subject,
+                        user_id=self._charged_principal_id,
+                        source_version="slack-workspace-access/v1",
+                    ),
+                }
+            )
+            budget_context = attach_budget_actor(principal=actor, context=budget_context)
         principal = self._principal.model_copy(update={"runtime_budget_context": budget_context})
         payload = BaseAgentRequest(
             message=request.message,

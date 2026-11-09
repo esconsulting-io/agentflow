@@ -27,6 +27,7 @@ from framework.budget.funder_delivery import (
 )
 from framework.budget.funder_runtime import load_runtime_fence
 from framework.budget.identity import TenantShardIdentity
+from framework.budget.principals import has_individual_budget
 from framework.budget.run_budget import RunBudget, RunCounter, RunRedisCounter
 from framework.budget.user_admission import lock_user_policy_in_session, user_cap_in_session
 from framework.budget.user_redis import UserCounter, UserRedisCounter
@@ -391,7 +392,7 @@ async def _admit_prepared_attempt(
                     reason="run_capacity",
                     accounting_available=True,
                 )
-        if funding.principal_type == "human" and funding.user_id is not None:
+        if has_individual_budget(funding.principal_type, funding.user_id) and funding.user_id is not None:
             # Track users even when their cap is disabled. Financial charging
             # remains solely on the funder; this is an additional limit.
             user_result = await UserRedisCounter(authority.redis).reserve(

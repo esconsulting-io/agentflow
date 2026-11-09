@@ -4,6 +4,7 @@ from contextlib import suppress
 from datetime import datetime
 from types import SimpleNamespace
 from typing import cast
+import uuid
 
 from fastapi import FastAPI, HTTPException
 from httpx import ASGITransport, AsyncClient
@@ -35,6 +36,7 @@ from framework.services.execution_contract import (
     EXECUTION_RESPONSE_PART_ID_SUFFIX,
     TERMINAL_OUTCOME_APPROVAL_TIMEOUT,
 )
+from framework.slack.identity import slack_bot_identity
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 
@@ -66,7 +68,13 @@ class _FakeMetricSession:
         self.db.sessions_closed += 1
 
     async def execute(self, _statement: sa.TextClause, params: dict[str, object]) -> _FakeMetricRows:
-        name = "profiles" if "ids" in params else str(params.get("name", "blocked"))
+        name = (
+            "bot_profiles"
+            if "bot_ids" in params
+            else "profiles"
+            if "ids" in params
+            else str(params.get("name", "blocked"))
+        )
         self.db.active += 1
         self.db.peak = max(self.db.peak, self.db.active)
         try:
@@ -114,7 +122,7 @@ def _metric_http_app(monkeypatch: pytest.MonkeyPatch, db: _FakeMetricDb, *, repo
             if mode == "one":
                 db.payloads[name] = defaultdict(int)
             elif name == "usage_by_user":
-                db.payloads[name] = [defaultdict(int, user_id=principal.user_id, principal_type="human")]
+                db.payloads.setdefault(name, [defaultdict(int, user_id=principal.user_id, principal_type="human")])
             else:
                 db.payloads[name] = []
             tagged.append((name, sa.text("SELECT 1"), {"name": name}, mode))
@@ -480,12 +488,28 @@ async def test_usage_metrics_http_request_releases_sessions_when_stopped(
 
 async def test_usage_metrics_enriches_principals_within_checkout_budget(monkeypatch: pytest.MonkeyPatch) -> None:
     db = _FakeMetricDb()
+    bot_id = uuid.UUID("ec1a40e7-fef3-4c5f-88ef-a83bfbcda646")
+    bot_principal = slack_bot_identity("tenant", bot_id).user_id
+    human_principal = canonical_test_user_id("report-owner")
+    db.payloads["usage_by_user"] = [
+        defaultdict(int, user_id=human_principal, principal_type="human", requests=2),
+        defaultdict(int, user_id=bot_principal, principal_type="service", requests=3),
+        defaultdict(int, user_id="ordinary-service", principal_type="service", requests=1),
+    ]
+    db.payloads["bot_profiles"] = [{"id": bot_id, "name": "Alec"}]
     monkeypatch.setattr(usage_endpoint, "sessions_are_admission_leases", lambda _db: True)
     app = _metric_http_app(monkeypatch, db)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         response = await client.get("/api/v1/admin/usage/metrics?range=7d")
 
     assert response.status_code == 200
+    rows = {row["user_id"]: row for row in response.json()["by_user"]}
+    assert rows[bot_principal]["requests"] == 3
+    assert rows[bot_principal]["principal"]["display_name"] == "Alec"
+    assert rows[bot_principal]["principal"]["kind"] == "service"
+    assert rows[human_principal]["requests"] == 2
+    assert rows["ordinary-service"]["requests"] == 1
+    assert rows["ordinary-service"]["principal"]["kind"] == "unknown"
     assert db.profile_read_started.is_set()
     assert db.sessions_opened == db.sessions_closed == 29
 

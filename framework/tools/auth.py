@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal, TypeAlias, cast
 
-from framework.context.tool_context import get_bearer_token, get_tenant_id, get_user_id
+from framework.context.tool_context import get_auth_principal, get_bearer_token, get_tenant_id, get_user_id
 from framework.services.internal_service_credentials import get_internal_api_token
 
 ToolAuth: TypeAlias = Literal["user", "service", "internal"]
@@ -56,6 +56,9 @@ def require_tool_runtime_policy(
         auth=auth,
         supports_async=supports_async,
     )
+    principal = get_auth_principal()
+    if tool_auth in {"user", "internal"} and principal is not None and principal.identity.provider == "slack":
+        raise ValueError(f"Tool '{tool_name}' requires a connected personal account. Connect your account to continue.")
     if not blocking and not supports_async:
         raise ValueError(f"Tool '{tool_name}' does not support async execution; omit blocking=false.")
     if tool_auth == "user":

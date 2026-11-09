@@ -1,8 +1,8 @@
 """Request-scoped principal attribution for the LLM usage-tracking pipeline.
 
-Usage attribution reads the same immutable authenticated-principal ContextVar
-used by ownership and tools. There is no second ambient ID/type pair that can
-drift from authentication.
+Usage normally follows the immutable authenticated principal. Workspace-funded
+Slack turns explicitly capture their bot payer in BudgetContext; the requester
+remains the authenticated principal and actor for permissions and auditing.
 
 Defaults
 --------
@@ -103,16 +103,24 @@ class LLMUsageContext:
     budget_context: BudgetContext | None = field(default_factory=_trusted_runtime_budget_context)
 
 
-def get_usage_principal_id() -> str | None:
-    """Return the authenticated principal key used by budgets and usage rows."""
+def get_usage_principal_id(*, budget_context: BudgetContext | None = None) -> str | None:
+    """Return the captured payer, keeping the authenticated requester separate."""
+    context = budget_context if budget_context is not None else _trusted_runtime_budget_context()
+    if context is not None and context.charged_principal_id is not None:
+        return context.charged_principal_id
     principal = get_auth_principal()
     if principal is None or principal.principal_kind == "system":
         return None
     return principal.user_id
 
 
-def get_usage_principal_type() -> PrincipalType:
+def get_usage_principal_type(*, budget_context: BudgetContext | None = None) -> PrincipalType:
     """Return usage vocabulary directly from the canonical principal kind."""
+    context = budget_context if budget_context is not None else _trusted_runtime_budget_context()
+    if context is not None and context.charged_principal_id is not None:
+        from framework.identity.principal import parse_canonical_principal_id
+
+        return parse_canonical_principal_id(context.charged_principal_id).kind
     principal = get_auth_principal()
     return principal.principal_kind if principal is not None else "system"
 

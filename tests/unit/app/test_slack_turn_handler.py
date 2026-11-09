@@ -47,6 +47,7 @@ def _default_agent_resolver(monkeypatch) -> None:
 
     monkeypatch.setattr("app.slack_turn_handler.resolve_agent_db_id_by_name_or_id", resolve_agent)
     monkeypatch.setattr("app.slack_turn_handler.get_slack_integration_service", lambda: FakeIntegrationService())
+    monkeypatch.setattr("app.slack_turn_handler.SlackWorkspaceAccessService.enabled", AsyncMock(return_value=False))
     monkeypatch.setattr(
         "app.slack_turn_handler.ConversationService.get_conversation",
         AsyncMock(return_value=SimpleNamespace(agent_id="agent-db-main")),
@@ -1391,3 +1392,44 @@ async def test_command_setup_failure_removes_its_progress_message():
         await handler._handle_command(turn)
     client.chat_postMessage.assert_awaited_once_with(channel="CTEST", text="Working on your request…")
     client.chat_delete.assert_awaited_once_with(channel="CTEST", ts="progress-ts")
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        {"team_id": "TOTHER"},
+        {"id": "UOTHER"},
+        {"deleted": True},
+        {"is_bot": True},
+        {"is_restricted": True},
+        {"is_ultra_restricted": True},
+        {"is_app_user": True},
+    ],
+)
+async def test_workspace_access_refuses_unverified_or_ineligible_members(monkeypatch, mutation):
+    from framework.services.slack_workspace_access_service import SlackWorkspaceAccessService
+
+    class MemberSlack(FakeSlackClient):
+        async def users_info(self, **kwargs):
+            assert kwargs == {"user": "U123"}
+            return {
+                "ok": True,
+                "user": {
+                    "id": "U123",
+                    "team_id": "T123",
+                    "deleted": False,
+                    "is_bot": False,
+                    "profile": {"real_name": "Alec"},
+                    **mutation,
+                },
+            }
+
+    monkeypatch.setattr(SlackWorkspaceAccessService, "enabled", AsyncMock(return_value=True))
+    slack = MemberSlack()
+    handler = SlackAgentTurnHandler(
+        tenant_id="tenant-a", slack_client=slack, integration_service=FakeIntegrationService()
+    )
+    await handler.handle_turn(_message_turn())
+    assert len(slack.messages) == 1
+    assert "Workspace bot access could not be verified" in slack.messages[0]["markdown_text"]
+    assert "not linked" not in slack.messages[0]["markdown_text"]

@@ -11,6 +11,7 @@ from framework.budget.funder_delivery import SessionFactory, bounded_session, re
 from framework.budget.funder_rebuild import require_recovery_role
 from framework.budget.identity import TenantShardIdentity
 from framework.budget.policy import exact_usd
+from framework.budget.principals import SLACK_BOT_PRINCIPAL_SQL_PATTERN
 from framework.budget.run_budget import RunCounter, RunRedisCounter
 from framework.budget.user_redis import UserCounter, UserRedisCounter
 from framework.logging.enhanced_logger import get_logger
@@ -63,7 +64,9 @@ async def reconcile_users(
                     WHERE attempt_id=b.attempt_id ORDER BY sequence DESC LIMIT 1
                 ) e ON true
                 WHERE p.tenant_name=:tenant AND b.period_start=:period
-                    AND p.evidence #>> '{dispatch_evidence,funding,principal_type}'='human'
+                    AND (p.evidence #>> '{dispatch_evidence,funding,principal_type}'='human'
+                         OR (p.evidence #>> '{dispatch_evidence,funding,principal_type}'='service'
+                             AND p.evidence #>> '{dispatch_evidence,funding,user_id}' LIKE :bot_pattern))
             ), unbound AS (
                 SELECT p.evidence #>> '{dispatch_evidence,funding,user_id}' AS user_id,
                     p.attempt_id,p.evidence_digest,coalesce(h.exposure_usd,p.reserved_ceiling_usd) AS ceiling_usd,
@@ -74,7 +77,9 @@ async def reconcile_users(
                 WHERE p.tenant_name=:tenant
                     AND coalesce(p.budget_period_start,
                         date_trunc('month',p.created_at AT TIME ZONE 'UTC')::date)=:period
-                    AND p.evidence #>> '{dispatch_evidence,funding,principal_type}'='human'
+                    AND (p.evidence #>> '{dispatch_evidence,funding,principal_type}'='human'
+                         OR (p.evidence #>> '{dispatch_evidence,funding,principal_type}'='service'
+                             AND p.evidence #>> '{dispatch_evidence,funding,user_id}' LIKE :bot_pattern))
                     AND p.phase IN ('dispatchable','unknown','settled')
                     AND NOT EXISTS(SELECT 1 FROM historical_exposure_exclusions x WHERE x.attempt_id=p.attempt_id
                         AND x.tenant_name=:tenant AND x.period_start=:period AND x.evidence_digest=p.evidence_digest)
@@ -89,7 +94,8 @@ async def reconcile_users(
                 LEFT JOIN (SELECT usage_event_id,sum(amount_usd) AS amount
                     FROM llm_usage_adjustments GROUP BY usage_event_id) a ON a.usage_event_id=u.id
                 WHERE u.tenant_name=:tenant AND u.user_id IS NOT NULL
-                    AND (u.principal_type='human' OR u.principal_type IS NULL)
+                    AND (u.principal_type='human' OR u.principal_type IS NULL
+                         OR (u.principal_type='service' AND u.user_id LIKE :bot_pattern))
                     AND coalesce(u.budget_period_start,
                         date_trunc('month',u.created_at AT TIME ZONE 'UTC')::date)=:period
                     AND NOT EXISTS(SELECT 1 FROM funder_attempt_bindings b
@@ -103,7 +109,7 @@ async def reconcile_users(
             SELECT user_id,NULL,NULL,0,0,charge,0 FROM legacy
         """
                     ),
-                    {"tenant": tenant_id, "period": period_start},
+                    {"tenant": tenant_id, "period": period_start, "bot_pattern": SLACK_BOT_PRINCIPAL_SQL_PATTERN},
                 )
             )
             .mappings()

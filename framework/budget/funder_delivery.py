@@ -20,6 +20,7 @@ from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.budget.funder_authority import AuthorityUnavailable, FunderFence, FunderRedisAuthority, usd_units
 from framework.budget.identity import TenantShardIdentity
 from framework.budget.policy import exact_usd
+from framework.budget.principals import has_individual_budget
 from framework.budget.run_budget import RunCounter, RunRedisCounter
 from framework.database.connection import get_current_tenant
 from framework.logging.enhanced_logger import get_logger
@@ -370,7 +371,7 @@ async def deliver_funder_events(
                 )
             else:
                 await authority.release(fence, row["attempt_id"], row["evidence_digest"], row["outcome_digest"])
-            if row["principal_type"] == "human":
+            if has_individual_budget(row["principal_type"], row["user_id"]):
                 from framework.budget.user_redis import UserCounter, UserRedisCounter
 
                 if not row["user_id"]:
@@ -401,7 +402,7 @@ async def deliver_funder_events(
                     "generation": str(fence.generation),
                     "kind": row["kind"],
                     "budget_charge_usd": str(row["budget_charge_usd"]),
-                    "user_accounted": row["principal_type"] == "human",
+                    "user_accounted": has_individual_budget(row["principal_type"], row["user_id"]),
                     "run_accounted": row["run_id"] is not None,
                 },
             )

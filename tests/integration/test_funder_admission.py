@@ -22,6 +22,8 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 async def prepared(context, *, ceiling=Decimal("1"), conservative=True, dispatchable=False, run_budget=None):
     now = datetime.now(timezone.utc)
+    charged_id = context.charged_principal_id
+    kind = "service" if charged_id is not None else "human"
     snapshot = AttemptPriceSnapshot(
         provider="openai",
         model_name="openai/gpt-5.4-mini",
@@ -55,8 +57,8 @@ async def prepared(context, *, ceiling=Decimal("1"), conservative=True, dispatch
                 tenant_id="es268-disposable",
                 captured_at=now,
                 context=context,
-                user_id="qa",
-                principal_type="human",
+                user_id=charged_id if charged_id is not None else "qa",
+                principal_type=kind,
                 run_budget=run_budget,
             ).model_dump(mode="json", by_alias=True),
             "provider": snapshot.provider,
@@ -65,7 +67,7 @@ async def prepared(context, *, ceiling=Decimal("1"), conservative=True, dispatch
             "installation_id": None,
             "billing_scope_id": "local-development",
             "credential_version_id": "local-development",
-            "principal_type": "human",
+            "principal_type": kind,
             "request_digest": "b" * 64,
             "price_snapshot": snapshot.to_payload(),
         },

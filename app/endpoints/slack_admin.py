@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Annotated, Any, Literal, cast
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, SecretStr, StrictStr, field_validator
 
 from app.endpoints.principal_guards import require_tenant_admin_principal, require_user_principal
@@ -33,6 +33,8 @@ from framework.services.slack_integration_service import (
     get_slack_integration_service,
     resolve_workspace_slack_bot_id,
 )
+from framework.services.slack_workspace_access_service import SlackWorkspaceAccessService
+from framework.slack.identity import slack_bot_identity
 from framework.slack.provisioning_models import SlackBotUsername, SlackProvisioningStatus
 
 router = APIRouter(prefix="/admin/slack", tags=["admin-slack"])
@@ -818,3 +820,52 @@ async def provision_slack_bot(
     except (ValueError, SlackProvisioningError) as exc:
         raise _provisioning_http_error(exc) from exc
     return SlackBotProvisionResponse(app_id=result.app_id)
+
+
+class SlackWorkspaceAccessRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    enabled: bool
+
+
+class SlackWorkspaceAccessResponse(SlackWorkspaceAccessRequest):
+    slack_team_id: str
+    bot_principal_id: str
+    missing_scopes: list[str]
+
+
+@router.get("/workspaces/{slack_team_id}/access", response_model=SlackWorkspaceAccessResponse)
+async def get_workspace_access(
+    slack_team_id: Annotated[str, Path(pattern=r"^T[A-Z0-9]{1,63}$")],
+    current_user: Annotated[AuthenticatedPrincipal, Depends(_require_slack_admin)],
+    bot_id: uuid.UUID = DEFAULT_SLACK_BOT_ID,
+) -> SlackWorkspaceAccessResponse:
+    service = get_slack_integration_service(bot_id)
+    await _require_link_installation(service, current_user.tenant_name, slack_team_id)
+    installation = await service.get_installation(tenant_id=current_user.tenant_name, slack_team_id=slack_team_id)
+    if installation is None:
+        raise HTTPException(404, "Slack installation not found.")
+    return SlackWorkspaceAccessResponse(
+        enabled=await SlackWorkspaceAccessService().enabled(tenant_id=current_user.tenant_name, team_id=slack_team_id),
+        slack_team_id=slack_team_id,
+        bot_principal_id=slack_bot_identity(current_user.tenant_name, bot_id).user_id,
+        missing_scopes=sorted({"users:read", "users:read.email"} - set(installation.bot_scopes)),
+    )
+
+
+@router.put("/workspaces/{slack_team_id}/access", response_model=SlackWorkspaceAccessResponse)
+async def set_workspace_access(
+    slack_team_id: Annotated[str, Path(pattern=r"^T[A-Z0-9]{1,63}$")],
+    body: SlackWorkspaceAccessRequest,
+    current_user: Annotated[AuthenticatedPrincipal, Depends(_require_slack_admin)],
+    bot_id: uuid.UUID = DEFAULT_SLACK_BOT_ID,
+) -> SlackWorkspaceAccessResponse:
+    access = await get_workspace_access(slack_team_id, current_user, bot_id)
+    if body.enabled and access.missing_scopes:
+        raise HTTPException(409, "Reconnect this Slack bot to verify workspace members and enable workspace access.")
+    await SlackWorkspaceAccessService().set_enabled(
+        tenant_id=current_user.tenant_name,
+        team_id=slack_team_id,
+        enabled=body.enabled,
+        updated_by=current_user.user_id,
+    )
+    return access.model_copy(update={"enabled": body.enabled})
