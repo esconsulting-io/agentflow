@@ -1022,7 +1022,7 @@ async def test_search_wiki_cursor_rejects_boolean_version(fake_db: FakeWikiDB) -
             json.dumps(
                 {
                     "v": True,
-                    "scope": wiki_service._search_cursor_scope("u1", "needle", ""),
+                    "scope": wiki_service._search_cursor_scope("u1", "needle", "", None),
                     "path": "a.md",
                     "line_number": 1,
                 },
@@ -1045,14 +1045,20 @@ async def test_search_wiki_cursor_bounds_cover_valid_unicode_inputs() -> None:
     path = ("🚀" * (wiki_service.MAX_WIKI_PATH_CHARS - len(".md"))) + ".md"
     encoded = wiki_service._encode_search_cursor(
         wiki_service._WikiSearchCursor(
-            scope=wiki_service._search_cursor_scope("u1", query, ""),
+            scope=wiki_service._search_cursor_scope("u1", query, "", None),
             path=path,
             line_number=1,
-        )
+        ),
+        partitioned=False,
     )
 
     assert len(encoded) <= wiki_service.MAX_WIKI_SEARCH_CURSOR_CHARS
-    assert wiki_service._decode_search_cursor(encoded, user_id="u1", query=query, directory_prefix="").path == path
+    assert (
+        wiki_service._decode_search_cursor(
+            encoded, user_id="u1", query=query, directory_prefix="", scope_partition_key=None
+        ).path
+        == path
+    )
 
 
 async def test_search_wiki_isolates_results_by_owner(fake_db: FakeWikiDB) -> None:

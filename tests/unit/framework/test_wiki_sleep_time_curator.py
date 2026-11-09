@@ -111,6 +111,7 @@ async def test_wiki_curation_creates_one_high_confidence_page(monkeypatch) -> No
         "projects/acme.md",
         "# Acme\n\nDecision: use the new onboarding policy.",
         expected_updated_at=None,
+        maintenance_claim=None,
         partition=explicit_partition,
     )
     event_mock.assert_awaited_once()
@@ -325,6 +326,7 @@ async def test_wiki_curation_updates_existing_page_with_cas(monkeypatch) -> None
         current_content,
         updated_content,
         expected_updated_at="2026-11-05T12:00:00",
+        maintenance_claim=None,
         partition=sleep_time_curator.WikiScopePartition(partition),
     )
     list_mock.assert_awaited_once_with(

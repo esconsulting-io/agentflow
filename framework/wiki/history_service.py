@@ -26,7 +26,9 @@ from framework.wiki.wiki_service import (
     _conflict_error,
     _invalidate_prompt_cache,
     _resolved_partition_key,
+    _resolved_partition_kwargs,
     _scope_partition_kwargs,
+    _validate_list_limit,
     _validate_pagination,
     validate_wiki_page_path,
 )
@@ -72,7 +74,7 @@ def _validate_version_id(version_id: str) -> str:
 
 def _cursor_scope(
     user_id: str, scope_partition_key: str | None, listing: Literal["trash", "history"], path: str | None
-):
+) -> str:
     payload = json.dumps([user_id, scope_partition_key, listing, path], ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(payload.encode()).hexdigest()
 
@@ -92,7 +94,7 @@ def _decode_cursor(cursor: str, *, scope: str) -> tuple[datetime, str]:
     try:
         padding = "=" * (-len(cursor) % 4)
         payload = json.loads(base64.b64decode(f"{cursor}{padding}", altchars=b"-_", validate=True).decode())
-    except (UnicodeDecodeError, ValueError) as exc:
+    except ValueError as exc:
         raise ValueError("cursor is invalid") from exc
     if not isinstance(payload, dict) or set(payload) != {"id", "recorded_at", "scope", "version"}:
         raise ValueError("cursor is invalid")
@@ -115,8 +117,7 @@ async def _list_versions(
     limit: int,
     partition: WikiScopePartition | None,
 ) -> WikiPageVersionPage:
-    if type(limit) is not int or limit < 1:
-        raise ValueError("limit must be a positive integer")
+    _validate_list_limit(limit)
     scope_partition_key = _resolved_partition_key(partition)
     scope = _cursor_scope(user_id, scope_partition_key, listing, path)
     before = _decode_cursor(cursor, scope=scope) if cursor is not None else None
@@ -167,11 +168,10 @@ async def get_wiki_page_version(
     *,
     partition: WikiScopePartition | None = None,
 ) -> WikiPageVersionData:
+    """Read one recorded version owned by the user in this partition."""
     validated_id = _validate_version_id(version_id)
     db = await get_database()
-    version = await db.get_wiki_page_version(
-        user_id, validated_id, **_scope_partition_kwargs(_resolved_partition_key(partition))
-    )
+    version = await db.get_wiki_page_version(user_id, validated_id, **_resolved_partition_kwargs(partition))
     if version is None:
         raise WikiPageVersionNotFound(validated_id)
     return version
@@ -191,7 +191,7 @@ async def restore_wiki_page_version(
     """
     version = await get_wiki_page_version(user_id, version_id, partition=partition)
     db = await get_database()
-    scope_partition_kwargs = _scope_partition_kwargs(_resolved_partition_key(partition))
+    scope_partition_kwargs = _resolved_partition_kwargs(partition)
     status, page = await db.restore_wiki_page_version(
         user_id,
         version.id,

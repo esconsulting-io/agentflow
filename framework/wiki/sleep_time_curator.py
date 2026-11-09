@@ -6,7 +6,7 @@ from collections.abc import Callable
 import hashlib
 import logging
 import re
-from typing import TYPE_CHECKING, Literal, TypeVar
+from typing import TYPE_CHECKING, Any, Literal, TypeVar
 
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.exc import SQLAlchemyError
@@ -226,7 +226,7 @@ def _select_relevant_page_excerpt(content: str, conversation_text: str) -> str:
 
 async def _call_json_llm(
     prompt: str,
-    schema: dict,
+    schema: dict[str, Any],
     output_type: type[_CuratorOutputT],
     *,
     max_tokens: int,
@@ -273,7 +273,7 @@ def _wiki_update_part_id(conversation_id: str, path: str) -> str:
     return f"wiki_update_{digest}"
 
 
-async def _record_wiki_update_event(*, conversation_id: str, path: str, action: str) -> None:
+async def _record_wiki_update_event(*, conversation_id: str, path: str, action: Literal["create", "update"]) -> None:
     """Best-effort timeline signal for automatic Wiki writes."""
     display_action = "Created" if action == "create" else "Updated"
     trigger_display = f"{display_action} Wiki page {path}"
@@ -336,7 +336,7 @@ async def run_sleep_time_wiki_curation(
             max_tokens=500,
             on_provider_dispatch=mark_provider_dispatch_started,
         )
-        if not decision:
+        if decision is None:
             outcome("wiki_skipped_empty_response")
             return
 
@@ -378,14 +378,13 @@ async def run_sleep_time_wiki_curation(
             if len(content) > MAX_WIKI_PAGE_CHARS:
                 outcome("wiki_skipped_oversize", page_chars=len(content))
                 return
-            write_kwargs = {"maintenance_claim": maintenance_claim} if maintenance_claim is not None else {}
             await upsert_wiki_page(
                 user_id,
                 path,
                 content,
                 expected_updated_at=None,
+                maintenance_claim=maintenance_claim,
                 partition=partition,
-                **write_kwargs,
             )
         else:
             assert current is not None
@@ -429,15 +428,14 @@ async def run_sleep_time_wiki_curation(
             if final_page_chars > MAX_WIKI_PAGE_CHARS:
                 outcome("wiki_skipped_oversize_page", page_chars=final_page_chars)
                 return
-            write_kwargs = {"maintenance_claim": maintenance_claim} if maintenance_claim is not None else {}
             await edit_wiki_page(
                 user_id,
                 path,
                 old_text,
                 new_text,
                 expected_updated_at=current.updated_at,
+                maintenance_claim=maintenance_claim,
                 partition=partition,
-                **write_kwargs,
             )
         await _record_wiki_update_event(conversation_id=conversation_id, path=path, action=action)
         outcome("wiki_updated")

@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Literal
+from typing import Literal
 import uuid
 
 import sqlalchemy as sa
@@ -15,6 +15,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from framework.database.connection import get_database
 from framework.database.migration_models import ManagedWikiPage
 from framework.execution.scoped_runtime import runtime_resource_decisions
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.plugins.contracts import ScopeRef
 from framework.wiki.wiki_service import validate_wiki_page_content, validate_wiki_page_path
 
@@ -33,6 +34,9 @@ class ManagedWikiPageData:
     updated_at: datetime
 
 
+_OWNER_COLUMNS = tuple_(ManagedWikiPage.provider, ManagedWikiPage.owner_scope_type, ManagedWikiPage.owner_scope_id)
+
+
 def _to_data(row: ManagedWikiPage) -> ManagedWikiPageData:
     return ManagedWikiPageData(
         id=str(row.id),
@@ -48,9 +52,9 @@ def _to_data(row: ManagedWikiPage) -> ManagedWikiPageData:
     )
 
 
-def _canonical_runtime_owners(principal: Any) -> set[tuple[str, str, str]]:
-    provider = getattr(principal, "runtime_provider", None)
-    path = getattr(principal, "runtime_scope_path", ())
+def _canonical_runtime_owners(principal: AuthenticatedPrincipal) -> set[tuple[str, str, str]]:
+    provider = principal.runtime_provider
+    path = principal.runtime_scope_path
     if not isinstance(provider, str) or not provider or not isinstance(path, (list, tuple)):
         return set()
     owners: set[tuple[str, str, str]] = set()
@@ -60,12 +64,19 @@ def _canonical_runtime_owners(principal: Any) -> set[tuple[str, str, str]]:
         scope_type = segment.get("scopeType") or segment.get("scope_type")
         scope_id = segment.get("scopeId") or segment.get("scope_id")
         segment_provider = segment.get("provider") or provider
-        if all(isinstance(value, str) and value for value in (segment_provider, scope_type, scope_id)):
+        if (
+            isinstance(segment_provider, str)
+            and isinstance(scope_type, str)
+            and isinstance(scope_id, str)
+            and segment_provider
+            and scope_type
+            and scope_id
+        ):
             owners.add((segment_provider, scope_type, scope_id))
     return owners
 
 
-def managed_wiki_page_is_readable(page: ManagedWikiPageData, principal: Any) -> bool:
+def managed_wiki_page_is_readable(page: ManagedWikiPageData, principal: AuthenticatedPrincipal) -> bool:
     """Require path ancestry plus an explicit positive signed page decision."""
     owner = (page.provider, page.owner_scope_type, page.owner_scope_id)
     if page.status != "published" or owner not in _canonical_runtime_owners(principal):
@@ -74,7 +85,8 @@ def managed_wiki_page_is_readable(page: ManagedWikiPageData, principal: Any) -> 
     return decision is not None and decision.enabled is True
 
 
-async def list_managed_wiki_pages(principal: Any) -> list[ManagedWikiPageData]:
+async def list_managed_wiki_pages(principal: AuthenticatedPrincipal) -> list[ManagedWikiPageData]:
+    """List published pages owned along the principal's scope path that it may read."""
     owners = _canonical_runtime_owners(principal)
     if not owners:
         return []
@@ -85,11 +97,7 @@ async def list_managed_wiki_pages(principal: Any) -> list[ManagedWikiPageData]:
                 select(ManagedWikiPage)
                 .where(
                     ManagedWikiPage.status == "published",
-                    tuple_(
-                        ManagedWikiPage.provider,
-                        ManagedWikiPage.owner_scope_type,
-                        ManagedWikiPage.owner_scope_id,
-                    ).in_(sorted(owners)),
+                    _OWNER_COLUMNS.in_(sorted(owners)),
                 )
                 .order_by(ManagedWikiPage.path, ManagedWikiPage.id)
             )
@@ -98,18 +106,21 @@ async def list_managed_wiki_pages(principal: Any) -> list[ManagedWikiPageData]:
     return [page for page in pages if managed_wiki_page_is_readable(page, principal)]
 
 
-async def get_managed_wiki_page(page_id: str, principal: Any) -> ManagedWikiPageData | None:
+async def get_managed_wiki_page(page_id: str, principal: AuthenticatedPrincipal) -> ManagedWikiPageData | None:
+    """Read one page, or ``None`` when it is missing or not readable by the principal."""
     page_uuid = uuid.UUID(page_id)
     db = await get_database()
     async with db.async_session_factory() as session:
         row = (
             await session.execute(select(ManagedWikiPage).where(ManagedWikiPage.id == page_uuid))
         ).scalar_one_or_none()
-    page = _to_data(row) if row is not None else None
-    return page if page is not None and managed_wiki_page_is_readable(page, principal) else None
+    if row is None:
+        return None
+    page = _to_data(row)
+    return page if managed_wiki_page_is_readable(page, principal) else None
 
 
-def _admin_owner_refs(path: Sequence[ScopeRef]) -> tuple[tuple[str, str, str], ...]:
+def _admin_owners(path: Sequence[ScopeRef]) -> tuple[tuple[str, str, str], ...]:
     owners = tuple((ref.provider, ref.scope_type, ref.scope_id) for ref in path)
     if not owners or len(set(owners)) != len(owners):
         raise ValueError("managed wiki admin path must contain unique canonical scopes")
@@ -118,7 +129,7 @@ def _admin_owner_refs(path: Sequence[ScopeRef]) -> tuple[tuple[str, str, str], .
 
 async def list_managed_wiki_pages_for_admin(path: Sequence[ScopeRef]) -> list[ManagedWikiPageData]:
     """List leaf-owned drafts plus published pages inherited through ``path``."""
-    owners = _admin_owner_refs(path)
+    owners = _admin_owners(path)
     leaf = owners[-1]
     db = await get_database()
     async with db.async_session_factory() as session:
@@ -126,11 +137,7 @@ async def list_managed_wiki_pages_for_admin(path: Sequence[ScopeRef]) -> list[Ma
             await session.execute(
                 select(ManagedWikiPage)
                 .where(
-                    tuple_(
-                        ManagedWikiPage.provider,
-                        ManagedWikiPage.owner_scope_type,
-                        ManagedWikiPage.owner_scope_id,
-                    ).in_(owners),
+                    _OWNER_COLUMNS.in_(owners),
                     or_(
                         ManagedWikiPage.status == "published",
                         and_(
@@ -152,7 +159,7 @@ async def get_managed_wiki_page_for_admin(
 ) -> ManagedWikiPageData | None:
     """Read a page through the same ancestry and draft rules as the admin list."""
     page_uuid = uuid.UUID(page_id)
-    owners = _admin_owner_refs(path)
+    owners = _admin_owners(path)
     leaf = owners[-1]
     db = await get_database()
     async with db.async_session_factory() as session:
@@ -160,11 +167,7 @@ async def get_managed_wiki_page_for_admin(
             await session.execute(
                 select(ManagedWikiPage).where(
                     ManagedWikiPage.id == page_uuid,
-                    tuple_(
-                        ManagedWikiPage.provider,
-                        ManagedWikiPage.owner_scope_type,
-                        ManagedWikiPage.owner_scope_id,
-                    ).in_(owners),
+                    _OWNER_COLUMNS.in_(owners),
                 )
             )
         ).scalar_one_or_none()
