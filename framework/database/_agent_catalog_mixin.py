@@ -26,6 +26,7 @@ from framework.services.agent_tool_requirements import (
     require_resource_not_included,
     sync_agent_tool_requirements,
 )
+from framework.services.catalog_agent_associations import AgentRef
 from framework.services.execution_guard import acquire_locks, agent_lock_key, tool_lock_key
 from framework.services.resource_dependencies import tool_companions
 from framework.tools.assignment import (
@@ -1644,10 +1645,10 @@ class _AgentCatalogMixin:
     async def get_agent_names_by_kb(self, kb_ids: list[str]) -> dict[str, list[str]]:
         return await self._get_agent_names_by_resource("agent_knowledge_bases", "knowledge_base_id", kb_ids)
 
-    async def get_agent_names_by_skill(
+    async def get_agent_refs_by_skill(
         self, skill_ids: list[str], *, session: AsyncSession | None = None
-    ) -> dict[str, list[str]]:
-        return await self._get_agent_names_by_resource("agent_skills", "skill_id", skill_ids, session=session)
+    ) -> dict[str, list[AgentRef]]:
+        return await self._get_agent_refs_by_resource("agent_skills", "skill_id", skill_ids, session=session)
 
     async def get_agent_ids_by_skill(self, skill_ids: list[str]) -> list[str]:
         """Distinct active agent DB ids holding any of ``skill_ids``.
@@ -1687,21 +1688,33 @@ class _AgentCatalogMixin:
         *,
         session: AsyncSession | None = None,
     ) -> dict[str, list[str]]:
-        """``{resource_id: [agent_name, ...]}`` for the given junction table.
+        """``{resource_id: [agent_name, ...]}``, the names of ``_get_agent_refs_by_resource``."""
+        refs = await self._get_agent_refs_by_resource(table, resource_col, resource_ids, session=session)
+        return {resource_id: [ref.name for ref in assigned] for resource_id, assigned in refs.items()}
+
+    async def _get_agent_refs_by_resource(
+        self,
+        table: str,
+        resource_col: str,
+        resource_ids: list[str],
+        *,
+        session: AsyncSession | None = None,
+    ) -> dict[str, list[AgentRef]]:
+        """``{resource_id: [AgentRef, ...]}`` for the given junction table.
 
         Joins ``<table>`` to ``agents`` and returns active bindings only,
         sorted by agent name within each resource. Every input id is keyed
         in the result (empty list when no active bindings) so callers can
         index without ``.get`` defaults.
         """
-        mapping: dict[str, list[str]] = {rid: [] for rid in resource_ids}
+        mapping: dict[str, list[AgentRef]] = {rid: [] for rid in resource_ids}
         if not resource_ids:
             return mapping
         try:
             async with session_scope(self, session) as scoped_session:
                 result = await scoped_session.execute(
                     text(
-                        f"SELECT j.{resource_col}::text, a.name "
+                        f"SELECT j.{resource_col}::text, a.id::text, a.name "
                         f"FROM {table} j JOIN agents a ON a.id = j.agent_id "
                         f"WHERE j.is_active = true AND a.is_active = true "
                         f"AND j.{resource_col} = ANY(:ids) "
@@ -1709,9 +1722,9 @@ class _AgentCatalogMixin:
                     ),
                     {"ids": [uuid.UUID(rid) for rid in resource_ids]},
                 )
-                for resource_id, agent_name in result.all():
-                    mapping[resource_id].append(agent_name)
+                for resource_id, agent_id, agent_name in result.all():
+                    mapping[resource_id].append(AgentRef(id=agent_id, name=agent_name))
             return mapping
         except SQLAlchemyError as e:
-            logger.error(f"Failed to get agent names for {resource_col}s {resource_ids!r}: {e}")
+            logger.error(f"Failed to get agents for {resource_col}s {resource_ids!r}: {e}")
             raise

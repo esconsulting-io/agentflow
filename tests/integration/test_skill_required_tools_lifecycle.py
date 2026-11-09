@@ -115,7 +115,7 @@ async def test_required_tools_round_trip_and_empty_default():
         empty_skill = await get_skill(db, without_req, include_disabled=True)
         assert empty_skill.required_tools == frozenset()
 
-        listed = {s.id: s for s in await list_skills(db=db, include_disabled=True)}
+        listed = {s.id: s for s in await list_skills(db=db, include_unavailable=True)}
         assert listed[with_req].required_tools == frozenset({tool_name})
         assert listed[without_req].required_tools == frozenset()
     finally:

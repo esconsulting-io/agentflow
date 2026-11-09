@@ -194,6 +194,7 @@ async def test_scope_owned_catalog_does_not_expose_definitions_outside_creation_
     from fastapi import FastAPI
     from httpx import ASGITransport, AsyncClient
 
+    from app.api_errors import ApiError, api_error_handler
     from app.endpoints import artifact_types, skills
     from app.middleware.auth0_middleware import get_current_user
     from tests.fixtures.principals import authenticated_principal_fixture
@@ -242,6 +243,7 @@ async def test_scope_owned_catalog_does_not_expose_definitions_outside_creation_
         return principal
 
     app = FastAPI()
+    app.add_exception_handler(ApiError, api_error_handler)
     app.include_router(router, prefix="/api/v1")
     app.dependency_overrides[get_current_user] = current_user
     get_stored = db.get_db_artifact if kind == "artifact" else db.get_db_skill
@@ -257,12 +259,14 @@ async def test_scope_owned_catalog_does_not_expose_definitions_outside_creation_
         }
         assert observed == {"list_contains": permitted, "detail_status": 200 if permitted else 404}
         if kind == "skill":
-            content = await client.get(f"/api/v1/{route}/{resource_id}/content", params={"file_path": "notes.md"})
+            content = await client.get(f"/api/v1/{route}/{resource_id}/files/notes.md")
             assert content.status_code == (200 if view in {"owner", "descendant"} else 404)
             if content.status_code == 200:
                 assert content.json()["content"] == "Fictional support notes"
-        update = await client.put(
-            f"/api/v1/{route}/{resource_id}", json={"description": "Updated fictional description"}
+        update = await client.request(
+            "PUT" if kind == "artifact" else "PATCH",
+            f"/api/v1/{route}/{resource_id}",
+            json={"description": "Updated fictional description"},
         )
         if view == "owner":
             assert update.status_code == 200, update.text
@@ -273,7 +277,12 @@ async def test_scope_owned_catalog_does_not_expose_definitions_outside_creation_
         elif view == "descendant":
             assert update.status_code == 403
             label = "Artifact" if kind == "artifact" else "Skill"
-            assert update.json() == {"detail": f"{label} definition can only be edited at its creation scope."}
+            message = f"{label} definition can only be edited at its creation scope."
+            assert update.json() == (
+                {"detail": message}
+                if kind == "artifact"
+                else {"code": "permission_denied", "message": message, "details": None}
+            )
         else:
             assert update.status_code == 404
     assert legacy["id"] in {row["id"] for row in listing.json()}

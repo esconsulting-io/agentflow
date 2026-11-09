@@ -81,20 +81,20 @@
         "path": "/api/v1/skills",
         "body": {"name": "load-test-{unique}", "description": "Load test skill", "body": "# Load test\n\nBody."},
         "expect": {"name": "load-test-{unique}", "description": "Load test skill"},
-        "capture": {"id": "name"}
+        "capture": {"id": "id"}
       },
       {
         "name": "read",
         "method": "GET",
         "path": "/api/v1/skills/{id}",
-        "expect": {"name": "{id}", "description": "Load test skill"}
+        "expect": {"id": "{id}", "description": "Load test skill"}
       },
       {
         "name": "update",
-        "method": "PUT",
+        "method": "PATCH",
         "path": "/api/v1/skills/{id}",
         "body": {"description": "Load test skill updated"},
-        "expect": {"name": "{id}", "description": "Load test skill updated"}
+        "expect": {"id": "{id}", "description": "Load test skill updated"}
       },
       {"name": "delete", "method": "DELETE", "path": "/api/v1/skills/{id}"}
     ]

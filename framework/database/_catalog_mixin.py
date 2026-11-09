@@ -11,6 +11,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.database.errors import AgentsNotFoundError
 from framework.knowledge.exceptions import KnowledgeBaseQuarantinedError
 from framework.knowledge.scope_policy import owner_scope_from_columns
 from framework.logging.enhanced_logger import get_logger
@@ -212,10 +213,12 @@ class _ContentCatalogMixin:
         created_by_user_id: str | None = None,
         is_system_skill: bool = False,
         creation_scope_path: tuple[ScopeRef, ...] = (),
+        agent_ids: Sequence[str] = (),
     ) -> dict[str, Any]:
-        """Idempotent upsert of a skill row + its support files.
+        """Idempotent upsert of a skill row + its support files, assigned to ``agent_ids`` in the same transaction.
 
-        Used by both bootstrap (framework defaults) and tenant CRUD.
+        Used by both bootstrap (framework defaults) and tenant CRUD. Raises ``AgentsNotFoundError`` (and writes
+        nothing) when any of ``agent_ids`` is not an active agent.
         """
         try:
             async with self.async_session_factory() as session:
@@ -325,6 +328,8 @@ class _ContentCatalogMixin:
                         binding_document={**creation, "enabled": True},
                     )
 
+                if agent_ids:
+                    await self._assign_skill_to_active_agents_in_session(session, skill_id=id, agent_ids=agent_ids)
                 await sync_agents_for_tool_skill(self, name, session=session)
                 await session.commit()
             return await self.get_db_skill(id=id, include_disabled=True) or {}
@@ -401,6 +406,7 @@ class _ContentCatalogMixin:
         files: dict[str, str] | None = None,
         created_by_user_id: str | None,
         creation_scope_path: tuple[ScopeRef, ...] = (),
+        agent_ids: Sequence[str] = (),
     ) -> dict[str, Any]:
         return await self.upsert_db_skill(
             id=str(uuid.uuid4()),
@@ -416,7 +422,25 @@ class _ContentCatalogMixin:
             created_by_user_id=created_by_user_id,
             is_system_skill=False,
             creation_scope_path=creation_scope_path,
+            agent_ids=agent_ids,
         )
+
+    async def _assign_skill_to_active_agents_in_session(
+        self, session: AsyncSession, *, skill_id: str, agent_ids: Sequence[str]
+    ) -> None:
+        active = set(
+            (
+                await session.execute(
+                    text("SELECT id FROM agents WHERE id = ANY(CAST(:ids AS text[])) AND is_active = true FOR SHARE"),
+                    {"ids": list(agent_ids)},
+                )
+            ).scalars()
+        )
+        missing = tuple(agent_id for agent_id in agent_ids if agent_id not in active)
+        if missing:
+            raise AgentsNotFoundError(missing)
+        for agent_id in agent_ids:
+            await self.assign_skill(agent_id, skill_id, session=session)
 
     async def update_db_skill(
         self,
@@ -429,8 +453,10 @@ class _ContentCatalogMixin:
         frontmatter: dict[str, JsonValue] | None = None,
         upsert_files: dict[str, str] | None = None,
         delete_file_paths: list[str] | None = None,
+        available: bool | None = None,
         expected_revision: int | None = None,
     ) -> dict[str, Any] | None:
+        """Apply the given changes in one transaction; ``None`` when the skill is gone or the revision moved."""
         sets: list[str] = []
         params: dict[str, Any] = {"id": skill_id}
         where_parts = ["id = CAST(:id AS uuid)", "is_active = true"]
@@ -453,6 +479,9 @@ class _ContentCatalogMixin:
         if frontmatter is not None:
             sets.append("frontmatter = CAST(:frontmatter AS jsonb)")
             params["frontmatter"] = json.dumps(validate_skill_frontmatter(frontmatter))
+        if available is not None:
+            sets.append("enabled = :enabled")
+            params["enabled"] = available
 
         if not sets and upsert_files is None and delete_file_paths is None:
             return await self.get_db_skill(id=skill_id, include_disabled=True)
@@ -460,8 +489,13 @@ class _ContentCatalogMixin:
         try:
             async with self.async_session_factory() as session:
                 await guard_owned_catalog_write(session, "skill", skill_id)
-                if required_tools is not None:
+                if required_tools is not None or available is not None:
                     await acquire_locks(session, [RESOURCE_DEPENDENCY_EDIT_LOCK])
+                consumer_agent_ids = (
+                    await self._lock_catalog_resource_agents_in_session(session, "skill", skill_id)
+                    if available is not None
+                    else []
+                )
                 if expected_revision is not None or required_tools is not None:
                     lock = await session.execute(
                         text(
@@ -513,6 +547,8 @@ class _ContentCatalogMixin:
                     )
                 if required_tools is not None:
                     await sync_agents_for_tool_skill(self, current.name, session=session)
+                if available is not None:
+                    await sync_agent_tool_requirements(self, agent_ids=consumer_agent_ids, session=session)
                 await session.commit()
         except SQLAlchemyError as e:
             logger.error(f"Failed to update skill {skill_id!r}: {e}")
@@ -537,26 +573,6 @@ class _ContentCatalogMixin:
                 return result.rowcount > 0
         except SQLAlchemyError as e:
             logger.error(f"Failed to delete skill {skill_id!r}: {e}")
-            raise
-
-    async def set_db_skill_available(self, skill_id: str, available: bool) -> dict[str, Any] | None:
-        try:
-            async with self.async_session_factory() as session:
-                await guard_owned_catalog_write(session, "skill", skill_id)
-                await acquire_locks(session, [RESOURCE_DEPENDENCY_EDIT_LOCK])
-                agent_ids = await self._lock_catalog_resource_agents_in_session(session, "skill", skill_id)
-                await session.execute(
-                    text(
-                        "UPDATE skills SET enabled = :enabled, updated_at = CURRENT_TIMESTAMP, revision = revision + 1 "
-                        "WHERE id = CAST(:id AS uuid) AND is_active = true"
-                    ),
-                    {"id": skill_id, "enabled": available},
-                )
-                await sync_agent_tool_requirements(self, agent_ids=agent_ids, session=session)
-                await session.commit()
-            return await self.get_db_skill(id=skill_id, include_disabled=True)
-        except SQLAlchemyError as e:
-            logger.error(f"Failed to set skill {skill_id!r} available={available}: {e}")
             raise
 
     async def upsert_db_artifact(

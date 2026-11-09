@@ -80,15 +80,17 @@ code; the area it came from is noted so the reasoning can be checked.
 
 ## Endpoints
 
-- Order inside a handler: **authorize → load → check state → mutate → invalidate caches → audit → respond.**
-  Authorizing first means unauthorized callers cannot learn whether a resource exists or what state it is in.
+Route paths, verbs, response models, the error body, and the authorize → load → conflict → validate order are binding
+in `03-api-and-streaming` → **Endpoint Standard**; this section adds only how handlers are shaped.
+
+- After the state check, a mutation runs **mutate → invalidate caches → audit → respond**.
 - Handlers stay thin: parsing, authorization, and HTTP mapping. Business rules (name reservations, conflicts,
   dependency convergence) live in a service function that the handler calls.
-- Declare parameters with `Annotated[...]` (`Annotated[str, Path(description=...)]`,
+- Declare parameters with `Annotated[...]` (`Annotated[UUID, Path(description=...)]`,
   `Annotated[AuthenticatedPrincipal, Depends(get_current_user)]`). Do not mix this with `= Depends(...)` defaults.
   Do not name parameters after builtins (`id`).
-- Every route declares a `response_model` built from a typed Pydantic model. No ad hoc `dict` responses.
-- Repeated steps get one helper per router: for example, one `require_skill(db, id_or_name)` that loads or raises 404.
+- Repeated steps get one helper per router: for example, one `_require_any_skill(db, skill_id)` that loads or raises
+  `skill_not_found`.
 - One operation, one route. Do not add a second route that performs the same state change with different checks or a
   different response shape.
 

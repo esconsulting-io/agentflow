@@ -106,7 +106,6 @@ class Skill:
     required_artifacts: frozenset[str]
     required_skills: frozenset[str]
     is_available_in_catalog: bool
-    is_registered_to_agent: bool | None
     created_by_user_id: str | None
     is_system_skill: bool
     created_at: datetime | None
@@ -114,12 +113,6 @@ class Skill:
     revision: int
     frontmatter: dict[str, JsonValue] | None
     owner_scope: ScopeRef | None
-
-    @property
-    def is_available(self) -> bool:
-        if self.is_registered_to_agent is None:
-            return self.is_available_in_catalog
-        return self.is_available_in_catalog and self.is_registered_to_agent
 
     def is_available_for_runtime(self, available_tool_names: frozenset[str]) -> bool:
         """Return whether this skill's required tools are callable this run.
@@ -243,13 +236,12 @@ _SKILL_COLUMNS = (
 )
 
 
-def _skill_select_list(*, registered_to_agent: str, include_body: bool, include_frontmatter: bool) -> str:
+def _skill_select_list(*, include_body: bool, include_frontmatter: bool) -> str:
     """Select list over ``skills s``; unloaded body/frontmatter read back as ``NULL``."""
     return ", ".join(
         (
             *(f"s.{column}" for column in _SKILL_COLUMNS),
             "s.enabled AS is_available_in_catalog",
-            f"{registered_to_agent} AS is_registered_to_agent",
             "s.body" if include_body else "NULL AS body",
             "s.frontmatter" if include_frontmatter else "NULL AS frontmatter",
         )
@@ -269,7 +261,6 @@ def _row_to_skill(mapping: Mapping[str, Any], *, owner_scope: ScopeRef | None) -
         required_artifacts=frozenset(validate_skill_required_artifacts(mapping["required_artifacts"])),
         required_skills=frozenset(validate_skill_required_skills(mapping["required_skills"])),
         is_available_in_catalog=mapping["is_available_in_catalog"],
-        is_registered_to_agent=mapping["is_registered_to_agent"],
         created_by_user_id=mapping["created_by_user_id"],
         is_system_skill=mapping["is_system_skill"],
         created_at=mapping["created_at"],
@@ -290,35 +281,31 @@ async def list_skills(
     db: PostgreSQLDatabase,
     agent_id: str | None = None,
     scope: list[str] | None = None,
-    include_disabled: bool = False,
     include_unavailable: bool = False,
     session: AsyncSession | None = None,
     names: list[str] | None = None,
 ) -> list[Skill]:
     """Skills visible to an agent, sorted by name, without body or frontmatter.
 
-    - ``agent_id=None`` returns every enabled, active skill in the tenant.
-    - ``include_unavailable`` retains globally paused metadata for active registrations.
-      ``include_disabled`` additionally includes removed agent registrations.
+    - ``agent_id=None`` returns every available, active skill in the tenant; with ``agent_id``, only the skills
+      actively assigned to that agent.
+    - ``include_unavailable`` also returns skills paused in the catalog.
     - ``scope`` is an allowlist intersect (skill ids) for per-call narrowing;
       it can't grant skills the agent isn't already entitled to via the
       ``agent_skills`` junction.
     """
     params: dict[str, Any] = {} if names is None else {"names": names}
     name_filter = "" if names is None else "AND s.name = ANY(CAST(:names AS text[]))"
+    availability_filter = "" if include_unavailable else "AND s.enabled = true"
+    columns = _skill_select_list(include_body=False, include_frontmatter=False)
     if agent_id:
-        assignment_filter = "" if include_disabled else "AND a.is_active = true"
-        availability_filter = "" if include_disabled or include_unavailable else "AND s.enabled = true"
-        columns = _skill_select_list(registered_to_agent="a.is_active", include_body=False, include_frontmatter=False)
         sql = (
             f"SELECT {columns} FROM skills s JOIN agent_skills a ON s.id = a.skill_id "
-            "WHERE a.agent_id = :agent_id AND s.is_active = true "
-            f"{assignment_filter} {availability_filter} {name_filter} ORDER BY s.name"
+            "WHERE a.agent_id = :agent_id AND a.is_active = true AND s.is_active = true "
+            f"{availability_filter} {name_filter} ORDER BY s.name"
         )
         params["agent_id"] = agent_id
     else:
-        availability_filter = "" if include_disabled or include_unavailable else "AND s.enabled = true"
-        columns = _skill_select_list(registered_to_agent="NULL", include_body=False, include_frontmatter=False)
         sql = (
             f"SELECT {columns} FROM skills s WHERE s.is_active = true "
             f"{availability_filter} {name_filter} ORDER BY s.name"
@@ -339,6 +326,23 @@ async def list_skills(
     return catalog
 
 
+async def _readable_skill(
+    db: PostgreSQLDatabase, sql: str, params: dict[str, Any], *, session: AsyncSession | None
+) -> Skill | None:
+    """Run a single-row skill query and return the row only when the caller may read its owner scope."""
+    async with session_scope(db, session) as scoped_session:
+        result = await scoped_session.execute(sa_text(sql), params)
+        row = result.first()
+        if row is None:
+            return None
+        mapping = row._mapping
+        skill_id = str(mapping["id"])
+        owners = await catalog_owners(scoped_session, "skill", [skill_id])
+    if skill_id not in owners or not can_read_catalog_owner(owners[skill_id]):
+        return None
+    return _row_to_skill(mapping, owner_scope=owners[skill_id])
+
+
 async def get_skill(
     db: PostgreSQLDatabase,
     id_or_name: str,
@@ -354,7 +358,7 @@ async def get_skill(
     except ValueError:
         canonical_id = None
     disabled_filter = "" if include_disabled else "AND s.enabled = true"
-    columns = _skill_select_list(registered_to_agent="NULL", include_body=include_body, include_frontmatter=True)
+    columns = _skill_select_list(include_body=include_body, include_frontmatter=True)
     sql = (
         f"SELECT * FROM (SELECT {columns}, 0 AS lookup_priority FROM skills s "
         f"WHERE s.name = :v AND s.is_active = true {disabled_filter} "
@@ -362,14 +366,19 @@ async def get_skill(
         f"WHERE s.id = CAST(:id AS uuid) AND s.is_active = true {disabled_filter}) AS matches "
         "ORDER BY lookup_priority LIMIT 1"
     )
-    async with session_scope(db, session) as scoped_session:
-        result = await scoped_session.execute(sa_text(sql), {"v": id_or_name, "id": canonical_id})
-        row = result.first()
-        if row is None:
-            return None
-        mapping = row._mapping
-        skill_id = str(mapping["id"])
-        owners = await catalog_owners(scoped_session, "skill", [skill_id])
-    if skill_id not in owners or not can_read_catalog_owner(owners[skill_id]):
-        return None
-    return _row_to_skill(mapping, owner_scope=owners[skill_id])
+    return await _readable_skill(db, sql, {"v": id_or_name, "id": canonical_id}, session=session)
+
+
+async def get_skill_by_id(
+    db: PostgreSQLDatabase,
+    skill_id: uuid.UUID,
+    *,
+    include_unavailable: bool,
+    include_body: bool = True,
+    session: AsyncSession | None = None,
+) -> Skill | None:
+    """The active skill with exactly this id (never a name match), with its frontmatter."""
+    availability_filter = "" if include_unavailable else "AND s.enabled = true"
+    columns = _skill_select_list(include_body=include_body, include_frontmatter=True)
+    sql = f"SELECT {columns} FROM skills s WHERE s.id = :id AND s.is_active = true {availability_filter}"
+    return await _readable_skill(db, sql, {"id": skill_id}, session=session)

@@ -1,0 +1,139 @@
+"""The agent assignment routes every catalog type shares (``API-STANDARD.md`` §3).
+
+``agent_assignment_router(spec)`` builds, for one resource type:
+
+- ``GET /agents/{agent_id}/<segment>``: the resources assigned to the agent;
+- ``PUT /agents/{agent_id}/<segment>/{<type>_id}``: assign (idempotent), returning the resource summary;
+- ``DELETE /agents/{agent_id}/<segment>/{<type>_id}``: unassign (idempotent, 204 even when not assigned).
+
+Every route authorizes before it loads the agent, then hands the loaded agent to the type's callables.
+
+This module does not use postponed annotations: FastAPI resolves the route parameter annotations built inside
+``agent_assignment_router`` from the function's globals, so they must stay concrete objects.
+"""
+
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from typing import Annotated, Any, Generic, TypeVar
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, Path, Query, Response, status
+from pydantic import AfterValidator, BaseModel
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api_errors import ApiError, api_error_responses
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from framework.agent_request_options import validate_exact_non_empty_string
+from framework.agents.access import agent_is_accessible
+from framework.database.connection import get_database
+from framework.services.agent_catalog_service import agent_metadata_read_session
+from framework.services.catalog_agent_associations import AgentRef
+
+SummaryT = TypeVar("SummaryT", bound=BaseModel)
+
+CurrentUser = Annotated[AuthenticatedPrincipal, Depends(get_current_user)]
+
+
+def _validate_agent_id(value: str) -> str:
+    validate_exact_non_empty_string(value, "agent_id", required=True)
+    return value
+
+
+# ``agents.id`` is a string key (UUIDs for agents created through the API), so agent ids are exact strings.
+AgentId = Annotated[str, AfterValidator(_validate_agent_id)]
+AgentIdPath = Annotated[AgentId, Path(description="The agent id")]
+IncludeUnavailable = Annotated[bool, Query(description="Include assigned resources paused in the catalog")]
+
+
+@dataclass(frozen=True, slots=True)
+class AgentAssignmentSpec(Generic[SummaryT]):
+    """One resource type's assignment behavior.
+
+    ``segment`` is the path segment (``"skills"``) and ``id_param`` the resource path parameter (``"skill_id"``).
+    ``authorize_read`` receives whether unavailable resources were requested. The type callables receive the
+    already-authorized, loaded agent; ``list_assigned`` also receives the read session the agent was loaded in, so a
+    listing is one consistent read on one connection.
+    """
+
+    segment: str
+    id_param: str
+    response_model: type[SummaryT]
+    authorize_read: Callable[[AuthenticatedPrincipal, bool], Awaitable[None]]
+    authorize_write: Callable[[AuthenticatedPrincipal], Awaitable[None]]
+    list_assigned: Callable[[AgentRef, AuthenticatedPrincipal, bool, AsyncSession], Awaitable[list[SummaryT]]]
+    assign: Callable[[AgentRef, UUID, AuthenticatedPrincipal], Awaitable[SummaryT]]
+    unassign: Callable[[AgentRef, UUID, AuthenticatedPrincipal], Awaitable[None]]
+
+
+async def load_assignment_agent(
+    agent_id: str, principal: AuthenticatedPrincipal, *, session: AsyncSession | None = None
+) -> AgentRef:
+    """The active agent ``principal`` may see, or ``agent_not_found`` / ``permission_denied``."""
+    db = await get_database()
+    config = await db.get_agent(agent_id, session=session)
+    if config is None or not config.is_active:
+        raise ApiError(
+            status.HTTP_404_NOT_FOUND, "agent_not_found", f"Agent '{agent_id}' not found.", {"agent_id": agent_id}
+        )
+    if not agent_is_accessible(config.name, principal):
+        raise ApiError(
+            status.HTTP_403_FORBIDDEN, "permission_denied", "Tenant admin permission required for this agent."
+        )
+    return AgentRef(id=agent_id, name=config.name)
+
+
+def agent_assignment_router(spec: AgentAssignmentSpec[Any]) -> APIRouter:
+    router = APIRouter()
+    collection_path = f"/agents/{{agent_id}}/{spec.segment}"
+    item_path = f"{collection_path}/{{{spec.id_param}}}"
+    route_name = spec.segment.replace("-", "_")
+    resource_id_param = Path(alias=spec.id_param, description=f"The {spec.id_param.removesuffix('_id')} id")
+
+    @router.get(
+        collection_path,
+        name=f"list_agent_{route_name}",
+        summary=f"List the agent's {spec.segment}",
+        response_model=list[spec.response_model],
+        response_model_exclude_unset=True,
+        responses=api_error_responses(403, 404),
+    )
+    async def list_assigned(
+        agent_id: AgentIdPath, current_user: CurrentUser, include_unavailable: IncludeUnavailable = False
+    ) -> Any:
+        await spec.authorize_read(current_user, include_unavailable)
+        async with agent_metadata_read_session(await get_database(), agent_id=agent_id) as session:
+            agent = await load_assignment_agent(agent_id, current_user, session=session)
+            return await spec.list_assigned(agent, current_user, include_unavailable, session)
+
+    @router.put(
+        item_path,
+        name=f"assign_agent_{route_name}",
+        summary=f"Assign one of the {spec.segment} to the agent",
+        response_model=spec.response_model,
+        response_model_exclude_unset=True,
+        responses=api_error_responses(403, 404, 409),
+    )
+    async def assign(
+        agent_id: AgentIdPath, resource_id: Annotated[UUID, resource_id_param], current_user: CurrentUser
+    ) -> Any:
+        await spec.authorize_write(current_user)
+        agent = await load_assignment_agent(agent_id, current_user)
+        return await spec.assign(agent, resource_id, current_user)
+
+    @router.delete(
+        item_path,
+        name=f"unassign_agent_{route_name}",
+        summary=f"Unassign one of the {spec.segment} from the agent",
+        status_code=status.HTTP_204_NO_CONTENT,
+        response_class=Response,
+        responses=api_error_responses(403, 404, 409),
+    )
+    async def unassign(
+        agent_id: AgentIdPath, resource_id: Annotated[UUID, resource_id_param], current_user: CurrentUser
+    ) -> Response:
+        await spec.authorize_write(current_user)
+        agent = await load_assignment_agent(agent_id, current_user)
+        await spec.unassign(agent, resource_id, current_user)
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+    return router

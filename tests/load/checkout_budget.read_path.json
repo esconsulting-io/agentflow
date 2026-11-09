@@ -13,7 +13,6 @@
     "get_agent_knowledge_bases_api_v1_agents__id__knowledge_bases_get": 4.0,
     "get_agent_manifest_api_v1_agents__name__manifest_get": 5.0,
     "get_agent_mention_manifest_api_v1_agents__id__mentions_manifest_get": 5.0,
-    "get_agent_skills_api_v1_agents__id__skills_get": 6.0,
     "get_agent_stats_api_v1_agents_stats_get": 2.0,
     "get_approval_dashboard_summary_api_v1_approvals_dashboard_summary_get": 2.0,
     "get_artifact_type_details_api_v1_artifact_types__id_or_name__get": 2.0,
@@ -34,9 +33,6 @@
     "get_prompt_blocks_api_v1_agent__id__prompts_blocks_get": 4.0,
     "get_prompt_configuration_api_v1_agent__id__prompts_config_get": 5.0,
     "get_queue_depths_api_v1_admin_queues_get": 2.0,
-    "get_skill_content_api_v1_skills__id_or_name__content_get": 2.0,
-    "get_skill_details_api_v1_skills__id_or_name__get": 3.0,
-    "get_skills_api_v1_skills_get": 2.0,
     "get_slack_health_api_v1_admin_slack_health_get": 4.0,
     "get_sub_agent_api_v1_agent__id__subagents__subagent_id__get": 9.0,
     "get_sub_agent_config_api_v1_agent__id__subagents__subagent_id__config_get": 10.0,
@@ -75,7 +71,10 @@
     "search_agent_mention_type_options_api_v1_agents__id__mentions__id_or_key__search_get": 7.0,
     "search_mention_type_options_api_v1_mention_types__id_or_key__search_get": 2.0,
     "list_knowledge_base_sources_api_v1_knowledge_bases__id__sources_get": 2.0,
-    "list_knowledge_bases_api_v1_knowledge_bases_get": 2.0
+    "list_knowledge_bases_api_v1_knowledge_bases_get": 2.0,
+    "list_agent_skills_api_v1_agents__agent_id__skills_get": 6.0,
+    "get_skill_detail_api_v1_skills__skill_id__get": 3.0,
+    "list_catalog_skills_api_v1_skills_get": 2.0
   },
   "uncovered": [
     "GET /api/v1/admin/budget/templates/{policy_id}",
@@ -120,6 +119,7 @@
     "GET /api/v1/knowledge-bases/{id}/summary",
     "GET /api/v1/memories/{memory_id}",
     "GET /api/v1/scopes/options",
+    "GET /api/v1/skills/{skill_id}/files/{file_path}",
     "GET /api/v1/tenant/guardrails/{guardrail_id}",
     "GET /api/v1/toolkits/{module_name}/export",
     "GET /api/v1/wiki/managed/pages/{page_id}"

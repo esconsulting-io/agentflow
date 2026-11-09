@@ -6,8 +6,8 @@ Exercises:
   re-render of the templated ``brand`` skill body + reference files.
 - Partial ``PUT /tenant/brand-assets`` honouring omitted keys.
 - SSRF guard on ``PUT /tenant/brand-assets`` (loopback rejected).
-- ``DELETE /skills/brand`` and ``PUT /skills/brand`` returning 409 — the
-  templated brand skill is read-only via the skill CRUD path.
+- ``PATCH`` / ``DELETE /skills/{brand skill id}`` returning 409
+  ``skill_not_editable`` — the templated brand skill is read-only via skill CRUD.
 - ``POST /brand-profile/regenerate`` blocks until the LLM returns and
   overwrites the profile with the new suggestion (HTTP + LLM stubbed).
 Runs against a real tenant Postgres (``DATABASE_URL`` required). The LLM
@@ -259,19 +259,27 @@ async def test_brand_assets_reject_loopback(admin_client):
 # ---------------------------------------------------------------------------
 
 
-async def test_direct_brand_skill_put_returns_409(admin_client):
+async def _brand_skill_id(client) -> str:
+    listed = await client.get("/api/v1/skills", params={"name": "brand", "include_unavailable": "true"})
+    assert listed.status_code == 200, listed.text
+    [brand] = listed.json()
+    assert brand["managed"] is True
+    return brand["id"]
+
+
+async def test_direct_brand_skill_patch_returns_409(admin_client):
     async with admin_client as client:
-        resp = await client.put(
-            "/api/v1/skills/brand",
+        resp = await client.patch(
+            f"/api/v1/skills/{await _brand_skill_id(client)}",
             json={"description": "Trying to bypass the brand profile"},
         )
-    assert resp.status_code == 409
+    assert (resp.status_code, resp.json()["code"]) == (409, "skill_not_editable")
 
 
 async def test_direct_brand_skill_delete_returns_409(admin_client):
     async with admin_client as client:
-        resp = await client.delete("/api/v1/skills/brand")
-    assert resp.status_code == 409
+        resp = await client.delete(f"/api/v1/skills/{await _brand_skill_id(client)}")
+    assert (resp.status_code, resp.json()["code"]) == (409, "skill_not_editable")
 
 
 # ---------------------------------------------------------------------------

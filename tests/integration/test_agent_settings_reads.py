@@ -6,7 +6,9 @@ from fastapi import HTTPException, Request
 import pytest
 from sqlalchemy import delete, event, text
 
+from app.api_errors import ApiError
 from app.endpoints import agent_guardrails, artifact_types, knowledge_bases_catalog, management, prompts, skills
+from app.endpoints.agent_assignment_routes import load_assignment_agent
 from framework.agents.agent_factory import AgentFactory
 from framework.bootstrap.tenant_bootstrap import _sync_guardrail_catalog
 from framework.database.connection import get_current_tenant, get_database
@@ -22,9 +24,17 @@ from framework.database.migration_models import (
     SkillFile,
     SkillModel,
 )
+from framework.services.agent_catalog_service import agent_metadata_read_session
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
+
+
+async def _agent_skills(agent_id, user):
+    """The ``GET /agents/{agent_id}/skills`` read path: one session for the agent and its skills."""
+    async with agent_metadata_read_session(await get_database(), agent_id=agent_id) as session:
+        agent = await load_assignment_agent(agent_id, user, session=session)
+        return await skills._list_agent_skills(agent, user, False, session)
 
 
 @pytest.fixture
@@ -105,7 +115,7 @@ async def test_settings_reads_are_independent_of_execution_graph(settings_rows, 
         raise AssertionError("A settings read constructed an execution graph")
 
     monkeypatch.setattr(AgentFactory, "create_from_db", forbidden)
-    for module in (artifact_types, skills, knowledge_bases_catalog, agent_guardrails, prompts, management):
+    for module in (artifact_types, knowledge_bases_catalog, agent_guardrails, prompts, management):
         monkeypatch.setattr(module, "get_agent_by_id", forbidden)
     engine = db.engine.sync_engine
     sql, leases = [], []
@@ -160,12 +170,8 @@ async def test_settings_reads_are_independent_of_execution_graph(settings_rows, 
 
         artifacts = await measure(lambda: artifact_types.get_agent_artifacts(id=ids[0], current_user=user), 5, 1)
         assert {item["id"] for item in artifacts} == {str(id) for id in resource_ids}
-        assigned_skills = [
-            item.model_dump(exclude_unset=True)
-            for item in await measure(lambda: skills.get_agent_skills(agent_id=ids[0], current_user=user), 5, 1)
-        ]
-        assert {item["id"] for item in assigned_skills} == {str(id) for id in resource_ids}
-        assert all(item["files"] == [{"path": "references/guide.md", "size": 5}] for item in assigned_skills)
+        assigned_skills = await measure(lambda: _agent_skills(ids[0], user), 5, 1)
+        assert {item.id for item in assigned_skills} == {str(id) for id in resource_ids}
         kbs = await measure(
             lambda: knowledge_bases_catalog.get_agent_knowledge_bases(
                 request=Request({"type": "http", "headers": []}), id=ids[0], current_user=user
@@ -187,17 +193,14 @@ async def test_settings_reads_are_independent_of_execution_graph(settings_rows, 
                 {"agent": ids[0], "skill": resource_ids[-1]},
             )
             await session.commit()
-        enabled = await skills.get_agent_skills(agent_id=ids[0], current_user=user)
-        assert {item.id for item in enabled} == {str(id) for id in resource_ids[:-1]}
-        disabled = await skills.get_agent_skills(agent_id=ids[0], include_disabled=True, current_user=user)
-        assert {item.id for item in disabled} == {str(id) for id in resource_ids}
-        assert next(item for item in disabled if item.id == str(resource_ids[-1])).registered_to_agent is False
+        remaining = await _agent_skills(ids[0], user)
+        assert {item.id for item in remaining} == {str(id) for id in resource_ids[:-1]}
         async with db.async_session_factory() as session:
             await session.execute(text("UPDATE agents SET is_active=false WHERE id=:id"), {"id": ids[0]})
             await session.commit()
-        with pytest.raises(HTTPException) as error:
-            await skills.get_agent_skills(agent_id=ids[0], current_user=user)
-        assert error.value.status_code == 404
+        with pytest.raises(ApiError) as error:
+            await _agent_skills(ids[0], user)
+        assert (error.value.status_code, error.value.body.code) == (404, "agent_not_found")
         for call in (management.get_agent_info, management.get_agent_config):
             with pytest.raises(HTTPException) as detail_error:
                 await call(id=ids[0], current_user=user)

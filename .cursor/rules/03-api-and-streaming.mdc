@@ -5,7 +5,8 @@ alwaysApply: true
 # API Endpoints & Streaming
 
 ## Routing Structure
-`main.py` is a thin shim — actual FastAPI app is created in `app/asgi.py`, which sets up CORS, middleware, and mounts routers. Most routers come from `app/endpoints/__init__.py`, but some are imported directly in `app/asgi.py`: **approval, questions, meetings, conversations, artifacts, knowledge_bases**.
+`main.py` is a thin shim — actual FastAPI app is created in `app/asgi.py`, which sets up CORS, middleware, the
+`ApiError` handler (`app/api_errors.py`), and mounts routers. Most routers come from `app/endpoints/__init__.py`, but some are imported directly in `app/asgi.py`: **approval, questions, meetings, conversations, artifacts, knowledge_bases**.
 
 ### Endpoint Files
 ```
@@ -39,7 +40,9 @@ app/endpoints/
   usage.py               # Admin LLM usage summary endpoints
   brand_profile.py       # Tenant brand profile CRUD/regeneration
   tenant_settings.py     # Tenant-level brand asset settings
-  skills.py              # Skill catalog + agent skill assignment
+  skills.py              # Skill catalog + agent skill assignment (on the Endpoint Standard)
+  resource_models.py     # CatalogResourceBase / ResourceAgentRef shared response fields
+  agent_assignment_routes.py # agent_assignment_router: GET/PUT/DELETE /agents/{agent_id}/<type>
   artifact_types.py      # Artifact type catalog + agent artifact assignment
   artifact_action_routes.py # Specialized artifact action routes (automation, podcast_episode)
   _artifact_automation.py   # Private helper for /artifacts/{id}/automation endpoints
@@ -52,6 +55,85 @@ app/endpoints/
   shared.py              # Shared helpers (get_agent_by_id, etc.)
   request_context.py     # Request context middleware
 ```
+
+## Endpoint Standard (binding)
+
+These rules govern every agent resource type: skills, tools, artifact types, knowledge bases, prompt blocks,
+guardrails, mention types, MCP servers, and agents/sub-agents. New and changed routes follow them; existing routers
+move to them one type per core + SPA PR pair (skills first). Pre-launch policy: no compatibility aliases.
+
+### Paths
+- One plural, kebab-case collection per type at the root: `/skills`, `/tools`, `/artifact-types`, `/knowledge-bases`,
+  `/prompt-blocks`, `/guardrails`, `/mention-types`, `/mcp-servers`, `/agents`. Do not add routes under `/agent/...`
+  (singular), `/tenant/guardrails`, `/artifact-type-catalog`, `/artifacts/types`, or `/agent/tools/catalog`; those
+  retire as their type migrates.
+- The path identifier is the resource's canonical `id`: the row id for database rows (UUIDs for catalog rows; agent
+  ids are exact strings because `agents.id` is a string key), the stable slug for code-defined resources (guardrails,
+  bundled prompt blocks). Never `id_or_name`. Find by name with a list filter: `GET /skills?name=brand`.
+- Path parameters are `{agent_id}` and `{<type>_id}` (`{skill_id}`, `{tool_id}`, ...). Never a bare `{id}`.
+
+### Catalog routes (omit only what a type cannot do)
+| Route | Meaning |
+|---|---|
+| `GET /<type>` | List of typed summaries. Filters: `include_unavailable` (the only name for "include paused"), `name`. |
+| `GET /<type>/{<type>_id}` | Typed detail. |
+| `POST /<type>` | Create (201). Optional `agent_ids` assigns in the same transaction; an unknown agent writes nothing. |
+| `PATCH /<type>/{<type>_id}` | Partial update; `expected_revision` where the type is revisioned. Catalog availability is the `available: bool` field here, not a separate route. System resources accept only `available`; any other field returns 409. |
+| `DELETE /<type>/{<type>_id}` | Delete (204). Archive/restore is internal, not an API concept. |
+| `POST /<type>/{<type>_id}/<action>` | Non-CRUD actions (`test`, `discover`), kebab-case verbs. |
+| `POST /<type>/preview` | Parse an upload without saving it. |
+
+Sub-resource content stays nested and typed: `/skills/{skill_id}/files/{file_path}`,
+`/knowledge-bases/{kb_id}/documents`.
+
+### Agent assignment (one model for every type)
+| Route | Meaning |
+|---|---|
+| `GET /agents/{agent_id}/<type>` | What is assigned: the catalog summary model (plus an `assignment` object once assignments carry data). |
+| `PUT /agents/{agent_id}/<type>/{<type>_id}` | Assign, idempotent; returns the summary. The optional body is the assignment config (tool approval/config, guardrail instance config). |
+| `DELETE /agents/{agent_id}/<type>/{<type>_id}` | Unassign, idempotent: 204 even when it was not assigned. |
+
+- Build these with `agent_assignment_router(AgentAssignmentSpec(...))` (`app/endpoints/agent_assignment_routes.py`);
+  it authorizes before loading the agent and hands the type's callables the loaded agent.
+- An assignment is present or absent. No "disable registration" toggles (`.../enabled`). The database may remember
+  that a user removed a system default so upgrades do not re-add it; that is storage, not API.
+- These routes are the only way to change assignments after creation; no `*_ids` full-replace lists on agent
+  updates. One exception: prompt blocks are ordered per agent, so `PUT /agents/{agent_id}/prompt-blocks` takes the
+  whole ordered list with `expected_revision`.
+- Sub-agents are another type: `PUT` / `DELETE /agents/{agent_id}/sub-agents/{sub_agent_id}`.
+
+### Agents
+- `/agents` holds every agent, root and sub-agent: `GET`, `POST`, `GET` / `PATCH` / `DELETE /agents/{agent_id}`.
+  Configuration is part of the detail model; there is no separate `/config` resource.
+- `POST /agents` accepts optional per-type lists (`tool_ids`, `skill_ids`, `artifact_type_ids`,
+  `knowledge_base_ids`, `guardrail_ids`, `prompt_block_ids`, `mention_type_ids`, `parent_ids`). An omitted list
+  gets the core new-agent template; an explicit list, including `[]`, is used exactly.
+- `GET /agents/new-agent-template` returns the read-only core template so clients can preselect.
+
+### Response models
+- Every route declares `response_model` (or `response_class=Response` for 204). No raw dicts.
+- Catalog models subclass `CatalogResourceBase` (`app/endpoints/resource_models.py`), which carries the shared
+  fields with one name and one meaning each: `id`, `name`, `description`, `source` (`system` | `custom`; tools may
+  add a separate `kind`), `available`, `editable`, `default_for_new_agent`, `agents: [{id, name}]`
+  (`ResourceAgentRef`), `created_at`, `updated_at`. Types with revisions or creation scopes add `revision` and
+  `owner_scope` under those names. Never `origin`, `is_enabled`, `available_in_catalog`, `registered_to_agent`, or
+  `enabled` meaning availability.
+- Writes return the updated resource model, never `MessageResponse`. `DELETE` returns 204 with no body.
+
+### Errors
+- One error body: `{"code": "<stable_snake_case>", "message": "<sentence>", "details": {...} | null}`. Raise
+  `ApiError(status_code, code, message, details=None)` from `app/api_errors.py`; the one handler is registered in
+  `app/asgi.py`. A bare `FastAPI()` built in a test registers it with
+  `app.add_exception_handler(ApiError, api_error_handler)`. Declare the statuses a route raises with
+  `responses=api_error_responses(...)` so the OpenAPI schema carries `ApiErrorBody`.
+- Codes are stable contract values clients branch on: `permission_denied`, `<type>_not_found`, `agent_not_found`,
+  `<type>_not_editable`, `<type>_revision_conflict` (with `details.current_revision`), `<type>_name_taken`, ...
+  Change a code only together with every client.
+- Check order in every handler: **authenticate → authorize → load (404) → state conflict (409) → validate (422)**.
+  Authorizing before loading means unauthorized callers cannot probe for existence.
+- Request-model validation failures (Pydantic 422) keep FastAPI's `{"detail": [...]}` shape for now. Routers not
+  yet migrated keep `HTTPException` (rendered by the `AGENTFLOW_STRUCTURED_ERRORS` envelope below) until their
+  type's PR; that transitional gap is expected.
 
 ## URL Patterns
 
@@ -68,6 +150,8 @@ Every customer-facing route lives under **`/api/v1`**. Legacy prefixes (`/agent/
 - **Prompts**: `/api/v1/agent/{agent_id}/prompts/*`, `/api/v1/prompt-blocks/*`
 - **Capabilities**: `/api/v1/agent/{agent_id}/capability/*`
 - **Manifest**: `/api/v1/agents/{name}/manifest`
+- **Skills** (Endpoint Standard): `/api/v1/skills`, `/api/v1/skills/{skill_id}`,
+  `/api/v1/skills/{skill_id}/files/{file_path}`, `/api/v1/skills/preview`, `/api/v1/agents/{agent_id}/skills[/{skill_id}]`
 - **Service routes**: `/api/v1/{admin/budget,admin/usage,approvals,attachments,activity,batches,brand-profile,cancel,conversations,documents,files,knowledge-bases,llm,memory,questions,s3,settings,skills,tasks,tenant,artifacts,artifact-types}/*`
 
 **Machine/third-party (fixed paths, NOT under `/api/v1`):**
@@ -124,12 +208,14 @@ Every customer-facing route lives under **`/api/v1`**. Legacy prefixes (`/agent/
 
 ## Models & Validation
 - Pydantic models for all request/response validation
-- Consistent parameter names: `agent_id`, `tool_name`, `subagent_id`, `kb_id`, `call_id`
+- Path parameter names follow the Endpoint Standard (`agent_id`, `<type>_id`); other names in use: `tool_name`,
+  `call_id`
 - OpenAPI docs at `/docs` (Swagger) and `/redoc` are public by default only in dev/test/local-style environments;
   `AGENTFLOW_ENABLE_PUBLIC_DOCS` overrides that default.
-- `AGENTFLOW_STRUCTURED_ERRORS` enables stable API error fields (`code`, `message`, `request_id`, optional
-  `details` / `retry_after_seconds`) while retaining FastAPI's historical `detail`; outside dev/test/local-style
-  environments this is enabled by default.
+- `AGENTFLOW_STRUCTURED_ERRORS` enables stable error fields (`code`, `message`, `request_id`, optional
+  `details` / `retry_after_seconds`) on `HTTPException` responses while retaining FastAPI's historical `detail`;
+  outside dev/test/local-style environments this is enabled by default. `ApiError` responses always use the
+  Endpoint Standard body regardless of this setting.
 - `AGENTFLOW_MAX_REQUEST_BODY_BYTES` caps HTTP bodies before endpoint parsing (default 104 MiB, `0` disables);
   invalid or negative values fail at startup, and oversized bodies return `413` with `code="request_too_large"`.
 - `app/asgi.py` attaches CORS headers to exception responses so browser clients can read structured error bodies
@@ -155,8 +241,9 @@ Every customer-facing route lives under **`/api/v1`**. Legacy prefixes (`/agent/
   URLs with the shared SSRF guard, and can trigger brand-skill re-rendering / website autofill.
 - `/api/v1/tenant/agents/{id}/display-name` writes require `agentflow:agent-identity:write` or tenant-admin
   authority. Display-name reads retain their authenticated-user behavior.
-- The managed `brand` skill is edited through the brand profile and brand-assets APIs; direct skill CRUD for
-  `brand` returns `409`.
+- The managed `brand` skill is edited through the brand profile and brand-assets APIs; direct skill `PATCH` /
+  `DELETE` of `brand` returns `409` `skill_not_editable` (only `available` may change), and creating a skill named
+  `brand` returns `409` `skill_name_taken`.
 
 ## Batch APIs
 - `/api/v1/batches/*` accepts the `CompletionRequest` model (`framework/batch/models.py`) which carries
@@ -283,9 +370,9 @@ Every customer-facing route lives under **`/api/v1`**. Legacy prefixes (`/agent/
   and delete via `invalidate_tenant_cache`.
 - `/api/v1/llm/config/model-options` and `/api/v1/llm/config/test-key` cover BYO LLM model discovery and key
   validation; external API key entries do not appear in BYO model option responses.
-- Tenant-admin scope errors across `/api/v1/llm/*`, `/api/v1/admin/*`,
-  `/api/v1/agents/{id}/skills`, and `/api/v1/agents/{id}/artifact-types` use the
-  consistent detail string `"Tenant admin permission required"`. User and machine
+- Tenant-admin scope errors across `/api/v1/llm/*`, `/api/v1/admin/*`, and
+  `/api/v1/agents/{id}/artifact-types` use the consistent detail string
+  `"Tenant admin permission required"`; skill routes return `ApiError` `permission_denied`. User and machine
   principals must carry the signed `agentflow:admin` permission; the gate performs
   no request-time integrator control-plane lookup.
 

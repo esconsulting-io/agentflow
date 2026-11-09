@@ -1,6 +1,6 @@
 """Requirement edits, files, revision and consumer grants commit or roll back together.
 
-The real PUT path must return 409 without persisting a partial skill definition
+The real PATCH path must return 409 without persisting a partial skill definition
 when a required tool is unavailable. After activation the same request succeeds;
 a later same-value request also repairs a missing managed assignment.
 """
@@ -188,9 +188,13 @@ async def test_requirement_conflict_rolls_back_skill_files_and_agents_then_retry
                 "delete_files": ["old.md"],
                 "expected_revision": initial.revision,
             }
-            first = await client.put(f"/api/v1/skills/{skill_id}", json=payload)
+            first = await client.patch(f"/api/v1/skills/{skill_id}", json=payload)
             assert first.status_code == 409
-            assert first.json() == {"detail": f"Required tools are missing or disabled: {tool_name}"}
+            assert first.json() == {
+                "code": "required_tool_conflict",
+                "message": f"Required tools are missing or disabled: {tool_name}",
+                "details": None,
+            }
             persisted = await get_skill(db, skill_id, include_disabled=True)
             assert persisted.required_tools == frozenset()
             assert persisted.body == "# Instructions"
@@ -204,7 +208,7 @@ async def test_requirement_conflict_rolls_back_skill_files_and_agents_then_retry
                 ).all() == [("old.md", "original support file")]
             assert await _agent_tool_names(db, agent_id) == names
             await _set_tool_active(db, tool_id, True)
-            retry = await client.put(f"/api/v1/skills/{skill_id}", json=payload)
+            retry = await client.patch(f"/api/v1/skills/{skill_id}", json=payload)
             assert retry.status_code == 200
             assert retry.json()["required_tools"] == [tool_name]
             persisted = await get_skill(db, skill_id, include_disabled=True)
@@ -223,7 +227,7 @@ async def test_requirement_conflict_rolls_back_skill_files_and_agents_then_retry
                 )
                 await session.commit()
             assert tool_name not in await _agent_tool_names(db, agent_id)
-            repair = await client.put(f"/api/v1/skills/{skill_id}", json={"required_tools": [tool_name]})
+            repair = await client.patch(f"/api/v1/skills/{skill_id}", json={"required_tools": [tool_name]})
             assert repair.status_code == 200
         converged = await _agent_tool_names(db, agent_id)
         assert tool_name in converged

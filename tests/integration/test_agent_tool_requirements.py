@@ -420,6 +420,7 @@ async def test_artifact_archive_restore_converges_shared_owners_and_rolls_back_m
     from fastapi import FastAPI
     from httpx import ASGITransport, AsyncClient
 
+    from app.api_errors import ApiError, api_error_handler
     from app.endpoints import artifact_types
     from app.middleware.auth0_middleware import get_current_user
     from tests.fixtures.principals import authenticated_principal_fixture
@@ -429,6 +430,7 @@ async def test_artifact_archive_restore_converges_shared_owners_and_rolls_back_m
         user_id="dev|local-dev-user", email="admin@example.com", tenant_name=os.environ["TENANT"]
     )
     app = FastAPI()
+    app.add_exception_handler(ApiError, api_error_handler)
     app.include_router(artifact_types.router, prefix="/api/v1")
     app.dependency_overrides[get_current_user] = lambda: principal
 
@@ -486,7 +488,11 @@ async def test_artifact_archive_restore_converges_shared_owners_and_rolls_back_m
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             response = await client.post(f"/api/v1/artifact-types/{artifact_id}/restore")
         assert response.status_code == 409
-        assert response.json() == {"detail": "Required tools are missing or disabled: load_artifact_spec"}
+        assert response.json() == {
+            "code": "required_tool_conflict",
+            "message": "Required tools are missing or disabled: load_artifact_spec",
+            "details": None,
+        }
         async with db.async_session_factory() as session:
             assert (
                 await session.scalar(
@@ -631,7 +637,11 @@ async def test_catalog_pause_preserves_choices_and_releases_only_last_managed_ow
     ids = [uuid4(), uuid4()]
     table = "skills" if kind == "skill" else "artifacts"
     tool = "search_web" if kind == "skill" else "load_artifact_spec"
-    toggle = db.set_db_skill_available if kind == "skill" else db.set_db_artifact_available
+    toggle = (
+        (lambda resource_id, available: db.update_db_skill(resource_id, available=available))
+        if kind == "skill"
+        else db.set_db_artifact_available
+    )
     assign = db.assign_skill if kind == "skill" else db.assign_artifact
     get = db.get_skills if kind == "skill" else db.get_artifacts
     try:
@@ -1133,7 +1143,8 @@ async def test_assigned_skill_refresh_retains_paused_roots_and_never_revives_rem
     from fastapi import FastAPI
     from httpx import ASGITransport, AsyncClient
 
-    from app.endpoints import skills
+    from app.api_errors import ApiError, api_error_handler
+    from app.endpoints import agent_assignment_routes, skills
     from app.middleware.auth0_middleware import get_current_user
     from config.settings import settings
     from tests.fixtures.principals import authenticated_principal_fixture
@@ -1144,7 +1155,7 @@ async def test_assigned_skill_refresh_retains_paused_roots_and_never_revives_rem
         name=root, description="paused registration", body="", required_tools=["search_web"], created_by_user_id=None
     )
     await db.assign_skill(root, skill["id"])
-    await db.set_db_skill_available(skill["id"], False)
+    await db.update_db_skill(skill["id"], available=False)
     admin = authenticated_principal_fixture(
         user_id="dev|local-dev-user", tenant_name=os.environ["TENANT"], token_scopes=("agentflow:admin",)
     )
@@ -1155,8 +1166,9 @@ async def test_assigned_skill_refresh_retains_paused_roots_and_never_revives_rem
         return db
 
     monkeypatch.setattr(skills, "get_database", database)
-    monkeypatch.setattr("framework.services.agent_catalog_service.get_database", database)
+    monkeypatch.setattr(agent_assignment_routes, "get_database", database)
     app = FastAPI()
+    app.add_exception_handler(ApiError, api_error_handler)
     app.include_router(skills.router, prefix="/api/v1")
     app.dependency_overrides[get_current_user] = lambda: admin
     path = f"/api/v1/agents/{root}/skills"
@@ -1164,21 +1176,16 @@ async def test_assigned_skill_refresh_retains_paused_roots_and_never_revives_rem
         assert (await client.get(path)).json() == []
         paused = await client.get(path, params={"include_unavailable": "true"})
         assert paused.status_code == 200
-        assert [(row["id"], row["registered_to_agent"], row["available_in_catalog"]) for row in paused.json()] == [
-            (skill["id"], True, False)
-        ]
+        assert [(row["id"], row["available"]) for row in paused.json()] == [(skill["id"], False)]
         assert "search_web" not in await assignments(db, root)
         app.dependency_overrides[get_current_user] = lambda: ordinary
         assert (await client.get(path, params={"include_unavailable": "true"})).status_code == 403
         app.dependency_overrides[get_current_user] = lambda: admin
         await db.unassign_skill(root, skill["id"])
         for available in (False, True):
-            await db.set_db_skill_available(skill["id"], available)
+            await db.update_db_skill(skill["id"], available=available)
             assert (await client.get(path)).json() == []
             assert (await client.get(path, params={"include_unavailable": "true"})).json() == []
-            historical = await client.get(path, params={"include_disabled": "true"})
-            assert historical.status_code == 200
-            assert [(row["id"], row["registered_to_agent"]) for row in historical.json()] == [(skill["id"], False)]
         assert await db.get_skills(root) == []
         assert "search_web" not in await assignments(db, root)
 

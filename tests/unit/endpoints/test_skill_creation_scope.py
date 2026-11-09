@@ -15,28 +15,25 @@ from tests.fixtures.skills import build_skill
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
-def _detail_response(skill: Skill) -> skills.SkillDetailResponse:
-    return skills.SkillDetailResponse(
+def _detail_response(skill: Skill) -> skills.SkillDetail:
+    return skills.SkillDetail(
         id=skill.id,
         name=skill.name,
         description=skill.description,
-        tags=[],
-        required_tools=[],
-        required_skills=[],
-        required_artifacts=[],
+        source="custom",
         available=True,
-        available_in_catalog=True,
-        registered_to_agent=None,
-        origin="custom",
         editable=True,
-        managed=False,
-        created_by_user_id=None,
+        default_for_new_agent=False,
+        agents=[],
         created_at=None,
         updated_at=None,
         revision=1,
         owner_scope=None,
-        agents=[],
-        default_for_new_agent=False,
+        tags=[],
+        required_tools=[],
+        required_skills=[],
+        required_artifacts=[],
+        managed=False,
         body=skill.require_body(),
         frontmatter={},
         files=[],
@@ -66,8 +63,7 @@ async def test_chat_skill_creation_forwards_verified_scope_to_atomic_storage(mon
     monkeypatch.setattr(skills, "resolve_admin_scope_selection", selection, raising=False)
     monkeypatch.setattr(skills, "_require_skill_write", AsyncMock())
     monkeypatch.setattr(skills, "get_database", AsyncMock(return_value=db))
-    monkeypatch.setattr(skills, "get_skill", AsyncMock(side_effect=[None, created]))
-    monkeypatch.setattr(skills, "_load_skill_detail", AsyncMock(return_value=_detail_response(created)))
+    monkeypatch.setattr(skills, "_written_skill_detail", AsyncMock(return_value=_detail_response(created)))
     monkeypatch.setattr(skills, "record_audit_event", AsyncMock())
     monkeypatch.setattr(skills, "invalidate_tenant_prompt_block_cache", lambda _tenant: None)
     app = FastAPI()
@@ -80,7 +76,7 @@ async def test_chat_skill_creation_forwards_verified_scope_to_atomic_storage(mon
             json={"name": created.name, "description": created.description, "body": created.body},
         )
     assert response.json()["id"] == created.id
-    assert response.status_code == 200
+    assert response.status_code == 201
     selection.assert_awaited_once()
     assert selection.await_args.args[0].headers["x-agentflow-scope-id"] == leaf.scope_id
     assert selection.await_args.args[1] == principal
@@ -99,7 +95,7 @@ async def test_rejected_scope_never_creates_a_tenant_skill(monkeypatch):
     )
     with pytest.raises(HTTPException) as denied:
         await skills.create_skill(
-            skills.SkillDraftContent(name="studio-summary", description="Summarize supplied notes"),
+            skills.SkillCreateRequest(name="studio-summary", description="Summarize supplied notes"),
             authenticated_principal_fixture(user_id="admin@example.com", tenant_name="studio"),
             http_request=Request({"type": "http", "headers": [(b"x-agentflow-scope-id", b"unauthorized")]}),
         )

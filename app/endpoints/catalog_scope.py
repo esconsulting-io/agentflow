@@ -3,8 +3,9 @@
 from collections.abc import AsyncIterator
 from typing import Annotated
 
-from fastapi import Depends, HTTPException, Request
+from fastapi import Depends, Request, status
 
+from app.api_errors import ApiError
 from app.endpoints.scope_selection import principal_with_verified_scope, resolve_verified_scope_selection
 from app.middleware.auth0_middleware import (
     RUNTIME_SESSION_TOKEN_USE,
@@ -57,6 +58,6 @@ async def catalog_write_error_boundary() -> AsyncIterator[None]:
     try:
         yield
     except CatalogOwnershipError as exc:
-        raise HTTPException(status_code=exc.status, detail={"code": exc.code, "message": str(exc)}) from exc
+        raise ApiError(exc.status, exc.code, str(exc)) from exc
     except RequiredToolError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise ApiError(status.HTTP_409_CONFLICT, "required_tool_conflict", str(exc)) from exc

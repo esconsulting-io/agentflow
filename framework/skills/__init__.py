@@ -7,6 +7,7 @@ from framework.skills.skill import (
     SkillFileNotFoundError as SkillFileNotFoundError,
     filter_skills_for_runtime as filter_skills_for_runtime,
     get_skill as get_skill,
+    get_skill_by_id as get_skill_by_id,
     list_skill_file_entries as list_skill_file_entries,
     list_skills as list_skills,
 )

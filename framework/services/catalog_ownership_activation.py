@@ -28,12 +28,12 @@ Digest = Annotated[str, StringConstraints(strict=True, pattern=r"^[0-9a-f]{64}$"
 
 
 class CatalogOwnershipError(RuntimeError):
-    code = "CATALOG_OWNERSHIP_ACTIVATION_UNAVAILABLE"
+    code = "catalog_ownership_activation_unavailable"
     status = 503
 
 
 class CatalogOwnershipInactive(CatalogOwnershipError):
-    code = "CATALOG_OWNERSHIP_INACTIVE"
+    code = "catalog_ownership_inactive"
     status = 409
 
     def __init__(self):

@@ -204,3 +204,23 @@ def test_skill_update_delete_files_rejects_duplicate_paths() -> None:
 def test_skill_update_rejects_same_file_upsert_and_delete() -> None:
     with pytest.raises(ValidationError):
         SkillUpdateRequest(files={"references/guide.md": "new"}, delete_files=["references/guide.md"])
+
+
+def test_skill_update_rejects_noops() -> None:
+    for noop in ({"expected_revision": 3}, {"files": {}, "delete_files": []}):
+        with pytest.raises(ValidationError, match="At least one skill field change"):
+            SkillUpdateRequest(**noop)
+
+
+def test_skill_files_reject_non_relative_support_paths() -> None:
+    for path in ("../secret.md", "references/SKILL.md"):
+        with pytest.raises(ValidationError):
+            SkillDraftContent(name="custom-skill", description="Custom skill", files={path: "nope"})
+
+
+def test_skill_required_tools_reject_malformed_lists() -> None:
+    for value in (["has space"], ["dup", "dup"], [f"tool_{i}" for i in range(21)]):
+        with pytest.raises(ValidationError):
+            SkillDraftContent(name="custom-skill", description="Custom skill", required_tools=value)
+        with pytest.raises(ValidationError):
+            SkillUpdateRequest(required_tools=value)

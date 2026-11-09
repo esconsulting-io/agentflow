@@ -470,10 +470,11 @@ skills/_template/
 ```
 Registry: `framework/skills/`
 
-`app/endpoints/skills.py` exposes the skill catalog under `/api/v1/skills`. Catalog and per-agent list responses
-batch support-file metadata (path + byte size) through `list_skill_file_entries(db, skill_ids)`, while single-skill
-detail responses use `skill.list_file_entries(db)`. `GET /skills/{id_or_name}/content?file_path=...` returns the
-SKILL.md body or one named support file (404 on unknown path).
+`app/endpoints/skills.py` exposes the skill catalog under `/api/v1/skills` on the Endpoint Standard
+(`03-api-and-streaming`). `GET /skills?include_files=true` batches support-file metadata (path + byte size) through
+`list_skill_file_entries(db, skill_ids)`, the detail (`GET /skills/{skill_id}`) carries the body, frontmatter, and
+file listing via `skill.list_file_entries(db)`, and `GET /skills/{skill_id}/files/{file_path}` returns one support
+file (404 `skill_file_not_found` on an unknown path).
 
 Skill folders are canonical like prompts. Static skills use `SKILL.md`; templated tenant skills use `SKILL.md.j2`
 and optional `.md.j2` support files. `framework/skills/defaults.py` strips `.j2` from rendered support-file paths,
@@ -481,8 +482,9 @@ sets `is_templated=True`, and allows only `description`, `agents`, `tags`, `enab
 `required_artifacts`, and `required_skills` runtime frontmatter. Tags are kebab-case labels
 stored in the `skills.tags` JSONB column for catalog filtering/grouping.
 
-`app/endpoints/skills.py` exposes the DB-backed skill catalog plus per-agent attach/detach through `agent_skills`;
-list/detail payloads include an `agents` array. The `load_skill` tool is globally registered, but at runtime it
+`app/endpoints/skills.py` exposes the DB-backed skill catalog plus per-agent assign/unassign
+(`PUT` / `DELETE /agents/{agent_id}/skills/{skill_id}`) through `agent_skills`; list/detail payloads include an
+`agents` array of `{id, name}`. The `load_skill` tool is globally registered, but at runtime it
 requires an agent execution context and only loads skills from that agent's assigned catalog, matching the exact
 skill name exposed in `<available_skills>`.
 

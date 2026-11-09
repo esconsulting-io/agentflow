@@ -11,6 +11,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from app.api_errors import ApiError, api_error_handler
 from app.endpoints import (
     admin_router,
     admin_scopes_router,
@@ -78,7 +79,7 @@ from app.middleware.public_routes import public_docs_enabled as public_api_docs_
 from app.middleware.rate_limit import HeavyRouteRateLimitMiddleware
 from app.middleware.request_size_limit import RequestSizeLimitMiddleware, get_max_request_body_bytes
 from app.middleware.tracing_middleware import TracingMiddleware
-from app.schemas.errors import ApiError
+from app.schemas.errors import ApiErrorEnvelope
 from app.schemas.system import HealthResponse, ReadinessResponse, RootResponse
 from config.settings import local_development_features_enabled
 from framework.agents.registry_errors import AgentRegistryUnavailable
@@ -255,7 +256,7 @@ def _api_error_content(
 
     resolved_message = message or _message_from_detail(detail)
     resolved_code = code or _default_error_code(status_code)
-    api_error = ApiError(
+    api_error = ApiErrorEnvelope(
         code=resolved_code,
         message=resolved_message,
         request_id=_current_request_id(request),
@@ -268,6 +269,9 @@ def _api_error_content(
     # to the stable AgentFlow error fields above.
     content.setdefault("detail", detail)
     return jsonable_encoder(content)
+
+
+app.add_exception_handler(ApiError, api_error_handler)
 
 
 @app.exception_handler(HTTPException)

@@ -8,6 +8,7 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 from sqlalchemy import text
 
+from app.api_errors import ApiError, api_error_handler
 from app.endpoints import (
     agent_guardrails,
     artifact_types,
@@ -79,6 +80,7 @@ async def test_assigned_resource_reads_preserve_admin_agent_access(
 
     monkeypatch.setattr(AgentFactory, "create_from_db", forbidden)
     app = FastAPI()
+    app.add_exception_handler(ApiError, api_error_handler)
     # Match the application's static conversation prefix before /agent/{id}.
     app.include_router(conversations.agent_conversations_router, prefix="/api/v1")
     app.include_router(conversations.router, prefix="/api/v1")
@@ -110,7 +112,15 @@ async def test_assigned_resource_reads_preserve_admin_agent_access(
                 for path in paths:
                     private = await client.get(path)
                     assert private.status_code == 403, private.text
-                    assert private.json() == {"detail": "Tenant admin permission required for this agent."}
+                    assert private.json() == (
+                        {
+                            "code": "permission_denied",
+                            "message": "Tenant admin permission required for this agent.",
+                            "details": None,
+                        }
+                        if path.endswith("/skills")
+                        else {"detail": "Tenant admin permission required for this agent."}
+                    )
     finally:
         current_auth_principal.reset(token)
     db = await get_database()

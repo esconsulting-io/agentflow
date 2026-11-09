@@ -15,15 +15,15 @@ from tests.utils.postgresql_helpers import make_postgresql_db
 
 
 class _FakeExecuteResult:
-    def __init__(self, rows: list[tuple[str, str]]) -> None:
+    def __init__(self, rows: list[tuple[str, str, str]]) -> None:
         self._rows = rows
 
-    def all(self) -> list[tuple[str, str]]:
+    def all(self) -> list[tuple[str, str, str]]:
         return list(self._rows)
 
 
 class _FakeSession:
-    def __init__(self, captured: dict[str, object], rows: list[tuple[str, str]]) -> None:
+    def __init__(self, captured: dict[str, object], rows: list[tuple[str, str, str]]) -> None:
         self._captured = captured
         self._rows = rows
 
@@ -40,7 +40,7 @@ class _FakeSession:
 
 
 class _FakeSessionFactory:
-    def __init__(self, captured: dict[str, object], rows: list[tuple[str, str]]) -> None:
+    def __init__(self, captured: dict[str, object], rows: list[tuple[str, str, str]]) -> None:
         self._captured = captured
         self._rows = rows
 
@@ -74,7 +74,7 @@ async def test_keys_every_input_id_even_when_unbound() -> None:
     db = make_postgresql_db()
     db._async_session_factory = _FakeSessionFactory(
         captured,
-        rows=[("11111111-2222-3333-4444-555555555555", "AccountAgent")],
+        rows=[("11111111-2222-3333-4444-555555555555", "agent-1", "AccountAgent")],
     )
 
     result = await db._get_agent_names_by_resource(
@@ -131,7 +131,7 @@ async def test_public_wrappers_target_the_right_junctions() -> None:
     ``agent_skills`` or vice versa."""
     cases = [
         ("get_agent_names_by_kb", "agent_knowledge_bases", "knowledge_base_id"),
-        ("get_agent_names_by_skill", "agent_skills", "skill_id"),
+        ("get_agent_refs_by_skill", "agent_skills", "skill_id"),
         ("get_agent_names_by_artifact", "agent_artifacts", "artifact_id"),
     ]
     for method_name, expected_table, expected_col in cases:

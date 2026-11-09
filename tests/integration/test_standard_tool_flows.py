@@ -1051,11 +1051,11 @@ async def test_implicit_sdk_tools_follow_playbook_pause_delete_and_restoration(
             required_tools=planning["required_tools"],
             is_system_skill=planning["is_system_skill"],
         )
-        await db.set_db_skill_available(planning["id"], planning["enabled"])
+        await db.update_db_skill(planning["id"], available=planning["enabled"])
 
     try:
         if mutation == "pause":
-            await db.set_db_skill_available(planning["id"], False)
+            await db.update_db_skill(planning["id"], available=False)
         else:
             assert await db.delete_db_skill(planning["id"])
         metadata = await runtime_resource_catalog(db=db, agent_id=agent._db_agent_id, omit_unavailable_producers=True)

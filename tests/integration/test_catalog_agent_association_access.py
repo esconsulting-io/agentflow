@@ -31,6 +31,11 @@ from tests.fixtures.principals import authenticated_principal_fixture
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 
+def _agent_names(row: dict) -> list[str]:
+    """Skills list agents as ``{id, name}`` refs; the other catalogs still list agent names."""
+    return [agent if isinstance(agent, str) else agent["name"] for agent in row["agents"]]
+
+
 @pytest.mark.parametrize("kind", ["skill", "artifact_type", "knowledge_base"])
 @pytest.mark.parametrize("caller", ["user", "admin", "runtime-admin"])
 async def test_catalog_associations_filter_private_agents_without_roundtrip_growth(
@@ -166,7 +171,7 @@ async def test_catalog_associations_filter_private_agents_without_roundtrip_grow
                         for row in rows:
                             index = index_by_id[row["id"]]
                             expected = public_names + ([private_names[index]] if caller == "admin" else [])
-                            assert row["agents"] == sorted(expected), (path, caller, row["agents"])
+                            assert _agent_names(row) == sorted(expected), (path, caller, row["agents"])
                         assert len([sql for sql in statements if " j JOIN agents a " in sql]) == 1
                         assert all(sql.lstrip().upper().startswith(("SELECT", "WITH")) for sql in statements), (
                             statements
@@ -185,12 +190,12 @@ async def test_catalog_associations_filter_private_agents_without_roundtrip_grow
                     assert downgraded.status_code == 200
                     downgraded_rows = [row for row in downgraded.json() if row["id"] in index_by_id]
                     assert len(downgraded_rows) == 25
-                    assert all(row["agents"] == sorted(public_names) for row in downgraded_rows)
+                    assert all(_agent_names(row) == sorted(public_names) for row in downgraded_rows)
                     principal = principal.model_copy(update={"token_scopes": ("agentflow:admin",)})
                     restored = await client.get(f"/api/v1/{paths[kind]}")
                     assert restored.status_code == 200
                     assert all(
-                        row["agents"] == sorted([*public_names, private_names[index_by_id[row["id"]]]])
+                        _agent_names(row) == sorted([*public_names, private_names[index_by_id[row["id"]]]])
                         for row in restored.json()
                         if row["id"] in index_by_id
                     )

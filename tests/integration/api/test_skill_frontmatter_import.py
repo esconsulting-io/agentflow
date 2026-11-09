@@ -33,7 +33,7 @@ async def test_import_create_reload_and_edit_preserve_frontmatter() -> None:
     try:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             preview = await client.post(
-                "/api/v1/skills/import-preview",
+                "/api/v1/skills/preview",
                 json={
                     "files": {
                         "SKILL.md": f"""---
@@ -66,14 +66,14 @@ Instructions only.
             db = await get_database()
             assert await get_skill(db, name) is None
             created = await client.post("/api/v1/skills", json=draft)
-            assert created.status_code == 200, created.text
+            assert created.status_code == 201, created.text
             skill_id = created.json()["id"]
             reloaded = await client.get(f"/api/v1/skills/{skill_id}")
             assert reloaded.status_code == 200, reloaded.text
             assert reloaded.json()["frontmatter"] == draft["frontmatter"]
             assert reloaded.json()["required_tools"] == ["load_skill"]
             assert reloaded.json()["body"] == "Instructions only."
-            edited = await client.put(
+            edited = await client.patch(
                 f"/api/v1/skills/{skill_id}",
                 json={"body": "Revised instructions.", "expected_revision": reloaded.json()["revision"]},
             )
@@ -85,7 +85,7 @@ Instructions only.
             assert skill.required_tools == frozenset({"load_skill"})
             assert not skill.is_available_for_runtime(frozenset({"Read", "Bash"}))
             assert skill.is_available_for_runtime(frozenset({"load_skill"}))
-            metadata_edit = await client.put(
+            metadata_edit = await client.patch(
                 f"/api/v1/skills/{skill_id}",
                 json={"frontmatter": {**draft["frontmatter"], "license": "Apache-2.0"}},
             )

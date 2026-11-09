@@ -90,6 +90,7 @@ async def test_tenant_root_saves_do_not_require_scoped_ownership_activation(
     from fastapi import FastAPI
     from httpx import ASGITransport, AsyncClient
 
+    from app.api_errors import ApiError, api_error_handler
     from app.endpoints import artifact_types, catalog_scope, skills
     from app.middleware.auth0_middleware import get_current_user
     from framework.database.migration_models import ArtifactInstance, ArtifactModel, SkillModel
@@ -108,6 +109,7 @@ async def test_tenant_root_saves_do_not_require_scoped_ownership_activation(
         user_id="scoped-author", tenant_name=processing_tenant, token_scopes=("agentflow:admin",)
     )
     app = FastAPI()
+    app.add_exception_handler(ApiError, api_error_handler)
     app.include_router(skills.router)
     app.include_router(artifact_types.router)
     app.dependency_overrides[get_current_user] = lambda: principal
@@ -121,7 +123,7 @@ async def test_tenant_root_saves_do_not_require_scoped_ownership_activation(
             body.update(name=f"tenant_{uuid4().hex}", label="Tenant brief")
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             response = await client.post("/" + route, json=body)
-            assert response.status_code == 200, response.text
+            assert response.status_code == (201 if route == "skills" else 200), response.text
             resource_id = response.json()["id"]
             detail = await client.get(f"/{route}/{resource_id}")
             assert detail.status_code == 200, detail.text
@@ -286,6 +288,7 @@ async def test_inactive_http_saves_return_exact_denial_without_audit_or_files(
     from fastapi import FastAPI
     from httpx import ASGITransport, AsyncClient
 
+    from app.api_errors import ApiError, api_error_handler
     from app.endpoints import artifact_types, catalog_scope, skills
     from app.middleware.auth0_middleware import get_current_user
     from framework.database.migration_models import CatalogOwnershipActivation
@@ -304,6 +307,7 @@ async def test_inactive_http_saves_return_exact_denial_without_audit_or_files(
         user_id="scoped-author", tenant_name=processing_tenant, token_scopes=("agentflow:admin",)
     )
     app = FastAPI()
+    app.add_exception_handler(ApiError, api_error_handler)
     app.include_router(skills.router)
     app.include_router(artifact_types.router)
     app.dependency_overrides[get_current_user] = lambda: principal
@@ -330,14 +334,13 @@ async def test_inactive_http_saves_return_exact_denial_without_audit_or_files(
             response = await client.post("/" + route, json=body)
         assert response.status_code == (409 if missing_state == "inactive" else 503)
         assert response.json() == {
-            "detail": {
-                "code": "CATALOG_OWNERSHIP_ACTIVATION_UNAVAILABLE"
-                if missing_state != "inactive"
-                else "CATALOG_OWNERSHIP_INACTIVE",
-                "message": "Catalog ownership activation is unavailable."
-                if missing_state != "inactive"
-                else "Scoped resource saving is not activated for this tenant.",
-            }
+            "code": "catalog_ownership_activation_unavailable"
+            if missing_state != "inactive"
+            else "catalog_ownership_inactive",
+            "message": "Catalog ownership activation is unavailable."
+            if missing_state != "inactive"
+            else "Scoped resource saving is not activated for this tenant.",
+            "details": None,
         }
         assert await _snapshot(db) == before
     finally:

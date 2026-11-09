@@ -132,7 +132,7 @@ async def test_catalog_metadata_uses_one_read_lease_and_preserves_rows(monkeypat
         assert db.engine is not None
         engine = db.engine.sync_engine
         module, symbol = {
-            "skills": (skills, "_skill_fields"),
+            "skills": (skills, "_summary_values"),
             "artifacts": (artifact_types, "_spec_to_dict"),
             "mcp": (mcp, "_server_response"),
             "connections": (mcp, "McpConnectionResponse"),
@@ -151,7 +151,7 @@ async def test_catalog_metadata_uses_one_read_lease_and_preserves_rows(monkeypat
             if kind == "skills":
                 result = [
                     row.model_dump(exclude_unset=True)
-                    for row in await skills.get_skills(include_files=True, current_user=principal)
+                    for row in await skills.list_catalog_skills(include_files=True, current_user=principal)
                 ]
             elif kind == "artifacts":
                 result = await artifact_types.get_artifact_types(current_user=principal)
@@ -170,7 +170,9 @@ async def test_catalog_metadata_uses_one_read_lease_and_preserves_rows(monkeypat
             assert all("body" not in row for row in own)
             if kind == "skills":
                 assert all(row["files"] == [{"path": "references/guide.md", "size": 2}] for row in own)
-            if kind in {"skills", "artifacts"}:
+            if kind == "skills":
+                assert all([agent["name"] for agent in row["agents"]] == [agent_name] for row in own)
+            if kind == "artifacts":
                 assert all(row["agents"] == [agent_name] for row in own)
             if kind == "artifacts":
                 assert "icon, body," not in statements[0]  # No discarded TOAST body transfer.
@@ -244,7 +246,7 @@ async def test_catalog_metadata_uses_one_read_lease_and_preserves_rows(monkeypat
                 result = (
                     [
                         row.model_dump(exclude_unset=True)
-                        for row in await skills.get_skills(include_files=True, current_user=scoped_principal)
+                        for row in await skills.list_catalog_skills(include_files=True, current_user=scoped_principal)
                     ]
                     if kind == "skills"
                     else await artifact_types.get_artifact_types(current_user=scoped_principal)
@@ -312,22 +314,22 @@ async def test_cancelled_catalog_releases_lease_and_next_read_reuses_socket(monk
     async with catalog_fixture(monkeypatch, 1) as (db, ids, body, principal, agent_name):
         acquired = asyncio.Event()
         never = asyncio.Event()
-        original = db.get_agent_names_by_skill
+        original = db.get_agent_refs_by_skill
 
         async def stalled(*args, **kwargs):
             acquired.set()
             await never.wait()
             return await original(*args, **kwargs)
 
-        monkeypatch.setattr(db, "get_agent_names_by_skill", stalled)
-        task = asyncio.create_task(skills.get_skills(current_user=principal))
+        monkeypatch.setattr(db, "get_agent_refs_by_skill", stalled)
+        task = asyncio.create_task(skills.list_catalog_skills(current_user=principal))
         await asyncio.wait_for(acquired.wait(), 5)
         assert db.engine.sync_engine.pool.checkedout() == 1
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
         assert db.engine.sync_engine.pool.checkedout() == 0
-        monkeypatch.setattr(db, "get_agent_names_by_skill", original)
+        monkeypatch.setattr(db, "get_agent_refs_by_skill", original)
         opened = []
 
         def connect(*args):
@@ -335,8 +337,8 @@ async def test_cancelled_catalog_releases_lease_and_next_read_reuses_socket(monk
 
         event.listen(db.engine.sync_engine, "connect", connect)
         try:
-            result = await skills.get_skills(current_user=principal)
-            assert next(row for row in result if row.id == ids[0]).agents == [agent_name]
+            result = await skills.list_catalog_skills(current_user=principal)
+            assert [agent.name for agent in next(row for row in result if row.id == ids[0]).agents] == [agent_name]
             assert opened == []
         finally:
             event.remove(db.engine.sync_engine, "connect", connect)

@@ -74,18 +74,19 @@ def test_core_customer_can_use_assigned_authoring_resources(resource_type, name)
 
 
 async def test_customer_skill_creation_is_denied_before_database_access(monkeypatch):
+    from app.api_errors import ApiError
     from app.endpoints import skills
 
     database = AsyncMock()
     monkeypatch.setattr(skills, "get_database", database)
     principal = authenticated_principal_fixture(user_id="auth0|customer", tenant_name="tenant")
-    with pytest.raises(HTTPException) as denied:
+    with pytest.raises(ApiError) as denied:
         await skills.create_skill(
-            skills.SkillDraftContent(name="customer-skill", description="A skill"),
+            skills.SkillCreateRequest(name="customer-skill", description="A skill"),
             principal,
             http_request=Request({"type": "http", "headers": []}),
         )
-    assert denied.value.status_code == 403
+    assert (denied.value.status_code, denied.value.body.code) == (403, "permission_denied")
     database.assert_not_awaited()
 
 

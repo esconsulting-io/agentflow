@@ -26,6 +26,7 @@
     {"pattern": "^/api/v1/knowledge-bases/[^/]+/sources$", "param": "id", "fixture": "inventory_kb_id"},
     {"pattern": "^/api/v1/(tenant/)?agents?/", "param": "id", "fixture": "agent_id"},
     {"pattern": "^/api/v1/agents/", "param": "name", "fixture": "agent_name"},
+    {"pattern": "^/api/v1/agents/", "param": "agent_id", "fixture": "agent_id"},
     {"pattern": "", "param": "subagent_id", "fixture": "subagent_id"},
     {"pattern": "", "param": "conversation_id", "fixture": "conversation_id"},
     {"pattern": "", "param": "tool_identifier", "fixture": "tool_id"},
@@ -36,7 +37,7 @@
     {"pattern": "", "param": "tenant", "fixture": "tenant"},
     {"pattern": "", "param": "block_id", "fixture": "prompt_block_id"},
     {"pattern": "^/api/v1/prompt-blocks/", "param": "name", "fixture": "prompt_block_name"},
-    {"pattern": "^/api/v1/skills/", "param": "id_or_name", "fixture": "skill_name"},
+    {"pattern": "^/api/v1/skills/", "param": "skill_id", "fixture": "skill_id"},
     {"pattern": "^/api/v1/artifact-types/", "param": "id_or_name", "fixture": "artifact_type_name"},
     {"pattern": "mention", "param": "id_or_key", "fixture": "mention_type_key"}
   ],
