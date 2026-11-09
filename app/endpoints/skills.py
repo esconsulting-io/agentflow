@@ -714,6 +714,7 @@ router.include_router(
         AgentAssignmentSpec(
             segment="skills",
             id_param="skill_id",
+            id_type=UUID,
             response_model=SkillSummary,
             authorize_read=_authorize_assignment_read,
             authorize_write=_require_skill_write,

@@ -10,7 +10,6 @@ from app.endpoints import (  # noqa: F401
 )
 from app.endpoints.admin import router as admin_router
 from app.endpoints.admin_scopes import router as admin_scopes_router, runtime_router as scopes_runtime_router
-from app.endpoints.agent_guardrails import router as agent_guardrails_router
 from app.endpoints.agent_lab import router as agent_lab_router
 from app.endpoints.agent_lab_evaluations import router as agent_lab_evaluations_router
 from app.endpoints.artifact_types import router as artifact_types_router
@@ -33,6 +32,7 @@ from app.endpoints.evaluation_configurations import router as evaluation_configu
 from app.endpoints.execution import internal_router as internal_execution_router, router as execution_router
 from app.endpoints.files import router as files_router
 from app.endpoints.goal_continuations import router as goal_continuations_internal_router
+from app.endpoints.guardrails import router as guardrails_router
 from app.endpoints.integrations import router as integrations_router
 from app.endpoints.kb_creation_operations import router as kb_creation_operations_router
 from app.endpoints.knowledge_bases_catalog import router as knowledge_bases_catalog_router
@@ -104,7 +104,7 @@ __all__ = [
     "goal_continuations_internal_router",
     "integrations_router",
     "skills_router",
-    "agent_guardrails_router",
+    "guardrails_router",
     "artifact_types_router",
     "context_blocks_router",
     "document_viewer_router",

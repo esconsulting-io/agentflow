@@ -947,6 +947,7 @@ router.include_router(
         AgentAssignmentSpec(
             segment="artifact-types",
             id_param="artifact_type_id",
+            id_type=UUID,
             response_model=ArtifactTypeSummary,
             authorize_read=_authorize_assignment_read,
             authorize_write=_require_artifact_type_write,

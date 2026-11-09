@@ -8,7 +8,7 @@
     "list_evaluation_conversations_api_v1_evals_get": 2.0,
     "list_agent_artifact_types_api_v1_agents__agent_id__artifact_types_get": 5.0,
     "get_agent_config_api_v1_agent__id__config_get": 8.05,
-    "get_agent_guardrails_api_v1_agents__id__guardrails_get": 6.0,
+    "list_agent_guardrails_api_v1_agents__agent_id__guardrails_get": 6.0,
     "get_agent_info_api_v1_agent__id__get": 5.0,
     "get_agent_knowledge_bases_api_v1_agents__id__knowledge_bases_get": 4.0,
     "get_agent_manifest_api_v1_agents__name__manifest_get": 5.0,
@@ -40,7 +40,8 @@
     "get_subagent_prompt_blocks_api_v1_agent__id__subagents__subagent_id__prompts_blocks_get": 4.0,
     "get_subagent_prompt_configuration_api_v1_agent__id__subagents__subagent_id__prompts_config_get": 5.0,
     "get_tenant_agent_display_name_setting_api_v1_tenant_agents__id__display_name_get": 2.0,
-    "get_tenant_guardrails_api_v1_tenant_guardrails_get": 2.0,
+    "list_guardrails_api_v1_guardrails_get": 2.0,
+    "get_guardrail_api_v1_guardrails__guardrail_id__get": 2.0,
     "get_tool_info_api_v1_agent__id__tools__tool_identifier__get": 5.0,
     "get_usage_enforcement_reconciliation_api_v1_admin_usage_enforcement_reconciliation_get": 3.0,
     "get_usage_metrics_api_v1_admin_usage_metrics_get": 29.0,
@@ -120,7 +121,6 @@
     "GET /api/v1/memories/{memory_id}",
     "GET /api/v1/scopes/options",
     "GET /api/v1/skills/{skill_id}/files/{file_path}",
-    "GET /api/v1/tenant/guardrails/{guardrail_id}",
     "GET /api/v1/toolkits/{module_name}/export",
     "GET /api/v1/wiki/managed/pages/{page_id}"
   ]

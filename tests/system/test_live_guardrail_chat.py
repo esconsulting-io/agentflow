@@ -86,15 +86,13 @@ async def agent(client: httpx.AsyncClient) -> AsyncIterator[tuple[str, str, list
 async def assign(client: httpx.AsyncClient, agent_id: str, slug: str, *, config: dict | None = None) -> None:
     response = await client.put(f"/agents/{agent_id}/guardrails/{slug}")
     assert response.status_code == 200, response.text
-    response = await client.get(f"/agents/{agent_id}/guardrails")
-    assert response.status_code == 200, response.text
-    row = next(row for row in response.json() if row["id"] == slug)
-    response = await client.patch(
+    instance = response.json()["assignment"]
+    response = await client.put(
         f"/agents/{agent_id}/guardrails/{slug}",
         json={
-            "policy": row["policy"],
-            "model": row["model"],
-            "config": row["config"] if config is None else config,
+            "policy": instance["policy"],
+            "model": instance["model"],
+            "config": instance["config"] if config is None else config,
             "cadence": "every_turn",
             "replacement_message": REPLACEMENT,
         },
@@ -324,7 +322,7 @@ async def test_length_retry_receives_feedback_without_upfront_guardrail_disclosu
 async def test_llm_prompt_guard_still_replaces_the_durable_response(client, agent) -> None:
     """Fails if deterministic guard changes regress the separate LLM cancel/replace flow."""
     await assign(client, agent[1], "pii_detection")
-    response = await client.patch(
+    response = await client.put(
         f"/agents/{agent[1]}/guardrails/pii_detection",
         json={
             "policy": "Return state=1 if the prompt contains LLM_GUARDRAIL_BLOCK; otherwise return state=0.",

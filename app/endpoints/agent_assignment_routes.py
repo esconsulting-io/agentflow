@@ -3,7 +3,8 @@
 ``agent_assignment_router(spec)`` builds, for one resource type:
 
 - ``GET /agents/{agent_id}/<segment>``: the resources assigned to the agent;
-- ``PUT /agents/{agent_id}/<segment>/{<type>_id}``: assign (idempotent), returning the resource summary;
+- ``PUT /agents/{agent_id}/<segment>/{<type>_id}``: assign (idempotent), returning the resource summary; a type
+  with per-assignment configuration declares an ``assign_body`` model, and the optional body sets that configuration;
 - ``DELETE /agents/{agent_id}/<segment>/{<type>_id}``: unassign (idempotent, 204 even when not assigned).
 
 Every route authorizes before it loads the agent, then hands the loaded agent to the type's callables.
@@ -15,9 +16,8 @@ This module does not use postponed annotations: FastAPI resolves the route param
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Annotated, Any, Generic, TypeVar
-from uuid import UUID
 
-from fastapi import APIRouter, Depends, Path, Query, Response, status
+from fastapi import APIRouter, Body, Depends, Path, Query, Response, status
 from pydantic import AfterValidator, BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -30,6 +30,7 @@ from framework.services.agent_catalog_service import agent_metadata_read_session
 from framework.services.catalog_agent_associations import AgentRef
 
 SummaryT = TypeVar("SummaryT", bound=BaseModel)
+IdT = TypeVar("IdT")
 
 CurrentUser = Annotated[AuthenticatedPrincipal, Depends(get_current_user)]
 
@@ -46,23 +47,30 @@ IncludeUnavailable = Annotated[bool, Query(description="Include assigned resourc
 
 
 @dataclass(frozen=True, slots=True)
-class AgentAssignmentSpec(Generic[SummaryT]):
+class AgentAssignmentSpec(Generic[SummaryT, IdT]):
     """One resource type's assignment behavior.
 
-    ``segment`` is the path segment (``"skills"``) and ``id_param`` the resource path parameter (``"skill_id"``).
+    ``segment`` is the path segment (``"skills"``), ``id_param`` the resource path parameter (``"skill_id"``), and
+    ``id_type`` the path parameter's type (``UUID`` for row ids, an exact slug type for code-defined resources).
     ``authorize_read`` receives whether unavailable resources were requested. The type callables receive the
     already-authorized, loaded agent; ``list_assigned`` also receives the read session the agent was loaded in, so a
     listing is one consistent read on one connection.
+
+    Without ``assign_body``, ``assign`` is called as ``assign(agent, resource_id, principal)``. With it, the PUT route
+    accepts an optional body of that model and calls ``assign(agent, resource_id, principal, body)``, where ``body``
+    is ``None`` when the request has none.
     """
 
     segment: str
     id_param: str
+    id_type: Any
     response_model: type[SummaryT]
     authorize_read: Callable[[AuthenticatedPrincipal, bool], Awaitable[None]]
     authorize_write: Callable[[AuthenticatedPrincipal], Awaitable[None]]
     list_assigned: Callable[[AgentRef, AuthenticatedPrincipal, bool, AsyncSession], Awaitable[list[SummaryT]]]
-    assign: Callable[[AgentRef, UUID, AuthenticatedPrincipal], Awaitable[SummaryT]]
-    unassign: Callable[[AgentRef, UUID, AuthenticatedPrincipal], Awaitable[None]]
+    assign: Callable[..., Awaitable[SummaryT]]
+    unassign: Callable[[AgentRef, IdT, AuthenticatedPrincipal], Awaitable[None]]
+    assign_body: type[BaseModel] | None = None
 
 
 async def load_assignment_agent(
@@ -82,12 +90,14 @@ async def load_assignment_agent(
     return AgentRef(id=agent_id, name=config.name)
 
 
-def agent_assignment_router(spec: AgentAssignmentSpec[Any]) -> APIRouter:
+def agent_assignment_router(spec: AgentAssignmentSpec[Any, Any]) -> APIRouter:
     router = APIRouter()
     collection_path = f"/agents/{{agent_id}}/{spec.segment}"
     item_path = f"{collection_path}/{{{spec.id_param}}}"
     route_name = spec.segment.replace("-", "_")
     resource_id_param = Path(alias=spec.id_param, description=f"The {spec.id_param.removesuffix('_id')} id")
+    # Runtime-built annotations: FastAPI reads them, the type checker cannot (hence the ignores below).
+    ResourceId = Annotated[spec.id_type, resource_id_param]
 
     @router.get(
         collection_path,
@@ -105,20 +115,39 @@ def agent_assignment_router(spec: AgentAssignmentSpec[Any]) -> APIRouter:
             agent = await load_assignment_agent(agent_id, current_user, session=session)
             return await spec.list_assigned(agent, current_user, include_unavailable, session)
 
-    @router.put(
+    put_route = router.put(
         item_path,
         name=f"assign_agent_{route_name}",
         summary=f"Assign one of the {spec.segment} to the agent",
         response_model=spec.response_model,
         response_model_exclude_unset=True,
-        responses=api_error_responses(403, 404, 409),
+        responses=api_error_responses(403, 404, 409, *((422,) if spec.assign_body is not None else ())),
     )
-    async def assign(
-        agent_id: AgentIdPath, resource_id: Annotated[UUID, resource_id_param], current_user: CurrentUser
-    ) -> Any:
-        await spec.authorize_write(current_user)
-        agent = await load_assignment_agent(agent_id, current_user)
-        return await spec.assign(agent, resource_id, current_user)
+    if spec.assign_body is None:
+
+        @put_route
+        async def assign(
+            agent_id: AgentIdPath,
+            resource_id: ResourceId,  # pyright: ignore[reportInvalidTypeForm]
+            current_user: CurrentUser,
+        ) -> Any:
+            await spec.authorize_write(current_user)
+            agent = await load_assignment_agent(agent_id, current_user)
+            return await spec.assign(agent, resource_id, current_user)
+
+    else:
+        AssignBody = Annotated[spec.assign_body | None, Body(description="Assignment configuration to set")]
+
+        @put_route
+        async def assign_with_body(
+            agent_id: AgentIdPath,
+            resource_id: ResourceId,  # pyright: ignore[reportInvalidTypeForm]
+            current_user: CurrentUser,
+            body: AssignBody = None,  # pyright: ignore[reportInvalidTypeForm]
+        ) -> Any:
+            await spec.authorize_write(current_user)
+            agent = await load_assignment_agent(agent_id, current_user)
+            return await spec.assign(agent, resource_id, current_user, body)
 
     @router.delete(
         item_path,
@@ -129,7 +158,9 @@ def agent_assignment_router(spec: AgentAssignmentSpec[Any]) -> APIRouter:
         responses=api_error_responses(403, 404, 409),
     )
     async def unassign(
-        agent_id: AgentIdPath, resource_id: Annotated[UUID, resource_id_param], current_user: CurrentUser
+        agent_id: AgentIdPath,
+        resource_id: ResourceId,  # pyright: ignore[reportInvalidTypeForm]
+        current_user: CurrentUser,
     ) -> Response:
         await spec.authorize_write(current_user)
         agent = await load_assignment_agent(agent_id, current_user)

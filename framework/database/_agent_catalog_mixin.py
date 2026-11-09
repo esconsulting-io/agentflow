@@ -1315,8 +1315,7 @@ class _AgentCatalogMixin:
         """Deactivate an ACTIVE guardrail binding; return whether one was deactivated.
 
         Requires ``is_active = true`` so detaching an already-inactive or
-        never-assigned binding returns ``False`` — the endpoint maps that to 404,
-        matching the documented contract. Scoped to guardrails rather than the
+        never-assigned binding returns ``False`` and leaves the row untouched. Scoped to guardrails rather than the
         shared ``_unassign_resource`` (which matches rows regardless of
         ``is_active``) so skills/artifacts/KB detach behavior is unchanged.
         """
@@ -1673,6 +1672,32 @@ class _AgentCatalogMixin:
                 return [row[0] for row in result.fetchall()]
         except SQLAlchemyError as e:
             logger.error(f"Failed to get agent ids for skills {skill_ids!r}: {e}")
+            raise
+
+    async def get_agent_refs_by_guardrail(
+        self, guardrail_slugs: list[str], *, session: AsyncSession | None = None
+    ) -> dict[str, list[AgentRef]]:
+        """``{guardrail_slug: [AgentRef, ...]}`` for active assignments to active agents, sorted by agent name."""
+        mapping: dict[str, list[AgentRef]] = {slug: [] for slug in guardrail_slugs}
+        if not guardrail_slugs:
+            return mapping
+        try:
+            async with session_scope(self, session) as scoped_session:
+                result = await scoped_session.execute(
+                    text(
+                        "SELECT j.guardrail_slug, a.id::text, a.name "
+                        "FROM agent_guardrails j JOIN agents a ON a.id = j.agent_id "
+                        "WHERE j.is_active = true AND a.is_active = true "
+                        "AND j.guardrail_slug = ANY(:slugs) "
+                        "ORDER BY j.guardrail_slug, a.name"
+                    ),
+                    {"slugs": guardrail_slugs},
+                )
+                for slug, agent_id, agent_name in result.all():
+                    mapping[slug].append(AgentRef(id=agent_id, name=agent_name))
+            return mapping
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to get agents for guardrails {guardrail_slugs!r}: {e}")
             raise
 
     async def get_agent_refs_by_artifact(

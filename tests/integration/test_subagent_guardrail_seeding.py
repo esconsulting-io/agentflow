@@ -107,11 +107,12 @@ async def test_invalid_or_hidden_selection_never_persists_an_agent(
             ("hidden", [ROOST_OPEN_SAFETY_GUARDRAIL_ID], "unavailable in the catalog"),
             ("duplicate", [PII_GUARDRAIL_ID, PII_GUARDRAIL_ID], "duplicate"),
         ]
-        await db.set_db_guardrail_available_in_catalog(
-            ROOST_OPEN_SAFETY_GUARDRAIL_ID,
-            False,
-            updated_by="guardrail-disposable-test",
-        )
+        async with db.async_session_factory() as session:
+            await session.execute(
+                text("UPDATE guardrails SET available_in_catalog = false WHERE slug = :slug"),
+                {"slug": ROOST_OPEN_SAFETY_GUARDRAIL_ID},
+            )
+            await session.commit()
 
         for suffix, selected, message in cases:
             agent_name = f"Guardrail Invalid {suffix} {uuid.uuid4().hex}"

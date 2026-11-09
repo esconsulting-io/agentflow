@@ -82,6 +82,7 @@ async def discover_fixtures(client: httpx.AsyncClient, *, agent_name: str, tenan
         "prompt_block_name": _first((await get("/api/v1/prompt-blocks"))["blocks"], "name"),
         "skill_id": _first(await get("/api/v1/skills"), "id"),
         "artifact_type_id": _first(await get("/api/v1/artifact-types"), "id"),
+        "guardrail_id": _first(await get("/api/v1/guardrails"), "id"),
         "mention_type_key": _first(await get("/api/v1/mention-types"), "key"),
     }
     runs = (await get("/api/v1/evals/runs?limit=1"))["runs"]

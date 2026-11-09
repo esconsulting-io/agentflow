@@ -10,9 +10,9 @@ from sqlalchemy import text
 
 from app.api_errors import ApiError, api_error_handler
 from app.endpoints import (
-    agent_guardrails,
     artifact_types,
     conversations,
+    guardrails,
     knowledge_bases_catalog,
     management,
     prompts,
@@ -84,7 +84,7 @@ async def test_assigned_resource_reads_preserve_admin_agent_access(
     # Match the application's static conversation prefix before /agent/{id}.
     app.include_router(conversations.agent_conversations_router, prefix="/api/v1")
     app.include_router(conversations.router, prefix="/api/v1")
-    for module in (skills, artifact_types, knowledge_bases_catalog, agent_guardrails, management):
+    for module in (skills, artifact_types, knowledge_bases_catalog, guardrails, management):
         app.include_router(module.router, prefix="/api/v1")
     app.dependency_overrides[get_current_user] = verified_principal
     app.dependency_overrides[get_current_principal] = verified_principal
@@ -101,7 +101,7 @@ async def test_assigned_resource_reads_preserve_admin_agent_access(
             else:
                 paths = [
                     f"/api/v1/agents/{private_id}/{suffix}"
-                    for suffix in ("skills", "artifacts", "knowledge-bases", "guardrails")
+                    for suffix in ("skills", "artifact-types", "knowledge-bases", "guardrails")
                 ] + [
                     f"/api/v1/agent/{private_id}",
                     f"/api/v1/agent/{private_id}/config",
@@ -118,7 +118,7 @@ async def test_assigned_resource_reads_preserve_admin_agent_access(
                             "message": "Tenant admin permission required for this agent.",
                             "details": None,
                         }
-                        if path.endswith("/skills")
+                        if path.endswith(("/skills", "/artifact-types", "/guardrails"))
                         else {"detail": "Tenant admin permission required for this agent."}
                     )
     finally:

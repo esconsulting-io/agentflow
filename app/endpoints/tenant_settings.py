@@ -9,7 +9,7 @@ Exposes:
 
 from __future__ import annotations
 
-from typing import Annotated, Any, Literal, Protocol
+from typing import Literal, Protocol
 
 from fastapi import APIRouter, Depends, HTTPException, Path
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -26,22 +26,13 @@ from framework.agents.database_registry import AgentDisplayNameRecord
 from framework.agents.display_name import resolve_agent_display_name
 from framework.agents.registry_errors import DATABASE_UNAVAILABLE_ERRORS, AgentRegistryUnavailable
 from framework.database.connection import get_current_tenant, get_database
-from framework.guardrails.definition import GuardrailCadence
-from framework.guardrails.definitions import load_guardrail_definitions
 from framework.knowledge.sources.url_safety import UnsafeUrlError, normalize_user_url
 from framework.llm.service_tier import set_tenant_service_tier as bind_tenant_service_tier
 from framework.services.tenant_config_service import (
-    GUARDRAIL_POLICY_MAX_LENGTH,
-    GUARDRAIL_REPLACEMENT_MESSAGE_MAX_LENGTH,
     get_agent_display_name_overrides,
     get_brand_assets,
-    get_guardrail_setting,
-    get_guardrail_settings,
-    get_guardrail_summaries,
     get_tenant_service_tier,
     set_agent_display_name_override,
-    set_guardrail_available_in_catalog,
-    set_guardrail_setting,
     set_tenant_service_tier,
     update_brand_assets,
 )
@@ -92,85 +83,6 @@ class TenantServiceTierUpdate(BaseModel):
 
 class TenantServiceTierResponse(BaseModel):
     service_tier: Literal["auto", "default", "flex", "priority"] | None = None
-
-
-class TenantGuardrailSetting(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    id: str
-    label: str
-    description: str
-    stage: Literal["prompt", "response"]
-    execution_mode: Literal["blocking", "background"]
-    evaluator_type: Literal["llm", "deterministic"]
-    policy: str | None
-    default_policy: str | None
-    replacement_message: str
-    default_replacement_message: str
-    model: str | None
-    default_model: str | None
-    config: dict[str, Any]
-    default_config: dict[str, Any]
-    config_schema: dict[str, Any]
-    cadence: GuardrailCadence
-    enabled: bool
-    mandatory: bool = False
-    default_enabled: bool
-    available_in_catalog: bool
-    available_models: list[str]
-    # Deprecated wire-compatible alias; both fields use the tenant-resolved choices.
-    allowed_models: list[str]
-    is_custom: bool
-
-
-class TenantGuardrailAvailabilityUpdateRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    available_in_catalog: bool
-
-
-class TenantGuardrailsResponse(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    guardrails: list[TenantGuardrailSetting]
-
-
-class TenantGuardrailUpdateRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    policy: str | None = Field(..., max_length=GUARDRAIL_POLICY_MAX_LENGTH)
-    replacement_message: str = Field(..., max_length=GUARDRAIL_REPLACEMENT_MESSAGE_MAX_LENGTH)
-    model: str | None = Field(..., min_length=1, max_length=128)
-    config: dict[str, Any]
-    cadence: GuardrailCadence
-    enabled: bool | None = None
-
-    @field_validator("replacement_message")
-    @classmethod
-    def _validate_text(cls, value: str) -> str:
-        if not value.strip():
-            raise ValueError("replacement_message cannot be empty")
-        return value
-
-    @field_validator("policy")
-    @classmethod
-    def _validate_optional_policy(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        if not value.strip():
-            raise ValueError("policy cannot be empty")
-        return value
-
-    @field_validator("model")
-    @classmethod
-    def _validate_optional_model(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        if not value.strip():
-            raise ValueError("model cannot be empty")
-        if value != value.strip():
-            raise ValueError("model cannot include leading or trailing whitespace")
-        return value
 
 
 @router.get(
@@ -234,104 +146,6 @@ async def put_tenant_service_tier_setting(
     stored = await set_tenant_service_tier(request.service_tier, updated_by=current_user.user_id)
     bind_tenant_service_tier(stored)
     return TenantServiceTierResponse(service_tier=stored)
-
-
-class TenantGuardrailSummary(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    id: str
-    label: str
-    description: str
-    stage: Literal["prompt", "response"]
-    execution_mode: Literal["blocking", "background"]
-    evaluator_type: Literal["llm", "deterministic"]
-    model: str | None
-    cadence: GuardrailCadence
-    available_in_catalog: bool
-    is_custom: bool
-
-
-@router.get(
-    "/tenant/guardrails/catalog", response_model=list[TenantGuardrailSummary], dependencies=[Depends(get_current_user)]
-)
-async def list_tenant_guardrail_summaries() -> list[TenantGuardrailSummary]:
-    return [TenantGuardrailSummary.model_validate(row) for row in await get_guardrail_summaries()]
-
-
-@router.get(
-    "/tenant/guardrails/{guardrail_id}", response_model=TenantGuardrailSetting, dependencies=[Depends(get_current_user)]
-)
-async def get_tenant_guardrail(
-    guardrail_id: Annotated[str, Path(min_length=1, max_length=64)],
-) -> TenantGuardrailSetting:
-    if guardrail_id not in {definition.slug for definition in load_guardrail_definitions()}:
-        raise HTTPException(status_code=404, detail="Guardrail not found")
-    return TenantGuardrailSetting.model_validate(await get_guardrail_setting(guardrail_id))
-
-
-@router.get(
-    "/tenant/guardrails",
-    summary="Get tenant guardrail settings",
-    response_model=TenantGuardrailsResponse,
-    dependencies=[Depends(get_current_user)],
-)
-async def get_tenant_guardrails() -> TenantGuardrailsResponse:
-    return TenantGuardrailsResponse(
-        guardrails=[TenantGuardrailSetting.model_validate(setting) for setting in await get_guardrail_settings()]
-    )
-
-
-@router.put(
-    "/tenant/guardrails/{guardrail_id}",
-    summary="Update one tenant guardrail setting",
-    response_model=TenantGuardrailSetting,
-)
-async def put_tenant_guardrail(
-    request: TenantGuardrailUpdateRequest,
-    guardrail_id: str = Path(..., min_length=1, max_length=64, description="Guardrail ID"),
-    current_user: AuthenticatedPrincipal = Depends(get_current_user),
-) -> TenantGuardrailSetting:
-    await require_tenant_admin_principal(current_user, detail="Tenant admin permission required for guardrail changes.")
-    if guardrail_id not in {definition.slug for definition in load_guardrail_definitions()}:
-        raise HTTPException(status_code=404, detail="Guardrail not found")
-    try:
-        result = await set_guardrail_setting(
-            guardrail_id,
-            policy=request.policy,
-            replacement_message=request.replacement_message,
-            model=request.model,
-            config=request.config,
-            cadence=request.cadence,
-            enabled=request.enabled,
-            updated_by=current_user.user_id,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from None
-    return TenantGuardrailSetting.model_validate(result)
-
-
-@router.patch(
-    "/tenant/guardrails/{guardrail_id}/available",
-    summary="Set whether a guardrail is offered for per-agent assignment",
-    response_model=TenantGuardrailSetting,
-)
-async def patch_tenant_guardrail_availability(
-    request: TenantGuardrailAvailabilityUpdateRequest,
-    guardrail_id: str = Path(..., min_length=1, max_length=64, description="Guardrail ID"),
-    current_user: AuthenticatedPrincipal = Depends(get_current_user),
-) -> TenantGuardrailSetting:
-    await require_tenant_admin_principal(current_user, detail="Tenant admin permission required for guardrail changes.")
-    if guardrail_id not in {definition.slug for definition in load_guardrail_definitions()}:
-        raise HTTPException(status_code=404, detail="Guardrail not found")
-    try:
-        result = await set_guardrail_available_in_catalog(
-            guardrail_id,
-            available=request.available_in_catalog,
-            updated_by=current_user.user_id,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from None
-    return TenantGuardrailSetting.model_validate(result)
 
 
 # --- Per-agent display-name overrides ---------------------------------------

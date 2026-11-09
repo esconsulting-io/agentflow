@@ -241,6 +241,7 @@ async def test_settings_save_only_resolves_probe_funding_for_changed_model_or_po
         for key in ("label", "description", "stage", "execution_mode", "evaluator_type", "cadence")
     }
     row.update(
+        id=str(uuid4()),
         slug=definition.slug,
         guardrail_slug=definition.slug,
         instance_id=uuid4(),
@@ -256,6 +257,8 @@ async def test_settings_save_only_resolves_probe_funding_for_changed_model_or_po
         default_enabled=True,
         available_in_catalog=True,
         is_custom=False,
+        created_at=None,
+        updated_at=None,
     )
     write = AsyncMock(return_value=SimpleNamespace(fetchone=lambda: SimpleNamespace(_mapping=row)))
     commit = AsyncMock()
@@ -269,25 +272,35 @@ async def test_settings_save_only_resolves_probe_funding_for_changed_model_or_po
         get_db_guardrail=AsyncMock(return_value=row),
         get_agent_guardrail_instance=AsyncMock(return_value=row),
         update_agent_guardrail_instance=update,
+        assign_guardrail=AsyncMock(return_value=True),
         async_session_factory=session,
     )
     monkeypatch.setattr(tenant_config_service, "get_database", AsyncMock(return_value=db))
     monkeypatch.setattr(tenant_config_service, "_get_available_guardrail_models", AsyncMock(return_value=(MODEL,)))
     resolver = AsyncMock(side_effect=RuntimeError("configured funding resolver unavailable"))
     contributions.register_budget_primary_context_provider(resolver)
-    kwargs = {
-        "policy": definition.default_policy + (" Changed policy." if changed else ""),
-        "model": MODEL,
-        "config": definition.default_config,
-        "cadence": definition.cadence,
-        "replacement_message": definition.default_replacement_message,
-        "updated_by": "probe-test-actor",
-    }
+    settings = tenant_config_service.GuardrailInstanceSettings(
+        policy=definition.default_policy + (" Changed policy." if changed else ""),
+        model=MODEL,
+        config=definition.default_config,
+        cadence=definition.cadence,
+        replacement_message=definition.default_replacement_message,
+    )
 
     async def save():
         if target == "tenant":
-            return await tenant_config_service.set_guardrail_setting(definition.slug, **kwargs)
-        return await tenant_config_service.set_agent_guardrail_setting(str(uuid4()), definition.slug, **kwargs)
+            return await tenant_config_service.set_guardrail_setting(
+                definition.slug,
+                policy=settings.policy,
+                model=settings.model,
+                config=settings.config,
+                cadence=settings.cadence,
+                replacement_message=settings.replacement_message,
+                updated_by="probe-test-actor",
+            )
+        return await tenant_config_service.assign_agent_guardrail(
+            str(uuid4()), definition.slug, settings=settings, updated_by="probe-test-actor"
+        )
 
     if changed:
         with pytest.raises(RuntimeError, match="configured funding resolver unavailable"):
@@ -298,8 +311,10 @@ async def test_settings_save_only_resolves_probe_funding_for_changed_model_or_po
         commit.assert_not_awaited()
     else:
         saved = await save()
-        assert saved["policy"] == definition.default_policy
-        assert saved["model"] == MODEL
+        if target == "tenant":
+            assert saved is not None
+            assert saved["policy"] == definition.default_policy
+            assert saved["model"] == MODEL
         resolver.assert_not_awaited()
         if target == "tenant":
             write.assert_awaited_once()

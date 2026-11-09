@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -87,61 +87,6 @@ def test_the_tenant_scoped_caches_are_bounded() -> None:
     finally:
         for cache in caches:
             cache.clear()
-
-
-@pytest.mark.asyncio
-async def test_catalog_availability_resolves_llm_models_before_writing(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    get_database = AsyncMock()
-    resolve_models = AsyncMock(side_effect=RuntimeError("model policy unavailable"))
-    monkeypatch.setattr(
-        tenant_config_service,
-        "_guardrail_definitions_by_slug",
-        lambda: {"llm_guardrail": SimpleNamespace(evaluator_type="llm")},
-    )
-    monkeypatch.setattr(tenant_config_service, "get_current_tenant", lambda: "tenant-a")
-    monkeypatch.setattr(tenant_config_service, "_get_available_guardrail_models", resolve_models)
-    monkeypatch.setattr(tenant_config_service, "get_database", get_database)
-
-    with pytest.raises(RuntimeError, match="model policy unavailable"):
-        await tenant_config_service.set_guardrail_available_in_catalog(
-            "llm_guardrail",
-            available=True,
-            updated_by="test-user",
-        )
-
-    get_database.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_catalog_availability_validates_response_before_writing(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    db = SimpleNamespace(
-        get_db_guardrail=AsyncMock(return_value={"available_in_catalog": True}),
-        set_db_guardrail_available_in_catalog=AsyncMock(),
-    )
-    monkeypatch.setattr(
-        tenant_config_service,
-        "_guardrail_definitions_by_slug",
-        lambda: {"deterministic_guardrail": SimpleNamespace(evaluator_type="deterministic")},
-    )
-    monkeypatch.setattr(tenant_config_service, "get_database", AsyncMock(return_value=db))
-    monkeypatch.setattr(
-        tenant_config_service,
-        "_guardrail_setting_payload",
-        Mock(side_effect=RuntimeError("invalid catalog response")),
-    )
-
-    with pytest.raises(RuntimeError, match="invalid catalog response"):
-        await tenant_config_service.set_guardrail_available_in_catalog(
-            "deterministic_guardrail",
-            available=False,
-            updated_by="test-user",
-        )
-
-    db.set_db_guardrail_available_in_catalog.assert_not_awaited()
 
 
 @pytest.mark.asyncio

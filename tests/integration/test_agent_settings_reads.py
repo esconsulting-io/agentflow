@@ -7,7 +7,14 @@ import pytest
 from sqlalchemy import delete, event, text
 
 from app.api_errors import ApiError
-from app.endpoints import agent_guardrails, artifact_types, knowledge_bases_catalog, management, prompts, skills
+from app.endpoints import (
+    artifact_types,
+    guardrails as guardrail_endpoints,
+    knowledge_bases_catalog,
+    management,
+    prompts,
+    skills,
+)
 from app.endpoints.agent_assignment_routes import load_assignment_agent
 from framework.agents.agent_factory import AgentFactory
 from framework.bootstrap.tenant_bootstrap import _sync_guardrail_catalog
@@ -35,6 +42,13 @@ async def _agent_skills(agent_id, user):
     async with agent_metadata_read_session(await get_database(), agent_id=agent_id) as session:
         agent = await load_assignment_agent(agent_id, user, session=session)
         return await skills._list_agent_skills(agent, user, False, session)
+
+
+async def _agent_guardrails(agent_id, user):
+    """The ``GET /agents/{agent_id}/guardrails`` read path: one session for the agent and its guardrails."""
+    async with agent_metadata_read_session(await get_database(), agent_id=agent_id) as session:
+        agent = await load_assignment_agent(agent_id, user, session=session)
+        return await guardrail_endpoints._list_agent_guardrails(agent, user, False, session)
 
 
 async def _agent_artifact_types(agent_id, user):
@@ -122,7 +136,7 @@ async def test_settings_reads_are_independent_of_execution_graph(settings_rows, 
         raise AssertionError("A settings read constructed an execution graph")
 
     monkeypatch.setattr(AgentFactory, "create_from_db", forbidden)
-    for module in (knowledge_bases_catalog, agent_guardrails, prompts, management):
+    for module in (knowledge_bases_catalog, prompts, management):
         monkeypatch.setattr(module, "get_agent_by_id", forbidden)
     engine = db.engine.sync_engine
     sql, leases = [], []
@@ -187,8 +201,8 @@ async def test_settings_reads_are_independent_of_execution_graph(settings_rows, 
             2,  # Current KB custody counts follow scope authorization on a separate short lease.
         )
         assert {item["id"] for item in kbs} == {str(id) for id in resource_ids}
-        guardrails = await measure(lambda: agent_guardrails.get_agent_guardrails(id=ids[0], current_user=user), 5, 1)
-        assert guardrails and any(item.assigned for item in guardrails)
+        guardrails = await measure(lambda: _agent_guardrails(ids[0], user), 5, 1)
+        assert guardrails and all(item.assignment.instance_id for item in guardrails)
         blocks = await measure(lambda: prompts.get_prompt_blocks(id=ids[0], _current_user=user), 3, 2)
         config = await measure(lambda: prompts.get_prompt_configuration(id=ids[0], current_user=user), 4, 3)
         assert config.block_ids == [] and config.revision == 1

@@ -44,6 +44,7 @@ app/endpoints/
   resource_models.py     # CatalogResourceBase / ResourceAgentRef shared response fields
   agent_assignment_routes.py # agent_assignment_router: GET/PUT/DELETE /agents/{agent_id}/<type>
   artifact_types.py      # Artifact type catalog + agent artifact-type assignment (on the Endpoint Standard)
+  guardrails.py          # Guardrail catalog + tenant settings + agent guardrail assignment (on the Endpoint Standard)
   artifact_action_routes.py # Specialized artifact action routes (automation, podcast_episode)
   _artifact_automation.py   # Private helper for /artifacts/{id}/automation endpoints
   _artifact_podcast_episode.py # Private helper for /artifacts/{id}/podcast-episode endpoints
@@ -154,7 +155,9 @@ Every customer-facing route lives under **`/api/v1`**. Legacy prefixes (`/agent/
   `/api/v1/skills/{skill_id}/files/{file_path}`, `/api/v1/skills/preview`, `/api/v1/agents/{agent_id}/skills[/{skill_id}]`
 - **Artifact types** (Endpoint Standard): `/api/v1/artifact-types`, `/api/v1/artifact-types/{artifact_type_id}`,
   `/api/v1/artifact-types/from-draft`, `/api/v1/agents/{agent_id}/artifact-types[/{artifact_type_id}]`
-- **Service routes**: `/api/v1/{admin/budget,admin/usage,approvals,attachments,activity,batches,brand-profile,cancel,conversations,documents,files,knowledge-bases,llm,memory,questions,s3,settings,skills,tasks,tenant,artifacts,artifact-types}/*`
+- **Guardrails** (Endpoint Standard): `/api/v1/guardrails`, `/api/v1/guardrails/{guardrail_id}` (slug id; PATCH is
+  the tenant settings), `/api/v1/agents/{agent_id}/guardrails[/{guardrail_id}]` (PUT takes optional instance settings)
+- **Service routes**: `/api/v1/{admin/budget,admin/usage,approvals,attachments,activity,batches,brand-profile,cancel,conversations,documents,files,knowledge-bases,llm,memory,questions,s3,settings,skills,tasks,tenant,artifacts,artifact-types,guardrails}/*`
 
 **Machine/third-party (fixed paths, NOT under `/api/v1`):**
 - `/internal/evals/*` (`/agents`, `/models`, `/{id}/chat`, `/{id}/goal-turn`, `/runs/{run_id}`), `/internal/llm/*`, `/internal/scheduled-tasks/*` — server-to-server contracts
