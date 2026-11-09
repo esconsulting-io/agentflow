@@ -8,11 +8,12 @@ Slack file uploads, etc.).
 import asyncio
 import base64
 import mimetypes
+from typing import Any
 
 from fastapi import HTTPException
 
 from config.settings import DEFAULT_CONCURRENCY_LIMIT
-from framework.attachments import get_attachment_metadata
+from framework.attachments.ingestion import get_attachment_metadata
 from framework.attachments.metadata import metadata_conversation_id
 from framework.attachments.policy import validate_attachment_file_id
 from framework.context.tool_context import get_is_tenant_admin, get_tenant_id, get_user_id
@@ -39,7 +40,7 @@ def _attachment_not_found_error(file_id: str, *, tool_name: str) -> ToolError:
     )
 
 
-async def require_attachment_context_access(metadata: dict, *, file_id: str, tool_name: str) -> None:
+async def require_attachment_context_access(metadata: dict[str, Any], *, file_id: str, tool_name: str) -> None:
     """Authorize attachment use from request-scoped tool context."""
     if get_is_tenant_admin():
         return

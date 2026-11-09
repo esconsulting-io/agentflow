@@ -1,25 +1,32 @@
-"""
-File ingestion and metadata management for attachments.
+"""Attachment ingestion, metadata persistence, content reads, search, and deletion.
 
-Handles the processing pipeline: upload -> parse -> validate -> store metadata.
-Metadata is stored in PostgreSQL database (attachments table).
+Ingestion stores the original in S3, records a ``processing`` row, parses and token-counts the text, then records the
+terminal processing state. Metadata lives in the tenant ``attachments`` table.
 """
 
 import asyncio
 import contextlib
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 import hashlib
 import os
 from pathlib import Path
 import re
+import shutil
+import tempfile
 from typing import Any
 import uuid
 
 import litellm
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config.settings import DEFAULT_AGENT_LLM_MODEL
-from framework.attachments.parsers import MAX_TEXT_LENGTH, FileParser, TextParser, get_parser
+from framework.attachments.parsers import (
+    MAX_TEXT_LENGTH,
+    FileParser,
+    ImageParser,
+    TextParser,
+    get_parser,
+    truncate_context_text,
+)
 from framework.attachments.policy import (
     ATTACHMENT_ERROR_IMAGE_TOO_LARGE_FOR_VISION,
     ATTACHMENT_ERROR_PARSE_FAILED,
@@ -49,9 +56,9 @@ from framework.vision.types import MAX_IMAGE_SIZE, VISION_FILE_TYPES
 
 logger = get_logger()
 
-# Configuration constants
 ATTACHMENT_EXCERPT_MAX_CHARS = 280
-ATTACHMENT_CLEANUP_BATCH_SIZE = 100
+# Model whose local tokenizer estimates parsed attachment text for prompt budgeting.
+_TOKEN_COUNT_MODEL = "gpt-5.4"
 
 # A run of the characters ``str.split()`` separates on the complement of. For
 # ``str`` patterns ``\s`` is exactly ``str.isspace()``, so collapsing these
@@ -115,6 +122,15 @@ async def _optional_tenant_context(tenant: str | None):
             yield
     else:
         yield
+
+
+def _require_tenant(tenant: str | None, *, action: str) -> str:
+    """Return the explicit tenant, or the request-context tenant when none is passed, or raise."""
+    resolved_tenant = tenant if tenant is not None else get_tenant_id()
+    normalized_tenant = resolved_tenant.strip() if isinstance(resolved_tenant, str) else ""
+    if not normalized_tenant:
+        raise ValueError(f"tenant is required to {action}")
+    return normalized_tenant
 
 
 def _require_attachment_file_id(file_id: str) -> str:
@@ -231,7 +247,11 @@ async def _save_metadata_or_rollback_s3(
         raise
 
 
-async def count_attachment_tokens(text: str, model: str = "gpt-5.4") -> int:
+class AttachmentTokenCountError(RuntimeError):
+    """The local tokenizer failed for a reason other than a LiteLLM error."""
+
+
+async def count_attachment_tokens(text: str) -> int:
     """
     Count parsed attachment text tokens with LiteLLM's local tokenizer.
 
@@ -239,13 +259,12 @@ async def count_attachment_tokens(text: str, model: str = "gpt-5.4") -> int:
     call. ``litellm.token_counter`` is CPU-bound, so it is offloaded to a worker
     thread to keep the request event loop responsive.
     """
-    target_model = model or DEFAULT_AGENT_LLM_MODEL
     try:
-        return await asyncio.to_thread(litellm.token_counter, model=target_model, text=text)
+        return await asyncio.to_thread(litellm.token_counter, model=_TOKEN_COUNT_MODEL, text=text)
     except Exception as e:  # noqa: BLE001 - preserve provider exception classification
         if is_litellm_exception(e):
             raise
-        raise RuntimeError(f"Token counting failed for model '{target_model}': {e}") from e
+        raise AttachmentTokenCountError(f"Token counting failed for model '{_TOKEN_COUNT_MODEL}': {e}") from e
 
 
 async def _parse_attachment(parser: FileParser, file_path: str, *, full: bool = False) -> dict[str, Any]:
@@ -254,7 +273,7 @@ async def _parse_attachment(parser: FileParser, file_path: str, *, full: bool = 
 
 
 def _parser_returned_error(parsed_content: dict[str, Any]) -> bool:
-    """Recognize legacy parsers that return an error-shaped result."""
+    """Recognize the error-shaped result a parser returns for a file it cannot read."""
     summary = str(parsed_content.get("summary") or "")
     return summary.startswith("Error reading ")
 
@@ -378,8 +397,6 @@ async def ingest_file(
         # Exports and requested inspection images store original pixels without
         # a separate vision-caption call. Their consumers read the image directly.
         if source in {"chart_png", "artifact_image"}:
-            from framework.attachments.parsers import ImageParser
-
             if not isinstance(get_parser(file_path), ImageParser):
                 raise ValueError(f"{source} source requires an image upload, got {file_type.value}")
             parsed_content = ImageParser().parse_metadata_only(file_path, original_filename)
@@ -406,9 +423,9 @@ async def ingest_file(
             try:
                 token_count = await count_attachment_tokens(parsed_text)
             except Exception as token_error:  # noqa: BLE001 - preserve parsed content on tokenizer outages
-                is_token_count_failure = (
-                    isinstance(token_error, RuntimeError) and str(token_error).startswith("Token counting failed")
-                ) or is_litellm_exception(token_error)
+                is_token_count_failure = isinstance(token_error, AttachmentTokenCountError) or is_litellm_exception(
+                    token_error
+                )
                 if not is_token_count_failure or not isinstance(parsed_text, str):
                     raise
                 token_count = _conservative_attachment_token_estimate(parsed_text)
@@ -536,9 +553,7 @@ async def ingest_file(
 
 async def save_attachment_metadata(metadata: dict[str, Any], tenant: str | None = None) -> None:
     """Save metadata for a single attachment to database."""
-    from framework.database.base import AttachmentData
     from framework.database.connection import get_database
-    from framework.utils.datetime_utils import utc_now_naive
 
     async with _optional_tenant_context(tenant):
         db = await get_database()
@@ -612,11 +627,11 @@ async def find_existing_attachment_by_hash(
 ) -> dict[str, Any] | None:
     """Return an existing attachment row with matching ``(source, filename, content_type, content_hash)``.
 
-    Used by :func:`ingest_bytes` to short-circuit re-uploads of the same file
-    within the same conversation. The name and type are part of a file's
-    identity: identical bytes saved under another name are a different file.
-    Returns the compact ``{file_id, name, size, content_type}`` shape so callers
-    can drop straight into a draft attachment.
+    Used by :func:`ingest_bytes`, which validates every argument, to short-circuit
+    re-uploads of the same file within the same conversation. The name and type
+    are part of a file's identity: identical bytes saved under another name are a
+    different file. Returns the compact ``{file_id, name, size, content_type}``
+    shape so callers can drop straight into a draft attachment.
 
     The database applies the exact metadata filters before the result limit so
     duplicate detection is not dependent on how many attachments the
@@ -624,27 +639,12 @@ async def find_existing_attachment_by_hash(
     """
     from framework.database.connection import get_database
 
-    normalized_tenant = tenant.strip()
-    if not normalized_tenant:
-        raise ValueError("tenant is required to look up existing attachments")
-
-    normalized_hash = content_hash.strip()
-    if not normalized_hash:
-        raise ValueError("content_hash is required to look up existing attachments")
-
-    normalized_source = source.strip()
-    if not normalized_source:
-        raise ValueError("source is required to look up existing attachments")
-
-    if not conversation_id:
-        return None
-
-    async with _optional_tenant_context(normalized_tenant):
+    async with _optional_tenant_context(tenant):
         db = await get_database()
         rows = await db.search_attachments(
             conversation_id=conversation_id,
-            source=normalized_source,
-            content_hash=normalized_hash,
+            source=source,
+            content_hash=content_hash,
             filename=filename,
             content_type=content_type,
             limit=1,
@@ -665,8 +665,6 @@ async def find_existing_attachment_by_hash(
             "size": row.file_size,
             "content_type": row.content_type,
         }
-
-    return None
 
 
 async def ingest_bytes(
@@ -758,8 +756,6 @@ async def ingest_bytes(
     file_id = str(uuid.uuid4())
     ext = Path(cleaned_filename).suffix.lower()
 
-    import tempfile
-
     temp_dir = tempfile.mkdtemp(prefix="agentflow_save_as_file_")
     temp_path = os.path.join(temp_dir, f"{file_id}_{cleaned_filename}")
     try:
@@ -818,8 +814,6 @@ async def ingest_bytes(
             "content_type": content_type,
         }
     finally:
-        import shutil
-
         shutil.rmtree(temp_dir, ignore_errors=True)
 
 
@@ -839,33 +833,31 @@ async def get_attachment_metadata(file_id: str, tenant: str | None = None) -> di
 
 
 def _attachment_metadata(attachment: AttachmentData) -> dict[str, Any]:
+    """The attachment metadata shape of one attachment row."""
+    extra = attachment.metadata or {}
     return {
         "file_id": attachment.id,
         "original_name": attachment.filename,
         "file_type": attachment.file_type,
         "file_size": attachment.file_size,
-        "content_hash": attachment.metadata.get("content_hash") if attachment.metadata else None,
+        "content_hash": extra.get("content_hash"),
         "content_type": attachment.content_type,
         "conversation_id": attachment.conversation_id,
-        "metadata": attachment.metadata or {},
+        "metadata": extra,
         "uploaded_at": iso_or_none(attachment.uploaded_at, assume_utc=True),
         "file_path": attachment.file_path,
-        "agent_id": attachment.metadata.get("agent_id") if attachment.metadata else None,
-        "uploaded_by_user_id": attachment.metadata.get("uploaded_by_user_id") if attachment.metadata else None,
-        "estimated_tokens": attachment.metadata.get("estimated_tokens") if attachment.metadata else None,
-        "summary": attachment.metadata.get("summary") if attachment.metadata else None,
-        "text_excerpt": attachment.metadata.get("text_excerpt") if attachment.metadata else None,
-        "text_excerpt_truncated": (attachment.metadata.get("text_excerpt_truncated") if attachment.metadata else None),
-        "content_preview_truncated": (
-            attachment.metadata.get("content_preview_truncated", False) if attachment.metadata else False
-        ),
-        "s3_key": attachment.metadata.get("s3_key") if attachment.metadata else None,
-        "source": attachment.metadata.get("source") if attachment.metadata else None,
-        "processing_status": (
-            attachment.metadata.get("processing_status", "ready") if attachment.metadata else "ready"
-        ),
-        "processing_error_code": (attachment.metadata.get("processing_error_code") if attachment.metadata else None),
-        "processing_error": attachment.metadata.get("processing_error") if attachment.metadata else None,
+        "agent_id": extra.get("agent_id"),
+        "uploaded_by_user_id": extra.get("uploaded_by_user_id"),
+        "estimated_tokens": extra.get("estimated_tokens"),
+        "summary": extra.get("summary"),
+        "text_excerpt": extra.get("text_excerpt"),
+        "text_excerpt_truncated": extra.get("text_excerpt_truncated"),
+        "content_preview_truncated": extra.get("content_preview_truncated", False),
+        "s3_key": extra.get("s3_key"),
+        "source": extra.get("source"),
+        "processing_status": extra.get("processing_status", ATTACHMENT_STATUS_READY),
+        "processing_error_code": extra.get("processing_error_code"),
+        "processing_error": extra.get("processing_error"),
     }
 
 
@@ -912,11 +904,7 @@ async def get_attachment_content(
         attachments. Returns None if not found.
     """
     normalized_file_id = _require_attachment_file_id(file_id)
-
-    resolved_tenant = tenant if tenant is not None else get_tenant_id()
-    normalized_tenant = str(resolved_tenant).strip() if isinstance(resolved_tenant, str) else ""
-    if not normalized_tenant:
-        raise ValueError(f"tenant is required to fetch attachment {normalized_file_id} from S3")
+    normalized_tenant = _require_tenant(tenant, action=f"fetch attachment {normalized_file_id} from S3")
 
     async with _optional_tenant_context(normalized_tenant):
         resolved_metadata = metadata
@@ -952,14 +940,13 @@ async def get_attachment_content(
             s3_service = get_s3_service(normalized_tenant)
 
             if resolved_metadata.get("file_type") == ".pptx":
-                from framework.attachments.parsers import MAX_TEXT_LENGTH, _truncate_context_text
                 from framework.knowledge.sources.slide_deck import load_slide_deck
 
                 deck = await load_slide_deck(normalized_tenant, s3_key, resolved_metadata["content_hash"])
                 if deck is not None:
                     text = deck.text
                     content = {
-                        "text": text if full else _truncate_context_text(text),
+                        "text": text if full else truncate_context_text(text),
                         "summary": (
                             f"PowerPoint with {len(deck.manifest.slides)} slides; visuals available with view_slides"
                         ),
@@ -1045,11 +1032,7 @@ async def fetch_attachment_bytes(file_id: str, tenant: str | None = None) -> byt
         FileNotFoundError: attachment metadata not found.
     """
     normalized_file_id = _require_attachment_file_id(file_id)
-
-    resolved_tenant = tenant if tenant is not None else get_tenant_id()
-    normalized_tenant = str(resolved_tenant).strip() if isinstance(resolved_tenant, str) else ""
-    if not normalized_tenant:
-        raise ValueError(f"tenant is required to fetch attachment {normalized_file_id} from S3")
+    normalized_tenant = _require_tenant(tenant, action=f"fetch attachment {normalized_file_id} from S3")
 
     async with _optional_tenant_context(normalized_tenant):
         metadata = await get_attachment_metadata(normalized_file_id, tenant=normalized_tenant)
@@ -1145,27 +1128,31 @@ async def search_attachment_page(
     return [_attachment_search_result(att) for att in attachments], total
 
 
-def _attachment_search_result(att: Any) -> dict[str, Any]:
+# The public subset of the attachment metadata shape returned by attachment search.
+_ATTACHMENT_SEARCH_RESULT_KEYS = (
+    "file_id",
+    "original_name",
+    "file_type",
+    "file_size",
+    "conversation_id",
+    "uploaded_at",
+    "file_path",
+    "agent_id",
+    "uploaded_by_user_id",
+    "estimated_tokens",
+    "summary",
+    "source",
+    "processing_status",
+    "processing_error_code",
+    "processing_error",
+    "content_preview_truncated",
+)
+
+
+def _attachment_search_result(attachment: AttachmentData) -> dict[str, Any]:
     """The public attachment metadata shape of one searched attachment row."""
-    metadata = att.metadata or {}
-    return {
-        "file_id": att.id,
-        "original_name": att.filename,
-        "file_type": att.file_type,
-        "file_size": att.file_size,
-        "conversation_id": att.conversation_id,
-        "uploaded_at": iso_or_none(att.uploaded_at, assume_utc=True),
-        "file_path": att.file_path,
-        "agent_id": metadata.get("agent_id"),
-        "uploaded_by_user_id": metadata.get("uploaded_by_user_id"),
-        "estimated_tokens": metadata.get("estimated_tokens"),
-        "summary": metadata.get("summary"),
-        "source": metadata.get("source"),
-        "processing_status": metadata.get("processing_status", "ready"),
-        "processing_error_code": metadata.get("processing_error_code"),
-        "processing_error": metadata.get("processing_error"),
-        "content_preview_truncated": metadata.get("content_preview_truncated", False),
-    }
+    metadata = _attachment_metadata(attachment)
+    return {key: metadata[key] for key in _ATTACHMENT_SEARCH_RESULT_KEYS}
 
 
 async def count_attachment_files(
@@ -1251,11 +1238,7 @@ async def delete_attachment(file_id: str, tenant: str | None = None) -> bool:
     from framework.database.connection import get_database
 
     normalized_file_id = _require_attachment_file_id(file_id)
-
-    resolved_tenant = tenant if tenant is not None else get_tenant_id()
-    normalized_tenant = str(resolved_tenant).strip() if isinstance(resolved_tenant, str) else ""
-    if not normalized_tenant:
-        raise ValueError(f"tenant is required to delete attachment {normalized_file_id}")
+    normalized_tenant = _require_tenant(tenant, action=f"delete attachment {normalized_file_id}")
 
     async with _optional_tenant_context(normalized_tenant):
         metadata = await get_attachment_metadata(normalized_file_id, tenant=normalized_tenant)
@@ -1272,53 +1255,6 @@ async def delete_attachment(file_id: str, tenant: str | None = None) -> bool:
 
     logger.info(f"Deleted attachment: {normalized_file_id}")
     return True
-
-
-async def cleanup_old_attachments(days: int = 30, tenant: str | None = None) -> int:
-    """
-    Clean up attachments older than specified days.
-
-    Args:
-        days: Delete attachments older than this many days
-        tenant: Tenant name for database scoping (optional)
-
-    Returns:
-        Number of attachments deleted
-    """
-    from framework.database.connection import get_database
-
-    if not isinstance(days, int) or days <= 0:
-        raise ValueError("days must be a positive integer")
-
-    resolved_tenant = tenant if tenant is not None else get_tenant_id()
-    normalized_tenant = str(resolved_tenant).strip() if isinstance(resolved_tenant, str) else ""
-    if not normalized_tenant:
-        raise ValueError("tenant is required to cleanup attachments")
-
-    async with _optional_tenant_context(normalized_tenant):
-        db = await get_database()
-        cutoff_date = utc_now_naive() - timedelta(days=days)
-        deleted_count = 0
-        while attachments := await db.search_attachments(
-            uploaded_before=cutoff_date,
-            limit=ATTACHMENT_CLEANUP_BATCH_SIZE,
-        ):
-            for attachment in attachments:
-                await _delete_attachment_data(
-                    attachment.id,
-                    {
-                        "file_path": attachment.file_path,
-                        "s3_key": (attachment.metadata or {}).get("s3_key"),
-                    },
-                    db=db,
-                    tenant=normalized_tenant,
-                )
-                deleted_count += 1
-
-    if deleted_count > 0:
-        logger.info(f"Cleaned up {deleted_count} old attachments (older than {days} days)")
-
-    return deleted_count
 
 
 async def link_attachment_to_part(

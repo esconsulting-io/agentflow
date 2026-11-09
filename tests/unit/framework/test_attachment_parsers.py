@@ -246,7 +246,7 @@ async def test_async_text_like_parsers_offload_file_parsing(
     assert expected_text in result["text"]
     assert len(calls) == 1
     assert calls[0][0].__name__ == expected_worker
-    assert calls[0][1] == (str(file_path),)
+    assert calls[0][1] == (str(file_path), MAX_TEXT_LENGTH)
     assert calls[0][2] == {}
 
 

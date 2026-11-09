@@ -1,8 +1,8 @@
-"""
-Modular, asynchronous file parsers for different attachment types.
+"""Async attachment parsers that turn an uploaded file into LLM-ready text.
 
-Each parser converts a file into structured text content that can be
-injected into LLM context. Parsers follow a common async protocol.
+Every parser implements ``FileParser``: ``parse`` returns a preview bounded by
+``MAX_TEXT_LENGTH`` (and, for tabular files, by rows, columns, and bytes), and
+``parse_full`` returns the complete text where the format allows it.
 """
 
 import asyncio
@@ -47,7 +47,8 @@ MAX_PREVIEW_CELL_CHARS = 200
 MAX_PREVIEW_COLUMNS = 50
 
 
-def _truncate_context_text(text: str, max_length: int | None = MAX_TEXT_LENGTH) -> str:
+def truncate_context_text(text: str, max_length: int | None = MAX_TEXT_LENGTH) -> str:
+    """Cut ``text`` to ``max_length`` characters with a visible marker; ``None`` keeps it whole."""
     if max_length is None or len(text) <= max_length:
         return text
     return text[:max_length] + "\n[... content truncated ...]"
@@ -144,7 +145,7 @@ def _parse_text_file(file_path: str, max_length: int | None = MAX_TEXT_LENGTH) -
     else:
         with path.open(encoding="utf-8") as file:
             raw_content = file.read(max_length + 1)
-    content = _truncate_context_text(raw_content, max_length)
+    content = truncate_context_text(raw_content, max_length)
     word_count = len(content.split())
 
     return _mark_preview_truncated(
@@ -165,7 +166,7 @@ def _parse_json_file(file_path: str, max_length: int | None = MAX_TEXT_LENGTH) -
         if len(raw_json) > max_length:
             return _mark_preview_truncated(
                 {
-                    "text": f"JSON File: {path.name}\n\n{_truncate_context_text(raw_json, max_length)}",
+                    "text": f"JSON File: {path.name}\n\n{truncate_context_text(raw_json, max_length)}",
                     "summary": "JSON file (preview truncated)",
                 },
                 True,
@@ -176,7 +177,7 @@ def _parse_json_file(file_path: str, max_length: int | None = MAX_TEXT_LENGTH) -
     data = json.loads(raw_json)
 
     formatted_json_text = json.dumps(data, indent=2, ensure_ascii=False)
-    formatted_json = _truncate_context_text(formatted_json_text, max_length)
+    formatted_json = truncate_context_text(formatted_json_text, max_length)
     text = f"JSON File: {path.name}\n\n{formatted_json}"
 
     return _mark_preview_truncated(
@@ -213,7 +214,7 @@ def _parse_html_file(file_path: str, max_length: int | None = MAX_TEXT_LENGTH) -
         tag.decompose()
 
     extracted_text = soup.get_text(separator=" ", strip=True)
-    text = _truncate_context_text(extracted_text, max_length)
+    text = truncate_context_text(extracted_text, max_length)
     title = _extract_html_title(soup)
 
     summary = f"HTML file ({len(raw_html):,} bytes)"
@@ -267,7 +268,7 @@ class PDFParser:
             )
 
             raw_text_length = len(text)
-            text = _truncate_context_text(text, max_length)
+            text = truncate_context_text(text, max_length)
 
             return _mark_preview_truncated(
                 {
@@ -308,9 +309,9 @@ class FileParser(Protocol):
 class TextParser:
     """Parser for plain text files."""
 
-    async def parse(self, file_path: str) -> dict[str, Any]:
+    async def _parse(self, file_path: str, max_length: int | None) -> dict[str, Any]:
         try:
-            return await asyncio.to_thread(_parse_text_file, file_path)
+            return await asyncio.to_thread(_parse_text_file, file_path, max_length)
         except (OSError, ValueError) as e:
             logger.error(f"Error parsing text file {file_path}: {e}")
             return {
@@ -319,16 +320,11 @@ class TextParser:
                 "summary": "Error reading text file",
             }
 
+    async def parse(self, file_path: str) -> dict[str, Any]:
+        return await self._parse(file_path, MAX_TEXT_LENGTH)
+
     async def parse_full(self, file_path: str) -> dict[str, Any]:
-        try:
-            return await asyncio.to_thread(_parse_text_file, file_path, None)
-        except (OSError, ValueError) as e:
-            logger.error(f"Error parsing full text file {file_path}: {e}")
-            return {
-                "text": f"Error reading text file: {str(e)}",
-                "structured": None,
-                "summary": "Error reading text file",
-            }
+        return await self._parse(file_path, None)
 
 
 class CSVParser:
@@ -361,7 +357,7 @@ class CSVParser:
                     markdown_table,
                 ]
                 raw_text = "\n".join(text_parts)
-                text = _truncate_context_text(raw_text)
+                text = truncate_context_text(raw_text)
                 return _mark_preview_truncated(
                     {
                         "text": text,
@@ -398,9 +394,9 @@ class CSVParser:
 class JSONParser:
     """Parser for JSON files."""
 
-    async def parse(self, file_path: str) -> dict[str, Any]:
+    async def _parse(self, file_path: str, max_length: int | None) -> dict[str, Any]:
         try:
-            return await asyncio.to_thread(_parse_json_file, file_path)
+            return await asyncio.to_thread(_parse_json_file, file_path, max_length)
         except (OSError, UnicodeError, json.JSONDecodeError, TypeError) as e:
             logger.error(f"Error parsing JSON file {file_path}: {e}")
             return {
@@ -408,36 +404,30 @@ class JSONParser:
                 "summary": "Error reading JSON file",
             }
 
+    async def parse(self, file_path: str) -> dict[str, Any]:
+        return await self._parse(file_path, MAX_TEXT_LENGTH)
+
     async def parse_full(self, file_path: str) -> dict[str, Any]:
-        try:
-            return await asyncio.to_thread(_parse_json_file, file_path, None)
-        except (OSError, UnicodeError, json.JSONDecodeError, TypeError) as e:
-            logger.error(f"Error parsing full JSON file {file_path}: {e}")
-            return {
-                "text": f"Error reading JSON file: {str(e)}",
-                "summary": "Error reading JSON file",
-            }
+        return await self._parse(file_path, None)
 
 
 class DocxParser:
     """Parser for DOCX files."""
 
-    async def parse(self, file_path: str) -> dict[str, Any]:
+    async def _parse(self, file_path: str, max_length: int | None) -> dict[str, Any]:
         try:
             import docx
 
             doc = docx.Document(file_path)
             raw_text = "\n".join([p.text for p in doc.paragraphs if p.text.strip()])
 
-            text = _truncate_context_text(raw_text)
-
             return _mark_preview_truncated(
                 {
-                    "text": text,
+                    "text": truncate_context_text(raw_text, max_length),
                     "structured": None,
                     "summary": f"DOCX with {len(doc.paragraphs)} paragraphs",
                 },
-                len(raw_text) > MAX_TEXT_LENGTH,
+                max_length is not None and len(raw_text) > max_length,
             )
         except (OSError, ValueError) as e:
             logger.error(f"Error parsing DOCX file {file_path}: {e}")
@@ -447,25 +437,11 @@ class DocxParser:
                 "summary": "Error reading DOCX file",
             }
 
+    async def parse(self, file_path: str) -> dict[str, Any]:
+        return await self._parse(file_path, MAX_TEXT_LENGTH)
+
     async def parse_full(self, file_path: str) -> dict[str, Any]:
-        try:
-            import docx
-
-            doc = docx.Document(file_path)
-            text = "\n".join([p.text for p in doc.paragraphs if p.text.strip()])
-
-            return {
-                "text": text,
-                "structured": None,
-                "summary": f"DOCX with {len(doc.paragraphs)} paragraphs",
-            }
-        except (OSError, ValueError) as e:
-            logger.error(f"Error parsing full DOCX file {file_path}: {e}")
-            return {
-                "text": f"Error reading DOCX file: {str(e)}",
-                "structured": None,
-                "summary": "Error reading DOCX file",
-            }
+        return await self._parse(file_path, None)
 
 
 class PowerPointParser:
@@ -478,7 +454,7 @@ class PowerPointParser:
         slide_count = metadata["slide_count"]
         return _mark_preview_truncated(
             {
-                "text": _truncate_context_text(text, max_length),
+                "text": truncate_context_text(text, max_length),
                 "structured": metadata,
                 "summary": f"PowerPoint with {slide_count} slide{'s' if slide_count != 1 else ''}",
             },
@@ -538,7 +514,7 @@ class ExcelParser:
                         text_parts.append(f"\n[... {len(excel_file.sheet_names) - 3} more sheets ...]")
 
                     raw_text = "\n".join(text_parts)
-                    text = raw_text if full else _truncate_context_text(raw_text)
+                    text = raw_text if full else truncate_context_text(raw_text)
 
                     return _mark_preview_truncated(
                         {
@@ -579,9 +555,9 @@ class HTMLParser:
     HTML bytes still land in S3 for download; this parser only feeds context.
     """
 
-    async def parse(self, file_path: str) -> dict[str, Any]:
+    async def _parse(self, file_path: str, max_length: int | None) -> dict[str, Any]:
         try:
-            return await asyncio.to_thread(_parse_html_file, file_path)
+            return await asyncio.to_thread(_parse_html_file, file_path, max_length)
         except (OSError, ValueError) as e:
             logger.error(f"Error parsing HTML file {file_path}: {e}")
             return {
@@ -590,16 +566,11 @@ class HTMLParser:
                 "summary": "Error reading HTML file",
             }
 
+    async def parse(self, file_path: str) -> dict[str, Any]:
+        return await self._parse(file_path, MAX_TEXT_LENGTH)
+
     async def parse_full(self, file_path: str) -> dict[str, Any]:
-        try:
-            return await asyncio.to_thread(_parse_html_file, file_path, None)
-        except (OSError, ValueError) as e:
-            logger.error(f"Error parsing full HTML file {file_path}: {e}")
-            return {
-                "text": f"Error reading HTML file: {str(e)}",
-                "structured": None,
-                "summary": "Error reading HTML file",
-            }
+        return await self._parse(file_path, None)
 
 
 class ImageParser:
@@ -627,7 +598,7 @@ class ImageParser:
         if file_size > MAX_IMAGE_SIZE:
             return parsed_data
 
-        # Only attempt vision analysis if VisionAnalyzer is properly configured
+        # The analyzer reports provider failures as text rather than raising; such text is not a description.
         try:
             analysis_prompt = (
                 "Analyze this image and provide a detailed description, "
@@ -649,7 +620,7 @@ class ImageParser:
         return parsed_data
 
     async def parse_full(self, file_path: str) -> dict[str, Any]:
-        """Return lossless text where possible without bypassing vision limits."""
+        """Images have no fuller text form than ``parse``, which keeps the vision size limit."""
         return await self.parse(file_path)
 
     def parse_metadata_only(self, file_path: str, file_name: str) -> dict[str, Any]:

@@ -3,7 +3,7 @@
 import asyncio
 import base64
 from contextlib import asynccontextmanager
-from datetime import datetime, timedelta
+from datetime import datetime
 import sys
 import tracemalloc
 from types import SimpleNamespace
@@ -317,7 +317,7 @@ async def test_ingest_file_keeps_parsed_content_ready_when_token_counting_fails(
             return True
 
     async def _count_tokens(_text: str, model: str | None = None):  # noqa: ARG001
-        raise RuntimeError("Token counting failed for model 'gpt-5.4': tokenizer unavailable")
+        raise ingestion_module.AttachmentTokenCountError("tokenizer unavailable")
 
     async def _get_database():
         return _FakeDb()
@@ -723,7 +723,7 @@ async def test_count_attachment_tokens_preserves_litellm_exception(monkeypatch):
     monkeypatch.setattr(ingestion_module, "is_litellm_exception", lambda exc: exc is original)
 
     with pytest.raises(ProviderTokenError) as excinfo:
-        await ingestion_module.count_attachment_tokens("hello", model="openai/gpt-5.4")
+        await ingestion_module.count_attachment_tokens("hello")
 
     assert excinfo.value is original
 
@@ -1094,12 +1094,6 @@ async def test_pptx_delete_validates_checksum_before_deleting_any_data(monkeypat
 
 
 @pytest.mark.asyncio
-async def test_cleanup_old_attachments_requires_positive_days():
-    with pytest.raises(ValueError, match="days must be a positive integer"):
-        await ingestion_module.cleanup_old_attachments(days=0, tenant="tenant-a")
-
-
-@pytest.mark.asyncio
 async def test_find_existing_attachment_filters_before_limiting(monkeypatch):
     queries: list[dict] = []
     matching_row = SimpleNamespace(
@@ -1149,49 +1143,6 @@ async def test_find_existing_attachment_filters_before_limiting(monkeypatch):
             "limit": 1,
         }
     ]
-
-
-@pytest.mark.asyncio
-async def test_cleanup_old_attachments_deletes_all_matches_in_batches(monkeypatch):
-    cutoff_now = datetime(2026, 8, 29, 12, 0, 0)
-    rows = [
-        SimpleNamespace(id=f"file-{index}", file_path=None, metadata={"s3_key": f"key-{index}"}) for index in range(205)
-    ]
-    search_calls: list[dict] = []
-    deleted_ids: list[str] = []
-
-    class _FakeDb:
-        async def search_attachments(self, **kwargs):
-            search_calls.append(kwargs)
-            return rows[: kwargs["limit"]]
-
-        async def delete_attachment(self, file_id: str):
-            deleted_ids.append(file_id)
-            rows[:] = [row for row in rows if row.id != file_id]
-            return True
-
-    class _FakeS3:
-        async def delete_file(self, key: str):
-            assert key.startswith("key-")
-
-    async def _get_database():
-        return _FakeDb()
-
-    @asynccontextmanager
-    async def _tenant_context(_tenant: str):
-        yield
-
-    monkeypatch.setattr(ingestion_module, "utc_now_naive", lambda: cutoff_now)
-    monkeypatch.setattr(ingestion_module, "get_s3_service", lambda _tenant: _FakeS3())
-    monkeypatch.setattr("framework.database.connection.get_database", _get_database)
-    monkeypatch.setattr("framework.database.connection.tenant_context", _tenant_context)
-
-    deleted_count = await ingestion_module.cleanup_old_attachments(days=30, tenant="tenant-a")
-
-    assert deleted_count == 205
-    assert deleted_ids == [f"file-{index}" for index in range(205)]
-    assert [call["limit"] for call in search_calls] == [100, 100, 100, 100]
-    assert all(call["uploaded_before"] == cutoff_now - timedelta(days=30) for call in search_calls)
 
 
 @pytest.mark.asyncio
