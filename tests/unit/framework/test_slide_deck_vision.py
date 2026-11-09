@@ -601,7 +601,7 @@ async def test_text_only_model_reports_missing_visuals_instead_of_claiming_to_vi
         },
         {"role": "tool", "name": "view_slides", "tool_call_id": "slide", "content": json.dumps(result)},
     ]
-    monkeypatch.setattr(slide_messages, "supports_vision_model", lambda _model: False)
+    monkeypatch.setattr(slide_messages, "supports_vision", lambda _model: False)
     authorized_deck.store.reads.clear()
     request = await slide_messages.append_slide_images(messages, model="text-only-test")
     assert "does not support vision" in request[-1]["content"]

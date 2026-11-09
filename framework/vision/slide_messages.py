@@ -11,7 +11,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, field_validator
 
-from framework.agents.hydration_retention import _counts_as_user_turn
+from framework.agents.hydration_retention import counts_as_user_turn
 from framework.attachments.ingestion import get_attachment_metadata
 from framework.attachments.policy import validate_attachment_file_id
 from framework.attachments.resolve import require_attachment_context_access
@@ -28,9 +28,9 @@ from framework.knowledge.sources.slide_deck import (
     prepare_slide_deck,
     render_slide_images,
 )
+from framework.llm.model_registry import supports_vision
 from framework.logging.enhanced_logger import get_logger
 from framework.tools.result_bounding import TRUNCATED_TOOL_RESULT_TYPE
-from framework.vision import supports_vision_model
 from framework.vision.slide_context import MAX_AUTOMATIC_SLIDES, AutomaticSlideContext
 from framework.vision.slide_selection import relevant_slides, retrieved_slide_context
 
@@ -47,7 +47,7 @@ class SlideSelection(BaseModel):
 
     @field_validator("slides")
     @classmethod
-    def exact_slides(cls, value: list[int]) -> list[int]:
+    def validate_slides(cls, value: list[int]) -> list[int]:
         if any(number < 1 for number in value) or len(set(value)) != len(value):
             raise ValueError("slides must be distinct positive physical slide numbers")
         return value
@@ -117,7 +117,7 @@ def latest_slide_selections(messages: Sequence[Mapping[str, Any]]) -> list[Slide
     """
     turn_start = 0
     for index in reversed(range(len(messages))):
-        if _counts_as_user_turn(dict(messages[index])):
+        if counts_as_user_turn(dict(messages[index])):
             turn_start = index + 1
             break
 
@@ -178,7 +178,7 @@ async def append_slide_images(
     automatic = retrieved_slide_context(selection_history, automatic)
     if not selected_slides and automatic is None:
         return messages
-    if not supports_vision_model(model):
+    if not supports_vision(model):
         return [
             *messages,
             {
@@ -189,7 +189,8 @@ async def append_slide_images(
                 ),
             },
         ]
-    if sum(len(s.slides) * (2 if s.crop else 1) for s in selected_slides) > MAX_TURN_SLIDES:
+    explicit_count = sum(len(selection.slides) * (2 if selection.crop else 1) for selection in selected_slides)
+    if explicit_count > MAX_TURN_SLIDES:
         return [
             *messages,
             {
@@ -214,7 +215,6 @@ async def append_slide_images(
     decks: dict[str, SlideDeck] = {}
     for selection in selected_slides:
         decks[selection.source] = await require_selected_deck(selection)
-    explicit_count = sum(len(selection.slides) * (2 if selection.crop else 1) for selection in selected_slides)
     remaining = min(MAX_AUTOMATIC_SLIDES, MAX_TURN_SLIDES - explicit_count)
     if automatic is not None and remaining:
         sources = automatic.sources[:remaining]

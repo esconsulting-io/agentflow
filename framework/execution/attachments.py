@@ -8,7 +8,7 @@ from config.settings import DEFAULT_CONCURRENCY_LIMIT
 from framework.attachments import get_attachment_content
 from framework.attachments.policy import validate_attachment_file_id
 from framework.context.tool_context import get_tenant_id
-from framework.vision import supports_vision_model
+from framework.llm.model_registry import supports_vision
 from framework.vision.message_formatter import create_image_content, is_ready_vision_file
 
 
@@ -87,7 +87,7 @@ def build_user_content(
     - Images + vision model → wrap the enriched text as a text
       content-part and append image-URL content-parts.
     """
-    if not has_images or not model or not supports_vision_model(model):
+    if not has_images or not model or not supports_vision(model):
         return enriched_text
 
     content_parts: list[dict[str, Any]] = [{"type": "text", "text": enriched_text}]

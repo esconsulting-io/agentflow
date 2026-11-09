@@ -11,24 +11,22 @@ from framework.vision.image_utils import (
     determine_detail_level,
     encode_image_to_base64,
     get_image_mime_type,
-    is_image_url,
     validate_image_file,
 )
-from framework.vision.types import VISION_FILE_TYPES, ImageContentPart, TextContentPart, VisionMessageContent
+from framework.vision.types import VISION_FILE_TYPES
 
 logger = get_logger()
 
 
-def _normalized_file_type(file_content: dict[str, Any]) -> str:
-    metadata = file_content.get("metadata", {})
-    if not isinstance(metadata, dict):
-        return ""
-    return str(metadata.get("file_type") or "").lower()
+def is_vision_attachment_metadata(metadata: dict[str, Any]) -> bool:
+    """Return True if attachment metadata declares an image file type."""
+    return str(metadata.get("file_type") or "").lower() in VISION_FILE_TYPES
 
 
 def is_vision_file(file_content: dict[str, Any]) -> bool:
     """Return True if the attachment metadata declares an image file type."""
-    return _normalized_file_type(file_content) in VISION_FILE_TYPES
+    metadata = file_content.get("metadata", {})
+    return isinstance(metadata, dict) and is_vision_attachment_metadata(metadata)
 
 
 def is_ready_vision_file(file_content: dict[str, Any]) -> bool:
@@ -42,7 +40,7 @@ def is_ready_vision_file(file_content: dict[str, Any]) -> bool:
     return processing_status == "ready" and is_vision_file(file_content)
 
 
-def _create_transient_image_content(file_content: dict[str, Any], detail_level: str) -> ImageContentPart | None:
+def _create_transient_image_content(file_content: dict[str, Any], detail_level: str) -> dict[str, Any] | None:
     vision_image = file_content.get("vision_image")
     if not isinstance(vision_image, dict):
         return None
@@ -58,71 +56,48 @@ def _create_transient_image_content(file_content: dict[str, Any], detail_level: 
     return {"type": "image_url", "image_url": {"url": url, "detail": detail}}
 
 
+def _format_text_attachments(file_contents: list[dict[str, Any]], text: str) -> str:
+    # Lazy: framework.prompts transitively imports this module (runtime_context -> slide_context -> analyzer).
+    from framework.prompts import format_file_attachments, format_single_file_attachment
+
+    if len(file_contents) == 1:
+        return format_single_file_attachment(file_contents[0], text)
+    return format_file_attachments(file_contents, text)
+
+
 def create_vision_message(
     text: str,
     file_contents: list[dict[str, Any]],
-    has_vision_model: bool,
     image_detail: str = "auto",
-) -> VisionMessageContent:
+) -> str | list[dict[str, Any]]:
     """
-    Create message content for vision models when images are present.
+    Create vision-model message content for text plus attachments.
 
     Args:
         text: Text message content
         file_contents: List of file attachments with metadata
-        has_vision_model: Whether using a vision-capable model
         image_detail: Detail level for images ("low", "high", "auto")
 
     Returns:
-        String for fallback or list of content parts for vision
+        Formatted text when no attachment is a ready image, otherwise a list of content parts
     """
-    # Check if we have images and can use vision
-    has_images = any(is_ready_vision_file(content) for content in file_contents)
+    image_attachments = [content for content in file_contents if is_ready_vision_file(content)]
+    if not image_attachments:
+        return _format_text_attachments(file_contents, text)
 
-    if not has_vision_model or not has_images:
-        # Fallback to text-based formatting for non-vision models or no images
-        from framework.prompts import format_file_attachments, format_single_file_attachment
+    text_attachments = [content for content in file_contents if not is_ready_vision_file(content)]
+    if text_attachments:
+        text += f"\n\n{_format_text_attachments(text_attachments, '')}"
 
-        if len(file_contents) == 1:
-            return format_single_file_attachment(file_contents[0], text)
-        else:
-            return format_file_attachments(file_contents, text)
-
-    # Create vision-compatible message content
-    content_parts: list[TextContentPart | ImageContentPart] = [{"type": "text", "text": text}]
-
-    # Group attachments by type
-    image_attachments = []
-    text_attachments = []
-
-    for file_content in file_contents:
-        if is_ready_vision_file(file_content):
-            image_attachments.append(file_content)
-        else:
-            text_attachments.append(file_content)
-
-    # Process all images with the specified detail level
+    content_parts: list[dict[str, Any]] = [{"type": "text", "text": text}]
     for file_content in image_attachments:
         image_content = create_image_content(file_content, image_detail)
         if image_content:
             content_parts.append(image_content)
-
-    # Add text attachments using existing formatting
-    if text_attachments:
-        from framework.prompts import format_file_attachments, format_single_file_attachment
-
-        if len(text_attachments) == 1:
-            text_content = format_single_file_attachment(text_attachments[0], "")
-        else:
-            text_content = format_file_attachments(text_attachments, "")
-
-        # Append to the existing text content
-        content_parts[0]["text"] += f"\n\n{text_content}"
-
     return content_parts
 
 
-def create_image_content(file_content: dict[str, Any], detail_level: str = "auto") -> ImageContentPart | None:
+def create_image_content(file_content: dict[str, Any], detail_level: str = "auto") -> dict[str, Any] | None:
     """
     Create image content part for OpenAI vision API.
 
@@ -134,44 +109,27 @@ def create_image_content(file_content: dict[str, Any], detail_level: str = "auto
         Image content dict or None if error
     """
     try:
-        metadata = file_content.get("metadata", {})
-
         transient_content = _create_transient_image_content(file_content, detail_level)
         if transient_content:
             return transient_content
 
-        # Check if this is a URL reference first
-        url = metadata.get("url")
-        if url and is_image_url(url):
-            # URL-based image
-            detail = detail_level if detail_level in ["low", "high"] else "low"
-            return {"type": "image_url", "image_url": {"url": url, "detail": detail}}
-
-        # File-based image
-        file_path = metadata.get("file_path", "")
+        file_path = file_content.get("metadata", {}).get("file_path", "")
         if not file_path or not validate_image_file(file_path):
             logger.warning(f"Invalid image file: {file_path}")
             return None
 
-        # Encode image to base64
         base64_image = encode_image_to_base64(file_path)
         if not base64_image:
             return None
 
-        # Get MIME type
-        mime_type = get_image_mime_type(file_path)
-
-        # Determine detail level
-        determined_detail = determine_detail_level(file_path, detail_level)
-
         return {
             "type": "image_url",
             "image_url": {
-                "url": f"data:{mime_type};base64,{base64_image}",
-                "detail": determined_detail,
+                "url": f"data:{get_image_mime_type(file_path)};base64,{base64_image}",
+                "detail": determine_detail_level(file_path, detail_level),
             },
         }
 
-    except (ConnectionError, TimeoutError, ValueError, OSError) as e:
+    except (ValueError, OSError) as e:
         logger.error(f"Error processing image attachment: {e}")
         return None

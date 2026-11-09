@@ -52,6 +52,7 @@ from framework.vision.image_utils import (
     get_image_mime_type,
     validate_image_file_async,
 )
+from framework.vision.message_formatter import is_vision_attachment_metadata
 from framework.vision.types import MAX_IMAGE_SIZE, VISION_FILE_TYPES
 
 logger = get_logger()
@@ -146,14 +147,9 @@ def _require_attachment_file_id(file_id: str) -> str:
     return file_id
 
 
-def _is_vision_attachment_metadata(metadata: dict[str, Any]) -> bool:
-    file_type = str(metadata.get("file_type") or "").lower()
-    return file_type in VISION_FILE_TYPES
-
-
 async def _build_vision_image_payload(file_path: str, metadata: dict[str, Any]) -> dict[str, str] | None:
     """Build a transient vision image payload while the downloaded file still exists."""
-    if not _is_vision_attachment_metadata(metadata):
+    if not is_vision_attachment_metadata(metadata):
         return None
     if not await validate_image_file_async(file_path):
         logger.warning(

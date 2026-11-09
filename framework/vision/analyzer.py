@@ -3,7 +3,6 @@ A centralized service for analyzing images with vision-capable LLMs.
 """
 
 import base64
-import mimetypes
 from typing import Any
 
 from config.settings import DEFAULT_TOOL_LLM_MODEL
@@ -16,6 +15,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
 from framework.plugins.principal_adapter import to_plugin_auth_principal
 from framework.services.service_registry import ServiceRegistry
+from framework.vision.image_utils import get_image_mime_type
 from framework.vision.message_formatter import create_vision_message, is_ready_vision_file
 
 logger = get_logger()
@@ -72,6 +72,29 @@ class VisionAnalyzer:
             self.llm_service = None
             logger.debug("LLM service not available in VisionAnalyzer - vision analysis will be skipped")
 
+    async def _complete(
+        self, content: str | list[dict[str, Any]], *, model: str, context: LLMUsageContext
+    ) -> str | None:
+        """Run one vision completion; return its stripped text, or None when the response has none."""
+        if self.llm_service is None:
+            raise RuntimeError("Vision completion requires the LLM service.")
+        response = await self.llm_service.create_chat_completion(
+            messages=[{"role": "user", "content": content}],
+            model=model,
+            temperature=0.1,
+            stream=False,
+            # Pin background reasoning explicitly: this helper must never inherit a
+            # chat-path reasoning default, whose change would silently move its
+            # cost and latency budget.
+            reasoning=background_reasoning_for_model(model),
+            tenant_id=get_tenant_id(),
+            require_vision_model=True,
+            context=context,
+        )
+        if not (response.choices and response.choices[0].message.content):
+            return None
+        return response.choices[0].message.content.strip()
+
     async def analyze_image_from_path(self, file_path: str, prompt: str, detail_level: str = "high") -> str:
         """
         Analyzes an image from a file path using a vision-capable LLM.
@@ -80,20 +103,16 @@ class VisionAnalyzer:
             with open(file_path, "rb") as f:
                 image_bytes = f.read()
 
-            mime_type, _ = mimetypes.guess_type(file_path)
-            if not mime_type or not mime_type.startswith("image/"):
-                mime_type = "image/png"  # Fallback
-
             return await self.analyze_image_from_bytes(
                 image_bytes=image_bytes,
                 prompt=prompt,
-                mime_type=mime_type,
+                mime_type=get_image_mime_type(file_path),
                 detail_level=detail_level,
             )
         except FileNotFoundError:
             logger.error(f"Vision analysis failed: File not found at {file_path}")
             return "Vision analysis failed: File not found."
-        except (ConnectionError, TimeoutError, ValueError, OSError) as e:
+        except (ValueError, OSError) as e:
             logger.error(f"Error reading image file for vision analysis: {e}")
             return "Vision analysis failed: Could not read image file."
 
@@ -125,7 +144,6 @@ class VisionAnalyzer:
             vision_message_content = create_vision_message(
                 text=prompt,
                 file_contents=[file_content],
-                has_vision_model=True,
                 image_detail=detail_level,
             )
             if not isinstance(vision_message_content, list) or not any(
@@ -133,26 +151,14 @@ class VisionAnalyzer:
             ):
                 raise ValueError("Vision image content is unavailable.")
 
-            response = await self.llm_service.create_chat_completion(
-                messages=[{"role": "user", "content": vision_message_content}],
-                model=DEFAULT_TOOL_LLM_MODEL,
-                temperature=0.1,
-                stream=False,
-                # Pin background reasoning explicitly: this helper must never inherit a
-                # chat-path reasoning default, whose change would silently move its
-                # cost and latency budget.
-                reasoning=background_reasoning_for_model(DEFAULT_TOOL_LLM_MODEL),
-                tenant_id=get_tenant_id(),
-                require_vision_model=True,
-                context=await _image_usage_context(),
+            content = await self._complete(
+                vision_message_content, model=DEFAULT_TOOL_LLM_MODEL, context=await _image_usage_context()
             )
-
-            if response.choices and response.choices[0].message.content:
-                return response.choices[0].message.content.strip()
-            else:
+            if content is None:
                 return "Vision analysis failed: No content in response."
+            return content
 
-        except (ConnectionError, TimeoutError, ValueError, OSError) as e:
+        except (ValueError, OSError) as e:
             logger.error(f"Error during vision analysis: {e}")
             return f"Vision analysis failed: {e}"
 
@@ -183,28 +189,12 @@ class VisionAnalyzer:
         vision_message_content = create_vision_message(
             text=_SEARCH_CAPTION_PROMPT,
             file_contents=images,
-            has_vision_model=True,
             image_detail="low",
         )
 
-        response = await self.llm_service.create_chat_completion(
-            messages=[{"role": "user", "content": vision_message_content}],
-            model=model,
-            temperature=0.1,
-            stream=False,
-            # Pin background reasoning explicitly: this helper must never inherit a
-            # chat-path reasoning default, whose change would silently move its
-            # cost and latency budget.
-            reasoning=background_reasoning_for_model(model),
-            tenant_id=get_tenant_id(),
-            require_vision_model=True,
-            context=LLMUsageContext(agent_name=SYSTEM_USAGE_AGENT_NAME),
+        content = await self._complete(
+            vision_message_content, model=model, context=LLMUsageContext(agent_name=SYSTEM_USAGE_AGENT_NAME)
         )
-
-        if not (response.choices and response.choices[0].message.content):
+        if not content:
             return None
-
-        caption = response.choices[0].message.content.strip()
-        if not caption:
-            return None
-        return caption[:max_chars].rstrip()
+        return content[:max_chars].rstrip()

@@ -18,7 +18,7 @@ class AutomaticSlideContext(BaseModel):
 
     @field_validator("sources")
     @classmethod
-    def canonical_sources(cls, sources: list[str]) -> list[str]:
+    def validate_sources(cls, sources: list[str]) -> list[str]:
         if len(set(sources)) != len(sources):
             raise ValueError("Automatic slide sources must be distinct")
         for source in sources:

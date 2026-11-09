@@ -42,11 +42,7 @@ from framework.services.service_registry import ServiceRegistry
 from framework.services.tenant_llm_service import resolve_reflection_model
 from framework.tools.tool import Tool
 from framework.utils.serialization import safe_json_loads
-from framework.vision.content_parts import (
-    content_has_media,
-    content_text_length,
-    extract_text_from_content,
-)
+from framework.vision.content_parts import content_has_media, extract_text_from_content
 
 logger = get_logger()
 
@@ -96,7 +92,7 @@ def _validate_original_query(original_query: ReflectionQuery) -> ReflectionQuery
                 f"original_query content list must not exceed {MAX_REFLECTION_QUERY_PARTS} parts.",
                 tool_name="reflection",
             )
-        if content_text_length(original_query) > MAX_REFLECTION_QUERY_CHARS:
+        if len(extract_text_from_content(original_query)) > MAX_REFLECTION_QUERY_CHARS:
             raise ToolError(
                 f"original_query text portion must not exceed {MAX_REFLECTION_QUERY_CHARS} characters.",
                 tool_name="reflection",

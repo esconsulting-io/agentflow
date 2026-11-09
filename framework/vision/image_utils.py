@@ -8,7 +8,6 @@ import base64
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
-from urllib.parse import urlparse
 import warnings
 
 from PIL import Image
@@ -149,7 +148,7 @@ def encode_image_to_base64(file_path: str) -> str | None:
     try:
         mtime_ns = Path(file_path).stat().st_mtime_ns
         return _read_and_encode_base64(file_path, mtime_ns)
-    except (ConnectionError, TimeoutError, ValueError, OSError) as e:
+    except (ValueError, OSError) as e:
         logger.error(f"Error encoding image to base64: {e}")
         return None
 
@@ -220,25 +219,6 @@ def determine_detail_level(file_path: str, force_detail: str | None = None) -> s
     return "low"
 
 
-def is_image_url(url: str) -> bool:
-    """
-    Check if a URL points to an image.
-
-    Args:
-        url: URL to check
-
-    Returns:
-        True if URL appears to be an image
-    """
-    try:
-        parsed = urlparse(url)
-        # Check if it looks like an image URL
-        image_extensions = (".jpg", ".jpeg", ".png", ".webp", ".gif")
-        return parsed.path.lower().endswith(image_extensions) or "image" in url.lower()
-    except (ConnectionError, TimeoutError, ValueError, OSError):
-        return False
-
-
 def validate_image_file(file_path: str) -> bool:
     """
     Validate that an image file is suitable for vision processing.
@@ -252,7 +232,7 @@ def validate_image_file(file_path: str) -> bool:
     try:
         inspect_image_file(file_path)
         return True
-    except (ConnectionError, TimeoutError, ValueError, OSError):
+    except (ValueError, OSError):
         logger.warning(f"Image file failed validation: {file_path}")
         return False
 
@@ -262,6 +242,6 @@ async def validate_image_file_async(file_path: str) -> bool:
     try:
         await inspect_image_file_async(file_path)
         return True
-    except (ConnectionError, TimeoutError, ValueError, OSError):
+    except (ValueError, OSError):
         logger.warning(f"Image file failed validation: {file_path}")
         return False

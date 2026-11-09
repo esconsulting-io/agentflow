@@ -4,8 +4,7 @@ The agent core carries multimodal user input as a list of content parts —
 ``{"type": "text", "text": ...}`` and ``{"type": "image_url", "image_url":
 {...}}`` — on vision turns, or a plain ``str`` on text-only turns. These
 helpers let text-only consumers extract the text portion and let
-vision-aware consumers decide whether media is present and how large the
-text portion is.
+vision-aware consumers decide whether media is present.
 """
 
 from typing import Any
@@ -49,13 +48,3 @@ def extract_text_from_content(content: Any) -> str:
                     text_parts.append(text)
         return "\n\n".join(text_parts)
     return str(content)
-
-
-def content_text_length(content: Any) -> int:
-    """Total character count of the text portion of ``content``.
-
-    Media parts contribute nothing — image payloads are base64/url blobs
-    whose size is bounded elsewhere (``MAX_IMAGE_SIZE``) and must not count
-    against a text-length cap.
-    """
-    return len(extract_text_from_content(content))

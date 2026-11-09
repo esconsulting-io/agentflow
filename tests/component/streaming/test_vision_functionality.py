@@ -5,13 +5,8 @@ from unittest.mock import patch
 import pytest
 
 from framework.llm.model_registry import get_supported_model_ids, supports_vision
-from framework.vision import (
-    determine_detail_level,
-    get_default_vision_model,
-    get_image_mime_type,
-    is_image_url,
-    supports_vision_model,
-)
+from framework.vision.image_utils import determine_detail_level, get_image_mime_type
+from framework.vision.types import DEFAULT_VISION_MODEL
 
 pytestmark = [
     pytest.mark.core,
@@ -21,18 +16,15 @@ pytestmark = [
 ]
 
 
-def test_supported_vision_models_match_the_model_registry():
-    vision_models = {model for model in get_supported_model_ids() if supports_vision(model)}
-
-    assert vision_models
-    assert {model for model in get_supported_model_ids() if supports_vision_model(model)} == vision_models
-    assert not supports_vision_model("openai/gpt-4")
-    assert not supports_vision_model("invalid-model")
+def test_model_registry_reports_vision_support():
+    assert any(supports_vision(model) for model in get_supported_model_ids())
+    assert not supports_vision("openai/gpt-4")
+    assert not supports_vision("invalid-model")
 
 
 def test_default_vision_model_is_the_supported_product_default():
-    assert get_default_vision_model() == "openai/gpt-5.4"
-    assert supports_vision_model(get_default_vision_model())
+    assert DEFAULT_VISION_MODEL == "openai/gpt-5.4"
+    assert supports_vision(DEFAULT_VISION_MODEL)
 
 
 @pytest.mark.parametrize(
@@ -48,21 +40,6 @@ def test_default_vision_model_is_the_supported_product_default():
 )
 def test_get_image_mime_type(file_name, expected_mime_type):
     assert get_image_mime_type(file_name) == expected_mime_type
-
-
-@pytest.mark.parametrize(
-    ("url", "expected"),
-    [
-        ("https://example.com/image.jpg", True),
-        ("https://cdn.example.com/photos/chart.png", True),
-        ("https://example.com/api/image/123", True),
-        ("https://example.com/document.pdf", False),
-        ("https://example.com/page.html", False),
-        ("invalid-url", False),
-    ],
-)
-def test_is_image_url(url, expected):
-    assert is_image_url(url) is expected
 
 
 def test_determine_detail_level_honors_override_and_auto_thresholds():

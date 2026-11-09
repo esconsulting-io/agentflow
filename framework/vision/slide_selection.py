@@ -8,8 +8,11 @@ from pathlib import Path
 import re
 from typing import Any
 
+from framework.agents.hydration_retention import counts_as_user_turn
 from framework.knowledge.kb_search_model_view import build_kb_chunk_model_view
 from framework.knowledge.sources.slide_deck import SlideEvidence
+from framework.tools.result_bounding import TRUNCATED_TOOL_RESULT_TYPE
+from framework.vision.content_parts import extract_text_from_content
 from framework.vision.slide_context import MAX_AUTOMATIC_SOURCES, AutomaticSlideContext
 
 
@@ -102,8 +105,7 @@ def relevant_slides(query: str, slides: list[SlideEvidence], *, limit: int) -> l
         best = max(range(len(slides)), key=lambda index: (exact[index], scores[index]))
         if scores[best] > 0 and best + 1 not in selected:
             selected.append(best + 1)
-    scores = _scores(query, documents)
-    for index in sorted(range(len(slides)), key=lambda index: -scores[index]):
+    for index in sorted(range(len(slides)), key=lambda index: -overall[index]):
         if index + 1 not in selected:
             selected.append(index + 1)
     return selected[:limit]
@@ -113,11 +115,8 @@ def retrieved_slide_context(
     messages: Sequence[Mapping[str, Any]], initial: AutomaticSlideContext | None
 ) -> AutomaticSlideContext | None:
     """Include real retrieval tool results from this turn, never user-supplied source tags."""
-    from framework.agents.hydration_retention import _counts_as_user_turn
-    from framework.vision.content_parts import extract_text_from_content
-
     start = next(
-        (index for index in reversed(range(len(messages))) if _counts_as_user_turn(dict(messages[index]))), None
+        (index for index in reversed(range(len(messages))) if counts_as_user_turn(dict(messages[index]))), None
     )
     if start is None:
         return initial
@@ -134,7 +133,7 @@ def retrieved_slide_context(
             continue
         if not isinstance(result, dict):
             continue
-        if result.get("tool_result_type") == "tool_result_truncated_preview":
+        if result.get("tool_result_type") == TRUNCATED_TOOL_RESULT_TYPE:
             result = result["preview"]
         documents = result.get("documents", {})
         for passage in result.get("results", []):

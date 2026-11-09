@@ -60,8 +60,8 @@ def _install_analyzer(monkeypatch, caption="a bar chart of Q3 revenue by region"
 
 
 def _force_vision_supported(monkeypatch, supported: bool):
-    monkeypatch.setattr(query_media_module, "supports_vision_model", lambda _model: supported)
-    monkeypatch.setattr(query_media_module, "get_default_vision_model", lambda: "openai/vision-model")
+    monkeypatch.setattr(query_media_module, "supports_vision", lambda _model: supported)
+    monkeypatch.setattr(query_media_module, "DEFAULT_VISION_MODEL", "openai/vision-model")
 
 
 async def test_text_only_query_passes_through_without_vision_call(monkeypatch):
@@ -132,10 +132,10 @@ async def test_caption_model_falls_back_to_default_when_request_model_lacks_visi
     # Request model is not vision-capable, but the default vision model is.
     monkeypatch.setattr(
         query_media_module,
-        "supports_vision_model",
+        "supports_vision",
         lambda model: model == "openai/default-vision",
     )
-    monkeypatch.setattr(query_media_module, "get_default_vision_model", lambda: "openai/default-vision")
+    monkeypatch.setattr(query_media_module, "DEFAULT_VISION_MODEL", "openai/default-vision")
 
     result = await build_retrieval_query_text("x", [_image_content()], model="text-only-model")
 

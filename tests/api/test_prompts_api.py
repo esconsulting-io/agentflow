@@ -980,7 +980,7 @@ def prompt_api_harness(monkeypatch):
     monkeypatch.setattr(prompts_endpoints, "auto_recall_archival_memory", recall_archival_mock)
     recall_conversations_mock = AsyncMock(return_value=None)
     monkeypatch.setattr(prompts_endpoints, "auto_recall_conversations", recall_conversations_mock)
-    monkeypatch.setattr(prompts_endpoints, "get_default_vision_model", lambda: "vision-model")
+    monkeypatch.setattr(prompts_endpoints, "DEFAULT_VISION_MODEL", "vision-model")
     monkeypatch.setattr(prompts_endpoints.litellm, "token_counter", lambda **_kwargs: 321)
     app.dependency_overrides[get_current_user] = _current_user
 

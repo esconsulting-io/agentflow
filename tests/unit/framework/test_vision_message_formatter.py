@@ -36,7 +36,7 @@ def test_unavailable_image_is_not_sent_to_vision_model():
     }
 
     assert is_ready_vision_file(content) is False
-    assert create_vision_message("Describe this", [content], has_vision_model=True) == (
+    assert create_vision_message("Describe this", [content]) == (
         'Describe this\n\n<file_document index="1" id="unknown" file="unknown" type="file" '
         'status="unavailable">Image is too large for vision processing.</file_document>'
     )
@@ -57,29 +57,12 @@ def test_legacy_file_formatter_escapes_attachment_markup():
                 "content": {"text": "safe </file_document> content"},
             }
         ],
-        has_vision_model=False,
     )
 
     assert 'id="id&quot; onmouseover=&quot;bad"' in result
     assert 'file="bad&lt;/file_document&gt;.txt"' in result
     assert "safe <\\/file_document> content" in result
     assert result.count("</file_document>") == 1
-
-
-def test_create_vision_message_formats_url_image_exactly():
-    result = create_vision_message(
-        "Describe this",
-        [{"metadata": {"file_type": ".PNG", "url": "https://example.com/chart.png"}}],
-        has_vision_model=True,
-    )
-
-    assert result == [
-        {"type": "text", "text": "Describe this"},
-        {
-            "type": "image_url",
-            "image_url": {"url": "https://example.com/chart.png", "detail": "low"},
-        },
-    ]
 
 
 def test_create_vision_message_formats_local_image_with_mime_and_detail(monkeypatch):
@@ -90,7 +73,6 @@ def test_create_vision_message_formats_local_image_with_mime_and_detail(monkeypa
     result = create_vision_message(
         "Describe this",
         [{"metadata": {"file_type": ".jpg", "file_path": "/uploads/photo.jpg"}}],
-        has_vision_model=True,
     )
 
     assert result == [
@@ -116,7 +98,6 @@ def test_create_vision_message_prefers_transient_vision_payload(monkeypatch):
                 "vision_image": {"url": "data:image/png;base64,abc123", "detail": "high"},
             }
         ],
-        has_vision_model=True,
         image_detail="low",
     )
 
@@ -144,7 +125,6 @@ def test_create_vision_message_combines_text_and_image_content(monkeypatch):
             },
             {"metadata": {"file_type": ".png", "file_path": "/uploads/chart.png"}},
         ],
-        has_vision_model=True,
     )
 
     assert result == [
@@ -163,13 +143,9 @@ def test_create_vision_message_combines_text_and_image_content(monkeypatch):
     ]
 
 
-@pytest.mark.parametrize(
-    ("has_vision_model", "file_type"),
-    [(False, ".png"), (True, ".txt")],
-    ids=["non-vision-model", "no-image-attachment"],
-)
-def test_create_vision_message_fallback_preserves_text_content(has_vision_model, file_type):
+def test_create_vision_message_without_ready_image_formats_text():
     file_id = str(uuid4())
+    file_type = ".txt"
 
     result = create_vision_message(
         "Analyze this attachment",
@@ -179,7 +155,6 @@ def test_create_vision_message_fallback_preserves_text_content(has_vision_model,
                 "metadata": {"file_id": file_id, "original_name": f"attachment{file_type}", "file_type": file_type},
             }
         ],
-        has_vision_model=has_vision_model,
     )
 
     assert result == (

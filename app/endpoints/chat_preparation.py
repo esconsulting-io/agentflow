@@ -69,6 +69,7 @@ from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
 from framework.knowledge.query_media import build_retrieval_query_text
 from framework.knowledge.retrieval_mode import resolve_retrieval_mode, validate_retrieval_tool_access
 from framework.knowledge.search_models import SearchParams
+from framework.llm.model_registry import supports_vision
 from framework.memory.auto_recall import (
     auto_recall_archival_memory,
     auto_recall_conversations,
@@ -111,8 +112,8 @@ from framework.services.goal_service import GoalService
 from framework.services.settings_service import get_settings_service
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.datetime_utils import as_utc_naive
-from framework.vision import get_default_vision_model, supports_vision_model
 from framework.vision.message_formatter import is_ready_vision_file
+from framework.vision.types import DEFAULT_VISION_MODEL
 from tools.conversations._render import format_conversation_recall_best_effort
 
 # Per-task timeouts for the parallel pre-LLM gather. Critical tasks
@@ -925,8 +926,8 @@ def _prepare_enriched_llm_input(
 ) -> tuple[str, dict[str, Any] | None, bool]:
     """Build context-tagged text and choose a vision model when needed."""
     has_images = any(is_ready_vision_file(content) for content in file_contents)
-    if has_images and (not request.model or not supports_vision_model(request.model)):
-        request.model = get_default_vision_model()
+    if has_images and (not request.model or not supports_vision(request.model)):
+        request.model = DEFAULT_VISION_MODEL
 
     llm_input = message if message is not None else request.message
     user_turn_metadata: dict[str, Any] | None = None
@@ -958,10 +959,10 @@ def _select_chat_vision_payload_inclusion(
     if not has_image_attachments:
         return False
 
-    if not request.model or not supports_vision_model(request.model):
-        request.model = get_default_vision_model()
+    if not request.model or not supports_vision(request.model):
+        request.model = DEFAULT_VISION_MODEL
 
-    return bool(request.model and supports_vision_model(request.model))
+    return bool(request.model and supports_vision(request.model))
 
 
 def _conversation_history_for_query_rewrite(history: list[dict[str, Any]] | None) -> list[dict[str, Any]]:

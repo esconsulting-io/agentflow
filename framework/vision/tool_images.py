@@ -13,14 +13,16 @@ from framework.llm.model_registry import supports_vision
 from framework.logging.enhanced_logger import get_logger
 from framework.vision.message_formatter import create_vision_message
 
+logger = get_logger()
+
+MAX_TOOL_IMAGE_BYTES = 5_000_000
+
 
 class ToolImage(BaseModel):
     model_config = ConfigDict(extra="forbid")
     file_id: UUID
     caption: Annotated[str, Field(strict=True, min_length=1, max_length=500)]
 
-
-logger = get_logger()
 
 _IMAGE_LIST = TypeAdapter(Annotated[list[ToolImage], Field(strict=True, min_length=1)])
 
@@ -88,7 +90,7 @@ async def with_tool_images(
                 or not conversation_id
                 or metadata_conversation_id(metadata) != conversation_id
                 or metadata.get("source") != "artifact_image"
-                or metadata.get("file_size", 0) > 5_000_000
+                or metadata.get("file_size", 0) > MAX_TOOL_IMAGE_BYTES
             ):
                 return [
                     *messages,
@@ -132,7 +134,7 @@ async def with_tool_images(
     )
     if invalid_images:
         prompt += " " + failure + " Only the images attached here were successfully inspected."
-    content = create_vision_message(prompt, files, True, image_detail="high")
+    content = create_vision_message(prompt, files, image_detail="high")
     if isinstance(content, str) or sum(part["type"] == "image_url" for part in content) != len(files):
         return [
             *messages,

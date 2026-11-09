@@ -83,7 +83,7 @@ def is_active_eviction_stub(history: Iterable[Mapping[str, Any]], cache_id: str)
     return False
 
 
-def _counts_as_user_turn(message: dict[str, Any]) -> bool:
+def counts_as_user_turn(message: dict[str, Any]) -> bool:
     """A user-role message ages tool hydration only if it is a *real* user turn.
 
     Durable system-event rows replay as user-role messages (provider
@@ -137,7 +137,7 @@ def evict_stale_tool_results(
     # already saw and nothing is new. Calling something new when it is not costs a
     # full-history request every turn, so anything unproven counts as not new.
     last_message = history[-1]
-    clock_advanced = isinstance(last_message, dict) and _counts_as_user_turn(last_message)
+    clock_advanced = isinstance(last_message, dict) and counts_as_user_turn(last_message)
     evicted = 0
     newly_evicted = 0
     newly_evicted_chars = 0
@@ -147,7 +147,7 @@ def evict_stale_tool_results(
     for idx in reversed(range(len(history))):
         user_turn_suffix_counts[idx] = running
         message = history[idx]
-        if isinstance(message, dict) and _counts_as_user_turn(message):
+        if isinstance(message, dict) and counts_as_user_turn(message):
             running += 1
 
     for idx, message in enumerate(history):

@@ -18,21 +18,21 @@ from config.settings import (
     RETRIEVAL_QUERY_CAPTION_MAX_CHARS,
     RETRIEVAL_QUERY_CAPTION_MAX_IMAGES,
 )
+from framework.llm.model_registry import supports_vision
 from framework.logging.enhanced_logger import get_logger
-from framework.vision import get_default_vision_model, supports_vision_model
 from framework.vision.analyzer import VisionAnalyzer
 from framework.vision.message_formatter import is_ready_vision_file
+from framework.vision.types import DEFAULT_VISION_MODEL
 
 logger = get_logger()
 
 
 def _resolve_caption_model(model: str | None) -> str | None:
     """Pick a vision-capable model for captioning, or None if none is available."""
-    if model and supports_vision_model(model):
+    if model and supports_vision(model):
         return model
-    default_vision_model = get_default_vision_model()
-    if supports_vision_model(default_vision_model):
-        return default_vision_model
+    if supports_vision(DEFAULT_VISION_MODEL):
+        return DEFAULT_VISION_MODEL
     return None
 
 

@@ -82,6 +82,7 @@ from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
 from framework.knowledge.retrieval_mode import resolve_retrieval_mode
 from framework.knowledge.scope_policy import runtime_principal_can_read_owner
 from framework.knowledge_bases import list_knowledge_bases
+from framework.llm.model_registry import supports_vision
 from framework.memory.auto_recall import (
     auto_recall_archival_memory,
     auto_recall_conversations,
@@ -148,8 +149,8 @@ from framework.services.settings_service import get_settings_service
 from framework.services.subagent_service import SubAgentService
 from framework.services.tool_service import ToolService, tool_runtime_from_data
 from framework.skills import filter_skills_for_runtime, list_skills
-from framework.vision import get_default_vision_model, supports_vision_model
 from framework.vision.message_formatter import is_ready_vision_file
+from framework.vision.types import DEFAULT_VISION_MODEL
 from tools.conversations._render import format_conversation_recall_best_effort
 
 # Router with authentication required for all routes
@@ -1206,8 +1207,8 @@ async def _preview_system_prompt_for_agent(
         model = request.model
 
         has_images = any(is_ready_vision_file(content) for content in file_contents)
-        if has_images and (not model or not supports_vision_model(model)):
-            model = get_default_vision_model()
+        if has_images and (not model or not supports_vision(model)):
+            model = DEFAULT_VISION_MODEL
 
         llm_input = message_text
         if kb_results or file_contents or all_entities or context_resolution.unavailable:

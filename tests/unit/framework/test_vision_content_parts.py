@@ -9,11 +9,7 @@ load-bearing.
 
 import pytest
 
-from framework.vision.content_parts import (
-    content_has_media,
-    content_text_length,
-    extract_text_from_content,
-)
+from framework.vision.content_parts import content_has_media, extract_text_from_content
 
 pytestmark = pytest.mark.unit
 
@@ -66,18 +62,3 @@ def test_extract_text_empty_text_plus_image_yields_empty_without_blob():
     assert result == ""
     assert "base64" not in result
     assert "data:image" not in result
-
-
-def test_content_text_length_image_only_list_is_zero():
-    # The base64 blob must not count against the text-length cap.
-    assert content_text_length([_IMAGE_PART]) == 0
-
-
-def test_content_text_length_ignores_image_payload():
-    # The base64 blob in the image part must not count toward the text length.
-    content = [{"type": "text", "text": "abc"}, _IMAGE_PART]
-    assert content_text_length(content) == len("abc")
-
-
-def test_content_text_length_of_plain_string():
-    assert content_text_length("hello") == 5
