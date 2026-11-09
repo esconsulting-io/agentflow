@@ -95,8 +95,8 @@ class ResearchAgent(SubAgent):  # Must inherit SubAgent, NOT Agent
 Tools do **not** cascade through the parent graph, and tool definitions never declare consuming agents.
 `agents/tool_defaults.py` declares bundled initial `system_default` assignments during tenant convergence.
 Persistent availability comes from active `agent_tools` rows. Authorized run-only Standard readers/loaders
-and active-goal tools use an isolated catalog with live dispatch checks. User enable/disable and exact-selection
-decisions are durable on the individual tool row, so convergence preserves those rows while adding newly introduced defaults that have no
+and active-goal tools use an isolated catalog with live dispatch checks. User assign/unassign and exact-selection
+decisions are durable on the individual assignment row, so convergence preserves those rows while adding newly introduced defaults that have no
 user decision. `framework/tools/catalog.py` contains a much smaller recommended set that creation UIs preselect for
 new agents and sub-agents; it is product guidance, not a type or eligibility rule. Catalog source `system` is
 shown as Standard. Required assignments are separately reconciled by `framework/services/agent_tool_requirements.py`:

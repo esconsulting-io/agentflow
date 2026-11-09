@@ -6,7 +6,7 @@ Load the `tool-authoring` skill before drafting. The JSON content must contain e
 - `description`: a concise sentence describing the tool and when to use it
 - `function_code`: exactly one exported JavaScript/TypeScript function for the Deno sandbox
 - `args_schema`: the sole JSON Schema contract for the entry function arguments, including their descriptions and constraints
-- `tags`, `group`, `require_approval`, `sandbox_mode`, and `export_name`
+- `tags`, `group`, `approval_required`, `sandbox_mode`, and `export_name`
 
 `sandbox_mode` must be exactly `deno`. `export_name` must match `name`, and
 `function_code` must export that function and no other value. Keep the argument
@@ -72,7 +72,7 @@ For example, this complete draft accepts two required numbers, rejects invalid v
   },
   "tags": ["calculation"],
   "group": "Utilities",
-  "require_approval": false,
+  "approval_required": false,
   "sandbox_mode": "deno",
   "export_name": "calculate_total"
 }

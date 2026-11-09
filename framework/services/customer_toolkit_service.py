@@ -16,11 +16,7 @@ from framework.integrations.tool_dependencies import register_customer_tool_inte
 from framework.logging.enhanced_logger import get_logger
 from framework.services.execution_guard import acquire_locks, tool_lock_key
 from framework.services.s3_service import get_s3_service
-from framework.services.tool_service import (
-    TOOL_INACTIVE_REASON_DELETED,
-    ToolData,
-    ToolService,
-)
+from framework.services.tool_service import ToolData, ToolService
 from framework.tools.catalog import TOOLKIT_TOOL_SOURCE
 from framework.tools.jsdoc_tool_parser import (
     JSDocToolParserError,
@@ -138,11 +134,11 @@ async def import_customer_toolkit(
                 )
                 if tool_data is None:
                     raise CustomerToolkitError(f"Tool disappeared during update: {tool_spec.name}")
-                if not existing.is_active:
-                    await _reactivate_tool(session, existing.id)
+                if existing.archived_at is not None:
+                    await _restore_tool(session, existing.id)
                     tool_data = await ToolService.get_tool(existing.id, session=session)
                     if tool_data is None:
-                        raise CustomerToolkitError(f"Tool disappeared during reactivation: {tool_spec.name}")
+                        raise CustomerToolkitError(f"Tool disappeared during restore: {tool_spec.name}")
                 status: Literal["created", "updated"] = "updated"
             else:
                 await _reject_conflicting_tool_name(session, tool_spec.name, module_name)
@@ -195,7 +191,7 @@ async def import_customer_toolkit(
 
         for tool_name, existing in existing_by_name.items():
             if tool_name not in discovered_names:
-                await _deactivate_tool(session, existing.id)
+                await _archive_tool(session, existing.id)
                 dependency_updates[tool_name] = []
 
     for tool_name, dependencies in dependency_updates.items():
@@ -211,7 +207,7 @@ async def list_customer_toolkits() -> list[dict[str, Any]]:
         result = await session.execute(
             sa.text(
                 "SELECT id::text AS id, name, extra_metadata AS metadata FROM tools "
-                "WHERE source = :source AND is_active = true ORDER BY created_at DESC"
+                "WHERE source = :source AND archived_at IS NULL ORDER BY created_at DESC"
             ),
             {"source": TOOLKIT_TOOL_SOURCE},
         )
@@ -273,7 +269,7 @@ async def export_customer_toolkit(module_name: str) -> dict[str, Any]:
 
 
 async def uninstall_customer_toolkit(module_name: str) -> CustomerToolkitUninstallResult:
-    """Deactivate all tools imported from one module."""
+    """Archive all tools imported from one module."""
     validate_module_name(module_name)
     db = await get_database()
     async with db.async_session_factory() as session, session.begin():
@@ -284,7 +280,7 @@ async def uninstall_customer_toolkit(module_name: str) -> CustomerToolkitUninsta
         await _lock_tool_names_for_import(session, [tool.name for tool in tools])
         removed: list[str] = []
         for tool in tools:
-            await _deactivate_tool(session, tool.id)
+            await _archive_tool(session, tool.id)
             removed.append(tool.name)
     for tool_name in removed:
         register_customer_tool_integration_dependencies(tool_name, [])
@@ -405,26 +401,16 @@ async def _archive_module_source(
     )
 
 
-async def _deactivate_tool(session: AsyncSession, tool_id: str) -> None:
+async def _archive_tool(session: AsyncSession, tool_id: str) -> None:
     await session.execute(
         sa.text(
             """
             UPDATE tools
-            SET is_active = false,
-                updated_at = CURRENT_TIMESTAMP,
-                extra_metadata = jsonb_set(
-                    COALESCE(extra_metadata, '{}'::jsonb),
-                    '{inactive_reason}',
-                    to_jsonb(CAST(:inactive_reason AS text)),
-                    true
-                )
-            WHERE id = :tool_id AND source = 'toolkit'
+            SET archived_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+            WHERE id = :tool_id AND source = 'toolkit' AND archived_at IS NULL
             """
         ),
-        {
-            "tool_id": tool_id,
-            "inactive_reason": TOOL_INACTIVE_REASON_DELETED,
-        },
+        {"tool_id": tool_id},
     )
     await session.execute(
         sa.text(
@@ -439,17 +425,12 @@ async def _deactivate_tool(session: AsyncSession, tool_id: str) -> None:
     )
 
 
-async def _reactivate_tool(
-    session: AsyncSession,
-    tool_id: str,
-) -> None:
+async def _restore_tool(session: AsyncSession, tool_id: str) -> None:
     await session.execute(
         sa.text(
             """
             UPDATE tools
-            SET is_active = true,
-                updated_at = CURRENT_TIMESTAMP,
-                extra_metadata = COALESCE(extra_metadata, '{}'::jsonb) - 'inactive_reason'
+            SET archived_at = NULL, updated_at = CURRENT_TIMESTAMP
             WHERE id = :tool_id AND source = 'toolkit'
             """
         ),
@@ -484,7 +465,7 @@ async def _load_module_tools(module_name: str, *, session: AsyncSession | None =
         """
         SELECT *
         FROM tools
-        WHERE is_active = true
+        WHERE archived_at IS NULL
           AND source = :source
           AND extra_metadata->>'module_name' = :module_name
         ORDER BY name ASC

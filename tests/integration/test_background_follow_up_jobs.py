@@ -431,7 +431,6 @@ async def test_retry_after_pre_tool_text_finishes_the_interrupted_root_turn(comp
                 name=tool_name,
                 source="custom",
                 function_code=f"def {tool_name}():\n    return {{'state': 'complete'}}\n",
-                is_active=True,
             )
         )
         await session.commit()

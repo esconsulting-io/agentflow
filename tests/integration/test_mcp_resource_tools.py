@@ -169,7 +169,7 @@ async def _connected_servers(network: _McpNetwork, apps: dict[str, Any]) -> Asyn
                 },
             )
             # Imports start disabled; an administrator enables the tools an agent may use.
-            await ToolService.set_tool_active(imported.id, True)
+            await ToolService.set_tool_available(imported.id, True)
             tool_names[name] = imported.name
         yield tool_names
     finally:

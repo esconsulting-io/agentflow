@@ -71,7 +71,8 @@ async def _agent_tool_names(db, agent_id: str) -> set[str]:
             await session.execute(
                 text(
                     "SELECT t.name FROM agent_tools at JOIN tools t ON t.id = at.tool_id "
-                    "WHERE at.agent_id = :agent_id AND at.is_active = true AND t.is_active = true"
+                    "WHERE at.agent_id = :agent_id AND at.is_active = true "
+                    "AND t.available = true AND t.archived_at IS NULL"
                 ),
                 {"agent_id": agent_id},
             )
@@ -89,21 +90,21 @@ async def _ensure_active_tool(db, name: str) -> None:
     async with db.async_session_factory() as session:
         await session.execute(
             text(
-                "INSERT INTO tools (id, name, description, source, is_active) "
+                "INSERT INTO tools (id, name, description, source, available) "
                 "VALUES (gen_random_uuid(), :name, :description, 'system', true) "
-                "ON CONFLICT (name) DO UPDATE SET is_active = true"
+                "ON CONFLICT (name) DO UPDATE SET available = true, archived_at = NULL"
             ),
             {"name": name, "description": "skill loader (integration-test seed)"},
         )
         await session.commit()
 
 
-async def _create_inactive_tool(db, name: str) -> str:
+async def _create_unavailable_tool(db, name: str) -> str:
     async with db.async_session_factory() as session:
         row = (
             await session.execute(
                 text(
-                    "INSERT INTO tools (id, name, description, source, is_active) "
+                    "INSERT INTO tools (id, name, description, source, available) "
                     "VALUES (gen_random_uuid(), :name, :description, 'custom', false) "
                     "RETURNING id::text AS id"
                 ),
@@ -114,11 +115,11 @@ async def _create_inactive_tool(db, name: str) -> str:
     return str(row.id)
 
 
-async def _set_tool_active(db, tool_id: str, active: bool) -> None:
+async def _set_tool_available(db, tool_id: str, available: bool) -> None:
     async with db.async_session_factory() as session:
         await session.execute(
-            text("UPDATE tools SET is_active = :active WHERE id = CAST(:id AS uuid)"),
-            {"active": active, "id": tool_id},
+            text("UPDATE tools SET available = :available WHERE id = CAST(:id AS uuid)"),
+            {"available": available, "id": tool_id},
         )
         await session.commit()
 
@@ -146,7 +147,7 @@ async def test_requirement_conflict_rolls_back_skill_files_and_agents_then_retry
     db = await get_database()
 
     tool_name = f"retry-tool-{uuid.uuid4().hex[:16]}"
-    tool_id = await _create_inactive_tool(db, tool_name)
+    tool_id = await _create_unavailable_tool(db, tool_name)
 
     skill_row = await db.create_db_skill(
         name=f"retry-skill-{uuid.uuid4().hex[:16]}",
@@ -192,7 +193,7 @@ async def test_requirement_conflict_rolls_back_skill_files_and_agents_then_retry
             assert first.status_code == 409
             assert first.json() == {
                 "code": "required_tool_conflict",
-                "message": f"Required tools are missing or disabled: {tool_name}",
+                "message": f"Required tools are missing or unavailable: {tool_name}",
                 "details": None,
             }
             persisted = await get_skill(db, skill_id, include_unavailable=True)
@@ -207,7 +208,7 @@ async def test_requirement_conflict_rolls_back_skill_files_and_agents_then_retry
                     )
                 ).all() == [("old.md", "original support file")]
             assert await _agent_tool_names(db, agent_id) == names
-            await _set_tool_active(db, tool_id, True)
+            await _set_tool_available(db, tool_id, True)
             retry = await client.patch(f"/api/v1/skills/{skill_id}", json=payload)
             assert retry.status_code == 200
             assert retry.json()["required_tools"] == [tool_name]

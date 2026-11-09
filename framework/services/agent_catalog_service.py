@@ -307,7 +307,7 @@ async def list_agent_catalog(registry: "DatabaseBackedRegistry") -> list[tuple[A
                                'mcp', CASE WHEN t.source = 'mcp_server' THEN t.configuration ELSE NULL END
                            ) ORDER BY t.name) AS tool_rows
                     FROM agent_tools at
-                    JOIN tools t ON t.id = at.tool_id AND t.is_active = true
+                    JOIN tools t ON t.id = at.tool_id AND (t.available = true AND t.archived_at IS NULL)
                     JOIN agents visible ON visible.id = at.agent_id AND visible.is_active = true
                     WHERE at.is_active = true GROUP BY at.agent_id
                 ) t ON t.agent_id = a.id

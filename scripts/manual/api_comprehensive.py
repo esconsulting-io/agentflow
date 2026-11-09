@@ -586,7 +586,7 @@ class ComprehensiveAPITests:
 
         # Test 5: List agent tools
         print_test("List agent tools")
-        result = self.client.get(f"/api/v1/agent/{self.test_agent_id}/tools")
+        result = self.client.get(f"/api/v1/agents/{self.test_agent_id}/tools")
         print_result(result)
         self.record_result(result)
 
@@ -640,7 +640,7 @@ class ComprehensiveAPITests:
         # Test 9: Get sub-agent tools
         if self.test_sub_agent_id:
             print_test("Get sub-agent tools")
-            result = self.client.get(f"/api/v1/agent/{self.test_agent_id}/subagents/{self.test_sub_agent_id}/tools")
+            result = self.client.get(f"/api/v1/agents/{self.test_sub_agent_id}/tools")
             print_result(result)
             self.record_result(result)
 
@@ -1070,7 +1070,7 @@ class ComprehensiveAPITests:
         # Test 5: Invalid agent ID for tools endpoint (specific test for the bug we fixed)
         print_test("Invalid agent ID for tools endpoint")
         invalid_agent_id = "c2f8a972-68b0-4556-b830-e617f58a5292"  # The specific ID that was failing
-        result = self.client.get(f"/api/v1/agent/{invalid_agent_id}/tools")
+        result = self.client.get(f"/api/v1/agents/{invalid_agent_id}/tools")
         print_result(
             result,
             "Should return 404 for invalid agent ID on tools endpoint",
@@ -1081,7 +1081,7 @@ class ComprehensiveAPITests:
         # Test 6: Valid agent ID for tools endpoint
         print_test("Valid agent ID for tools endpoint")
         if self.test_agent_id:
-            result = self.client.get(f"/api/v1/agent/{self.test_agent_id}/tools")
+            result = self.client.get(f"/api/v1/agents/{self.test_agent_id}/tools")
             print_result(result, "Should return 200 with tools list for valid agent ID")
             self.record_result(result)
             if result.success and isinstance(result.response_data, list):

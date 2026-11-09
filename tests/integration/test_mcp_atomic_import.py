@@ -16,7 +16,7 @@ from tests.fixtures.principals import canonical_test_user_id
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.regression]
 
 
-async def test_auto_import_rolls_back_failed_insert_and_retries_active_without_enabling_existing_tools(
+async def test_auto_import_rolls_back_failed_insert_and_retries_available_without_changing_existing_tools(
     processing_tenant, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     suffix = uuid.uuid4().hex[:12]
@@ -57,8 +57,8 @@ async def test_auto_import_rolls_back_failed_insert_and_retries_active_without_e
                 raise RuntimeError("failure after SQL insertion before commit")
 
         monkeypatch.setattr(ToolService, "_insert_tool_row", fail_after_insert)
-        activate = AsyncMock(side_effect=AssertionError("auto-import must insert active atomically"))
-        monkeypatch.setattr(ToolService, "set_tool_active", activate)
+        activate = AsyncMock(side_effect=AssertionError("auto-import must insert available tools atomically"))
+        monkeypatch.setattr(ToolService, "set_tool_available", activate)
         kwargs = {
             "server": server,
             "discovery": discovery,
@@ -70,13 +70,12 @@ async def test_auto_import_rolls_back_failed_insert_and_retries_active_without_e
         rows = index_imported_mcp_tools(await McpService.list_imported_tools(server.id))
         assert set(rows) == {"disabled"}
         assert rows["disabled"].tool.id == disabled.id
-        assert rows["disabled"].tool.is_active is False
+        assert rows["disabled"].tool.available is False
         assert await McpService.import_catalog_tools(**kwargs) == [f"mcp_{server.name}_new"]
         rows = index_imported_mcp_tools(await McpService.list_imported_tools(server.id))
         assert set(rows) == {"disabled", "new"}
-        assert rows["disabled"].tool.is_active is False
-        assert rows["new"].tool.is_active is True
-        assert "inactive_reason" not in rows["new"].tool.metadata
+        assert rows["disabled"].tool.available is False
+        assert (rows["new"].tool.available, rows["new"].tool.archived_at) == (True, None)
         assert await McpService.import_catalog_tools(**kwargs) == []
         activate.assert_not_awaited()
         async with (await get_database()).async_session_factory() as session:

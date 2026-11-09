@@ -56,9 +56,6 @@ from framework.models.executable import Event, EventMetadata, EventType, Executi
 from framework.services.agent_tool_assignment_service import AgentToolAuthorityError, _tool_authority_fingerprint
 from framework.services.approval_manager import get_approval_manager
 from framework.services.tool_service import (
-    TOOL_INACTIVE_REASON_DELETED,
-    TOOL_INACTIVE_REASON_GLOBAL_DISABLED,
-    TOOL_INACTIVE_REASON_KEY,
     ToolData,
     ToolService,
     _validate_tool_runtime_contract,
@@ -953,8 +950,7 @@ async def test_create_mcp_tool_hydrates_default_approval_before_remote_execution
     assert saved_tools == [created]
     assert created.function_code is None
     assert created.source == "mcp_server"
-    assert created.is_active is False
-    assert created.metadata[TOOL_INACTIVE_REASON_KEY] == TOOL_INACTIVE_REASON_GLOBAL_DISABLED
+    assert created.available is False
     assert created.configuration["require_approval"] is True
     runtime_tool = tool_runtime_from_data(created)
     assert isinstance(runtime_tool, McpTool)
@@ -991,10 +987,10 @@ async def test_create_mcp_tool_hydrates_default_approval_before_remote_execution
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("is_active", [False, True])
-async def test_tool_service_create_mcp_tool_persists_exact_initial_activation_state(
+@pytest.mark.parametrize("available", [False, True])
+async def test_tool_service_create_mcp_tool_persists_exact_initial_availability(
     monkeypatch: pytest.MonkeyPatch,
-    is_active: bool,
+    available: bool,
 ) -> None:
     saved_tools: list[ToolData] = []
 
@@ -1017,16 +1013,11 @@ async def test_tool_service_create_mcp_tool_persists_exact_initial_activation_st
             "credential_scope_policy": "tenant_required",
             "catalog_status": "active",
         },
-        metadata={TOOL_INACTIVE_REASON_KEY: "deleted"},
-        is_active=is_active,
+        available=available,
     )
 
     assert saved_tools == [created]
-    assert created.is_active is is_active
-    if is_active:
-        assert TOOL_INACTIVE_REASON_KEY not in created.metadata
-    else:
-        assert created.metadata[TOOL_INACTIVE_REASON_KEY] == TOOL_INACTIVE_REASON_GLOBAL_DISABLED
+    assert (created.available, created.archived_at) == (available, None)
 
 
 def test_tool_service_mcp_hydration_rejects_non_boolean_require_approval() -> None:
@@ -1640,10 +1631,9 @@ async def test_mcp_list_imported_tools_includes_deleted_only_when_requested() ->
 
     active_sql, active_params = active_session.executions[0]
     deleted_sql, deleted_params = deleted_session.executions[0]
-    assert "COALESCE(extra_metadata->>'inactive_reason', '') <> :deleted_reason" in active_sql
-    assert active_params["deleted_reason"] == TOOL_INACTIVE_REASON_DELETED
-    assert "COALESCE(extra_metadata->>'inactive_reason', '') <> :deleted_reason" not in deleted_sql
-    assert "deleted_reason" not in deleted_params
+    assert "archived_at IS NULL" in active_sql
+    assert "archived_at IS NULL" not in deleted_sql
+    assert active_params == deleted_params
 
 
 @pytest.mark.asyncio
@@ -1677,8 +1667,8 @@ async def test_mcp_batch_imported_tool_counts_use_one_query_and_filter_deleted_t
     assert len(session.executions) == 1
     sql, params = session.executions[0]
     assert "= ANY(CAST(:server_ids AS text[]))" in sql
-    assert "COALESCE(extra_metadata->>'inactive_reason', '') <> :deleted_reason" in sql
-    assert params == {"server_ids": server_ids, "deleted_reason": TOOL_INACTIVE_REASON_DELETED}
+    assert "archived_at IS NULL" in sql
+    assert params == {"server_ids": server_ids}
 
 
 @pytest.mark.asyncio

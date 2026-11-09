@@ -1358,7 +1358,7 @@ async def test_discover_and_test_import_missing_tools_without_agent_assignment(
             SimpleNamespace(
                 id="tool-retail-return-policy",
                 name="mcp_retail_demo_return_policy",
-                is_active=True,
+                available=True,
                 configuration=_imported_tool_configuration(server.id),
             )
         ]
@@ -1769,7 +1769,7 @@ async def test_patch_mcp_server_with_stored_catalog_provisions_active_default_cr
             SimpleNamespace(
                 id="tool-retail-return-policy",
                 name="mcp_retail_demo_return_policy",
-                is_active=True,
+                available=True,
                 configuration=_imported_tool_configuration(server.id),
             )
         ]
@@ -2807,18 +2807,18 @@ async def test_catalog_import_enables_tools_without_agent_assignment(
     async def _list_imported_tools(_server_id: str, **_kwargs: Any) -> list[Any]:
         return []
 
-    async def _import_tool(*, remote_tool_name, is_active, **_kwargs: Any) -> Any:
-        assert is_active is True
+    async def _import_tool(*, remote_tool_name, available, **_kwargs: Any) -> Any:
+        assert available is True
         return SimpleNamespace(id=f"tool-{remote_tool_name}", name=f"mcp__{remote_tool_name}")
 
-    async def _set_tool_active(tool_id: str, enabled_flag: bool) -> Any:
+    async def _set_tool_available(tool_id: str, available: bool) -> Any:
         enabled.append(tool_id)
         return SimpleNamespace(id=tool_id)
 
     monkeypatch.setattr("framework.mcp.service.get_database", _get_database)
     monkeypatch.setattr(McpService, "list_imported_tools", staticmethod(_list_imported_tools))
     monkeypatch.setattr(McpService, "import_tool", staticmethod(_import_tool))
-    monkeypatch.setattr("framework.services.tool_service.ToolService.set_tool_active", _set_tool_active)
+    monkeypatch.setattr("framework.services.tool_service.ToolService.set_tool_available", _set_tool_available)
 
     provisioned = await McpService.import_catalog_tools(
         server=server,
@@ -2828,7 +2828,7 @@ async def test_catalog_import_enables_tools_without_agent_assignment(
     )
 
     assert provisioned == ["mcp__return_policy"]
-    assert enabled == []  # Creation owns activation; no second transaction.
+    assert enabled == []  # Creation owns availability; no second transaction.
     assert assigned == []  # Discovery never grants agent access.
 
 
@@ -2851,13 +2851,13 @@ async def test_provision_catalog_tools_skips_already_imported(monkeypatch: pytes
     async def _import_tool(**_kwargs: Any) -> Any:  # pragma: no cover - must not run
         raise AssertionError("an already-imported tool must not be re-imported")
 
-    async def _set_tool_active(_tool_id: str, _enabled_flag: bool) -> Any:  # pragma: no cover - must not run
-        raise AssertionError("an already-imported tool must not be re-enabled")
+    async def _set_tool_available(_tool_id: str, _available: bool) -> Any:  # pragma: no cover - must not run
+        raise AssertionError("an already-imported tool must not be made available again")
 
     monkeypatch.setattr("framework.mcp.service.get_database", _get_database)
     monkeypatch.setattr(McpService, "list_imported_tools", staticmethod(_list_imported_tools))
     monkeypatch.setattr(McpService, "import_tool", staticmethod(_import_tool))
-    monkeypatch.setattr("framework.services.tool_service.ToolService.set_tool_active", _set_tool_active)
+    monkeypatch.setattr("framework.services.tool_service.ToolService.set_tool_available", _set_tool_available)
 
     provisioned = await McpService.import_catalog_tools(
         server=server,

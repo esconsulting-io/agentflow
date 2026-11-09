@@ -1,6 +1,5 @@
 """Metadata reads preserve control-plane agent admission without runtime hydration."""
 
-from itertools import product
 from uuid import uuid4
 
 from fastapi import FastAPI
@@ -18,6 +17,7 @@ from app.endpoints import (
     prompts,
     skills,
     subagents,
+    tools,
 )
 from app.middleware.auth0_middleware import get_current_principal, get_current_user
 from framework.agents.agent import Agent as RuntimeAgent
@@ -158,6 +158,8 @@ async def test_child_metadata_reads_preserve_admin_agent_access(
     app = FastAPI()
     app.include_router(prompts.router, prefix="/api/v1")
     app.include_router(subagents.router, prefix="/api/v1")
+    app.include_router(tools.router, prefix="/api/v1")
+    app.add_exception_handler(ApiError, api_error_handler)
     app.dependency_overrides[get_current_user] = verified_principal
     app.dependency_overrides[get_current_principal] = verified_principal
     token = current_auth_principal.set(None)
@@ -172,18 +174,17 @@ async def test_child_metadata_reads_preserve_admin_agent_access(
                     assert response.status_code == 200, response.text
                     blocks = {block["id"]: block for block in response.json()["blocks"]}
                     assert blocks[block_name]["body"] == "Protected child instructions"
-            for route, lookup in product(("tools", "available-tools"), (private_id, private_name)):
-                response = await client.get(f"/api/v1/agent/{public_id}/subagents/{lookup}/{route}")
-                if token_use == "runtime_session":
-                    assert response.status_code == 403, response.text
-                    assert response.json() == {"detail": "Tenant admin permission required for this agent."}
-                else:
-                    assert response.status_code == 200, response.text
-                    if route == "tools":
-                        assert response.json() == []
-                    else:
-                        assert response.json()["tools"] == []
-                        assert response.json()["total"] == 0
+            response = await client.get(f"/api/v1/agents/{private_id}/tools")
+            if token_use == "runtime_session":
+                assert response.status_code == 403, response.text
+                assert response.json() == {
+                    "code": "permission_denied",
+                    "message": "Tenant admin permission required for this agent.",
+                    "details": None,
+                }
+            else:
+                assert response.status_code == 200, response.text
+                assert response.json() == []
             # The parentless Admin fallback must enforce the same child admission.
             async with db.async_session_factory() as session:
                 await session.execute(

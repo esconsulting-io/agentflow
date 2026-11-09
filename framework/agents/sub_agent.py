@@ -271,8 +271,7 @@ class SubAgent(Agent):
         self.parent_agent_id = parent_agent_id
         # ``tool.tags`` is contractually ``list[str]`` on every tool-registry
         # entry (Tool sets ``self.tags = tags or []`` in its __init__).
-        # Mirror that on SubAgent so consumers like ``ToolInfo(tags=...)``
-        # don't have to coerce None → [] at every call site.
+        # Mirror that on SubAgent so tool-registry consumers never coerce None → [] at a call site.
         self.tags: list[str] = []
         # Part of the tool-protocol surface: ToolManager reads approval_config
         # via getattr (on Tool this is a constructor arg; on SubAgent the

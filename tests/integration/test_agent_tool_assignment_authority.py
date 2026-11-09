@@ -16,7 +16,7 @@ from framework.database.postgresql import PostgreSQLDatabase
 from framework.registry import TenantToolState, tool_registry
 from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
 from framework.services.agent_tool_requirements import sync_agent_tool_requirements
-from framework.services.customer_toolkit_service import _deactivate_tool, _reactivate_tool
+from framework.services.customer_toolkit_service import _archive_tool, _restore_tool
 from framework.tools.assignment import SYSTEM_DEFAULT_ASSIGNMENT_SOURCE, USER_ASSIGNMENT_SOURCE
 from framework.tools.catalog import BASELINE_TOOL_LABELS
 from framework.tools.tool import Tool
@@ -72,14 +72,12 @@ async def test_canonical_reader_counts_only_active_direct_catalog_assignments() 
                     name=active_catalog_tool_name,
                     description="Active reader probe",
                     source="custom",
-                    is_active=True,
                 ),
                 ToolModel(
                     id=deactivated_catalog_tool_id,
                     name=deactivated_catalog_tool_name,
                     description="Inactive reader probe",
                     source="custom",
-                    is_active=True,
                 ),
             ]
         )
@@ -92,7 +90,7 @@ async def test_canonical_reader_counts_only_active_direct_catalog_assignments() 
         )
         async with database.async_session_factory() as session:
             await session.execute(
-                text("UPDATE tools SET is_active = false WHERE name = :tool_name"),
+                text("UPDATE tools SET available = false WHERE name = :tool_name"),
                 {"tool_name": deactivated_catalog_tool_name},
             )
             await session.commit()
@@ -444,14 +442,12 @@ async def test_user_snapshot_preserves_existing_choices_and_receives_future_defa
                     name=assigned_tool_name,
                     description="Selected snapshot probe",
                     source="custom",
-                    is_active=True,
                 ),
                 ToolModel(
                     id=omitted_tool_id,
                     name=omitted_tool_name,
                     description="Omitted snapshot probe",
                     source="custom",
-                    is_active=True,
                 ),
             ]
         )
@@ -527,7 +523,6 @@ async def test_global_tool_delete_and_reactivate_preserve_default_provenance(
                 name=customer_tool_name,
                 description="Customer tool provenance probe",
                 source="toolkit",
-                is_active=True,
             )
         )
         await session.flush()
@@ -549,7 +544,7 @@ async def test_global_tool_delete_and_reactivate_preserve_default_provenance(
         await session.commit()
 
     async with database.async_session_factory() as session:
-        await _deactivate_tool(session, str(customer_tool_id))
+        await _archive_tool(session, str(customer_tool_id))
         await session.commit()
     assert await _assignment(database, agent_id, customer_tool_name) == (
         False,
@@ -557,7 +552,7 @@ async def test_global_tool_delete_and_reactivate_preserve_default_provenance(
     )
 
     async with database.async_session_factory() as session:
-        await _reactivate_tool(session, str(customer_tool_id))
+        await _restore_tool(session, str(customer_tool_id))
         await session.commit()
     assert await _assignment(database, agent_id, customer_tool_name) == (
         False,
@@ -621,21 +616,19 @@ async def test_exact_empty_selection_and_invalid_names_are_atomic() -> None:
                         name=assigned_tool_name,
                         description="active assignment probe",
                         source="custom",
-                        is_active=True,
                     ),
                     ToolModel(
                         id=unselected_tool_id,
                         name=unselected_tool_name,
                         description="other assignment probe",
                         source="custom",
-                        is_active=True,
                     ),
                     ToolModel(
                         id=inactive_catalog_tool_id,
                         name=inactive_catalog_tool_name,
                         description="inactive assignment probe",
                         source="custom",
-                        is_active=False,
+                        available=False,
                     ),
                 ]
             )
@@ -661,7 +654,7 @@ async def test_exact_empty_selection_and_invalid_names_are_atomic() -> None:
             assert await _assignment(database, agent_id, assigned_tool_name) == (True, USER_ASSIGNMENT_SOURCE)
             assert await _assignment(database, agent_id, invalid_name) is None
 
-            with pytest.raises(ValueError, match="active tool or agent not found"):
+            with pytest.raises(ValueError, match="available tool or agent not found"):
                 await database.assign_tool_to_agent(agent_id, str(invalid_id))
             assert await _assignment(database, agent_id, invalid_name) is None
 
@@ -706,7 +699,6 @@ async def test_agent_configuration_rolls_back_scalar_and_tools_when_approval_ove
                     name=tool_name,
                     description="configuration transaction probe",
                     source="custom",
-                    is_active=True,
                 )
             )
             await session.commit()
@@ -741,7 +733,6 @@ async def _seed_active_tool(database: PostgreSQLDatabase, tool_id, tool_name: st
                 name=tool_name,
                 description="preserve-provenance probe",
                 source="custom",
-                is_active=True,
             )
         )
         await session.commit()
@@ -910,7 +901,7 @@ async def test_assigned_but_catalog_disabled_tool_round_trips_through_save() -> 
                 name=never_assigned_inactive_name,
                 description="never assigned inactive probe",
                 source="custom",
-                is_active=False,
+                available=False,
             )
         )
         await session.commit()
@@ -924,7 +915,7 @@ async def test_assigned_but_catalog_disabled_tool_round_trips_through_save() -> 
         # Disable the assigned tool at the catalog level.
         async with database.async_session_factory() as session:
             await session.execute(
-                text("UPDATE tools SET is_active = false WHERE id = :tool_id"),
+                text("UPDATE tools SET available = false WHERE id = :tool_id"),
                 {"tool_id": str(disabled_tool_id)},
             )
             await session.commit()
@@ -936,7 +927,7 @@ async def test_assigned_but_catalog_disabled_tool_round_trips_through_save() -> 
         assert await _assignment(database, agent_id, disabled_tool_name) == (True, USER_ASSIGNMENT_SOURCE)
         async with database.async_session_factory() as session:
             catalog_active = await session.scalar(
-                text("SELECT is_active FROM tools WHERE id = :tool_id"),
+                text("SELECT available FROM tools WHERE id = :tool_id"),
                 {"tool_id": str(disabled_tool_id)},
             )
         assert catalog_active is False

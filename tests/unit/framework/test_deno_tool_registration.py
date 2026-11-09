@@ -3,7 +3,14 @@ from __future__ import annotations
 from pydantic import ValidationError
 import pytest
 
-from app.endpoints.shared import IntegrationDependencyRequest, ToolRegistrationRequest
+from app.api_errors import ApiError
+from app.endpoints.shared import IntegrationDependencyRequest
+from app.endpoints.tools import (
+    ToolCreateRequest,
+    _deno_runtime_arguments,
+    _integration_dependencies_payload,
+    resolve_deno_runtime,
+)
 from framework.tools.sandbox.deno_argv import deno_executable_ready
 from framework.tools.sandbox.registration import (
     DenoToolRegistrationError,
@@ -126,8 +133,8 @@ def test_resolve_deno_tool_registration_rejects_legacy_sandbox_modes() -> None:
         )
 
 
-def test_tool_registration_request_accepts_deno_fields() -> None:
-    request = ToolRegistrationRequest(
+def test_tool_create_request_accepts_deno_fields() -> None:
+    request = ToolCreateRequest(
         name="add_a_number",
         description="Add two numbers",
         function_code=_ADD_SOURCE,
@@ -144,9 +151,9 @@ def test_tool_registration_request_accepts_deno_fields() -> None:
     assert request.param_names == ["a", "b"]
 
 
-def test_tool_registration_request_rejects_unknown_fields() -> None:
+def test_tool_create_request_rejects_unknown_fields() -> None:
     with pytest.raises(ValidationError):
-        ToolRegistrationRequest(
+        ToolCreateRequest(
             name="add_a_number",
             description="Add two numbers",
             function_code=_ADD_SOURCE,
@@ -155,15 +162,13 @@ def test_tool_registration_request_rejects_unknown_fields() -> None:
 
 
 @requires_deno
-def test_resolve_tool_registration_runtime_for_inline_js() -> None:
-    from app.endpoints.management import _resolve_tool_registration_runtime
-
-    request = ToolRegistrationRequest(
+def test_resolve_deno_runtime_for_inline_js() -> None:
+    request = ToolCreateRequest(
         name="add_a_number",
         description="Add two numbers",
         function_code="export function add_a_number(a, b) { return a + b; }",
     )
-    resolved = _resolve_tool_registration_runtime(request)
+    resolved = resolve_deno_runtime(**_deno_runtime_arguments(request))
 
     assert resolved["sandbox_mode"] == "deno"
     assert resolved["export_name"] == "add_a_number"
@@ -171,23 +176,19 @@ def test_resolve_tool_registration_runtime_for_inline_js() -> None:
     assert resolved["args_schema"]["required"] == ["a", "b"]
 
 
-def test_resolve_tool_registration_runtime_rejects_provider_shaped_integration_dependencies() -> None:
-    from fastapi import HTTPException
-
-    from app.endpoints.management import _resolve_tool_registration_runtime
-
-    request = ToolRegistrationRequest(
+def test_resolve_deno_runtime_rejects_provider_shaped_integration_dependencies() -> None:
+    request = ToolCreateRequest(
         name="add_a_number",
         description="Add two numbers",
         function_code="export function add_a_number(a, b) { return a + b; }",
         integration_dependencies=[{"provider_id": "perplexity", "capability": "web_search"}],
     )
 
-    with pytest.raises(HTTPException) as exc_info:
-        _resolve_tool_registration_runtime(request)
+    with pytest.raises(ApiError) as exc_info:
+        resolve_deno_runtime(**_deno_runtime_arguments(request))
 
-    assert exc_info.value.status_code == 422
-    detail = exc_info.value.detail
+    assert (exc_info.value.status_code, exc_info.value.body.code) == (422, "tool_invalid")
+    detail = exc_info.value.body.message
     assert "optional" in detail
     assert "omit them" in detail
     assert "provider-style entry" in detail
@@ -195,15 +196,11 @@ def test_resolve_tool_registration_runtime_rejects_provider_shaped_integration_d
 
 
 def test_integration_dependencies_payload_translates_validation_error_to_422() -> None:
-    from fastapi import HTTPException
-
-    from app.endpoints.management import _integration_dependencies_payload
-
-    with pytest.raises(HTTPException) as exc_info:
+    with pytest.raises(ApiError) as exc_info:
         _integration_dependencies_payload([{"integration_id": "slack", "mode": "bogus"}])
 
-    assert exc_info.value.status_code == 422
-    assert "Invalid integration_dependencies for JavaScript tools" in exc_info.value.detail
+    assert (exc_info.value.status_code, exc_info.value.body.code) == (422, "tool_invalid")
+    assert "Invalid integration_dependencies for JavaScript tools" in exc_info.value.body.message
 
 
 @requires_deno

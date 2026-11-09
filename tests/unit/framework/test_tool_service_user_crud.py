@@ -7,16 +7,8 @@ from unittest.mock import AsyncMock
 import pytest
 
 from framework.services import tool_service
-from framework.services.tool_service import (
-    TOOL_INACTIVE_REASON_DELETED,
-    TOOL_INACTIVE_REASON_GLOBAL_DISABLED,
-    ToolData,
-    ToolService,
-)
+from framework.services.tool_service import ToolData, ToolService
 
-_EXPECTED_METADATA_OBJECT_SQL = (
-    "CASE WHEN jsonb_typeof(extra_metadata) = 'object' THEN extra_metadata ELSE '{}'::jsonb END"
-)
 _JS_FUNCTION = "export function custom_lookup(query) { return { query }; }"
 
 
@@ -112,7 +104,8 @@ def _tool_row(*, configuration: dict[str, object] | None = None, metadata: dict[
         source="custom",
         created_at=None,
         updated_at=None,
-        is_active=True,
+        available=True,
+        archived_at=None,
         extra_metadata=metadata or {},
     )
 
@@ -336,42 +329,6 @@ async def test_update_tool_rejects_system_tools(monkeypatch: pytest.MonkeyPatch)
 
 
 @pytest.mark.asyncio
-async def test_set_tool_active_marks_reversible_global_disabled_state(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(tool_service, "get_agent_tool_requirements", AsyncMock(return_value={}))
-    fake_session = _FakeSession()
-
-    monkeypatch.setattr(tool_service, "get_database", AsyncMock(return_value=_FakeDB(fake_session)))
-
-    assert await ToolService.set_tool_active("tool-1", False) is None
-
-    sql, params = next((sql, params) for sql, params in fake_session.executions if "jsonb_set" in sql)
-    assert "jsonb_set" in sql
-    assert _EXPECTED_METADATA_OBJECT_SQL in sql
-    assert "COALESCE(extra_metadata, '{}'::jsonb)" not in sql
-    assert "COALESCE(extra_metadata->>'inactive_reason', '') <> :deleted_reason" in sql
-    assert params["inactive_reason"] == TOOL_INACTIVE_REASON_GLOBAL_DISABLED
-    assert params["deleted_reason"] == TOOL_INACTIVE_REASON_DELETED
-    assert params["enabled"] is False
-    assert fake_session.commits == 1
-
-
-@pytest.mark.asyncio
-async def test_set_tool_active_clears_reversible_global_disabled_state(monkeypatch: pytest.MonkeyPatch) -> None:
-    fake_session = _FakeSession()
-
-    monkeypatch.setattr(tool_service, "get_database", AsyncMock(return_value=_FakeDB(fake_session)))
-
-    assert await ToolService.set_tool_active("tool-1", True) is None
-
-    sql, params = next((sql, params) for sql, params in fake_session.executions if "UPDATE tools" in sql)
-    assert f"({_EXPECTED_METADATA_OBJECT_SQL}) - 'inactive_reason'" in sql
-    assert "COALESCE(extra_metadata, '{}'::jsonb)" not in sql
-    assert params["deleted_reason"] == TOOL_INACTIVE_REASON_DELETED
-    assert params["enabled"] is True
-    assert fake_session.commits == 1
-
-
-@pytest.mark.asyncio
 async def test_set_tool_approval_config_updates_catalog_configuration(monkeypatch: pytest.MonkeyPatch) -> None:
     fake_session = _FakeSession(
         select_row=_tool_row(
@@ -413,7 +370,7 @@ async def test_set_tool_approval_config_updates_catalog_configuration(monkeypatc
     assert select_params["tool_id"] == "6f0b8f3e-2c1d-4a8e-9b7f-1d2e3f4a5b6c"
     assert "UPDATE tools" in update_sql
     assert "configuration = CAST(:configuration AS jsonb)" in update_sql
-    assert update_params["deleted_reason"] == TOOL_INACTIVE_REASON_DELETED
+    assert "archived_at IS NULL" in update_sql
     assert json.loads(update_params["configuration"]) == {
         "tags": ["web"],
         "require_approval": True,
@@ -422,34 +379,30 @@ async def test_set_tool_approval_config_updates_catalog_configuration(monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_delete_tool_soft_deletes_unassigned_user_tool(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_archive_tool_archives_unassigned_user_tool(monkeypatch: pytest.MonkeyPatch) -> None:
     fake_session = _FakeSession(active_assignment_count=0)
 
     monkeypatch.setattr(ToolService, "get_tool", AsyncMock(return_value=_tool_data()))
     monkeypatch.setattr(tool_service, "get_database", AsyncMock(return_value=_FakeDB(fake_session)))
 
-    assert await ToolService.delete_tool("tool-1") is True
+    assert await ToolService.archive_tool("tool-1") is True
 
     sql_statements = [sql for sql, _params in fake_session.executions]
     assert any("pg_advisory_xact_lock" in sql for sql in sql_statements)
-    assert any("UPDATE tools" in sql and "source <> 'system'" in sql for sql in sql_statements)
-    assert any(_EXPECTED_METADATA_OBJECT_SQL in sql for sql in sql_statements)
-    assert all("COALESCE(extra_metadata, '{}'::jsonb)" not in sql for sql in sql_statements)
+    assert any("UPDATE tools SET archived_at = :now" in sql and "source <> 'system'" in sql for sql in sql_statements)
     assert any("UPDATE agent_tools" in sql for sql in sql_statements)
     assignment_update_sql = next(sql for sql in sql_statements if "UPDATE agent_tools" in sql)
     assert "assignment_source" not in assignment_update_sql
-    tool_update_params = next(params for sql, params in fake_session.executions if "UPDATE tools" in sql)
-    assert tool_update_params["inactive_reason"] == TOOL_INACTIVE_REASON_DELETED
     assert fake_session.commits == 1
 
 
 @pytest.mark.asyncio
-async def test_delete_tool_rejects_system_tools(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_archive_tool_rejects_system_tools(monkeypatch: pytest.MonkeyPatch) -> None:
     get_database = AsyncMock()
     monkeypatch.setattr(ToolService, "get_tool", AsyncMock(return_value=_tool_data(source="system")))
     monkeypatch.setattr(tool_service, "get_database", get_database)
 
-    with pytest.raises(PermissionError, match="Cannot delete system tools"):
-        await ToolService.delete_tool("tool-1")
+    with pytest.raises(PermissionError, match="Cannot archive system tools"):
+        await ToolService.archive_tool("tool-1")
 
     get_database.assert_not_awaited()

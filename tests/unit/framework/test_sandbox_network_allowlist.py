@@ -3,7 +3,7 @@ from __future__ import annotations
 from pydantic import ValidationError
 import pytest
 
-from app.endpoints.shared import ToolDryRunRequest, ToolRegistrationRequest, ToolUpdateRequest
+from app.endpoints.tools import ToolCreateRequest, ToolUpdateRequest
 from framework.tools.sandbox.network_allowlist import validate_sandbox_network_allowlist
 
 pytestmark = pytest.mark.unit
@@ -40,7 +40,7 @@ def test_validate_sandbox_network_allowlist_rejects_too_many_hosts() -> None:
     ("request_type", "payload"),
     [
         (
-            ToolRegistrationRequest,
+            ToolCreateRequest,
             {
                 "name": "customer_echo",
                 "description": "Echo",
@@ -52,13 +52,6 @@ def test_validate_sandbox_network_allowlist_rejects_too_many_hosts() -> None:
             ToolUpdateRequest,
             {"network_allowlist": ["localhost"]},
         ),
-        (
-            ToolDryRunRequest,
-            {
-                "function_code": "export function customer_echo() { return 1; }",
-                "network_allowlist": ["169.254.169.254"],
-            },
-        ),
     ],
 )
 def test_tool_request_models_reject_unsafe_network_allowlist(request_type, payload) -> None:
@@ -66,8 +59,8 @@ def test_tool_request_models_reject_unsafe_network_allowlist(request_type, paylo
         request_type(**payload)
 
 
-def test_tool_registration_request_accepts_safe_network_allowlist() -> None:
-    request = ToolRegistrationRequest(
+def test_tool_create_request_accepts_safe_network_allowlist() -> None:
+    request = ToolCreateRequest(
         name="customer_echo",
         description="Echo",
         function_code="export function customer_echo() { return 1; }",

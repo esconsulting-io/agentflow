@@ -294,7 +294,7 @@ async def validate_artifact_ids(
 async def validate_tool_ids(db: Any, tool_ids: list[str] | None, *, agent_id: str | None = None) -> list[str]:
     """Validate exact, unique tool catalog IDs.
 
-    A tool id is accepted when it is an active catalog tool, or — when ``agent_id``
+    A tool id is accepted when it is an available, unarchived catalog tool, or — when ``agent_id``
     is given — when that agent already carries an assignment row for it. The latter
     lets an assigned-but-catalog-disabled tool survive a hydrate -> save round-trip;
     genuinely unknown or never-assigned inactive ids still fail loudly.
@@ -310,7 +310,9 @@ async def validate_tool_ids(db: Any, tool_ids: list[str] | None, *, agent_id: st
     async with db.async_session_factory() as session:
         if agent_id is None:
             rows = await session.execute(
-                select(ToolModel.id, ToolModel.name).where(ToolModel.id.in_(parsed_ids), ToolModel.is_active)
+                select(ToolModel.id, ToolModel.name).where(
+                    ToolModel.id.in_(parsed_ids), ToolModel.available.is_(True), ToolModel.archived_at.is_(None)
+                )
             )
         else:
             rows = await session.execute(
@@ -318,7 +320,7 @@ async def validate_tool_ids(db: Any, tool_ids: list[str] | None, *, agent_id: st
                     SELECT
                         t.id::text AS id,
                         t.name,
-                        t.is_active,
+                        (t.available = true AND t.archived_at IS NULL) AS in_use,
                         EXISTS (
                             SELECT 1 FROM agent_tools existing
                             WHERE existing.agent_id = :agent_id AND existing.tool_id = t.id
@@ -350,8 +352,8 @@ async def validate_tool_ids(db: Any, tool_ids: list[str] | None, *, agent_id: st
         exposed = is_tool_exposed_in_catalog(str(row.name))
         already_assigned = bool(getattr(row, "already_assigned", False))
         actively_assigned = bool(getattr(row, "actively_assigned", False))
-        active = bool(getattr(row, "is_active", True))
-        if tool_id in requested and (active or already_assigned) and (exposed or actively_assigned):
+        in_use = bool(getattr(row, "in_use", True))
+        if tool_id in requested and (in_use or already_assigned) and (exposed or actively_assigned):
             existing_ids.add(tool_id)
         if agent_id is not None and actively_assigned and not exposed:
             preserved_hidden_ids.append(tool_id)

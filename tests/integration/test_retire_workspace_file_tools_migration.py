@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
+import json
 import os
 from pathlib import Path
 import sys
@@ -18,7 +19,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from framework.database.connection import parse_database_url
-from framework.database.migration_models import AgentTools, PromptBlock, PromptConfig, ToolModel
+from framework.database.migration_models import AgentTools, PromptBlock, PromptConfig
 from framework.database.tenant_provisioning import TenantProvisioner
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.regression]
@@ -92,7 +93,14 @@ def _seed(session: Session) -> dict[str, uuid.UUID]:
         "edit_file": {"require_approval": False, "icon": "pencil_square"},
     }
     for name, tool_id in tools.items():
-        session.add(ToolModel(id=tool_id, name=name, source="system", configuration=configurations.get(name, {})))
+        # The ORM maps the head schema; this database sits at the migration's parent revision.
+        session.execute(
+            sa.text(
+                "INSERT INTO tools (id, name, source, configuration) "
+                "VALUES (:id, :name, 'system', CAST(:configuration AS jsonb))"
+            ),
+            {"id": tool_id, "name": name, "configuration": json.dumps(configurations.get(name, {}))},
+        )
     session.flush()
 
     def assign(agent_id: str, tool: str, *, source: str, active: bool = True, config: dict | None = None) -> None:

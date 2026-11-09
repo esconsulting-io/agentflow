@@ -99,7 +99,7 @@ async def require_resource_not_included(
     rows = await session.execute(
         text("""
             SELECT 'tool' AS kind, t.name FROM agent_tools a JOIN tools t ON t.id = a.tool_id
-            WHERE a.agent_id = :agent_id AND a.is_active = true AND t.is_active = true
+            WHERE a.agent_id = :agent_id AND a.is_active = true AND (t.available = true AND t.archived_at IS NULL)
               AND (a.assignment_source <> 'system_default'
                    OR a.config->>'_managed_by_tool_requirement' IS DISTINCT FROM 'true')
             UNION ALL
@@ -208,7 +208,7 @@ async def get_agent_tool_requirements(
                 UNION
                 SELECT 'tool', t.name, 'tool', reader.name, 'MCP servers'
                 FROM tools t CROSS JOIN unnest(CAST(:mcp_readers AS text[])) reader(name)
-                WHERE t.source = 'mcp_server' AND t.is_active = true
+                WHERE t.source = 'mcp_server' AND (t.available = true AND t.archived_at IS NULL)
             ), agent_requirements AS (
                 SELECT a.id AS agent_id, baseline.name, baseline.reason
                 FROM targets a CROSS JOIN jsonb_to_recordset(CAST(:baseline AS jsonb)) baseline(name text, reason text)
@@ -235,7 +235,7 @@ async def get_agent_tool_requirements(
                 UNION ALL
                 SELECT a.id, 'tool', t.name, 'Selected tool', 'tool', t.name
                 FROM targets a JOIN agent_tools r ON r.agent_id = a.id AND r.is_active = true
-                JOIN tools t ON t.id = r.tool_id AND t.is_active = true
+                JOIN tools t ON t.id = r.tool_id AND (t.available = true AND t.archived_at IS NULL)
                 WHERE r.assignment_source <> 'system_default'
                    OR r.config->>'_managed_by_tool_requirement' IS DISTINCT FROM 'true'
                 UNION ALL
@@ -286,39 +286,31 @@ async def get_agent_tool_requirements(
     return result
 
 
-async def _reenable_required_tool_opt_outs(session: AsyncSession, names: list[str]) -> None:
+async def _make_required_tools_available(session: AsyncSession, names: list[str]) -> None:
     """Let a required capability override a tenant-wide tool opt-out, as it overrides an agent-level one.
 
-    Write paths refuse to create this conflict (disabling a required tool and
-    selecting a resource whose tool is disabled are both 409s), so it reaches a
+    Write paths refuse to create this conflict (making a required tool unavailable and
+    selecting a resource whose tool is unavailable are both 409s), so it reaches a
     tenant only through a release that adds a requirement edge to a tool the
-    tenant had switched off. Deleted and removed-from-code tools stay missing.
+    tenant had made unavailable. Archived tools stay missing.
     """
-    from framework.services.tool_service import TOOL_INACTIVE_REASON_GLOBAL_DISABLED, TOOL_INACTIVE_REASON_KEY
-
-    reenabled = sorted(
+    made_available = sorted(
         (
             await session.execute(
                 text("""
-                    UPDATE tools SET is_active = true, extra_metadata = extra_metadata - :reason_key,
-                        updated_at = CURRENT_TIMESTAMP
-                    WHERE name = ANY(CAST(:names AS text[])) AND is_active = false
-                      AND extra_metadata->>:reason_key = :opt_out
+                    UPDATE tools SET available = true, updated_at = CURRENT_TIMESTAMP
+                    WHERE name = ANY(CAST(:names AS text[])) AND available = false AND archived_at IS NULL
                     RETURNING name
                 """),
-                {
-                    "names": names,
-                    "reason_key": TOOL_INACTIVE_REASON_KEY,
-                    "opt_out": TOOL_INACTIVE_REASON_GLOBAL_DISABLED,
-                },
+                {"names": names},
             )
         ).scalars()
     )
-    if reenabled:
+    if made_available:
         logger.warning(
-            f"Re-enabled tenant-disabled tools that agent capabilities require: {', '.join(reenabled)}",
+            f"Made unavailable tools that agent capabilities require available: {', '.join(made_available)}",
             event="required_tool_opt_out_overridden",
-            data={"tools": reenabled},
+            data={"tools": made_available},
         )
 
 
@@ -350,18 +342,21 @@ async def sync_agent_tool_requirements(
     names = sorted({name for tools in requirements.values() for name in tools})
     await acquire_locks(session, [tool_lock_key(name) for name in names])
     if tenant_convergence:
-        await _reenable_required_tool_opt_outs(session, names)
+        await _make_required_tools_available(session, names)
     available = set(
         (
             await session.execute(
-                text("SELECT name FROM tools WHERE is_active = true AND name = ANY(CAST(:names AS text[]))"),
+                text(
+                    "SELECT name FROM tools WHERE available = true AND archived_at IS NULL "
+                    "AND name = ANY(CAST(:names AS text[]))"
+                ),
                 {"names": names},
             )
         ).scalars()
     )
     missing = sorted(set(names) - available)
     if missing:
-        raise RequiredToolError(f"Required tools are missing or disabled: {', '.join(missing)}")
+        raise RequiredToolError(f"Required tools are missing or unavailable: {', '.join(missing)}")
     grants = [
         {"agent_id": agent_id, "tool_id": r.tool_id, "reasons": list(r.reasons)}
         for agent_id, tools in requirements.items()

@@ -107,7 +107,7 @@ async def test_execution_graph_uses_one_read_phase_and_preserves_live_policy(pro
         changed = await AgentFactory.create_from_db(ids[0])
         assert changed.tool_manager._approval_overrides[name] is None
         async with db.async_session_factory() as session:
-            await session.execute(text("UPDATE tools SET is_active = false WHERE id = :id"), {"id": tool_id})
+            await session.execute(text("UPDATE tools SET available = false WHERE id = :id"), {"id": tool_id})
             await session.commit()
         revoked = await AgentFactory.create_from_db(ids[0])
         assert revoked.tool_manager.get_tool(name) is None

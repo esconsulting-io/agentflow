@@ -47,7 +47,7 @@ MINIMAL_CONTENT_BY_TYPE: dict[str, dict] = {
         },
         "tags": [],
         "group": "General",
-        "require_approval": False,
+        "approval_required": False,
         "sandbox_mode": "deno",
         "export_name": "lookup_account",
     },

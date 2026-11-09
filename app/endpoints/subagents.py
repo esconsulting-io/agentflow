@@ -11,7 +11,6 @@ remain editable.
 import asyncio
 from datetime import datetime
 from typing import Annotated, Any, Self, cast
-import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationInfo, field_validator, model_validator
@@ -26,7 +25,6 @@ from app.endpoints.knowledge_bases.helpers import (
     knowledge_base_assignment_authorizer,
     visible_knowledge_base_ids,
 )
-from app.endpoints.management import _materialize_tool_catalog, _read_tool_catalogs
 from app.endpoints.principal_guards import is_tenant_admin_principal, require_tenant_admin_principal
 from app.endpoints.shared import (
     PromptBlockCreateMutation,
@@ -54,7 +52,6 @@ from framework.agents.agent_factory import AgentFactory
 from framework.agents.display_name import resolve_agent_display_name
 from framework.agents.identity import is_main_agent
 from framework.database.connection import get_database
-from framework.extensions.catalog_exposure import is_tool_exposed_in_catalog
 from framework.knowledge.retrieval_mode import RetrievalMode
 from framework.llm.model_registry import (
     JsonSchemaModelId,
@@ -69,7 +66,6 @@ from framework.models.agent_models import (
     ReflectionAttemptCount,
     ReflectionCriteria,
 )
-from framework.models.enums import ExecutionType
 from framework.models.kb_retrieval_options import KBRetrievalOptions
 from framework.models.memory_policy import MemoryPolicy
 from framework.models.prompt_chips import (
@@ -89,7 +85,6 @@ from framework.services.agent_tool_assignment_service import (
     get_active_agent_tool_assignments,
     require_active_agent_tool_assignments,
 )
-from framework.services.agent_tool_requirements import RequiredToolError
 from framework.services.knowledge_base_assignments import runtime_visible_knowledge_base_ids
 from framework.services.subagent_service import (
     InvalidPromptCompositionError,
@@ -100,7 +95,6 @@ from framework.services.tenant_config_service import (
     get_agent_display_name_override,
     get_agent_display_name_overrides,
 )
-from framework.tools.tool import Tool
 from framework.utils.db_session import session_scope
 from framework.utils.icon_resolver import get_icon_metadata
 
@@ -1093,194 +1087,3 @@ async def delete_sub_agent(
     await _invalidate_subagent_runtime_caches(id, subagent_id, *parent_ids)
 
     return None
-
-
-@router.get("/{subagent_id}/tools")
-async def list_subagent_tools(
-    id: str = Path(..., description="Parent agent ID"),
-    subagent_id: str = Path(..., description="Sub-agent ID"),
-    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
-):
-    """List the sub-agent's direct tool assignments."""
-    await _require_user_or_sub_agent_control_plane_admin(current_user)
-    catalog = await _read_tool_catalogs(id, include_resource_graph=False, child_id=subagent_id)
-    entries, assignment_sets = catalog.entries, catalog.assignments
-    child_id = next(key for key in entries if key != id)
-    child = entries[child_id]
-    source = id if getattr(child.implementation, "_inherit_parent_tools", False) else child_id
-    manager = await _materialize_tool_catalog(entries[source], assignment_sets[source])
-    assignment_names = {name for name, state in assignment_sets[child_id].items() if state.enabled}
-    return [
-        tool
-        for tool in manager.list_tools(format="api")
-        if tool["name"] in assignment_names and is_tool_exposed_in_catalog(tool["name"])
-    ]
-
-
-class ToolAssignmentRequest(BaseModel):
-    """Request to assign a tool to a sub-agent."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    tool_identifier: str = Field(..., min_length=1, max_length=255, description="Tool ID to assign")
-
-    @field_validator("tool_identifier")
-    @classmethod
-    def validate_tool_identifier(cls, value: str) -> str:
-        return cast(str, validate_exact_non_empty_string(value, "tool_identifier", required=True))
-
-
-@router.post("/{subagent_id}/tools")
-async def assign_tool_to_subagent(
-    request: ToolAssignmentRequest,
-    id: str = Path(..., description="Parent agent ID"),
-    subagent_id: str = Path(..., description="Sub-agent ID"),
-    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
-):
-    """
-    Assign an existing tool to a sub-agent.
-
-    The tool must exist on the parent agent (MainAgent).
-    """
-    await _require_sub_agent_control_plane_admin(current_user)
-    agent, sub_agent = await _get_parent_and_runtime_sub_agent(id, subagent_id)
-
-    try:
-        uuid.UUID(request.tool_identifier)
-    except (ValueError, TypeError):
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Tool '{request.tool_identifier}' not found on parent agent",
-        ) from None
-    entry = agent.tool_manager.get_tool_by_id(request.tool_identifier)
-    if not entry:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Tool '{request.tool_identifier}' not found on parent agent",
-        )
-    if entry.role != ExecutionType.TOOL:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Only tools can be assigned through this endpoint",
-        )
-    tool = cast(Tool, entry)
-    if not is_tool_exposed_in_catalog(tool.name):
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Tool '{request.tool_identifier}' not found on parent agent",
-        )
-
-    # Check if already assigned
-    if sub_agent.tool_manager.has_tool_id(tool.id):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail=f"Tool '{tool.name}' already assigned to sub-agent"
-        )
-
-    db = await get_database()
-    try:
-        assigned = await db.assign_tool_to_agent(subagent_id, tool.id)
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
-    if not assigned:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Sub-agent '{subagent_id}' not found")
-
-    sub_agent.register_tool(tool)
-
-    await _invalidate_subagent_runtime_caches(id, subagent_id)
-
-    logger.info(f"Assigned tool '{tool.name}' to sub-agent '{subagent_id}'")
-    return {"message": f"Tool '{tool.name}' assigned successfully", "tool_name": tool.name}
-
-
-@router.delete("/{subagent_id}/tools/{tool_identifier}")
-async def remove_tool_from_subagent(
-    id: str = Path(..., description="Parent agent ID"),
-    subagent_id: str = Path(..., description="Sub-agent ID"),
-    tool_identifier: str = Path(..., description="Tool ID"),
-    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
-):
-    """
-    Remove a tool assignment from a sub-agent.
-
-    This doesn't delete the tool, just removes it from the sub-agent.
-    """
-    await _require_sub_agent_control_plane_admin(current_user)
-    _, sub_agent = await _get_parent_and_runtime_sub_agent(id, subagent_id)
-
-    try:
-        uuid.UUID(tool_identifier)
-    except (ValueError, TypeError):
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Tool '{tool_identifier}' not found on sub-agent",
-        ) from None
-    tool = sub_agent.tool_manager.get_tool_by_id(tool_identifier)
-    if not tool:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail=f"Tool '{tool_identifier}' not found on sub-agent"
-        )
-    if not is_tool_exposed_in_catalog(tool.name):
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Tool '{tool_identifier}' not found on sub-agent",
-        )
-
-    db = await get_database()
-    try:
-        unassigned = await db.unassign_tool_from_agent(subagent_id, tool.id)
-    except RequiredToolError as exc:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
-    if not unassigned:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail=f"Tool '{tool_identifier}' not assigned to sub-agent"
-        )
-
-    if not sub_agent.tool_manager.remove_tool(tool.name):
-        logger.warning(
-            f"Tool '{tool.name}' was removed from sub-agent '{subagent_id}' persistence but was missing from runtime"
-        )
-
-    await _invalidate_subagent_runtime_caches(id, subagent_id)
-
-    logger.info(f"Removed tool '{tool.name}' from sub-agent '{subagent_id}'")
-    return None
-
-
-@router.get("/{subagent_id}/available-tools")
-async def get_available_tools(
-    id: str = Path(..., description="Parent agent ID"),
-    subagent_id: str = Path(..., description="Sub-agent ID"),
-    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
-):
-    """
-    Get catalog of parent-agent tools available for assignment to sub-agent.
-    """
-    await _require_user_or_sub_agent_control_plane_admin(current_user)
-    catalog = await _read_tool_catalogs(
-        id, include_resource_graph=False, child_id=subagent_id, include_parent_tools=True
-    )
-    entries, assignment_sets = catalog.entries, catalog.assignments
-    child_id = next(key for key in entries if key != id)
-    manager = await _materialize_tool_catalog(entries[id], assignment_sets[id])
-    parent_tool_ids = {state.tool_id for state in assignment_sets[id].values() if state.enabled}
-    assigned_tool_ids = {state.tool_id for state in assignment_sets[child_id].values() if state.enabled}
-    tools = [
-        tool
-        for tool in manager.list_tools(format="api")
-        if tool.get("role") == "tool"
-        and tool.get("id") in parent_tool_ids
-        and is_tool_exposed_in_catalog(tool.get("name", ""))
-    ]
-
-    # Mark which tools are currently assigned
-    for tool in tools:
-        tool["is_assigned"] = tool["id"] in assigned_tool_ids
-
-    return {
-        "tools": tools,
-        "total": len(tools),
-        "assigned_count": sum(tool["is_assigned"] for tool in tools),
-        "scope": "parent_agent",
-    }

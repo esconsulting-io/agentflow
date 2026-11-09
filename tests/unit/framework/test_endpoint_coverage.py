@@ -11,7 +11,6 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 import uuid
 
-from fastapi import HTTPException
 from pydantic import ValidationError
 import pytest
 
@@ -22,7 +21,6 @@ from app.endpoints.execution import (
     _record_agent_run_dispatch_latency,
 )
 from app.endpoints.llm import LLMReflectionDefaultRequest
-from app.endpoints.management import _build_tool_info
 from app.endpoints.shared import (
     CONTEXT_REFS_MAX_ITEMS,
     REQUEST_ID_LIST_MAX_ITEMS,
@@ -34,7 +32,6 @@ from app.endpoints.shared import (
     SubAgentCallRequest,
     SystemPromptPreviewRequest,
     ToolCallRequest,
-    ToolGenerationRequest,
 )
 from app.endpoints.subagents import SubAgentCreateRequest, SubAgentUpdateRequest
 from framework.agent_request_options import (
@@ -48,10 +45,9 @@ from framework.memory.auto_recall import (
     auto_recall_conversations,
 )
 from framework.memory.recall import ArchivalRecall
-from framework.models.enums import NON_INTERACTIVE_ORIGIN_TYPE_FILTER, ExecutionType
+from framework.models.enums import NON_INTERACTIVE_ORIGIN_TYPE_FILTER
 from framework.models.memory_policy import MemoryPolicy, resolve_memory_policy
 from framework.services.settings_service import DEFAULT_SETTINGS, SettingsService
-from framework.tools.tool import Tool
 
 pytestmark = [pytest.mark.unit, pytest.mark.smoke]
 
@@ -750,7 +746,7 @@ class TestModelOverrideValidation:
 
     def test_model_fields_advertise_supported_model_enum(self):
         """Public request schemas should expose the same model allowlist they validate."""
-        for request_model in (BaseAgentRequest, SystemPromptPreviewRequest, ToolGenerationRequest):
+        for request_model in (BaseAgentRequest, SystemPromptPreviewRequest):
             model_schema = request_model.model_json_schema()["properties"]["model"]
             enum_values = next(option["enum"] for option in model_schema["anyOf"] if "enum" in option)
             assert enum_values == get_supported_model_ids()
@@ -958,13 +954,6 @@ class TestModelOverrideValidation:
                 message_id="msg-456",
                 **{"model_" + "use_case": "transcript_summary"},
             )
-
-    def test_tool_generation_model_is_supported_model(self):
-        request = ToolGenerationRequest(specification="Build a calculator", model="openai/gpt-5.4-mini")
-        assert request.model == "openai/gpt-5.4-mini"
-
-        with pytest.raises(ValueError, match="Unsupported model"):
-            ToolGenerationRequest(specification="Build a calculator", model="gpt-4.1")
 
     def test_agent_config_llm_config_model_is_supported_model(self):
         request = AgentConfigUpdate(llm_config={"model": "openai/gpt-5.4-mini", "temperature": 0.7})
@@ -1336,117 +1325,3 @@ class TestContextInputBounds:
 
         with pytest.raises(ValidationError, match="session_context"):
             SystemPromptPreviewRequest(session_context={" page ": {"page_id": "accounts"}})
-
-
-class TestToolInfoSerialization:
-    """Regression tests for management endpoint tool metadata serialization."""
-
-    @pytest.mark.asyncio
-    async def test_build_tool_info_handles_tools_without_get_examples(self):
-        """Tools without get_examples() must still serialize without raising."""
-        tool = Tool(name="sample_tool", description="Sample tool", func=lambda: {"ok": True})
-
-        class _DummyToolManager:
-            @staticmethod
-            def get_effective_approval_config(_name: str):
-                return None
-
-        class _DummyAgent:
-            name = "DummyAgent"
-            tool_manager = _DummyToolManager()
-
-        info = await _build_tool_info(tool, _DummyAgent(), "agent-123", resource_graph={})
-
-        assert info.name == "sample_tool"
-        assert info.display_name == "Sample Tool"
-        assert info.examples == []
-        assert [(agent.id, agent.name) for agent in info.agents] == [("agent-123", "DummyAgent")]
-
-    @pytest.mark.asyncio
-    async def test_build_tool_info_exposes_parameter_type_hints(self):
-        def sample_tool(account_id: str, filters: dict[str, Any]) -> dict[str, Any]:
-            return {"account_id": account_id, "filters": filters}
-
-        tool = Tool(name="sample_tool", description="Sample tool", func=sample_tool)
-
-        class _DummyToolManager:
-            @staticmethod
-            def get_effective_approval_config(_name: str):
-                return None
-
-        class _DummyAgent:
-            name = "DummyAgent"
-            tool_manager = _DummyToolManager()
-
-        info = await _build_tool_info(tool, _DummyAgent(), "agent-123", resource_graph={})
-
-        assert info.parameter_type_hints == {
-            "account_id": "str",
-            "filters": "dict[str, Any]",
-        }
-
-    @pytest.mark.asyncio
-    async def test_build_tool_info_rejects_malformed_parameter_type_hints(self):
-        tool = Tool(name="sample_tool", description="Sample tool", func=lambda account_id: {"ok": account_id})
-        tool.__dict__["parameter_type_hints"] = {"account_id": object()}
-
-        class _DummyToolManager:
-            @staticmethod
-            def get_effective_approval_config(_name: str):
-                return None
-
-        class _DummyAgent:
-            name = "DummyAgent"
-            tool_manager = _DummyToolManager()
-
-        with pytest.raises(HTTPException) as exc_info:
-            await _build_tool_info(tool, _DummyAgent(), "agent-123", resource_graph={})
-
-        assert exc_info.value.status_code == 500
-        assert "tool.parameter_type_hints" in exc_info.value.detail
-
-    @pytest.mark.asyncio
-    async def test_build_tool_info_handles_subagent_like_tool_with_tool_only_metadata_missing(self):
-        """Entries in the unified tool registry that lack tool-only attributes
-        (e.g. a SubAgent-shaped stand-in) must still serialize — ToolInfo.tags
-        is a required list. Regression for #373: Pydantic previously failed
-        with ``Input should be a valid list, input_value=None`` when a
-        SubAgent landed here because SubAgent used to declare ``tags = None``
-        as a class-level placeholder. SubAgent now initializes ``self.tags``
-        to [] in __init__; this test additionally guards the
-        ``_build_tool_info`` fallback for any Executable that omits ``tags``,
-        ``auth``, or ``supports_async``.
-        """
-
-        class _SubAgentLike:
-            id = "sa-1"
-            name = "sub_agent_like"
-            label = None
-            description = None
-            input_schema_openai: dict = {"type": "object", "properties": {}}
-            group = None
-            icon = None
-            icon_variant = None
-            icon_color = None
-            animation_type = None
-            role = ExecutionType.SUB_AGENT
-            # ``tags``, ``auth``, and ``supports_async`` intentionally omitted:
-            # ``_build_tool_info`` must supply ToolInfo-compatible defaults.
-
-        class _DummyToolManager:
-            @staticmethod
-            def get_effective_approval_config(_name: str):
-                return None
-
-        class _DummyAgent:
-            name = "DummyAgent"
-            tool_manager = _DummyToolManager()
-
-        info = await _build_tool_info(_SubAgentLike(), _DummyAgent(), "agent-123", resource_graph={})
-
-        assert info.name == "sub_agent_like"
-        assert info.tags == []
-        assert info.auth is None
-        assert info.supports_async is False
-        assert info.source == "system"
-        assert [(agent.id, agent.name) for agent in info.agents] == [("agent-123", "DummyAgent")]

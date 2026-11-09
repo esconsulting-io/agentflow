@@ -889,7 +889,7 @@ async def _discovery_response(discovery, *, server: McpServerRecord) -> McpDisco
                 tool_digest=tool.digest,
                 imported_tool_id=imported_tool.id if imported_tool else None,
                 imported_tool_name=imported_tool.name if imported_tool else None,
-                imported_enabled=bool(imported_tool.is_active) if imported_tool else False,
+                imported_enabled=imported_tool.available if imported_tool else False,
                 catalog_status=imported.mcp.catalog_status if imported else None,
             )
         )

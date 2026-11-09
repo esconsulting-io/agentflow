@@ -40,7 +40,7 @@ _PROJECTIONS = {
     "FROM agent_tools a JOIN reachable r ON r.id=a.agent_id WHERE a.is_active",
     "tools": "SELECT jsonb_build_object('id',t.id,'name',t.name,'description',t.description,"
     "'function_code',t.function_code,'configuration',t.configuration,'source',t.source,"
-    "'is_active',t.is_active) AS value "
+    "'available',t.available,'archived_at',t.archived_at) AS value "
     "FROM tools t WHERE t.id IN (SELECT a.tool_id FROM agent_tools a JOIN reachable r ON r.id=a.agent_id "
     "WHERE a.is_active)",
     "skills": "SELECT to_jsonb(s) - ARRAY['created_at','updated_at','created_by_user_id'] AS value FROM skills s "

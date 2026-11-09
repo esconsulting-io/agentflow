@@ -130,7 +130,7 @@ async def test_reader_batches_active_assignments_and_keeps_zero_tool_agents() ->
     sql, params = db.session.calls[0]
     assert "a.is_active = true" in sql
     assert "at.is_active = true" in sql
-    assert "t.is_active = true" in sql
+    assert "(t.available = true AND t.archived_at IS NULL)" in sql
     assert params == {"agent_ids": ["agent-a", "agent-b"]}
 
 

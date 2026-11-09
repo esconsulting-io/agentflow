@@ -95,7 +95,7 @@ async def test_deleted_listing_tools_replay_and_sync_retires_tenant_rows(
                 Agent(id=seeded_agent_id, name=f"DeletedToolSeeded{suffix}", is_system_agent=True),
                 Agent(id=user_agent_id, name=user_agent_name, is_system_agent=False),
                 *(
-                    ToolModel(id=tool_id, name=name, description=f"{name} catalog row", source="system", is_active=True)
+                    ToolModel(id=tool_id, name=name, description=f"{name} catalog row", source="system")
                     for name, tool_id in tool_ids.items()
                 ),
             ]
@@ -121,7 +121,7 @@ async def test_deleted_listing_tools_replay_and_sync_retires_tenant_rows(
         tool_rows = (
             await session.execute(
                 text("""
-                    SELECT name, is_active, configuration->>'disabled_reason' AS reason
+                    SELECT name, archived_at IS NOT NULL AS archived
                     FROM tools WHERE id = ANY(:ids) ORDER BY name
                 """),
                 {"ids": list(tool_ids.values())},
@@ -137,10 +137,7 @@ async def test_deleted_listing_tools_replay_and_sync_retires_tenant_rows(
                 {"ids": list(tool_ids.values())},
             )
         ).all()
-    assert [(row.name, row.is_active, row.reason) for row in tool_rows] == [
-        ("list_directory", False, "removed_from_code"),
-        ("list_knowledge_bases", False, "removed_from_code"),
-    ]
+    assert [(row.name, row.archived) for row in tool_rows] == [("list_directory", True), ("list_knowledge_bases", True)]
     assert [(row.name, row.agent_id, row.is_active, row.assignment_source) for row in assignment_rows] == [
         ("list_directory", user_agent_id, True, USER_ASSIGNMENT_SOURCE),
         ("list_knowledge_bases", user_agent_id, True, USER_ASSIGNMENT_SOURCE),

@@ -3092,12 +3092,15 @@ class ToolModel(Base):
     # Metadata
     created_at = Column(DateTime, server_default=func.now(), nullable=False)
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now(), nullable=False)
-    is_active = Column(Boolean, default=True, nullable=False)
+    # Workspace switch: an unavailable tool is not assignable and is not offered to the model in any run.
+    available = Column(Boolean, server_default=sa.true(), nullable=False)
+    # Set when the tool is deleted; the row stays so saved conversations that reference it still resolve.
+    archived_at = Column(DateTime, nullable=True)
     extra_metadata = Column(JSONB, nullable=False, default=dict, server_default=sa.text("'{}'::jsonb"))
 
     # Indexes
     __table_args__ = (
-        Index("idx_tools_is_active", "is_active"),
+        Index("idx_tools_available_archived", "available", "archived_at"),
         Index("idx_tools_source", "source"),
         Index("idx_tools_created_by_user", "created_by_user_id"),
         CheckConstraint(

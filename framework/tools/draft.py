@@ -35,7 +35,7 @@ class ToolDraftContent(BaseModel):
     args_schema: dict[str, Any]
     tags: list[str] = Field(default_factory=list)
     group: str | None = Field(default=None, max_length=128)
-    require_approval: StrictBool = False
+    approval_required: StrictBool = False
     sandbox_mode: Literal["deno"] = "deno"
     export_name: str = Field(min_length=1, max_length=128, pattern=r"^[a-z][a-z0-9_]*$")
 

@@ -145,16 +145,8 @@ async def test_mcp_server_batch_lookups_use_constant_queries_and_preserve_persis
 
             deleted_tool = created_tools[3]
             await session.execute(
-                sa.text("""
-                    UPDATE tools
-                    SET extra_metadata = COALESCE(extra_metadata, '{}'::jsonb)
-                        || CAST(:deleted_metadata AS jsonb)
-                    WHERE id = :tool_id
-                """),
-                {
-                    "tool_id": deleted_tool.id,
-                    "deleted_metadata": '{"inactive_reason":"deleted"}',
-                },
+                sa.text("UPDATE tools SET archived_at = now() WHERE id = :tool_id"),
+                {"tool_id": deleted_tool.id},
             )
             await session.commit()
 

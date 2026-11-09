@@ -6,7 +6,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import event, text
 
-from app.endpoints.management import _build_tool_info
+from app.endpoints.tools import _assignment
 from framework.database.connection import parse_database_url
 from framework.database.migration_models import Agent, ArtifactModel, SkillModel, ToolModel
 from framework.database.postgresql import PostgreSQLDatabase
@@ -20,10 +20,8 @@ from framework.services.agent_tool_requirements import (
     get_agent_tool_requirements,
     sync_agent_tool_requirements,
 )
-from framework.services.resource_dependencies import resource_dependencies
 from framework.services.subagent_service import SubAgentService
 from framework.services.tool_service import ToolService
-from framework.tools.tool import Tool
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -72,9 +70,9 @@ async def state(monkeypatch):
         for name in names:
             await session.execute(
                 text("""
-                INSERT INTO tools (id, name, description, source, is_active)
+                INSERT INTO tools (id, name, description, source, available)
                 VALUES (:id, :name, 'Requirement fixture', 'system', true)
-                ON CONFLICT (name) DO UPDATE SET is_active = true
+                ON CONFLICT (name) DO UPDATE SET available = true, archived_at = NULL
             """),
                 {"id": uuid4(), "name": name},
             )
@@ -133,17 +131,9 @@ async def test_empty_creation_and_editor_echo_keep_recovery_required_and_managed
     assert recovery.config[REQUIREMENT_CONFIG_KEY] is True
     assert recovery.config["_required_by"] == ["Conversation history"]
     await require_active_agent_tools(db, root, ["get_cached_result"])
-    info = await _build_tool_info(
-        Tool(name="get_cached_result", description="fixture", func=lambda: {}),
-        None,
-        root,
-        enabled=True,
-        assignment_config=recovery.config,
-        resource_graph=resource_dependencies(),
-    )
-    assert info.source == "system"
-    assert info.required_by == ["Conversation history"]
-    assert info.automatically_attached is True
+    assignment = _assignment("get_cached_result", recovery.config)
+    assert assignment.required_by == ["Conversation history"]
+    assert assignment.automatically_attached is True
     await db.replace_agent_tool_assignments(root, [await tool_id(db, "get_cached_result")])
     assert (await assignments(db, root))["get_cached_result"].config == recovery.config
     with pytest.raises(RequiredToolError, match="required for Conversation history"):
@@ -161,7 +151,7 @@ async def test_relationship_lifecycle_preserves_explicit_grants_and_restores_opt
     assert rows["stop_sub_agent"].assignment_source == "user"
     assert (await assignments(db, child))["message_parent"].is_active is True
     with pytest.raises(RequiredToolError, match="required by an agent"):
-        await ToolService.set_tool_active(await tool_id(db, "get_sub_agent_progress"), False)
+        await ToolService.set_tool_available(await tool_id(db, "get_sub_agent_progress"), False)
     await SubAgentService.set_relationship_enabled(root, child, False)
     rows = await assignments(db, root)
     assert rows["stop_sub_agent"].is_active is True
@@ -906,7 +896,7 @@ async def test_edit_settings_resource_callable_preserves_choices_and_rolls_back_
         await session.commit()
     search = await tool_id(db, "search_web")
     planner = await tool_id(db, "planning")
-    await db.assign_tool_to_agent(root, planner, config={"independent": True})
+    await db.assign_tool_to_agent(root, planner, {"require_approval": True})
     await db.assign_tool_to_agent(root, search)
     await db.unassign_tool_from_agent(root, search)
 
@@ -942,7 +932,7 @@ async def test_edit_settings_resource_callable_preserves_choices_and_rolls_back_
         assert set(result.values[1].value) == await effective_ids()
         rows = await assignments(db, root)
         assert rows["planning"].assignment_source == "user"
-        assert rows["planning"].config["independent"] is True
+        assert rows["planning"].config["require_approval"] is True
         assert rows["search_web"].config[USER_DISABLED_CONFIG_KEY] is True
         await edit([])
         rows = await assignments(db, root)
@@ -963,11 +953,11 @@ async def test_edit_settings_resource_callable_preserves_choices_and_rolls_back_
         assert set(after["resources.toolIds"]) == expected
         before = (await db.get_agent(root)).description
         async with db.async_session_factory() as session:
-            await session.execute(text("UPDATE tools SET is_active=false WHERE id=CAST(:id AS uuid)"), {"id": search})
+            await session.execute(text("UPDATE tools SET available = false WHERE id=CAST(:id AS uuid)"), {"id": search})
             await session.commit()
 
         # A disabled required tool is a non-retryable invalid selection that names the tool.
-        with pytest.raises(ToolError, match="Required tools are missing or disabled: search_web") as rejected:
+        with pytest.raises(ToolError, match="Required tools are missing or unavailable: search_web") as rejected:
             await edit([skill["id"]], description="must roll back")
         assert rejected.value.error_type == "INVALID_SETTING_VALUE"
         assert (await db.get_agent(root)).description == before
@@ -981,7 +971,7 @@ async def test_edit_settings_resource_callable_preserves_choices_and_rolls_back_
             )
     finally:
         async with db.async_session_factory() as session:
-            await session.execute(text("UPDATE tools SET is_active=true WHERE id=CAST(:id AS uuid)"), {"id": search})
+            await session.execute(text("UPDATE tools SET available = true WHERE id=CAST(:id AS uuid)"), {"id": search})
             await session.execute(text("DELETE FROM admin_audit_events WHERE resource_id=:id"), {"id": root})
             await session.commit()
 
@@ -1009,9 +999,7 @@ async def test_config_resource_invalidated_after_preread_preserves_status_and_ro
     elif resource_kind == "artifact":
         model = ArtifactModel(id=resource_id, name=root, label="Deleted", description="invalidated during save")
     else:
-        model = ToolModel(
-            id=resource_id, name=root, description="invalidated during save", source="custom", is_active=True
-        )
+        model = ToolModel(id=resource_id, name=root, description="invalidated during save", source="custom")
     async with db.async_session_factory() as session:
         await session.execute(text("UPDATE agents SET is_system_agent=false WHERE id=:id"), {"id": root})
         session.add(model)
@@ -1028,7 +1016,7 @@ async def test_config_resource_invalidated_after_preread_preserves_status_and_ro
         result = await real_validate(db, ids, **kwargs)
         if kind == "skill-prerequisite-disabled":
             async with db.async_session_factory() as session:
-                await session.execute(text("UPDATE tools SET is_active=false WHERE name='search_web'"))
+                await session.execute(text("UPDATE tools SET available = false WHERE name='search_web'"))
                 await session.commit()
         elif kind == "skill":
             await db.delete_db_skill(resource_id)
@@ -1036,7 +1024,7 @@ async def test_config_resource_invalidated_after_preread_preserves_status_and_ro
             await db.archive_db_artifact(resource_id, root)
         else:
             async with db.async_session_factory() as session:
-                mutation = "DELETE FROM tools" if kind == "tool-deleted" else "UPDATE tools SET is_active=false"
+                mutation = "DELETE FROM tools" if kind == "tool-deleted" else "UPDATE tools SET available = false"
                 await session.execute(text(mutation + " WHERE id=CAST(:id AS uuid)"), {"id": resource_id})
                 await session.commit()
         return result
@@ -1068,7 +1056,7 @@ async def test_config_resource_invalidated_after_preread_preserves_status_and_ro
         conflict = kind == "skill-prerequisite-disabled"
         assert response.status_code == (409 if conflict else 422)
         detail = (
-            "Required tools are missing or disabled: search_web"
+            "Required tools are missing or unavailable: search_web"
             if conflict
             else f"{resource_kind.title()} ids not found or inactive: {resource_id}"
         )
@@ -1089,7 +1077,7 @@ async def test_config_resource_invalidated_after_preread_preserves_status_and_ro
     finally:
         if kind == "skill-prerequisite-disabled":
             async with db.async_session_factory() as session:
-                await session.execute(text("UPDATE tools SET is_active=true WHERE name='search_web'"))
+                await session.execute(text("UPDATE tools SET available = true WHERE name='search_web'"))
                 await session.commit()
         if resource_kind == "tool":
             async with db.async_session_factory() as session:

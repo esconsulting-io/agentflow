@@ -18,7 +18,10 @@ async def available_mock_tools() -> list[Tool]:
     tools = await tool_registry.list_tenant_tools()
     async with get_async_session() as session:
         active_ids = {
-            str(value) for value in await session.scalars(select(ToolModel.id).where(ToolModel.is_active.is_(True)))
+            str(value)
+            for value in await session.scalars(
+                select(ToolModel.id).where(ToolModel.available.is_(True), ToolModel.archived_at.is_(None))
+            )
         }
     return [tool for tool in tools if str(tool.id) in active_ids]
 

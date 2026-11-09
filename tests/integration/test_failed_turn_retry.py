@@ -348,7 +348,7 @@ async def test_retry_answers_the_original_question_after_its_completed_tool(chil
         calls_before = len(harness.provider.calls)
         attempt["retry"] = True
         try:
-            assert await db.update_agent_tool_config(agent_id, str(policy.tool_id), {"require_approval": True})
+            assert await db.assign_tool_to_agent(agent_id, str(policy.tool_id), {"require_approval": True})
             await shared_endpoint.invalidate_agent_resource_runtime_cache(
                 agent_id, tools=True, operation="retry_policy_change"
             )

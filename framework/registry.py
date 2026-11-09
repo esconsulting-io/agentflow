@@ -61,28 +61,31 @@ _SYSTEM_TOOL_MERGED_CONFIGURATION_SQL = """
             ELSE '{}'::jsonb
         END
 """
-_SYSTEM_TOOL_IS_ACTIVE_SQL = """
+# Only tools always visible to the model can be made unavailable in a workspace.
+_SYSTEM_TOOL_AVAILABLE_SQL = """
     CASE
         WHEN EXCLUDED.configuration->>'runtime_visibility' IS DISTINCT FROM 'always' THEN true
-        WHEN tools.configuration->>'disabled_reason' = 'removed_from_code' THEN true
-        ELSE tools.is_active
+        ELSE tools.available
     END
 """
+# A registered tool is never archived: convergence restores a tool archived when it left the code.
 _SYSTEM_TOOL_UPSERT_SQL = f"""
-    INSERT INTO tools (id, name, description, configuration, source, is_active)
+    INSERT INTO tools (id, name, description, configuration, source, available)
     SELECT gen_random_uuid(), spec.name, spec.description, spec.configuration, 'system', true
     FROM jsonb_to_recordset(CAST(:specs AS jsonb))
         AS spec(name text, description text, configuration jsonb)
     ON CONFLICT (name) DO UPDATE SET
         description = EXCLUDED.description,
         configuration = {_SYSTEM_TOOL_MERGED_CONFIGURATION_SQL},
-        is_active = {_SYSTEM_TOOL_IS_ACTIVE_SQL},
+        available = {_SYSTEM_TOOL_AVAILABLE_SQL},
+        archived_at = NULL,
         updated_at = CURRENT_TIMESTAMP
     WHERE tools.source = 'system'
       AND (
         tools.description IS DISTINCT FROM EXCLUDED.description
         OR tools.configuration IS DISTINCT FROM ({_SYSTEM_TOOL_MERGED_CONFIGURATION_SQL})
-        OR tools.is_active IS DISTINCT FROM ({_SYSTEM_TOOL_IS_ACTIVE_SQL})
+        OR tools.available IS DISTINCT FROM ({_SYSTEM_TOOL_AVAILABLE_SQL})
+        OR tools.archived_at IS NOT NULL
       )
 """
 
@@ -337,7 +340,8 @@ class TenantToolState:
                     text("""
                         SELECT id::text, name FROM tools
                         WHERE source = 'system'
-                          AND is_active = true
+                          AND available = true
+                          AND archived_at IS NULL
                           AND name = ANY(:active_names)
                     """),
                     {"active_names": list(active_tool_names)},
@@ -396,7 +400,8 @@ class TenantToolState:
                     text("""
                         DELETE FROM agent_tools at USING tools t
                         WHERE at.tool_id = t.id AND t.source = 'system' AND t.name = ANY(:active_names)
-                          AND t.is_active = true AND at.assignment_source = :assignment_source
+                          AND t.available = true AND t.archived_at IS NULL
+                          AND at.assignment_source = :assignment_source
                           AND COALESCE(at.config, '{}'::jsonb)->>'_managed_by_kb_capability' IS DISTINCT FROM 'true'
                           AND at.config->>'_managed_by_tool_requirement' IS DISTINCT FROM 'true'
                           AND NOT EXISTS (
@@ -418,7 +423,7 @@ class TenantToolState:
                 stale_rows = await session.execute(
                     text("""
                         SELECT name FROM tools
-                        WHERE source = 'system' AND is_active = true
+                        WHERE source = 'system' AND archived_at IS NULL
                           AND NOT (name = ANY(:active_names))
                     """),
                     {"active_names": list(active_tool_names)},
@@ -433,16 +438,8 @@ class TenantToolState:
                     result = await session.execute(
                         text("""
                             UPDATE tools
-                            SET
-                                is_active = false,
-                                updated_at = CURRENT_TIMESTAMP,
-                                configuration = jsonb_set(
-                                    COALESCE(configuration, '{}'::jsonb),
-                                    '{disabled_reason}',
-                                    '"removed_from_code"'::jsonb,
-                                    true
-                                )
-                            WHERE source = 'system' AND is_active = true
+                            SET archived_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+                            WHERE source = 'system' AND archived_at IS NULL
                               AND name = ANY(:stale_names)
                         """),
                         {"stale_names": stale_names},
@@ -475,7 +472,7 @@ class TenantToolState:
             if assignments_synced:
                 parts.append(f"{assignments_synced} agent assignments")
             if tools_pruned:
-                parts.append(f"{tools_pruned} stale tools deactivated")
+                parts.append(f"{tools_pruned} stale tools archived")
             if assignments_pruned:
                 parts.append(f"{assignments_pruned} stale assignments deactivated")
             if reassignments_pruned:

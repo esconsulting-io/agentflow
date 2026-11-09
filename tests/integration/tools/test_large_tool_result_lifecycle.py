@@ -173,7 +173,7 @@ async def _source_tool(kind, payload, monkeypatch):
                 "catalog_status": "active",
             },
         )
-        await ToolService.set_tool_active(imported.id, True)
+        await ToolService.set_tool_available(imported.id, True)
         async with server.session_manager.run():
             yield tool_runtime_from_data(imported), "structuredContent.document", None
     finally:

@@ -57,6 +57,7 @@ from app.endpoints.subagents import router as subagents_router
 from app.endpoints.tenant_provisioning import router as tenant_provisioning_router
 from app.endpoints.tenant_settings import router as tenant_settings_router
 from app.endpoints.toolkits import router as toolkits_router
+from app.endpoints.tools import router as tools_router
 from app.endpoints.usage import router as usage_router
 from app.endpoints.wiki import router as wiki_router
 
@@ -114,5 +115,6 @@ __all__ = [
     "tenant_settings_router",
     "conversation_topics_router",
     "toolkits_router",
+    "tools_router",
     "wiki_router",
 ]

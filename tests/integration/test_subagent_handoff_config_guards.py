@@ -325,14 +325,12 @@ async def test_visible_only_resource_updates_preserve_hidden_assignments_and_rej
                         name=visible_tool_name,
                         description="Visible tool",
                         source="custom",
-                        is_active=True,
                     ),
                     ToolModel(
                         id=hidden_tool_id,
                         name=hidden_tool_name,
                         description="Hidden tool",
                         source="custom",
-                        is_active=True,
                     ),
                     ArtifactModel(
                         id=visible_artifact_id,
@@ -422,7 +420,6 @@ async def test_inactive_hidden_tool_assignment_cannot_be_reactivated() -> None:
                         name=hidden_tool_name,
                         description="Historically assigned hidden tool",
                         source="custom",
-                        is_active=True,
                     ),
                 ]
             )

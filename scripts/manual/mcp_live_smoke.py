@@ -191,7 +191,7 @@ async def _probe_retail_server() -> None:
                     approval_config_override=None,
                 )
             ]
-            assert imported.is_active is False
+            assert imported.available is False
             assert imported.configuration["require_approval"] is True
             assert [event.type for event in events] == [EventType.START, EventType.DELTA, EventType.END]
             assert events[-1].content["result"]["content"][0]["type"] == "text"

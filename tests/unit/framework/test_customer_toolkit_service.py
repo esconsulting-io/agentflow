@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -260,28 +261,24 @@ def test_tool_runtime_from_data_registers_customer_integration_dependencies() ->
 @pytest.mark.asyncio
 @requires_deno
 async def test_import_customer_toolkit_revives_uninstalled_tool(monkeypatch: pytest.MonkeyPatch) -> None:
-    inactive_tool = ToolData(
+    archived_tool = ToolData(
         id="tool-1",
         name="customer_echo",
         description="Old echo",
         function_code="",
         source="toolkit",
-        is_active=False,
-        metadata={
-            "module_name": "acme-tools",
-            "inactive_reason": "deleted",
-            "version": 2,
-        },
+        archived_at=datetime(2026, 1, 1),
+        metadata={"module_name": "acme-tools", "version": 2},
     )
     update_called = False
-    reactivate_called = False
+    restore_called = False
 
     async def fake_archive(**_kwargs):
         return "toolkits/modules/acme-tools/deadbeef/module.ts"
 
     async def fake_load_existing(_session, module_name):
         assert module_name == "acme-tools"
-        return {inactive_tool.name: inactive_tool}
+        return {archived_tool.name: archived_tool}
 
     async def fake_update_tool(tool_id, **kwargs):
         nonlocal update_called
@@ -294,7 +291,7 @@ async def test_import_customer_toolkit_revives_uninstalled_tool(monkeypatch: pyt
             description=kwargs["description"],
             function_code="",
             source="toolkit",
-            is_active=False,
+            archived_at=datetime(2026, 1, 1),
             metadata={"module_name": "acme-tools", "version": 3},
             configuration=kwargs.get("configuration_patch"),
         )
@@ -307,13 +304,12 @@ async def test_import_customer_toolkit_revives_uninstalled_tool(monkeypatch: pyt
             description="Echo a value.",
             function_code="",
             source="toolkit",
-            is_active=True,
             metadata={"module_name": "acme-tools", "version": 3},
         )
 
-    async def fake_reactivate_tool(_session, tool_id):
-        nonlocal reactivate_called
-        reactivate_called = True
+    async def fake_restore_tool(_session, tool_id):
+        nonlocal restore_called
+        restore_called = True
         assert tool_id == "tool-1"
 
     async def fake_create_tool(**_kwargs):
@@ -327,7 +323,7 @@ async def test_import_customer_toolkit_revives_uninstalled_tool(monkeypatch: pyt
 
     monkeypatch.setattr(module, "_lock_tool_names_for_import", fake_lock)
 
-    monkeypatch.setattr(module, "_reactivate_tool", fake_reactivate_tool)
+    monkeypatch.setattr(module, "_restore_tool", fake_restore_tool)
     monkeypatch.setattr(module.ToolService, "update_tool", fake_update_tool)
     monkeypatch.setattr(module.ToolService, "get_tool", fake_get_tool)
     monkeypatch.setattr(module.ToolService, "create_tool", fake_create_tool)
@@ -346,7 +342,7 @@ async def test_import_customer_toolkit_revives_uninstalled_tool(monkeypatch: pyt
     )
 
     assert update_called is True
-    assert reactivate_called is True
+    assert restore_called is True
     assert result.tools[0].status == "updated"
     assert result.tools[0].name == "customer_echo"
 
@@ -429,16 +425,14 @@ async def test_uninstall_customer_toolkit_marks_tools_deleted(monkeypatch: pytes
 
     assert result.module_name == "acme-tools"
     assert result.removed_tools == ["customer_echo"]
-    assert any(
-        params.get("inactive_reason") == "deleted" for statement, params in executed if "inactive_reason" in statement
-    )
+    assert any("SET archived_at = CURRENT_TIMESTAMP" in statement for statement, _params in executed)
     assignment_update_sql = next(statement for statement, _params in executed if "UPDATE agent_tools" in statement)
     assert "assignment_source" not in assignment_update_sql
     assert get_tool_integration_dependencies("customer_echo") == ()
 
 
 @pytest.mark.asyncio
-async def test_reactivate_tool_only_restores_the_global_catalog_row() -> None:
+async def test_restore_tool_only_restores_the_global_catalog_row() -> None:
     executed: list[tuple[str, dict[str, Any]]] = []
 
     class _RecordingSession(_NoopAsyncSession):
@@ -446,7 +440,7 @@ async def test_reactivate_tool_only_restores_the_global_catalog_row() -> None:
             executed.append((str(statement), params or {}))
             return None
 
-    await module._reactivate_tool(
+    await module._restore_tool(
         _RecordingSession(),
         "tool-1",
     )

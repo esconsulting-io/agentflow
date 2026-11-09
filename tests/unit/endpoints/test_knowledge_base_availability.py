@@ -54,7 +54,7 @@ def test_available_must_not_be_null() -> None:
 async def test_enablement_reports_conflict_when_required_tool_is_disabled(monkeypatch):
     database = SimpleNamespace(
         set_db_knowledge_base_available=AsyncMock(
-            side_effect=RequiredToolError("Required tools are missing or disabled: read_kb_document")
+            side_effect=RequiredToolError("Required tools are missing or unavailable: read_kb_document")
         )
     )
     monkeypatch.setattr(update, "get_database", AsyncMock(return_value=database))
@@ -62,7 +62,7 @@ async def test_enablement_reports_conflict_when_required_tool_is_disabled(monkey
         await _patch_available(True)
     assert error.value.status_code == 409
     assert error.value.body.code == "knowledge_base_required_tool_conflict"
-    assert error.value.body.message == "Required tools are missing or disabled: read_kb_document"
+    assert error.value.body.message == "Required tools are missing or unavailable: read_kb_document"
 
 
 @pytest.mark.asyncio

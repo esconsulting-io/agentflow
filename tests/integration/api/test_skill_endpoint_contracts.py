@@ -264,7 +264,7 @@ async def test_bundled_required_skills_converge_to_rows_and_the_tool_catalog_clo
         assert detail.status_code == 200, detail.text
         assert (detail.json()["required_skills"], detail.json()["source"]) == (["html-template-registry"], "system")
 
-    catalog = await client.get("/api/v1/agent/tools/catalog")
+    catalog = await client.get("/api/v1/tools")
     assert catalog.status_code == 200, catalog.text
     tools = {tool["name"]: tool for tool in catalog.json()}
     expected = {
@@ -278,7 +278,7 @@ async def test_bundled_required_skills_converge_to_rows_and_the_tool_catalog_clo
             required_tools,
             required_skills,
         ), tool_name
-    detail = await client.get(f"/api/v1/agent/tools/catalog/{tools['create_html_canvas']['id']}")
+    detail = await client.get(f"/api/v1/tools/{tools['create_html_canvas']['id']}")
     assert detail.status_code == 200, detail.text
     assert detail.json()["required_skills"] == ["html-canvas", "html-template-registry"]
 

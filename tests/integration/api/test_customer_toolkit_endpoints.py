@@ -1,5 +1,5 @@
-"""Integration tests for the customer toolkit endpoints + adjacent management
-endpoints (unregister/delete/register individual tools).
+"""Integration tests for the customer toolkit endpoints + adjacent tool
+endpoints (unassign/delete/create individual tools).
 
 Exercises the real FastAPI surface against a real tenant Postgres. S3 uploads
 are stubbed in-process so CI does not need AWS credentials. Tests are skipped
@@ -15,16 +15,16 @@ Coverage matrix:
 4. Re-import with same module_name + new tool bodies -> existing tool rows
    updated (``status="updated"``), new tools created (``status="created"``),
    ``module_sha256`` rotated.
-5. ``DELETE /management/agents/{id}/tools/{tool_id}`` without ``permanent``
-   unregisters from the agent but leaves the persisted ``tools`` row active.
-6. ``DELETE /management/tools/catalog/{tool_id}`` on a customer_toolkit tool
-   is rejected (cannot delete a single tool out of a module).
-7. ``DELETE /toolkits/{module_name}`` deactivates all tools in the module +
+5. ``DELETE /agents/{agent_id}/tools/{tool_id}`` unassigns the tool from the
+   agent but leaves the persisted ``tools`` row unarchived.
+6. ``DELETE /tools/{tool_id}`` on a customer_toolkit tool is rejected (cannot
+   delete a single tool out of a module).
+7. ``DELETE /toolkits/{module_name}`` archives all tools in the module +
    clears the integration-dep registry + invalidates both caches.
 8. Import rejects the retired ``target_agent_ids`` field, with no rows persisted.
-9. ``POST /management/agents/{invalid_id}/tools`` -> 404 from
-   ``_resolve_persisted_agent_db_id``, no ``agent_tools`` row.
-10. Direct JavaScript registration assigns the tool to the target agent and
+9. ``POST /tools`` with an unknown agent in ``agent_ids`` -> 404
+   ``agent_not_found``, no ``tools`` or ``agent_tools`` row.
+10. Custom JavaScript tool creation assigns the tool to the target agent and
     executes it through the production direct-tool endpoint.
 11. Parametrized JSDoc args-schema parsing: string/number/string[]/Record/
     optional boolean/union fallback, asserted both on preview and on the
@@ -41,7 +41,6 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 import sqlalchemy as sa
 
-from app import asgi
 from app.asgi import app
 from app.middleware.auth0_middleware import get_current_principal, get_current_user
 from config.settings import MAIN_AGENT_NAME
@@ -308,10 +307,9 @@ async def _tool_rows_for_module(module_name: str) -> list[dict[str, Any]]:
         result = await session.execute(
             sa.text(
                 """
-                SELECT id, name, is_active, source,
+                SELECT id, name, available, archived_at, source,
                        extra_metadata->>'module_name' AS module_name,
                        extra_metadata->>'module_sha256' AS module_sha256,
-                       extra_metadata->>'inactive_reason' AS inactive_reason,
                        configuration
                 FROM tools
                 WHERE source = 'toolkit'
@@ -556,10 +554,9 @@ async def test_import_updated_version_of_module_updates_existing_tool_rows(
 # ---------------------------------------------------------------------------
 
 
-async def test_unregister_tool_from_agent_keeps_persisted_row(
+async def test_unassign_tool_from_agent_keeps_persisted_row(
     admin_client: AsyncClient,
     test_agent: str,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     module_name = _fresh_module_name()
     tool_name = "itk_unreg_keep"
@@ -577,33 +574,8 @@ async def test_unregister_tool_from_agent_keeps_persisted_row(
     pre_rows = await _agent_tool_rows(tool_name)
     assert any(r["agent_id"] == test_agent for r in pre_rows)
 
-    from fastapi import HTTPException
-
-    from app.endpoints import management
-    from framework.services.tool_service import ToolService, tool_runtime_from_data
-    from framework.tools.tool_manager import ToolManager
-
-    tool_data = await ToolService.get_tool(tool_id)
-    assert tool_data is not None
-    runtime_tool = tool_runtime_from_data(tool_data)
-
-    class _StubAgent:
-        def __init__(self) -> None:
-            self.tool_manager = ToolManager(test_agent)
-            self.tool_manager.register_tool(runtime_tool)
-            self._db_agent_id = test_agent
-
-    stub_agent = _StubAgent()
-
-    async def _fake_get_agent_by_id(agent_id: str):
-        if agent_id == test_agent:
-            return stub_agent
-        raise HTTPException(status_code=404, detail=f"Agent with ID '{agent_id}' not found")
-
-    monkeypatch.setattr(management, "get_agent_by_id", _fake_get_agent_by_id)
-
-    delete_response = await admin_client.delete(f"/api/v1/agent/{test_agent}/tools/{tool_id}")
-    assert delete_response.status_code == 200, delete_response.text
+    delete_response = await admin_client.delete(f"/api/v1/agents/{test_agent}/tools/{tool_id}")
+    assert delete_response.status_code == 204, delete_response.text
 
     post_agent_rows = await _agent_tool_rows(tool_name)
     assert all(r["is_active"] is False for r in post_agent_rows), (
@@ -612,8 +584,7 @@ async def test_unregister_tool_from_agent_keeps_persisted_row(
 
     post_rows = await _tool_rows_for_module(module_name)
     assert len(post_rows) == 1
-    assert post_rows[0]["is_active"] is True
-    assert post_rows[0]["inactive_reason"] is None
+    assert (post_rows[0]["available"], post_rows[0]["archived_at"]) == (True, None)
 
 
 # ---------------------------------------------------------------------------
@@ -642,14 +613,14 @@ async def test_delete_catalog_tool_for_customer_toolkit_origin_is_rejected(
     assert len(rows) == 1
     tool_id = rows[0]["id"]
 
-    delete_response = await admin_client.delete(f"/api/v1/agent/tools/catalog/{tool_id}")
+    delete_response = await admin_client.delete(f"/api/v1/tools/{tool_id}")
 
-    assert delete_response.status_code in (403, 404, 409), delete_response.text
+    assert delete_response.status_code == 409, delete_response.text
+    assert delete_response.json()["code"] == "tool_not_deletable"
 
     post_rows = await _tool_rows_for_module(module_name)
     assert len(post_rows) == 1
-    assert post_rows[0]["is_active"] is True
-    assert post_rows[0]["inactive_reason"] is None
+    assert (post_rows[0]["available"], post_rows[0]["archived_at"]) == (True, None)
     post_agent_rows = await _agent_tool_rows(tool_name)
     assert any(r["is_active"] is True for r in post_agent_rows), (
         "agent assignment must be intact after a rejected catalog delete"
@@ -657,11 +628,11 @@ async def test_delete_catalog_tool_for_customer_toolkit_origin_is_rejected(
 
 
 # ---------------------------------------------------------------------------
-# 7. Uninstall module deactivates everything
+# 7. Uninstall module archives everything
 # ---------------------------------------------------------------------------
 
 
-async def test_uninstall_module_deactivates_all_tools(
+async def test_uninstall_module_archives_all_tools(
     admin_client: AsyncClient,
     test_agent: str,
 ) -> None:
@@ -683,8 +654,7 @@ async def test_uninstall_module_deactivates_all_tools(
     rows = await _tool_rows_for_module(module_name)
     assert len(rows) == 3
     for row in rows:
-        assert row["is_active"] is False
-        assert row["inactive_reason"] == "deleted"
+        assert row["archived_at"] is not None
 
     for name in ("itk_uninst_a", "itk_uninst_b", "itk_uninst_c"):
         agent_rows = await _agent_tool_rows(name)
@@ -724,65 +694,46 @@ async def test_import_module_rejects_retired_target_agent_ids(
 
 
 # ---------------------------------------------------------------------------
-# 9. POST /management/agents/{invalid_id}/tools -> 404
-# ---------------------------------------------------------------------------
-
-
-async def test_register_tool_to_invalid_agent_id_returns_404(
-    admin_client: AsyncClient,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    bogus_agent_id = str(uuid.uuid4())
-    request_id = f"req-{uuid.uuid4()}"
-    detail = f"Agent with ID '{bogus_agent_id}' not found"
-    payload = {
-        "name": "itk_wrong_agent_target",
-        "description": "Tool targeted at a nonexistent agent id.",
-        "function_code": "export function itk_wrong_agent_target() { return { ok: true }; }",
-        "secure_execution": True,
-    }
-
-    monkeypatch.setenv("AGENTFLOW_STRUCTURED_ERRORS", "true")
-    asgi._structured_errors_enabled.cache_clear()
-    try:
-        response = await admin_client.post(
-            f"/api/v1/agent/{bogus_agent_id}/tools",
-            json=payload,
-            headers={"X-Request-ID": request_id},
-        )
-    finally:
-        asgi._structured_errors_enabled.cache_clear()
-
-    assert response.status_code == 404, response.text
-    assert response.json() == {
-        "code": "not_found",
-        "message": detail,
-        "request_id": request_id,
-        "detail": detail,
-    }
-
-    db = await get_database()
-    async with db.async_session_factory() as session:
-        result = await session.execute(
-            sa.text(
-                """
-                SELECT COUNT(*) FROM agent_tools
-                WHERE agent_id = :agent_id
-                """
-            ),
-            {"agent_id": bogus_agent_id},
-        )
-        count = int(result.scalar_one())
-        assert count == 0, f"agent_tools must not exist for {bogus_agent_id}; got {count}"
-
-
-# ---------------------------------------------------------------------------
-# 10. Direct JavaScript registration -> assignment -> runtime execution
+# 9. POST /tools with an unknown agent -> 404
 # ---------------------------------------------------------------------------
 
 
 @requires_deno
-async def test_register_javascript_tool_assigns_and_executes_for_target_agent(
+async def test_create_tool_for_unknown_agent_returns_404_and_writes_nothing(admin_client: AsyncClient) -> None:
+    bogus_agent_id = str(uuid.uuid4())
+    response = await admin_client.post(
+        "/api/v1/tools",
+        json={
+            "name": "itk_wrong_agent_target",
+            "description": "Tool targeted at a nonexistent agent id.",
+            "function_code": "export function itk_wrong_agent_target() { return { ok: true }; }",
+            "agent_ids": [bogus_agent_id],
+        },
+    )
+
+    assert response.status_code == 404, response.text
+    assert response.json() == {
+        "code": "agent_not_found",
+        "message": f"Agents not found: {bogus_agent_id}.",
+        "details": {"agent_ids": [bogus_agent_id]},
+    }
+
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        tool_count = await session.scalar(sa.text("SELECT COUNT(*) FROM tools WHERE name = 'itk_wrong_agent_target'"))
+        assignment_count = await session.scalar(
+            sa.text("SELECT COUNT(*) FROM agent_tools WHERE agent_id = :agent_id"), {"agent_id": bogus_agent_id}
+        )
+    assert (tool_count, assignment_count) == (0, 0)
+
+
+# ---------------------------------------------------------------------------
+# 10. Custom JavaScript tool creation -> assignment -> runtime execution
+# ---------------------------------------------------------------------------
+
+
+@requires_deno
+async def test_created_javascript_tool_is_assigned_and_executes_for_target_agent(
     admin_client: AsyncClient,
     test_agent: str,
     initialized_agent_registry: None,
@@ -793,21 +744,21 @@ async def test_register_javascript_tool_assigns_and_executes_for_target_agent(
         f"export function {tool_name}(value) {{ return {{ value }}; }}"
     )
     response = await admin_client.post(
-        f"/api/v1/agent/{test_agent}/tools",
+        "/api/v1/tools",
         json={
             "name": tool_name,
             "description": "Echo one value.",
             "function_code": source,
-            "secure_execution": True,
             "sandbox_mode": "deno",
             "export_name": tool_name,
+            "agent_ids": [test_agent],
         },
     )
 
     tool_id: str | None = None
     try:
-        assert response.status_code == 200, response.text
-        tool_id = response.json()["tool_id"]
+        assert response.status_code == 201, response.text
+        tool_id = response.json()["id"]
 
         db = await get_database()
         async with db.async_session_factory() as session:
@@ -840,7 +791,7 @@ async def test_register_javascript_tool_assigns_and_executes_for_target_agent(
         if tool_id:
             db = await get_database()
             await db.unassign_tool_from_agent(test_agent, tool_id)
-            await ToolService.delete_tool(tool_id)
+            assert await ToolService.archive_tool(tool_id)
 
 
 # ---------------------------------------------------------------------------

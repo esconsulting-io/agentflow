@@ -17,7 +17,7 @@ def _draft(**overrides: object) -> dict:
         "args_schema": {"type": "object", "properties": {}},
         "tags": [],
         "group": "Records",
-        "require_approval": False,
+        "approval_required": False,
         "sandbox_mode": "deno",
         "export_name": "lookup_account",
     }
@@ -39,10 +39,10 @@ def test_tool_draft_content_rejects_non_canonical_names(name: str) -> None:
         ToolDraftContent.model_validate(_draft(name=name))
 
 
-@pytest.mark.parametrize("require_approval", ["false", 0, 1])
-def test_tool_draft_content_rejects_coerced_approval_values(require_approval: object) -> None:
+@pytest.mark.parametrize("approval_required", ["false", 0, 1])
+def test_tool_draft_content_rejects_coerced_approval_values(approval_required: object) -> None:
     with pytest.raises(ValidationError):
-        ToolDraftContent.model_validate(_draft(require_approval=require_approval))
+        ToolDraftContent.model_validate(_draft(approval_required=approval_required))
 
 
 @pytest.mark.parametrize("sandbox_mode", ["auto", "restricted"])

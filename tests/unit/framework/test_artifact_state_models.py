@@ -71,7 +71,7 @@ def test_draft_tool_content_requires_the_deno_javascript_contract():
         },
         "tags": [],
         "group": None,
-        "require_approval": False,
+        "approval_required": False,
         "sandbox_mode": "deno",
         "export_name": "lookup_account",
     }
@@ -96,7 +96,7 @@ def test_draft_tool_content_rejects_python_function_code():
                 "args_schema": {"type": "object", "properties": {}},
                 "tags": [],
                 "group": None,
-                "require_approval": False,
+                "approval_required": False,
                 "sandbox_mode": "deno",
                 "export_name": "lookup_account",
             },

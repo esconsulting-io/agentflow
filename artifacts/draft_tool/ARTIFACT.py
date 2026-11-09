@@ -35,6 +35,6 @@ def summarize(content: dict[str, Any]) -> dict[str, Any]:
     return {
         "title": content["name"],
         "subtitle": content["description"],
-        "details": "Requires approval" if content.get("require_approval") else None,
+        "details": "Requires approval" if content.get("approval_required") else None,
         "preview": content["function_code"][:400],
     }

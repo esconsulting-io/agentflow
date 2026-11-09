@@ -99,7 +99,10 @@ tenant convergence owns only `agent_tools.assignment_source = 'system_default'`.
 so later seed/sync runs preserve those rows while adding new defaults that have no user decision. Persistent tool
 availability is read from active `agent_tools` rows; authorized run-only Standard tools are resolved
 from the run capability/resource context in an isolated catalog and revalidated at dispatch.
-The catalog `source` contract is exactly `system`, `mcp_server`, `toolkit`, or `custom`; the UI labels `system` as **Standard**. `framework/tools/catalog.py` separately lists the
+The `tools.source` column (the API's `kind`) is exactly `system`, `mcp_server`, `toolkit`, or `custom`; the API's
+`source` is `system` for bundled tools and `custom` otherwise, and the UI labels `system` as **Standard**. A tool is
+used in runs only while `tools.available` is true and `tools.archived_at` is null (archived rows stay so history
+resolves). Tool routes live in `app/endpoints/tools.py` (`/tools`, `/agents/{agent_id}/tools`). `framework/tools/catalog.py` separately lists the
 small recommended set preselected by new-agent and new-sub-agent creation UIs. That recommendation is not a tool type
 or eligibility rule. The submitted user selection owns optional tools; required tools are derived from agent capabilities.
 Flag-only internal capabilities such as reflection are not tool-catalog entries or `agent_tools` assignments; they are resolved internally and gated only by

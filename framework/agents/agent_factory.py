@@ -359,7 +359,7 @@ class AgentFactory:
                         JOIN agent_tools at ON at.tool_id = t.id
                         WHERE at.agent_id = :agent_id
                           AND at.is_active = true
-                          AND t.is_active = true
+                          AND (t.available = true AND t.archived_at IS NULL)
                           AND t.name = ANY(:tool_names)
                     """),
                     {"agent_id": agent_id, "tool_names": tool_names},

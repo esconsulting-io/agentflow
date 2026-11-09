@@ -12,6 +12,7 @@ from app.endpoints.meta import router as meta_router
 from app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE, MACHINE_CONVERSATIONS_SCOPE
 from app.endpoints.subagents import router as subagents_router
 from app.endpoints.tenant_provisioning import router as tenant_provisioning_router
+from app.endpoints.tools import router as tools_router
 from app.middleware.auth0_middleware import get_current_principal, get_current_user
 from tests.fixtures.principals import authenticated_principal_fixture
 
@@ -155,9 +156,10 @@ def test_tenant_provisioning_routes_use_current_principal_dependency() -> None:
     assert unexpected_user_dependency == []
 
 
-def test_management_routes_require_current_user_dependency() -> None:
+@pytest.mark.parametrize("router", [management_router, tools_router], ids=["management", "tools"])
+def test_control_plane_routes_require_current_user_dependency(router) -> None:
     missing_auth = []
-    for route in management_router.routes:
+    for route in router.routes:
         if not isinstance(route, APIRoute):
             continue
         dependency_calls = {dependency.call for dependency in route.dependant.dependencies}

@@ -116,7 +116,7 @@ class CustomApiIntegrationService:
                             LEFT JOIN agent_tools at ON at.tool_id = t.id
                             WHERE t.extra_metadata->>'created_via' = :created_via
                               AND t.extra_metadata->>'custom_api_integration_id' = ANY(:integration_ids)
-                              AND t.is_active = true
+                              AND (t.available = true AND t.archived_at IS NULL)
                             GROUP BY t.id, t.name
                             ORDER BY t.name
                             """
@@ -418,8 +418,9 @@ class CustomApiIntegrationService:
             await session.execute(
                 sa.text(
                     """
-                        UPDATE tools SET is_active = false, updated_at = :now
-                        WHERE extra_metadata->>'created_via' = :created_via
+                        UPDATE tools SET archived_at = :now, updated_at = :now
+                        WHERE archived_at IS NULL
+                          AND extra_metadata->>'created_via' = :created_via
                           AND extra_metadata->>'custom_api_integration_id' = :integration_id
                         """
                 ),
@@ -547,7 +548,7 @@ class CustomApiIntegrationService:
                     """
                     UPDATE tools SET name = :name, description = :description,
                         configuration = CAST(:configuration AS jsonb),
-                        extra_metadata = CAST(:metadata AS jsonb), is_active = true, updated_at = :now
+                        extra_metadata = CAST(:metadata AS jsonb), archived_at = NULL, updated_at = :now
                     WHERE id = :tool_id
                     """
                 ),
@@ -567,7 +568,10 @@ class CustomApiIntegrationService:
         ]
         if removed_ids:
             await session.execute(
-                sa.text("UPDATE tools SET is_active = false, updated_at = :now WHERE id = ANY(CAST(:ids AS uuid[]))"),
+                sa.text(
+                    "UPDATE tools SET archived_at = :now, updated_at = :now "
+                    "WHERE id = ANY(CAST(:ids AS uuid[])) AND archived_at IS NULL"
+                ),
                 {"ids": removed_ids, "now": now},
             )
         existing_tool_ids = [str(row.id) for key, row in existing_by_key.items() if key not in hidden_existing_keys]

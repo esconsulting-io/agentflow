@@ -83,7 +83,7 @@ async def test_bootstrap_rejects_missing_tool_for_a_skill_that_must_remain_activ
         )
         monkeypatch.setattr("framework.skills.defaults.load_skill_defaults", lambda **_kwargs: defaults)
 
-    with pytest.raises(TenantBootstrapError, match="Required tools are missing or disabled: missing_current_tool"):
+    with pytest.raises(TenantBootstrapError, match="Required tools are missing or unavailable: missing_current_tool"):
         await bootstrap_tenant(db)
 
     assert await _assignment_state(db, agent_id, skill_id) == (True, True)

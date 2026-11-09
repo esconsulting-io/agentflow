@@ -75,7 +75,6 @@ async def test_removed_tool_history_replays_and_sync_retires_tenant_rows(
                     name=REMOVED_TOOL,
                     description="Converts text into a JSON object with the fields you specify.",
                     source="system",
-                    is_active=True,
                 ),
             ]
         )
@@ -98,7 +97,7 @@ async def test_removed_tool_history_replays_and_sync_retires_tenant_rows(
     async with db.async_session_factory() as session:
         tool_row = (
             await session.execute(
-                text("SELECT is_active, configuration->>'disabled_reason' AS reason FROM tools WHERE id = :id"),
+                text("SELECT archived_at IS NOT NULL AS archived FROM tools WHERE id = :id"),
                 {"id": tool_id},
             )
         ).one()
@@ -108,7 +107,7 @@ async def test_removed_tool_history_replays_and_sync_retires_tenant_rows(
                 {"id": tool_id},
             )
         ).all()
-    assert (tool_row.is_active, tool_row.reason) == (False, "removed_from_code")
+    assert tool_row.archived is True
     assert [(row.agent_id, row.is_active, row.assignment_source) for row in assignment_rows] == [
         (user_agent_id, True, USER_ASSIGNMENT_SOURCE)
     ]

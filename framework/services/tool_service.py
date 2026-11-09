@@ -42,9 +42,6 @@ logger = get_logger()
 # can't carry that distinction.
 _UNSET: Any = object()
 _ENCRYPTED_CREDENTIALS_MARKER = "agentflow.encrypted_tool_credentials.v1"
-TOOL_INACTIVE_REASON_KEY = "inactive_reason"
-TOOL_INACTIVE_REASON_GLOBAL_DISABLED = "global_disabled"
-TOOL_INACTIVE_REASON_DELETED = "deleted"
 _MCP_TOOL_CONFIGURATION_KEYS: frozenset[str] = frozenset(
     {
         "animation_type",
@@ -79,7 +76,6 @@ _CUSTOM_API_TOOL_CONFIGURATION_KEYS: frozenset[str] = frozenset(
         "supports_async",
     }
 )
-_TOOL_METADATA_OBJECT_SQL = "CASE WHEN jsonb_typeof(extra_metadata) = 'object' THEN extra_metadata ELSE '{}'::jsonb END"
 
 
 class UnencryptedToolCredentialsError(ValueError):
@@ -181,7 +177,8 @@ class ToolData:
     source: ToolSource = CUSTOM_TOOL_SOURCE
     created_at: datetime | None = None
     updated_at: datetime | None = None
-    is_active: bool = True
+    available: bool = True
+    archived_at: datetime | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self):
@@ -209,7 +206,10 @@ class ToolCatalogRow:
     description: str | None
     source: ToolSource
     created_by_user_id: str | None
-    is_active: bool
+    available: bool
+    created_at: datetime
+    updated_at: datetime
+    revision: int
     configuration: dict[str, Any]
     default_requires_approval: bool
     is_custom_api: bool
@@ -580,7 +580,6 @@ class ToolService:
             source=source,
             created_at=now,
             updated_at=now,
-            is_active=True,
             metadata=metadata_payload,
         )
 
@@ -591,7 +590,7 @@ class ToolService:
         return tool_data
 
     @staticmethod
-    async def replace_deleted_user_tool(
+    async def replace_archived_user_tool(
         tool_id: str,
         *,
         user_id: str,
@@ -630,7 +629,7 @@ class ToolService:
         param_names: list[str] | None = None,
         session: AsyncSession | None = None,
     ) -> ToolData:
-        """Reuse a soft-deleted tool row for a new registration with the same name."""
+        """Reuse an archived tool row for a new registration with the same name."""
         source = validate_tool_source(source)
         if source == SYSTEM_TOOL_SOURCE:
             raise ValueError("source='system' is reserved for bundled tools")
@@ -642,8 +641,8 @@ class ToolService:
             raise ValueError(f"Tool {tool_id!r} not found")
         if existing.name != name:
             raise ValueError(f"Tool {tool_id!r} name mismatch: expected {name!r}, found {existing.name!r}")
-        if (existing.metadata or {}).get(TOOL_INACTIVE_REASON_KEY) != TOOL_INACTIVE_REASON_DELETED:
-            raise ValueError(f"Tool {name!r} is not deleted")
+        if existing.archived_at is None:
+            raise ValueError(f"Tool {name!r} is not archived")
 
         tool_auth = validate_tool_execution_policy(
             tool_name=name,
@@ -694,7 +693,6 @@ class ToolService:
 
         current_version = int((existing.metadata or {}).get("version") or 1)
         metadata_payload = {**(existing.metadata or {}), **(metadata or {})}
-        metadata_payload.pop(TOOL_INACTIVE_REASON_KEY, None)
         metadata_payload.update(
             {
                 "ui_created": True,
@@ -727,18 +725,15 @@ class ToolService:
                         configuration = CAST(:configuration AS jsonb),
                         source = :source,
                         extra_metadata = CAST(:metadata AS jsonb),
-                        is_active = true,
+                        available = true,
+                        archived_at = NULL,
                         updated_at = :updated_at
                     WHERE id = :tool_id
                       AND source <> 'system'
-                      AND COALESCE(extra_metadata->>'inactive_reason', '') = :deleted_reason
+                      AND archived_at IS NOT NULL
                     """
                 ),
-                {
-                    **params,
-                    "source": source,
-                    "deleted_reason": TOOL_INACTIVE_REASON_DELETED,
-                },
+                {**params, "source": source},
             )
 
         if session is not None:
@@ -750,9 +745,9 @@ class ToolService:
                 await db_session.commit()
 
         revived = await ToolService.get_tool(tool_id, session=session)
-        if revived is None or not revived.is_active:
-            raise RuntimeError(f"Failed to replace deleted tool {name!r}")
-        logger.info(f"Replaced deleted tool '{name}' (ID: {tool_id})")
+        if revived is None or revived.archived_at is not None:
+            raise RuntimeError(f"Failed to replace archived tool {name!r}")
+        logger.info(f"Replaced archived tool '{name}' (ID: {tool_id})")
         return revived
 
     @staticmethod
@@ -780,11 +775,11 @@ class ToolService:
         supports_async: bool = False,
         metadata: dict[str, Any] | None = None,
         session: AsyncSession | None = None,
-        is_active: bool = False,
+        available: bool = False,
     ) -> ToolData:
         """Create an imported MCP tool row without assigning it to an agent."""
-        if not isinstance(is_active, bool):
-            raise ValueError("is_active must be a boolean")
+        if not isinstance(available, bool):
+            raise ValueError("available must be a boolean")
         tool_auth = validate_tool_execution_policy(
             tool_name=name,
             auth=auth,
@@ -822,10 +817,6 @@ class ToolService:
             "version": 1,
         }
         metadata_payload.update(metadata or {})
-        if is_active:
-            metadata_payload.pop(TOOL_INACTIVE_REASON_KEY, None)
-        else:
-            metadata_payload[TOOL_INACTIVE_REASON_KEY] = TOOL_INACTIVE_REASON_GLOBAL_DISABLED
         metadata_payload["version"] = int(metadata_payload.get("version") or 1)
 
         tool_id = str(uuid.uuid4())
@@ -840,7 +831,7 @@ class ToolService:
             source=MCP_SERVER_TOOL_SOURCE,
             created_at=now,
             updated_at=now,
-            is_active=is_active,
+            available=available,
             metadata=metadata_payload,
         )
         await ToolService._save_tool(tool_data, session=session)
@@ -890,7 +881,6 @@ class ToolService:
             function_code=None,
             configuration=configuration,
             source=CUSTOM_TOOL_SOURCE,
-            is_active=True,
             metadata=metadata_payload,
         )
         await ToolService._save_tool(tool_data, session=session)
@@ -920,13 +910,13 @@ class ToolService:
                 INSERT INTO tools (
                     id, created_by_user_id, name, description,
                     function_code, configuration, source,
-                    created_at, updated_at, is_active, extra_metadata
+                    created_at, updated_at, available, archived_at, extra_metadata
                 )
                 VALUES (
                     :tool_id, :created_by_user_id, :name, :description,
                     :function_code, CAST(:configuration AS jsonb),
                     :source, :created_at, :updated_at,
-                    :is_active, CAST(:metadata AS jsonb)
+                    :available, :archived_at, CAST(:metadata AS jsonb)
                 )
             """),
             {
@@ -939,7 +929,8 @@ class ToolService:
                 "source": tool.source,
                 "created_at": tool.created_at,
                 "updated_at": tool.updated_at,
-                "is_active": tool.is_active,
+                "available": tool.available,
+                "archived_at": tool.archived_at,
                 "metadata": json.dumps(tool.metadata),
             },
         )
@@ -970,17 +961,17 @@ class ToolService:
         name: str,
         *,
         session: AsyncSession | None = None,
-        include_inactive: bool = False,
+        include_archived: bool = False,
     ) -> ToolData | None:
-        """Get a tool by name, active-only unless ``include_inactive`` is explicit."""
+        """Get an available tool by name; ``include_archived`` returns the row whatever its state."""
         if session is not None:
-            return await ToolService._get_tool_by_name_in_session(session, name, include_inactive=include_inactive)
+            return await ToolService._get_tool_by_name_in_session(session, name, include_archived=include_archived)
 
         async with (await get_database()).async_session_factory() as raw_session:
             return await ToolService._get_tool_by_name_in_session(
                 cast(AsyncSession, raw_session),
                 name,
-                include_inactive=include_inactive,
+                include_archived=include_archived,
             )
 
     @staticmethod
@@ -988,11 +979,11 @@ class ToolService:
         session: AsyncSession,
         name: str,
         *,
-        include_inactive: bool = False,
+        include_archived: bool = False,
     ) -> ToolData | None:
-        active_clause = "" if include_inactive else " AND is_active = true"
+        in_use_clause = "" if include_archived else " AND available = true AND archived_at IS NULL"
         result = await session.execute(
-            sa.text(f"SELECT * FROM tools WHERE name = :name{active_clause}"),
+            sa.text(f"SELECT * FROM tools WHERE name = :name{in_use_clause}"),
             {"name": name},
         )
         row = result.fetchone()
@@ -1002,14 +993,11 @@ class ToolService:
     async def list_tools(
         include_system: bool = True,
         *,
-        include_inactive: bool = False,
         limit: int = 1000,
         offset: int = 0,
-        catalog_only: bool = False,
-        catalog_runtime_names: list[str] | None = None,
         session: AsyncSession | None = None,
     ) -> list[ToolData]:
-        """List tools in tenant's database.
+        """List the available, unarchived tools in the tenant's database.
 
         Bounded by ``limit`` (default 1000) to prevent unbounded fetches
         when a tenant accumulates many user-created tools. Callers that
@@ -1017,68 +1005,53 @@ class ToolService:
         tools for a specific agent, query the ``agent_tools`` junction
         table.
         """
-        conditions: list[str] = []
-        params: dict[str, Any] = {"limit": limit, "offset": offset}
+        conditions = ["available = true", "archived_at IS NULL"]
         if not include_system:
             conditions.append("source <> 'system'")
-        if not include_inactive:
-            conditions.append("is_active = true")
-
-        if catalog_only:
-            conditions.append(
-                "(is_active = true OR source = 'system' OR extra_metadata->>'inactive_reason' = 'global_disabled')"
-            )
-        where_clause = " AND ".join(conditions) or "TRUE"
-        projection = "*"
-        if catalog_runtime_names is not None:
-            params["runtime_names"] = catalog_runtime_names
-            projection = """
-                id, name, description, source, created_by_user_id, created_at, updated_at, is_active,
-                CASE WHEN name = ANY(CAST(:runtime_names AS text[])) THEN NULL ELSE function_code END AS function_code,
-                CASE WHEN name = ANY(CAST(:runtime_names AS text[])) AND jsonb_typeof(configuration::jsonb) = 'object'
-                    THEN (SELECT COALESCE(jsonb_object_agg(key, CASE WHEN key = 'mcp'
-                              THEN jsonb_build_object('server_id', value->'server_id') ELSE value END), '{}'::jsonb)
-                          FROM jsonb_each(configuration::jsonb)
-                          WHERE key IN ('require_approval', 'approval_timeout', 'mcp'))
-                    ELSE configuration::jsonb END AS configuration,
-                CASE WHEN name = ANY(CAST(:runtime_names AS text[])) AND jsonb_typeof(extra_metadata::jsonb) = 'object'
-                    THEN (SELECT COALESCE(jsonb_object_agg(key, value), '{}'::jsonb)
-                          FROM jsonb_each(extra_metadata::jsonb)
-                          WHERE key IN ('version', 'inactive_reason'))
-                    ELSE extra_metadata::jsonb END AS extra_metadata
-            """
         async with session_scope(await get_database(), session) as scoped_session:
             result = await scoped_session.execute(
                 sa.text(
-                    f"SELECT {projection} FROM tools WHERE {where_clause} "
+                    f"SELECT * FROM tools WHERE {' AND '.join(conditions)} "
                     "ORDER BY created_at DESC LIMIT :limit OFFSET :offset"
                 ),
-                params,
+                {"limit": limit, "offset": offset},
             )
             return [ToolService._row_to_tool_data(row) for row in result.fetchall()]
 
     @staticmethod
-    async def list_catalog_metadata(*, include_inactive: bool, session: AsyncSession) -> list[ToolCatalogRow]:
+    async def list_catalog_metadata(
+        *,
+        include_unavailable: bool,
+        session: AsyncSession,
+        tool_ids: list[str] | None = None,
+        name: str | None = None,
+    ) -> list[ToolCatalogRow]:
+        """Unarchived catalog rows without executable code or credentials, optionally narrowed by id or name."""
         result = await session.execute(
             sa.text("""
-            SELECT id::text AS id, name, description, source, created_by_user_id, is_active,
+            SELECT id::text AS id, name, description, source, created_by_user_id, available, created_at, updated_at,
+                   COALESCE((extra_metadata->>'version')::int, 1) AS revision,
                    (source = 'mcp_server'
                     OR (source = 'custom' AND COALESCE(configuration::jsonb ? 'custom_api', false)))
                        AS default_requires_approval,
                    (source = 'custom' AND COALESCE(configuration::jsonb ? 'custom_api', false)) AS is_custom_api,
                    CASE WHEN jsonb_typeof(configuration::jsonb) = 'object' THEN
                        (SELECT COALESCE(jsonb_object_agg(key, CASE WHEN key = 'mcp'
-                           THEN jsonb_build_object('server_id', value->'server_id') ELSE value END), '{}'::jsonb)
+                           THEN jsonb_build_object('server_id', value->'server_id',
+                                                   'catalog_status', value->'catalog_status')
+                           ELSE value END), '{}'::jsonb)
                         FROM jsonb_each(configuration::jsonb)
                         WHERE key IN ('display_name', 'group', 'tags', 'icon', 'icon_color', 'icon_variant',
                                       'require_approval', 'approval_timeout', 'mcp'))
                        ELSE COALESCE(configuration::jsonb, '{}'::jsonb) END AS configuration
             FROM tools
-            WHERE (is_active OR :include_inactive)
-              AND (is_active OR source = 'system' OR extra_metadata->>'inactive_reason' = 'global_disabled')
+            WHERE archived_at IS NULL
+              AND (available OR :include_unavailable)
+              AND (CAST(:tool_ids AS uuid[]) IS NULL OR id = ANY(CAST(:tool_ids AS uuid[])))
+              AND (CAST(:name AS text) IS NULL OR name = :name)
             ORDER BY created_at DESC LIMIT 1000
         """),
-            {"include_inactive": include_inactive},
+            {"include_unavailable": include_unavailable, "tool_ids": tool_ids, "name": name},
         )
         # A stored JSON null (or any other empty value) reads as an empty object,
         # exactly as _row_to_tool_data does for the full list.
@@ -1101,22 +1074,25 @@ class ToolService:
         db = None if session is not None else await get_database()
         async with session_scope(db, session) as scoped:
             result = await scoped.execute(
-                sa.text("SELECT * FROM tools WHERE name = ANY(CAST(:tool_names AS text[])) AND is_active = true"),
+                sa.text(
+                    "SELECT * FROM tools WHERE name = ANY(CAST(:tool_names AS text[])) "
+                    "AND available = true AND archived_at IS NULL"
+                ),
                 {"tool_names": tool_names},
             )
             tools_by_name = {tool.name: tool for tool in map(ToolService._row_to_tool_data, result.fetchall())}
         return [tools_by_name[name] for name in tool_names if name in tools_by_name]
 
     @staticmethod
-    async def list_tools_by_ids(tool_ids: list[str], *, include_inactive: bool = False) -> list[ToolData]:
-        """Return an exact, ordered selection; editors can retain disabled tools."""
+    async def list_tools_by_ids(tool_ids: list[str]) -> list[ToolData]:
+        """Return the available, unarchived tools of an exact, ordered selection."""
         if not tool_ids:
             return []
         async with (await get_database()).async_session_factory() as session:
             result = await session.execute(
                 sa.text(
-                    "SELECT * FROM tools WHERE id = ANY(CAST(:tool_ids AS uuid[]))"
-                    + ("" if include_inactive else " AND is_active = true")
+                    "SELECT * FROM tools WHERE id = ANY(CAST(:tool_ids AS uuid[])) "
+                    "AND available = true AND archived_at IS NULL"
                 ),
                 {"tool_ids": tool_ids},
             )
@@ -1124,52 +1100,44 @@ class ToolService:
         return [tools_by_id[tool_id] for tool_id in tool_ids if tool_id in tools_by_id]
 
     @staticmethod
-    async def set_tool_active(tool_id: str, enabled: bool) -> ToolData | None:
-        """Update the tenant-global enabled flag for a tool row."""
-        async with (await get_database()).async_session_factory() as session:
-            name_result = await session.execute(
-                sa.text("SELECT name FROM tools WHERE id = :tool_id"),
-                {"tool_id": tool_id},
-            )
-            name_row = name_result.fetchone()
-            if name_row is None:
-                return None
-            await acquire_locks(session, [tool_lock_key(str(name_row.name))])
-            if not enabled:
-                requirements = await get_agent_tool_requirements(session)
-                if any(name_row.name in tools for tools in requirements.values()):
-                    raise RequiredToolError(f"Tool '{name_row.name}' is required by an agent's configuration")
+    async def set_tool_available(
+        tool_id: str, available: bool, *, session: AsyncSession | None = None
+    ) -> ToolData | None:
+        """Set the workspace availability of an unarchived tool; ``None`` when no such tool exists.
 
-            result = await session.execute(
-                sa.text(f"""
+        Without ``session`` the change commits on its own; with it, the caller owns the transaction.
+        """
+
+        async def execute(write_session: AsyncSession) -> ToolData | None:
+            name = await write_session.scalar(
+                sa.text("SELECT name FROM tools WHERE id = :tool_id"), {"tool_id": tool_id}
+            )
+            if name is None:
+                return None
+            await acquire_locks(write_session, [tool_lock_key(str(name))])
+            if not available:
+                requirements = await get_agent_tool_requirements(write_session)
+                if any(name in tools for tools in requirements.values()):
+                    raise RequiredToolError(f"Tool '{name}' is required by an agent's configuration")
+            result = await write_session.execute(
+                sa.text("""
                     UPDATE tools
-                    SET
-                        is_active = :enabled,
-                        updated_at = :updated_at,
-                        extra_metadata = CASE
-                            WHEN :enabled THEN ({_TOOL_METADATA_OBJECT_SQL}) - 'inactive_reason'
-                            ELSE jsonb_set(
-                                ({_TOOL_METADATA_OBJECT_SQL}),
-                                '{{inactive_reason}}',
-                                to_jsonb(CAST(:inactive_reason AS text)),
-                                true
-                            )
-                        END
-                    WHERE id = :tool_id
-                      AND COALESCE(extra_metadata->>'inactive_reason', '') <> :deleted_reason
+                    SET available = :available, updated_at = :updated_at
+                    WHERE id = :tool_id AND archived_at IS NULL
                     RETURNING *
                 """),
-                {
-                    "tool_id": tool_id,
-                    "enabled": enabled,
-                    "updated_at": utc_now_naive(),
-                    "inactive_reason": TOOL_INACTIVE_REASON_GLOBAL_DISABLED,
-                    "deleted_reason": TOOL_INACTIVE_REASON_DELETED,
-                },
+                {"tool_id": tool_id, "available": available, "updated_at": utc_now_naive()},
             )
             row = result.fetchone()
-            await session.commit()
             return ToolService._row_to_tool_data(row) if row else None
+
+        if session is not None:
+            return await execute(session)
+        async with (await get_database()).async_session_factory() as raw_session:
+            db_session = cast(AsyncSession, raw_session)
+            updated = await execute(db_session)
+            await db_session.commit()
+            return updated
 
     @staticmethod
     async def set_tool_approval_config(
@@ -1177,50 +1145,55 @@ class ToolService:
         *,
         require_approval: bool,
         approval_timeout: int | None,
+        session: AsyncSession | None = None,
     ) -> ToolData | None:
-        """Update tenant-global approval defaults in the tool catalog row."""
+        """Set the workspace approval default of an unarchived tool; ``None`` when no such tool exists.
+
+        Without ``session`` the change commits on its own; with it, the caller owns the transaction.
+        """
         if not isinstance(require_approval, bool):
             raise ValueError("require_approval must be a boolean")
         validate_approval_timeout_seconds(approval_timeout)
 
-        async with (await get_database()).async_session_factory() as raw_session:
-            session = cast(AsyncSession, raw_session)
-            tool = await ToolService._get_tool_in_session(session, tool_id)
+        async def execute(write_session: AsyncSession) -> ToolData | None:
+            tool = await ToolService._get_tool_in_session(write_session, tool_id)
             if tool is None:
                 return None
-            await acquire_locks(session, [tool_lock_key(tool.name)])
-            tool = await ToolService._get_tool_in_session(session, tool_id)
-            if tool is None:
-                return None
-            if (tool.metadata or {}).get(TOOL_INACTIVE_REASON_KEY) == TOOL_INACTIVE_REASON_DELETED:
+            await acquire_locks(write_session, [tool_lock_key(tool.name)])
+            tool = await ToolService._get_tool_in_session(write_session, tool_id)
+            if tool is None or tool.archived_at is not None:
                 return None
             if not isinstance(tool.configuration, dict):
                 raise ValueError("tools.configuration must be a JSON object")
-
             updated_configuration = {
                 **tool.configuration,
                 "require_approval": require_approval,
                 "approval_timeout": approval_timeout,
             }
-            result = await session.execute(
+            result = await write_session.execute(
                 sa.text("""
                     UPDATE tools
                     SET configuration = CAST(:configuration AS jsonb),
                         updated_at = :updated_at
-                    WHERE id = :tool_id
-                      AND COALESCE(extra_metadata->>'inactive_reason', '') <> :deleted_reason
+                    WHERE id = :tool_id AND archived_at IS NULL
                     RETURNING *
                 """),
                 {
                     "tool_id": tool_id,
                     "configuration": json.dumps(updated_configuration),
                     "updated_at": utc_now_naive(),
-                    "deleted_reason": TOOL_INACTIVE_REASON_DELETED,
                 },
             )
             row = result.fetchone()
-            await session.commit()
             return ToolService._row_to_tool_data(row) if row else None
+
+        if session is not None:
+            return await execute(session)
+        async with (await get_database()).async_session_factory() as raw_session:
+            db_session = cast(AsyncSession, raw_session)
+            updated = await execute(db_session)
+            await db_session.commit()
+            return updated
 
     @staticmethod
     async def update_tool(
@@ -1235,7 +1208,7 @@ class ToolService:
     ) -> ToolData | None:
         """Update whitelisted user-tool fields and increment metadata version."""
         tool = await ToolService.get_tool(tool_id, session=session)
-        if not tool:
+        if tool is None or tool.archived_at is not None:
             return None
         if tool.source == SYSTEM_TOOL_SOURCE:
             raise PermissionError("Cannot edit system tools")
@@ -1334,8 +1307,8 @@ class ToolService:
         return await ToolService.get_tool(tool_id)
 
     @staticmethod
-    async def delete_tool(tool_id: str) -> bool:
-        """Delete a tool (database isolation ensures tenant ownership).
+    async def archive_tool(tool_id: str) -> bool:
+        """Archive a tool with no active assignments (database isolation ensures tenant ownership).
 
         Acquires transaction-scoped advisory locks keyed on the tool name and
         ID so concurrent imports and assignments against the same tool can't
@@ -1348,7 +1321,7 @@ class ToolService:
         if not tool:
             return False
         if tool.source == SYSTEM_TOOL_SOURCE:
-            raise PermissionError("Cannot delete system tools")
+            raise PermissionError("Cannot archive system tools")
 
         async with (await get_database()).async_session_factory() as session:
             await acquire_locks(
@@ -1364,27 +1337,15 @@ class ToolService:
             )
             if int(active.scalar() or 0) > 0:
                 await session.commit()
-                logger.info(f"Skipped deleting tool '{tool.name}': active assignments exist")
+                logger.info(f"Skipped archiving tool '{tool.name}': active assignments exist")
                 return False
+            now = utc_now_naive()
             await session.execute(
-                sa.text(f"""
-                    UPDATE tools
-                    SET
-                        is_active = false,
-                        updated_at = :updated_at,
-                        extra_metadata = jsonb_set(
-                            ({_TOOL_METADATA_OBJECT_SQL}),
-                            '{{inactive_reason}}',
-                            to_jsonb(CAST(:inactive_reason AS text)),
-                            true
-                        )
-                    WHERE id = :tool_id AND source <> 'system'
+                sa.text("""
+                    UPDATE tools SET archived_at = :now, updated_at = :now
+                    WHERE id = :tool_id AND source <> 'system' AND archived_at IS NULL
                 """),
-                {
-                    "tool_id": tool_id,
-                    "updated_at": utc_now_naive(),
-                    "inactive_reason": TOOL_INACTIVE_REASON_DELETED,
-                },
+                {"tool_id": tool_id, "now": now},
             )
             await session.execute(
                 sa.text("""
@@ -1396,7 +1357,7 @@ class ToolService:
                 {"tool_id": tool_id},
             )
             await session.commit()
-        logger.info(f"Soft-deleted tool '{tool.name}'")
+        logger.info(f"Archived tool '{tool.name}'")
         return True
 
     @staticmethod
@@ -1422,6 +1383,7 @@ class ToolService:
             source=validate_tool_source(row.source),
             created_at=row.created_at,
             updated_at=row.updated_at,
-            is_active=row.is_active,
+            available=row.available,
+            archived_at=row.archived_at,
             metadata=row.extra_metadata or {},
         )

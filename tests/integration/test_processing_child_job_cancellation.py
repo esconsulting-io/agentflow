@@ -80,16 +80,20 @@ async def test_processing_child_claim_and_request_are_settled_before_runtime_sig
         assert len(subtree_dispatches) == 1
         async with db.async_session_factory() as session, session.begin():
             job = (
-                await session.execute(
-                    sa.text(
-                        """
+                (
+                    await session.execute(
+                        sa.text(
+                            """
                         SELECT status, claim_token, claim_owner_id, claim_started_at, lease_expires_at, heartbeat_at
                         FROM batch_jobs WHERE id=:id
                         """
-                    ),
-                    {"id": task_id},
+                        ),
+                        {"id": task_id},
+                    )
                 )
-            ).mappings().one()
+                .mappings()
+                .one()
+            )
             request_status = await session.scalar(
                 sa.text("SELECT status FROM conversation_parts WHERE id=:id"),
                 {"id": build_execution_part_id(conversation_id, call_id)},

@@ -96,7 +96,7 @@ async def _create_lifecycle_kb_and_load_tools(db):
                 text("""
                     SELECT name, id::text AS id
                     FROM tools
-                    WHERE is_active = true AND name = ANY(:tool_names)
+                    WHERE available = true AND archived_at IS NULL AND name = ANY(:tool_names)
                 """),
                 {"tool_names": list(KB_CAPABILITY_TOOL_NAMES)},
             )
@@ -218,10 +218,10 @@ async def test_kb_enablement_rolls_back_when_required_reader_is_disabled(lifecyc
     await db.assign_knowledge_base(state.agent_id, state.kb_id)
     await db.set_db_knowledge_base_available(state.kb_id, False)
     async with db.async_session_factory() as session:
-        await session.execute(text("UPDATE tools SET is_active = false WHERE name = 'read_kb_document'"))
+        await session.execute(text("UPDATE tools SET available = false WHERE name = 'read_kb_document'"))
         await session.commit()
     try:
-        with pytest.raises(RequiredToolError, match="Required tools are missing or disabled: read_kb_document"):
+        with pytest.raises(RequiredToolError, match="Required tools are missing or unavailable: read_kb_document"):
             await db.set_db_knowledge_base_available(state.kb_id, True)
         async with db.async_session_factory() as session:
             assert (
@@ -234,7 +234,7 @@ async def test_kb_enablement_rolls_back_when_required_reader_is_disabled(lifecyc
         assert await db.get_knowledge_bases(state.agent_id) == [state.kb_id]
     finally:
         async with db.async_session_factory() as session:
-            await session.execute(text("UPDATE tools SET is_active = true WHERE name = 'read_kb_document'"))
+            await session.execute(text("UPDATE tools SET available = true WHERE name = 'read_kb_document'"))
             await session.commit()
 
 

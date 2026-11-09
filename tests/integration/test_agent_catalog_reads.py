@@ -157,19 +157,23 @@ async def test_agent_list_is_read_only_bounded_and_observes_revocation(processin
 
             statements.clear()
             checkouts.clear()
-            manifest = await mention_types.get_agent_mention_manifest(
-                id=agent_ids[0], current_user=principal, credentials=None
+            [list_assigned_mention_types] = [
+                route.endpoint
+                for route in mention_types.router.routes
+                if getattr(route, "name", None) == "list_agent_mention_types"
+            ]
+            assigned = await list_assigned_mention_types(
+                request=None, agent_id=agent_ids[0], current_user=principal, include_unavailable=False
             )
-            assert manifest["agent_id"] == agent_ids[0]
-            assert manifest["mention_types"] == []
-            assert len(statements) == 3
+            assert assigned == []
+            assert len(statements) == 4
             assert all(statement.lstrip().upper().startswith("SELECT") for statement in statements)
             assert len(checkouts) == 1
             assert opens == []
             assert engine.pool.checkedout() == 0
 
         async with db.async_session_factory() as session:
-            await session.execute(text("UPDATE tools SET is_active = false WHERE id = :id"), {"id": tool_id})
+            await session.execute(text("UPDATE tools SET available = false WHERE id = :id"), {"id": tool_id})
             await session.commit()
         assert all(agent["tool_count"] == 0 for agent in await meta.list_agents(current_user=principal))
 

@@ -408,7 +408,7 @@ async def test_goal_run_tools_execute_without_persisted_grant_and_do_not_leak(cu
             await session.commit()
     try:
         async with db.async_session_factory() as session:
-            await session.execute(text("UPDATE tools SET is_active = false WHERE name = 'update_goal_journal'"))
+            await session.execute(text("UPDATE tools SET available = false WHERE name = 'update_goal_journal'"))
             await session.commit()
         with pytest.raises(AgentToolAuthorityError, match="update_goal_journal"):
             await dispatch(
@@ -421,7 +421,7 @@ async def test_goal_run_tools_execute_without_persisted_grant_and_do_not_leak(cu
             )
     finally:
         async with db.async_session_factory() as session:
-            await session.execute(text("UPDATE tools SET is_active = true WHERE name = 'update_goal_journal'"))
+            await session.execute(text("UPDATE tools SET available = true WHERE name = 'update_goal_journal'"))
             await session.commit()
 
 

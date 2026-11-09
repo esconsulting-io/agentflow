@@ -77,7 +77,7 @@ async def discover_fixtures(client: httpx.AsyncClient, *, agent_name: str, tenan
         "integration_id": _first((await get("/api/v1/integrations"))["integrations"], "id"),
         "mcp_catalog_id": _first((await get("/api/v1/mcp/catalog"))["items"], "catalog_id"),
         "mcp_server_id": _first(await get("/api/v1/mcp/servers"), "id"),
-        "tool_id": _first(await get(f"/api/v1/agent/{agent_id}/tools"), "id"),
+        "tool_id": _first(await get(f"/api/v1/agents/{agent_id}/tools"), "id"),
         "prompt_block_id": _first((await get(f"/api/v1/agent/{agent_id}/prompts/blocks"))["blocks"], "id"),
         "prompt_block_name": _first((await get("/api/v1/prompt-blocks"))["blocks"], "name"),
         "skill_id": _first(await get("/api/v1/skills"), "id"),

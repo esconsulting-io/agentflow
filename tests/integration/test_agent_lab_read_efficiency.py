@@ -67,7 +67,7 @@ async def test_lab_catalog_keeps_visibility_and_direct_counts_without_payload_fa
                         id=ident,
                         name=str(ident),
                         source="custom",
-                        is_active=index != 2,
+                        available=index != 2,
                         function_code="x" * 10000,
                         configuration={"body": "y" * 10000},
                     )

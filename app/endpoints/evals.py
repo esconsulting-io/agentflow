@@ -31,7 +31,7 @@ from agents.evaluation_judge_agent import (
 )
 from app.endpoints.cancellation import cancel_active_runs_for_conversation
 from app.endpoints.conversations import ConversationSummary, _conversation_summary_payload
-from app.endpoints.eval_tool_behavior import router as tool_behavior_router, validate_question_tool_mocks
+from app.endpoints.eval_tool_behavior import validate_question_tool_mocks
 from app.endpoints.execution import _chat_with_agent_impl
 from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.principal_guards import is_tenant_admin_principal, require_user_principal
@@ -155,7 +155,6 @@ from framework.utils.conversation_stream_notifications import (
 )
 
 router = APIRouter(prefix="/evals", tags=["Evaluations"])
-router.include_router(tool_behavior_router)
 logger = get_logger()
 
 EvaluationRunStatus = Literal["queued", "running", "completed", "failed", "cancelled"]

@@ -15,12 +15,10 @@
   ],
   "fixtures": {
     "attachment_metadata_id": {"path": "/api/v1/attachments?query=load-test-metadata.txt&limit=1", "items": "attachments", "field": "file_id"},
-    "mock_tool_id": {"path": "/api/v1/evals/mock-tools", "field": "tool_id"},
     "inventory_kb_id": {"path": "/api/v1/knowledge-bases?search=Load%20test%20source%20inventory", "field": "id"}
   },
   "path_params": [
     {"pattern": "^/api/v1/attachments/[^/]+/metadata$", "param": "file_id", "fixture": "attachment_metadata_id"},
-    {"pattern": "^/api/v1/evals/mock-tools/", "param": "tool_id", "fixture": "mock_tool_id"},
     {"pattern": "^/api/v1/evals/", "param": "question_set_id", "fixture": "question_set_id"},
     {"pattern": "^/api/v1/evals/", "param": "run_id", "fixture": "run_id"},
     {"pattern": "^/api/v1/knowledge-bases/[^/]+/sources$", "param": "id", "fixture": "inventory_kb_id"},
@@ -29,8 +27,7 @@
     {"pattern": "^/api/v1/agents/", "param": "agent_id", "fixture": "agent_id"},
     {"pattern": "", "param": "subagent_id", "fixture": "subagent_id"},
     {"pattern": "", "param": "conversation_id", "fixture": "conversation_id"},
-    {"pattern": "", "param": "tool_identifier", "fixture": "tool_id"},
-    {"pattern": "^/api/v1/approvals/tools/", "param": "tool_id", "fixture": "tool_id"},
+    {"pattern": "^/api/v1/(agents/[^/]+/)?tools/", "param": "tool_id", "fixture": "tool_id"},
     {"pattern": "", "param": "integration_id", "fixture": "integration_id"},
     {"pattern": "", "param": "catalog_id", "fixture": "mcp_catalog_id"},
     {"pattern": "", "param": "server_id", "fixture": "mcp_server_id"},

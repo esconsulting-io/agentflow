@@ -77,18 +77,20 @@ async def benchmark(args):
     try:
         async with engine.begin() as connection:
             await connection.execute(
-                text("CREATE TABLE IF NOT EXISTS tools (name text PRIMARY KEY, is_active boolean)")
+                text(
+                    "CREATE TABLE IF NOT EXISTS tools (name text PRIMARY KEY, available boolean, archived_at timestamp)"
+                )
             )
             await connection.execute(
-                text("INSERT INTO tools VALUES (:name, true) ON CONFLICT DO NOTHING"),
+                text("INSERT INTO tools VALUES (:name, true, NULL) ON CONFLICT DO NOTHING"),
                 [{"name": f"benchmark_tool_{index}"} for index in range(max(args.tools))],
             )
             await connection.execute(
                 text(
-                    "INSERT INTO tools VALUES (:name, :active) "
-                    "ON CONFLICT (name) DO UPDATE SET is_active=EXCLUDED.is_active"
+                    "INSERT INTO tools VALUES (:name, :available, NULL) "
+                    "ON CONFLICT (name) DO UPDATE SET available=EXCLUDED.available"
                 ),
-                [{"name": "inactive_fixture", "active": False}, {"name": "quoted'fixture", "active": True}],
+                [{"name": "inactive_fixture", "available": False}, {"name": "quoted'fixture", "available": True}],
             )
         before, resolve_before = baseline_validator(args.baseline_ref)
         integration_read = AsyncMock(return_value=SimpleNamespace(available=True))

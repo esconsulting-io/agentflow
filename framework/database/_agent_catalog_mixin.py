@@ -30,6 +30,7 @@ from framework.services.catalog_agent_associations import AgentRef
 from framework.services.execution_guard import acquire_locks, agent_lock_key, tool_lock_key
 from framework.services.resource_dependencies import tool_companions
 from framework.tools.assignment import (
+    ASSIGNMENT_OVERRIDE_KEYS,
     SYSTEM_DEFAULT_ASSIGNMENT_SOURCE,
     USER_ASSIGNMENT_SOURCE,
     ToolAssignmentSource,
@@ -664,14 +665,17 @@ class _AgentCatalogMixin:
         self,
         agent_id: str,
         tool_id: str,
-        config: dict[str, Any] | None = None,
+        overrides: dict[str, Any] | None = None,
         *,
         session: AsyncSession | None = None,
     ) -> bool:
-        """Persist a user-owned active tool assignment.
+        """Persist a user-owned assignment of an available tool.
+
+        ``overrides`` replaces the agent's approval and execution-timeout overrides (``ASSIGNMENT_OVERRIDE_KEYS``;
+        an omitted key clears that override); ``None`` keeps the assignment's existing overrides.
 
         Acquires the same transaction-scoped advisory lock that
-        ``ToolService.delete_tool`` uses. Without it, a concurrent
+        ``ToolService.archive_tool`` uses. Without it, a concurrent
         unregister could pass its `count_active_assignments == 0` check
         between this insert and its cascade `UPDATE agent_tools`,
         silently wiping the row this insert just created.
@@ -679,10 +683,10 @@ class _AgentCatalogMixin:
 
         try:
             if session is not None:
-                return await self._assign_tool_to_agent_in_session(session, agent_id, tool_id, config)
+                return await self._assign_tool_to_agent_in_session(session, agent_id, tool_id, overrides)
 
             async with self.async_session_factory() as owned_session:
-                result = await self._assign_tool_to_agent_in_session(owned_session, agent_id, tool_id, config)
+                result = await self._assign_tool_to_agent_in_session(owned_session, agent_id, tool_id, overrides)
                 await owned_session.commit()
                 return result
         except SQLAlchemyError as e:
@@ -694,14 +698,14 @@ class _AgentCatalogMixin:
         session: AsyncSession,
         agent_id: str,
         tool_id: str,
-        config: dict[str, Any] | None,
+        overrides: dict[str, Any] | None,
     ) -> bool:
+        if overrides is not None and not set(overrides) <= ASSIGNMENT_OVERRIDE_KEYS:
+            raise ValueError(
+                f"Unsupported tool assignment overrides: {sorted(set(overrides) - ASSIGNMENT_OVERRIDE_KEYS)}"
+            )
         await lock_catalog_resource_assignments(session, tool_ids=[tool_id])
         await acquire_locks(session, [agent_lock_key(agent_id), tool_lock_key(tool_id)])
-        # Insert empty config for new links, but preserve existing per-agent overrides
-        # when callers are only re-asserting that a tool should be assigned.
-        config_json = json.dumps(config if config is not None else {})
-        preserve_existing_config = config is None
         result = await session.execute(
             text("""
                 INSERT INTO agent_tools (
@@ -710,19 +714,18 @@ class _AgentCatalogMixin:
                 SELECT
                     a.id,
                     t.id,
-                    CAST(:config AS jsonb),
+                    COALESCE(CAST(:overrides AS jsonb), '{}'::jsonb),
                     true,
                     :assignment_source
                 FROM agents a
-                JOIN tools t ON t.id = CAST(:tool_id AS uuid) AND t.is_active = true
+                JOIN tools t ON t.id = CAST(:tool_id AS uuid) AND (t.available = true AND t.archived_at IS NULL)
                 WHERE a.id = :agent_id AND a.is_active = true
                 ON CONFLICT (agent_id, tool_id) DO UPDATE SET
-                    config = CASE
-                        WHEN :preserve_existing_config
-                        THEN COALESCE(agent_tools.config, '{}'::jsonb) - 'disabled_reason'
-                             - '_managed_by_tool_requirement' - '_user_disabled_before_requirement'
-                        ELSE CAST(:config AS jsonb)
-                    END,
+                    config = (COALESCE(agent_tools.config, '{}'::jsonb) - 'disabled_reason'
+                              - '_managed_by_tool_requirement' - '_user_disabled_before_requirement'
+                              - CASE WHEN CAST(:overrides AS jsonb) IS NULL THEN ARRAY[]::text[]
+                                     ELSE CAST(:override_keys AS text[]) END)
+                             || COALESCE(CAST(:overrides AS jsonb), '{}'::jsonb),
                     is_active = true,
                     assignment_source = :assignment_source,
                     updated_at = CURRENT_TIMESTAMP
@@ -734,15 +737,15 @@ class _AgentCatalogMixin:
             {
                 "agent_id": agent_id,
                 "tool_id": tool_id,
-                "config": config_json,
-                "preserve_existing_config": preserve_existing_config,
+                "overrides": None if overrides is None else json.dumps(overrides),
+                "override_keys": sorted(ASSIGNMENT_OVERRIDE_KEYS),
                 "assignment_source": USER_ASSIGNMENT_SOURCE,
                 "companion_owners": list(tool_companions()),
             },
         )
         affects_requirements = result.scalar_one_or_none()
         if affects_requirements is None:
-            raise ValueError(f"Cannot assign tool '{tool_id}' to agent '{agent_id}': active tool or agent not found")
+            raise ValueError(f"Cannot assign tool '{tool_id}' to agent '{agent_id}': available tool or agent not found")
         if affects_requirements:
             await sync_agent_tool_requirements(self, agent_ids=[agent_id], session=session)
         logger.debug(f"Assigned tool '{tool_id}' to agent {agent_id}")
@@ -824,7 +827,7 @@ class _AgentCatalogMixin:
                     SELECT t.id::text FROM tools t
                     WHERE t.id = ANY(CAST(:tool_ids AS uuid[]))
                       AND (
-                          t.is_active = true
+                          (t.available = true AND t.archived_at IS NULL)
                           OR EXISTS (
                               SELECT 1 FROM agent_tools at
                               WHERE at.agent_id = :agent_id AND at.tool_id = t.id
@@ -855,7 +858,7 @@ class _AgentCatalogMixin:
                 SELECT CAST(:agent_id AS text), t.id, '{}'::jsonb,
                        t.id = ANY(CAST(:tool_ids AS uuid[])), 'user'
                 FROM tools t
-                WHERE (t.is_active = true OR EXISTS (
+                WHERE ((t.available = true AND t.archived_at IS NULL) OR EXISTS (
                     SELECT 1 FROM agent_tools old
                     WHERE old.agent_id = CAST(:agent_id AS text) AND old.tool_id = t.id
                 ))
@@ -913,36 +916,6 @@ class _AgentCatalogMixin:
                 return configs
         except SQLAlchemyError as e:
             logger.error(f"Failed to get tool configs for agent {agent_id}: {e}")
-            raise
-
-    async def update_agent_tool_config(self, agent_id: str, tool_id: str, config_patch: dict[str, Any]) -> bool:
-        """Merge a config patch into the agent_tools.config JSONB column."""
-        try:
-            async with self.async_session_factory() as session:
-                await acquire_locks(
-                    session,
-                    [agent_lock_key(agent_id), tool_lock_key(tool_id)],
-                )
-                patch_json = json.dumps(config_patch)
-                result = await session.execute(
-                    text("""
-                        UPDATE agent_tools
-                        SET config = COALESCE(config, '{}'::jsonb) || CAST(:patch AS jsonb),
-                            assignment_source = :assignment_source,
-                            updated_at = CURRENT_TIMESTAMP
-                        WHERE agent_id = :agent_id AND tool_id = CAST(:tool_id AS uuid)
-                    """),
-                    {
-                        "agent_id": agent_id,
-                        "tool_id": tool_id,
-                        "patch": patch_json,
-                        "assignment_source": USER_ASSIGNMENT_SOURCE,
-                    },
-                )
-                await session.commit()
-                return result.rowcount > 0
-        except SQLAlchemyError as e:
-            logger.error(f"Failed to update config for tool '{tool_id}' on agent {agent_id}: {e}")
             raise
 
     async def assign_knowledge_base(
@@ -1645,6 +1618,11 @@ class _AgentCatalogMixin:
         return await self._get_agent_refs_by_resource(
             "agent_knowledge_bases", "knowledge_base_id", kb_ids, session=session
         )
+
+    async def get_agent_refs_by_tool(
+        self, tool_ids: list[str], *, session: AsyncSession | None = None
+    ) -> dict[str, list[AgentRef]]:
+        return await self._get_agent_refs_by_resource("agent_tools", "tool_id", tool_ids, session=session)
 
     async def get_agent_refs_by_skill(
         self, skill_ids: list[str], *, session: AsyncSession | None = None

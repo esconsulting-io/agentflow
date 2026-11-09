@@ -218,11 +218,12 @@ async def test_refresh_reloads_changed_schemas_and_reconciles_removed_tools_with
     monkeypatch: pytest.MonkeyPatch, refresh_method: str
 ) -> None:
     """Protect refresh -> persisted catalog -> Tools page, including repeat refresh and re-add."""
-    from unittest.mock import AsyncMock
 
-    from app.endpoints import management
+    from app.endpoints import tools as tools_endpoint
+    from framework.database.connection import get_current_tenant
     from framework.database.migration_models import Agent, AgentTools
     from framework.services.tool_service import tool_runtime_from_data
+    from tests.fixtures.principals import authenticated_principal_fixture
 
     server = await _create_server(uuid.uuid4().hex[:12])
     agent_id = f"mcp-refresh-{uuid.uuid4().hex}"
@@ -251,7 +252,7 @@ async def test_refresh_reloads_changed_schemas_and_reconciles_removed_tools_with
                 credential_scope_policy="tenant_required",
             )
         before = index_imported_mcp_tools(await McpService.list_imported_tools(server.id))
-        await ToolService.set_tool_active(before["_confirm"].tool.id, True)
+        await ToolService.set_tool_available(before["_confirm"].tool.id, True)
         retained_id = before["retained"].tool.id
         await ToolService.update_tool(
             retained_id, configuration_patch={"display_name": "User label", "require_approval": True}
@@ -285,7 +286,7 @@ async def test_refresh_reloads_changed_schemas_and_reconciles_removed_tools_with
         assert retained.mcp.catalog_status == "active"
         assert retained.configuration["require_approval"] is True
         assert retained.configuration["display_name"] == "User label"
-        assert retained.tool.is_active is False
+        assert retained.tool.available is False
         assert retained.mcp.credential_scope_policy == "tenant_required"
         async with db.async_session_factory() as session:
             assignment = (
@@ -300,13 +301,15 @@ async def test_refresh_reloads_changed_schemas_and_reconciles_removed_tools_with
 
         removed = after["_confirm"]
         assert removed.mcp.catalog_status == ("unavailable" if refresh_method == "update_server_catalog" else "active")
-        monkeypatch.setattr(management, "_require_agent_control_plane_admin", AsyncMock())
-        monkeypatch.setattr(management, "_ensure_tool_catalog_for_settings", AsyncMock())
-        tools_page = await management.list_global_tools(include_disabled=True, current_user=None)
+        catalog_rows = await tools_endpoint._load_summaries(
+            authenticated_principal_fixture(user_id="dev|local-dev-user", tenant_name=get_current_tenant()),
+            include_unavailable=True,
+            tool_ids=[retained_id, removed.tool.id],
+        )
         expected_ids = {retained_id}
         if refresh_method == "merge_user_discovery_into_catalog":
             expected_ids.add(removed.tool.id)
-        assert {tool.id for tool in tools_page if tool.id in {retained_id, removed.tool.id}} == expected_ids
+        assert {row.id for row in catalog_rows} == expected_ids
         runtime = tool_runtime_from_data(retained.tool)
         assert runtime.input_schema_openai == new_schema
         assert runtime.validate_parameters({"_count": 2}) == {"_count": 2}
@@ -325,7 +328,7 @@ async def test_refresh_reloads_changed_schemas_and_reconciles_removed_tools_with
         restored = index_imported_mcp_tools(await McpService.list_imported_tools(server.id))
         assert restored["_confirm"].tool.id == before["_confirm"].tool.id
         assert restored["_confirm"].mcp.catalog_status == "active"
-        assert restored["_confirm"].tool.is_active is True
+        assert restored["_confirm"].tool.available is True
 
         old_server_id = server.id
         await McpService.delete_server(old_server_id)
@@ -419,7 +422,7 @@ async def test_catalog_refresh_repairs_missing_display_names_without_changing_to
             assert after[remote_name].configuration == expected
             assert after[remote_name].tool.id == old.tool.id
             assert after[remote_name].tool.name == old.tool.name
-            assert after[remote_name].tool.is_active == old.tool.is_active
+            assert after[remote_name].tool.available == old.tool.available
 
         # A title-only server edit must neither overwrite labels nor invalidate execution.
         changed_titles = replace(
@@ -549,7 +552,7 @@ async def test_oauth_title_repair_preserves_captured_execution_authority(process
             created_by_user_id=user_id,
             credential_scope_policy="user_required",
         )
-        await ToolService.set_tool_active(imported.id, True)
+        await ToolService.set_tool_available(imported.id, True)
         await ToolService.update_tool(
             imported.id, configuration_patch={"display_name": None, "require_approval": False}
         )

@@ -60,7 +60,7 @@ async def test_lab_resources_preserve_hidden_assignments_and_only_offer_availabl
                     name=str(ident),
                     description="Fixture",
                     body="body" * 2000,
-                    enabled=index != 1,
+                    available=index != 1,
                     is_active=index != 2,
                     required_tools=[str(tools[0])],
                 )
@@ -90,7 +90,7 @@ async def test_lab_resources_preserve_hidden_assignments_and_only_offer_availabl
                     id=ident,
                     name=str(ident),
                     source="custom",
-                    is_active=index != 1,
+                    available=index != 1,
                     function_code="def fixture_tool():\n    return 'ok'\n",
                     configuration={"parameters": {}},
                     created_at=now + timedelta(seconds=index),

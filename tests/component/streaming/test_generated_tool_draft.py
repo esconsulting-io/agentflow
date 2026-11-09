@@ -44,7 +44,7 @@ def calculator():
         },
         "export_name": "calculate_discount",
         "sandbox_mode": "deno",
-        "require_approval": False,
+        "approval_required": False,
         "tags": [],
         "group": None,
     }

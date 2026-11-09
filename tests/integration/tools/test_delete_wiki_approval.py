@@ -140,7 +140,7 @@ async def _opt_out_of_approval(tenant: Tenant) -> None:
         async with db.async_session_factory() as session:
             tool_id = await session.scalar(sa.text("SELECT id FROM tools WHERE name = 'delete_wiki'"))
         assert tool_id is not None
-        assert await db.update_agent_tool_config(tenant.main_agent_id, str(tool_id), {"require_approval": False})
+        assert await db.assign_tool_to_agent(tenant.main_agent_id, str(tool_id), {"require_approval": False})
 
 
 async def _main_agent(tenant: Tenant) -> Agent:

@@ -344,45 +344,6 @@ async def test_bulk_respond_to_approvals_does_not_expose_domain_exception_detail
 
 
 @pytest.mark.asyncio
-async def test_get_tool_approval_stats_uses_tool_id(
-    api_client: AsyncClient,
-    approval_manager: ApprovalManager,
-):
-    tool_id = "tool-stats-shared"
-    request = await _build_request(tool_name="delete_file", tool_id=tool_id)
-    task = await _open_pending_request(approval_manager, request)
-
-    await api_client.post(
-        f"/api/v1/approvals/{request.id}/respond",
-        json={"status": "approved", "reason": "Approved for stats"},
-    )
-    await task
-
-    response = await api_client.get(f"/api/v1/approvals/tools/{tool_id}/stats")
-    assert response.status_code == 200
-
-    data = response.json()
-    assert data["tool_id"] == tool_id
-    assert data["tool_name"] == "delete_file"
-    assert data["total_requests"] == 1
-    assert data["approved_count"] == 1
-    assert data["denied_count"] == 0
-
-
-@pytest.mark.asyncio
-async def test_get_tool_approval_stats_requires_authentication(monkeypatch, approval_manager: ApprovalManager):
-    monkeypatch.setattr("app.middleware.auth0_middleware.settings.DEV_AUTH_BYPASS", False)
-    monkeypatch.setattr(approval_endpoints, "get_approval_manager", lambda: approval_manager)
-
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        response = await client.get("/api/v1/approvals/tools/tool-stats-shared/stats")
-
-    assert response.status_code == 401
-    assert response.json()["detail"] == "Authentication required"
-
-
-@pytest.mark.asyncio
 async def test_cancel_approval_cancels_pending_request(
     api_client: AsyncClient,
     approval_manager: ApprovalManager,

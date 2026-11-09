@@ -55,7 +55,7 @@ from framework.mcp.models import (
 from framework.security.redaction import redact_text
 from framework.services.agent_tool_assignment_service import session_scope
 from framework.services.execution_guard import acquire_locks, tool_lock_key
-from framework.services.tool_service import TOOL_INACTIVE_REASON_DELETED, ToolService
+from framework.services.tool_service import ToolService
 from framework.utils.datetime_utils import utc_now_naive
 
 
@@ -1068,10 +1068,9 @@ class McpService:
                     FROM tools
                     WHERE source = 'mcp_server'
                       AND configuration->'mcp'->>'server_id' = :server_id
-                      AND COALESCE(extra_metadata->>'inactive_reason', '') <> :deleted_reason
+                      AND archived_at IS NULL
                     ORDER BY created_at DESC
                 """)
-                params["deleted_reason"] = TOOL_INACTIVE_REASON_DELETED
 
             result = await read_session.execute(statement, params)
             return [ToolService._row_to_tool_data(row) for row in result.fetchall()]
@@ -1100,13 +1099,10 @@ class McpService:
                     FROM tools
                     WHERE source = 'mcp_server'
                       AND configuration->'mcp'->>'server_id' = ANY(CAST(:server_ids AS text[]))
-                      AND COALESCE(extra_metadata->>'inactive_reason', '') <> :deleted_reason
+                      AND archived_at IS NULL
                     GROUP BY configuration->'mcp'->>'server_id'
                 """),
-                {
-                    "server_ids": server_uuids,
-                    "deleted_reason": TOOL_INACTIVE_REASON_DELETED,
-                },
+                {"server_ids": server_uuids},
             )
             grouped = dict(counts)
             for row in result.fetchall():
@@ -2125,7 +2121,7 @@ class McpService:
         credential_scope_policy: CredentialScopePolicy,
         catalog_status: CatalogStatus = "active",
         session: AsyncSession | None = None,
-        is_active: bool = False,
+        available: bool = False,
     ):
         try:
             remote_tool_name = validate_mcp_name_segment(remote_tool_name, field_name="remote_tool_name")
@@ -2188,7 +2184,7 @@ class McpService:
                     },
                     display_name=discovered.title,
                     session=write_session,
-                    is_active=is_active,
+                    available=available,
                 )
             except (TypeError, ValueError) as exc:
                 raise McpServiceError(str(exc)) from exc
@@ -2235,7 +2231,7 @@ class McpService:
                     created_by_user_id=created_by_user_id,
                     credential_scope_policy=credential_scope_policy,
                     catalog_status="active",
-                    is_active=True,
+                    available=True,
                 )
             except IntegrityError:
                 # Raced with a concurrent import; the row now exists, leave it untouched.

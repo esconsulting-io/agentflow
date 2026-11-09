@@ -72,9 +72,9 @@ async def fixture() -> AsyncIterator[_Fixture]:
             "catalog_status": "active",
         },
     )
-    await ToolService.set_tool_active(imported.id, True)
+    await ToolService.set_tool_available(imported.id, True)
     plain = await ToolService.get_tool_by_name("get_cached_result")
-    assert plain is not None and plain.is_active
+    assert plain is not None and plain.available
     try:
         yield _Fixture(agent_id=agent_id, mcp_tool_id=imported.id, mcp_tool_name=imported.name, plain_tool_id=plain.id)
     finally:
@@ -95,7 +95,7 @@ async def _resource_tool_ids() -> set[str]:
     ids = set()
     for name in MCP_RESOURCE_TOOL_NAMES:
         tool = await ToolService.get_tool_by_name(name)
-        assert tool is not None and tool.is_active, name
+        assert tool is not None and tool.available, name
         ids.add(tool.id)
     return ids
 

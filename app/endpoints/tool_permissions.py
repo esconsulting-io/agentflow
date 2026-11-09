@@ -2,10 +2,15 @@
 
 from fastapi import HTTPException
 
-from app.endpoints.control_plane_permissions import require_resource_scope_for_machine
+from app.endpoints.control_plane_permissions import has_resource_scope_for_machine, require_resource_scope_for_machine
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 
 _TOOL_ADMIN_SCOPES = {"tools:admin", "tools:*"}
+
+
+def has_tool_scope_for_machine(current_user: AuthenticatedPrincipal, scope: str) -> bool:
+    """Whether the principal may write tools under ``scope`` (machine principals need the scope)."""
+    return has_resource_scope_for_machine(current_user, scope, admin_scopes=_TOOL_ADMIN_SCOPES)
 
 
 def require_tool_scope_for_machine(current_user: AuthenticatedPrincipal, scope: str) -> None:
