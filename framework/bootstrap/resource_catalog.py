@@ -90,7 +90,7 @@ async def _sync_resource_defaults(
             "required_skills": default.required_skills,
             "frontmatter": default.frontmatter,
             "is_system_skill": True,
-            "enabled": True,
+            "available": True,
             "is_active": True,
         }
         for default in skills
@@ -126,7 +126,7 @@ async def _sync_resource_defaults(
         from framework.services.execution_guard import acquire_locks
 
         await acquire_locks(session, ["catalog:resources"])
-        skill_ids = await _upsert_defaults(session, "skills", skill_rows, {"enabled"})
+        skill_ids = await _upsert_defaults(session, "skills", skill_rows, {"available"})
         artifact_ids = await _upsert_defaults(session, "artifacts", artifact_rows, {"available"})
         files = [
             {"skill_id": default.id, "path": path, "content": content}

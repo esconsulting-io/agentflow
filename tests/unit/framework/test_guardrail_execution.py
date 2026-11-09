@@ -43,7 +43,7 @@ def _row(
         "model": "openai/gpt-5.4-mini" if is_llm else None,
         "config": config or {},
         "replacement_message": f"Blocked by {slug}.",
-        "tenant_enabled": True,
+        "available": True,
     }
 
 
@@ -86,7 +86,7 @@ async def test_resolve_execution_plan_partitions_stage_and_mode(monkeypatch) -> 
                 "model": definition.default_model,
                 "config": dict(definition.default_config),
                 "replacement_message": definition.default_replacement_message,
-                "tenant_enabled": True,
+                "available": True,
             }
         )
     monkeypatch.setattr(execution, "get_database", AsyncMock(return_value=_GuardrailDB(rows)))
@@ -184,7 +184,7 @@ async def test_mandatory_guardrail_cannot_be_removed_by_descendant_policy() -> N
         replacement_message="Response too long.",
         deterministic_evaluator=definition.deterministic_evaluator,
         mandatory=True,
-        tenant_enabled=False,
+        available=False,
     )
     set_auth_principal(_scoped_guardrail_principal(slug=guardrail.slug, enabled=False))
     try:
@@ -196,7 +196,7 @@ async def test_mandatory_guardrail_cannot_be_removed_by_descendant_policy() -> N
 
 
 @pytest.mark.asyncio
-async def test_descendant_enablement_cannot_restore_a_tenant_disabled_guardrail(monkeypatch) -> None:
+async def test_descendant_enablement_cannot_restore_an_unavailable_guardrail(monkeypatch) -> None:
     row = _row(
         "maximum_response_length",
         stage="response",
@@ -204,7 +204,7 @@ async def test_descendant_enablement_cannot_restore_a_tenant_disabled_guardrail(
         evaluator_type="deterministic",
         config={"max_characters": 1},
     )
-    row["tenant_enabled"] = False
+    row["available"] = False
     monkeypatch.setattr(execution, "get_database", AsyncMock(return_value=_GuardrailDB([row])))
     set_auth_principal(_scoped_guardrail_principal(slug="maximum_response_length", enabled=True))
     try:

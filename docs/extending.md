@@ -891,7 +891,7 @@ assignments remain executable and are automatically carried through replacement
 updates that contain only the visible selections. A hidden name cannot be newly
 assigned through tool or artifact configuration endpoints; direct catalog reads
 and mutations treat it as absent. Runtime registries, execution schemas, and
-artifact parsing remain inclusive. `GET /api/v1/artifact-types?include_unavailable=true` returns paused types to
+artifact parsing remain inclusive. `GET /api/v1/artifact-types?include_unavailable=true` returns unavailable types to
 every caller, and `include_archived=true` adds deleted types (`archived: true`, one per name) so saved
 artifacts still render; catalog-hidden types are not returned.
 

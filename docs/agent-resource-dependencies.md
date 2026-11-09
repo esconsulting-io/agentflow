@@ -91,9 +91,9 @@ metadata edits and denied writes do not acquire the dependency mutex.
 The locks cover transitive producer and playbook dependencies before agent assignment locks. Consumer reconciliation
 uses bulk queries rather than one transaction per agent. It includes inactive resource owners so reactivation cannot
 restore stale grants; tenant-wide default scans still target active agents only. KB deletion locks its owners before
-changing junctions, preventing a deletion/unassignment lock cycle. Admin assignment reads can include paused KB metadata without
+changing junctions, preventing a deletion/unassignment lock cycle. Admin assignment reads can include unavailable KB metadata without
 expanding ordinary reads or signed runtime scopes.
-Assigned-skill admin metadata uses `include_unavailable=true` to retain globally paused skills while excluding
+Assigned-skill admin metadata uses `include_unavailable=true` to retain unavailable skills while excluding
 removed agent assignments. The separate `include_disabled` option explicitly includes disabled assignment rows.
 
 Partial edits leave omitted tool selections untouched and converge requirements after the new resource roots are

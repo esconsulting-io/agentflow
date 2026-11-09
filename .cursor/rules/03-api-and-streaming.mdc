@@ -121,6 +121,8 @@ Sub-resource content stays nested and typed: `/skills/{skill_id}/files/{file_pat
   (`ResourceAgentRef`), `created_at`, `updated_at`. Types with revisions or creation scopes add `revision` and
   `owner_scope` under those names. Never `origin`, `is_enabled`, `available_in_catalog`, `registered_to_agent`, or
   `enabled` meaning availability.
+- `available` means usable in this workspace: when false the resource is not assignable and is not used in any run,
+  including by agents that already have it. An agent's resources are **assigned**; there is no per-agent on/off.
 - Writes return the updated resource model, never `MessageResponse`. `DELETE` returns 204 with no body.
 
 ### Errors

@@ -294,7 +294,7 @@ async def test_bulk_resources_are_bounded_unchanged_and_preserve_collisions(proc
             )
             assert len(statements) == 4 + 3 * math.ceil(count / 256)
         async with db.async_session_factory() as session:
-            await session.execute(text("UPDATE skills SET enabled = false WHERE id = :id"), {"id": skills[0].id})
+            await session.execute(text("UPDATE skills SET available = false WHERE id = :id"), {"id": skills[0].id})
             await session.execute(
                 text("UPDATE artifacts SET available = false WHERE id = :id"), {"id": artifacts[0].id}
             )
@@ -311,7 +311,7 @@ async def test_bulk_resources_are_bounded_unchanged_and_preserve_collisions(proc
                 await session.execute(text("SELECT id, updated_at FROM skills WHERE id = :id"), {"id": skills[0].id})
             ).one() == before
             assert (
-                await session.scalar(text("SELECT enabled FROM skills WHERE id = :id"), {"id": skills[0].id}) is False
+                await session.scalar(text("SELECT available FROM skills WHERE id = :id"), {"id": skills[0].id}) is False
             )
             assert (
                 await session.scalar(text("SELECT available FROM artifacts WHERE id = :id"), {"id": artifacts[0].id})

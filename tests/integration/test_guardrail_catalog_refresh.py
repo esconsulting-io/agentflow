@@ -51,7 +51,7 @@ async def test_catalog_refresh_updates_defaults_without_overwriting_tenant_state
                     SET policy = 'tenant policy',
                         model = :model,
                         is_custom = true,
-                        available_in_catalog = false,
+                        available = false,
                         updated_by_user_id = 'auth0|tenant-admin'
                     WHERE slug = 'test_custom'
                     """
@@ -84,7 +84,7 @@ async def test_catalog_refresh_updates_defaults_without_overwriting_tenant_state
             "default_policy": custom["default_policy"],
             "cadence": custom["cadence"],
             "default_cadence": custom["default_cadence"],
-            "available_in_catalog": custom["available_in_catalog"],
+            "available": custom["available"],
             "updated_by_user_id": custom["updated_by_user_id"],
             "is_custom": custom["is_custom"],
         } == {
@@ -93,7 +93,7 @@ async def test_catalog_refresh_updates_defaults_without_overwriting_tenant_state
             "default_policy": "new policy",
             "cadence": "first_message",
             "default_cadence": "every_turn",
-            "available_in_catalog": False,
+            "available": False,
             "updated_by_user_id": "auth0|tenant-admin",
             "is_custom": True,
         }

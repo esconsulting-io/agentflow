@@ -201,9 +201,8 @@ async def validate_guardrail_ids(
 ) -> list[str]:
     """Resolve guardrail selections to catalog UUIDs.
 
-    Hidden catalog rows may be retained only when the agent already has an
-    instance, which preserves agent-owned assignments after a global admin
-    disables a catalog guardrail. An empty list assigns none.
+    Unavailable guardrails may be retained only when the agent already has an
+    instance, which preserves agent-owned assignments. An empty list assigns none.
     """
     if len(guardrail_ids) != len(set(guardrail_ids)):
         raise ValueError("Guardrail ids cannot contain duplicate values")
@@ -216,10 +215,8 @@ async def validate_guardrail_ids(
         row = catalog.get(slug)
         if row is None:
             raise ValueError(f"Guardrail '{slug}' not found")
-        if not (bool(row["enabled"]) and bool(row["available_in_catalog"])) and (
-            agent_id is None or slug not in assigned
-        ):
-            raise ValueError(f"Guardrail '{slug}' is unavailable in the catalog and cannot be assigned to this agent")
+        if not row["available"] and (agent_id is None or slug not in assigned):
+            raise ValueError(f"Guardrail '{slug}' is unavailable and cannot be assigned to this agent")
         resolved.append(str(row["id"]))
     return resolved
 

@@ -7,7 +7,7 @@ from sqlalchemy import text
 
 _SKILL_SCOPE = """
     FROM agent_skills a LEFT JOIN skills s
-      ON a.skill_id = s.id AND s.is_active = true AND s.enabled = true
+      ON a.skill_id = s.id AND s.is_active = true AND s.available = true
     WHERE a.agent_id = :agent_id AND a.is_active = true
 """
 _ARTIFACT_SCOPE = """

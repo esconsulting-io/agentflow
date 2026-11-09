@@ -43,7 +43,7 @@ def _validate_agent_id(value: str) -> str:
 # ``agents.id`` is a string key (UUIDs for agents created through the API), so agent ids are exact strings.
 AgentId = Annotated[str, AfterValidator(_validate_agent_id)]
 AgentIdPath = Annotated[AgentId, Path(description="The agent id")]
-IncludeUnavailable = Annotated[bool, Query(description="Include assigned resources paused in the catalog")]
+IncludeUnavailable = Annotated[bool, Query(description="Include assigned resources that are unavailable")]
 
 
 @dataclass(frozen=True, slots=True)

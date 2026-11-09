@@ -1113,17 +1113,17 @@ class _AgentCatalogMixin:
     ) -> None:
         """Validate selected guardrails while locking their catalog rows.
 
-        The request-level validation can race a catalog visibility change. The
+        The request-level validation can race an availability change. The
         write transaction is the authority for whether a new assignment is
-        still allowed; an existing active instance remains assignable when its
-        catalog row is hidden.
+        still allowed; an existing active instance remains assignable when the
+        guardrail is unavailable.
         """
         if not guardrail_ids:
             return
         result = await session.execute(
             text(
                 """
-                SELECT g.id::text AS id, (g.enabled AND g.available_in_catalog) AS available_in_catalog,
+                SELECT g.id::text AS id, g.available,
                        EXISTS (
                            SELECT 1
                            FROM agent_guardrails existing
@@ -1146,12 +1146,10 @@ class _AgentCatalogMixin:
         unavailable = [
             guardrail_id
             for guardrail_id in guardrail_ids
-            if not rows[guardrail_id].available_in_catalog and not rows[guardrail_id].already_assigned
+            if not rows[guardrail_id].available and not rows[guardrail_id].already_assigned
         ]
         if unavailable:
-            raise ValueError(
-                "Guardrail ids unavailable in the catalog and not already assigned: " + ", ".join(unavailable)
-            )
+            raise ValueError("Guardrail ids unavailable and not already assigned: " + ", ".join(unavailable))
 
     async def _replace_agent_guardrail_assignments_in_session(
         self,
@@ -1282,7 +1280,7 @@ class _AgentCatalogMixin:
                         WHERE g.id = CAST(:guardrail_id AS uuid)
                           AND g.is_active = true
                           AND (
-                              (g.enabled = true AND g.available_in_catalog = true)
+                              g.available = true
                               OR EXISTS (
                                   SELECT 1
                                   FROM agent_guardrails existing
@@ -1349,7 +1347,7 @@ class _AgentCatalogMixin:
                     text(
                         "SELECT a.guardrail_slug AS id, a.guardrail_slug AS slug, a.stage, a.execution_mode, "
                         "a.evaluator_type, a.policy, a.model, a.config, a.replacement_message, a.cadence, "
-                        "COALESCE(g.enabled, true) AS tenant_enabled "
+                        "COALESCE(g.available, false) AS available "
                         "FROM agent_guardrails a LEFT JOIN guardrails g ON g.slug = a.guardrail_slug "
                         "WHERE a.agent_id = :agent_id AND a.is_active = true "
                         "ORDER BY a.guardrail_slug"

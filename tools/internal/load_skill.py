@@ -82,7 +82,7 @@ def _raise_requirements_unavailable(
     missing_tools = sorted((skill.required_tools | {TOOL_NAME}) - available_tool_names)
     _raise_loader_error(
         "SKILL_REQUIREMENTS_UNAVAILABLE",
-        f"Skill '{skill.name}' needs tools {', '.join(missing_tools)}, which are not enabled for this run; continue "
+        f"Skill '{skill.name}' needs tools {', '.join(missing_tools)}, which are unavailable in this run; continue "
         "without the skill.",
         inputs,
     )
@@ -227,8 +227,8 @@ async def load_skill(
             if missing_artifacts:
                 _raise_loader_error(
                     "SKILL_REQUIREMENTS_UNAVAILABLE",
-                    f"Skill '{skill.name}' needs artifact types {', '.join(missing_artifacts)}, which are not enabled "
-                    "for this run; continue without the skill.",
+                    f"Skill '{skill.name}' needs artifact types {', '.join(missing_artifacts)}, which are unavailable "
+                    "in this run; continue without the skill.",
                     inputs,
                 )
         return await hydrated_skill.load_content(db)

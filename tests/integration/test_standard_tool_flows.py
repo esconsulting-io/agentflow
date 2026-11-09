@@ -987,7 +987,7 @@ async def test_implicit_sdk_tools_follow_playbook_pause_delete_and_restoration(
     from framework.services.tool_service import ToolService
 
     db, agent, _conversation_id, _user_id = custom_agent
-    planning = await db.get_db_skill(name="planning", include_disabled=True)
+    planning = await db.get_db_skill(name="planning", include_unavailable=True)
     assert planning is not None
     planning_tool = (await ToolService.list_tools_by_names(["planning"]))[0]
     updater_tool = (await ToolService.list_tools_by_names(["update_plan"]))[0]
@@ -1051,7 +1051,7 @@ async def test_implicit_sdk_tools_follow_playbook_pause_delete_and_restoration(
             required_tools=planning["required_tools"],
             is_system_skill=planning["is_system_skill"],
         )
-        await db.update_db_skill(planning["id"], available=planning["enabled"])
+        await db.update_db_skill(planning["id"], available=planning["available"])
 
     try:
         if mutation == "pause":

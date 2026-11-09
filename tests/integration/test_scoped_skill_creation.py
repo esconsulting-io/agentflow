@@ -99,7 +99,7 @@ async def test_scope_binding_failure_rolls_back_skill_files_and_parent_exclusion
     finally:
         event.remove(database.engine.sync_engine, "before_cursor_execute", reject_leaf)
     assert binding_writes == 2
-    assert await database.get_db_skill(name=name, include_disabled=True) is None
+    assert await database.get_db_skill(name=name, include_unavailable=True) is None
     async with database.async_session_factory() as session:
         bindings = await session.execute(
             text("SELECT count(*) FROM scoped_resource_bindings WHERE provider = :provider AND scope_id = :id"),

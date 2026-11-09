@@ -46,13 +46,13 @@ _LIST_UNAVAILABLE_DETAIL = "Tenant admin permission required to list unavailable
 async def list_knowledge_bases(
     request: Request,
     current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],
-    include_unavailable: Annotated[bool, Query(description="Include knowledge bases paused in the catalog")] = False,
+    include_unavailable: Annotated[bool, Query(description="Include unavailable knowledge bases")] = False,
     management_view: Annotated[
         bool,
         Query(
             description=(
-                "Source-management view: also list published empty indexes, and paused knowledge bases the caller "
-                "created (every paused knowledge base for tenant admins)."
+                "Source-management view: also list published empty indexes, and unavailable knowledge bases the caller "
+                "created (every unavailable knowledge base for tenant admins)."
             )
         ),
     ] = False,

@@ -106,13 +106,13 @@ async def test_required_tools_round_trip_and_empty_default():
     with_req = await _create_custom_skill(db, required_tools=[tool_name])
     without_req = await _create_custom_skill(db, required_tools=None)
     try:
-        catalog_row = await db.get_db_skill(id=with_req, include_disabled=True)
+        catalog_row = await db.get_db_skill(id=with_req, include_unavailable=True)
         assert catalog_row["required_tools"] == [tool_name]
 
-        skill = await get_skill(db, with_req, include_disabled=True)
+        skill = await get_skill(db, with_req, include_unavailable=True)
         assert skill.required_tools == frozenset({tool_name})
 
-        empty_skill = await get_skill(db, without_req, include_disabled=True)
+        empty_skill = await get_skill(db, without_req, include_unavailable=True)
         assert empty_skill.required_tools == frozenset()
 
         listed = {s.id: s for s in await list_skills(db=db, include_unavailable=True)}
@@ -132,7 +132,7 @@ async def test_update_required_tools_changes_set_and_bumps_revision():
 
     skill_id = await _create_custom_skill(db, required_tools=None)
     try:
-        before = await db.get_db_skill(id=skill_id, include_disabled=True)
+        before = await db.get_db_skill(id=skill_id, include_unavailable=True)
         assert before["required_tools"] == []
         base_revision = int(before["revision"])
 
@@ -143,7 +143,7 @@ async def test_update_required_tools_changes_set_and_bumps_revision():
         # Stale optimistic lock is rejected without mutating the row.
         conflict = await db.update_db_skill(skill_id, required_tools=[], expected_revision=base_revision)
         assert conflict is None
-        current = await db.get_db_skill(id=skill_id, include_disabled=True)
+        current = await db.get_db_skill(id=skill_id, include_unavailable=True)
         assert current["required_tools"] == [tool_name]
         assert int(current["revision"]) == base_revision + 1
     finally:

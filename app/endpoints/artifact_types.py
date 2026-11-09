@@ -299,7 +299,7 @@ def _not_editable(message: str) -> ApiError:
 
 
 async def _require_artifact_type(db: PostgreSQLDatabase, artifact_type_id: UUID) -> Artifact:
-    """A catalog-exposed artifact type, paused or not."""
+    """A catalog-exposed artifact type, available or not."""
     spec = await get_artifact(db, str(artifact_type_id), include_unavailable=True)
     if spec is None or not is_artifact_exposed_in_catalog(spec.name):
         raise _artifact_type_not_found(artifact_type_id)
@@ -547,7 +547,7 @@ def _agents_not_found(exc: AgentsNotFoundError) -> ApiError:
 )
 async def list_artifact_types(
     current_user: CurrentUser,
-    include_unavailable: Annotated[bool, Query(description="Include artifact types paused in the catalog")] = False,
+    include_unavailable: Annotated[bool, Query(description="Include unavailable artifact types")] = False,
     include_archived: Annotated[
         bool,
         Query(
@@ -562,7 +562,7 @@ async def list_artifact_types(
         Query(description="Only the artifact type with this exact name", max_length=64, pattern=_ARTIFACT_NAME_PATTERN),
     ] = None,
 ) -> list[ArtifactTypeSummary]:
-    # Paused and archived types stay readable to every caller: they gate new use, not rendering saved artifacts.
+    # Unavailable and archived types stay readable to every caller: they gate new use, not rendering saved artifacts.
     return await _load_summaries(
         await get_database(),
         current_user=current_user,
@@ -884,7 +884,7 @@ async def delete_artifact_type(artifact_type_id: ArtifactTypeIdPath, current_use
 
 
 async def _authorize_assignment_read(_current_user: AuthenticatedPrincipal, _include_unavailable: bool) -> None:
-    """Assigned types are readable to every caller that may see the agent, paused ones included."""
+    """Assigned types are readable to every caller that may see the agent, unavailable ones included."""
 
 
 async def _list_agent_artifact_types(
@@ -912,7 +912,7 @@ async def _assign_artifact_type(
         raise ApiError(
             status.HTTP_409_CONFLICT,
             "artifact_type_unavailable",
-            f"Artifact type '{spec.name}' is paused in the catalog and cannot be assigned to an agent.",
+            f"Artifact type '{spec.name}' is unavailable and cannot be assigned to an agent.",
         )
     try:
         await attach_agent_resource_with_required_tools(db, agent.id, resource_type="artifact", resource_id=spec.id)

@@ -105,7 +105,7 @@ class Skill:
     required_tools: frozenset[str]
     required_artifacts: frozenset[str]
     required_skills: frozenset[str]
-    is_available_in_catalog: bool
+    available: bool
     created_by_user_id: str | None
     is_system_skill: bool
     created_at: datetime | None
@@ -241,7 +241,7 @@ def _skill_select_list(*, include_body: bool, include_frontmatter: bool) -> str:
     return ", ".join(
         (
             *(f"s.{column}" for column in _SKILL_COLUMNS),
-            "s.enabled AS is_available_in_catalog",
+            "s.available",
             "s.body" if include_body else "NULL AS body",
             "s.frontmatter" if include_frontmatter else "NULL AS frontmatter",
         )
@@ -260,7 +260,7 @@ def _row_to_skill(mapping: Mapping[str, Any], *, owner_scope: ScopeRef | None) -
         required_tools=frozenset(validate_skill_required_tools(mapping["required_tools"])),
         required_artifacts=frozenset(validate_skill_required_artifacts(mapping["required_artifacts"])),
         required_skills=frozenset(validate_skill_required_skills(mapping["required_skills"])),
-        is_available_in_catalog=mapping["is_available_in_catalog"],
+        available=mapping["available"],
         created_by_user_id=mapping["created_by_user_id"],
         is_system_skill=mapping["is_system_skill"],
         created_at=mapping["created_at"],
@@ -289,14 +289,14 @@ async def list_skills(
 
     - ``agent_id=None`` returns every available, active skill in the tenant; with ``agent_id``, only the skills
       actively assigned to that agent.
-    - ``include_unavailable`` also returns skills paused in the catalog.
+    - ``include_unavailable`` also returns unavailable skills.
     - ``scope`` is an allowlist intersect (skill ids) for per-call narrowing;
       it can't grant skills the agent isn't already entitled to via the
       ``agent_skills`` junction.
     """
     params: dict[str, Any] = {} if names is None else {"names": names}
     name_filter = "" if names is None else "AND s.name = ANY(CAST(:names AS text[]))"
-    availability_filter = "" if include_unavailable else "AND s.enabled = true"
+    availability_filter = "" if include_unavailable else "AND s.available = true"
     columns = _skill_select_list(include_body=False, include_frontmatter=False)
     if agent_id:
         sql = (
@@ -347,7 +347,7 @@ async def get_skill(
     db: PostgreSQLDatabase,
     id_or_name: str,
     *,
-    include_disabled: bool = False,
+    include_unavailable: bool = False,
     include_body: bool = True,
     session: AsyncSession | None = None,
 ) -> Skill | None:
@@ -357,13 +357,13 @@ async def get_skill(
         canonical_id = id_or_name if str(parsed_id) == id_or_name else None
     except ValueError:
         canonical_id = None
-    disabled_filter = "" if include_disabled else "AND s.enabled = true"
+    availability_filter = "" if include_unavailable else "AND s.available = true"
     columns = _skill_select_list(include_body=include_body, include_frontmatter=True)
     sql = (
         f"SELECT * FROM (SELECT {columns}, 0 AS lookup_priority FROM skills s "
-        f"WHERE s.name = :v AND s.is_active = true {disabled_filter} "
+        f"WHERE s.name = :v AND s.is_active = true {availability_filter} "
         f"UNION ALL SELECT {columns}, 1 AS lookup_priority FROM skills s "
-        f"WHERE s.id = CAST(:id AS uuid) AND s.is_active = true {disabled_filter}) AS matches "
+        f"WHERE s.id = CAST(:id AS uuid) AND s.is_active = true {availability_filter}) AS matches "
         "ORDER BY lookup_priority LIMIT 1"
     )
     return await _readable_skill(db, sql, {"v": id_or_name, "id": canonical_id}, session=session)
@@ -378,7 +378,7 @@ async def get_skill_by_id(
     session: AsyncSession | None = None,
 ) -> Skill | None:
     """The active skill with exactly this id (never a name match), with its frontmatter."""
-    availability_filter = "" if include_unavailable else "AND s.enabled = true"
+    availability_filter = "" if include_unavailable else "AND s.available = true"
     columns = _skill_select_list(include_body=include_body, include_frontmatter=True)
     sql = f"SELECT {columns} FROM skills s WHERE s.id = :id AND s.is_active = true {availability_filter}"
     return await _readable_skill(db, sql, {"id": skill_id}, session=session)

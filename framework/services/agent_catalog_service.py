@@ -318,7 +318,7 @@ async def list_agent_catalog(registry: "DatabaseBackedRegistry") -> list[tuple[A
                 ) k ON k.agent_id = a.id
                 LEFT JOIN (
                     SELECT sk.agent_id, count(*) AS skill_count FROM agent_skills sk
-                    JOIN skills s ON s.id = sk.skill_id AND s.is_active = true AND s.enabled = true
+                    JOIN skills s ON s.id = sk.skill_id AND s.is_active = true AND s.available = true
                     JOIN agents visible ON visible.id = sk.agent_id AND visible.is_active = true
                     WHERE sk.is_active = true GROUP BY sk.agent_id
                 ) s ON s.agent_id = a.id

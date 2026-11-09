@@ -50,7 +50,7 @@ class GuardrailRuntime:
     deterministic_evaluator: DeterministicGuardrailEvaluator | None = None
     user_prompt_only: bool = False
     mandatory: bool = False
-    tenant_enabled: bool = True
+    available: bool = True
 
     def __post_init__(self) -> None:
         if self.evaluator_type == "llm":
@@ -135,9 +135,9 @@ def _runtime_from_row(
         raise ValueError(f"Guardrail {slug!r} model must be a string or null")
     # Evaluators receive a read-only view of the assignment's config.
     config = MappingProxyType(validate_guardrail_config(definition, row.get("config")))
-    tenant_enabled = row.get("tenant_enabled")
-    if not isinstance(tenant_enabled, bool):
-        raise ValueError(f"Guardrail {slug!r} requires tenant enablement")
+    available = row.get("available")
+    if not isinstance(available, bool):
+        raise ValueError(f"Guardrail {slug!r} requires availability")
     return GuardrailRuntime(
         slug=slug,
         resource_id=str(row.get("id") or slug),
@@ -152,12 +152,12 @@ def _runtime_from_row(
         deterministic_evaluator=definition.deterministic_evaluator if evaluator_type == "deterministic" else None,
         user_prompt_only=definition.user_prompt_only,
         mandatory=definition.mandatory,
-        tenant_enabled=tenant_enabled,
+        available=available,
     )
 
 
 async def resolve_guardrail_execution_plan(agent_id: str | None) -> GuardrailExecutionPlan:
-    """Resolve every guardrail assigned to this agent and enabled for this caller.
+    """Resolve every guardrail assigned to this agent that runs for this caller.
 
     Turn-scoped narrowing is not done here: cadence is a pure post-filter, so
     it lives in ``GuardrailExecutionPlan.for_turn``. Keeping it out means this
@@ -173,7 +173,7 @@ async def resolve_guardrail_execution_plan(agent_id: str | None) -> GuardrailExe
         guardrail
         for row in await db.list_active_agent_guardrails(agent_id)
         if (guardrail := _runtime_from_row(row, definitions)).mandatory
-        or guardrail.tenant_enabled
+        or guardrail.available
         and resource_is_enabled_by_runtime_decisions(
             resource_decisions,
             resource_type="guardrail",
@@ -227,7 +227,7 @@ async def evaluate_guardrails(
         guardrail
         for guardrail in guardrails
         if guardrail.mandatory
-        or guardrail.tenant_enabled
+        or guardrail.available
         and resource_is_enabled_by_runtime_decisions(
             decisions,
             resource_type="guardrail",

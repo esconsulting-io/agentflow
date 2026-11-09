@@ -954,7 +954,7 @@ async def test_list_knowledge_bases_excludes_non_owner_private_kbs(
         assert all(item["file_count"] > 0 for item in payload)
         assert all(item["chunk_count"] > 0 for item in payload)
         assert kb_catalog["load_calls"] == []
-        # The ``agents_map`` lookup runs through ``db.get_agent_names_by_kb``
+        # The ``agents_map`` lookup runs through ``db.get_agent_refs_by_kb``
         # rather than inline SQL, so its presence is verified by the
         # ``payload[*].agents`` assertion above instead of a statement match.
     finally:

@@ -167,7 +167,7 @@ async def test_agent_kb_assignment_authorizes_then_attaches_with_scope_guard(mon
     result = await catalog._assign_knowledge_base(AGENT, KB_ID, _user(admin=True), request=_request())
 
     assert result == f"summary:{KB_ID}"
-    assert authorize.await_args.kwargs == {"request": ANY, "write": True, "require_available": True}
+    assert authorize.await_args.kwargs == {"request": ANY, "write": True}
     attach.assert_awaited_once_with(
         db,
         "agent-db-id",

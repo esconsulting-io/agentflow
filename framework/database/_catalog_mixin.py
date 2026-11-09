@@ -248,7 +248,7 @@ class _ContentCatalogMixin:
                         "owner_scope": (
                             json.dumps(creation_scope_path[-1].model_dump()) if creation_scope_path else None
                         ),
-                        "enabled": True,
+                        "available": True,
                         "is_active": True,
                     },
                     jsonb_fields=frozenset(
@@ -302,7 +302,7 @@ class _ContentCatalogMixin:
                         "scoped_creation_scope_type": leaf.scope_type,
                         "scoped_creation_scope_id": leaf.scope_id,
                     }
-                    # Skills remain enabled in the tenant catalog so runtime
+                    # Skills remain available in the tenant catalog so runtime
                     # assignments can load them. Scope decisions narrow that
                     # baseline: siblings inherit the exclusion, descendants of
                     # the creation scope inherit its explicit inclusion.
@@ -334,7 +334,7 @@ class _ContentCatalogMixin:
                         await self.assign_skill(agent_id, id, session=session)
                 await sync_agents_for_tool_skill(self, name, session=session)
                 await session.commit()
-            return await self.get_db_skill(id=id, include_disabled=True) or {}
+            return await self.get_db_skill(id=id, include_unavailable=True) or {}
         except SQLAlchemyError as e:
             logger.error(f"Failed to upsert skill {id!r}: {e}")
             raise
@@ -344,20 +344,20 @@ class _ContentCatalogMixin:
         *,
         id: str | None = None,
         name: str | None = None,
-        include_disabled: bool = False,
+        include_unavailable: bool = False,
     ) -> dict[str, Any] | None:
         if not (id or name):
             raise ValueError("get_db_skill requires id= or name=")
         try:
             async with self.async_session_factory() as session:
-                enabled_filter = "" if include_disabled else " AND enabled = true"
+                availability_filter = "" if include_unavailable else " AND available = true"
                 if id:
                     result = await session.execute(
                         text(
                             "SELECT id::text, name, description, body, tags, required_tools, required_artifacts, "
-                            "required_skills, enabled, "
+                            "required_skills, available, "
                             "created_by_user_id, is_system_skill, created_at, updated_at, revision, frontmatter "
-                            "FROM skills WHERE id = CAST(:id AS uuid) AND is_active = true" + enabled_filter
+                            "FROM skills WHERE id = CAST(:id AS uuid) AND is_active = true" + availability_filter
                         ),
                         {"id": id},
                     )
@@ -365,9 +365,9 @@ class _ContentCatalogMixin:
                     result = await session.execute(
                         text(
                             "SELECT id::text, name, description, body, tags, required_tools, required_artifacts, "
-                            "required_skills, enabled, "
+                            "required_skills, available, "
                             "created_by_user_id, is_system_skill, created_at, updated_at, revision, frontmatter "
-                            "FROM skills WHERE name = :name AND is_active = true" + enabled_filter
+                            "FROM skills WHERE name = :name AND is_active = true" + availability_filter
                         ),
                         {"name": name},
                     )
@@ -377,16 +377,16 @@ class _ContentCatalogMixin:
             logger.error(f"Failed to get skill ({id=}, {name=}): {e}")
             raise
 
-    async def list_db_skills(self, *, include_disabled: bool = False) -> list[dict[str, Any]]:
+    async def list_db_skills(self, *, include_unavailable: bool = False) -> list[dict[str, Any]]:
         try:
             async with self.async_session_factory() as session:
-                enabled_filter = "" if include_disabled else " AND enabled = true"
+                availability_filter = "" if include_unavailable else " AND available = true"
                 result = await session.execute(
                     text(
                         "SELECT id::text, name, description, body, tags, required_tools, required_artifacts, "
-                        "required_skills, enabled, created_by_user_id, is_system_skill, created_at, updated_at, "
+                        "required_skills, available, created_by_user_id, is_system_skill, created_at, updated_at, "
                         "revision "
-                        "FROM skills WHERE is_active = true" + enabled_filter + " ORDER BY name"
+                        "FROM skills WHERE is_active = true" + availability_filter + " ORDER BY name"
                     )
                 )
                 return [dict(row._mapping) for row in result.fetchall()]
@@ -479,11 +479,11 @@ class _ContentCatalogMixin:
             sets.append("frontmatter = CAST(:frontmatter AS jsonb)")
             params["frontmatter"] = json.dumps(validate_skill_frontmatter(frontmatter))
         if available is not None:
-            sets.append("enabled = :enabled")
-            params["enabled"] = available
+            sets.append("available = :available")
+            params["available"] = available
 
         if not sets and upsert_files is None and delete_file_paths is None:
-            return await self.get_db_skill(id=skill_id, include_disabled=True)
+            return await self.get_db_skill(id=skill_id, include_unavailable=True)
 
         try:
             async with self.async_session_factory() as session:
@@ -552,7 +552,7 @@ class _ContentCatalogMixin:
         except SQLAlchemyError as e:
             logger.error(f"Failed to update skill {skill_id!r}: {e}")
             raise
-        return await self.get_db_skill(id=skill_id, include_disabled=True)
+        return await self.get_db_skill(id=skill_id, include_unavailable=True)
 
     async def delete_db_skill(self, skill_id: str) -> bool:
         try:
@@ -708,8 +708,9 @@ class _ContentCatalogMixin:
         column is retained for schema compatibility; runtime eligibility is
         resolved from the tenant model policy. Effective values, including
         cadence, follow new defaults only until a tenant customizes the
-        guardrail. Tenant enablement is preserved independently of configuration
-        customization and gates every existing agent assignment.
+        guardrail. ``available`` is tenant-owned: it is preserved independently
+        of configuration customization and gates new assignments and every run
+        of a non-mandatory guardrail.
         """
         try:
             previous = await self.get_db_guardrail(id=id)
@@ -720,7 +721,7 @@ class _ContentCatalogMixin:
                         INSERT INTO guardrails (
                             id, slug, label, description, stage, execution_mode, evaluator_type,
                             policy, model, allowed_models, config, replacement_message, cadence,
-                            available_in_catalog, is_custom,
+                            available, is_custom,
                             default_policy, default_model, default_config, default_replacement_message,
                             default_cadence,
                             is_active
@@ -883,8 +884,8 @@ class _ContentCatalogMixin:
 
     _GUARDRAIL_COLUMNS = (
         "id::text, slug, label, description, stage, execution_mode, evaluator_type, policy, model, allowed_models, "
-        "config, replacement_message, cadence, enabled, available_in_catalog, is_custom, "
-        "default_policy, default_model, default_config, default_replacement_message, default_cadence, default_enabled, "
+        "config, replacement_message, cadence, available, is_custom, "
+        "default_policy, default_model, default_config, default_replacement_message, default_cadence, "
         "created_by_user_id, updated_by_user_id, created_at, updated_at"
     )
 
@@ -915,12 +916,7 @@ class _ContentCatalogMixin:
             raise
 
     async def list_active_db_guardrails(self, *, session: AsyncSession | None = None) -> list[dict[str, Any]]:
-        """Active guardrail rows regardless of catalog visibility (soft-deletes excluded).
-
-        The authority for enforcement/runtime and tenant settings reads:
-        ``available_in_catalog`` governs only whether a guardrail is offered in
-        the catalog UI, never whether it enforces.
-        """
+        """Active guardrail rows, available or not (soft-deletes excluded), for tenant settings reads."""
         try:
             async with session_scope(self, session) as scoped_session:
                 result = await scoped_session.execute(

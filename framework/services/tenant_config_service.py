@@ -216,10 +216,8 @@ def _guardrail_setting_payload(row: dict[str, object]) -> dict[str, object]:
         "default_config": default_config,
         "config_schema": definition.config_schema,
         "cadence": _validate_guardrail_cadence(row["cadence"]),
-        "enabled": bool(row["enabled"]),
         "mandatory": definition.mandatory,
-        "default_enabled": bool(row["default_enabled"]),
-        "available_in_catalog": bool(row["available_in_catalog"]),
+        "available": bool(row["available"]),
         "is_custom": bool(row["is_custom"]),
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
@@ -714,16 +712,14 @@ async def set_guardrail_setting(
     config: dict[str, object],
     cadence: GuardrailCadence,
     updated_by: str,
-    enabled: bool | None = None,
-    available_in_catalog: bool | None = None,
+    available: bool | None = None,
 ) -> dict[str, object]:
     """Set one guardrail setting on the catalog row and return the effective setting.
 
     ``is_custom`` is recomputed against the shipped defaults so a submission
-    equal to them reverts the guardrail to its default state. ``enabled`` (the
-    tenant enforces the guardrail) and ``available_in_catalog`` (the guardrail
-    may be newly assigned to agents) keep their stored values when ``None``;
-    catalog availability never changes enforcement of existing assignments.
+    equal to them reverts the guardrail to its default state. ``available``
+    keeps its stored value when ``None``; it gates new assignments and whether a
+    non-mandatory guardrail runs for agents that hold it.
     """
     key = _validate_guardrail_id(guardrail_id)
     definition = _guardrail_definitions_by_slug()[key]
@@ -739,12 +735,8 @@ async def set_guardrail_setting(
             raise ValueError("Deterministic guardrails do not accept policy or model")
         cleaned_policy = None
         cleaned_model = None
-    if enabled is not None and not isinstance(enabled, bool):
-        raise ValueError("enabled must be a boolean or null")
-    if enabled is False and definition.mandatory:
-        raise ValueError(f"Guardrail '{key}' is mandatory and cannot be disabled")
-    if available_in_catalog is not None and not isinstance(available_in_catalog, bool):
-        raise ValueError("available_in_catalog must be a boolean or null")
+    if available is not None and not isinstance(available, bool):
+        raise ValueError("available must be a boolean or null")
     cleaned_config = validate_guardrail_config(definition, config)
     cleaned_replacement_message = _validate_guardrail_replacement_message(replacement_message)
     cleaned_cadence = _validate_guardrail_cadence(cadence)
@@ -775,8 +767,7 @@ async def set_guardrail_setting(
                     replacement_message = CAST(:replacement_message AS text),
                     config = CAST(:config AS jsonb),
                     cadence = CAST(:cadence AS text),
-                    enabled = COALESCE(CAST(:enabled AS boolean), enabled),
-                    available_in_catalog = COALESCE(CAST(:available_in_catalog AS boolean), available_in_catalog),
+                    available = COALESCE(CAST(:available AS boolean), available),
                     is_custom = (
                         CAST(:policy AS text) IS DISTINCT FROM default_policy
                         OR CAST(:model AS text) IS DISTINCT FROM default_model
@@ -789,8 +780,8 @@ async def set_guardrail_setting(
                 WHERE slug = :slug AND is_active = true
                 RETURNING slug, label, description, stage, execution_mode, evaluator_type, policy, default_policy,
                     replacement_message,
-                    default_replacement_message, model, default_model, cadence, enabled, default_enabled,
-                    available_in_catalog, allowed_models, config, default_config, is_custom, created_at, updated_at
+                    default_replacement_message, model, default_model, cadence, available,
+                    allowed_models, config, default_config, is_custom, created_at, updated_at
                 """
             ),
             {
@@ -799,8 +790,7 @@ async def set_guardrail_setting(
                 "replacement_message": cleaned_replacement_message,
                 "config": json.dumps(cleaned_config),
                 "cadence": cleaned_cadence,
-                "enabled": enabled,
-                "available_in_catalog": available_in_catalog,
+                "available": available,
                 "updated_by": updated_by,
                 "slug": key,
             },
@@ -833,7 +823,7 @@ class GuardrailInstanceSettings:
 
 
 class GuardrailUnavailableError(Exception):
-    """The guardrail is paused in the catalog or not enforced for the tenant, and the agent does not hold it."""
+    """The guardrail is unavailable and the agent does not hold it."""
 
 
 async def assign_agent_guardrail(
@@ -846,8 +836,8 @@ async def assign_agent_guardrail(
     """Assign a guardrail to an agent (idempotent), then set the instance ``settings`` when given.
 
     A first assignment snapshots the catalog row into an agent-owned instance; later catalog edits never rewrite it.
-    The guardrail must be available in the catalog and enforced for the tenant unless the agent already holds it, so
-    an existing instance stays editable while the catalog row is paused or not enforced. ``settings`` are validated
+    The guardrail must be available unless the agent already holds it, so an existing instance stays editable while
+    the guardrail is unavailable. ``settings`` are validated
     (and an LLM evaluator's changed model or policy probed) before anything is written.
     """
     key = _validate_guardrail_id(guardrail_id)
@@ -857,8 +847,8 @@ async def assign_agent_guardrail(
     if catalog is None:
         raise RuntimeError(f"Guardrail catalog row for {key!r} is missing")
     current = await db.get_agent_guardrail_instance(agent_id, key)
-    if current is None and not (catalog["enabled"] and catalog["available_in_catalog"]):
-        raise GuardrailUnavailableError(f"Guardrail '{key}' is unavailable in the catalog and cannot be assigned.")
+    if current is None and not catalog["available"]:
+        raise GuardrailUnavailableError(f"Guardrail '{key}' is unavailable and cannot be assigned.")
 
     cleaned: GuardrailInstanceSettings | None = None
     if settings is not None:
@@ -890,7 +880,7 @@ async def assign_agent_guardrail(
             await probe_guardrail_model(guardrail_id=key, model=cleaned_model, tenant=tenant, policy=cleaned_policy)
 
     if not await db.assign_guardrail(agent_id, catalog["id"], assigned_by=updated_by):
-        raise GuardrailUnavailableError(f"Guardrail '{key}' is unavailable in the catalog and cannot be assigned.")
+        raise GuardrailUnavailableError(f"Guardrail '{key}' is unavailable and cannot be assigned.")
     if cleaned is None:
         return
     updated = await db.update_agent_guardrail_instance(

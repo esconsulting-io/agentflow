@@ -1,9 +1,8 @@
 """Guardrail endpoint contracts through real HTTP and PostgreSQL writes.
 
-Covers the catalog and detail wire shapes, slug path ids, authorize-before-load, partial tenant-setting updates that
-keep catalog availability (``available``) separate from tenant enforcement (``enforced``), agent assignment as
-idempotent assign-or-update with an optional instance-settings body, the assigned-only agent listing, and the
-``ApiError`` body.
+Covers the catalog and detail wire shapes, slug path ids, authorize-before-load, partial tenant-setting updates with
+``available`` as the one switch, agent assignment as idempotent assign-or-update with an optional instance-settings
+body, the assigned-only agent listing, and the ``ApiError`` body.
 """
 
 from __future__ import annotations
@@ -43,7 +42,6 @@ _SUMMARY_FIELDS = {
     "model",
     "cadence",
     "mandatory",
-    "enforced",
     "customized",
 }
 _DETAIL_FIELDS = _SUMMARY_FIELDS | {
@@ -55,7 +53,6 @@ _DETAIL_FIELDS = _SUMMARY_FIELDS | {
     "config",
     "default_config",
     "config_schema",
-    "default_enforced",
     "available_models",
 }
 _ASSIGNMENT_FIELDS = {"instance_id", "policy", "replacement_message", "model", "config", "cadence", "customized"}
@@ -132,7 +129,7 @@ async def restore_tenant_setting(client: AsyncClient) -> AsyncIterator[None]:
         _act_as(_admin())
         restored = await client.patch(
             f"/api/v1/guardrails/{_SLUG}",
-            json={key: before[key] for key in ("replacement_message", "config", "cadence", "enforced", "available")},
+            json={key: before[key] for key in ("replacement_message", "config", "cadence", "available")},
         )
         assert restored.status_code == 200, restored.text
 
@@ -190,9 +187,7 @@ async def test_writes_authorize_before_loading(client: AsyncClient, agent: tuple
 
 
 @pytest.mark.asyncio
-async def test_partial_update_keeps_availability_and_enforcement_separate(
-    client: AsyncClient, restore_tenant_setting: None
-) -> None:
+async def test_partial_update_keeps_unchanged_settings(client: AsyncClient, restore_tenant_setting: None) -> None:
     _act_as(_admin())
     before = (await client.get(f"/api/v1/guardrails/{_SLUG}")).json()
 
@@ -201,24 +196,24 @@ async def test_partial_update_keeps_availability_and_enforcement_separate(
     body = edited.json()
     assert set(body) == _DETAIL_FIELDS
     assert body["replacement_message"] == "Too long for us."
-    assert (body["config"], body["cadence"], body["available"], body["enforced"]) == (
+    assert (body["config"], body["cadence"], body["available"]) == (
         before["config"],
         before["cadence"],
         before["available"],
-        before["enforced"],
     )
     assert body["customized"] is True
 
-    paused = await client.patch(f"/api/v1/guardrails/{_SLUG}", json={"available": False})
-    assert paused.status_code == 200, paused.text
-    assert (paused.json()["available"], paused.json()["enforced"]) == (False, before["enforced"])
+    unavailable = await client.patch(f"/api/v1/guardrails/{_SLUG}", json={"available": False})
+    assert unavailable.status_code == 200, unavailable.text
+    assert (unavailable.json()["available"], unavailable.json()["customized"]) == (False, True)
     assert _SLUG not in {row["id"] for row in (await client.get("/api/v1/guardrails")).json()}
     listed = (await client.get("/api/v1/guardrails", params={"include_unavailable": "true"})).json()
     assert next(row for row in listed if row["id"] == _SLUG)["available"] is False
 
-    unenforced = await client.patch(f"/api/v1/guardrails/{_SLUG}", json={"enforced": False, "available": True})
-    assert unenforced.status_code == 200, unenforced.text
-    assert (unenforced.json()["available"], unenforced.json()["enforced"]) == (True, False)
+    available = await client.patch(f"/api/v1/guardrails/{_SLUG}", json={"available": True})
+    assert (available.status_code, available.json()["available"]) == (200, True)
+    unknown_field = await client.patch(f"/api/v1/guardrails/{_SLUG}", json={"enforced": False})
+    assert unknown_field.status_code == 422, unknown_field.text
 
     reverted = await client.patch(
         f"/api/v1/guardrails/{_SLUG}", json={"replacement_message": before["default_replacement_message"]}
@@ -297,17 +292,17 @@ async def test_agent_assignment_is_idempotent_assign_or_update(
     assert listed.status_code == 200, listed.text
     assert [(row["id"], row["assignment"]) for row in listed.json()] == [(_SLUG, assignment)]
 
-    # Pausing the catalog row hides the assignment by default but keeps it (and its enforcement) intact.
+    # Making the guardrail unavailable hides the assignment by default but keeps the instance intact.
     assert (await client.patch(f"/api/v1/guardrails/{_SLUG}", json={"available": False})).status_code == 200
     assert (await client.get(f"/api/v1/agents/{agent_id}/guardrails")).json() == []
-    paused = (await client.get(f"/api/v1/agents/{agent_id}/guardrails", params={"include_unavailable": "true"})).json()
-    assert [(row["id"], row["available"], row["assignment"]) for row in paused] == [(_SLUG, False, assignment)]
+    held = (await client.get(f"/api/v1/agents/{agent_id}/guardrails", params={"include_unavailable": "true"})).json()
+    assert [(row["id"], row["available"], row["assignment"]) for row in held] == [(_SLUG, False, assignment)]
     still_editable = await client.put(
         url,
         json={
             "policy": None,
             "model": None,
-            "replacement_message": "Edited while paused.",
+            "replacement_message": "Edited while unavailable.",
             "config": {"max_characters": 19},
             "cadence": "first_message",
         },

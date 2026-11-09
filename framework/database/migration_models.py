@@ -1976,7 +1976,7 @@ class SkillModel(Base):
     created_at = Column(DateTime, default=func.now(), nullable=False)
     updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
     revision = Column(sa.Integer, nullable=False, server_default=sa.text("1"))
-    enabled = Column(Boolean, nullable=False, server_default=sa.text("true"))
+    available = Column(Boolean, nullable=False, server_default=sa.text("true"))
     is_system_skill = Column(Boolean, nullable=False, server_default=sa.text("false"))
     is_active = Column(Boolean, default=True, nullable=False)
 
@@ -1985,7 +1985,7 @@ class SkillModel(Base):
         sa.CheckConstraint(_CATALOG_OWNER_SCOPE_CHECK, name="ck_skills_owner_scope"),
         Index("idx_skills_active_name", "name", unique=True, postgresql_where=sa.text("is_active = true")),
         Index("idx_skills_tags", "tags", postgresql_using="gin"),
-        Index("idx_skills_enabled_active", "enabled", "is_active"),
+        Index("idx_skills_available_active", "available", "is_active"),
         Index("idx_skills_system_active", "is_system_skill", "is_active"),
         Index("idx_skills_is_active", "is_active"),
         Index("idx_skills_created_at", "created_at"),
@@ -2188,15 +2188,13 @@ class GuardrailModel(Base):
     config = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
     replacement_message = Column(Text, nullable=False)
     cadence = Column(String(32), nullable=False)
-    enabled = Column(Boolean, nullable=False, server_default=sa.text("true"))
-    available_in_catalog = Column(Boolean, nullable=False, server_default=sa.text("true"))
+    available = Column(Boolean, nullable=False, server_default=sa.text("true"))
     is_custom = Column(Boolean, nullable=False, server_default=sa.text("false"))
     default_policy = Column(Text, nullable=True)
     default_model = Column(String(255), nullable=True)
     default_config = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
     default_replacement_message = Column(Text, nullable=False)
     default_cadence = Column(String(32), nullable=False)
-    default_enabled = Column(Boolean, nullable=False, server_default=sa.text("true"))
     created_by_user_id = Column(String(255), nullable=True)
     updated_by_user_id = Column(String(255), nullable=True)
     created_at = Column(DateTime, default=func.now(), nullable=False)
@@ -2227,7 +2225,7 @@ class GuardrailModel(Base):
         CheckConstraint("jsonb_typeof(config) = 'object'", name="check_guardrails_config_object"),
         CheckConstraint("jsonb_typeof(default_config) = 'object'", name="check_guardrails_default_config_object"),
         Index("idx_guardrails_slug", "slug", unique=True),
-        Index("idx_guardrails_available_active", "available_in_catalog", "is_active"),
+        Index("idx_guardrails_available_active", "available", "is_active"),
         Index("idx_guardrails_is_active", "is_active"),
     )
 

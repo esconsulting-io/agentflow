@@ -97,19 +97,19 @@ async def test_create_selection_bootstrap_and_detach_reach_runtime() -> None:
 
 
 @pytest.mark.asyncio
-async def test_invalid_or_hidden_selection_never_persists_an_agent(
+async def test_invalid_or_unavailable_selection_never_persists_an_agent(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async with disposable_guardrail_tenant("selection") as (_tenant, db):
         parent_id = await _first_active_agent_id(db)
         cases = [
             ("unknown", ["not_a_guardrail"], "not found"),
-            ("hidden", [ROOST_OPEN_SAFETY_GUARDRAIL_ID], "unavailable in the catalog"),
+            ("unavailable", [ROOST_OPEN_SAFETY_GUARDRAIL_ID], "is unavailable"),
             ("duplicate", [PII_GUARDRAIL_ID, PII_GUARDRAIL_ID], "duplicate"),
         ]
         async with db.async_session_factory() as session:
             await session.execute(
-                text("UPDATE guardrails SET available_in_catalog = false WHERE slug = :slug"),
+                text("UPDATE guardrails SET available = false WHERE slug = :slug"),
                 {"slug": ROOST_OPEN_SAFETY_GUARDRAIL_ID},
             )
             await session.commit()
@@ -137,15 +137,15 @@ async def test_invalid_or_hidden_selection_never_persists_an_agent(
                 ).scalar_one()
             assert count == 0
 
-        hidden = await db.get_db_guardrail(slug=ROOST_OPEN_SAFETY_GUARDRAIL_ID)
-        assert hidden is not None
+        unavailable = await db.get_db_guardrail(slug=ROOST_OPEN_SAFETY_GUARDRAIL_ID)
+        assert unavailable is not None
 
-        async def _return_hidden_selection(*_args: object, **_kwargs: object) -> list[str]:
-            return [str(hidden["id"])]
+        async def _return_unavailable_selection(*_args: object, **_kwargs: object) -> list[str]:
+            return [str(unavailable["id"])]
 
-        monkeypatch.setattr(subagent_service, "validate_guardrail_ids", _return_hidden_selection)
+        monkeypatch.setattr(subagent_service, "validate_guardrail_ids", _return_unavailable_selection)
         raced_name = f"Guardrail Invalid Race {uuid.uuid4().hex}"
-        with pytest.raises(ValueError, match="unavailable in the catalog"):
+        with pytest.raises(ValueError, match="unavailable and not already assigned"):
             await SubAgentService.create_sub_agent(
                 parent_agent_id=parent_id,
                 user_id="guardrail-disposable-test",

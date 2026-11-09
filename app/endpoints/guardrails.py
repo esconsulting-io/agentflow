@@ -5,8 +5,8 @@ delete. The tenant's settings for a definition are the guardrail's update (``PAT
 Agent assignment (``/agents/{agent_id}/guardrails``) is built by ``agent_assignment_router``; each assignment is an
 agent-owned instance whose settings the optional PUT body sets. Errors are ``ApiError`` bodies.
 
-``available`` (the guardrail may be newly assigned to agents) and ``enforced`` (the guardrail runs for the tenant)
-are separate settings: pausing a guardrail in the catalog never stops it running for agents that already hold it.
+``available`` is the guardrail's one switch: an unavailable guardrail cannot be assigned and does not run for agents
+that already hold it. Mandatory guardrails run regardless of ``available``.
 """
 
 from __future__ import annotations
@@ -81,10 +81,7 @@ class GuardrailSummary(CatalogResourceBase):
     evaluator_type: GuardrailEvaluatorType
     model: str | None = Field(description="The tenant's evaluator model; null for deterministic guardrails.")
     cadence: GuardrailCadence
-    mandatory: bool = Field(description="Mandatory guardrails always run and cannot be un-enforced.")
-    enforced: bool = Field(
-        description="Whether the guardrail runs for the tenant's agents that hold it. Independent of `available`."
-    )
+    mandatory: bool = Field(description="Mandatory guardrails run for every agent that holds them, available or not.")
     customized: bool = Field(description="Whether the tenant's settings differ from the shipped defaults.")
 
 
@@ -99,7 +96,6 @@ class GuardrailDetail(GuardrailSummary):
     config: dict[str, JsonValue]
     default_config: dict[str, JsonValue]
     config_schema: dict[str, JsonValue]
-    default_enforced: bool
     available_models: list[str] = Field(description="Models the tenant may choose; empty for deterministic guardrails.")
 
 
@@ -134,7 +130,6 @@ class GuardrailUpdateRequest(BaseModel):
     model: GuardrailModel | None = None
     config: dict[str, JsonValue] | None = None
     cadence: GuardrailCadence | None = None
-    enforced: StrictBool | None = None
     available: StrictBool | None = None
 
     @model_validator(mode="after")
@@ -177,7 +172,7 @@ def _summary_values(setting: Mapping[str, Any], *, agents: list[AgentRef], edita
         "name": setting["label"],
         "description": setting["description"],
         "source": "system",
-        "available": setting["available_in_catalog"],
+        "available": setting["available"],
         "editable": editable,
         "default_for_new_agent": False,
         "agents": [ResourceAgentRef(id=agent.id, name=agent.name) for agent in agents],
@@ -189,7 +184,6 @@ def _summary_values(setting: Mapping[str, Any], *, agents: list[AgentRef], edita
         "model": setting["model"],
         "cadence": setting["cadence"],
         "mandatory": setting["mandatory"],
-        "enforced": setting["enabled"],
         "customized": setting["is_custom"],
     }
 
@@ -205,7 +199,6 @@ def _detail(setting: Mapping[str, Any], *, agents: list[AgentRef], editable: boo
         config=setting["config"],
         default_config=setting["default_config"],
         config_schema=setting["config_schema"],
-        default_enforced=setting["default_enabled"],
         available_models=setting["available_models"],
     )
 
@@ -233,7 +226,7 @@ async def _written_detail(guardrail_id: str, current_user: AuthenticatedPrincipa
 )
 async def list_guardrails(
     current_user: CurrentUser,
-    include_unavailable: Annotated[bool, Query(description="Include guardrails paused in the catalog")] = False,
+    include_unavailable: Annotated[bool, Query(description="Include unavailable guardrails")] = False,
 ) -> list[GuardrailSummary]:
     db = await get_database()
     editable = await _is_guardrail_admin(current_user)
@@ -241,7 +234,7 @@ async def list_guardrails(
         settings = [
             setting
             for setting in await get_guardrail_settings(session=session)
-            if include_unavailable or setting["available_in_catalog"]
+            if include_unavailable or setting["available"]
         ]
         agents = await _visible_agents([str(setting["id"]) for setting in settings], current_user, session=session)
     return [
@@ -273,7 +266,7 @@ async def get_guardrail(guardrail_id: GuardrailIdPath, current_user: CurrentUser
 async def update_guardrail(
     request: GuardrailUpdateRequest, guardrail_id: GuardrailIdPath, current_user: CurrentUser
 ) -> GuardrailDetail:
-    """Update the tenant's settings, including catalog availability and enforcement, in one write."""
+    """Update the tenant's settings, including availability, in one write."""
     await _require_guardrail_admin(current_user)
     _require_guardrail(guardrail_id)
     current = await get_guardrail_setting(guardrail_id)
@@ -290,8 +283,7 @@ async def update_guardrail(
             model=merged("model"),
             config=merged("config"),
             cadence=merged("cadence"),
-            enabled=request.enforced,
-            available_in_catalog=request.available,
+            available=request.available,
             updated_by=current_user.user_id,
         )
     except ValueError as exc:
@@ -300,7 +292,7 @@ async def update_guardrail(
 
 
 async def _authorize_assignment_read(_current_user: AuthenticatedPrincipal, _include_unavailable: bool) -> None:
-    """Assigned guardrails are readable to every caller that may see the agent, paused ones included."""
+    """Assigned guardrails are readable to every caller that may see the agent, unavailable ones included."""
 
 
 async def _agent_guardrails(
@@ -318,7 +310,7 @@ async def _agent_guardrails(
         row
         for row in await db.list_agent_guardrail_instances(agent.id, session=session)
         if (only is None or row["guardrail_slug"] == only)
-        and (include_unavailable or settings[row["guardrail_slug"]]["available_in_catalog"])
+        and (include_unavailable or settings[row["guardrail_slug"]]["available"])
     ]
     slugs = [row["guardrail_slug"] for row in instances]
     agents = await _visible_agents(slugs, current_user, session=session)

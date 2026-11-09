@@ -17,7 +17,7 @@ def build_skill(*, id: str, name: str, **overrides: Any) -> Skill:
         "required_tools": frozenset(),
         "required_artifacts": frozenset(),
         "required_skills": frozenset(),
-        "is_available_in_catalog": True,
+        "available": True,
         "created_by_user_id": None,
         "is_system_skill": False,
         "created_at": None,

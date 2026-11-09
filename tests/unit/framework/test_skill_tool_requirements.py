@@ -98,8 +98,8 @@ async def test_fresh_skill_requirement_cannot_expand_bound_artifact_permissions(
         assert error.value.error_type == "SKILL_REQUIREMENTS_UNAVAILABLE"
         assert error.value.is_retryable is False
         assert error.value.message == (
-            "Skill 'publication-playbook' needs artifact types magazine, which are not enabled "
-            "for this run; continue without the skill."
+            "Skill 'publication-playbook' needs artifact types magazine, which are unavailable "
+            "in this run; continue without the skill."
         )
         files.assert_not_awaited()
         assert get_runtime_artifact_types() == frozenset({"report"})

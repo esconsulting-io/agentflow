@@ -122,8 +122,14 @@ async def _assign_knowledge_base(
 ) -> KnowledgeBaseSummary:
     kb_id = str(knowledge_base_id)
     with knowledge_base_api_errors(kb_id):
-        await get_authorized_kb_from_database(kb_id, current_user, request=request, write=True, require_available=True)
+        kb = await get_authorized_kb_from_database(kb_id, current_user, request=request, write=True)
         authorize_kb_assignment = await knowledge_base_assignment_authorizer(request, current_user)
+    if not kb.available:
+        raise ApiError(
+            status.HTTP_409_CONFLICT,
+            "knowledge_base_unavailable",
+            f"Knowledge base '{kb.name}' is unavailable and cannot be assigned to an agent.",
+        )
     try:
         await attach_agent_resource_with_required_tools(
             await get_database(),

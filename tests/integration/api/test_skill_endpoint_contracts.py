@@ -296,7 +296,7 @@ async def test_upload_rejects_bundle_only_directives(client: AsyncClient, direct
     assert preview.status_code == 422, preview.text
     assert preview.json()["code"] == "skill_import_invalid"
     assert "only valid for bundled skills" in preview.json()["message"]
-    assert await get_skill(await get_database(), name, include_disabled=True) is None
+    assert await get_skill(await get_database(), name, include_unavailable=True) is None
 
 
 @pytest.mark.asyncio
@@ -330,7 +330,7 @@ async def test_non_admins_are_forbidden_before_skills_or_agents_are_loaded(
 
         stored = await get_skill(await get_database(), skill_id)
         assert stored is not None
-        assert (stored.description, stored.is_available_in_catalog) == ("Contract skill.", True)
+        assert (stored.description, stored.available) == ("Contract skill.", True)
         assert await (await get_database()).get_skills(agent_id) == []
     finally:
         await _delete_skill(skill_id)

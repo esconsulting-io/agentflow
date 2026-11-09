@@ -23,7 +23,7 @@ async def _seed_assigned_skill(db, *, system: bool, required_tool: str) -> tuple
         )
         await session.execute(
             text("""
-                INSERT INTO skills (id, name, description, body, is_system_skill, enabled, is_active, required_tools)
+                INSERT INTO skills (id, name, description, body, is_system_skill, available, is_active, required_tools)
                 VALUES (CAST(:id AS uuid), :name, 'Upgrade fixture', 'Use the required tool.', :system, true, true,
                         CAST(:tools AS jsonb))
             """),

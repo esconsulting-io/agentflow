@@ -217,15 +217,15 @@ async def _require_visible_skill(
     include_body: bool,
     session: AsyncSession,
 ) -> Skill:
-    """A skill the caller may read: paused skills are visible to skill admins only."""
+    """A skill the caller may read: unavailable skills are visible to skill admins only."""
     skill = await get_skill_by_id(db, skill_id, include_unavailable=True, include_body=include_body, session=session)
-    if skill is None or (not skill.is_available_in_catalog and not await _is_skill_admin(current_user)):
+    if skill is None or (not skill.available and not await _is_skill_admin(current_user)):
         raise _skill_not_found(skill_id)
     return skill
 
 
 async def _require_any_skill(db: PostgreSQLDatabase, skill_id: UUID) -> Skill:
-    """A skill for a caller that passed the write gate, paused or not."""
+    """A skill for a caller that passed the write gate, available or not."""
     skill = await get_skill_by_id(db, skill_id, include_unavailable=True)
     if skill is None:
         raise _skill_not_found(skill_id)
@@ -290,7 +290,7 @@ def _summary_values(
         "name": skill.name,
         "description": skill.description,
         "source": "system" if skill.is_system_skill else "custom",
-        "available": skill.is_available_in_catalog,
+        "available": skill.available,
         "editable": _can_edit_skill(skill, current_user=current_user, can_edit_custom_skills=can_edit_custom_skills),
         "default_for_new_agent": skill.id in default_skill_ids,
         "agents": [ResourceAgentRef(id=agent.id, name=agent.name) for agent in agents],
@@ -434,7 +434,7 @@ async def _record_skill_audit(
 async def list_catalog_skills(
     current_user: CurrentUser,
     include_files: Annotated[bool, Query(description="Include support-file metadata for each skill")] = False,
-    include_unavailable: Annotated[bool, Query(description="Include skills paused in the catalog")] = False,
+    include_unavailable: Annotated[bool, Query(description="Include unavailable skills")] = False,
     name: Annotated[SkillName | None, Query(description="Only the skill with this exact name")] = None,
 ) -> list[SkillSummary]:
     if include_unavailable:
@@ -673,11 +673,11 @@ def _assignment_conflict(exc: Exception) -> ApiError:
 async def _assign_skill(agent: AgentRef, skill_id: UUID, current_user: AuthenticatedPrincipal) -> SkillSummary:
     db = await get_database()
     skill = await _require_any_skill(db, skill_id)
-    if not skill.is_available_in_catalog:
+    if not skill.available:
         raise ApiError(
             status.HTTP_409_CONFLICT,
             "skill_unavailable",
-            f"Skill '{skill.name}' is paused in the catalog and cannot be assigned to an agent.",
+            f"Skill '{skill.name}' is unavailable and cannot be assigned to an agent.",
         )
     try:
         await attach_agent_resource_with_required_tools(db, agent.id, resource_type="skill", resource_id=skill.id)

@@ -106,7 +106,7 @@ The current guardrail tests protect that flow at the owning boundaries:
 |---|---|---|
 | A catalog edit rewrites an assigned agent | Disposable PostgreSQL integration | Two agents assigned before a catalog edit retain independent snapshots; runtime sees agent-specific values and the prior catalog values. |
 | Reassigning an edited guardrail resets it | PostgreSQL assignment lifecycle | Detach and reactivate the same binding, then read runtime state; the edited policy, replacement, and cadence remain unchanged. |
-| Hiding a catalog row disables an assigned instance | PostgreSQL catalog write -> runtime plan | The active assigned slug remains in the runtime plan after `available_in_catalog=false`. |
+| An unavailable guardrail keeps running for agents that hold it | PostgreSQL catalog write -> runtime plan | After `available=false` the assigned slug leaves the runtime plan unless the guardrail is mandatory. |
 | Agent creation persists the wrong selection | PostgreSQL create/seed/rollback flow | Selected, empty, duplicate, unknown, hidden, and seeding-failure cases are verified against real agent and junction rows. |
 | UI assignment emits a row before persistence is known | Vue parent assignment flow | A successful assignment refreshes and emits the returned snapshot; a refresh failure emits no catalog row and surfaces the error. |
 | UI re-saves an unblurred draft during an in-flight save | Vue detail-panel save queue | A draft edit alone does not replay a PATCH; only a second explicit persist request queues the latest draft. |

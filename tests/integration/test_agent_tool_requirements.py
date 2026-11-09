@@ -788,7 +788,7 @@ async def test_requirement_edits_serialize_new_indirect_consumer_before_dependen
 
 async def test_deleted_indirect_playbook_releases_tools_and_seed_restoration_converges(state):
     db, root, _ = state
-    planning = await db.get_db_skill(name="planning", include_disabled=True)
+    planning = await db.get_db_skill(name="planning", include_unavailable=True)
     assert planning is not None
     try:
         await db.update_db_skill(planning["id"], required_tools=[*planning["required_tools"], "search_web"])
@@ -846,7 +846,7 @@ async def test_partial_resource_edit_does_not_relock_preserved_tool_graph_after_
     db, root, _ = state
     skill = await db.create_db_skill(name=root, description="partial edit", body="", created_by_user_id=None)
     await db.assign_tool_to_agent(root, await tool_id(db, "planning"))
-    planning = await db.get_db_skill(name="planning", include_disabled=True)
+    planning = await db.get_db_skill(name="planning", include_unavailable=True)
     locked, partial_ready = asyncio.Event(), asyncio.Event()
     real_locker = catalog.lock_catalog_resource_assignments
     real_update = db.update_agent_configuration_in_session

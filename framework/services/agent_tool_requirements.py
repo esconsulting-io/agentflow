@@ -241,7 +241,7 @@ async def get_agent_tool_requirements(
                 UNION ALL
                 SELECT a.id, 'skill', s.name, 'Selected skill', 'skill', s.name
                 FROM targets a JOIN agent_skills r ON r.agent_id = a.id AND r.is_active = true
-                JOIN skills s ON s.id = r.skill_id AND s.is_active = true AND s.enabled = true
+                JOIN skills s ON s.id = r.skill_id AND s.is_active = true AND s.available = true
                 UNION ALL
                 SELECT a.id, 'artifact', artifact.name, 'Selected artifact', 'artifact', artifact.name
                 FROM targets a JOIN agent_artifacts r ON r.agent_id = a.id AND r.is_active = true

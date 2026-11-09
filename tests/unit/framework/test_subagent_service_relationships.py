@@ -1129,11 +1129,11 @@ async def test_update_sub_agent_syncs_skill_and_artifact_assignment_rows(fake_da
 
 
 @pytest.mark.asyncio
-async def test_validate_guardrail_ids_uses_one_catalog_read_and_retains_active_hidden_assignments() -> None:
+async def test_validate_guardrail_ids_uses_one_catalog_read_and_retains_active_unavailable_assignments() -> None:
     db = AsyncMock()
     db.list_active_db_guardrails.return_value = [
-        {"slug": "pii_detection", "id": "uuid-pii", "enabled": True, "available_in_catalog": True},
-        {"slug": "roost_open_safety", "id": "uuid-roost", "enabled": True, "available_in_catalog": False},
+        {"slug": "pii_detection", "id": "uuid-pii", "available": True},
+        {"slug": "roost_open_safety", "id": "uuid-roost", "available": False},
     ]
     db.get_guardrails.return_value = ["roost_open_safety"]
 
@@ -1149,14 +1149,14 @@ async def test_validate_guardrail_ids_uses_one_catalog_read_and_retains_active_h
 
 
 @pytest.mark.asyncio
-async def test_validate_guardrail_ids_rejects_new_hidden_assignments() -> None:
+async def test_validate_guardrail_ids_rejects_new_unavailable_assignments() -> None:
     db = AsyncMock()
     db.list_active_db_guardrails.return_value = [
-        {"slug": "roost_open_safety", "id": "uuid-roost", "enabled": True, "available_in_catalog": False},
+        {"slug": "roost_open_safety", "id": "uuid-roost", "available": False},
     ]
     db.get_guardrails.return_value = []
 
-    with pytest.raises(ValueError, match="unavailable in the catalog"):
+    with pytest.raises(ValueError, match="is unavailable"):
         await subagent_service.validate_guardrail_ids(
             db,
             ["roost_open_safety"],

@@ -186,7 +186,7 @@ def validate_skill_required_artifacts(value: object) -> list[str]:
     Format-only, like ``validate_skill_required_tools``: artifact types are
     per-tenant rows, so existence is enforced where it matters. The runtime
     resource graph omits the skill for a run in which one of its artifact types
-    is missing, paused or policy-disabled.
+    is missing, unavailable or excluded by the caller's runtime policy.
     """
     if not isinstance(value, list):
         raise ValueError("Field 'required_artifacts' must be a list")
@@ -201,7 +201,7 @@ def validate_required_skill_names(value: object, *, max_count: int | None) -> li
 
     Skills are per-tenant rows, so existence is enforced where it matters: the
     runtime resource graph omits a resource whose required skill is missing,
-    paused or policy-disabled.
+    unavailable or excluded by the caller's runtime policy.
     """
     return _validate_unique_names(
         value,

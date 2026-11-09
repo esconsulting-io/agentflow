@@ -36,10 +36,10 @@ async def test_skill_lookup_is_indexed_name_first_and_preserves_disabled_visibil
         finally:
             event.remove(db.engine.sync_engine, "after_cursor_execute", query)
         async with db.async_session_factory() as session:
-            await session.execute(text("UPDATE skills SET enabled=false WHERE id=:id"), {"id": ids[1]})
+            await session.execute(text("UPDATE skills SET available=false WHERE id=:id"), {"id": ids[1]})
             await session.commit()
         assert (await get_skill(db, str(ids[0]))).id == str(ids[0])
-        assert (await get_skill(db, str(ids[0]), include_disabled=True)).id == str(ids[1])
+        assert (await get_skill(db, str(ids[0]), include_unavailable=True)).id == str(ids[1])
         assert await get_skill(db, str(ids[0]).upper()) is None  # ID matching remains canonical/case-sensitive.
         assert await get_skill(db, str(uuid4())) is None
         assert await get_skill(db, "not-a-uuid-or-skill") is None

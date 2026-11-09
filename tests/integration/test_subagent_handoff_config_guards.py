@@ -168,7 +168,7 @@ async def _catalog_skill_and_artifact(db, suffix: str) -> tuple[str, str]:
                 id=skill_id,
                 name=f"handoff_skill_{suffix}",
                 description="Handoff round-trip skill probe",
-                enabled=True,
+                available=True,
                 is_active=True,
             )
         )
@@ -186,15 +186,15 @@ async def _catalog_skill_and_artifact(db, suffix: str) -> tuple[str, str]:
     return str(skill_id), str(artifact_id)
 
 
-async def _set_catalog_enabled(db, *, skill_id: str, artifact_id: str, enabled: bool) -> None:
+async def _set_catalog_available(db, *, skill_id: str, artifact_id: str, available: bool) -> None:
     async with db.async_session_factory() as session:
         await session.execute(
-            text("UPDATE skills SET enabled = :enabled WHERE id = CAST(:id AS uuid)"),
-            {"enabled": enabled, "id": skill_id},
+            text("UPDATE skills SET available = :available WHERE id = CAST(:id AS uuid)"),
+            {"available": available, "id": skill_id},
         )
         await session.execute(
             text("UPDATE artifacts SET available = :available WHERE id = CAST(:id AS uuid)"),
-            {"available": enabled, "id": artifact_id},
+            {"available": available, "id": artifact_id},
         )
         await session.commit()
 
@@ -264,11 +264,11 @@ async def test_disabled_skill_and_artifact_round_trip_through_subagent_update(pr
             )
             await session.commit()
 
-        # Hydrate the sub-agent with a skill and an artifact while both are enabled.
+        # Hydrate the sub-agent with a skill and an artifact while both are available.
         await db.update_agent_configuration(child_id, {}, skill_ids=[skill_id], artifact_ids=[artifact_id])
 
         # Admin disables the catalog rows while they remain assigned.
-        await _set_catalog_enabled(db, skill_id=skill_id, artifact_id=artifact_id, enabled=False)
+        await _set_catalog_available(db, skill_id=skill_id, artifact_id=artifact_id, available=False)
 
         # The SPA re-submits the exact hydrated snapshot; the round-trip must succeed.
         await SubAgentService.update_sub_agent(
@@ -461,7 +461,7 @@ async def test_disabled_catalog_ids_validate_for_management_config_route() -> No
     skill_id, artifact_id = await _catalog_skill_and_artifact(db, suffix)
 
     try:
-        await _set_catalog_enabled(db, skill_id=skill_id, artifact_id=artifact_id, enabled=False)
+        await _set_catalog_available(db, skill_id=skill_id, artifact_id=artifact_id, available=False)
 
         assert await validate_skill_ids(db, [skill_id]) == [skill_id]
         with pytest.raises(ValueError, match="unavailable"):
@@ -521,7 +521,7 @@ async def test_management_config_round_trip_persists_disabled_assignments(
             skill_ids=[skill_id],
             artifact_ids=[artifact_id],
         )
-        await _set_catalog_enabled(db, skill_id=skill_id, artifact_id=artifact_id, enabled=False)
+        await _set_catalog_available(db, skill_id=skill_id, artifact_id=artifact_id, available=False)
 
         await management._apply_agent_config_updates(
             agent_id,

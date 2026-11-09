@@ -55,9 +55,12 @@ _PROJECTIONS = {
     "k.owner_scope_id) AS value "
     "FROM knowledge_bases k WHERE k.id IN (SELECT a.knowledge_base_id FROM agent_knowledge_bases a "
     "JOIN reachable r ON r.id=a.agent_id WHERE a.is_active)",
-    # Guardrail assignments contain the runtime instance; the catalog is not consulted at execution.
+    # Guardrail assignments contain the runtime instance; the catalog contributes only whether the guardrail is
+    # available, which decides whether a non-mandatory instance runs.
     "guardrails": "SELECT to_jsonb(g) - ARRAY['created_at','updated_at','created_by_user_id','updated_by_user_id',"
-    "'assignment_source'] AS value FROM agent_guardrails g JOIN reachable r ON r.id=g.agent_id WHERE g.is_active",
+    "'assignment_source'] || jsonb_build_object('available',COALESCE(c.available,false)) AS value "
+    "FROM agent_guardrails g JOIN reachable r ON r.id=g.agent_id "
+    "LEFT JOIN guardrails c ON c.slug=g.guardrail_slug WHERE g.is_active",
     "prompt_configs": "SELECT to_jsonb(p) - ARRAY['created_at','updated_at','created_by_user_id','id',"
     "'configuration_source'] AS value FROM (SELECT DISTINCT ON (c.agent_id) c.* FROM prompt_configs c "
     "JOIN reachable r ON r.id=c.agent_id WHERE c.user_id IS NULL OR c.user_id=:user_id "
