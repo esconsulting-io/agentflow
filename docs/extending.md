@@ -125,7 +125,7 @@ Three facets, one declaration:
 - **Teaching prompt** — use a sibling `PROMPT.md` for longer instructions, or the summarizer docstring for short guidance. The `available_artifacts` catalog block renders these for the selected artifact types.
 - **Function body** — the summarizer. Called by the streaming middleware and context writer to produce compact dict previews: a non-empty `title` (the chip), facts about the content, and a `preview` key holding a short verbatim excerpt when the artifact has previewable content. On replay the model sees `{"summary": {...}, "preview": ...}`; above 8 KiB the whole dict is replaced by a title-only stub, so keep the excerpt small.
 
-The framework wires the rest: the streaming middleware auto-parses the new XML tag, the `/api/v1/artifacts/types` endpoint reflects the new type, the agent's system prompt gets the artifact catalog, and `inspect_agent MainAgent` lists the artifact.
+The framework wires the rest: the streaming middleware auto-parses the new XML tag, `GET /api/v1/artifact-types` reflects the new type, the agent's system prompt gets the artifact catalog, and `inspect_agent MainAgent` lists the artifact.
 
 Presentation is agent-owned. `display_mode` selects inline versus panel rendering only after an agent emits an artifact reference, while `auto_open` controls when that presented surface may open. Neither setting presents tool output. A tool that creates or updates durable artifacts returns ordinary JSON with every exact ID it wants the receiving agent to consider, for example `{"artifact_ids": ["art_xxx"]}`; the agent may inspect those artifacts and chooses which references to include in its response.
 
@@ -891,8 +891,9 @@ assignments remain executable and are automatically carried through replacement
 updates that contain only the visible selections. A hidden name cannot be newly
 assigned through tool or artifact configuration endpoints; direct catalog reads
 and mutations treat it as absent. Runtime registries, execution schemas, and
-artifact parsing remain inclusive, and `/api/v1/artifacts/types` continues returning unavailable,
-archived, or catalog-hidden types needed to render historical content.
+artifact parsing remain inclusive. `GET /api/v1/artifact-types?include_unavailable=true` returns paused types to
+every caller, and `include_archived=true` adds deleted types (`archived: true`, one per name) so saved
+artifacts still render; catalog-hidden types are not returned.
 
 Policy ids use stable lowercase dot/dash identifiers. Re-registering the exact
 same id and sets is idempotent; reusing an id with different sets fails startup.

@@ -1,0 +1,513 @@
+"""Artifact type endpoint contracts through real HTTP and PostgreSQL writes.
+
+Covers the catalog wire shape (summary and detail), UUID path ids with ``?name=`` lookup, authorize-before-load,
+``agent_ids`` on create (including rollback), system-type availability-only edits, custom-type PATCH and DELETE,
+paused types (readable to every caller, not newly assignable), idempotent agent assignment, ``from-draft`` as a
+collection action, and the ``ApiError`` body.
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+import os
+from uuid import uuid4
+
+from httpx import ASGITransport, AsyncClient
+import pytest
+from sqlalchemy import text
+
+from app.asgi import app
+from app.middleware.auth0_middleware import get_current_user
+from framework.database.connection import close_database, get_database, set_current_tenant
+from framework.models.agent_models import AgentConfig
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+
+pytestmark = [pytest.mark.integration, pytest.mark.database]
+
+_SUMMARY_FIELDS = {
+    "id",
+    "name",
+    "description",
+    "source",
+    "available",
+    "editable",
+    "default_for_new_agent",
+    "agents",
+    "created_at",
+    "updated_at",
+    "owner_scope",
+    "archived",
+    "label",
+    "inline_title",
+    "icon",
+    "default_status",
+    "in_progress_status",
+    "actions",
+    "action_names",
+    "action_metadata",
+    "state_actions",
+    "event_actions",
+    "backend_actions",
+    "requires_review",
+    "review_resolves_on",
+    "supports_streaming",
+    "display_mode",
+    "auto_open",
+    "stream_progress",
+    "stream_result",
+    "summarizer_name",
+    "has_custom_renderer",
+    "render_spec",
+    "example_content",
+    "mdx_source",
+    "example_data",
+    "required_tools",
+    "required_skills",
+    "llm_authored",
+}
+_DETAIL_FIELDS = _SUMMARY_FIELDS | {"body"}
+_ADMIN_DENIAL = {
+    "code": "permission_denied",
+    "message": "Tenant admin permission required for artifact type changes.",
+    "details": None,
+}
+
+
+def _principal(subject: str):
+    return authenticated_principal_fixture(
+        user_id=canonical_test_user_id(subject),
+        email=f"{subject.split('|')[-1]}@example.com",
+        tenant_name=os.environ["TENANT"],
+        principal_type="user",
+        token_scopes=[],
+        raw_token=None,
+    )
+
+
+# The development bypass principal is the tenant admin; any other user is not. Built per test so
+# collection never reads TENANT, which the session database sets after collection-time imports.
+def _admin():
+    return _principal("dev|local-dev-user")
+
+
+def _member():
+    return _principal("auth0|artifact-types-member")
+
+
+def _act_as(principal) -> None:
+    app.dependency_overrides[get_current_user] = lambda: principal
+
+
+@pytest.fixture
+async def client() -> AsyncIterator[AsyncClient]:
+    set_current_tenant(os.environ["TENANT"])
+    await close_database()
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http_client:
+            yield http_client
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+        await close_database()
+        set_current_tenant(None)
+
+
+async def _create_agent() -> tuple[str, str]:
+    """A user agent with a UUID id, as the API creates them; returns ``(id, name)``."""
+    agent_id, name = str(uuid4()), f"ArtifactTypeContract{uuid4().hex}"
+    await (await get_database()).create_agent(
+        AgentConfig(id=agent_id, name=name, description="Artifact type contract agent", is_system_agent=False)
+    )
+    return agent_id, name
+
+
+async def _delete_agent(agent_id: str) -> None:
+    async with (await get_database()).async_session_factory() as session:
+        await session.execute(text("DELETE FROM agents WHERE id = :id"), {"id": agent_id})
+        await session.commit()
+
+
+@pytest.fixture
+async def agent(client: AsyncClient) -> AsyncIterator[tuple[str, str]]:
+    agent_id, name = await _create_agent()
+    try:
+        yield agent_id, name
+    finally:
+        await _delete_agent(agent_id)
+
+
+async def _purge(artifact_type_id: str) -> None:
+    async with (await get_database()).async_session_factory() as session:
+        await session.execute(text("DELETE FROM artifacts WHERE id = CAST(:id AS uuid)"), {"id": artifact_type_id})
+        await session.commit()
+
+
+async def _create(client: AsyncClient, **fields) -> dict:
+    created = await client.post(
+        "/api/v1/artifact-types",
+        json={
+            "name": f"contract_{uuid4().hex[:12]}",
+            "description": "Contract type.",
+            "label": "Contract",
+            "body": "Emit <contract>...</contract>.",
+            **fields,
+        },
+    )
+    assert created.status_code == 201, created.text
+    return created.json()
+
+
+async def _id_by_name(client: AsyncClient, name: str) -> str:
+    listed = await client.get("/api/v1/artifact-types", params={"name": name, "include_unavailable": "true"})
+    assert listed.status_code == 200, listed.text
+    [row] = listed.json()
+    return row["id"]
+
+
+@pytest.mark.asyncio
+async def test_custom_type_round_trips_through_the_catalog_wire_shape(client: AsyncClient) -> None:
+    _act_as(_admin())
+    created = await _create(client)
+    try:
+        assert set(created) == _DETAIL_FIELDS
+        assert (created["source"], created["editable"], created["available"], created["agents"]) == (
+            "custom",
+            True,
+            True,
+            [],
+        )
+        assert created["body"] == "Emit <contract>...</contract>."
+
+        listed = await client.get("/api/v1/artifact-types")
+        assert listed.status_code == 200, listed.text
+        [row] = [item for item in listed.json() if item["id"] == created["id"]]
+        assert set(row) == _SUMMARY_FIELDS
+        assert await _id_by_name(client, created["name"]) == created["id"]
+
+        detail = await client.get(f"/api/v1/artifact-types/{created['id']}")
+        assert detail.status_code == 200, detail.text
+        assert detail.json() == created
+
+        # Artifact type ids are UUIDs; a name is not an id.
+        by_name = await client.get(f"/api/v1/artifact-types/{created['name']}")
+        assert by_name.status_code == 422, by_name.text
+
+        invalid = await client.post(
+            "/api/v1/artifact-types",
+            json={
+                "name": f"invalid_{uuid4().hex[:12]}",
+                "description": "Bad review metadata.",
+                "label": "Invalid",
+                "body": "Emit it.",
+                "requires_review": True,
+            },
+        )
+        assert (invalid.status_code, invalid.json()["code"]) == (422, "artifact_type_invalid")
+    finally:
+        await _purge(created["id"])
+
+
+@pytest.mark.asyncio
+async def test_non_admins_are_forbidden_before_types_or_agents_are_loaded(
+    client: AsyncClient, agent: tuple[str, str]
+) -> None:
+    """A non-admin gets the same 403 body for existing and missing types and agents, so it learns nothing."""
+    agent_id, _name = agent
+    _act_as(_admin())
+    created = await _create(client)
+    missing_type, missing_agent = str(uuid4()), str(uuid4())
+    try:
+        _act_as(_member())
+        requests: list[tuple[str, str, dict | None]] = [
+            ("POST", "/api/v1/artifact-types/from-draft", {"draft_id": str(uuid4())}),
+        ]
+        for target in (created["id"], missing_type):
+            requests += [
+                ("PATCH", f"/api/v1/artifact-types/{target}", {"description": "Changed."}),
+                ("PATCH", f"/api/v1/artifact-types/{target}", {"available": False}),
+                ("DELETE", f"/api/v1/artifact-types/{target}", None),
+            ]
+            for target_agent in (agent_id, missing_agent):
+                requests += [
+                    ("PUT", f"/api/v1/agents/{target_agent}/artifact-types/{target}", None),
+                    ("DELETE", f"/api/v1/agents/{target_agent}/artifact-types/{target}", None),
+                ]
+        for method, url, body in requests:
+            response = await client.request(method, url, json=body)
+            assert (response.status_code, response.json()) == (403, _ADMIN_DENIAL), (method, url)
+
+        stored = await (await get_database()).get_db_artifact(id=created["id"], include_unavailable=True)
+        assert stored is not None
+        assert (stored["description"], stored["available"]) == ("Contract type.", True)
+        assert await (await get_database()).get_artifacts(agent_id) == []
+
+        readable = await client.get(f"/api/v1/artifact-types/{created['id']}")
+        assert readable.status_code == 200, readable.text
+        assert readable.json()["editable"] is False
+    finally:
+        await _purge(created["id"])
+
+
+@pytest.mark.asyncio
+async def test_missing_resources_return_the_api_error_body(client: AsyncClient, agent: tuple[str, str]) -> None:
+    agent_id, _name = agent
+    _act_as(_admin())
+    missing_type, missing_agent = str(uuid4()), str(uuid4())
+    for method, url in [
+        ("GET", f"/api/v1/artifact-types/{missing_type}"),
+        ("PATCH", f"/api/v1/artifact-types/{missing_type}"),
+        ("DELETE", f"/api/v1/artifact-types/{missing_type}"),
+        ("PUT", f"/api/v1/agents/{agent_id}/artifact-types/{missing_type}"),
+        ("DELETE", f"/api/v1/agents/{agent_id}/artifact-types/{missing_type}"),
+    ]:
+        response = await client.request(method, url, json={"available": True} if method == "PATCH" else None)
+        assert (response.status_code, response.json()) == (
+            404,
+            {
+                "code": "artifact_type_not_found",
+                "message": f"Artifact type '{missing_type}' not found.",
+                "details": {"artifact_type_id": missing_type},
+            },
+        ), (method, url)
+    unknown_agent = await client.get(f"/api/v1/agents/{missing_agent}/artifact-types")
+    assert (unknown_agent.status_code, unknown_agent.json()["code"]) == (404, "agent_not_found")
+    missing_draft = str(uuid4())
+    draft = await client.post("/api/v1/artifact-types/from-draft", json={"draft_id": missing_draft})
+    assert (draft.status_code, draft.json()) == (
+        404,
+        {
+            "code": "artifact_type_draft_not_found",
+            "message": "Custom artifact draft not found.",
+            "details": {"draft_id": missing_draft},
+        },
+    )
+
+
+@pytest.mark.asyncio
+async def test_create_assigns_agent_ids_atomically(client: AsyncClient, agent: tuple[str, str]) -> None:
+    agent_id, agent_name = agent
+    db = await get_database()
+    _act_as(_admin())
+    rolled_back_name = f"rollback_{uuid4().hex[:12]}"
+    missing_agent = str(uuid4())
+    rejected = await client.post(
+        "/api/v1/artifact-types",
+        json={
+            "name": rolled_back_name,
+            "description": "Never saved.",
+            "label": "Never",
+            "body": "Never saved.",
+            "agent_ids": [agent_id, missing_agent],
+        },
+    )
+    assert (rejected.status_code, rejected.json()) == (
+        404,
+        {
+            "code": "agent_not_found",
+            "message": f"Agents not found: {missing_agent}.",
+            "details": {"agent_ids": [missing_agent]},
+        },
+    )
+    async with db.async_session_factory() as session:
+        assert (
+            await session.scalar(text("SELECT count(*) FROM artifacts WHERE name = :name"), {"name": rolled_back_name})
+        ) == 0
+    assert await db.get_artifacts(agent_id) == []
+
+    created = await _create(client, agent_ids=[agent_id])
+    try:
+        assert created["agents"] == [{"id": agent_id, "name": agent_name}]
+        assert await db.get_artifacts(agent_id) == [created["id"]]
+        assigned = await client.get(f"/api/v1/agents/{agent_id}/artifact-types")
+        assert assigned.status_code == 200, assigned.text
+        assert [(row["id"], set(row)) for row in assigned.json()] == [(created["id"], _SUMMARY_FIELDS)]
+
+        duplicate = await client.post(
+            "/api/v1/artifact-types",
+            json={"name": created["name"], "description": "Same.", "label": "Same", "body": "Same."},
+        )
+        assert (duplicate.status_code, duplicate.json()["code"]) == (409, "artifact_type_name_taken")
+        repeated_agent = await client.post(
+            "/api/v1/artifact-types",
+            json={
+                "name": f"repeat_{uuid4().hex[:12]}",
+                "description": "Repeated.",
+                "label": "Repeated",
+                "body": "Repeated.",
+                "agent_ids": [agent_id, agent_id],
+            },
+        )
+        assert repeated_agent.status_code == 422, repeated_agent.text
+    finally:
+        await _purge(created["id"])
+
+
+@pytest.mark.asyncio
+async def test_agent_assignment_is_idempotent(client: AsyncClient, agent: tuple[str, str]) -> None:
+    agent_id, agent_name = agent
+    db = await get_database()
+    _act_as(_admin())
+    created = await _create(client)
+    path = f"/api/v1/agents/{agent_id}/artifact-types/{created['id']}"
+    try:
+        never_assigned = await client.delete(path)
+        assert (never_assigned.status_code, never_assigned.content) == (204, b"")
+
+        for _ in range(2):
+            assigned = await client.put(path)
+            assert assigned.status_code == 200, assigned.text
+            assert set(assigned.json()) == _SUMMARY_FIELDS
+            assert (assigned.json()["id"], assigned.json()["agents"]) == (
+                created["id"],
+                [{"id": agent_id, "name": agent_name}],
+            )
+        assert await db.get_artifacts(agent_id) == [created["id"]]
+
+        for _ in range(2):
+            removed = await client.delete(path)
+            assert (removed.status_code, removed.content) == (204, b"")
+        assert await db.get_artifacts(agent_id) == []
+        assert (await client.get(f"/api/v1/agents/{agent_id}/artifact-types")).json() == []
+    finally:
+        await _purge(created["id"])
+
+
+@pytest.mark.asyncio
+async def test_paused_types_stay_readable_and_assigned_but_cannot_be_newly_assigned(
+    client: AsyncClient, agent: tuple[str, str]
+) -> None:
+    agent_id, _name = agent
+    _act_as(_admin())
+    created = await _create(client, agent_ids=[agent_id])
+    other_agent, _other_name = await _create_agent()
+    try:
+        paused = await client.patch(f"/api/v1/artifact-types/{created['id']}", json={"available": False})
+        assert paused.status_code == 200, paused.text
+        assert paused.json()["available"] is False
+
+        assert created["id"] not in [row["id"] for row in (await client.get("/api/v1/artifact-types")).json()]
+        assert (await client.get(f"/api/v1/agents/{agent_id}/artifact-types")).json() == []
+        retained = await client.get(f"/api/v1/agents/{agent_id}/artifact-types", params={"include_unavailable": "true"})
+        assert [(row["id"], row["available"]) for row in retained.json()] == [(created["id"], False)]
+
+        blocked = await client.put(f"/api/v1/agents/{other_agent}/artifact-types/{created['id']}")
+        assert (blocked.status_code, blocked.json()["code"]) == (409, "artifact_type_unavailable")
+        assert await (await get_database()).get_artifacts(other_agent) == []
+
+        # Saved artifacts of a paused type still render, so every caller can read it.
+        _act_as(_member())
+        member_rows = await client.get(
+            "/api/v1/artifact-types", params={"name": created["name"], "include_unavailable": "true"}
+        )
+        assert [row["available"] for row in member_rows.json()] == [False]
+        member_detail = await client.get(f"/api/v1/artifact-types/{created['id']}")
+        assert (member_detail.status_code, member_detail.json()["available"]) == (200, False)
+    finally:
+        await _delete_agent(other_agent)
+        await _purge(created["id"])
+
+
+@pytest.mark.asyncio
+async def test_system_types_accept_only_availability_changes(client: AsyncClient) -> None:
+    _act_as(_admin())
+    type_id = await _id_by_name(client, "report")
+    before = await (await get_database()).get_db_artifact(id=type_id, include_unavailable=True)
+    assert before is not None
+    try:
+        for change in ({"description": "Rewritten."}, {"available": False, "label": "Rewritten"}):
+            rejected = await client.patch(f"/api/v1/artifact-types/{type_id}", json=change)
+            assert (rejected.status_code, rejected.json()) == (
+                409,
+                {
+                    "code": "artifact_type_not_editable",
+                    "message": "Artifact type 'report' is a system artifact type; only its availability can change.",
+                    "details": None,
+                },
+            )
+        undeletable = await client.delete(f"/api/v1/artifact-types/{type_id}")
+        assert (undeletable.status_code, undeletable.json()["code"]) == (409, "artifact_type_not_editable")
+        assert await (await get_database()).get_db_artifact(id=type_id, include_unavailable=True) == before
+
+        paused = await client.patch(f"/api/v1/artifact-types/{type_id}", json={"available": False})
+        assert paused.status_code == 200, paused.text
+        assert (paused.json()["available"], paused.json()["source"], paused.json()["editable"]) == (
+            False,
+            "system",
+            False,
+        )
+    finally:
+        restored = await client.patch(f"/api/v1/artifact-types/{type_id}", json={"available": True})
+        assert restored.status_code == 200, restored.text
+
+
+@pytest.mark.asyncio
+async def test_custom_type_patch_updates_definition_and_availability_then_delete_returns_204(
+    client: AsyncClient,
+) -> None:
+    _act_as(_admin())
+    created = await _create(client)
+    try:
+        empty = await client.patch(f"/api/v1/artifact-types/{created['id']}", json={})
+        assert empty.status_code == 422, empty.text
+        updated = await client.patch(
+            f"/api/v1/artifact-types/{created['id']}",
+            json={"label": "Renamed", "body": "Emit <renamed/>.", "available": False},
+        )
+        assert updated.status_code == 200, updated.text
+        assert (updated.json()["label"], updated.json()["body"], updated.json()["available"]) == (
+            "Renamed",
+            "Emit <renamed/>.",
+            False,
+        )
+
+        removed = await client.delete(f"/api/v1/artifact-types/{created['id']}")
+        assert (removed.status_code, removed.content) == (204, b"")
+        gone = await client.get(f"/api/v1/artifact-types/{created['id']}")
+        assert (gone.status_code, gone.json()["code"]) == (404, "artifact_type_not_found")
+        assert created["id"] not in [
+            row["id"]
+            for row in (await client.get("/api/v1/artifact-types", params={"include_unavailable": "true"})).json()
+        ]
+    finally:
+        await _purge(created["id"])
+
+
+@pytest.mark.asyncio
+async def test_deleted_types_are_listed_only_with_include_archived_and_stay_read_only(
+    client: AsyncClient, agent: tuple[str, str]
+) -> None:
+    """Saved artifacts of a deleted custom type keep rendering: the list returns it on request, nothing else does."""
+    agent_id, _name = agent
+    _act_as(_admin())
+    created = await _create(client)
+    try:
+        assert created["archived"] is False
+        removed = await client.delete(f"/api/v1/artifact-types/{created['id']}")
+        assert removed.status_code == 204, removed.text
+
+        params = {"name": created["name"], "include_unavailable": "true"}
+        assert (await client.get("/api/v1/artifact-types", params=params)).json() == []
+        _act_as(_member())
+        archived = await client.get("/api/v1/artifact-types", params={**params, "include_archived": "true"})
+        assert archived.status_code == 200, archived.text
+        [row] = archived.json()
+        assert set(row) == _SUMMARY_FIELDS
+        assert (row["id"], row["archived"], row["editable"], row["mdx_source"], row["label"]) == (
+            created["id"],
+            True,
+            False,
+            None,
+            "Contract",
+        )
+
+        _act_as(_admin())
+        for method, url, body in [
+            ("GET", f"/api/v1/artifact-types/{created['id']}", None),
+            ("PATCH", f"/api/v1/artifact-types/{created['id']}", {"available": False}),
+            ("DELETE", f"/api/v1/artifact-types/{created['id']}", None),
+            ("PUT", f"/api/v1/agents/{agent_id}/artifact-types/{created['id']}", None),
+        ]:
+            response = await client.request(method, url, json=body)
+            assert (response.status_code, response.json()["code"]) == (404, "artifact_type_not_found"), (method, url)
+        assert await (await get_database()).get_artifacts(agent_id) == []
+    finally:
+        await _purge(created["id"])

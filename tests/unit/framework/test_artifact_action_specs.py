@@ -21,7 +21,6 @@ from framework.artifacts import (
     StateAction,
     ToolAction,
     artifact,
-    get_all_schemas,
     get_artifact_tool_action_config,
     get_content_schema,
     get_event_action_triggers_follow_up,
@@ -545,58 +544,6 @@ def test_backend_actions_reject_duplicates() -> None:
         def summarize(content):
             """Fixture tag contract."""
             return {"x": 1}
-
-
-def test_get_all_schemas_aggregates_types_with_schemas():
-    type_name_a = "test_schema_a"
-    type_name_b = "test_schema_b"
-    type_name_c = "test_schema_c"
-
-    class ContentA(BaseModel):
-        a: str
-
-    class EventB(BaseModel):
-        b: int
-
-    class StateC(BaseModel):
-        c: bool = False
-
-    try:
-
-        @artifact(description="Test fixture artifact.", name=type_name_a, label="A", content_schema=ContentA)
-        def summarize_a(content):
-            """Fixture tag contract."""
-            return {}
-
-        @artifact(
-            description="Test fixture artifact.",
-            name=type_name_b,
-            label="B",
-            actions={"ev": EventAction(summary_schema=EventB)},
-        )
-        def summarize_b(content):
-            """Fixture tag contract."""
-            return {}
-
-        @artifact(description="Test fixture artifact.", name=type_name_c, label="C", state_schema=StateC)
-        def summarize_c(content):
-            """Fixture tag contract."""
-            return {}
-
-        schemas = get_all_schemas()
-        assert type_name_a in schemas
-        assert "content" in schemas[type_name_a]
-        assert schemas[type_name_a]["content"]["properties"]["a"]["type"] == "string"
-        assert type_name_b in schemas
-        assert "events" in schemas[type_name_b]
-        assert "ev" in schemas[type_name_b]["events"]
-        assert type_name_c in schemas
-        assert "state" in schemas[type_name_c]
-        assert schemas[type_name_c]["state"]["properties"]["c"]["type"] == "boolean"
-    finally:
-        _teardown(type_name_a)
-        _teardown(type_name_b)
-        _teardown(type_name_c)
 
 
 def test_requires_review_requires_resolving_action():

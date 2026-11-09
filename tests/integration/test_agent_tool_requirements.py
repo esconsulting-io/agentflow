@@ -414,30 +414,14 @@ async def test_skill_deletion_reconciles_all_owners_with_bounded_queries(state, 
 
 
 @pytest.mark.parametrize("inactive", [False, True], ids=["active-owner", "inactive-owner"])
-async def test_artifact_archive_restore_converges_shared_owners_and_rolls_back_missing_loader(
-    state, monkeypatch, inactive
-):
-    from fastapi import FastAPI
-    from httpx import ASGITransport, AsyncClient
-
-    from app.api_errors import ApiError, api_error_handler
-    from app.endpoints import artifact_types
-    from app.middleware.auth0_middleware import get_current_user
+async def test_artifact_archive_converges_shared_owners(state, inactive):
+    """Archiving (``DELETE /artifact-types/{id}``) releases a required tool only with its last owner."""
     from tests.fixtures.principals import authenticated_principal_fixture
 
     db, root, explicit = state
     principal = authenticated_principal_fixture(
         user_id="dev|local-dev-user", email="admin@example.com", tenant_name=os.environ["TENANT"]
     )
-    app = FastAPI()
-    app.add_exception_handler(ApiError, api_error_handler)
-    app.include_router(artifact_types.router, prefix="/api/v1")
-    app.dependency_overrides[get_current_user] = lambda: principal
-
-    async def database():
-        return db
-
-    monkeypatch.setattr(artifact_types, "get_database", database)
     artifact_id, other_id = uuid4(), uuid4()
     artifact_name, other_name = f"archive_{artifact_id.hex}", f"archive_{other_id.hex}"
     loader_id = await tool_id(db, "load_artifact_spec")
@@ -476,34 +460,8 @@ async def test_artifact_archive_restore_converges_shared_owners_and_rolls_back_m
             await require_active_agent_tools(db, root, ["load_artifact_spec"])
         with pytest.raises(ValueError, match="Artifact ids not found or inactive"):
             await db.assign_artifact(root, str(artifact_id))
-        assert (await db.restore_db_artifact(str(artifact_id)))["is_active"] is True
-        assert (await assignments(db, root))["load_artifact_spec"].config[REQUIREMENT_CONFIG_KEY] is True
-        await require_active_agent_tools(db, root, ["load_artifact_spec"])
-        assert await db.archive_db_artifact(str(artifact_id), artifact_name) is True
-        async with db.async_session_factory() as session:
-            await session.execute(
-                text("UPDATE tools SET is_active=false WHERE id=CAST(:id AS uuid)"), {"id": loader_id}
-            )
-            await session.commit()
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-            response = await client.post(f"/api/v1/artifact-types/{artifact_id}/restore")
-        assert response.status_code == 409
-        assert response.json() == {
-            "code": "required_tool_conflict",
-            "message": "Required tools are missing or disabled: load_artifact_spec",
-            "details": None,
-        }
-        async with db.async_session_factory() as session:
-            assert (
-                await session.scalar(
-                    text("SELECT is_active FROM artifacts WHERE id=CAST(:id AS uuid)"), {"id": str(artifact_id)}
-                )
-                is False
-            )
-        assert "load_artifact_spec" not in await assignments(db, root)
     finally:
         async with db.async_session_factory() as session:
-            await session.execute(text("UPDATE tools SET is_active=true WHERE id=CAST(:id AS uuid)"), {"id": loader_id})
             await session.execute(
                 text("DELETE FROM artifacts WHERE id=ANY(CAST(:ids AS uuid[]))"),
                 {"ids": [str(artifact_id), str(other_id)]},
@@ -640,7 +598,7 @@ async def test_catalog_pause_preserves_choices_and_releases_only_last_managed_ow
     toggle = (
         (lambda resource_id, available: db.update_db_skill(resource_id, available=available))
         if kind == "skill"
-        else db.set_db_artifact_available
+        else (lambda resource_id, available: db.update_db_artifact(resource_id, "", None, available=available))
     )
     assign = db.assign_skill if kind == "skill" else db.assign_artifact
     get = db.get_skills if kind == "skill" else db.get_artifacts

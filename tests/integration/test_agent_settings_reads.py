@@ -37,6 +37,13 @@ async def _agent_skills(agent_id, user):
         return await skills._list_agent_skills(agent, user, False, session)
 
 
+async def _agent_artifact_types(agent_id, user):
+    """The ``GET /agents/{agent_id}/artifact-types`` read path: one session for the agent and its types."""
+    async with agent_metadata_read_session(await get_database(), agent_id=agent_id) as session:
+        agent = await load_assignment_agent(agent_id, user, session=session)
+        return await artifact_types._list_agent_artifact_types(agent, user, False, session)
+
+
 @pytest.fixture
 async def settings_rows(processing_tenant, size):
     """Own generated IDs before setup writes, including when setup or assertions fail."""
@@ -115,7 +122,7 @@ async def test_settings_reads_are_independent_of_execution_graph(settings_rows, 
         raise AssertionError("A settings read constructed an execution graph")
 
     monkeypatch.setattr(AgentFactory, "create_from_db", forbidden)
-    for module in (artifact_types, knowledge_bases_catalog, agent_guardrails, prompts, management):
+    for module in (knowledge_bases_catalog, agent_guardrails, prompts, management):
         monkeypatch.setattr(module, "get_agent_by_id", forbidden)
     engine = db.engine.sync_engine
     sql, leases = [], []
@@ -168,8 +175,8 @@ async def test_settings_reads_are_independent_of_execution_graph(settings_rows, 
                 gated = await management.get_agent_info(id=ids[0], current_user=user)
                 assert gated.sub_agent_count == size - 2
 
-        artifacts = await measure(lambda: artifact_types.get_agent_artifacts(id=ids[0], current_user=user), 5, 1)
-        assert {item["id"] for item in artifacts} == {str(id) for id in resource_ids}
+        artifacts = await measure(lambda: _agent_artifact_types(ids[0], user), 5, 1)
+        assert {item.id for item in artifacts} == {str(id) for id in resource_ids}
         assigned_skills = await measure(lambda: _agent_skills(ids[0], user), 5, 1)
         assert {item.id for item in assigned_skills} == {str(id) for id in resource_ids}
         kbs = await measure(

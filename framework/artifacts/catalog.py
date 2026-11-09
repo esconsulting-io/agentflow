@@ -189,38 +189,6 @@ async def list_artifacts(
     return catalog
 
 
-async def list_artifact_summaries(
-    *, db, include_unavailable: bool = False, session: AsyncSession | None = None
-) -> list[dict[str, Any]]:
-    """Settings rows without teaching prompts, renderer source, or example payloads.
-
-    Applies the same catalog-ownership read policy as ``list_artifacts``: rows
-    whose owner is unresolved or outside the caller's selected scope are
-    omitted, and each row carries its resolved ``owner_scope``.
-    """
-    async with session_scope(db, session) as scoped:
-        result = await scoped.execute(
-            sa_text("""
-                SELECT id::text AS id, name, description, label, icon,
-                       default_status, in_progress_status, actions, requires_review,
-                       review_resolves_on, supports_streaming,
-                       display_mode, available, created_by_user_id, created_at, updated_at,
-                       (render_spec IS NOT NULL OR COALESCE(mdx_source <> '', false)) AS has_custom_renderer
-                FROM artifacts
-                WHERE is_active = true AND (:include_unavailable OR available = true)
-                ORDER BY name
-            """),
-            {"include_unavailable": include_unavailable},
-        )
-        rows = [dict(row) for row in result.mappings()]
-        owners = await catalog_owners(scoped, "artifact_type", [row["id"] for row in rows])
-    return [
-        {**row, "owner_scope": owners[row["id"]]}
-        for row in rows
-        if row["id"] in owners and can_read_catalog_owner(owners[row["id"]])
-    ]
-
-
 async def get_artifact_labels(db, names: list[str]) -> dict[str, str]:
     """Saved-instance fallback labels, including inactive/unavailable definitions visible in the current scope.
 

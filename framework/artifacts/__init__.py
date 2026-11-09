@@ -42,7 +42,6 @@ from framework.artifacts.specs import (
     artifact_tool_action_config_for_completed_state as artifact_tool_action_config_for_completed_state,
     artifact_tool_action_configs_for_type as artifact_tool_action_configs_for_type,
     artifact_tool_action_managed_state_keys as artifact_tool_action_managed_state_keys,
-    get_all_schemas as get_all_schemas,
     get_artifact_tool_action_config as get_artifact_tool_action_config,
     get_content_edit_action as get_content_edit_action,
     get_content_schema as get_content_schema,

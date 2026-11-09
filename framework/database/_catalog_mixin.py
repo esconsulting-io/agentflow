@@ -329,7 +329,9 @@ class _ContentCatalogMixin:
                     )
 
                 if agent_ids:
-                    await self._assign_skill_to_active_agents_in_session(session, skill_id=id, agent_ids=agent_ids)
+                    await self.lock_active_agents_in_session(session, agent_ids)
+                    for agent_id in agent_ids:
+                        await self.assign_skill(agent_id, id, session=session)
                 await sync_agents_for_tool_skill(self, name, session=session)
                 await session.commit()
             return await self.get_db_skill(id=id, include_disabled=True) or {}
@@ -425,9 +427,8 @@ class _ContentCatalogMixin:
             agent_ids=agent_ids,
         )
 
-    async def _assign_skill_to_active_agents_in_session(
-        self, session: AsyncSession, *, skill_id: str, agent_ids: Sequence[str]
-    ) -> None:
+    async def lock_active_agents_in_session(self, session: AsyncSession, agent_ids: Sequence[str]) -> None:
+        """Share-lock ``agent_ids`` for a new assignment, or raise ``AgentsNotFoundError`` naming the missing ones."""
         active = set(
             (
                 await session.execute(
@@ -439,8 +440,6 @@ class _ContentCatalogMixin:
         missing = tuple(agent_id for agent_id in agent_ids if agent_id not in active)
         if missing:
             raise AgentsNotFoundError(missing)
-        for agent_id in agent_ids:
-            await self.assign_skill(agent_id, skill_id, session=session)
 
     async def update_db_skill(
         self,
@@ -599,8 +598,9 @@ class _ContentCatalogMixin:
         created_by_user_id: str | None = None,
         available: bool = True,
         owner_scope: ScopeRef | None = None,
+        agent_ids: Sequence[str] = (),
     ) -> dict[str, Any]:
-        """Idempotent upsert of an artifact catalog row."""
+        """Idempotent upsert of an artifact catalog row, assigned to ``agent_ids`` in the same transaction."""
         try:
             async with self.async_session_factory() as session:
                 if owner_scope is not None:
@@ -608,7 +608,7 @@ class _ContentCatalogMixin:
                 else:
                     await guard_owned_catalog_write(session, "artifact_type", id)
                 await acquire_locks(session, [RESOURCE_DEPENDENCY_EDIT_LOCK])
-                agent_ids = await self._lock_catalog_resource_agents_in_session(session, "artifact", id)
+                bound_agent_ids = await self._lock_catalog_resource_agents_in_session(session, "artifact", id)
                 await self._upsert_catalog_row(
                     session,
                     table="artifacts",
@@ -669,7 +669,11 @@ class _ContentCatalogMixin:
                         }
                     ),
                 )
-                await sync_agent_tool_requirements(self, agent_ids=agent_ids, session=session)
+                await sync_agent_tool_requirements(self, agent_ids=bound_agent_ids, session=session)
+                if agent_ids:
+                    await self.lock_active_agents_in_session(session, agent_ids)
+                    for agent_id in agent_ids:
+                        await self.assign_artifact(agent_id, id, session=session)
                 await session.commit()
             artifact = await self.get_db_artifact(id=id, include_unavailable=True)
             if artifact is None:
@@ -1052,6 +1056,7 @@ class _ContentCatalogMixin:
         created_by_user_id: str | None,
         available: bool,
         owner_scope: ScopeRef | None = None,
+        agent_ids: Sequence[str] = (),
     ) -> dict[str, Any]:
         return await self.upsert_db_artifact(
             id=str(uuid.uuid4()),
@@ -1075,6 +1080,7 @@ class _ContentCatalogMixin:
             created_by_user_id=created_by_user_id,
             available=available,
             owner_scope=owner_scope,
+            agent_ids=agent_ids,
         )
 
     async def _update_db_artifact_in_session(
@@ -1098,8 +1104,13 @@ class _ContentCatalogMixin:
         example_content: dict[str, Any] | None = None,
         mdx_source: str | None = None,
         example_data: dict[str, Any] | None = None,
+        available: bool | None = None,
     ) -> dict[str, Any] | None:
         await guard_owned_catalog_write(session, "artifact_type", artifact_id)
+        consumer_agent_ids: list[str] = []
+        if available is not None:
+            await acquire_locks(session, [RESOURCE_DEPENDENCY_EDIT_LOCK])
+            consumer_agent_ids = await self._lock_catalog_resource_agents_in_session(session, "artifact", artifact_id)
         sets: list[str] = []
         params: dict[str, Any] = {"id": artifact_id}
         if description is not None:
@@ -1150,6 +1161,9 @@ class _ContentCatalogMixin:
         if example_data is not None:
             sets.append("example_data = CAST(:example_data AS jsonb)")
             params["example_data"] = json.dumps(example_data)
+        if available is not None:
+            sets.append("available = :available")
+            params["available"] = available
         if not sets:
             result = await session.execute(
                 text(
@@ -1171,6 +1185,8 @@ class _ContentCatalogMixin:
             params,
         )
         row = result.mappings().first()
+        if row is not None and available is not None:
+            await sync_agent_tool_requirements(self, agent_ids=consumer_agent_ids, session=session)
         return dict(row) if row else None
 
     async def _archive_db_artifact_in_session(
@@ -1198,50 +1214,6 @@ class _ContentCatalogMixin:
         if archived:
             await sync_agent_tool_requirements(self, agent_ids=agent_ids, session=session)
         return archived
-
-    async def restore_db_artifact(self, artifact_id: str) -> dict[str, Any] | None:
-        """Restore an archived artifact definition while retaining its assignments."""
-        try:
-            async with self.async_session_factory() as session:
-                await guard_owned_catalog_write(session, "artifact_type", artifact_id)
-                await acquire_locks(session, [RESOURCE_DEPENDENCY_EDIT_LOCK])
-                agent_ids = await self._lock_catalog_resource_agents_in_session(session, "artifact", artifact_id)
-                result = await session.execute(
-                    text(
-                        "UPDATE artifacts SET is_active = true, updated_at = CURRENT_TIMESTAMP "
-                        "WHERE id = CAST(:id AS uuid) AND is_active = false "
-                        f"RETURNING {_DB_ARTIFACT_COLUMNS}"
-                    ),
-                    {"id": artifact_id},
-                )
-                row = result.mappings().first()
-                if row is not None:
-                    await sync_agent_tool_requirements(self, agent_ids=agent_ids, session=session)
-                await session.commit()
-                return dict(row) if row else None
-        except SQLAlchemyError as e:
-            logger.error(f"Failed to restore artifact {artifact_id!r}: {e}")
-            raise
-
-    async def set_db_artifact_available(self, artifact_id: str, available: bool) -> dict[str, Any] | None:
-        try:
-            async with self.async_session_factory() as session:
-                await guard_owned_catalog_write(session, "artifact_type", artifact_id)
-                await acquire_locks(session, [RESOURCE_DEPENDENCY_EDIT_LOCK])
-                agent_ids = await self._lock_catalog_resource_agents_in_session(session, "artifact", artifact_id)
-                await session.execute(
-                    text(
-                        "UPDATE artifacts SET available = :available, updated_at = CURRENT_TIMESTAMP "
-                        "WHERE id = CAST(:id AS uuid) AND is_active = true"
-                    ),
-                    {"id": artifact_id, "available": available},
-                )
-                await sync_agent_tool_requirements(self, agent_ids=agent_ids, session=session)
-                await session.commit()
-            return await self.get_db_artifact(id=artifact_id, include_unavailable=True)
-        except SQLAlchemyError as e:
-            logger.error(f"Failed to set artifact {artifact_id!r} available={available}: {e}")
-            raise
 
     async def get_db_mention_type_availability(self, mention_type_key: str) -> bool | None:
         try:

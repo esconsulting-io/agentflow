@@ -263,8 +263,7 @@ async def test_scope_owned_catalog_does_not_expose_definitions_outside_creation_
             assert content.status_code == (200 if view in {"owner", "descendant"} else 404)
             if content.status_code == 200:
                 assert content.json()["content"] == "Fictional support notes"
-        update = await client.request(
-            "PUT" if kind == "artifact" else "PATCH",
+        update = await client.patch(
             f"/api/v1/{route}/{resource_id}",
             json={"description": "Updated fictional description"},
         )
@@ -276,13 +275,9 @@ async def test_scope_owned_catalog_does_not_expose_definitions_outside_creation_
             assert reopened.json()["owner_scope"] == path[-1].model_dump()
         elif view == "descendant":
             assert update.status_code == 403
-            label = "Artifact" if kind == "artifact" else "Skill"
+            label = "Artifact type" if kind == "artifact" else "Skill"
             message = f"{label} definition can only be edited at its creation scope."
-            assert update.json() == (
-                {"detail": message}
-                if kind == "artifact"
-                else {"code": "permission_denied", "message": message, "details": None}
-            )
+            assert update.json() == {"code": "permission_denied", "message": message, "details": None}
         else:
             assert update.status_code == 404
     assert legacy["id"] in {row["id"] for row in listing.json()}

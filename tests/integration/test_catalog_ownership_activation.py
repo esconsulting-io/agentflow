@@ -123,7 +123,7 @@ async def test_tenant_root_saves_do_not_require_scoped_ownership_activation(
             body.update(name=f"tenant_{uuid4().hex}", label="Tenant brief")
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             response = await client.post("/" + route, json=body)
-            assert response.status_code == (201 if route == "skills" else 200), response.text
+            assert response.status_code == 201, response.text
             resource_id = response.json()["id"]
             detail = await client.get(f"/{route}/{resource_id}")
             assert detail.status_code == 200, detail.text
@@ -664,46 +664,6 @@ async def test_deactivated_owner_edits_cannot_mutate_support_files_or_definition
                     text("SELECT content FROM skill_files WHERE skill_id=CAST(:id AS uuid)"), {"id": resource_id}
                 )
             ).scalars().all() == ["Fictional support notes"]
-
-
-@pytest.mark.usefixtures("active_catalog_owner_writes")
-async def test_deactivated_restore_cannot_reactivate_owned_artifact(scoped_draft, processing_tenant):
-    db, resource_id, path = await scoped_tests._create_scoped_catalog_resource(scoped_draft, "artifact")
-    async with db.async_session_factory() as session, session.begin():
-        await session.execute(
-            text("UPDATE artifacts SET is_active=false WHERE id=CAST(:id AS uuid)"), {"id": resource_id}
-        )
-        revision = (
-            await session.execute(text("SELECT revision FROM catalog_ownership_activation WHERE id=1"))
-        ).scalar_one()
-        await change_catalog_ownership_activation(
-            session, tenant=processing_tenant, expected_revision=revision, deactivate=True, apply=True
-        )
-    with pytest.raises(CatalogOwnershipInactive):
-        await db.restore_db_artifact(resource_id)
-    async with db.async_session_factory() as session:
-        assert (
-            await session.execute(
-                text("SELECT is_active FROM artifacts WHERE id=CAST(:id AS uuid)"), {"id": resource_id}
-            )
-        ).scalar_one() is False
-    raw = json.dumps(drain_receipt(processing_tenant)).encode()
-    digest = hashlib.sha256(raw).hexdigest()
-    async with db.async_session_factory() as session, session.begin():
-        revision = (
-            await session.execute(text("SELECT revision FROM catalog_ownership_activation WHERE id=1"))
-        ).scalar_one()
-        await change_catalog_ownership_activation(
-            session,
-            tenant=processing_tenant,
-            expected_revision=revision,
-            receipt_raw=raw,
-            receipt_sha256=digest,
-            apply=True,
-        )
-    restored = await db.restore_db_artifact(resource_id)
-    assert restored["is_active"] is True
-    assert restored["owner_scope"] == path[-1].model_dump()
 
 
 @pytest.mark.parametrize("kind", ["skill", "artifact"])

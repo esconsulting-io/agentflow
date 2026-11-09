@@ -63,5 +63,5 @@ def require_skill_scope_for_machine(current_user: AuthenticatedPrincipal, scope:
     require_resource_scope_for_machine(current_user, scope, admin_scopes=_SKILL_ADMIN_SCOPES)
 
 
-def require_artifact_scope_for_machine(current_user: AuthenticatedPrincipal, scope: str) -> None:
-    require_resource_scope_for_machine(current_user, scope, admin_scopes={"artifacts:admin", "artifacts:*"})
+def has_artifact_scope_for_machine(current_user: AuthenticatedPrincipal, scope: str) -> bool:
+    return has_resource_scope_for_machine(current_user, scope, admin_scopes={"artifacts:admin", "artifacts:*"})

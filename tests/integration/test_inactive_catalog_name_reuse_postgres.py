@@ -92,9 +92,6 @@ async def test_inactive_skill_and_artifact_names_can_be_recreated(processing_ten
         ).id == archived_artifact["id"]
 
         with pytest.raises(IntegrityError):
-            await database.restore_db_artifact(archived_artifact["id"])
-
-        with pytest.raises(IntegrityError):
             await database.create_db_artifact(
                 name=artifact_name,
                 description="Duplicate active artifact",

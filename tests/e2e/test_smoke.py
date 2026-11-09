@@ -89,56 +89,8 @@ async def test_artifact_type_read_endpoints_require_auth(client, monkeypatch):
     from app.middleware import auth0_middleware
 
     monkeypatch.setattr(auth0_middleware.settings, "DEV_AUTH_BYPASS", False)
-    resp = await client.get("/api/v1/artifacts/types")
+    resp = await client.get("/api/v1/artifact-types?include_unavailable=true")
     assert resp.status_code == 401
 
-    detail_resp = await client.get("/api/v1/artifact-types/query_result?include_unavailable=true")
+    detail_resp = await client.get("/api/v1/artifact-types/bbbbbbbb-cccc-dddd-eeee-ffffffffffff")
     assert detail_resp.status_code == 401
-
-
-async def test_artifact_type_detail_allows_authenticated_read_of_unavailable_type(client, monkeypatch):
-    from app.asgi import app
-    from app.endpoints import artifact_types as artifact_types_endpoint
-    from app.middleware.auth0_middleware import get_current_user
-    from framework.artifacts import Artifact
-    from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
-
-    spec = Artifact(
-        id="bbbbbbbb-cccc-dddd-eeee-ffffffffffff",
-        name="unavailable_detail_fixture",
-        description="Unavailable detail fixture",
-        label="Unavailable detail fixture",
-        icon="sparkles",
-        body="Use this artifact to present query results.",
-        default_status="Draft",
-        in_progress_status="",
-        available=False,
-    )
-
-    class _FakeDB:
-        async def get_agent_names_by_artifact(self, ids: list[str]) -> dict[str, list[str]]:
-            return {artifact_id: [] for artifact_id in ids}
-
-    async def _get_database():
-        return _FakeDB()
-
-    async def _get_artifact(_db, id_or_name: str, *, include_unavailable: bool = False) -> Artifact:
-        assert id_or_name == spec.name
-        assert include_unavailable is True
-        return spec
-
-    async def _current_user():
-        return authenticated_principal_fixture(
-            user_id=canonical_test_user_id("artifact-detail-user"),
-            tenant_name="test",
-        )
-
-    monkeypatch.setattr(artifact_types_endpoint, "get_database", _get_database)
-    monkeypatch.setattr(artifact_types_endpoint, "get_artifact", _get_artifact)
-    monkeypatch.setitem(app.dependency_overrides, get_current_user, _current_user)
-
-    response = await client.get(f"/api/v1/artifact-types/{spec.name}?include_unavailable=true")
-
-    assert response.status_code == 200
-    assert response.json()["available"] is False
-    assert response.json()["body"] == spec.body

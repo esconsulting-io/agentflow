@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import cast
 import uuid
 
@@ -24,7 +25,7 @@ from framework.artifacts.custom_renderer import (
     validate_custom_artifact_runtime_data,
 )
 from framework.artifacts.specs import ArtifactContentValidationError
-from framework.database.connection import get_async_session, get_current_tenant
+from framework.database.connection import get_async_session, get_current_tenant, get_database
 from framework.database.migration_models import ArtifactInstance, ArtifactModel, Conversation, ConversationMarker
 from framework.plugins.contracts import ScopeRef
 from framework.services.artifact_review_markers import review_marker_id
@@ -232,8 +233,12 @@ async def finalize_custom_artifact_draft(
     user_id: str,
     authoring_context: CustomArtifactAuthoringContext | None = None,
     creation_scope_path: tuple[ScopeRef, ...] = (),
+    agent_ids: Sequence[str] = (),
 ) -> uuid.UUID:
-    """Create a catalog row and mark its draft saved in one transaction."""
+    """Create a catalog row, assign it to ``agent_ids``, and mark its draft saved in one transaction.
+
+    An already-saved draft returns its catalog id unchanged; ``agent_ids`` apply to the first save only.
+    """
     async with get_async_session() as session, session.begin():
         draft = await session.scalar(select(ArtifactInstance).where(ArtifactInstance.id == draft_id).with_for_update())
         if draft is None or cast(str, draft.artifact_type) != CUSTOM_ARTIFACT_DRAFT_TYPE:
@@ -371,6 +376,13 @@ async def finalize_custom_artifact_draft(
                 binding_action="add",
                 binding_document={**creation, "enabled": True},
             )
+
+        if agent_ids:
+            await session.flush()
+            db = await get_database()
+            await db.lock_active_agents_in_session(session, agent_ids)
+            for agent_id in agent_ids:
+                await db.assign_artifact(agent_id, str(catalog_id), session=session)
 
         now = utc_now_aware()
         draft.state = {

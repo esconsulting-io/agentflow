@@ -132,7 +132,7 @@ async def test_public_wrappers_target_the_right_junctions() -> None:
     cases = [
         ("get_agent_names_by_kb", "agent_knowledge_bases", "knowledge_base_id"),
         ("get_agent_refs_by_skill", "agent_skills", "skill_id"),
-        ("get_agent_names_by_artifact", "agent_artifacts", "artifact_id"),
+        ("get_agent_refs_by_artifact", "agent_artifacts", "artifact_id"),
     ]
     for method_name, expected_table, expected_col in cases:
         captured: dict[str, object] = {}

@@ -149,7 +149,7 @@ async def test_catalog_associations_filter_private_agents_without_roundtrip_grow
                         await session.commit()
                     routes = [f"/api/v1/{paths[kind]}", f"/api/v1/{paths[kind]}/{resource_ids[0]}"]
                     if kind != "knowledge_base":
-                        assigned_kind = "skills" if kind == "skill" else "artifacts"
+                        assigned_kind = "skills" if kind == "skill" else "artifact-types"
                         routes.append(f"/api/v1/agents/{public_ids[0]}/{assigned_kind}")
                     for path in routes:
                         warmed = await client.get(path)

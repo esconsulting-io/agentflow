@@ -45,7 +45,7 @@ async def catalog_fixture(monkeypatch, count):
         monkeypatch.setattr(module, "get_database", database)
     monkeypatch.setattr(skills, "is_tenant_admin_principal", permitted)
     monkeypatch.setattr(skills, "_require_skill_admin", permitted)
-    monkeypatch.setattr(artifact_types, "_require_artifact_type_admin", permitted)
+    monkeypatch.setattr(artifact_types, "is_tenant_admin_principal", permitted)
     monkeypatch.setattr(mcp, "_require_mcp_admin", permitted)
     set_current_tenant(os.environ["TENANT"])
     try:
@@ -133,7 +133,7 @@ async def test_catalog_metadata_uses_one_read_lease_and_preserves_rows(monkeypat
         engine = db.engine.sync_engine
         module, symbol = {
             "skills": (skills, "_summary_values"),
-            "artifacts": (artifact_types, "_spec_to_dict"),
+            "artifacts": (artifact_types, "_field_values"),
             "mcp": (mcp, "_server_response"),
             "connections": (mcp, "McpConnectionResponse"),
         }[kind]
@@ -154,7 +154,7 @@ async def test_catalog_metadata_uses_one_read_lease_and_preserves_rows(monkeypat
                     for row in await skills.list_catalog_skills(include_files=True, current_user=principal)
                 ]
             elif kind == "artifacts":
-                result = await artifact_types.get_artifact_types(current_user=principal)
+                result = [row.model_dump() for row in await artifact_types.list_artifact_types(current_user=principal)]
             elif kind == "mcp":
                 result = [row.model_dump() for row in await mcp.list_mcp_servers(current_user=principal)]
             else:
@@ -170,10 +170,8 @@ async def test_catalog_metadata_uses_one_read_lease_and_preserves_rows(monkeypat
             assert all("body" not in row for row in own)
             if kind == "skills":
                 assert all(row["files"] == [{"path": "references/guide.md", "size": 2}] for row in own)
-            if kind == "skills":
+            if kind in {"skills", "artifacts"}:
                 assert all([agent["name"] for agent in row["agents"]] == [agent_name] for row in own)
-            if kind == "artifacts":
-                assert all(row["agents"] == [agent_name] for row in own)
             if kind == "artifacts":
                 assert "icon, body," not in statements[0]  # No discarded TOAST body transfer.
             if kind == "connections":
@@ -249,7 +247,10 @@ async def test_catalog_metadata_uses_one_read_lease_and_preserves_rows(monkeypat
                         for row in await skills.list_catalog_skills(include_files=True, current_user=scoped_principal)
                     ]
                     if kind == "skills"
-                    else await artifact_types.get_artifact_types(current_user=scoped_principal)
+                    else [
+                        row.model_dump()
+                        for row in await artifact_types.list_artifact_types(current_user=scoped_principal)
+                    ]
                 )
                 own_ids = set(ids) | {str(ident) for ident in controls}
                 assert {row["id"] for row in result if row["id"] in own_ids} == own_ids - {ids[0]}
@@ -345,7 +346,7 @@ async def test_cancelled_catalog_releases_lease_and_next_read_reuses_socket(monk
 
 
 @pytest.mark.parametrize("count", [1, 50])
-async def test_artifact_summaries_omit_renderer_payloads_and_preserve_editor_detail(monkeypatch, count):
+async def test_artifact_type_list_carries_renderer_fields_and_detail_adds_the_body(monkeypatch, count):
     import json
 
     async with catalog_fixture(monkeypatch, count) as (db, ids, body, principal, _name):
@@ -376,36 +377,26 @@ async def test_artifact_summaries_omit_renderer_payloads_and_preserve_editor_det
         event.listen(engine, "before_cursor_execute", query)
         event.listen(engine, "checkout", checkout)
         try:
-            summaries = await artifact_types.get_artifact_type_summaries(
-                include_unavailable=True, current_user=principal
-            )
-            assert len(statements) == 3
+            summaries = await artifact_types.list_artifact_types(include_unavailable=True, current_user=principal)
             assert len(checkouts) == 1
             assert engine.pool.checkedout() == 0
             selected = [item.model_dump() for item in summaries if item.id in ids]
             assert len(selected) == count
             assert all(item["has_custom_renderer"] and not item["available"] for item in selected)
-            assert all(item["agents"] == [_name] for item in selected)
-            assert all(
-                not ({"body", "render_spec", "example_content", "mdx_source", "example_data"} & item.keys())
-                for item in selected
-            )
-            assert not any("example_data" in statement or "body" in statement for statement in statements)
-            detail = await artifact_types.get_artifact_type_details(
-                ids[0], include_unavailable=True, current_user=principal
-            )
-            assert detail["body"] == body
-            assert detail["mdx_source"] == source
-            assert detail["example_data"] == example
-            assert detail["has_custom_renderer"] is True
-            hidden = await artifact_types.get_artifact_type_summaries(current_user=principal)
+            assert all([agent["name"] for agent in item["agents"]] == [_name] for item in selected)
+            assert all((item["mdx_source"], item["example_data"]) == (source, example) for item in selected)
+            assert not any("body" in item for item in selected)
+            detail = await artifact_types.get_artifact_type(UUID(ids[0]), current_user=principal)
+            assert (detail.body, detail.mdx_source, detail.example_data) == (body, source, example)
+            assert detail.has_custom_renderer is True
+            hidden = await artifact_types.list_artifact_types(current_user=principal)
             assert not ({item.id for item in hidden} & set(ids))
         finally:
             event.remove(engine, "before_cursor_execute", query)
             event.remove(engine, "checkout", checkout)
 
 
-async def test_artifact_summary_renderer_flag_matches_the_full_list_for_every_definition_shape(monkeypatch):
+async def test_artifact_type_renderer_flag_matches_every_definition_shape(monkeypatch):
     async with catalog_fixture(monkeypatch, 4) as (db, ids, _body, principal, _name):
         none_id, empty_mdx_id, mdx_id, render_spec_id = ids
         example = json.dumps({"title": "x"})
@@ -426,17 +417,6 @@ async def test_artifact_summary_renderer_flag_matches_the_full_list_for_every_de
                 {"spec": json.dumps({"sections": []}), "example": example, "id": UUID(render_spec_id)},
             )
             await session.commit()
-        summaries = await artifact_types.get_artifact_type_summaries(include_unavailable=True, current_user=principal)
-        summary_flags = {item.id: item.has_custom_renderer for item in summaries if item.id in ids}
-        full = await artifact_types.get_artifact_types(
-            include_unavailable=True, include_archived=False, current_user=principal
-        )
-        full_flags = {item["id"]: item["has_custom_renderer"] for item in full if item["id"] in ids}
-        assert full_flags == {none_id: False, empty_mdx_id: False, mdx_id: True, render_spec_id: True}
-        assert summary_flags == full_flags
-        ownership = ("origin", "editable", "owner_scope", "agents")
-        summary_ownership = {
-            item.id: tuple(item.model_dump()[key] for key in ownership) for item in summaries if item.id in ids
-        }
-        full_ownership = {item["id"]: tuple(item[key] for key in ownership) for item in full if item["id"] in ids}
-        assert summary_ownership == full_ownership
+        summaries = await artifact_types.list_artifact_types(include_unavailable=True, current_user=principal)
+        flags = {item.id: item.has_custom_renderer for item in summaries if item.id in ids}
+        assert flags == {none_id: False, empty_mdx_id: False, mdx_id: True, render_spec_id: True}

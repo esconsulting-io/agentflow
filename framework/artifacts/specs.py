@@ -221,32 +221,6 @@ def normalize_artifact_content(name: str, content: dict, *, previous: dict | Non
         raise ArtifactContentValidationError(name, exc.errors()) from exc
 
 
-def get_all_schemas() -> dict[str, dict]:
-    """Aggregate all registered schemas as JSON Schema for the ``/schemas`` endpoint.
-
-    Shape::
-
-        {
-          "<type>": {
-            "content": <json_schema>?,
-            "events": {"<action_name>": <json_schema>, ...}?,
-          },
-          ...
-        }
-
-    Types with neither a content nor event schema are omitted so the endpoint
-    payload stays small.
-    """
-    result: dict[str, dict] = {}
-    for name, content_schema in _CONTENT_SCHEMAS.items():
-        result.setdefault(name, {})["content"] = content_schema.model_json_schema()
-    for name, state_schema in _STATE_SCHEMAS.items():
-        result.setdefault(name, {})["state"] = state_schema.model_json_schema()
-    for name, events in _EVENT_SCHEMAS.items():
-        result.setdefault(name, {})["events"] = {name: schema.model_json_schema() for name, schema in events.items()}
-    return result
-
-
 def artifact(
     *,
     name: str,
@@ -834,7 +808,6 @@ __all__ = [
     "artifact_tool_action_config_for_completed_state",
     "artifact_tool_action_configs_for_type",
     "artifact_tool_action_managed_state_keys",
-    "get_all_schemas",
     "get_artifact_tool_action_config",
     "get_content_edit_action",
     "get_content_schema",

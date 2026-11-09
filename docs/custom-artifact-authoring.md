@@ -25,20 +25,18 @@ authoring, and the Settings flow assigns the saved catalog row to agents.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| `GET` | `/api/v1/artifact-types` | List catalog rows. |
-| `GET` | `/api/v1/artifact-types/{id_or_name}` | Read one row and its teaching prompt. |
-| `POST` | `/api/v1/artifact-types/from-draft/{draft_id}` | Save an authored draft. |
-| `PUT` | `/api/v1/artifact-types/{id_or_name}` | Update catalog-managed metadata. |
-| `PATCH` | `/api/v1/artifact-types/{id_or_name}/availability` | Change catalog availability. |
-| `POST` | `/api/v1/artifact-types/{id_or_name}/archive` | Archive a user-created row. |
-| `POST` | `/api/v1/artifact-types/{id_or_name}/restore` | Restore an archived row. |
-| `GET` | `/api/v1/agents/{id}/artifacts` | List an agent's assigned rows. |
-| `POST` | `/api/v1/agents/{id}/artifacts/{artifact_id}` | Assign a row to an agent. |
-| `DELETE` | `/api/v1/agents/{id}/artifacts/{artifact_id}` | Remove an assignment. |
-| `GET` | `/api/v1/artifacts/types` | Runtime render configuration used by chat. |
+| `GET` | `/api/v1/artifact-types` | List catalog rows with their render configuration (`?include_unavailable`, `?name`). |
+| `GET` | `/api/v1/artifact-types/{artifact_type_id}` | Read one row and its teaching prompt. |
+| `POST` | `/api/v1/artifact-types` | Create a row (optional `agent_ids`). |
+| `POST` | `/api/v1/artifact-types/from-draft` | Save an authored draft (`{draft_id, authoring_context?, agent_ids?}`). |
+| `PATCH` | `/api/v1/artifact-types/{artifact_type_id}` | Update metadata and `available`; system rows accept only `available`. |
+| `DELETE` | `/api/v1/artifact-types/{artifact_type_id}` | Delete a user-created row (204). |
+| `GET` | `/api/v1/agents/{agent_id}/artifact-types` | List an agent's assigned rows. |
+| `PUT` | `/api/v1/agents/{agent_id}/artifact-types/{artifact_type_id}` | Assign a row to an agent (idempotent). |
+| `DELETE` | `/api/v1/agents/{agent_id}/artifact-types/{artifact_type_id}` | Remove an assignment (idempotent, 204). |
 
 The create request does not accept `available`. New rows are available by
-contract; use the availability endpoint for catalog administration. The
+contract; use `PATCH` with `available` for catalog administration. The
 authoring metadata also does not contain availability.
 
 ## A2MDX definition

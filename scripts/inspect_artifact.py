@@ -128,11 +128,11 @@ def _print_text(spec: dict) -> None:
         print("    (none)")
 
     if spec["content_schema"]:
-        print("\n  content schema (Pydantic, published via /artifact-types/schemas):")
+        print("\n  content schema (Pydantic):")
         print(_indent(json.dumps(spec["content_schema"], indent=2), 4))
 
     if spec["state_schema"]:
-        print("\n  state schema (Pydantic, published via /artifact-types/schemas):")
+        print("\n  state schema (Pydantic):")
         print(_indent(json.dumps(spec["state_schema"], indent=2), 4))
 
     for action, schema in event_schemas.items():

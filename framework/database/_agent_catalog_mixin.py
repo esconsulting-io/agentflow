@@ -1675,10 +1675,10 @@ class _AgentCatalogMixin:
             logger.error(f"Failed to get agent ids for skills {skill_ids!r}: {e}")
             raise
 
-    async def get_agent_names_by_artifact(
+    async def get_agent_refs_by_artifact(
         self, artifact_ids: list[str], *, session: AsyncSession | None = None
-    ) -> dict[str, list[str]]:
-        return await self._get_agent_names_by_resource("agent_artifacts", "artifact_id", artifact_ids, session=session)
+    ) -> dict[str, list[AgentRef]]:
+        return await self._get_agent_refs_by_resource("agent_artifacts", "artifact_id", artifact_ids, session=session)
 
     async def _get_agent_names_by_resource(
         self,

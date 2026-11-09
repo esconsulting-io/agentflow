@@ -3,7 +3,7 @@
 ``load_artifact_spec`` serves the tag contract whole, so the artifact-type API
 refuses a missing, blank or over-long body with 422, and the loader refuses a
 legacy row that predates the cap instead of serving a truncated contract. Real
-endpoints (``POST``/``PUT /api/v1/artifact-types``) on a disposable,
+endpoints (``POST /api/v1/artifact-types``, ``PATCH /api/v1/artifact-types/{artifact_type_id}``) on a disposable,
 bootstrapped tenant; the loader runs through ``Tool.run``.
 """
 
@@ -67,9 +67,9 @@ async def test_the_api_refuses_a_missing_blank_or_oversize_teaching_body(admin) 
 
     at_limit = "x" * MAX_ARTIFACT_SPEC_BODY_CHARS
     created = await client.post("/api/v1/artifact-types", json=_create("at_limit", body=at_limit))
-    assert created.status_code == 200, created.text
+    assert created.status_code == 201, created.text
     assert created.json()["body"] == at_limit
-    too_long = await client.put("/api/v1/artifact-types/at_limit", json={"body": at_limit + "x"})
+    too_long = await client.patch(f"/api/v1/artifact-types/{created.json()['id']}", json={"body": at_limit + "x"})
     assert too_long.status_code == 422
     (body,) = (await harness.execute("SELECT body FROM artifacts WHERE name = 'at_limit'")).scalars().all()
     assert body == at_limit
