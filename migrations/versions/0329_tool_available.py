@@ -21,7 +21,7 @@ def upgrade() -> None:
     op.execute(
         """
         UPDATE tools
-        SET available = NOT (NOT is_active AND extra_metadata->>'inactive_reason' = 'global_disabled'),
+        SET available = is_active OR extra_metadata->>'inactive_reason' IS DISTINCT FROM 'global_disabled',
             archived_at = CASE
                 WHEN NOT is_active AND extra_metadata->>'inactive_reason' IS DISTINCT FROM 'global_disabled'
                 THEN updated_at
