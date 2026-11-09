@@ -105,6 +105,10 @@ in `03-api-and-streaming` → **Endpoint Standard**; this section adds only how 
 - Docstrings state what the code does and why, in the present tense. They must match the code. A docstring copied
   between sibling functions is checked for each one.
 - One vocabulary per concept, in code and prose. A skill is a "skill", not sometimes a "playbook".
+- Comments, docstrings, and rule files describe what exists, as if it had always been that way. Never narrate change
+  or provenance: no "now", "no longer", "replaces X", "was Y", "moved from", "retired", "for now", "not yet migrated",
+  or "(on the <name> standard)". A reader who never saw the earlier version can't use that information. History
+  belongs in commit messages and PR descriptions.
 
 ## Proposed (not yet adopted — needs owner decision before applying widely)
 

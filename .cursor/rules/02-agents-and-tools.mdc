@@ -470,8 +470,8 @@ skills/_template/
 ```
 Registry: `framework/skills/`
 
-`app/endpoints/skills.py` exposes the skill catalog under `/api/v1/skills` on the Endpoint Standard
-(`03-api-and-streaming`). `GET /skills?include_files=true` batches support-file metadata (path + byte size) through
+`app/endpoints/skills.py` exposes the skill catalog under `/api/v1/skills` (routes in
+`03-api-and-streaming`). `GET /skills?include_files=true` batches support-file metadata (path + byte size) through
 `list_skill_file_entries(db, skill_ids)`, the detail (`GET /skills/{skill_id}`) carries the body, frontmatter, and
 file listing via `skill.list_file_entries(db)`, and `GET /skills/{skill_id}/files/{file_path}` returns one support
 file (404 `skill_file_not_found` on an unknown path).

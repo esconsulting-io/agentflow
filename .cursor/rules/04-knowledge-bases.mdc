@@ -184,7 +184,7 @@ IDs; workspace file paths keep their separate limit. A filename or matching titl
 - **Config**: filter, settings
 
 ### Agent-Scoped
-- `app/endpoints/knowledge_bases_catalog.py` — `GET /agents/{agent_id}/knowledge-bases`, `PUT` / `DELETE /agents/{agent_id}/knowledge-bases/{knowledge_base_id}` (Endpoint Standard assignment router)
+- `app/endpoints/knowledge_bases_catalog.py` — `GET /agents/{agent_id}/knowledge-bases`, `PUT` / `DELETE /agents/{agent_id}/knowledge-bases/{knowledge_base_id}` (built by `agent_assignment_router`)
 - Agent runtime `knowledge_bases` requests are checked twice before retrieval: every requested KB must be assigned
   to the agent, and the caller must pass the same owner/public/admin read policy as direct KB reads.
 

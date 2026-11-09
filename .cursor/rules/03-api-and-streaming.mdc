@@ -15,7 +15,7 @@ app/endpoints/
   execution.py           # Agent execution and chat
   capabilities.py        # Capability overrides
   conversations.py       # Conversation management
-  knowledge_bases_catalog.py  # Agent KB assignment (on the Endpoint Standard)
+  knowledge_bases_catalog.py  # Agent knowledge-base assignment
   budget.py              # Admin tenant/user LLM budget endpoints
   cancellation.py        # Request cancellation
   llm.py                 # Direct LLM service access
@@ -40,11 +40,11 @@ app/endpoints/
   usage.py               # Admin LLM usage summary endpoints
   brand_profile.py       # Tenant brand profile CRUD/regeneration
   tenant_settings.py     # Tenant-level brand asset settings
-  skills.py              # Skill catalog + agent skill assignment (on the Endpoint Standard)
+  skills.py              # Skill catalog + agent skill assignment
   resource_models.py     # CatalogResourceBase / ResourceAgentRef shared response fields
   agent_assignment_routes.py # agent_assignment_router: GET/PUT/DELETE /agents/{agent_id}/<type>
-  artifact_types.py      # Artifact type catalog + agent artifact-type assignment (on the Endpoint Standard)
-  guardrails.py          # Guardrail catalog + tenant settings + agent guardrail assignment (on the Endpoint Standard)
+  artifact_types.py      # Artifact type catalog + agent artifact-type assignment
+  guardrails.py          # Guardrail catalog + tenant settings + agent guardrail assignment
   artifact_action_routes.py # Specialized artifact action routes (automation, podcast_episode)
   _artifact_automation.py   # Private helper for /artifacts/{id}/automation endpoints
   _artifact_podcast_episode.py # Private helper for /artifacts/{id}/podcast-episode endpoints
@@ -134,9 +134,8 @@ Sub-resource content stays nested and typed: `/skills/{skill_id}/files/{file_pat
   Change a code only together with every client.
 - Check order in every handler: **authenticate → authorize → load (404) → state conflict (409) → validate (422)**.
   Authorizing before loading means unauthorized callers cannot probe for existence.
-- Request-model validation failures (Pydantic 422) keep FastAPI's `{"detail": [...]}` shape for now. Routers not
-  yet migrated keep `HTTPException` (rendered by the `AGENTFLOW_STRUCTURED_ERRORS` envelope below) until their
-  type's PR; that transitional gap is expected.
+- Request-model validation failures (Pydantic 422) use FastAPI's `{"detail": [...]}` shape. Endpoints that raise
+  `HTTPException` render through the `AGENTFLOW_STRUCTURED_ERRORS` envelope below.
 
 ## URL Patterns
 
@@ -152,16 +151,15 @@ Every customer-facing route lives under **`/api/v1`**. Legacy prefixes (`/agent/
 - **Prompts**: `/api/v1/agent/{agent_id}/prompts/*`, `/api/v1/prompt-blocks/*`
 - **Capabilities**: `/api/v1/agent/{agent_id}/capability/*`
 - **Manifest**: `/api/v1/agents/{name}/manifest`
-- **Skills** (Endpoint Standard): `/api/v1/skills`, `/api/v1/skills/{skill_id}`,
+- **Skills**: `/api/v1/skills`, `/api/v1/skills/{skill_id}`,
   `/api/v1/skills/{skill_id}/files/{file_path}`, `/api/v1/skills/preview`, `/api/v1/agents/{agent_id}/skills[/{skill_id}]`
-- **Artifact types** (Endpoint Standard): `/api/v1/artifact-types`, `/api/v1/artifact-types/{artifact_type_id}`,
+- **Artifact types**: `/api/v1/artifact-types`, `/api/v1/artifact-types/{artifact_type_id}`,
   `/api/v1/artifact-types/from-draft`, `/api/v1/agents/{agent_id}/artifact-types[/{artifact_type_id}]`
-- **Knowledge bases** (Endpoint Standard, catalog routes): `/api/v1/knowledge-bases` (`management_view`, `name`,
+- **Knowledge bases** (catalog): `/api/v1/knowledge-bases` (`management_view`, `name`,
   `search`, `limit`, `offset`), `/api/v1/knowledge-bases/{knowledge_base_id}` (PATCH includes `available`),
   `/api/v1/knowledge-bases/from-url`, `/api/v1/knowledge-bases/preview`, `/api/v1/knowledge-bases/website-preview`,
-  `/api/v1/agents/{agent_id}/knowledge-bases[/{knowledge_base_id}]`. Content routes under `/knowledge-bases/{id}/*`
-  have not moved yet.
-- **Guardrails** (Endpoint Standard): `/api/v1/guardrails`, `/api/v1/guardrails/{guardrail_id}` (slug id; PATCH is
+  `/api/v1/agents/{agent_id}/knowledge-bases[/{knowledge_base_id}]`
+- **Guardrails**: `/api/v1/guardrails`, `/api/v1/guardrails/{guardrail_id}` (slug id; PATCH is
   the tenant settings), `/api/v1/agents/{agent_id}/guardrails[/{guardrail_id}]` (PUT takes optional instance settings)
 - **Service routes**: `/api/v1/{admin/budget,admin/usage,approvals,attachments,activity,batches,brand-profile,cancel,conversations,documents,files,knowledge-bases,llm,memory,questions,s3,settings,skills,tasks,tenant,artifacts,artifact-types,guardrails}/*`
 
@@ -219,14 +217,13 @@ Every customer-facing route lives under **`/api/v1`**. Legacy prefixes (`/agent/
 
 ## Models & Validation
 - Pydantic models for all request/response validation
-- Path parameter names follow the Endpoint Standard (`agent_id`, `<type>_id`); other names in use: `tool_name`,
-  `call_id`
+- Path parameters are named `agent_id` and `<type>_id`, plus `tool_name` and `call_id` where those apply
 - OpenAPI docs at `/docs` (Swagger) and `/redoc` are public by default only in dev/test/local-style environments;
   `AGENTFLOW_ENABLE_PUBLIC_DOCS` overrides that default.
 - `AGENTFLOW_STRUCTURED_ERRORS` enables stable error fields (`code`, `message`, `request_id`, optional
-  `details` / `retry_after_seconds`) on `HTTPException` responses while retaining FastAPI's historical `detail`;
+  `details` / `retry_after_seconds`) on `HTTPException` responses alongside FastAPI's `detail`;
   outside dev/test/local-style environments this is enabled by default. `ApiError` responses always use the
-  Endpoint Standard body regardless of this setting.
+  `{code, message, details}` body regardless of this setting.
 - `AGENTFLOW_MAX_REQUEST_BODY_BYTES` caps HTTP bodies before endpoint parsing (default 104 MiB, `0` disables);
   invalid or negative values fail at startup, and oversized bodies return `413` with `code="request_too_large"`.
 - `app/asgi.py` attaches CORS headers to exception responses so browser clients can read structured error bodies

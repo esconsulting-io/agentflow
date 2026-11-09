@@ -1,4 +1,4 @@
-"""Guardrail API endpoints (on the Endpoint Standard).
+"""Guardrail API endpoints.
 
 Guardrail definitions are code-defined: the path id is the definition's stable slug, and there is no create or
 delete. The tenant's settings for a definition are the guardrail's update (``PATCH /guardrails/{guardrail_id}``).

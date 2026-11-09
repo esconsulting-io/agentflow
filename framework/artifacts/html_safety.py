@@ -18,8 +18,7 @@ bounded during parsing, before html5lib's depth and duplicate-name work grows.
 
 ``HTML_SANDBOX_CONTRACT`` and ``MOTION_HTML_CONTRACT`` are the model-facing
 statements of these rules, rendered from this module's limits and rule sets.
-Prompts, tool parameter descriptions, and tool errors use them instead of
-restating the rules.
+Prompts, tool parameter descriptions, and tool errors use them.
 """
 
 from __future__ import annotations
