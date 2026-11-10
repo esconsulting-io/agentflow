@@ -145,10 +145,20 @@ class SlackAppProvisioningService:
         self._transport = transport
 
     async def _appearance(self, session, bot) -> SlackBotAppearance:
-        name = bot.credentials_metadata.get("bot_display_name")
-        if name is None:
+        agent = None
+        overrides = {}
+        if bot.credentials_metadata.get("bot_display_name") is None:
             agent = (await session.execute(sa.select(Agent).where(Agent.id == bot.agent_id))).scalar_one()
             overrides = await get_agent_display_name_overrides(session=session)
+        return SlackBotAppearance(
+            display_name=self._display_name(bot, agent, overrides),
+            image_data_url=bot.credentials_metadata.get("icon_preview"),
+        )
+
+    @staticmethod
+    def _display_name(bot, agent, overrides: dict[str, str]) -> str:
+        name = bot.credentials_metadata.get("bot_display_name")
+        if name is None:
             name = resolve_agent_display_name(
                 name=agent.name,
                 decorator_label=agent.extra_metadata.get("label") if isinstance(agent.extra_metadata, dict) else None,
@@ -156,7 +166,17 @@ class SlackAppProvisioningService:
             )
         if not isinstance(name, str) or not name:
             raise ValueError("The agent must have a name before configuring its Slack appearance.")
-        return SlackBotAppearance(display_name=name, image_data_url=bot.credentials_metadata.get("icon_preview"))
+        return name
+
+    async def list_bot_profiles(self, *, tenant_id: str) -> list[tuple[SlackBot, str]]:
+        async with self._session(tenant_id) as session:
+            rows = await session.execute(
+                sa.select(SlackBot, Agent)
+                .join(Agent, Agent.id == SlackBot.agent_id)
+                .order_by(SlackBot.name, SlackBot.id)
+            )
+            overrides = await get_agent_display_name_overrides(session=session)
+            return [(bot, self._display_name(bot, agent, overrides)) for bot, agent in rows]
 
     async def _app_id(self, session, bot) -> str | None:
         state = self._bot_status(bot)

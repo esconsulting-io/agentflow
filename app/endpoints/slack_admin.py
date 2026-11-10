@@ -108,6 +108,7 @@ class SlackBotResponse(SlackBotRequest):
     model_config = ConfigDict(from_attributes=True)
 
     id: uuid.UUID
+    display_name: str
     bot_scopes: list[str]
 
 
@@ -115,8 +116,15 @@ class SlackBotResponse(SlackBotRequest):
 async def list_slack_bots(
     current_user: AuthenticatedPrincipal = Depends(_require_slack_admin),
 ) -> list[SlackBotResponse]:
-    bots = await get_slack_integration_service().list_bots(tenant_id=current_user.tenant_name)
-    return [SlackBotResponse.model_validate(bot) for bot in bots]
+    profiles = await SlackAppProvisioningService().list_bot_profiles(tenant_id=current_user.tenant_name)
+    return [
+        SlackBotResponse(
+            **SlackBotRequest.model_validate(bot, from_attributes=True).model_dump(),
+            id=cast(uuid.UUID, bot.id),
+            display_name=name,
+        )
+        for bot, name in profiles
+    ]
 
 
 @router.post("/bots", response_model=SlackBotResponse, status_code=201)
@@ -143,7 +151,12 @@ async def _save_bot(bot_id: uuid.UUID, body: SlackBotRequest, user: Authenticate
         )
     except ValueError as exc:
         raise HTTPException(400, detail=str(exc)) from exc
-    return SlackBotResponse.model_validate(bot)
+    appearance = await SlackAppProvisioningService().get_bot_appearance(tenant_id=user.tenant_name, bot_id=bot_id)
+    return SlackBotResponse(
+        **SlackBotRequest.model_validate(bot, from_attributes=True).model_dump(),
+        id=bot_id,
+        display_name=appearance.display_name,
+    )
 
 
 class SlackAppSettingsRequest(BaseModel):

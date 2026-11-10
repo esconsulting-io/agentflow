@@ -664,3 +664,35 @@ async def test_bot_appearance_updates_owned_app_and_retains_confirmed_state(owne
         assert bot.commands == ["/research", "/summarize"]
         assert bot.bot_scopes == ["commands", "chat:write"]
         assert bot.encrypted_credentials == {}
+
+
+async def test_bot_selector_uses_public_names_without_exposing_credentials(owned_tenant):
+    from types import SimpleNamespace
+
+    from app.endpoints.slack_admin import list_slack_bots
+
+    bot_id = await create_bot()
+    second_id = uuid.uuid4()
+    async with get_async_session() as session:
+        bot = await session.get(SlackBot, bot_id)
+        bot.name = "Default Slack Bot"
+        session.add(
+            SlackBot(
+                id=second_id,
+                agent_id=bot.agent_id,
+                name="Internal binding",
+                commands=[],
+                bot_scopes=["chat:write"],
+                encrypted_credentials={"bot_token": "must-not-be-exposed"},
+                credentials_metadata={"bot_display_name": "Pic Studio"},
+                is_active=True,
+            )
+        )
+        await session.commit()
+    await set_agent_display_name_override("AnalystAgent", "Tenant Research", updated_by="admin")
+    response = await list_slack_bots(current_user=SimpleNamespace(tenant_name=owned_tenant))
+    profiles = {row.id: row.model_dump(mode="json") for row in response}
+    assert profiles[bot_id]["name"] == "Default Slack Bot"
+    assert profiles[bot_id]["display_name"] == "Tenant Research"
+    assert profiles[second_id]["display_name"] == "Pic Studio"
+    assert all("credentials" not in key for row in profiles.values() for key in row)
