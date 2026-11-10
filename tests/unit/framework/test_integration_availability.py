@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from framework.context.tool_context import ensure_request_cache, get_auth_principal, set_auth_principal
-from framework.evals.context import eval_environment_tool_catalog_scope
+from framework.evals.context import eval_environment_scope, eval_environment_tool_catalog_scope, guard_business_egress
 from framework.exceptions import ToolError
 from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef
 from framework.integrations import availability
@@ -401,8 +401,10 @@ async def test_filter_required_integration_tools_honors_declared_capabilities(
     assert [tool.name for tool in filtered] == ["send_slack_message"]
 
 
+@pytest.mark.parametrize("blocked_metadata", [False, True])
 async def test_eval_catalog_bypasses_credentials_only_for_exact_mocked_tools(
     monkeypatch: pytest.MonkeyPatch,
+    blocked_metadata: bool,
 ) -> None:
     monkeypatch.setattr(availability, "AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED", True)
     checked_dependencies: list[ToolIntegrationDependency] = []
@@ -410,6 +412,8 @@ async def test_eval_catalog_bypasses_credentials_only_for_exact_mocked_tools(
     async def unavailable(dependency: ToolIntegrationDependency, *, tenant_id: str | None = None):
         _ = tenant_id
         checked_dependencies.append(dependency)
+        if blocked_metadata:
+            guard_business_egress(boundary="graphql_client", operation="IntegrationGrantAvailability")
         return ToolIntegrationDependencyAvailability(
             provider_id=dependency.provider_id,
             required=dependency.required,
@@ -434,7 +438,7 @@ async def test_eval_catalog_bypasses_credentials_only_for_exact_mocked_tools(
         ),
     ]
 
-    with eval_environment_tool_catalog_scope("demo"):
+    with eval_environment_scope("demo"), eval_environment_tool_catalog_scope("demo"):
         filtered = await filter_required_integration_tools(tools, tenant_id="tenant-a")
 
     assert [tool.name for tool in filtered] == ["load_wiki"]

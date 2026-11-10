@@ -332,15 +332,26 @@ async def filter_required_integration_tools(
     required_dependencies = tuple(
         dict.fromkeys(dependency for dependencies in required_by_tool.values() for dependency in dependencies)
     )
-    availability_by_dependency = {
-        dependency: await get_integration_dependency_availability(dependency, tenant_id=tenant_id)
-        for dependency in required_dependencies
-    }
+    availability_by_dependency = {}
+    blocked_dependencies = set()
+    for dependency in required_dependencies:
+        try:
+            availability_by_dependency[dependency] = await get_integration_dependency_availability(
+                dependency, tenant_id=tenant_id
+            )
+        except ToolError as exc:
+            if eval_environment is None or exc.error_type != "EVAL_ENVIRONMENT_EGRESS_BLOCKED":
+                raise
+            # An unmocked integration cannot be admitted through a lookup forbidden by fixture isolation.
+            blocked_dependencies.add(dependency)
     return [
         tool
         for tool in tools
         if id(tool) in mocked_tool_ids
-        or all(availability_by_dependency[dependency].available for dependency in required_by_tool[id(tool)])
+        or all(
+            dependency not in blocked_dependencies and availability_by_dependency[dependency].available
+            for dependency in required_by_tool[id(tool)]
+        )
     ]
 
 
