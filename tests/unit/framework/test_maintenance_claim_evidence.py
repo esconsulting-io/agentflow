@@ -31,7 +31,7 @@ from framework.memory.maintenance_progress import (
     classify_parked_claim,
 )
 from framework.workers.scheduled_job_handlers import (
-    _positive_job_int,
+    _positive_int_config,
     handle_sleep_time_maintenance_reconciliation,
 )
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
@@ -176,7 +176,7 @@ async def test_enabled_switch_passes_validated_bounds_to_the_reconciliation_pass
 @pytest.mark.parametrize("value", [0, -1, True, 1.5, "10"])
 async def test_reconciliation_bounds_reject_a_non_positive_integer(value: object):
     with pytest.raises(ValueError, match="batch_limit must be a positive integer"):
-        _positive_job_int({"batch_limit": value}, "batch_limit", 100)
+        _positive_int_config({"batch_limit": value}, "batch_limit", 100)
 
 
 def test_reconciliation_report_counts_every_disposition_it_records():

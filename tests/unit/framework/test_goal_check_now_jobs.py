@@ -117,6 +117,7 @@ async def test_batch_worker_routes_goal_check_now_job_to_reassessment_processor(
     await worker._process_job(  # noqa: SLF001 - verifies the durable worker dispatch boundary.
         {
             "id": f"goal_check_now_{GOAL_ID}_3",
+            "claim_generation": 0,
             "created_by_user_id": user_id,
             "metadata": {
                 "operation": GOAL_CHECK_NOW_OPERATION,

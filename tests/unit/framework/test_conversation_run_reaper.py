@@ -28,7 +28,6 @@ async def test_reaper_wakes_every_recovered_conversation(monkeypatch: pytest.Mon
     notify = AsyncMock()
     monkeypatch.setattr(ConversationService, "sweep_orphaned_runs", reap)
     monkeypatch.setattr(conversation_run_reaper, "notify_conversation_stream_changed", notify)
-    monkeypatch.setattr(conversation_run_reaper, "set_current_tenant", lambda _tenant: None)
 
     woken = await conversation_run_reaper.poll_tenant("acme")
 
@@ -41,7 +40,6 @@ async def test_reaper_is_silent_when_nothing_is_stale(monkeypatch: pytest.Monkey
     notify = AsyncMock()
     monkeypatch.setattr(ConversationService, "sweep_orphaned_runs", AsyncMock(return_value=[]))
     monkeypatch.setattr(conversation_run_reaper, "notify_conversation_stream_changed", notify)
-    monkeypatch.setattr(conversation_run_reaper, "set_current_tenant", lambda _tenant: None)
 
     woken = await conversation_run_reaper.poll_tenant("acme")
 
@@ -54,7 +52,6 @@ async def test_reaper_continues_after_a_failed_notification(monkeypatch: pytest.
     notify = AsyncMock(side_effect=[RuntimeError("redis down"), None])
     monkeypatch.setattr(ConversationService, "sweep_orphaned_runs", AsyncMock(return_value=["conv-1", "conv-2"]))
     monkeypatch.setattr(conversation_run_reaper, "notify_conversation_stream_changed", notify)
-    monkeypatch.setattr(conversation_run_reaper, "set_current_tenant", lambda _tenant: None)
 
     woken = await conversation_run_reaper.poll_tenant("acme")
 

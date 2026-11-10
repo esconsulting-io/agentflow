@@ -194,10 +194,10 @@ async def test_poll_tenant_warns_once_on_catalog_drift(monkeypatch):
     async def _find_catalog_drift(_tenant_id):
         return [{"job_type": "recommendation_generation", "reason": "inactive"}]
 
-    async def _reap(_tenant_id):
+    async def _reap(_tenant_id, *, job_types):
         return 0
 
-    async def _claim(_tenant_id, *, limit):
+    async def _claim(_tenant_id, *, lane):
         return []
 
     monkeypatch.setattr(worker, "tenant_context", lambda _tenant_id: _FakeTenantContext())

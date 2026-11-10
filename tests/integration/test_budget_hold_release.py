@@ -288,7 +288,9 @@ async def test_unknown_hold_expires_once_and_a_late_receipt_settles_without_a_se
 
         # Competing recovery-lane runs with the configured 24 h window expire it once.
         worker._authority.set(authority)
-        runs = await asyncio.gather(*(worker._recover("es268-disposable", {}) for _ in range(3)))
+        runs = await asyncio.gather(
+            *(worker.handle_funder_reservation_recovery("es268-disposable", {}) for _ in range(3))
+        )
         assert sum(run["unknown_holds_expired"] for run in runs) == 1
         assert await deliver_funder_events(sessions, authority, tenant_id="es268-disposable") == 1
         assert (

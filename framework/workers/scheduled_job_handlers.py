@@ -1,9 +1,7 @@
-# pyright: reportArgumentType=false
-"""
-Handlers for scheduled job types.
+"""Built-in scheduled job handlers and the scheduled job catalog seeded into every tenant.
 
-Each handler receives (tenant_id, config_json) and returns
-an optional result dict. Registered via register_job_handler.
+Each handler receives ``(tenant_id, config)`` and returns an optional JSON-serialisable result dict.
+``register_all_handlers`` registers them with the scheduled job worker.
 """
 
 from __future__ import annotations
@@ -13,8 +11,8 @@ from datetime import datetime
 from typing import Any
 
 from sqlalchemy import text
-from sqlalchemy.exc import SQLAlchemyError
 
+from config import settings as config_settings
 from config.settings import (
     AGENT_LAB_TRACE_PHASE_RETENTION_DAYS,
     KB_PROCESSING_STALE_THRESHOLD_SECONDS,
@@ -41,14 +39,13 @@ logger = get_logger()
 # per tenant with the job config key ``scan_limit`` while resuming a cohort. It
 # caps dispatch, not the tick's read cost — see docs/maintenance-progress.md.
 SLEEP_TIME_RECOVERY_SCAN_LIMIT = 100
+# Default bounds for one sleep-time maintenance reconciliation tick (job config ``batch_limit`` / ``completion_limit``).
+MAINTENANCE_RECONCILIATION_BATCH_LIMIT = 100
+MAINTENANCE_RECONCILIATION_COMPLETION_LIMIT = 25
 
 # Canonical per-tenant scheduled jobs. Seeded into each tenant's ``scheduled_jobs``
 # table during tenant bootstrap (idempotent, one row per (tenant, job_type)).
 # ``schedule`` is a standard 5-field cron expression evaluated in ``timezone``.
-# The provider-extensible budget jobs are deliberately absent: that subsystem is
-# reverted, and leaving them scheduled would keep activation, rollup projection
-# and Redis recovery running against a schema nothing else uses. Migration 0199
-# deactivates the rows they already seeded into each tenant.
 DEFAULT_SCHEDULED_JOBS: tuple[dict[str, Any], ...] = (
     {"job_type": "funder_reservation_recovery", "schedule": "* * * * *", "timezone": "UTC"},
     {"job_type": "funder_settlement_delivery", "schedule": "* * * * *", "timezone": "UTC"},
@@ -88,23 +85,11 @@ def get_scheduled_job_specs() -> tuple[dict[str, Any], ...]:
     )
 
 
-def _resolve_kb_stale_threshold_seconds(config: dict[str, Any]) -> int:
-    """Resolve the KB processing staleness threshold (seconds) from job config.
+def _positive_int_config(config: dict[str, Any], key: str, default: int) -> int:
+    """Read an optional positive integer from job config: ``default`` when the key is absent, else a positive int.
 
-    Honors a configured ``stale_threshold_seconds`` whenever it is a positive int;
-    falls back to ``KB_PROCESSING_STALE_THRESHOLD_SECONDS`` only when the key is
-    genuinely unset. A non-positive or non-int value is invalid config, so reject it.
+    ``bool`` is rejected even though it subclasses ``int``; other ``int`` subclasses are accepted.
     """
-    threshold = config.get("stale_threshold_seconds")
-    if threshold is None:
-        return KB_PROCESSING_STALE_THRESHOLD_SECONDS
-    if not isinstance(threshold, int) or isinstance(threshold, bool) or threshold <= 0:
-        raise ValueError(f"stale_threshold_seconds must be a positive integer, got {threshold!r}")
-    return threshold
-
-
-def _positive_job_int(config: dict[str, Any], key: str, default: int) -> int:
-    """Read a positive integer bound from job config, rejecting anything else."""
     value = config.get(key)
     if value is None:
         return default
@@ -180,7 +165,7 @@ async def handle_kb_processing_reaper(tenant_id: str, config: dict[str, Any]) ->
         save_website_processing_status_best_effort,
     )
 
-    threshold_seconds = _resolve_kb_stale_threshold_seconds(config)
+    threshold_seconds = _positive_int_config(config, "stale_threshold_seconds", KB_PROCESSING_STALE_THRESHOLD_SECONDS)
     logger.info(f"Running kb_processing_reaper for tenant {tenant_id} (threshold {threshold_seconds}s)")
 
     stranded_ingestions = await _get_stranded_website_ingestions(threshold_seconds)
@@ -230,6 +215,7 @@ async def handle_kb_processing_reaper(tenant_id: str, config: dict[str, Any]) ->
                     "Recovered website publication but runtime finalization failed",
                     event="knowledge_base_publication_finalization_failed",
                     data={"kb_id": ingestion.kb_id, "error_type": type(exc).__name__},
+                    exc_info=True,
                 )
                 results.append({"kb_id": ingestion.kb_id, "status": "published_wiring_failed"})
                 continue
@@ -262,6 +248,7 @@ async def handle_kb_processing_reaper(tenant_id: str, config: dict[str, Any]) ->
                     "Could not remove stale provisional website ingestion",
                     event="knowledge_base_provisional_cleanup_failed",
                     data={"kb_id": ingestion.kb_id, "error_type": type(exc).__name__},
+                    exc_info=True,
                 )
                 results.append({"kb_id": ingestion.kb_id, "status": "cleanup_failed"})
                 continue
@@ -288,42 +275,6 @@ async def handle_kb_processing_reaper(tenant_id: str, config: dict[str, Any]) ->
     return {"reaped": reaped, "results": results}
 
 
-def _resolve_positive_int_config(config: dict[str, Any], key: str, default: int) -> int:
-    """Resolve a positive integer job config value with a fail-closed default."""
-    value = config.get(key)
-    if value is None:
-        return default
-    # bool is an int subclass; reject it while accepting int subclasses used by config wrappers.
-    if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
-        raise ValueError(f"{key} must be a positive integer (bool excluded), got {value!r}")
-    return value
-
-
-def _resolve_snapshot_retention_days(config: dict[str, Any]) -> int:
-    """Resolve the LLM request-snapshot retention window (days) from job config.
-
-    Honors a configured ``retention_days`` whenever it is a positive int; falls
-    back to ``LLM_REQUEST_SNAPSHOT_RETENTION_DAYS`` only when the key is genuinely
-    unset. A non-positive or non-int value is invalid config, so reject it.
-    """
-    return _resolve_positive_int_config(config, "retention_days", LLM_REQUEST_SNAPSHOT_RETENTION_DAYS)
-
-
-def _resolve_agent_lab_trace_phase_retention_days(config: dict[str, Any]) -> int:
-    """Resolve Agent Lab trace-phase retention (days) from job config."""
-    return _resolve_positive_int_config(config, "retention_days", AGENT_LAB_TRACE_PHASE_RETENTION_DAYS)
-
-
-def _required_rowcount(result: Any, *, job_type: str, step: str) -> int:
-    rowcount = getattr(result, "rowcount", None)
-    if rowcount is None:
-        raise RuntimeError(f"{job_type} {step} did not report rowcount")
-    count = int(rowcount)
-    if count < 0:
-        raise RuntimeError(f"{job_type} {step} reported negative rowcount")
-    return count
-
-
 async def handle_llm_request_snapshot_reaper(tenant_id: str, config: dict[str, Any]) -> dict[str, Any]:
     """Delete request snapshots past the retention window, then sweep orphan blobs.
 
@@ -331,41 +282,26 @@ async def handle_llm_request_snapshot_reaper(tenant_id: str, config: dict[str, A
     snapshots, so it is removed only once no surviving snapshot references its
     hash (as either ``system_hash`` or ``tools_hash``).
     """
-    retention_days = _resolve_snapshot_retention_days(config)
+    retention_days = _positive_int_config(config, "retention_days", LLM_REQUEST_SNAPSHOT_RETENTION_DAYS)
     logger.info(f"Running llm_request_snapshot_reaper for tenant {tenant_id} (retention {retention_days}d)")
 
-    try:
-        # Keep snapshot pruning and orphan-blob sweeping in one transaction:
-        # a worker crash before commit rolls both DELETEs back for the next run.
-        async with get_async_session() as session, session.begin():
-            snapshots_result = await session.execute(
-                text("DELETE FROM llm_request_snapshots WHERE created_at < now() - (:days * interval '1 day')"),
-                {"days": retention_days},
-            )
-            blobs_result = await session.execute(
-                text(
-                    "DELETE FROM llm_request_blobs b "
-                    "WHERE NOT EXISTS (SELECT 1 FROM llm_request_snapshots s WHERE s.system_hash = b.hash) "
-                    "AND NOT EXISTS (SELECT 1 FROM llm_request_snapshots s WHERE s.messages_hash = b.hash) "
-                    "AND NOT EXISTS (SELECT 1 FROM llm_request_snapshots s WHERE s.tools_hash = b.hash)"
-                )
-            )
-            deleted_snapshots = _required_rowcount(
-                snapshots_result, job_type="llm_request_snapshot_reaper", step="snapshot delete"
-            )
-            deleted_blobs = _required_rowcount(blobs_result, job_type="llm_request_snapshot_reaper", step="blob delete")
-    except (RuntimeError, SQLAlchemyError) as exc:
-        logger.error(
-            f"llm_request_snapshot_reaper failed for tenant {tenant_id}: {exc}",
-            event="llm_request_snapshot_reaper.failed",
-            data={
-                "tenant_id": tenant_id,
-                "retention_days": retention_days,
-                "error_type": type(exc).__name__,
-                "error": str(exc),
-            },
+    # Keep snapshot pruning and orphan-blob sweeping in one transaction:
+    # a worker crash before commit rolls both DELETEs back for the next run.
+    async with get_async_session() as session, session.begin():
+        snapshots_result = await session.execute(
+            text("DELETE FROM llm_request_snapshots WHERE created_at < now() - (:days * interval '1 day')"),
+            {"days": retention_days},
         )
-        raise
+        blobs_result = await session.execute(
+            text(
+                "DELETE FROM llm_request_blobs b "
+                "WHERE NOT EXISTS (SELECT 1 FROM llm_request_snapshots s WHERE s.system_hash = b.hash) "
+                "AND NOT EXISTS (SELECT 1 FROM llm_request_snapshots s WHERE s.messages_hash = b.hash) "
+                "AND NOT EXISTS (SELECT 1 FROM llm_request_snapshots s WHERE s.tools_hash = b.hash)"
+            )
+        )
+        deleted_snapshots = snapshots_result.rowcount
+        deleted_blobs = blobs_result.rowcount
 
     logger.info(
         f"llm_request_snapshot_reaper deleted {deleted_snapshots} snapshot(s) and "
@@ -384,54 +320,35 @@ async def handle_agent_lab_trace_phase_reaper(tenant_id: str, config: dict[str, 
     Retention is those rows' single lifecycle clock, so unfiltered pruning by
     ``started_at`` only ever touches debug phase rows.
     """
-    retention_days = _resolve_agent_lab_trace_phase_retention_days(config)
+    retention_days = _positive_int_config(config, "retention_days", AGENT_LAB_TRACE_PHASE_RETENTION_DAYS)
     logger.info(f"Running agent_lab_trace_phase_reaper for tenant {tenant_id} (retention {retention_days}d)")
 
-    try:
-        async with get_async_session() as session, session.begin():
-            parts_result = await session.execute(
-                text(
-                    "DELETE FROM conversation_parts cp "
-                    "WHERE cp.part_type IN ('phase_request', 'phase_response') "
-                    "AND cp.started_at < now() - (:days * interval '1 day')"
-                ),
-                {"days": retention_days},
-            )
-            orphan_payloads_result = await session.execute(
-                text(
-                    "DELETE FROM agent_lab_trace_phase_payloads p "
-                    "WHERE NOT EXISTS (SELECT 1 FROM conversation_parts cp WHERE cp.id = p.part_id)"
-                )
-            )
-            blobs_result = await session.execute(
-                text(
-                    "DELETE FROM agent_lab_trace_phase_blobs b "
-                    "WHERE NOT EXISTS ("
-                    "SELECT 1 FROM agent_lab_trace_phase_payloads p WHERE p.content_hash = b.hash"
-                    ")"
-                )
-            )
-            deleted_parts = _required_rowcount(
-                parts_result, job_type="agent_lab_trace_phase_reaper", step="phase part delete"
-            )
-            deleted_orphan_payloads = _required_rowcount(
-                orphan_payloads_result, job_type="agent_lab_trace_phase_reaper", step="orphan payload delete"
-            )
-            deleted_blobs = _required_rowcount(
-                blobs_result, job_type="agent_lab_trace_phase_reaper", step="blob delete"
-            )
-    except (RuntimeError, SQLAlchemyError) as exc:
-        logger.error(
-            f"agent_lab_trace_phase_reaper failed for tenant {tenant_id}: {exc}",
-            event="agent_lab_trace_phase_reaper.failed",
-            data={
-                "tenant_id": tenant_id,
-                "retention_days": retention_days,
-                "error_type": type(exc).__name__,
-                "error": str(exc),
-            },
+    async with get_async_session() as session, session.begin():
+        parts_result = await session.execute(
+            text(
+                "DELETE FROM conversation_parts cp "
+                "WHERE cp.part_type IN ('phase_request', 'phase_response') "
+                "AND cp.started_at < now() - (:days * interval '1 day')"
+            ),
+            {"days": retention_days},
         )
-        raise
+        orphan_payloads_result = await session.execute(
+            text(
+                "DELETE FROM agent_lab_trace_phase_payloads p "
+                "WHERE NOT EXISTS (SELECT 1 FROM conversation_parts cp WHERE cp.id = p.part_id)"
+            )
+        )
+        blobs_result = await session.execute(
+            text(
+                "DELETE FROM agent_lab_trace_phase_blobs b "
+                "WHERE NOT EXISTS ("
+                "SELECT 1 FROM agent_lab_trace_phase_payloads p WHERE p.content_hash = b.hash"
+                ")"
+            )
+        )
+        deleted_parts = parts_result.rowcount
+        deleted_orphan_payloads = orphan_payloads_result.rowcount
+        deleted_blobs = blobs_result.rowcount
 
     logger.info(
         f"agent_lab_trace_phase_reaper deleted {deleted_parts} phase part(s), "
@@ -479,7 +396,7 @@ async def handle_runtime_scope_policy_snapshot_reaper(tenant_id: str, _config: d
 
 async def handle_wiki_page_version_reaper(tenant_id: str, config: dict[str, Any]) -> dict[str, int]:
     """Purge personal wiki history and trash entries past the retention window."""
-    retention_days = _resolve_positive_int_config(config, "retention_days", WIKI_PAGE_VERSION_RETENTION_DAYS)
+    retention_days = _positive_int_config(config, "retention_days", WIKI_PAGE_VERSION_RETENTION_DAYS)
     db = await get_database()
     deleted = await db.purge_expired_wiki_page_versions(retention_days=retention_days)
     logger.info(
@@ -535,23 +452,18 @@ async def handle_system_kb_reindex(tenant_id: str, config: dict[str, Any]) -> di
 async def handle_sleep_time_memory_recovery(tenant_id: str, config: dict[str, Any]) -> dict[str, int]:
     """Requeue settled conversations that still have unclaimed maintenance work.
 
-    ES-291 left this handler inert because a scan ordered by conversation age
-    has no way to tell pending work from work that is complete or was never
-    enrolled. Selection is now driven by durable progress: a conversation is
-    offered only when it holds an enrolled row that ``claim_maintenance`` would
-    still accept, so an un-enrolled or already-complete conversation cannot
-    consume a scan slot, and a claimed operation is left to reconciliation
-    rather than stolen. One statement per tick, capped at ``scan_limit`` rows
-    regardless of tenant size.
+    Selection is driven by durable progress: a conversation is offered only when it holds an enrolled row that
+    ``claim_maintenance`` would still accept, so an un-enrolled or already-complete conversation cannot consume a
+    scan slot, and a claimed operation is left to reconciliation rather than stolen. One statement per tick, capped
+    at ``scan_limit`` rows regardless of tenant size.
     """
-    from config.settings import AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED
     from framework.memory.maintenance_progress import select_pending_maintenance
     from framework.memory.sleep_time import CREATION_DELAY_SECONDS, schedule_memory_creation, sleep_time_enabled
 
-    if not AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED or not sleep_time_enabled(tenant_id):
+    if not config_settings.AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED or not sleep_time_enabled(tenant_id):
         return {"scheduled": 0}
 
-    scan_limit = _resolve_positive_int_config(config, "scan_limit", SLEEP_TIME_RECOVERY_SCAN_LIMIT)
+    scan_limit = _positive_int_config(config, "scan_limit", SLEEP_TIME_RECOVERY_SCAN_LIMIT)
     pending = await select_pending_maintenance(settle_delay_seconds=CREATION_DELAY_SECONDS, limit=scan_limit)
     for conversation in pending:
         schedule_memory_creation(
@@ -572,21 +484,18 @@ async def handle_sleep_time_memory_recovery(tenant_id: str, config: dict[str, An
 async def handle_sleep_time_maintenance_reconciliation(tenant_id: str, config: dict[str, Any]) -> dict[str, int]:
     """Resolve interrupted maintenance claims from recorded provider evidence.
 
-    This is deliberately independent of the two ES-290 spend switches: it makes
-    no provider call, it can only release a claim proven never to have
-    dispatched, and it can only complete an interval whose provider call is
-    shown to have settled. Its own switch still defaults to false so claim
-    repair is enabled as a reviewed rollout step.
+    Independent of the sleep-time spend switches: it makes no provider call, it can only release a claim proven
+    never to have dispatched, and it can only complete an interval whose provider call is shown to have settled.
+    Gated by ``AGENTFLOW_SLEEP_TIME_RECONCILIATION_ENABLED``, which defaults to false.
     """
-    from config.settings import AGENTFLOW_SLEEP_TIME_RECONCILIATION_ENABLED
     from framework.memory.maintenance_progress import MaintenanceReconciliation, reconcile_maintenance_claims
 
-    if not AGENTFLOW_SLEEP_TIME_RECONCILIATION_ENABLED:
+    if not config_settings.AGENTFLOW_SLEEP_TIME_RECONCILIATION_ENABLED:
         return MaintenanceReconciliation().to_result()
     report = await reconcile_maintenance_claims(
         tenant_id,
-        batch_limit=_positive_job_int(config, "batch_limit", 100),
-        completion_limit=_positive_job_int(config, "completion_limit", 25),
+        batch_limit=_positive_int_config(config, "batch_limit", MAINTENANCE_RECONCILIATION_BATCH_LIMIT),
+        completion_limit=_positive_int_config(config, "completion_limit", MAINTENANCE_RECONCILIATION_COMPLETION_LIMIT),
     )
     logger.info(
         "Sleep-time maintenance claim reconciliation completed",
@@ -597,15 +506,14 @@ async def handle_sleep_time_maintenance_reconciliation(tenant_id: str, config: d
 
 
 def register_all_handlers() -> None:
+    """Register the built-in, funder and extension scheduled job handlers with the scheduled job worker."""
+    from framework.billing.usage_summary import handle_usage_summary_daily
     from framework.conversation_topics.runner import run as run_conversation_topics
-
-    register_job_handler("conversation_topics", run_conversation_topics)
     from framework.workers.funder_recovery_worker import register_funder_handlers
 
-    register_funder_handlers()
     extension_jobs = _extension_scheduled_jobs()
-    from framework.billing.usage_summary import handle_usage_summary_daily
-
+    register_job_handler("conversation_topics", run_conversation_topics)
+    register_funder_handlers()
     register_job_handler("usage_summary_daily", handle_usage_summary_daily)
     register_job_handler("kb_processing_reaper", handle_kb_processing_reaper)
     register_job_handler("kb_creation_recovery", handle_kb_creation_recovery)

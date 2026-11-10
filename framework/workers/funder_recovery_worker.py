@@ -1,4 +1,4 @@
-"""Dedicated bounded scheduled lane; never claims reporting or generic outbox."""
+"""Funder recovery lane: the scheduled funder jobs on their own bounded loop, apart from reporting and the outbox."""
 
 import asyncio
 from collections.abc import Callable, Collection
@@ -7,39 +7,53 @@ from dataclasses import asdict
 from datetime import datetime, timezone
 from typing import Any
 
+import sqlalchemy as sa
+
+from config import settings as config_settings
+from framework.batch.provider_batches import PROVIDER_BATCH_COMPLETION_WINDOW_HOURS
 from framework.budget.funder_authority import AuthorityUnavailable, FunderRedisAuthority
-from framework.budget.funder_delivery import deliver_funder_events, expire_unknown_holds, recover_funder_reservations
+from framework.budget.funder_delivery import (
+    bounded_session,
+    deliver_funder_events,
+    expire_unknown_holds,
+    recover_funder_reservations,
+)
 from framework.budget.funder_enrollment import reconcile_missing_tenant_budget, resolve_tenant_budget_context
 from framework.budget.funder_enrollment_requests import reconcile_requested_funders
 from framework.budget.funder_policy_changes import deliver_due_policy_changes
 from framework.budget.funder_reconciliation import reconcile_due_funders
 from framework.budget.funder_rollover import roll_over_due_funders
+from framework.budget.identity import TenantShardIdentity
 from framework.budget.initialization_status import inspect_budget_initialization
 from framework.budget.policy_initialization import BudgetPolicyInitializationConflict
+from framework.budget.run_budget import RunCounter, RunRedisCounter
 from framework.budget.unknown_holds import settle_unknown_from_openrouter
+from framework.budget.user_reconciliation import reconcile_runs, reconcile_users
+from framework.budget.user_redis import UserCounter, UserRedisCounter
 from framework.database.connection import get_async_session
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
 from framework.security.redaction import redact_text
-from framework.workers.scheduled_job_worker import poll_tenant, register_job_handler
+from framework.workers.scheduled_job_worker import ScheduledJobLane, poll_tenant, register_job_handler
 
 logger = get_logger()
 TENANT_CONCURRENCY = 2
+TENANT_POLL_TIMEOUT_SECONDS = 50
+POLL_INTERVAL_SECONDS = 10
+AUTHORITY_RETRY_SECONDS = 30
+INITIALIZATION_TIMEOUT_SECONDS = 10
 _authority: ContextVar[FunderRedisAuthority] = ContextVar("funder_recovery_authority")
 
 
-async def _recover(tenant_id: str, _config: dict[str, Any]) -> dict[str, Any]:
-    from config import settings as config
-
+async def handle_funder_reservation_recovery(tenant_id: str, _config: dict[str, Any]) -> dict[str, Any]:
+    """Retain or settle unknown reservations, expire stale holds, and deliver due policy changes."""
     count = await recover_funder_reservations(get_async_session, tenant_id=tenant_id)
-    from framework.batch.provider_batches import PROVIDER_BATCH_COMPLETION_WINDOW_HOURS
-
     expired = await expire_unknown_holds(
         get_async_session,
         tenant_id=tenant_id,
-        hold_seconds=config.AGENTFLOW_BUDGET_UNKNOWN_HOLD_HOURS * 3600,
+        hold_seconds=config_settings.AGENTFLOW_BUDGET_UNKNOWN_HOLD_HOURS * 3600,
         provider_batch_hold_seconds=(
-            PROVIDER_BATCH_COMPLETION_WINDOW_HOURS + config.AGENTFLOW_PROVIDER_BATCH_HOLD_MARGIN_HOURS
+            PROVIDER_BATCH_COMPLETION_WINDOW_HOURS + config_settings.AGENTFLOW_PROVIDER_BATCH_HOLD_MARGIN_HOURS
         )
         * 3600,
     )
@@ -53,26 +67,31 @@ async def _recover(tenant_id: str, _config: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-async def _deliver(tenant_id: str, _config: dict[str, Any]) -> dict[str, Any]:
-    await _users(tenant_id, only_missing=True)
-    await _runs(tenant_id, only_missing=True)
+async def handle_funder_settlement_delivery(tenant_id: str, _config: dict[str, Any]) -> dict[str, Any]:
+    """Rebuild missing user and run counters, then deliver pending funder events."""
+    await _reconcile_user_counters(tenant_id, only_missing=True)
+    await _reconcile_run_counters(tenant_id, only_missing=True)
     count = await deliver_funder_events(get_async_session, _authority.get(), tenant_id=tenant_id)
     return {"delivered": count}
 
 
-async def _users(tenant_id: str, *, only_missing: bool = False) -> bool:
-    from datetime import datetime, timezone
+async def _recovery_requested(counter_reader: Callable[[], Any], recovery_key: str) -> bool:
+    """Whether a counter needs rebuilding: Redis cannot serve it, or its recovery flag is set."""
+    try:
+        await counter_reader()
+        return bool(await _authority.get().redis.hget(recovery_key, "requested"))
+    except AuthorityUnavailable:
+        return True
 
-    import sqlalchemy as sa
 
-    from config import settings as config
-    from framework.budget.funder_delivery import bounded_session
-    from framework.budget.identity import TenantShardIdentity
-    from framework.budget.user_reconciliation import reconcile_users
-    from framework.budget.user_redis import UserCounter, UserRedisCounter
+async def _reconcile_user_counters(tenant_id: str, *, only_missing: bool = False) -> bool:
+    """Rebuild the tenant's per-user Redis counters for the current and pending-delivery periods.
 
+    Returns whether every period reconciled. With ``only_missing``, a period whose counter exists and is not
+    flagged for recovery is skipped. Failures are logged and reported as ``False`` so funder recovery continues.
+    """
     shard = TenantShardIdentity.from_tenant_database(
-        environment=config.settings.ENVIRONMENT,
+        environment=config_settings.settings.ENVIRONMENT,
         tenant_database=tenant_id,
     )
     period = datetime.now(timezone.utc).date().replace(day=1)
@@ -98,13 +117,11 @@ async def _users(tenant_id: str, *, only_missing: bool = False) -> bool:
         recovered = True
         for target in sorted(set(pending_periods) | {period}):
             counter = UserCounter(shard, target, "baseline")
-            if only_missing:
-                try:
-                    await UserRedisCounter(_authority.get().redis).read(counter)
-                    if not await _authority.get().redis.hget(counter.prefix + ":recovery", "requested"):
-                        continue
-                except AuthorityUnavailable:
-                    pass
+            if only_missing and not await _recovery_requested(
+                lambda counter=counter: UserRedisCounter(_authority.get().redis).read(counter),
+                counter.prefix + ":recovery",
+            ):
+                continue
             recovered = (
                 await reconcile_users(
                     get_async_session,
@@ -116,7 +133,7 @@ async def _users(tenant_id: str, *, only_missing: bool = False) -> bool:
                 and recovered
             )
         return recovered
-    except Exception:
+    except Exception:  # noqa: BLE001 - user counters must not block funder recovery.
         logger.error(
             "User Redis recovery unavailable; funder recovery continues",
             event="user_budget_redis_reconciliation_unavailable",
@@ -126,27 +143,25 @@ async def _users(tenant_id: str, *, only_missing: bool = False) -> bool:
         return False
 
 
-async def _runs(tenant_id: str, *, only_missing: bool = False) -> bool:
-    from config import settings as config
-    from framework.budget.identity import TenantShardIdentity
-    from framework.budget.run_budget import RunCounter, RunRedisCounter
-    from framework.budget.user_reconciliation import reconcile_runs
+async def _reconcile_run_counters(tenant_id: str, *, only_missing: bool = False) -> bool:
+    """Rebuild the tenant's run-budget Redis counter.
 
+    With ``only_missing``, an existing counter that is not flagged for recovery is left alone. Failures are logged
+    and reported as ``False`` so funder recovery continues.
+    """
     shard = TenantShardIdentity.from_tenant_database(
-        environment=config.settings.ENVIRONMENT,
+        environment=config_settings.settings.ENVIRONMENT,
         tenant_database=tenant_id,
     )
     counter = RunCounter(shard, "baseline")
     try:
-        if only_missing:
-            try:
-                await RunRedisCounter(_authority.get().redis).read(counter)
-                if not await _authority.get().redis.hget(counter.prefix + ":recovery", "requested"):
-                    return True
-            except AuthorityUnavailable:
-                pass
+        if only_missing and not await _recovery_requested(
+            lambda: RunRedisCounter(_authority.get().redis).read(counter),
+            counter.prefix + ":recovery",
+        ):
+            return True
         return await reconcile_runs(get_async_session, _authority.get(), tenant_id=tenant_id, shard=shard)
-    except Exception:
+    except Exception:  # noqa: BLE001 - run counters must not block funder recovery.
         logger.error(
             "Run Redis recovery unavailable; funder recovery continues",
             event="run_budget_redis_reconciliation_unavailable",
@@ -156,17 +171,22 @@ async def _runs(tenant_id: str, *, only_missing: bool = False) -> bool:
         return False
 
 
-async def _reconcile(_tenant_id: str, _config: dict[str, Any]) -> dict[str, Any]:
-    users = await _users(_tenant_id)
-    runs = await _runs(_tenant_id)
+async def handle_funder_hourly_reconciliation(tenant_id: str, _config: dict[str, Any]) -> dict[str, Any]:
+    """Reconcile counters, enroll missing budgets, roll over and reconcile funders, and report initialization.
+
+    Each step is isolated: a failed enrollment or diagnostic is logged and reported in the result without
+    undoing the steps around it.
+    """
+    users = await _reconcile_user_counters(tenant_id)
+    runs = await _reconcile_run_counters(tenant_id)
     try:
-        async with asyncio.timeout(10):
+        async with asyncio.timeout(INITIALIZATION_TIMEOUT_SECONDS):
             enrollment = await reconcile_missing_tenant_budget(get_async_session, _authority.get())
     except (AuthorityUnavailable, BudgetPolicyInitializationConflict, PermissionError) as exc:
         logger.warning(
             "Initial budget reconciliation blocked",
             event="budget_initialization_blocked",
-            data={"tenant": _tenant_id, "error": redact_text(str(exc))},
+            data={"tenant": tenant_id, "error": redact_text(str(exc))},
         )
         enrollment = "unavailable"
     except Exception as exc:  # noqa: BLE001 - isolate enrollment from independent financial recovery
@@ -175,10 +195,10 @@ async def _reconcile(_tenant_id: str, _config: dict[str, Any]) -> dict[str, Any]
         logger.error(
             "Initial budget reconciliation unavailable",
             event="budget_initialization_failed",
-            data={"tenant": _tenant_id, "error_type": type(exc).__name__, "error": redact_text(str(exc))},
+            data={"tenant": tenant_id, "error_type": type(exc).__name__, "error": redact_text(str(exc))},
         )
         enrollment = "unavailable"
-    safe_increment("budget.enrollment", tags=[f"tenant:{_tenant_id}", f"outcome:{enrollment}"])
+    safe_increment("budget.enrollment", tags=[f"tenant:{tenant_id}", f"outcome:{enrollment}"])
     # Existing authorities receive recovery before new scoped enrollment, so a
     # slow scope resolver cannot consume the tenant poll budget ahead of them.
     rollover = await roll_over_due_funders(get_async_session, _authority.get())
@@ -189,18 +209,16 @@ async def _reconcile(_tenant_id: str, _config: dict[str, Any]) -> dict[str, Any]
         logger.error(
             "Scoped budget enrollment unavailable",
             event="budget.scoped_enrollment.failed",
-            data={"tenant": _tenant_id, "error": redact_text(str(exc))},
+            data={"tenant": tenant_id, "error": redact_text(str(exc))},
         )
         scoped_enrollment = {"unavailable": 1}
     try:
-        from config import settings as config
-
-        async with asyncio.timeout(10):
+        async with asyncio.timeout(INITIALIZATION_TIMEOUT_SECONDS):
             context = await resolve_tenant_budget_context()
             status = await inspect_budget_initialization(
                 get_async_session,
                 context=context,
-                environment=config.settings.ENVIRONMENT,
+                environment=config_settings.settings.ENVIRONMENT,
                 period_start=datetime.now(timezone.utc).date().replace(day=1),
                 live_reader=_authority.get().read,
             )
@@ -211,7 +229,7 @@ async def _reconcile(_tenant_id: str, _config: dict[str, Any]) -> dict[str, Any]
         logger.error(
             "Budget initialization inspection unavailable",
             event="budget_initialization_inspection_failed",
-            data={"tenant": _tenant_id, "error_type": type(exc).__name__, "error": redact_text(str(exc))},
+            data={"tenant": tenant_id, "error_type": type(exc).__name__, "error": redact_text(str(exc))},
         )
     return {
         "enrollment": enrollment,
@@ -225,25 +243,23 @@ async def _reconcile(_tenant_id: str, _config: dict[str, Any]) -> dict[str, Any]
 
 
 def register_funder_handlers() -> None:
-    """Stable registrations; pool ownership remains in the worker task context."""
-    register_job_handler("funder_reservation_recovery", _recover)
-    register_job_handler("funder_settlement_delivery", _deliver)
-    register_job_handler("funder_hourly_reconciliation", _reconcile)
+    """Register the funder job handlers; the Redis authority they use is bound per worker task."""
+    register_job_handler("funder_reservation_recovery", handle_funder_reservation_recovery)
+    register_job_handler("funder_settlement_delivery", handle_funder_settlement_delivery)
+    register_job_handler("funder_hourly_reconciliation", handle_funder_hourly_reconciliation)
 
 
 async def run_funder_recovery_worker(redis_url: str, tenant_names: Callable[[], Collection[str]]) -> None:
-    """Reconcile missing primary funding and existing authorities without provider calls.
+    """Run the funder recovery lane for every tenant, without provider calls.
 
-    Saved primary budgets are enrolled with their historical charges. Existing
-    funders receive hourly evidence reconciliation and
-    bounded generation recovery. Reporting and the generic outbox stay out
-    of this lane, including during a recovery retry.
-    Enabled compositions also advance previously cut-over funders into the
-    current month, revalidating their current policy and scope-owned cap.
+    Saved primary budgets are enrolled with their historical charges. Existing funders receive hourly evidence
+    reconciliation, bounded generation recovery and, when enabled, rollover into the current month that
+    revalidates their policy and scope-owned cap. Reporting and the generic outbox never run in this lane.
 
-    At most two tenant polls and two DB sessions run concurrently. Each delivery
-    batch has a twenty-second I/O budget. Existing scheduled execution leases and
-    per-event claims allow multiple worker replicas without duplicate effects.
+    At most ``TENANT_CONCURRENCY`` tenant polls (and Redis connections) run at once, in chunks rather than under a
+    semaphore over every tenant. Scheduled execution claims and per-event claims make multiple replicas safe
+    without duplicate effects. While the Redis authority is unavailable the lane waits and reconnects; it has no
+    fallback.
     """
     while True:
         try:
@@ -251,20 +267,32 @@ async def run_funder_recovery_worker(redis_url: str, tenant_names: Callable[[], 
                 register_funder_handlers()
                 _authority.set(authority)
                 while True:
-                    # Chunk tasks, not merely a semaphore over every known tenant.
                     names = sorted(tenant_names())
                     for start in range(0, len(names), TENANT_CONCURRENCY):
-
-                        async def poll(name: str) -> None:
-                            try:
-                                await asyncio.wait_for(poll_tenant(name, funder_recovery=True), timeout=50)
-                            except Exception:
-                                logger.error("Funder recovery tenant poll failed", data={"tenant": name}, exc_info=True)
-
-                        await asyncio.gather(*(poll(name) for name in names[start : start + TENANT_CONCURRENCY]))
-                    await asyncio.sleep(10)
+                        await asyncio.gather(
+                            *(_poll_funder_tenant(name) for name in names[start : start + TENANT_CONCURRENCY])
+                        )
+                    await asyncio.sleep(POLL_INTERVAL_SECONDS)
         except asyncio.CancelledError:
             raise
-        except Exception:
-            logger.error("Funder recovery Redis authority unavailable; no fallback", exc_info=True)
-            await asyncio.sleep(30)
+        except Exception:  # noqa: BLE001 - reconnect after the Redis authority becomes available again.
+            logger.error(
+                "Funder recovery Redis authority unavailable; no fallback",
+                event="funder_recovery_authority_unavailable",
+                exc_info=True,
+            )
+            await asyncio.sleep(AUTHORITY_RETRY_SECONDS)
+
+
+async def _poll_funder_tenant(name: str) -> None:
+    try:
+        await asyncio.wait_for(
+            poll_tenant(name, lane=ScheduledJobLane.FUNDER_RECOVERY), timeout=TENANT_POLL_TIMEOUT_SECONDS
+        )
+    except Exception:  # noqa: BLE001 - one tenant must not stop the lane.
+        logger.error(
+            "Funder recovery tenant poll failed",
+            event="funder_recovery_tenant_poll_failed",
+            data={"tenant": name},
+            exc_info=True,
+        )

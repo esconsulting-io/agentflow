@@ -333,6 +333,8 @@ async def test_batch_worker_dispatches_system_kb_reindex_as_background_work(
     await worker._process_job(  # noqa: SLF001 - verifies the durable worker dispatch boundary.
         {
             "id": "system_kb_reindex_123",
+            "claim_generation": 0,
+            "created_by_user_id": None,
             "metadata": {
                 "operation": reindex_job.SYSTEM_KB_REINDEX_OPERATION,
                 "tenant_id": TENANT_ID,
@@ -366,6 +368,7 @@ async def test_batch_worker_terminalizes_malformed_system_kb_reindex_payload(
     await worker._process_job(  # noqa: SLF001 - verifies malformed durable worker dispatch.
         {
             "id": "system_kb_reindex_invalid",
+            "created_by_user_id": None,
             "claim_generation": 3,
             "metadata": {
                 "operation": reindex_job.SYSTEM_KB_REINDEX_OPERATION,

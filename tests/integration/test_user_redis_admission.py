@@ -136,10 +136,10 @@ async def test_delivery_worker_recovers_missing_user_projection_without_losing_c
 
         monkeypatch.setattr(authority.redis, "eval", no_database_lease)
         try:
-            assert await worker._deliver(attempt.tenant_id, {}) == {"delivered": 1}
+            assert await worker.handle_funder_settlement_delivery(attempt.tenant_id, {}) == {"delivered": 1}
             assert (await users.read(counter))[1:] == (Decimal("0.25"), 0)
             assert not await authority.redis.exists(counter.prefix + ":recovery")
-            assert await worker._deliver(attempt.tenant_id, {}) == {"delivered": 0}
+            assert await worker.handle_funder_settlement_delivery(attempt.tenant_id, {}) == {"delivered": 0}
             assert (await users.read(counter))[1:] == (Decimal("0.25"), 0)
         finally:
             worker._authority.reset(token)

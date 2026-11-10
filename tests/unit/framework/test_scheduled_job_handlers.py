@@ -598,22 +598,17 @@ def test_extension_scheduled_jobs_cannot_replace_builtins(monkeypatch: pytest.Mo
         extension_contribution_registry.restore(snapshot)
 
 
-def test_retention_resolvers_honor_defaults_and_reject_invalid(monkeypatch):
+def test_positive_int_config_honors_defaults_and_rejects_invalid():
     class RetentionDays(int):
         pass
 
-    monkeypatch.setattr(handlers, "LLM_REQUEST_SNAPSHOT_RETENTION_DAYS", 30)
-    monkeypatch.setattr(handlers, "AGENT_LAB_TRACE_PHASE_RETENTION_DAYS", 21)
-
-    assert handlers._resolve_snapshot_retention_days({}) == 30
-    assert handlers._resolve_agent_lab_trace_phase_retention_days({}) == 21
-    assert handlers._resolve_snapshot_retention_days({"retention_days": 14}) == 14
-    assert handlers._resolve_agent_lab_trace_phase_retention_days({"retention_days": 14}) == 14
-    assert handlers._resolve_agent_lab_trace_phase_retention_days({"retention_days": RetentionDays(14)}) == 14
+    assert handlers._positive_int_config({}, "retention_days", 30) == 30
+    assert handlers._positive_int_config({"retention_days": 14}, "retention_days", 30) == 14
+    assert handlers._positive_int_config({"retention_days": RetentionDays(14)}, "retention_days", 30) == 14
 
     for invalid_value in (0, -1, True, "14"):
         with pytest.raises(ValueError, match="retention_days must be a positive integer"):
-            handlers._resolve_agent_lab_trace_phase_retention_days({"retention_days": invalid_value})
+            handlers._positive_int_config({"retention_days": invalid_value}, "retention_days", 30)
 
 
 @pytest.mark.asyncio
@@ -633,30 +628,6 @@ async def test_agent_lab_trace_phase_reaper_deletes_old_phase_rows_and_orphan_bl
     assert fake_session.statements[0][1] == {"days": 14}
     assert "DELETE FROM agent_lab_trace_phase_payloads" in fake_session.statements[1][0]
     assert "DELETE FROM agent_lab_trace_phase_blobs" in fake_session.statements[2][0]
-
-
-@pytest.mark.asyncio
-async def test_agent_lab_trace_phase_reaper_rejects_missing_rowcount(monkeypatch):
-    fake_session = _FakeSession([2, None, 3])
-
-    monkeypatch.setattr(handlers, "get_async_session", lambda: fake_session)
-
-    with pytest.raises(
-        RuntimeError, match="agent_lab_trace_phase_reaper orphan payload delete did not report rowcount"
-    ):
-        await handlers.handle_agent_lab_trace_phase_reaper(_TENANT_ID, {"retention_days": 14})
-
-
-@pytest.mark.asyncio
-async def test_agent_lab_trace_phase_reaper_rejects_negative_rowcount(monkeypatch):
-    fake_session = _FakeSession([2, -1, 3])
-
-    monkeypatch.setattr(handlers, "get_async_session", lambda: fake_session)
-
-    with pytest.raises(
-        RuntimeError, match="agent_lab_trace_phase_reaper orphan payload delete reported negative rowcount"
-    ):
-        await handlers.handle_agent_lab_trace_phase_reaper(_TENANT_ID, {"retention_days": 14})
 
 
 def test_default_scheduled_jobs_cover_all_registered_handlers():

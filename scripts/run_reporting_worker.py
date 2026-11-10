@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from framework.billing.usage_summary import handle_usage_summary_daily
 from framework.extensions import load_configured_extensions
 from framework.logging.enhanced_logger import get_logger
-from framework.workers.scheduled_job_worker import poll_tenant, register_job_handler
+from framework.workers.scheduled_job_worker import ScheduledJobLane, poll_tenant, register_job_handler
 
 logger = get_logger()
 
@@ -28,7 +28,7 @@ async def run(tenant: str, *, once: bool = False) -> None:
         try:
             # One tenant and one claimed job at a time; the handler owns bounded,
             # resumable hour/day batches and runs outside the claim transaction.
-            await poll_tenant(tenant, reporting_only=True)
+            await poll_tenant(tenant, lane=ScheduledJobLane.REPORTING)
         except asyncio.CancelledError:
             raise
         except Exception:

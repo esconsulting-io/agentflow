@@ -632,6 +632,8 @@ async def test_durable_worker_dispatches_decks_and_records_terminal_outcome(auth
     await worker._process_job(
         {
             "id": job_id,
+            "claim_generation": 0,
+            "created_by_user_id": None,
             "metadata": {"operation": slide_deck_jobs.OPERATION, "config": {"file_id": authorized_deck.source}},
         }
     )

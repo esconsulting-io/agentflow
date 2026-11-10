@@ -43,7 +43,7 @@ async def test_incomplete_tenant_does_not_block_healthy_tenant(monkeypatch):
 
         async def run(tenant):
             async with tenant_context(tenant):
-                return await worker._reconcile(tenant, {})
+                return await worker.handle_funder_hourly_reconciliation(tenant, {})
 
         try:
             blocked, ready = await asyncio.gather(*(run(tenant) for tenant in factories))
@@ -275,11 +275,11 @@ async def test_worker_initializes_existing_spend_then_recovers_without_reset(mon
 
             monkeypatch.setattr(funder_rebuild, "rebuild_funder", unavailable)
         try:
-            first = await worker._reconcile("es268-disposable", {})
+            first = await worker.handle_funder_hourly_reconciliation("es268-disposable", {})
             if interrupted:
                 assert first["enrollment"] == "unavailable"
                 monkeypatch.setattr(funder_rebuild, "rebuild_funder", real_rebuild)
-                await worker._reconcile("es268-disposable", {})
+                await worker.handle_funder_hourly_reconciliation("es268-disposable", {})
             else:
                 assert first["enrollment"] == "initialized"
             async with sessions() as session:
@@ -295,7 +295,8 @@ async def test_worker_initializes_existing_spend_then_recovers_without_reset(mon
             assert (live.settled_usd, live.reserved_usd, live.active_attempts) == (Decimal("0.63000001"), 0, 0)
             assert current.cap_usd == Decimal("100")
             results = await asyncio.gather(
-                worker._reconcile("es268-disposable", {}), worker._reconcile("es268-disposable", {})
+                worker.handle_funder_hourly_reconciliation("es268-disposable", {}),
+                worker.handle_funder_hourly_reconciliation("es268-disposable", {}),
             )
             assert [result["enrollment"] for result in results] == ["existing", "existing"]
             assert all(result["initialization"]["ready"] for result in results)

@@ -1,34 +1,6 @@
+"""Background workers that ``app.lifespan`` runs in-process for every initialised tenant.
+
+Each worker module exposes a per-tenant poll (``poll_tenant`` or ``BatchJobWorker.poll``) that runs inside the
+tenant's ``framework.database.connection.tenant_context`` and acquires sessions through ``get_async_session()``,
+sharing the tenant pool with request handlers.
 """
-Worker infrastructure for AgentFlow.
-
-This module provides base classes and utilities for background workers
-
-Workers read the TENANT environment variable and acquire sessions via
-``framework.database.connection.get_async_session()`` so they share the
-tenant pgbouncer pool with request handlers.
-
-Usage:
-    # In your worker script:
-    from framework.database.connection import get_async_session, tenant_context
-    from framework.workers import TenantWorker
-
-    class MyWorker(TenantWorker):
-        async def run(self):
-            async with tenant_context(self.tenant), get_async_session() as session:
-                # Do work scoped to tenant...
-                pass
-
-    if __name__ == "__main__":
-        import asyncio
-        worker = MyWorker()
-        asyncio.run(worker.start())
-"""
-
-from framework.workers.base import TenantWorker, get_tenant_from_env
-from framework.workers.batch_worker import BatchJobWorker
-
-__all__ = [
-    "TenantWorker",
-    "get_tenant_from_env",
-    "BatchJobWorker",
-]

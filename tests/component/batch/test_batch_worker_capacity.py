@@ -8,13 +8,18 @@ import pytest
 
 from framework.artifacts.follow_up import ARTIFACT_ACTION_FOLLOW_UP_OPERATION
 from framework.budget import tenant_budget_context
-from framework.workers.batch_capacity import BatchJobBackgroundCapacity, batch_worker_background_capacity_limit
+from framework.workers.batch_capacity import (
+    BatchJobBackgroundCapacity,
+    batch_worker_background_capacity_limit,
+    get_batch_job_background_capacity,
+)
 from framework.workers.batch_worker import BatchJobWorker
 
 
 def _async_job(job_id: str) -> dict[str, object]:
     return {
         "id": job_id,
+        "claim_generation": 0,
         "created_by_user_id": f"auth0|{uuid4()}",
         "request_payload": {"tool_name": "search_web"},
         "metadata": {"operation": "tool_async"},
@@ -25,7 +30,11 @@ def test_existing_background_task_setting_now_defines_process_capacity(monkeypat
     monkeypatch.setenv("BATCH_WORKER_MAX_BACKGROUND_TASKS", "7")
 
     assert batch_worker_background_capacity_limit() == 7
-    assert BatchJobBackgroundCapacity.from_env().limit == 7
+    get_batch_job_background_capacity.cache_clear()
+    try:
+        assert get_batch_job_background_capacity().limit == 7
+    finally:
+        get_batch_job_background_capacity.cache_clear()
 
 
 @pytest.mark.parametrize("value", ["invalid", "0", "-1"])
@@ -60,6 +69,7 @@ async def test_every_detached_operation_respects_shared_capacity(
     job_id = f"job_{uuid4()}"
     job = {
         "id": job_id,
+        "claim_generation": 0,
         "created_by_user_id": f"auth0|{uuid4()}",
         "request_payload": request_payload,
         "metadata": {

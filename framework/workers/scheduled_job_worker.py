@@ -1,17 +1,15 @@
-# pyright: reportOptionalMemberAccess=false
-"""
-Scheduled Job Worker for AgentFlow.
+"""Scheduled job worker: claims due ``scheduled_jobs`` occurrences per tenant and runs their registered handlers.
 
-Polls for due scheduled jobs and executes their registered handlers.
-Designed to run as a background task in the lifespan loop,
-iterating across tenants like the batch worker does.
+Every lane runs ``poll_tenant`` for each tenant on its own loop: ``app.lifespan`` runs the general lane,
+``run_funder_recovery_worker`` the funder-recovery lane, and ``scripts/run_reporting_worker.py`` the reporting lane.
 """
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Coroutine
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
+from enum import StrEnum
 import json
 import time
 from typing import Any
@@ -28,7 +26,7 @@ from framework.utils.scheduled_job_time import calculate_next_run
 logger = get_logger()
 _metrics = MetricsClient.get()
 
-JobHandler = Callable[[str, dict[str, Any]], Coroutine[Any, Any, dict[str, Any] | None]]
+JobHandler = Callable[[str, dict[str, Any]], Awaitable[dict[str, Any] | None]]
 
 _HANDLERS: dict[str, JobHandler] = {}
 CLAIM_LIMIT = 10
@@ -36,6 +34,31 @@ HANDLER_TIMEOUT_SECONDS = 900
 STALE_EXECUTION_AFTER_SECONDS = HANDLER_TIMEOUT_SECONDS + 300
 POLL_TENANT_TIMEOUT_SECONDS = (HANDLER_TIMEOUT_SECONDS * CLAIM_LIMIT) + 60
 STALE_QUEUED_EXECUTION_AFTER_SECONDS = POLL_TENANT_TIMEOUT_SECONDS + 300
+
+FUNDER_RECOVERY_JOB_TYPES = frozenset(
+    {"funder_reservation_recovery", "funder_settlement_delivery", "funder_hourly_reconciliation"}
+)
+REPORTING_JOB_TYPES = frozenset({"usage_summary_daily"})
+
+
+class ScheduledJobLane(StrEnum):
+    """Which registered job types one poll may claim.
+
+    ``GENERAL`` claims every registered type except funder recovery, reporting included. ``FUNDER_RECOVERY`` claims
+    only the funder recovery types. ``REPORTING`` claims only the reporting types, one occurrence at a time; it
+    shares occurrence claims with ``GENERAL``, so the two never run the same occurrence twice.
+    """
+
+    GENERAL = "general"
+    FUNDER_RECOVERY = "funder_recovery"
+    REPORTING = "reporting"
+
+
+_LANE_CLAIM_LIMITS: dict[ScheduledJobLane, int] = {
+    ScheduledJobLane.GENERAL: CLAIM_LIMIT,
+    ScheduledJobLane.FUNDER_RECOVERY: 2,
+    ScheduledJobLane.REPORTING: 1,
+}
 
 
 def register_job_handler(job_type: str, handler: JobHandler) -> None:
@@ -47,44 +70,26 @@ def register_job_handler(job_type: str, handler: JobHandler) -> None:
     _HANDLERS[job_type] = handler
 
 
-def _normalize_scheduled_run_at(scheduled_run_at: datetime) -> datetime:
-    if scheduled_run_at.tzinfo is None:
-        return scheduled_run_at.replace(tzinfo=timezone.utc)
-    return scheduled_run_at.astimezone(timezone.utc)
-
-
 def _build_execution_key(job_id: str, scheduled_run_at: datetime) -> str:
-    scheduled_utc = _normalize_scheduled_run_at(scheduled_run_at)
+    if scheduled_run_at.tzinfo is None:
+        raise ValueError("scheduled_run_at must be timezone-aware")
+    scheduled_utc = scheduled_run_at.astimezone(timezone.utc)
     return f"{job_id}:{scheduled_utc.isoformat(timespec='seconds')}"
 
 
-FUNDER_RECOVERY_JOB_TYPES = frozenset(
-    {"funder_reservation_recovery", "funder_settlement_delivery", "funder_hourly_reconciliation"}
-)
-REPORTING_JOB_TYPES = frozenset({"usage_summary_daily"})
-
-
-async def _claim_due_jobs(
-    tenant_id: str, *, limit: int = 10, funder_recovery: bool = False, reporting_only: bool = False
-) -> list[dict[str, Any]]:
+async def _claim_due_jobs(tenant_id: str, *, lane: ScheduledJobLane = ScheduledJobLane.GENERAL) -> list[dict[str, Any]]:
     """Atomically claim due jobs by scheduled occurrence.
 
     The scheduled job row is locked, an execution row is inserted with a key
     derived from the claimed ``next_run_at`` occurrence, and ``next_run_at`` is
-    advanced in the same transaction before the handler runs. This intentionally
-    keeps the previous best-effort periodic policy: handler failures record a
-    failed execution for the occurrence and do not retry that same fire time.
+    advanced in the same transaction before the handler runs. Claims are
+    best-effort per occurrence: a handler failure records a failed execution
+    for that occurrence, and the same fire time is never retried.
     """
-    if limit < 1:
-        raise ValueError("limit must be >= 1")
-    if funder_recovery and reporting_only:
-        raise ValueError("funder_recovery and reporting_only are mutually exclusive")
-
-    # Reporting remains in the general lane for existing deployments. The
-    # explicit reporting-only mode shares atomic occurrence claims with it.
-    if reporting_only:
+    if lane is ScheduledJobLane.REPORTING:
         registered_job_types = sorted(_HANDLERS.keys() & REPORTING_JOB_TYPES)
     else:
+        funder_recovery = lane is ScheduledJobLane.FUNDER_RECOVERY
         registered_job_types = sorted(
             name for name in _HANDLERS if (name in FUNDER_RECOVERY_JOB_TYPES) == funder_recovery
         )
@@ -95,110 +100,97 @@ async def _claim_due_jobs(
     claimed_jobs: list[dict[str, Any]] = []
 
     async with get_async_session() as session:
-        try:
-            result = await session.execute(
+        result = await session.execute(
+            text(
+                """
+                SELECT id, job_type, schedule, timezone, config_json, next_run_at AS scheduled_run_at
+                FROM scheduled_jobs
+                WHERE tenant_id = :tenant_id
+                  AND active = true
+                  AND next_run_at <= :now
+                  AND job_type = ANY(CAST(:registered_job_types AS text[]))
+                ORDER BY next_run_at ASC
+                LIMIT :limit
+                FOR UPDATE SKIP LOCKED
+                """
+            ),
+            {
+                "tenant_id": tenant_id,
+                "now": now,
+                "limit": _LANE_CLAIM_LIMITS[lane],
+                "registered_job_types": registered_job_types,
+            },
+        )
+        due_jobs = [dict(row) for row in result.mappings().all()]
+
+        for job in due_jobs:
+            job_id = str(job["id"])
+            scheduled_run_at: datetime = job["scheduled_run_at"]
+            next_run = calculate_next_run(job["schedule"], job["timezone"])
+            execution_key = _build_execution_key(job_id, scheduled_run_at)
+
+            insert_result = await session.execute(
                 text(
                     """
-                    SELECT id, job_type, schedule, timezone, config_json, next_run_at AS scheduled_run_at
-                    FROM scheduled_jobs
-                    WHERE tenant_id = :tenant_id
-                      AND active = true
-                      AND next_run_at <= :now
-                      AND job_type = ANY(CAST(:registered_job_types AS text[]))
-                    ORDER BY next_run_at ASC
-                    LIMIT :limit
-                    FOR UPDATE SKIP LOCKED
+                    INSERT INTO scheduled_job_executions
+                        (id, job_id, tenant_id, execution_key, status, started_at)
+                    VALUES
+                        (:id, :job_id, :tenant_id, :execution_key, 'queued', now())
+                    ON CONFLICT (execution_key) DO NOTHING
+                    RETURNING id
                     """
                 ),
                 {
+                    "id": str(uuid4()),
+                    "job_id": job_id,
                     "tenant_id": tenant_id,
-                    "now": now,
-                    "limit": limit,
-                    "registered_job_types": registered_job_types,
+                    "execution_key": execution_key,
                 },
             )
-            due_jobs = [dict(row) for row in result.mappings().all()]
+            inserted = insert_result.first()
 
-            for job in due_jobs:
-                job_id = str(job["id"])
-                schedule = job["schedule"]
-                tz = job.get("timezone") or "UTC"
-                raw_scheduled_run_at = job["scheduled_run_at"]
-                if raw_scheduled_run_at is None:
-                    logger.warning(
-                        f"Skipping scheduled job {job_id} with null next_run_at (tenant {tenant_id})",
-                        event="worker.scheduled.null_next_run_at",
-                        data={"tenant_id": tenant_id, "job_id": job_id},
-                    )
-                    continue
-                scheduled_run_at = _normalize_scheduled_run_at(raw_scheduled_run_at)
-                next_run = calculate_next_run(schedule, tz)
-                execution_key = _build_execution_key(job_id, scheduled_run_at)
-                exec_id = str(uuid4())
-
-                insert_result = await session.execute(
-                    text(
-                        """
-                        INSERT INTO scheduled_job_executions
-                            (id, job_id, tenant_id, execution_key, status, started_at)
-                        VALUES
-                            (:id, :job_id, :tenant_id, :execution_key, 'queued', now())
-                        ON CONFLICT (execution_key) DO NOTHING
-                        RETURNING id
-                        """
-                    ),
-                    {
-                        "id": exec_id,
-                        "job_id": job_id,
-                        "tenant_id": tenant_id,
-                        "execution_key": execution_key,
-                    },
+            advance_result = await session.execute(
+                text(
+                    """
+                    UPDATE scheduled_jobs
+                    SET next_run_at = :next_run,
+                        updated_at = now()
+                    WHERE id = :id
+                      AND tenant_id = :tenant_id
+                      AND active = true
+                      AND next_run_at = :scheduled_run_at
+                    """
+                ),
+                {
+                    "id": job_id,
+                    "tenant_id": tenant_id,
+                    "next_run": next_run,
+                    "scheduled_run_at": scheduled_run_at,
+                },
+            )
+            if advance_result.rowcount != 1:
+                logger.warning(
+                    f"Failed to advance scheduled job {job_id} while claiming occurrence {execution_key}",
+                    event="worker.scheduled.claim_advance_mismatch",
+                    data={"tenant_id": tenant_id, "job_id": job_id, "execution_key": execution_key},
                 )
-                inserted = insert_result.first()
+                raise RuntimeError("Scheduled job changed before its due occurrence could be claimed")
 
-                advance_result = await session.execute(
-                    text(
-                        """
-                        UPDATE scheduled_jobs
-                        SET next_run_at = :next_run,
-                            updated_at = now()
-                        WHERE id = :id
-                          AND tenant_id = :tenant_id
-                          AND active = true
-                          AND next_run_at = :scheduled_run_at
-                        """
-                    ),
-                    {
-                        "id": job_id,
-                        "tenant_id": tenant_id,
-                        "next_run": next_run,
-                        "scheduled_run_at": scheduled_run_at,
-                    },
+            if not inserted:
+                logger.info(
+                    f"Skipping duplicate execution for job {job_id} (key {execution_key})",
+                    event="worker.scheduled.duplicate_execution",
+                    data={"tenant_id": tenant_id, "job_id": job_id, "execution_key": execution_key},
                 )
-                if advance_result.rowcount != 1:
-                    logger.warning(
-                        f"Failed to advance scheduled job {job_id} while claiming occurrence {execution_key}",
-                        event="worker.scheduled.claim_advance_mismatch",
-                        data={"tenant_id": tenant_id, "job_id": job_id, "execution_key": execution_key},
-                    )
-                    raise RuntimeError("Scheduled job changed before its due occurrence could be claimed")
+                continue
 
-                if not inserted:
-                    logger.info(f"Skipping duplicate execution for job {job_id} (key {execution_key})")
-                    continue
+            job["id"] = job_id
+            job["execution_key"] = execution_key
+            job["execution_id"] = inserted[0]
+            claimed_jobs.append(job)
 
-                job["id"] = job_id
-                job["timezone"] = tz
-                job["scheduled_run_at"] = scheduled_run_at
-                job["execution_key"] = execution_key
-                job["execution_id"] = inserted[0]
-                claimed_jobs.append(job)
-
-            await session.commit()
-            return claimed_jobs
-        except Exception:
-            await session.rollback()
-            raise
+        await session.commit()
+        return claimed_jobs
 
 
 async def reap_stale_executions(
@@ -293,7 +285,7 @@ async def _mark_execution_started(exec_id: str) -> bool:
         if not started:
             logger.warning(
                 f"Scheduled job execution {exec_id} could not be marked started",
-                event="worker.scheduled.start_not_running",
+                event="worker.scheduled.start_not_queued",
                 data={"execution_id": exec_id},
             )
         return started
@@ -351,26 +343,22 @@ async def _warn_catalog_drift(tenant_id: str) -> None:
     )
 
 
-async def poll_tenant(tenant_id: str, *, funder_recovery: bool = False, reporting_only: bool = False) -> None:
-    if funder_recovery and reporting_only:
-        raise ValueError("funder_recovery and reporting_only are mutually exclusive")
+async def poll_tenant(tenant_id: str, *, lane: ScheduledJobLane = ScheduledJobLane.GENERAL) -> None:
+    """Reap stale executions, claim the lane's due occurrences, and run each claimed handler."""
     async with tenant_context(tenant_id):
         await _warn_catalog_drift(tenant_id)
 
-        reaped = (
-            await reap_stale_executions(tenant_id, job_types=REPORTING_JOB_TYPES)
-            if reporting_only
-            else await reap_stale_executions(tenant_id)
+        reaped = await reap_stale_executions(
+            tenant_id, job_types=REPORTING_JOB_TYPES if lane is ScheduledJobLane.REPORTING else None
         )
         if reaped:
-            logger.warning(f"Reaped {reaped} stale scheduled job execution(s) for tenant {tenant_id}")
+            logger.warning(
+                f"Reaped {reaped} stale scheduled job execution(s) for tenant {tenant_id}",
+                event="worker.scheduled.executions_reaped",
+                data={"tenant_id": tenant_id, "reaped": reaped, "lane": lane.value},
+            )
 
-        if reporting_only:
-            claimed_jobs = await _claim_due_jobs(tenant_id, limit=1, reporting_only=True)
-        elif funder_recovery:
-            claimed_jobs = await _claim_due_jobs(tenant_id, limit=2, funder_recovery=True)
-        else:
-            claimed_jobs = await _claim_due_jobs(tenant_id, limit=CLAIM_LIMIT)
+        claimed_jobs = await _claim_due_jobs(tenant_id, lane=lane)
         if not claimed_jobs:
             return
 
@@ -381,11 +369,12 @@ async def poll_tenant(tenant_id: str, *, funder_recovery: bool = False, reportin
             job_type = job["job_type"]
             exec_id = job["execution_id"]
             execution_key = job["execution_key"]
+            handler = _HANDLERS[job_type]
 
             if not await _mark_execution_started(exec_id):
                 continue
 
-            raw_config = job.get("config_json")
+            raw_config = job["config_json"]
             if raw_config is None:
                 config = {}
             elif isinstance(raw_config, dict):
@@ -396,12 +385,6 @@ async def poll_tenant(tenant_id: str, *, funder_recovery: bool = False, reportin
                     "failed",
                     error=f"Scheduled job config_json must be an object, got {type(raw_config).__name__}",
                 )
-                continue
-
-            handler = _HANDLERS.get(job_type)
-            if not handler:
-                logger.warning(f"No handler for scheduled job type {job_type} (tenant {tenant_id})")
-                await _complete_execution(exec_id, "failed", error=f"No handler registered for job type {job_type}")
                 continue
 
             start_ms = time.monotonic_ns() // 1_000_000
@@ -420,6 +403,7 @@ async def poll_tenant(tenant_id: str, *, funder_recovery: bool = False, reportin
                     raise TypeError(
                         f"Scheduled job handler must return dict or None, got {type(handler_result).__name__}"
                     )
+                # A result that cannot be stored as JSON fails the execution.
                 _jsonb_param(handler_result)
                 result = handler_result
             except asyncio.TimeoutError:
@@ -428,12 +412,18 @@ async def poll_tenant(tenant_id: str, *, funder_recovery: bool = False, reportin
                     "failure_type": "handler_timeout",
                     "timeout_seconds": HANDLER_TIMEOUT_SECONDS,
                 }
-                logger.error(f"Scheduled job {job_type} timed out (tenant {tenant_id}, key {execution_key})")
-            except Exception as e:
+                logger.error(
+                    f"Scheduled job {job_type} timed out (tenant {tenant_id}, key {execution_key})",
+                    event="worker.scheduled.handler_timeout",
+                    data={"tenant_id": tenant_id, "job_type": job_type, "execution_key": execution_key},
+                )
+            except Exception as e:  # noqa: BLE001 - recorded as the occurrence's failed execution.
                 error_msg = str(e)
                 result = None
                 logger.error(
                     f"Scheduled job {job_type} failed (tenant {tenant_id}, key {execution_key}): {e}",
+                    event="worker.scheduled.handler_failed",
+                    data={"tenant_id": tenant_id, "job_type": job_type, "execution_key": execution_key},
                     exc_info=True,
                 )
 

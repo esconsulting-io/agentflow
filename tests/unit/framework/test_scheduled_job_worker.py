@@ -77,8 +77,8 @@ async def test_claim_due_jobs_without_registered_handlers_performs_no_io(monkeyp
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("recovery,reporting", [(False, False), (True, False), (False, True)])
-async def test_worker_modes_claim_only_their_allowed_jobs(monkeypatch, recovery, reporting):
+@pytest.mark.parametrize("lane", ["general", "funder_recovery", "reporting"])
+async def test_worker_lanes_claim_only_their_allowed_jobs(monkeypatch, lane):
     from unittest.mock import AsyncMock, MagicMock
 
     from framework.workers import scheduled_job_worker as worker
@@ -93,17 +93,12 @@ async def test_worker_modes_claim_only_their_allowed_jobs(monkeypatch, recovery,
     result.mappings.return_value.all.return_value = []
     session = MagicMock(execute=AsyncMock(return_value=result), commit=AsyncMock(), rollback=AsyncMock())
     monkeypatch.setattr(worker, "get_async_session", lambda: _FakeSessionContext(session))
-    assert await worker._claim_due_jobs("tenant", funder_recovery=recovery, reporting_only=reporting) == []
+    assert await worker._claim_due_jobs("tenant", lane=worker.ScheduledJobLane(lane)) == []
     selected = set(session.execute.call_args.args[1]["registered_job_types"])
-    assert selected == ({"usage_summary_daily"} if reporting else recovery_jobs if recovery else general_jobs)
-
-
-@pytest.mark.asyncio
-async def test_conflicting_worker_modes_are_rejected_before_io():
-    from framework.workers import scheduled_job_worker as worker
-
-    with pytest.raises(ValueError, match="mutually exclusive"):
-        await worker.poll_tenant("tenant", funder_recovery=True, reporting_only=True)
+    assert (
+        selected
+        == {"general": general_jobs, "funder_recovery": recovery_jobs, "reporting": {"usage_summary_daily"}}[lane]
+    )
 
 
 class _FakeRowcountResult:
@@ -178,10 +173,10 @@ async def test_poll_tenant_rejects_falsey_non_object_config(monkeypatch):
         started.append(exec_id)
         return True
 
-    async def _reap_stale_executions(_tenant_id):
+    async def _reap_stale_executions(_tenant_id, *, job_types):
         return 0
 
-    async def _claim_due_jobs(_tenant_id, *, limit):
+    async def _claim_due_jobs(_tenant_id, *, lane):
         return [
             {
                 "id": "job-1",
@@ -231,10 +226,10 @@ async def test_poll_tenant_fails_non_json_handler_result(monkeypatch):
     async def _mark_execution_started(_exec_id):
         return True
 
-    async def _reap_stale_executions(_tenant_id):
+    async def _reap_stale_executions(_tenant_id, *, job_types):
         return 0
 
-    async def _claim_due_jobs(_tenant_id, *, limit):
+    async def _claim_due_jobs(_tenant_id, *, lane):
         return [
             {
                 "id": "job-1",
@@ -283,10 +278,10 @@ async def test_poll_tenant_records_typed_timeout_result(monkeypatch):
     async def _mark_execution_started(_exec_id):
         return True
 
-    async def _reap_stale_executions(_tenant_id):
+    async def _reap_stale_executions(_tenant_id, *, job_types):
         return 0
 
-    async def _claim_due_jobs(_tenant_id, *, limit):
+    async def _claim_due_jobs(_tenant_id, *, lane):
         return [
             {
                 "id": "job-1",
@@ -424,10 +419,10 @@ async def test_poll_tenant_runs_handler_as_tenant_service_principal(monkeypatch)
     async def _mark_execution_started(_exec_id):
         return True
 
-    async def _reap_stale_executions(_tenant_id):
+    async def _reap_stale_executions(_tenant_id, *, job_types):
         return 0
 
-    async def _claim_due_jobs(_tenant_id, *, limit):
+    async def _claim_due_jobs(_tenant_id, *, lane):
         return [
             {
                 "id": "job-1",
@@ -500,8 +495,8 @@ async def test_reused_worker_rebinds_each_tenant_and_restores_context_after_canc
             await asyncio.Future()
         return {"ok": True}
 
-    async def _claim_due_jobs(tenant_id, *, limit):
-        del limit
+    async def _claim_due_jobs(tenant_id, *, lane):
+        del lane
         return [
             {
                 "id": f"job-{tenant_id}",
@@ -578,8 +573,8 @@ async def test_concurrent_tenant_polls_keep_task_local_principals(monkeypatch):
         )
         return {"ok": True}
 
-    async def _claim_due_jobs(tenant_id, *, limit):
-        del limit
+    async def _claim_due_jobs(tenant_id, *, lane):
+        del lane
         return [
             {
                 "id": f"job-{tenant_id}",

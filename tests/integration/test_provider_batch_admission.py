@@ -270,12 +270,12 @@ async def test_unknown_provider_batch_keeps_its_hold_until_the_completion_window
 
         # Past the generic unknown window but inside the batch window + margin: only the chat hold ends.
         await age(batch, timedelta(hours=25))
-        assert (await worker._recover(_TENANT, {}))["unknown_holds_expired"] == 1
+        assert (await worker.handle_funder_reservation_recovery(_TENANT, {}))["unknown_holds_expired"] == 1
         assert await expired_attempts() == {chat.attempt_id}
 
         await age(batch, batch_hold - timedelta(minutes=5))
-        assert (await worker._recover(_TENANT, {}))["unknown_holds_expired"] == 0
+        assert (await worker.handle_funder_reservation_recovery(_TENANT, {}))["unknown_holds_expired"] == 0
 
         await age(batch, batch_hold + timedelta(minutes=5))
-        assert (await worker._recover(_TENANT, {}))["unknown_holds_expired"] == 1
+        assert (await worker.handle_funder_reservation_recovery(_TENANT, {}))["unknown_holds_expired"] == 1
         assert await expired_attempts() == {chat.attempt_id, batch.attempt_id}

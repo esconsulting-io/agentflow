@@ -57,14 +57,6 @@ class BatchJobCapacityLease:
         self._suspended = False
 
     @property
-    def released(self) -> bool:
-        return self._released
-
-    @property
-    def suspended(self) -> bool:
-        return self._suspended
-
-    @property
     def owner(self) -> BatchJobBackgroundCapacity:
         return self._owner
 
@@ -95,8 +87,8 @@ class BatchJobBackgroundCapacity:
         self.limit = limit
         self._clock = clock
         self._next_token = itertools.count(1)
-        self._leases: dict[int, BatchJobCapacityLease] = {}
-        self._lease_details: dict[int, tuple[str, str, float]] = {}
+        # Active slots by lease token: the lease and the clock reading when it took the slot.
+        self._leases: dict[int, tuple[BatchJobCapacityLease, float]] = {}
         self._active_by_tenant: Counter[str] = Counter()
         self._waiting_tenants: deque[str] = deque()
         self._waiting_tenant_set: set[str] = set()
@@ -107,10 +99,6 @@ class BatchJobBackgroundCapacity:
             data={"capacity": limit, "environment_variable": BACKGROUND_CAPACITY_ENV},
         )
         self._emit_process_gauges()
-
-    @classmethod
-    def from_env(cls) -> BatchJobBackgroundCapacity:
-        return cls(batch_worker_background_capacity_limit())
 
     @property
     def active_count(self) -> int:
@@ -193,8 +181,7 @@ class BatchJobBackgroundCapacity:
         return True
 
     def _bind(self, lease: BatchJobCapacityLease) -> None:
-        self._leases[lease._token] = lease
-        self._lease_details[lease._token] = (lease._tenant, lease._operation, self._clock())
+        self._leases[lease._token] = (lease, self._clock())
         self._active_by_tenant[lease._tenant] += 1
         safe_increment(
             "worker.batch.background.admitted",
@@ -212,11 +199,11 @@ class BatchJobBackgroundCapacity:
             self._emit_process_gauges()
 
     def _release(self, lease: BatchJobCapacityLease) -> None:
-        owned_lease = self._leases.get(lease._token)
-        if owned_lease is not lease:
+        owned = self._leases.get(lease._token)
+        if owned is None or owned[0] is not lease:
             raise RuntimeError("Batch job capacity lease identity does not own an active slot")
-        tenant, operation, acquired_at = self._lease_details.pop(lease._token)
-        del self._leases[lease._token]
+        acquired_at = self._leases.pop(lease._token)[1]
+        tenant, operation = lease._tenant, lease._operation
         self._active_by_tenant[tenant] -= 1
         if self._active_by_tenant[tenant] == 0:
             del self._active_by_tenant[tenant]
@@ -297,5 +284,5 @@ async def idle_job_capacity(job_id: str) -> AsyncIterator[None]:
 
 @cache
 def get_batch_job_background_capacity() -> BatchJobBackgroundCapacity:
-    """Return the default process-wide owner for standalone worker instances."""
-    return BatchJobBackgroundCapacity.from_env()
+    """Return the process-wide capacity owner shared by every tenant's batch worker."""
+    return BatchJobBackgroundCapacity(batch_worker_background_capacity_limit())

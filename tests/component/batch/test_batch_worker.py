@@ -24,11 +24,8 @@ from framework.services.goal_progress_jobs import GOAL_PROGRESS_FOLLOW_UP_OPERAT
 from framework.services.goal_timer_jobs import GOAL_TIMER_OPERATION
 from framework.workers.batch_capacity import BatchJobBackgroundCapacity
 from framework.workers.batch_worker import (
-    CLI_DEFAULT_BATCH_WORKER_POLL_INTERVAL_SECONDS,
     DEFAULT_BATCH_WORKER_POLL_INTERVAL_SECONDS,
     BatchJobWorker,
-    SingleBatchJobWorker,
-    _build_arg_parser,
     _request_payload_from_job,
     batch_worker_poll_interval_seconds,
 )
@@ -37,23 +34,12 @@ from tests.fixtures.batch_jobs import make_provider_poll_ownership
 
 def test_batch_worker_uses_short_configurable_poll_interval(monkeypatch):
     monkeypatch.delenv("BATCH_WORKER_POLL_INTERVAL_SECONDS", raising=False)
-    worker = BatchJobWorker(tenant="tenant_a")
-    assert worker.poll_interval == DEFAULT_BATCH_WORKER_POLL_INTERVAL_SECONDS
+    assert batch_worker_poll_interval_seconds() == DEFAULT_BATCH_WORKER_POLL_INTERVAL_SECONDS
 
     monkeypatch.setenv("BATCH_WORKER_POLL_INTERVAL_SECONDS", "0.25")
-    worker = BatchJobWorker(tenant="tenant_a")
-    assert worker.poll_interval == 0.25
     assert batch_worker_poll_interval_seconds() == 0.25
     monkeypatch.setenv("BATCH_WORKER_POLL_INTERVAL_SECONDS", "0.1")
-    assert BatchJobWorker(tenant="tenant_a").poll_interval == 0.1
-
-
-def test_batch_worker_cli_preserves_legacy_poll_interval_default(monkeypatch):
-    monkeypatch.delenv("BATCH_WORKER_POLL_INTERVAL_SECONDS", raising=False)
-    args = _build_arg_parser().parse_args([])
-
-    assert args.poll_interval == CLI_DEFAULT_BATCH_WORKER_POLL_INTERVAL_SECONDS
-    assert args.poll_interval == 10.0
+    assert batch_worker_poll_interval_seconds() == 0.1
 
 
 @pytest.mark.parametrize("value", ["0", "-1", "0.05", "nan", "inf", "-inf", "not-a-number"])
@@ -61,7 +47,7 @@ def test_batch_worker_rejects_invalid_poll_intervals(monkeypatch, value: str):
     monkeypatch.setenv("BATCH_WORKER_POLL_INTERVAL_SECONDS", value)
 
     with pytest.raises(ValueError, match="finite number greater than or equal to 0.1"):
-        BatchJobWorker(tenant="tenant_a")
+        batch_worker_poll_interval_seconds()
 
 
 def test_batch_worker_ignores_config_only_model_projection_so_legacy_job_fails_closed() -> None:
@@ -144,6 +130,8 @@ async def test_batch_worker_strips_trusted_scope_metadata_before_slack_request_v
     monkeypatch.setattr(worker, "_dispatch_background_job", lambda **kwargs: dispatched.update(kwargs) or True)
     job = {
         "id": "slack-turn-1",
+        "claim_generation": 0,
+        "created_by_user_id": None,
         "metadata": {
             "operation": "slack_turn",
             "config": request_payload,
@@ -260,6 +248,8 @@ async def test_batch_worker_defers_agent_lab_recommendation_until_model_catalog_
     worker = BatchJobWorker(tenant="tenant_a")
     job = {
         "id": "job_agent_lab_recommendation",
+        "claim_generation": 0,
+        "created_by_user_id": None,
         "metadata": {"operation": "agent_lab_recommendation"},
     }
 
@@ -278,6 +268,8 @@ async def test_batch_worker_does_not_strand_agent_lab_job_after_catalog_attempt(
     worker = BatchJobWorker(tenant="tenant_a")
     job = {
         "id": "job_agent_lab_recommendation",
+        "claim_generation": 0,
+        "created_by_user_id": None,
         "metadata": {"operation": "agent_lab_recommendation"},
     }
 
@@ -296,6 +288,7 @@ async def test_batch_worker_passes_agent_lab_funding_and_policy_projection():
     worker = BatchJobWorker(tenant="tenant_a")
     job = {
         "id": "job_agent_lab_recommendation",
+        "created_by_user_id": None,
         "claim_generation": 0,
         "metadata": {
             "operation": "agent_lab_recommendation",
@@ -451,6 +444,8 @@ async def test_batch_worker_marks_failed_when_dispatch_raises():
     worker = BatchJobWorker(tenant="tenant_a")
     job = {
         "id": "job_123",
+        "claim_generation": 0,
+        "created_by_user_id": None,
         "request_payload": {"operation": "classify"},
         "metadata": {"operation": "classify"},
     }
@@ -485,6 +480,7 @@ async def test_batch_worker_dispatches_goal_continuation_from_metadata_config():
         await worker._process_job(
             {
                 "id": "job_goal_1",
+                "claim_generation": 0,
                 "created_by_user_id": "user_goal_owner",
                 "metadata": {
                     "operation": GOAL_CONTINUATION_FOLLOW_UP_OPERATION,
@@ -517,7 +513,7 @@ async def test_batch_worker_logs_when_recovery_mark_failed_raises():
         patch("framework.workers.batch_worker.logger.error") as logger_error_mock,
         patch("framework.workers.batch_worker._metrics.increment") as metrics_increment_mock,
     ):
-        await worker._mark_dispatch_failed("job_123", "dispatch failed")
+        await worker._mark_dispatch_failed("job_123", "dispatch failed", 0, None)
 
     fail_queued_mock.assert_awaited_once_with(job_id="job_123", claim_generation=0, error="dispatch failed")
     logger_error_mock.assert_called_once()
@@ -537,7 +533,7 @@ async def test_batch_worker_does_not_fail_a_newer_queued_generation():
         ) as fail_queued_mock,
         patch("framework.workers.batch_worker.logger.info") as logger_info,
     ):
-        await worker._mark_dispatch_failed("job_123", "stale failure", claim_generation=4)
+        await worker._mark_dispatch_failed("job_123", "stale failure", 4, None)
 
     fail_queued_mock.assert_awaited_once_with(
         job_id="job_123",
@@ -561,7 +557,7 @@ async def test_batch_worker_marks_registry_unavailable_dispatch_failure():
         ) as fail_queued_mock,
         patch("framework.workers.batch_worker.logger.error") as logger_error_mock,
     ):
-        await worker._run_background_job("job_async_123", "tool_async", _registry_unavailable)
+        await worker._run_background_job("job_async_123", "tool_async", _registry_unavailable, 0, None)
 
     fail_queued_mock.assert_awaited_once_with(job_id="job_async_123", claim_generation=0, error="registry offline")
     logger_error_mock.assert_called_once()
@@ -572,6 +568,7 @@ async def test_batch_worker_processes_completion_jobs_without_hard_timeout():
     worker = BatchJobWorker(tenant="tenant_a")
     job = {
         "id": "job_123",
+        "claim_generation": 0,
         "created_by_user_id": "auth0|user_123",
         "request_payload": {"operation": "run", "items": [{"content": "hello"}]},
         "metadata": {"operation": "run"},
@@ -603,6 +600,7 @@ async def test_batch_worker_dispatches_async_jobs_to_async_processor():
     worker = BatchJobWorker(tenant="tenant_a")
     job = {
         "id": "job_async_123",
+        "claim_generation": 0,
         "created_by_user_id": "auth0|user_123",
         "request_payload": {"tool_name": "search_web"},
         "metadata": {"operation": "tool_async"},
@@ -639,6 +637,7 @@ async def test_batch_worker_dispatches_kb_index_jobs_with_bounded_background_own
     job_id = f"{operation}_job_123"
     job = {
         "id": job_id,
+        "claim_generation": 0,
         "created_by_user_id": "auth0|user_123",
         "metadata": {
             "operation": operation,
@@ -668,6 +667,7 @@ async def test_batch_worker_dispatches_goal_continuation_jobs_to_async_processor
     worker = BatchJobWorker(tenant="tenant_a")
     job = {
         "id": "goal_continuation_job_123",
+        "claim_generation": 0,
         "created_by_user_id": "svc|workflow",
         "request_payload": {
             "conversation_id": "conv_1",
@@ -709,6 +709,7 @@ async def test_batch_worker_dispatches_goal_progress_jobs_to_async_processor():
     worker = BatchJobWorker(tenant="tenant_a")
     job = {
         "id": "goal_progress_job_123",
+        "claim_generation": 0,
         "created_by_user_id": "auth0|user_123",
         "request_payload": {
             "conversation_id": "conv_1",
@@ -752,6 +753,7 @@ async def test_batch_worker_dispatches_goal_timers_to_async_processor():
     worker = BatchJobWorker(tenant="tenant_a")
     job = {
         "id": "goal_timer_job_123",
+        "claim_generation": 0,
         "created_by_user_id": "auth0|user_123",
         "request_payload": {
             "conversation_id": "conv_1",
@@ -799,6 +801,7 @@ async def test_batch_worker_dispatches_artifact_goal_jobs_to_artifact_goal_proce
     worker = BatchJobWorker(tenant="tenant_a")
     job = {
         "id": "artifact_goal_job_123",
+        "claim_generation": 0,
         "created_by_user_id": "auth0|user_123",
         "request_payload": {"conversation_id": "conv_1"},
         "metadata": {"operation": ARTIFACT_ACTION_FOLLOW_UP_OPERATION},
@@ -835,6 +838,7 @@ async def test_batch_worker_marks_async_dispatch_failure_terminal():
     worker = BatchJobWorker(tenant="tenant_a", background_capacity=capacity)
     job = {
         "id": "job_async_123",
+        "claim_generation": 0,
         "created_by_user_id": "auth0|user_123",
         "request_payload": {"tool_name": "search_web"},
         "metadata": {"operation": "tool_async"},
@@ -909,6 +913,7 @@ async def test_batch_worker_defers_async_job_when_process_capacity_is_full():
     assert existing_lease is not None
     job = {
         "id": "job_async_123",
+        "claim_generation": 0,
         "created_by_user_id": "auth0|user_123",
         "request_payload": {"tool_name": "search_web"},
         "metadata": {"operation": "tool_async"},
@@ -937,6 +942,7 @@ async def test_batch_worker_shutdown_cancels_background_tasks():
 
     job = {
         "id": "job_async_123",
+        "claim_generation": 0,
         "created_by_user_id": "auth0|user_123",
         "request_payload": {"tool_name": "search_web"},
         "metadata": {"operation": "tool_async"},
@@ -954,29 +960,11 @@ async def test_batch_worker_shutdown_cancels_background_tasks():
 
 
 @pytest.mark.asyncio
-async def test_single_batch_worker_loads_status_without_hydrating_items():
-    worker = SingleBatchJobWorker(tenant="tenant_a", job_id="job_123")
-    job = {
-        "id": "job_123",
-        "created_by_user_id": "auth0|user_123",
-        "metadata": {"operation": "run", "config": {"operation": "run"}},
-    }
-
-    with (
-        patch("framework.batch.job_store.get_status", new=AsyncMock(return_value=job)) as get_status_mock,
-        patch("framework.workers.batch_worker.BatchJobWorker._process_job", new=AsyncMock()) as process_job_mock,
-    ):
-        await worker.run()
-
-    get_status_mock.assert_awaited_once_with("job_123")
-    process_job_mock.assert_awaited_once_with(job)
-
-
-@pytest.mark.asyncio
 async def test_batch_worker_passes_eval_budget_without_hydrating_work_items(monkeypatch):
     worker = BatchJobWorker(tenant="tenant_a")
     job = {
         "id": "evaluation_job_123",
+        "claim_generation": 0,
         "created_by_user_id": "auth0|user_123",
         "metadata": {
             "operation": "evaluation_run",
