@@ -33,8 +33,7 @@
     {"pattern": "", "param": "catalog_id", "fixture": "mcp_catalog_id"},
     {"pattern": "", "param": "mcp_server_id", "fixture": "mcp_server_id"},
     {"pattern": "", "param": "tenant", "fixture": "tenant"},
-    {"pattern": "", "param": "block_id", "fixture": "prompt_block_id"},
-    {"pattern": "^/api/v1/prompt-blocks/", "param": "name", "fixture": "prompt_block_name"},
+    {"pattern": "", "param": "prompt_block_id", "fixture": "prompt_block_id"},
     {"pattern": "^/api/v1/skills/", "param": "skill_id", "fixture": "skill_id"},
     {"pattern": "^/api/v1/artifact-types/", "param": "artifact_type_id", "fixture": "artifact_type_id"},
     {"pattern": "mention", "param": "id_or_key", "fixture": "mention_type_key"}

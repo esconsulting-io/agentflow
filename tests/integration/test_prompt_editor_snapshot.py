@@ -1,17 +1,18 @@
 """Prompt Builder must see one publish snapshot and preserve admin target ownership."""
 
-from types import SimpleNamespace
 from uuid import uuid4
 
 from fastapi import HTTPException
 import pytest
 from sqlalchemy import event, text, update
 
+from app.api_errors import ApiError, api_error_handler
 from app.endpoints import prompts
-from app.endpoints.shared import PromptConfigurationRequest
+from app.endpoints.shared import AgentPromptBlocksUpdateRequest
 from framework.agents.agent_factory import AgentFactory
 from framework.database.connection import get_database
 from framework.database.migration_models import Agent, AgentSubagents, PromptBlock, PromptConfig
+import framework.prompts.catalog_projection as catalog_projection
 from framework.prompts.db_blocks import (
     PromptBlockRowsLoadError,
     load_db_prompt_blocks,
@@ -19,6 +20,10 @@ from framework.prompts.db_blocks import (
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
+
+
+def _admin(tenant: str):
+    return authenticated_principal_fixture(user_id="editor-user", tenant_name=tenant, token_scopes=("agentflow:admin",))
 
 
 @pytest.mark.parametrize("size", [1, 50])
@@ -41,7 +46,8 @@ async def test_editor_read_is_bounded_and_consistent_across_concurrent_publish(p
 
     monkeypatch.setattr(AgentFactory, "create_from_db", forbidden)
     monkeypatch.setattr(prompts, "get_agent_by_id", forbidden)
-    monkeypatch.setattr(prompts, "load_db_prompt_blocks", forbidden)
+    monkeypatch.setattr(catalog_projection, "load_db_prompt_blocks", forbidden)
+    admin = _admin(processing_tenant)
     engine = db.engine.sync_engine
     sql, leases = [], []
 
@@ -54,18 +60,17 @@ async def test_editor_read_is_bounded_and_consistent_across_concurrent_publish(p
     event.listen(engine, "before_cursor_execute", query)
     event.listen(engine, "checkout", checkout)
     try:
-        root = await prompts.get_prompt_editor_state(id=ids[0])
+        root = await prompts.get_agent_prompt_blocks(ids[0], admin)
         assert len(sql) == 3 and len(leases) == 1
         assert engine.pool.checkedout() == 0
         assert all(statement.lstrip().upper().startswith("SELECT") for statement in sql)
         assert all("system_catalog_state" not in statement for statement in sql)
-        assert root.configuration.block_ids == block_names
-        assert root.catalog.catalog_revision == root.configuration.catalog_revision
-        assert "other_owner_only" not in root.catalog.block_ids
+        assert root.prompt_block_ids == block_names
+        assert "other_owner_only" not in {block.id for block in root.blocks}
         sql.clear()
         leases.clear()
-        child = await prompts.get_prompt_editor_state(id=ids[1])
-        assert child.configuration.agent_name == names[1]
+        child = await prompts.get_agent_prompt_blocks(ids[1], admin)
+        assert child.prompt_block_ids == []
         assert len(sql) == 3 and len(leases) == 1
         assert engine.pool.checkedout() == 0
 
@@ -88,25 +93,24 @@ async def test_editor_read_is_bounded_and_consistent_across_concurrent_publish(p
             return row
 
         monkeypatch.setattr(db, "get_prompt_config", publish_between_reads)
-        old = await prompts.get_prompt_editor_state(id=ids[0])
-        assert old.configuration.revision == 1
-        assert {block.body for block in old.catalog.blocks if block.id in block_names} == {"Before publish"}
-        new = await prompts.get_prompt_editor_state(id=ids[0])
-        assert new.configuration.revision == 2
-        assert {block.body for block in new.catalog.blocks if block.id in block_names} == {"After publish"}
-        assert new.catalog.catalog_revision != old.catalog.catalog_revision
-        assert new.catalog.catalog_revision == new.configuration.catalog_revision
+        old = await prompts.get_agent_prompt_blocks(ids[0], admin)
+        assert old.revision == 1
+        assert {block.body for block in old.blocks if block.id in block_names} == {"Before publish"}
+        new = await prompts.get_agent_prompt_blocks(ids[0], admin)
+        assert new.revision == 2
+        assert {block.body for block in new.blocks if block.id in block_names} == {"After publish"}
+        assert new.catalog_revision != old.catalog_revision
         # Missing snapshots and deactivated targets retain visible errors and release the connection.
         async with db.async_session_factory() as writer:
             await writer.execute(text("DELETE FROM prompt_configs WHERE agent_id=:id"), {"id": ids[2]})
             await writer.execute(update(Agent).where(Agent.id == ids[1]).values(is_active=False))
             await writer.commit()
-        with pytest.raises(HTTPException) as exc:
-            await prompts.get_prompt_editor_state(id=ids[2])
-        assert exc.value.status_code == 409 and exc.value.detail["code"] == "agent_prompt_snapshot_missing"
-        with pytest.raises(HTTPException) as exc:
-            await prompts.get_prompt_editor_state(id=ids[1])
-        assert exc.value.status_code == 404
+        with pytest.raises(ApiError) as exc:
+            await prompts.get_agent_prompt_blocks(ids[2], admin)
+        assert exc.value.status_code == 409 and exc.value.body.code == "agent_prompt_snapshot_missing"
+        with pytest.raises(ApiError) as exc:
+            await prompts.get_agent_prompt_blocks(ids[1], admin)
+        assert exc.value.status_code == 404 and exc.value.body.code == "agent_not_found"
         assert engine.pool.checkedout() == 0
     finally:
         event.remove(engine, "before_cursor_execute", query)
@@ -138,9 +142,7 @@ async def test_editor_rejects_a_malformed_block_row_like_the_legacy_reads(proces
         await session.commit()
     try:
         with pytest.raises(PromptBlockRowsLoadError):
-            await prompts.get_prompt_blocks(id=ids[0])
-        with pytest.raises(PromptBlockRowsLoadError):
-            await prompts.get_prompt_editor_state(id=ids[0])
+            await prompts.get_agent_prompt_blocks(ids[0], _admin(processing_tenant))
         assert db.engine.sync_engine.pool.checkedout() == 0
     finally:
         async with db.async_session_factory() as session:
@@ -157,16 +159,16 @@ async def test_editor_save_conflicts_after_another_worker_publishes(processing_t
         session.add(PromptBlock(name=block, owner_agent_id=ids[0], body="Before publish"))
         await session.execute(update(PromptConfig).where(PromptConfig.agent_id == ids[0]).values(block_ids=[block]))
         await session.commit()
-    user = SimpleNamespace(user_id="editor-user", tenant_name=processing_tenant, principal_type="user")
+    admin = _admin(processing_tenant)
 
     async def save(expected_revision, expected_catalog_revision):
-        request = PromptConfigurationRequest(
-            block_ids=[block],
+        request = AgentPromptBlocksUpdateRequest(
+            prompt_block_ids=[block],
             block_mutations=[],
             expected_revision=expected_revision,
             expected_catalog_revision=expected_catalog_revision,
         )
-        return await prompts._save_and_persist(ids[0], names[0], request, user)
+        return await prompts.put_agent_prompt_blocks(ids[0], request, admin)
 
     # This worker reads the catalog, then another worker publishes without telling it.
     await load_db_prompt_blocks(None, include_disabled=True)
@@ -179,22 +181,22 @@ async def test_editor_save_conflicts_after_another_worker_publishes(processing_t
     # Catalog reads see the committed publish immediately; no worker-local row cache hides it.
     assert prompts.prompt_catalog_revision(await prompts._prompt_catalog(names[0], ids[0])) != stale_revision
 
-    with pytest.raises(HTTPException) as stale:
+    with pytest.raises(ApiError) as stale:
         await save(1, stale_revision)
     assert stale.value.status_code == 409
-    assert stale.value.detail["code"] == "prompt_catalog_revision_conflict"
+    assert stale.value.body.code == "prompt_catalog_revision_conflict"
     assert (await db.get_prompt_config(ids[0], None)).revision == 1
 
-    editor = await prompts.get_prompt_editor_state(id=ids[0])
-    assert editor.catalog.catalog_revision != stale_revision
-    saved = await save(editor.configuration.revision, editor.catalog.catalog_revision)
-    assert saved.catalog_revision == editor.catalog.catalog_revision
+    editor = await prompts.get_agent_prompt_blocks(ids[0], admin)
+    assert editor.catalog_revision != stale_revision
+    saved = await save(editor.revision, editor.catalog_revision)
+    assert saved.catalog_revision == editor.catalog_revision
 
-    with pytest.raises(HTTPException) as exc:
+    with pytest.raises(ApiError) as exc:
         await save(saved.revision, stale_revision)
     assert exc.value.status_code == 409
-    assert exc.value.detail["code"] == "prompt_catalog_revision_conflict"
-    assert exc.value.detail["catalog_revision"] == editor.catalog.catalog_revision
+    assert exc.value.body.code == "prompt_catalog_revision_conflict"
+    assert exc.value.body.details == {"catalog_revision": editor.catalog_revision}
 
 
 @pytest.mark.parametrize("subagent", [False, True])
@@ -233,9 +235,10 @@ async def test_editor_applies_verified_selected_scope_before_projecting_blocks(
 
     monkeypatch.setattr(prompt_block_scope, "resolve_verified_scope_selection", verified_selection)
     app = FastAPI()
+    app.add_exception_handler(ApiError, api_error_handler)
     app.include_router(prompts.router, prefix="/api/v1")
     app.dependency_overrides[prompts._require_prompt_admin] = lambda: principal
-    route = f"/api/v1/agents/{ids[1] if subagent else ids[0]}/prompts/editor"
+    route = f"/api/v1/agents/{ids[1] if subagent else ids[0]}/prompt-blocks"
     headers = {
         "x-agentflow-scope-provider": "test",
         "x-agentflow-scope-type": "hq",
@@ -246,7 +249,7 @@ async def test_editor_applies_verified_selected_scope_before_projecting_blocks(
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             response = await client.get(route, headers=headers)
             assert response.status_code == 200, response.text
-            blocks = {block["id"]: block for block in response.json()["catalog"]["blocks"]}
+            blocks = {block["id"]: block for block in response.json()["blocks"]}
             assert set(block_names) & blocks.keys() == {block_names[1]}
             assert blocks[block_names[1]]["owner_scope"] == refs[1].model_dump()
             rejected = await client.get(route, headers={**headers, "x-agentflow-scope-id": refs[0].scope_id})

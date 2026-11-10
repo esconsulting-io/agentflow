@@ -772,8 +772,9 @@ class TestPromptConfigIsolation:
 
         async def _allow(_principal, *, detail):
             del detail
+            return True
 
-        monkeypatch.setattr("app.endpoints.prompts.require_tenant_admin_principal", _allow)
+        monkeypatch.setattr("app.endpoints.prompts.is_tenant_admin_principal", _allow)
 
     async def test_seed_lives_in_tenant_a_only(self, isolated_tenants: tuple[str, str]):
         tenant_a, tenant_b = isolated_tenants
@@ -809,7 +810,7 @@ class TestPromptConfigIsolation:
         )
 
         client_b = await asgi_client_as(tenant_b, user_id="user-b")
-        resp = await client_b.get(f"/api/v1/agents/{agent_id}/prompts/config")
+        resp = await client_b.get(f"/api/v1/agents/{agent_id}/prompt-blocks")
         assert resp.status_code == 200, resp.text
         payload = resp.json()
         assert (payload.get("custom_instructions") or "") != marker, (
@@ -845,19 +846,17 @@ class TestPromptConfigIsolation:
 
         monkeypatch.setattr("framework.agents.agent_factory.AgentFactory.create_from_db", forbidden_runtime)
         client_b = await asgi_client_as(tenant_b, user_id="user-b")
-        blocks_resp = await client_b.get(f"/api/v1/agents/{agent_id}/prompts/blocks")
-        assert blocks_resp.status_code == 200, (
-            f"Tenant B blocks GET returned {blocks_resp.status_code}; the PUT probe needs the live "
-            f"catalog revision to exercise an authorized write. body={blocks_resp.text!r}"
+        config_resp = await client_b.get(f"/api/v1/agents/{agent_id}/prompt-blocks")
+        assert config_resp.status_code == 200, (
+            f"Tenant B prompt-blocks GET returned {config_resp.status_code}; the PUT probe needs the live "
+            f"catalog revision to exercise an authorized write. body={config_resp.text!r}"
         )
-        config_resp = await client_b.get(f"/api/v1/agents/{agent_id}/prompts/config")
-        assert config_resp.status_code == 200, config_resp.text
         resp = await client_b.put(
-            f"/api/v1/agents/{agent_id}/prompts/config",
+            f"/api/v1/agents/{agent_id}/prompt-blocks",
             json={
-                "block_ids": [],
+                "prompt_block_ids": [],
                 "expected_revision": config_resp.json()["revision"],
-                "expected_catalog_revision": blocks_resp.json()["catalog_revision"],
+                "expected_catalog_revision": config_resp.json()["catalog_revision"],
             },
         )
         assert resp.status_code == 200, (
@@ -866,10 +865,10 @@ class TestPromptConfigIsolation:
         )
 
         assert resp.json()["revision"] == config_resp.json()["revision"] + 1
-        saved_b = await client_b.get(f"/api/v1/agents/{agent_id}/prompts/config")
+        saved_b = await client_b.get(f"/api/v1/agents/{agent_id}/prompt-blocks")
         assert saved_b.status_code == 200, saved_b.text
         assert saved_b.json()["revision"] == resp.json()["revision"]
-        assert saved_b.json()["block_ids"] == []
+        assert saved_b.json()["prompt_block_ids"] == []
 
         set_current_tenant(tenant_a)
         try:
@@ -888,39 +887,6 @@ class TestPromptConfigIsolation:
         assert row.custom_instructions == tenant_a_marker, (
             f"Tenant A's prompt_configs.custom_instructions changed from {tenant_a_marker!r} "
             f"to {row.custom_instructions!r}. Write crossed the tenant boundary."
-        )
-
-    async def test_cross_tenant_delete_does_not_touch_other_tenants_row(
-        self, isolated_tenants: tuple[str, str], asgi_client_as
-    ):
-        """Tenant B's DELETE for their own agent must not delete tenant A's seeded config."""
-        tenant_a, tenant_b = isolated_tenants
-        agent_id = await _seed_test_agents_in_both(isolated_tenants)
-        await _seed_prompt_config(
-            tenant_a,
-            agent_id=agent_id,
-            user_id="auth0|user-b",
-            custom_instructions="TENANT_A_SHOULD_SURVIVE",
-        )
-        await _seed_prompt_config(
-            tenant_b,
-            agent_id=agent_id,
-            user_id=None,
-            custom_instructions=None,
-        )
-
-        client_b = await asgi_client_as(tenant_b, user_id="user-b")
-        config_resp = await client_b.get(f"/api/v1/agents/{agent_id}/prompts/config")
-        assert config_resp.status_code == 200, config_resp.text
-        resp = await client_b.delete(
-            f"/api/v1/agents/{agent_id}/prompts/config",
-            params={"expected_revision": config_resp.json()["revision"]},
-        )
-        assert resp.status_code < 500, f"Tenant B DELETE returned 5xx ({resp.status_code}) body={resp.text!r}"
-
-        # Tenant A's row must still exist.
-        assert await _count_rows(tenant_a, "prompt_configs", "agent_id", agent_id) == 1, (
-            "Tenant B's DELETE deleted tenant A's prompt_configs row. Delete crossed the tenant boundary."
         )
 
 

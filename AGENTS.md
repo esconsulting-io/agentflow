@@ -137,8 +137,10 @@ Folder name is the canonical identifier. Numeric prefixes on prompt folders (`10
 
 **External content**: set `AGENTFLOW_BASE_CONTENT_PATHS=/path/to/base_content` for installation base content. A configured `AgentFlowExtension` owns its additive `content_root`; each root may contain `prompts/`, `skills/`, `artifacts/`, `knowledge_bases/`, `mentions/`, and `entity_resolvers/` subdirectories (`context/resolvers/` is also accepted for resolver modules). For named content (prompts, skills, artifacts, KB templates, mention definitions), base content loads before framework built-ins and can replace generic defaults by using the same names. Bundled content packs under `content_packs/` then load their prompt blocks, mention definitions, and entity resolvers generically unless `AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED=false`. Extension content loads last; entries whose names collide with base/framework/pack content are skipped with a WARN log (first-wins). Entity resolvers are imported for decorator side effects and duplicate resolver systems remain invalid.
 
-**Prompt block APIs**: tenant-admin CRUD/preview/cache invalidation lives under `/api/v1/prompt-blocks/*`; an
-agent's Prompt Builder state, composition and previews live under `/api/v1/agents/{agent_id}/prompts/*`.
+**Prompt block APIs**: the tenant-admin library is `/api/v1/prompt-blocks/{prompt_block_id}` (CRUD plus `impact`,
+`revert`, `preview`, `invalidate-cache`); an agent's ordered composition is `GET`/`PUT
+/api/v1/agents/{agent_id}/prompt-blocks` (`prompt_block_ids`, `expected_revision`), previewed with
+`POST /api/v1/agents/{agent_id}/prompt-blocks/preview`.
 
 **Agent APIs**: `/api/v1/agents` holds every agent, root and sub-agent (`GET`, `POST`, `GET/PATCH/DELETE
 /agents/{agent_id}`), with the configuration in the detail model. `GET /agents/new-agent-template`

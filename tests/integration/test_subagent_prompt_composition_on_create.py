@@ -15,16 +15,15 @@ import uuid
 import pytest
 from sqlalchemy import text
 
-from app.endpoints.prompts import _get_default_prompt_config
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.new_agent_template import PROSPECTIVE_AGENT_NAME as _PROSPECTIVE_AGENT_NAME
 from framework.database.base import PromptRevisionConflict
 from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.models.agent_models import AgentConfig
 from framework.models.enums import ExecutionType
-from framework.prompts import build_prompt_preview
+from framework.prompts.catalog import default_prompt_block_ids
 from framework.prompts.catalog_projection import build_agent_prompt_catalog
-from framework.prompts.db_blocks import load_db_prompt_blocks, registered_prompt_block_overrides
+from framework.prompts.db_blocks import load_db_prompt_blocks
 from framework.services.prompt_config_service import get_prompt_config_service
 from framework.services.subagent_service import InvalidPromptCompositionError, SubAgentService
 from tests.utils.real_data_factory import RealTestDataFactory
@@ -73,7 +72,7 @@ async def _create_parent_agent(db) -> str:
 
 
 def _removable_block_ids(catalog) -> list[str]:
-    return _get_default_prompt_config(catalog, agent_name=_PROSPECTIVE_AGENT_NAME)["block_ids"]
+    return default_prompt_block_ids(catalog, agent_name=_PROSPECTIVE_AGENT_NAME)
 
 
 async def _prospective_sub_agent_defaults() -> list[str]:
@@ -285,13 +284,7 @@ async def test_create_with_create_mutation_persists_agent_owned_block() -> None:
             owner_agent_id=created.id,
             include_disabled=True,
         )
-        preview = build_prompt_preview(
-            created.name,
-            list(config.block_ids),
-            registered_prompt_block_overrides(prompt_block_rows),
-            role=ExecutionType.SUB_AGENT,
-        )
-        assert body in preview["full_prompt"]
+        assert [row["body"] for row in prompt_block_rows if row["name"] == new_block_id] == [body]
     finally:
         await close_database()
 

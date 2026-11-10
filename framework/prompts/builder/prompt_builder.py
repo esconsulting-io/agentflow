@@ -24,7 +24,6 @@ from config.settings import DEFAULT_AGENT_LLM_MODEL
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.agent_blocks import (
     get_agent_blocks,
-    get_agent_static_content_overrides,
     list_agents,
 )
 from framework.prompts.block_registry import PromptBlockRegistration, prompt_block_registry
@@ -36,7 +35,7 @@ from framework.prompts.metadata_overrides import (
     validate_prompt_block_overrides,
 )
 from framework.prompts.models import PromptBlock, PromptResult
-from framework.prompts.runtime_blocks import get_configurable_dynamic_block_ids, get_default_dynamic_block_ids
+from framework.prompts.runtime_blocks import get_default_dynamic_block_ids
 
 logger = get_logger()
 
@@ -187,125 +186,6 @@ def get_agent_defaults(agent_name: str, *, role: Any = None) -> dict[str, Any]:
         ],
         "available_agents": list_agents(),
     }
-
-
-def build_prompt_preview(
-    agent_name: str,
-    static_block_ids: list[str],
-    prompt_block_overrides: Mapping[str, Mapping[str, Any]] | None = None,
-    *,
-    role: Any = None,
-) -> dict[str, Any]:
-    """Build a prompt preview for the frontend."""
-    overrides = validate_prompt_block_overrides(prompt_block_overrides)
-    validation = validate_prompt_configuration(
-        agent_name,
-        {
-            "block_ids": static_block_ids,
-            "prompt_block_overrides": overrides,
-            "role": role,
-        },
-    )
-    if not validation["valid"]:
-        raise ValueError(f"Invalid prompt preview configuration: {validation['errors']}")
-
-    builder = PromptBuilder(agent_name, role=role)
-    selected_static_block_ids = validate_prompt_block_ids(static_block_ids, field_name="block_ids")
-    builder.add_db_static_blocks(overrides)
-    # ``load_missing_known_blocks`` lets a validated selection preview
-    # registered blocks outside the agent's default composition (e.g.
-    # ``default_enabled: false`` blocks).
-    builder.set_enabled_blocks(selected_static_block_ids, load_missing_known_blocks=True)
-    if overrides:
-        builder.set_block_contents(
-            get_agent_static_content_overrides(agent_name, role=role, prompt_block_overrides=overrides)
-        )
-
-    result = builder.build()
-
-    dynamic_sections = {}
-    static_sections = {}
-    for bid in result.blocks_used:
-        reg = prompt_block_registry.get_block(bid)
-        if reg and reg.builder:
-            dynamic_sections[bid] = {"type": "dynamic"}
-        else:
-            static_sections[bid] = {"type": "static"}
-
-    return {
-        "preview": result.prompt,
-        "full_prompt": result.prompt,
-        "blocks_used": result.blocks_used,
-        "estimated_tokens": result.token_count,
-        "metadata": result.metadata,
-        "dynamic_analysis": {
-            "dynamic_sections": dynamic_sections,
-            "static_sections": static_sections,
-            "summary": {
-                "total_dynamic_sections": len(dynamic_sections),
-                "total_static_sections": len(static_sections),
-            },
-        },
-    }
-
-
-def validate_prompt_configuration(agent_name: str, blocks_config: dict[str, Any]) -> dict[str, Any]:
-    """Validate a prompt configuration."""
-    errors: list[str] = []
-    warnings: list[str] = []
-
-    if agent_name not in list_agents() and agent_name != "default":
-        warnings.append(f"Agent '{agent_name}' not in registry")
-
-    try:
-        block_ids = validate_prompt_block_ids(blocks_config.get("block_ids", []), field_name="block_ids")
-    except ValueError:
-        errors.append("Prompt block IDs are invalid")
-        return {"valid": False, "errors": errors, "warnings": warnings}
-    prompt_block_overrides = blocks_config.get("prompt_block_overrides")
-    effective_prompt_block_overrides = prompt_block_overrides if isinstance(prompt_block_overrides, dict) else None
-    role = blocks_config.get("role")
-    allowed_block_ids = {
-        block.id
-        for block in list_available_blocks(
-            agent_name,
-            role=role,
-            prompt_block_overrides=effective_prompt_block_overrides,
-        )
-        if block.enabled
-    }
-    allowed_block_ids.update(
-        block_id
-        for block_id in get_configurable_dynamic_block_ids(
-            agent_name,
-            prompt_block_overrides=effective_prompt_block_overrides,
-        )
-        if not isinstance(effective_prompt_block_overrides, Mapping)
-        or not isinstance(effective_prompt_block_overrides.get(block_id), Mapping)
-        or effective_prompt_block_overrides[block_id].get("enabled", True) is True
-    )
-
-    if effective_prompt_block_overrides:
-        allowed_block_ids.update(
-            block_id
-            for block_id, override in effective_prompt_block_overrides.items()
-            if isinstance(override, Mapping) and override.get("enabled", True) is True
-        )
-    invalid_block_ids = [block_id for block_id in block_ids if block_id not in allowed_block_ids]
-    if invalid_block_ids:
-        errors.append(f"Unknown prompt blocks: {invalid_block_ids}")
-
-    # Blocks-only: MainAgent leads with the shared ``role`` block, every
-    # built-in sub-agent with its own ``<name>_role`` block. Either satisfies
-    # the role recommendation, so don't warn when an agent-specific role is set.
-    has_role_block = any(block_id == "role" or block_id.endswith("_role") for block_id in block_ids)
-    missing_core = [b for b in ["communication"] if b not in block_ids]
-    if not has_role_block:
-        missing_core.insert(0, "role")
-    if missing_core:
-        warnings.append(f"Missing recommended core blocks: {missing_core}")
-
-    return {"valid": len(errors) == 0, "errors": errors, "warnings": warnings}
 
 
 def get_block_details(
@@ -517,7 +397,5 @@ __all__ = [
     "PromptBuilder",
     "list_prompt_blocks",
     "get_agent_defaults",
-    "build_prompt_preview",
-    "validate_prompt_configuration",
     "get_block_details",
 ]

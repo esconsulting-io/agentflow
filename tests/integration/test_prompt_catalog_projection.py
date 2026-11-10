@@ -29,7 +29,7 @@ async def test_prompt_catalog_projects_metadata_without_losing_detail_or_revisio
             statements.append(statement)
 
     try:
-        row = await db.create_prompt_block(
+        await db.create_prompt_block(
             name=name,
             description="Catalog guidance",
             message="system",
@@ -62,11 +62,10 @@ async def test_prompt_catalog_projects_metadata_without_losing_detail_or_revisio
             token_scopes=["agentflow:admin"],
         )
         result = await endpoint.list_prompt_blocks(principal)
-        listed = next(block for block in result["blocks"] if block["name"] == name)
-        assert listed["id"] == row.id
-        assert listed["description"] == "Catalog guidance"
-        assert listed["previous"] == previous
-        assert "body" not in listed and "content" not in listed
+        listed = next(block for block in result if block.name == name)
+        assert listed.id == name
+        assert listed.description == "Catalog guidance"
+        assert "body" not in listed.model_dump()
         assert len(statements) == 1
         assert "prompt_blocks.body" not in statements[0].split("FROM")[0]
         statements.clear()

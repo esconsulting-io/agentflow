@@ -150,7 +150,8 @@ Every customer-facing route lives under **`/api/v1`**.
 - **Execution**: `/api/v1/agents/{agent_id}/chat`
 - **Direct runs**: `/api/v1/agents/{agent_id}/tools/{tool_id}/run`, `/api/v1/agents/{agent_id}/sub-agents/{sub_agent_id}/run`
 - **Document viewer**: `/api/v1/documents/viewer`
-- **Prompts**: `/api/v1/agents/{agent_id}/prompts/*`, `/api/v1/prompt-blocks/*`
+- **Prompts**: `/api/v1/agents/{agent_id}/prompt-blocks` (+ `/preview`), `/api/v1/agents/preview`,
+  `/api/v1/agents/new-agent-template/prompt-blocks`, `/api/v1/prompt-blocks/{prompt_block_id}`
 - **Capabilities**: `/api/v1/agents/{agent_id}/reflect`
 - **Manifest**: `/api/v1/agents/{agent_id}/manifest`
 - **Skills**: `/api/v1/skills`, `/api/v1/skills/{skill_id}`,

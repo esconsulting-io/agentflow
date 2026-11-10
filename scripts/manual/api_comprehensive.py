@@ -909,118 +909,88 @@ class ComprehensiveAPITests:
             print("⚠️  No test agent available, skipping prompt configuration tests")
             return True
 
-        # Test 1: Get available prompt blocks
-        print_test("Get prompt blocks")
-        result = self.client.get(f"/api/v1/agents/{self.test_agent_id}/prompts/blocks")
+        # Test 1: Get the agent's prompt blocks (catalog + ordered composition)
+        print_test("Get agent prompt blocks")
+        result = self.client.get(f"/api/v1/agents/{self.test_agent_id}/prompt-blocks")
         print_result(result)
         self.record_result(result)
+        current = result.response_data if result.success else None
 
-        available_blocks = []
-        catalog_revision = None
-        if result.success and result.response_data:
-            blocks = result.response_data.get("blocks", [])
-            available_blocks = list(result.response_data.get("block_ids", []))[:3]
-            catalog_revision = result.response_data.get("catalog_revision")
-            print(f"      Found {len(blocks)} available prompt blocks")
+        available_blocks: list[str] = []
+        if current:
+            available_blocks = list(current.get("prompt_block_ids", []))[:3]
+            print(f"      Found {len(current.get('blocks', []))} available prompt blocks")
             print(f"      Using blocks for tests: {available_blocks}")
 
-        # Test 2: Get current prompt configuration
-        print_test("Get current prompt configuration")
-        result = self.client.get(f"/api/v1/agents/{self.test_agent_id}/prompts/config")
-        print_result(result)
-        self.record_result(result)
-        current_config = result.response_data if result.success else None
-
-        # Test 3: Validate prompt configuration
+        # Test 2: Preview the agent's prompt with a draft composition
         if available_blocks:
-            print_test("Validate prompt configuration")
-            validation_payload = {"block_ids": available_blocks}
-            result = self.client.post(f"/api/v1/agents/{self.test_agent_id}/prompts/validate", json=validation_payload)
-            print_result(result)
-            self.record_result(result)
-
-        # Test 4: Generate prompt preview
-        if available_blocks:
-            print_test("Generate prompt preview")
-            preview_payload = {"block_ids": available_blocks}
-            result = self.client.post(f"/api/v1/agents/{self.test_agent_id}/prompts/preview", json=preview_payload)
-            print_result(result)
-            self.record_result(result)
-
-        # Test 5: Save prompt configuration
-        if available_blocks and current_config and catalog_revision:
-            print_test("Save prompt configuration")
-            config_payload = {
-                "block_ids": available_blocks,
-                "expected_revision": current_config["revision"],
-                "expected_catalog_revision": catalog_revision,
-                "block_mutations": [],
+            print_test("Preview agent prompt")
+            preview_payload = {
+                "message": "Hello",
+                "prompt_config": {"prompt_block_ids": available_blocks, "block_mutations": []},
             }
-            result = self.client.put(f"/api/v1/agents/{self.test_agent_id}/prompts/config", json=config_payload)
-            print_result(result)
-            self.record_result(result)
-            if result.success:
-                current_config = result.response_data
-
-        # Test 6: Update prompt configuration
-        if available_blocks and current_config:
-            print_test("Update prompt configuration")
-            updated_payload = {
-                "block_ids": available_blocks[:2],
-                "expected_revision": current_config["revision"],
-                "expected_catalog_revision": current_config["catalog_revision"],
-                "block_mutations": [],
-            }
-            result = self.client.put(f"/api/v1/agents/{self.test_agent_id}/prompts/config", json=updated_payload)
-            print_result(result)
-            self.record_result(result)
-            if result.success:
-                current_config = result.response_data
-
-        # Test 7: Get block details
-        if available_blocks:
-            print_test("Get block details")
-            block_id = available_blocks[0]
-            result = self.client.get(f"/api/v1/agents/{self.test_agent_id}/prompts/blocks/{block_id}")
-            print_result(result)
-            self.record_result(result)
-
-        # Test 8: Reset prompt configuration
-        if current_config:
-            print_test("Reset prompt configuration")
-            result = self.client.delete(
-                f"/api/v1/agents/{self.test_agent_id}/prompts/config",
-                params={"expected_revision": current_config["revision"]},
+            result = self.client.post(
+                f"/api/v1/agents/{self.test_agent_id}/prompt-blocks/preview", json=preview_payload
             )
             print_result(result)
             self.record_result(result)
 
-        # Test 9: Sub-agent prompt configuration (if sub-agent available)
+        # Test 3: Replace the ordered composition
+        if available_blocks and current:
+            print_test("Replace agent prompt blocks")
+            config_payload = {
+                "prompt_block_ids": available_blocks,
+                "expected_revision": current["revision"],
+                "expected_catalog_revision": current["catalog_revision"],
+                "block_mutations": [],
+            }
+            result = self.client.put(f"/api/v1/agents/{self.test_agent_id}/prompt-blocks", json=config_payload)
+            print_result(result)
+            self.record_result(result)
+            if result.success:
+                current = result.response_data
+
+        # Test 4: Reorder the composition
+        if available_blocks and current:
+            print_test("Reorder agent prompt blocks")
+            updated_payload = {
+                "prompt_block_ids": list(reversed(available_blocks[:2])),
+                "expected_revision": current["revision"],
+                "expected_catalog_revision": current["catalog_revision"],
+                "block_mutations": [],
+            }
+            result = self.client.put(f"/api/v1/agents/{self.test_agent_id}/prompt-blocks", json=updated_payload)
+            print_result(result)
+            self.record_result(result)
+
+        # Test 5: Get one block from the library
+        if available_blocks:
+            print_test("Get prompt block")
+            result = self.client.get(f"/api/v1/prompt-blocks/{available_blocks[0]}")
+            print_result(result)
+            self.record_result(result)
+
+        # Test 6: Sub-agent prompt blocks (if sub-agent available)
         if self.test_sub_agent_id:
-            print_test("Sub-agent prompt configuration")
-            result = self.client.get(f"/api/v1/agents/{self.test_sub_agent_id}/prompts/blocks")
+            print_test("Get sub-agent prompt blocks")
+            result = self.client.get(f"/api/v1/agents/{self.test_sub_agent_id}/prompt-blocks")
             print_result(result)
             self.record_result(result)
 
             if result.success:
-                subagent_blocks = list(result.response_data.get("block_ids", []))[:2]
-                subagent_config_result = self.client.get(f"/api/v1/agents/{self.test_sub_agent_id}/prompts/config")
-                print_result(subagent_config_result)
-                self.record_result(subagent_config_result)
-                if subagent_config_result.success:
-                    print_test("Save sub-agent prompt configuration")
-                    subagent_config = {
-                        "block_ids": subagent_blocks,
-                        "expected_revision": subagent_config_result.response_data["revision"],
-                        "expected_catalog_revision": subagent_config_result.response_data["catalog_revision"],
-                        "block_mutations": [],
-                    }
-                    result = self.client.put(
-                        f"/api/v1/agents/{self.test_sub_agent_id}/prompts/config",
-                        json=subagent_config,
-                    )
-                    print_result(result)
-                    self.record_result(result)
+                print_test("Replace sub-agent prompt blocks")
+                subagent_config = {
+                    "prompt_block_ids": list(result.response_data.get("prompt_block_ids", []))[:2],
+                    "expected_revision": result.response_data["revision"],
+                    "expected_catalog_revision": result.response_data["catalog_revision"],
+                    "block_mutations": [],
+                }
+                result = self.client.put(
+                    f"/api/v1/agents/{self.test_sub_agent_id}/prompt-blocks",
+                    json=subagent_config,
+                )
+                print_result(result)
+                self.record_result(result)
 
         self.assert_no_new_failures(start_failed_tests, "Prompt Configuration Endpoints")
         return True

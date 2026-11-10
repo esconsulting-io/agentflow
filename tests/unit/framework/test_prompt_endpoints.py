@@ -6,14 +6,14 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 import uuid
 
-from fastapi import HTTPException, Request
+from fastapi import Request
 from pydantic import ValidationError
 import pytest
 
+from app.api_errors import ApiError
 from app.endpoints import prompts as prompts_endpoint
 from app.endpoints.shared import (
-    PromptConfigurationRequest,
-    PromptConfigurationResponse,
+    AgentPromptBlocksUpdateRequest,
     ProspectiveSystemPromptPreviewRequest,
     SystemPromptPreviewRequest,
     SystemPromptPreviewResponse,
@@ -69,22 +69,22 @@ def _scoped_principal() -> SimpleNamespace:
     )
 
 
-def _request(**updates: object) -> PromptConfigurationRequest:
+def _request(**updates: object) -> AgentPromptBlocksUpdateRequest:
     payload: dict[str, object] = {
-        "block_ids": ["role", "context"],
+        "prompt_block_ids": ["role", "context"],
         "expected_revision": 3,
         "expected_catalog_revision": CATALOG_REVISION,
         "block_mutations": [],
     }
     payload.update(updates)
-    return PromptConfigurationRequest.model_validate(payload)
+    return AgentPromptBlocksUpdateRequest.model_validate(payload)
 
 
 def test_prompt_builder_routes_have_unique_method_path_signatures() -> None:
     signatures: list[tuple[str, str]] = []
     for route in prompts_endpoint.router.routes:
         path = getattr(route, "path", "")
-        if "/prompts/" not in path and not path.endswith("/prompts/config"):
+        if "prompt-blocks" not in path and not path.endswith("/preview"):
             continue
         signatures.extend((method, path) for method in sorted(getattr(route, "methods", set())))
 
@@ -104,13 +104,13 @@ def test_prompt_configuration_request_is_one_ordered_strict_contract() -> None:
         ]
     )
 
-    assert request.block_ids == ["role", "context"]
+    assert request.prompt_block_ids == ["role", "context"]
     assert [mutation.action for mutation in request.block_mutations] == ["update", "reset"]
 
     with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
-        PromptConfigurationRequest.model_validate(
+        AgentPromptBlocksUpdateRequest.model_validate(
             {
-                "block_ids": [],
+                "prompt_block_ids": [],
                 "static_block_ids": ["role"],
                 "dynamic_block_ids": ["context"],
             }
@@ -120,7 +120,8 @@ def test_prompt_configuration_request_is_one_ordered_strict_contract() -> None:
 @pytest.mark.parametrize(
     ("updates", "message"),
     [
-        ({"block_ids": ["role", "role"]}, "duplicate block_ids value"),
+        ({"prompt_block_ids": ["role", "role"]}, "duplicate prompt_block_ids value"),
+        ({"block_ids": ["role"]}, "Extra inputs are not permitted"),
         ({"custom_instructions": "Legacy instructions"}, "Extra inputs are not permitted"),
         ({"expected_revision": True}, "valid integer"),
         ({"expected_catalog_revision": "not-a-sha"}, "at least 64 characters"),
@@ -190,83 +191,54 @@ def test_full_preview_wire_requires_rendered_blocks_and_nests_draft_mutations() 
         SystemPromptPreviewResponse.model_validate({"system_prompt": "system", "messages": [], "tokens_estimated": 1})
 
 
-def test_prompt_configuration_response_requires_effective_projection_and_catalog_revision() -> None:
-    response = PromptConfigurationResponse(
-        agent_name="PromptAgent",
-        block_ids=["role"],
-        effective_block_ids=["locked", "role"],
-        scope="tenant_default",
-        configuration_source="user",
-        revision=3,
-        last_updated="2026-07-13T12:00:00+00:00",
-        catalog_revision=CATALOG_REVISION,
+def _saved_state(**runtime_overrides: object) -> SimpleNamespace:
+    runtime = {
+        "block_ids": ["role"],
+        "custom_instructions": None,
+        "last_updated": "2026-07-13T12:00:00+00:00",
+        "configuration_source": "user",
+        "revision": 3,
+    } | runtime_overrides
+    return SimpleNamespace(
+        get_tenant_prompt_config=AsyncMock(),
+        to_runtime_config=Mock(return_value=runtime),
     )
-    assert response.effective_block_ids == ["locked", "role"]
-
-    with pytest.raises(ValidationError, match="catalog_revision"):
-        PromptConfigurationResponse.model_validate(
-            {
-                "agent_name": "PromptAgent",
-                "block_ids": [],
-                "effective_block_ids": [],
-                "scope": "defaults",
-                "configuration_source": "system",
-            }
-        )
 
 
-def test_saved_config_fails_loudly_on_dangling_reference() -> None:
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("runtime", "code"),
+    [
+        ({"block_ids": ["role", "deleted-db-block"]}, "prompt_configuration_invalid"),
+        ({"custom_instructions": "Legacy"}, "prompt_builder_virtual_custom_instructions_unsupported"),
+    ],
+)
+async def test_agent_prompt_blocks_fail_loudly_on_unusable_saved_composition(
+    monkeypatch: pytest.MonkeyPatch, runtime: dict[str, object], code: str
+) -> None:
     catalog = [
         SimpleNamespace(
             id="role",
             slot_id="agent_instructions:0",
+            category="core",
             capabilities=SimpleNamespace(can_remove=True),
             enabled=True,
         )
     ]
-
-    with pytest.raises(HTTPException) as exc_info:
-        prompts_endpoint._reconcile_saved_prompt_config(
-            {
-                "block_ids": ["role", "deleted-db-block"],
-                "last_updated": "2026-07-13T12:00:00+00:00",
-                "configuration_source": "user",
-                "revision": 3,
-            },
-            catalog=catalog,
-        )
-
-    assert exc_info.value.status_code == 409
-    assert "unavailable" in exc_info.value.detail["error"]
-
-
-@pytest.mark.asyncio
-async def test_load_config_rejects_legacy_virtual_custom_instructions(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    row = SimpleNamespace(custom_instructions="Legacy", block_ids=["role"])
-    service = SimpleNamespace(
-        get_tenant_prompt_config=AsyncMock(return_value=row),
-        to_runtime_config=Mock(
-            return_value={
-                "block_ids": ["role"],
-                "custom_instructions": "Legacy",
-                "last_updated": "2026-07-13T12:00:00+00:00",
-                "configuration_source": "user",
-                "revision": 3,
-            }
-        ),
+    monkeypatch.setattr(
+        prompts_endpoint,
+        "_read_prompt_state",
+        AsyncMock(return_value=(_agent(), "agent-1", SimpleNamespace(), [])),
     )
-    monkeypatch.setattr(prompts_endpoint, "get_prompt_config_service", AsyncMock(return_value=service))
-    monkeypatch.setattr(prompts_endpoint, "_load_prompt_block_overrides", AsyncMock(return_value={}))
-    monkeypatch.setattr(prompts_endpoint, "_prompt_catalog", AsyncMock(return_value=[]))
+    monkeypatch.setattr(prompts_endpoint, "_prompt_catalog", AsyncMock(return_value=catalog))
     monkeypatch.setattr(prompts_endpoint, "prompt_catalog_revision", lambda _catalog: CATALOG_REVISION)
+    monkeypatch.setattr(prompts_endpoint, "get_prompt_config_service", AsyncMock(return_value=_saved_state(**runtime)))
 
-    with pytest.raises(HTTPException) as exc_info:
-        await prompts_endpoint._load_config("agent-1", "PromptAgent")
+    with pytest.raises(ApiError) as exc_info:
+        await prompts_endpoint._load_agent_prompt_blocks("agent-1", _principal())
 
     assert exc_info.value.status_code == 409
-    assert exc_info.value.detail["code"] == "prompt_builder_virtual_custom_instructions_unsupported"
+    assert exc_info.value.body.code == code
 
 
 @pytest.mark.asyncio
@@ -276,13 +248,12 @@ async def test_save_rejects_stale_catalog_before_preview_or_write(monkeypatch: p
         get_tenant_prompt_config=AsyncMock(),
         publish_tenant_prompt_config=AsyncMock(),
     )
-    monkeypatch.setattr(prompts_endpoint, "_load_prompt_block_overrides", AsyncMock(return_value={}))
     monkeypatch.setattr(prompts_endpoint, "_prompt_catalog", AsyncMock(return_value=[]))
     monkeypatch.setattr(prompts_endpoint, "prompt_catalog_revision", lambda _catalog: "b" * 64)
     monkeypatch.setattr(prompts_endpoint, "get_prompt_config_service", AsyncMock(return_value=service))
 
-    with pytest.raises(HTTPException) as exc_info:
-        await prompts_endpoint._save_and_persist(
+    with pytest.raises(ApiError) as exc_info:
+        await prompts_endpoint._publish_prompt_blocks(
             "agent-1",
             "PromptAgent",
             _request(expected_catalog_revision=CATALOG_REVISION),
@@ -290,11 +261,8 @@ async def test_save_rejects_stale_catalog_before_preview_or_write(monkeypatch: p
         )
 
     assert exc_info.value.status_code == 409
-    assert exc_info.value.detail == {
-        "code": "prompt_catalog_revision_conflict",
-        "message": "Prompt catalog revision conflict",
-        "catalog_revision": "b" * 64,
-    }
+    assert exc_info.value.body.code == "prompt_catalog_revision_conflict"
+    assert exc_info.value.body.details == {"catalog_revision": "b" * 64}
     service.preview_tenant_prompt_state.assert_not_awaited()
     service.publish_tenant_prompt_config.assert_not_awaited()
 
@@ -306,24 +274,22 @@ async def test_save_maps_atomic_resource_cas_conflict_to_structured_409(monkeypa
         get_tenant_prompt_config=AsyncMock(return_value=None),
         publish_tenant_prompt_config=AsyncMock(side_effect=PromptConfigRevisionConflict(7, resource_id="role")),
     )
-    monkeypatch.setattr(prompts_endpoint, "_load_prompt_block_overrides", AsyncMock(return_value={}))
     monkeypatch.setattr(prompts_endpoint, "_prompt_catalog", AsyncMock(return_value=[]))
     monkeypatch.setattr(prompts_endpoint, "prompt_catalog_revision", lambda _catalog: CATALOG_REVISION)
     monkeypatch.setattr(prompts_endpoint, "project_prompt_block_ids", lambda *_args: [])
     monkeypatch.setattr(prompts_endpoint, "get_prompt_config_service", AsyncMock(return_value=service))
 
-    with pytest.raises(HTTPException) as exc_info:
-        await prompts_endpoint._save_and_persist(
+    with pytest.raises(ApiError) as exc_info:
+        await prompts_endpoint._publish_prompt_blocks(
             "agent-1",
             "PromptAgent",
-            _request(block_ids=[]),
+            _request(prompt_block_ids=[]),
             _principal(),
         )
 
     assert exc_info.value.status_code == 409
-    assert exc_info.value.detail == {
-        "code": "prompt_config_revision_conflict",
-        "message": "Prompt configuration revision conflict",
+    assert exc_info.value.body.code == "prompt_config_revision_conflict"
+    assert exc_info.value.body.details == {
         "resource_id": "role",
         "current_revision": 7,
         "last_updated": None,
@@ -332,7 +298,7 @@ async def test_save_maps_atomic_resource_cas_conflict_to_structured_409(monkeypa
 
 
 @pytest.mark.asyncio
-async def test_save_maps_reset_of_baseline_less_block_to_400(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_save_maps_reset_of_baseline_less_block_to_422(monkeypatch: pytest.MonkeyPatch) -> None:
     """A queued reset that removes a baseline-less agent-owned block leaves
     block_ids selecting an id absent from the projected catalog — a client
     composition error, never a 500."""
@@ -343,25 +309,24 @@ async def test_save_maps_reset_of_baseline_less_block_to_400(monkeypatch: pytest
         get_tenant_prompt_config=AsyncMock(return_value=None),
         publish_tenant_prompt_config=AsyncMock(),
     )
-    monkeypatch.setattr(prompts_endpoint, "_load_prompt_block_overrides", AsyncMock(return_value={}))
     monkeypatch.setattr(prompts_endpoint, "_prompt_catalog", AsyncMock(return_value=[]))
     monkeypatch.setattr(prompts_endpoint, "prompt_catalog_revision", lambda _catalog: CATALOG_REVISION)
     monkeypatch.setattr(prompts_endpoint, "get_prompt_config_service", AsyncMock(return_value=service))
 
-    with pytest.raises(HTTPException) as exc_info:
-        await prompts_endpoint._save_and_persist(
+    with pytest.raises(ApiError) as exc_info:
+        await prompts_endpoint._publish_prompt_blocks(
             "agent-1",
             "PromptAgent",
             _request(
-                block_ids=["tenant_playbook"],
+                prompt_block_ids=["tenant_playbook"],
                 block_mutations=[{"action": "reset", "block_id": "tenant_playbook", "expected_revision": 2}],
             ),
             _principal(),
         )
 
-    assert exc_info.value.status_code == 400
-    assert exc_info.value.detail["message"] == "Invalid prompt composition"
-    assert "tenant_playbook" in exc_info.value.detail["error"]
+    assert exc_info.value.status_code == 422
+    assert exc_info.value.body.code == "prompt_composition_invalid"
+    assert "tenant_playbook" in str(exc_info.value.body.details)
     service.publish_tenant_prompt_config.assert_not_awaited()
 
 
@@ -378,13 +343,14 @@ async def test_root_full_preview_wrapper_uses_selected_agent(monkeypatch: pytest
         unavailable_sections=[],
     )
     preview = AsyncMock(return_value=expected)
+    monkeypatch.setattr(prompts_endpoint, "_load_agent", AsyncMock(return_value=agent))
     monkeypatch.setattr(prompts_endpoint, "get_agent_by_id", AsyncMock(return_value=agent))
-    monkeypatch.setattr(prompts_endpoint, "get_active_agent_catalog_entry", AsyncMock(return_value=agent))
     monkeypatch.setattr(prompts_endpoint, "_preview_system_prompt_for_agent", preview)
 
-    result = await prompts_endpoint.preview_system_prompt(
+    result = await prompts_endpoint.preview_agent_prompt(
+        "route-agent",
         SystemPromptPreviewRequest(message="Preview"),
-        id="route-agent",
+        http_request=Request({"type": "http", "method": "POST", "path": "/", "headers": []}),
         current_user=_principal(),
         credentials=None,
     )
@@ -416,21 +382,22 @@ async def test_prospective_preview_rejects_kb_outside_signed_scope_before_render
         voice="default",
         style="default",
         verbosity="medium",
-        kb_ids=[kb_id],
+        knowledge_base_ids=[kb_id],
         invocation_mode=AgentInvocationMode.DIRECT,
-        prompt_config={"block_ids": [], "block_mutations": []},
+        prompt_config={"prompt_block_ids": [], "block_mutations": []},
     )
 
-    with pytest.raises(HTTPException) as exc_info:
-        await prompts_endpoint.preview_prospective_system_prompt(
+    with pytest.raises(ApiError) as exc_info:
+        await prompts_endpoint.preview_prospective_agent_prompt(
             request,
             http_request=Request({"type": "http", "method": "POST", "path": "/", "headers": []}),
             current_user=_scoped_principal(),
             credentials=None,
         )
 
-    assert exc_info.value.status_code == 400
-    assert exc_info.value.detail == f"Selected knowledge base ids are unavailable: {kb_id}"
+    assert exc_info.value.status_code == 422
+    assert exc_info.value.body.code == "prompt_preview_invalid"
+    assert exc_info.value.body.message == f"Selected knowledge base ids are unavailable: {kb_id}."
     preview.assert_not_awaited()
 
 
@@ -451,22 +418,22 @@ async def test_prospective_preview_rejects_kb_disabled_by_signed_runtime_decisio
     preview = AsyncMock(side_effect=AssertionError("runtime-denied KB must not reach prompt rendering or search"))
     monkeypatch.setattr(prompts_endpoint, "_preview_system_prompt_for_agent", preview)
 
-    with pytest.raises(HTTPException) as exc_info:
-        await prompts_endpoint.preview_prospective_system_prompt(
+    with pytest.raises(ApiError) as exc_info:
+        await prompts_endpoint.preview_prospective_agent_prompt(
             ProspectiveSystemPromptPreviewRequest(
                 name="Draft agent",
                 description="Draft",
                 voice="default",
                 style="default",
                 verbosity="medium",
-                kb_ids=[kb_id],
+                knowledge_base_ids=[kb_id],
                 invocation_mode=AgentInvocationMode.DIRECT,
-                prompt_config={"block_ids": [], "block_mutations": []},
+                prompt_config={"prompt_block_ids": [], "block_mutations": []},
             ),
             http_request=Request({"type": "http", "method": "POST", "path": "/", "headers": []}),
             current_user=_scoped_principal(),
             credentials=None,
         )
 
-    assert exc_info.value.status_code == 400
+    assert exc_info.value.status_code == 422
     preview.assert_not_awaited()

@@ -443,51 +443,6 @@ async def test_service_publish_cas_round_trip_conflicts_on_stale_revision(monkey
 
 
 @pytest.mark.asyncio
-async def test_service_reset_updates_defaults_and_keeps_authored_blocks_unselected(monkeypatch, tenant_context) -> None:
-    config = _config(revision=4)
-    owned = _block("role", revision=2, body="Shadow body")
-    removed = _block("custom", revision=5, body="Custom body")
-    session = _Session(
-        [
-            [owned, removed],
-            config,
-            owned,
-        ],
-        [config, owned, removed],
-    )
-    db = _db(session)
-
-    async def _get_database():
-        return db
-
-    monkeypatch.setattr(prompt_config_service_module, "get_database", _get_database)
-    service = PromptConfigService()
-
-    persisted = await service.reset_tenant_prompt_config(
-        agent_id="agent-a",
-        agent_name="MainAgent",
-        role="agent",
-        default_block_ids=["role"],
-        snapshot_blocks=[_snapshot("role", body="Shared default")],
-        actor_user_id="admin-new",
-        expected_revision=4,
-    )
-
-    assert session.commit_count == 1
-    assert owned.is_active is True
-    assert owned.body == "Shared default"
-    assert owned.revision == 3
-    assert removed.is_active is True
-    assert removed.enabled is True
-    assert removed.revision == 5
-    assert removed.body == "Custom body"
-    assert session.added == []
-    assert config.configuration_source == "system_default"
-    assert config.block_ids == ["role"]
-    assert persisted.revision == 5
-
-
-@pytest.mark.asyncio
 async def test_update_prompt_block_raises_conflict_with_current_revision() -> None:
     row = _block("role", revision=6, body="Body")
     session = _Session([row], [row])

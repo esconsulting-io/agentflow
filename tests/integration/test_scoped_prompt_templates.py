@@ -9,6 +9,7 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 import sqlalchemy as sa
 
+from app.api_errors import ApiError, api_error_handler
 import app.endpoints.prompt_blocks as endpoints
 from framework.context.tool_context import current_auth_principal
 from framework.database.connection import parse_database_url
@@ -61,6 +62,7 @@ async def test_shared_template_create_update_and_scoped_runtime_render(monkeypat
     monkeypatch.setattr(endpoints, "record_audit_event", AsyncMock())
     monkeypatch.setattr(db_blocks, "get_database", get_database)
     app = FastAPI()
+    app.add_exception_handler(ApiError, api_error_handler)
     app.include_router(endpoints.router, prefix="/api/v1")
     app.dependency_overrides[endpoints._require_scoped_prompt_block_admin] = lambda: principal
     try:
@@ -100,13 +102,13 @@ async def test_shared_template_create_update_and_scoped_runtime_render(monkeypat
                 f"/api/v1/prompt-blocks/{name}",
                 json={"body": "{{ agent_name.upper() }}", "expected_revision": 2},
             )
-            assert rejected.status_code == 400, rejected.text
+            assert rejected.status_code == 422, rejected.text
             assert (await database.get_prompt_block(name)).revision == 2
             rejected_create = await client.post(
                 "/api/v1/prompt-blocks",
                 json={"name": f"bad_{suffix}", "type": "dynamic", "body": "{{ unknown_input }}"},
             )
-            assert rejected_create.status_code == 400, rejected_create.text
+            assert rejected_create.status_code == 422, rejected_create.text
             assert await database.get_prompt_block(f"bad_{suffix}") is None
 
             if scope_type != "tenant":

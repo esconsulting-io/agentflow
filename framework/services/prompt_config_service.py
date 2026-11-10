@@ -19,7 +19,6 @@ from framework.prompts.block_registry import (
     prompt_block_registry,
     resolve_prompt_block_placement,
 )
-from framework.prompts.catalog import PromptBlockSnapshot
 from framework.prompts.configuration import (
     validate_prompt_block_ids,
     validate_prompt_custom_instructions,
@@ -348,54 +347,6 @@ class PromptConfigService:
             }
             materialized.append(materialized_mutation)
         return materialized
-
-    async def reset_tenant_prompt_config(
-        self,
-        *,
-        agent_id: str,
-        agent_name: str,
-        role: ExecutionType | str,
-        default_block_ids: list[str],
-        snapshot_blocks: list[PromptBlockSnapshot],
-        actor_user_id: str,
-        expected_revision: int,
-    ) -> PromptConfigData:
-        tenant_name = require_prompt_cache_tenant_name()
-        db = await get_database()
-        owned_rows = [
-            row for row in await db.list_prompt_blocks(owner_agent_id=agent_id) if row.owner_agent_id == agent_id
-        ]
-        snapshots_by_name = {block["block_id"]: dict(block) for block in snapshot_blocks}
-        owned_revisions = {row.name: row.revision for row in owned_rows}
-        for block_id, snapshot in snapshots_by_name.items():
-            snapshot["action"] = "upsert"
-            if block_id in owned_revisions:
-                snapshot["expected_revision"] = owned_revisions[block_id]
-        mutations = list(snapshots_by_name.values())
-        validated_block_ids = validate_prompt_block_ids(default_block_ids, field_name="block_ids")
-        try:
-            persisted = await db.publish_tenant_prompt_config(
-                agent_id=agent_id,
-                agent_name=agent_name,
-                block_ids=validated_block_ids,
-                custom_instructions=None,
-                actor_user_id=actor_user_id,
-                expected_revision=expected_revision,
-                block_mutations=mutations,
-                configuration_source="system_default",
-                db_backed_block_ids=_db_backed_block_ids(
-                    validated_block_ids,
-                    agent_name=agent_name,
-                    role=role,
-                ),
-            )
-        except PromptRevisionConflict as exc:
-            raise PromptConfigRevisionConflict.from_db_conflict(exc) from exc
-        await invalidate_prompt_block_caches(
-            {mutation["block_id"] for mutation in mutations},
-            tenant_name=tenant_name,
-        )
-        return persisted
 
     def to_runtime_config(self, config: PromptConfigData) -> dict[str, Any]:
         return {

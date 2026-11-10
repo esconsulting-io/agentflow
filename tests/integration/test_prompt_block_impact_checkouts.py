@@ -8,6 +8,7 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 import sqlalchemy as sa
 
+from app.api_errors import ApiError, api_error_handler
 import app.endpoints.prompt_blocks as endpoints
 from framework.database.connection import parse_database_url
 from framework.database.migration_models import Agent, PromptBlock, PromptConfig
@@ -36,6 +37,7 @@ async def test_impact_uses_one_checkout_at_one_and_twenty_references_and_authori
         statements.append(sql)
 
     app = FastAPI()
+    app.add_exception_handler(ApiError, api_error_handler)
     app.include_router(endpoints.router, prefix="/api/v1")
     principal = authenticated_principal_fixture(
         user_id=canonical_test_user_id("auth0|impact-checkout"), tenant_name="syncly", token_scopes=["agentflow:admin"]

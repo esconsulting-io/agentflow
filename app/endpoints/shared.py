@@ -1601,16 +1601,16 @@ PromptBlockMutation = Annotated[
 
 
 class PromptConfigurationDraft(BaseModel):
-    """Unpublished Prompt Builder composition and block mutations."""
+    """Unpublished Prompt Builder composition: the ordered prompt block ids and the block mutations."""
 
     model_config = ConfigDict(extra="forbid")
 
-    block_ids: list[str] = Field(max_length=PROMPT_BLOCK_MAX_ITEMS)
+    prompt_block_ids: list[str] = Field(max_length=PROMPT_BLOCK_MAX_ITEMS)
     block_mutations: list[PromptBlockMutation] = Field(default_factory=list, max_length=PROMPT_BLOCK_MAX_ITEMS)
 
-    @field_validator("block_ids", mode="before")
+    @field_validator("prompt_block_ids", mode="before")
     @classmethod
-    def validate_block_ids(cls, value: Any, info: ValidationInfo) -> list[str]:
+    def validate_prompt_block_id_list(cls, value: Any, info: ValidationInfo) -> list[str]:
         return validate_prompt_block_ids(value, field_name=info.field_name)
 
     @field_validator("block_mutations")
@@ -1622,29 +1622,15 @@ class PromptConfigurationDraft(BaseModel):
         return value
 
 
-class PromptConfigurationRequest(PromptConfigurationDraft):
-    """Atomic publish request with composition and catalog optimistic locks."""
+class AgentPromptBlocksUpdateRequest(PromptConfigurationDraft):
+    """``PUT /agents/{agent_id}/prompt-blocks``: the whole ordered composition, published atomically.
+
+    ``expected_revision`` locks the agent's composition and ``expected_catalog_revision`` the catalog the client
+    composed against.
+    """
 
     expected_revision: int = Field(ge=1, strict=True)
     expected_catalog_revision: str = Field(min_length=64, max_length=64, pattern="^[0-9a-f]{64}$")
-
-
-class PromptConfigurationResponse(BaseModel):
-    """Response model for prompt configuration."""
-
-    agent_name: str
-    block_ids: list[str]
-    effective_block_ids: list[str]
-    last_updated: str
-    scope: Literal["tenant_default"]
-    configuration_source: Literal["system", "user"]
-    revision: int = Field(ge=1)
-    catalog_revision: str = Field(min_length=64, max_length=64, pattern="^[0-9a-f]{64}$")
-
-    @field_validator("block_ids", mode="before")
-    @classmethod
-    def validate_block_ids(cls, value: Any, info: ValidationInfo) -> list[str]:
-        return validate_prompt_block_ids(value, field_name=info.field_name)
 
 
 class AgentPromptPreviewDefinition(BaseModel):
@@ -1662,9 +1648,9 @@ class AgentPromptPreviewDefinition(BaseModel):
     memory_policy: MemoryPolicy = Field(default_factory=MemoryPolicy)
     kb_retrieval_options: KBRetrievalOptions = Field(default_factory=KBRetrievalOptions)
     tool_ids: list[str] = Field(default_factory=list)
-    kb_ids: list[str] = Field(default_factory=list)
+    knowledge_base_ids: list[str] = Field(default_factory=list)
     skill_ids: list[str] = Field(default_factory=list)
-    artifact_ids: list[str] = Field(default_factory=list)
+    artifact_type_ids: list[str] = Field(default_factory=list)
 
     @field_validator("voice")
     @classmethod
@@ -1693,7 +1679,7 @@ class AgentPromptPreviewDefinition(BaseModel):
             or []
         )
 
-    @field_validator("kb_ids", "skill_ids", "artifact_ids")
+    @field_validator("knowledge_base_ids", "skill_ids", "artifact_type_ids")
     @classmethod
     def validate_resource_ids(cls, value: list[str], info: ValidationInfo) -> list[str]:
         return validate_resource_uuid_ids(value, info.field_name) or []
@@ -1791,25 +1777,32 @@ class SystemPromptPreviewResponse(BaseModel):
     unavailable_sections: list[UnavailablePromptSection]
 
 
-class PromptBlocksResponse(BaseModel):
-    """Response model for listing prompt blocks."""
+class PromptBlockCatalog(BaseModel):
+    """The prompt blocks an agent can compose, with the template inputs their bodies may use."""
 
     model_config = ConfigDict(extra="forbid")
 
     blocks: list[PromptBlockCatalogItem]
-    block_ids: list[str]
     available_categories: list[str]
-    catalog_revision: str = Field(min_length=64, max_length=64, pattern="^[0-9a-f]{64}$")
     available_inputs: list[PromptTemplateInput]
+    catalog_revision: str = Field(
+        min_length=64,
+        max_length=64,
+        pattern="^[0-9a-f]{64}$",
+        description="Digest of the catalog; a composition publish names it as expected_catalog_revision.",
+    )
 
 
-class PromptEditorStateResponse(BaseModel):
-    """One consistent catalog and saved configuration for Prompt Builder."""
+class AgentPromptBlocksResponse(PromptBlockCatalog):
+    """An agent's ordered prompt-block composition and the catalog it was read against, in one consistent read."""
 
-    model_config = ConfigDict(extra="forbid")
-
-    catalog: PromptBlocksResponse
-    configuration: PromptConfigurationResponse
+    prompt_block_ids: list[str] = Field(description="The agent's assigned prompt blocks, in render order.")
+    effective_prompt_block_ids: list[str] = Field(
+        description="The assigned blocks that render for this agent, in render order."
+    )
+    revision: int = Field(ge=1, description="Composition revision; a publish names it as expected_revision.")
+    configuration_source: Literal["system", "user"]
+    last_updated: str
 
 
 # =============================================================================

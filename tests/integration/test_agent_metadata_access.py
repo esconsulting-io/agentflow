@@ -23,7 +23,14 @@ from framework.agents.agent import Agent as RuntimeAgent
 from framework.agents.agent_factory import AgentFactory
 from framework.context.tool_context import current_auth_principal, set_auth_principal
 from framework.database.connection import get_database
-from framework.database.migration_models import Agent, AgentSkills, AgentSubagents, PromptBlock, SkillModel
+from framework.database.migration_models import (
+    Agent,
+    AgentSkills,
+    AgentSubagents,
+    PromptBlock,
+    PromptConfig,
+    SkillModel,
+)
 from framework.decorators import agent
 from tests.fixtures.principals import authenticated_principal_fixture
 
@@ -134,6 +141,7 @@ async def test_child_metadata_reads_preserve_admin_agent_access(
     async with db.async_session_factory() as session:
         session.add(AgentSubagents(parent_id=public_id, child_id=private_id))
         session.add(PromptBlock(name=block_name, owner_agent_id=private_id, body="Protected child instructions"))
+        session.add_all([PromptConfig(agent_id=agent_id, block_ids=[]) for agent_id in (private_id, public_id)])
         await session.commit()
     principal = authenticated_principal_fixture(
         user_id="child-metadata-reader",
@@ -160,10 +168,14 @@ async def test_child_metadata_reads_preserve_admin_agent_access(
     try:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             for lookup in (private_id,):
-                response = await client.get(f"/api/v1/agents/{lookup}/prompts/blocks")
+                response = await client.get(f"/api/v1/agents/{lookup}/prompt-blocks")
                 if token_use == "runtime_session":
                     assert response.status_code == 403, response.text
-                    assert response.json() == {"detail": "Tenant admin permission required for this agent."}
+                    assert response.json() == {
+                        "code": "permission_denied",
+                        "message": "Tenant admin permission required for this agent.",
+                        "details": None,
+                    }
                 else:
                     assert response.status_code == 200, response.text
                     blocks = {block["id"]: block for block in response.json()["blocks"]}
@@ -186,15 +198,19 @@ async def test_child_metadata_reads_preserve_admin_agent_access(
                     {"parent": public_id, "child": private_id},
                 )
                 await session.commit()
-            unassigned = await client.get(f"/api/v1/agents/{private_id}/prompts/blocks")
+            unassigned = await client.get(f"/api/v1/agents/{private_id}/prompt-blocks")
             if token_use == "runtime_session":
                 assert unassigned.status_code == 403, unassigned.text
-                assert unassigned.json() == {"detail": "Tenant admin permission required for this agent."}
+                assert unassigned.json() == {
+                    "code": "permission_denied",
+                    "message": "Tenant admin permission required for this agent.",
+                    "details": None,
+                }
             else:
                 assert unassigned.status_code == 200, unassigned.text
                 assert block_name in {block["id"] for block in unassigned.json()["blocks"]}
             # A public parent's prompt reads stay its own: the child's agent-owned block is not in them.
-            parent = await client.get(f"/api/v1/agents/{public_id}/prompts/blocks")
+            parent = await client.get(f"/api/v1/agents/{public_id}/prompt-blocks")
             assert parent.status_code == 200, parent.text
             assert block_name not in {block["id"] for block in parent.json()["blocks"]}
     finally:

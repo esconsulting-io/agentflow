@@ -264,9 +264,10 @@ uv run python scripts/inspect_agent.py MainAgent
 # or: GET /api/v1/agents/{agent_id}/manifest
 ```
 
-Tenant-admin prompt block CRUD/preview/cache invalidation lives under
-`/api/v1/prompt-blocks/*`; an agent's Prompt Builder state, composition and
-previews live under `/api/v1/agents/{agent_id}/prompts/*`.
+The tenant-admin prompt block library is `/api/v1/prompt-blocks/{prompt_block_id}`
+(CRUD plus `impact`, `revert`, `preview`, `invalidate-cache`). An agent's ordered
+composition is `GET`/`PUT /api/v1/agents/{agent_id}/prompt-blocks`, previewed with
+`POST /api/v1/agents/{agent_id}/prompt-blocks/preview`.
 
 ## Further reading
 
