@@ -4042,7 +4042,7 @@ async def get_conversation_context_usage_detail(
     call_id: str = Path(..., description="The assistant execution call ID"),
     current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
 ) -> ConversationContextUsageDetailResponse:
-    """Return raw captured context detail for a single assistant response.
+    """Return captured context detail with private items redacted.
 
     Agent Lab candidate conversations remain addressable by their ownership
     contract. Ordinary conversations must prove that the
@@ -4093,6 +4093,7 @@ async def get_conversation_context_usage_detail(
                 privacy_call_ids.extend(assistant_call_ids)
     privacy = await load_artifact_privacy_context(conversation_id, call_ids=list(dict.fromkeys(privacy_call_ids)))
     private_call_ids = privacy.private_result_call_ids | frozenset(privacy.producer_types)
+    redactions: dict[str, dict[str, int]] = {}
     for category in detail["categories"]:
         for item in category["items"]:
             content = item["content"]
@@ -4193,27 +4194,45 @@ async def get_conversation_context_usage_detail(
                 max_items=max_items,
                 max_string=max_string,
             )
-            if (
+            if scan_state_invalid or identity_metadata_invalid or missing_tool_identity:
+                reason = "unverified_provenance"
+                explanation = "privacy provenance could not be verified"
+            elif (
                 private_result
-                or structured_secret
-                or scan_state_invalid
                 or assistant_arguments_private
-                or identity_metadata_invalid
-                or missing_tool_identity
                 or projected_content != content
                 or structured_draft_content
                 or projected_metadata != metadata
+            ):
+                reason = "private_artifact"
+                explanation = "private artifact data"
+            elif (
+                structured_secret
                 or redact_text(content, max_chars=max(1, len(content))) != content
                 or redacted_metadata != metadata
+                or context_usage_value_contains_sensitive_data(item["label"])
             ):
-                # Rewriting captured input would make the diagnostic inaccurate.
-                raise HTTPException(
-                    status_code=403,
-                    detail={
-                        "code": "context_usage_detail_withheld",
-                        "message": "Context usage detail contains private artifact or credential data.",
-                    },
-                )
+                reason = "sensitive_data"
+                explanation = "potential credential data"
+            else:
+                continue
+            item["label"] = "Redacted context item"
+            item["content"] = f"[Redacted: {explanation}.]"
+            item["metadata"] = {"redaction_reason": reason}
+            category_redactions = redactions.setdefault(category["id"], {})
+            category_redactions[reason] = category_redactions.get(reason, 0) + 1
+
+    # The stored detail includes separate item copies; never return an unprojected ordered view.
+    detail["ordered_items"] = sorted(
+        (item for category in detail["categories"] for item in category["items"]),
+        key=lambda item: item["render_order"],
+    )
+    if redactions:
+        logger.info(
+            "Redacted captured response context",
+            event="context_usage_items_redacted",
+            data={"conversation_id": conversation_id, "call_id": call_id, "categories": redactions},
+        )
 
     return ConversationContextUsageDetailResponse(
         conversation_id=conversation_id,

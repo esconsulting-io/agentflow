@@ -5606,7 +5606,7 @@ def test_topic_filter_requires_tenant_scope():
         "private_call_ids",
         "delegated_call_ids",
         "secret",
-        "expected_status",
+        "redacted",
     ),
     [
         (
@@ -5617,7 +5617,7 @@ def test_topic_filter_requires_tenant_scope():
             frozenset(),
             frozenset(),
             "unpublished body",
-            403,
+            True,
         ),
         (
             "api_key=top-secret-value",
@@ -5627,7 +5627,7 @@ def test_topic_filter_requires_tenant_scope():
             frozenset(),
             frozenset(),
             "top-secret-value",
-            403,
+            True,
         ),
         (
             "private tool data",
@@ -5637,7 +5637,7 @@ def test_topic_filter_requires_tenant_scope():
             frozenset({"call_private"}),
             frozenset(),
             "private tool data",
-            403,
+            True,
         ),
         (
             "clean unrelated tool data",
@@ -5647,7 +5647,7 @@ def test_topic_filter_requires_tenant_scope():
             frozenset({"call_private"}),
             frozenset(),
             None,
-            200,
+            False,
         ),
         (
             "legacy tool item without its id",
@@ -5657,7 +5657,7 @@ def test_topic_filter_requires_tenant_scope():
             frozenset({"call_private"}),
             frozenset(),
             "legacy tool item without its id",
-            403,
+            True,
         ),
         (
             "conflicting tool identities",
@@ -5667,7 +5667,7 @@ def test_topic_filter_requires_tenant_scope():
             frozenset({"call_private"}),
             frozenset(),
             "conflicting tool identities",
-            403,
+            True,
         ),
         (
             "clean context beside an unrelated private call",
@@ -5677,7 +5677,7 @@ def test_topic_filter_requires_tenant_scope():
             frozenset({"call_private"}),
             frozenset(),
             None,
-            200,
+            False,
         ),
         (
             '{"artifact_type":"report","id":"art_public","content":{"body":"published"}}',
@@ -5687,7 +5687,7 @@ def test_topic_filter_requires_tenant_scope():
             frozenset(),
             frozenset(),
             None,
-            200,
+            False,
         ),
         (
             '{"artifact_type":"report","id":"art_public","content":{"body":"historical child"}}',
@@ -5697,7 +5697,7 @@ def test_topic_filter_requires_tenant_scope():
             frozenset(),
             frozenset({"call_private_context"}),
             "historical child",
-            403,
+            True,
         ),
         (
             "clean " + "x" * 5000,
@@ -5707,11 +5707,11 @@ def test_topic_filter_requires_tenant_scope():
             frozenset({"call_private"}),
             frozenset(),
             None,
-            200,
+            False,
         ),
     ],
 )
-def test_get_conversation_context_usage_detail_withholds_private_and_preserves_long_clean_items(
+def test_get_conversation_context_usage_detail_redacts_private_and_preserves_long_clean_items(
     content,
     source_type,
     metadata,
@@ -5719,7 +5719,7 @@ def test_get_conversation_context_usage_detail_withholds_private_and_preserves_l
     private_call_ids,
     delegated_call_ids,
     secret,
-    expected_status,
+    redacted,
 ):
     from framework.services.artifact_draft_projection import ArtifactPrivacyContext
 
@@ -5753,7 +5753,16 @@ def test_get_conversation_context_usage_detail_withholds_private_and_preserves_l
                                 "content": content,
                                 "metadata": metadata,
                                 "render_order": 0,
-                            }
+                            },
+                            {
+                                "id": "conversation-2",
+                                "label": "Safe neighbor",
+                                "source_type": "user_message",
+                                "tokens": 6,
+                                "content": "A safe neighboring context item.",
+                                "metadata": {},
+                                "render_order": 1,
+                            },
                         ],
                     }
                 ],
@@ -5781,23 +5790,24 @@ def test_get_conversation_context_usage_detail_withholds_private_and_preserves_l
     ):
         response = client.get("/conversations/conv_1/context-usage/call_private_context")
 
-    assert response.status_code == expected_status
+    assert response.status_code == 200
     expected_call_ids = ["call_private_context"]
     tool_call_id = metadata.get("tool_call_id") if source_type == "tool" else None
     if isinstance(tool_call_id, str) and tool_call_id and tool_call_id == tool_call_id.strip():
         expected_call_ids.append(tool_call_id)
     load_privacy.assert_awaited_once_with("conv_1", call_ids=expected_call_ids)
-    if expected_status == 403:
-        assert response.json()["detail"]["code"] == "context_usage_detail_withheld"
-        assert "unpublished body" not in response.text
-        assert "private tool data" not in response.text
-        assert "legacy tool item without its id" not in response.text
-        assert "historical child" not in response.text
-        if secret is not None:
-            assert secret not in response.text
+    detail = response.json()["detail"]
+    item, sibling = detail["categories"][0]["items"]
+    assert detail["ordered_items"] == [item, sibling]
+    assert sibling["content"] == "A safe neighboring context item."
+    if redacted:
+        assert item["label"] == "Redacted context item"
+        assert item["content"].startswith("[Redacted:")
+        assert set(item["metadata"]) == {"redaction_reason"}
+        assert secret not in response.text
     else:
-        assert response.json()["detail"]["categories"][0]["items"][0]["content"] == content
-        assert response.json()["detail"]["categories"][0]["items"][0]["metadata"] == metadata
+        assert item["content"] == content
+        assert item["metadata"] == metadata
 
 
 @pytest.mark.parametrize(
@@ -5806,32 +5816,32 @@ def test_get_conversation_context_usage_detail_withholds_private_and_preserves_l
         "producer_types",
         "private_call_ids",
         "contains_sensitive",
-        "expected_status",
+        "redacted",
         "secret",
         "legacy_snapshot",
     ),
     [
-        ('{"api_key":"opaque-secret"}', {}, frozenset(), True, 403, "opaque-secret", False),
-        ('{"credentials":{"username":"u","value":"opaque"}}', {}, frozenset(), True, 403, "opaque", True),
-        ('{"password":12345}', {}, frozenset(), True, 403, "12345", False),
+        ('{"api_key":"opaque-secret"}', {}, frozenset(), True, True, "opaque-secret", False),
+        ('{"credentials":{"username":"u","value":"opaque"}}', {}, frozenset(), True, True, "opaque", True),
+        ('{"password":12345}', {}, frozenset(), True, True, "12345", False),
         (
             '{"artifact_type":"draft_email","id":"art_child","content":"unpublished body"}',
             {"call_context_lookup": "draft_email"},
             frozenset(),
             False,
-            403,
+            True,
             "unpublished body",
             True,
         ),
-        ('{"query":"current weather"}', {}, frozenset(), False, 200, None, False),
+        ('{"query":"current weather"}', {}, frozenset(), False, False, None, False),
     ],
 )
-def test_context_usage_route_withholds_json_encoded_tool_argument_secrets(
+def test_context_usage_route_redacts_json_encoded_tool_argument_secrets(
     arguments,
     producer_types,
     private_call_ids,
     contains_sensitive,
-    expected_status,
+    redacted,
     secret,
     legacy_snapshot,
     monkeypatch,
@@ -5905,15 +5915,17 @@ def test_context_usage_route_withholds_json_encoded_tool_argument_secrets(
     ):
         response = client.get("/conversations/conv_1/context-usage/call_private_context")
 
-    assert response.status_code == expected_status
+    assert response.status_code == 200
     load_privacy.assert_awaited_once_with("conv_1", call_ids=["call_private_context", "call_context_lookup"])
-    assistant_item, tool_item = (
-        response.json()["detail"]["categories"][-1]["items"] if expected_status == 200 else (None, None)
-    )
-    if expected_status == 403:
-        assert response.json()["detail"]["code"] == "context_usage_detail_withheld"
+    detail = response.json()["detail"]
+    assistant_item, tool_item = detail["categories"][-1]["items"]
+    assert detail["ordered_items"] == [assistant_item, tool_item]
+    if redacted:
+        assert assistant_item["label"] == "Redacted context item"
+        assert assistant_item["content"].startswith("[Redacted:")
         assert secret not in response.text
     else:
         assert assistant_item["content"] == snapshot["detail"]["categories"][-1]["items"][0]["content"]
         assert assistant_item["metadata"] == {"message_index": 0}
-        assert tool_item["metadata"] == {"message_index": 1, "tool_call_id": "call_context_lookup"}
+    assert tool_item["content"] == '{"status":"ok"}'
+    assert tool_item["metadata"] == {"message_index": 1, "tool_call_id": "call_context_lookup"}
