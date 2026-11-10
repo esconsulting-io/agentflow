@@ -440,6 +440,19 @@ async def test_eval_catalog_bypasses_credentials_only_for_exact_mocked_tools(
 
     with eval_environment_scope("demo"), eval_environment_tool_catalog_scope("demo"):
         filtered = await filter_required_integration_tools(tools, tenant_id="tenant-a")
+        if blocked_metadata:
+
+            async def blocked_integration(tenant_id: str | None) -> IntegrationAvailability:
+                guard_business_egress(boundary="graphql_client", operation="IntegrationGrantAvailability")
+                raise AssertionError("blocked metadata must not reach its provider")
+
+            register_integration_availability_resolver("slack_agent", blocked_integration)
+            assert not await agent_available_for_integrations(
+                "SlackAgent", parent_agent_name="MainAgent", tenant_id="tenant-a"
+            )
+            assert await agent_available_for_integrations(
+                "ResearchAgent", parent_agent_name="MainAgent", tenant_id="tenant-a"
+            )
 
     assert [tool.name for tool in filtered] == ["load_wiki"]
     assert len(checked_dependencies) == 1

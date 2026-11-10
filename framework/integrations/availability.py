@@ -601,10 +601,15 @@ async def agent_available_for_integrations(
     required_ids = get_required_integration_ids_for_agent(agent_name, parent_agent_name=parent_agent_name)
     if not required_ids:
         return True
-    availability_by_id = {
-        integration_id: await get_integration_availability(integration_id, tenant_id=tenant_id)
-        for integration_id in required_ids
-    }
+    try:
+        availability_by_id = {
+            integration_id: await get_integration_availability(integration_id, tenant_id=tenant_id)
+            for integration_id in required_ids
+        }
+    except ToolError as exc:
+        if active_eval_tool_catalog() is not None and exc.error_type == "EVAL_ENVIRONMENT_EGRESS_BLOCKED":
+            return False
+        raise
     return all(availability.configured for availability in availability_by_id.values())
 
 
