@@ -1,15 +1,13 @@
 from __future__ import annotations
 
-from types import SimpleNamespace
 from typing import Literal
 from unittest.mock import AsyncMock
-import uuid
 
 from fastapi import HTTPException
 import pytest
 
 from app.endpoints import brand_profile, tenant_settings
-from app.endpoints.principal_guards import AGENT_IDENTITY_WRITE_SCOPE, BRANDING_WRITE_SCOPE
+from app.endpoints.principal_guards import BRANDING_WRITE_SCOPE
 from framework.database.connection import get_current_tenant, tenant_context
 from framework.identity.principal import AuthenticatedPrincipal
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -133,55 +131,3 @@ async def test_branding_scope_preserves_request_tenant_context(monkeypatch: pyte
 
     assert seen_tenants == ["tenant_alpha", "tenant_beta"]
     assert get_current_tenant() == previous_tenant
-
-
-@pytest.mark.asyncio
-async def test_agent_identity_mutation_allows_narrow_scoped_non_admin(monkeypatch: pytest.MonkeyPatch):
-    agent_id = str(uuid.uuid4())
-    list_active_agent_display_names = AsyncMock(
-        return_value=[SimpleNamespace(id=agent_id, name="MainAgent", label="AI Agent")]
-    )
-    mutation = AsyncMock(return_value={"MainAgent": "Acme Copilot"})
-    monkeypatch.setattr(
-        tenant_settings,
-        "get_agent_registry",
-        lambda: SimpleNamespace(list_active_agent_display_names=list_active_agent_display_names),
-    )
-    monkeypatch.setattr(tenant_settings, "set_agent_display_name_override", mutation)
-
-    response = await tenant_settings.put_tenant_agent_display_name_setting(
-        tenant_settings.TenantAgentDisplayNameUpdateRequest(display_name="Acme Copilot"),
-        id=agent_id,
-        current_user=_principal(scopes=(AGENT_IDENTITY_WRITE_SCOPE,)),
-    )
-
-    assert response.override_display_name == "Acme Copilot"
-    mutation.assert_awaited_once_with(
-        "MainAgent",
-        "Acme Copilot",
-        updated_by=canonical_test_user_id("auth0|tenant-settings"),
-    )
-
-
-@pytest.mark.asyncio
-async def test_agent_identity_mutation_rejects_ordinary_non_admin_before_lookup(
-    monkeypatch: pytest.MonkeyPatch,
-):
-    list_active_agent_display_names = AsyncMock()
-    mutation = AsyncMock()
-    monkeypatch.setattr(
-        tenant_settings,
-        "get_agent_registry",
-        lambda: SimpleNamespace(list_active_agent_display_names=list_active_agent_display_names),
-    )
-    monkeypatch.setattr(tenant_settings, "set_agent_display_name_override", mutation)
-    with pytest.raises(HTTPException) as exc_info:
-        await tenant_settings.put_tenant_agent_display_name_setting(
-            tenant_settings.TenantAgentDisplayNameUpdateRequest(display_name="Acme Copilot"),
-            id=str(uuid.uuid4()),
-            current_user=_principal(scopes=()),
-        )
-
-    assert exc_info.value.status_code == 403
-    list_active_agent_display_names.assert_not_awaited()
-    mutation.assert_not_awaited()

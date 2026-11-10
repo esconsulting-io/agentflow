@@ -248,23 +248,23 @@
     "steps": [
       {
         "name": "set",
-        "method": "PUT",
-        "path": "/api/v1/tenant/agents/{agent_id}/display-name",
-        "body": {"display_name": "Load test {unique}"},
-        "expect": {"id": "{agent_id}", "override_display_name": "Load test {unique}"}
+        "method": "PATCH",
+        "path": "/api/v1/agents/{agent_id}",
+        "body": {"display_name_override": "Load test {unique}"},
+        "expect": {"id": "{agent_id}", "display_name_override": "Load test {unique}"}
       },
       {
         "name": "read",
         "method": "GET",
-        "path": "/api/v1/tenant/agents/{agent_id}/display-name",
+        "path": "/api/v1/agents/{agent_id}",
         "expect": {"id": "{agent_id}"}
       },
       {
         "name": "clear",
-        "method": "PUT",
-        "path": "/api/v1/tenant/agents/{agent_id}/display-name",
-        "body": {"display_name": null},
-        "expect": {"id": "{agent_id}", "override_display_name": null}
+        "method": "PATCH",
+        "path": "/api/v1/agents/{agent_id}",
+        "body": {"display_name_override": null},
+        "expect": {"id": "{agent_id}", "display_name_override": null}
       }
     ]
   }

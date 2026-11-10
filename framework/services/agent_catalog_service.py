@@ -384,6 +384,10 @@ async def list_agent_catalog(registry: "DatabaseBackedRegistry") -> list[tuple[A
                 "display_name": resolve_agent_display_name(
                     name=cfg.name, decorator_label=cfg.label, tenant_override=overrides.get(cfg.name)
                 ),
+                "default_display_name": resolve_agent_display_name(
+                    name=cfg.name, decorator_label=cfg.label, tenant_override=None
+                ),
+                "display_name_override": overrides.get(cfg.name),
                 "description": cfg.description or f"Executable: {cfg.name}",
                 "source": "system" if cfg.is_system_agent else "custom",
                 "available": cfg.available,

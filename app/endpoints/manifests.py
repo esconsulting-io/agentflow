@@ -26,6 +26,7 @@ from __future__ import annotations
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Path, Security
+from pydantic import BaseModel, Field
 
 from app.endpoints.catalog_scope import get_catalog_inspection_principal
 from app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE
@@ -33,18 +34,120 @@ from app.endpoints.shared import get_agent_by_id
 from framework.agents.agent import Agent
 from framework.artifacts import list_artifacts
 from framework.artifacts.action_metadata import resolve_artifact_action_surface
-from framework.artifacts.defaults import get_artifact_runtime_config
+from framework.artifacts.defaults import ArtifactAutoOpen, get_artifact_runtime_config
 from framework.database.connection import get_database
 from framework.extensions.catalog_exposure import is_artifact_exposed_in_catalog, is_tool_exposed_in_catalog
 from framework.integrations.tool_dependencies import integration_dependency_payload
 from framework.models.approval_models import ApprovalConfig
 from framework.models.enums import ExecutionType
-from framework.prompts.block_registry import prompt_block_registry
+from framework.prompts.block_registry import Category, prompt_block_registry
 from framework.services.tool_pre_authorization import approval_contract
 from framework.skills import list_skills
+from framework.tools.auth import ToolAuth
 from framework.tools.integration_dependencies import integration_dependencies_to_dicts
 
 router = APIRouter(tags=["manifests"])
+
+ApprovalMode = Literal["none", "always", "conditional"]
+
+
+class ManifestStaticPromptBlock(BaseModel):
+    name: str
+    category: Category
+    order: int | None
+    description: str | None
+    roles: list[str]
+
+
+class ManifestDynamicPromptBlock(BaseModel):
+    name: str
+    category: Category
+    ttl: int | None
+    description: str | None
+    roles: list[str]
+
+
+class ManifestPrompts(BaseModel):
+    static: list[ManifestStaticPromptBlock] = Field(description="Static prompt blocks in render order.")
+    dynamic: list[ManifestDynamicPromptBlock]
+
+
+class ManifestArtifactType(BaseModel):
+    id: str
+    name: str
+    label: str
+    icon: str
+    actions: list[str]
+    action_metadata: dict[str, dict[str, Any]]
+    supports_streaming: bool
+    display_mode: str
+    auto_open: ArtifactAutoOpen
+    stream_progress: bool
+    stream_result: bool
+
+
+class ManifestSkill(BaseModel):
+    id: str
+    name: str
+    description: str
+
+
+class ManifestApproval(BaseModel):
+    mode: ApprovalMode = Field(
+        description="`always` asks before every call, `conditional` asks only when `asks_when` holds, `none` never."
+    )
+    pre_authorizable: bool = Field(description="Whether an automation's owner may pre-authorize an `always` approval.")
+    asks_when: str | None
+    fingerprint: str | None = Field(description="The approval-contract fingerprint a pre-authorization grant records.")
+
+
+class ManifestDeclaredIntegrationDependency(BaseModel):
+    """An integration dependency the tool declares."""
+
+    provider_id: str
+    required: bool
+    visibility: str
+    capability: str | None = None
+
+
+class ManifestRegisteredIntegrationDependency(BaseModel):
+    """An integration dependency registered for the tool name."""
+
+    integration_id: str
+    mode: str
+
+
+class ManifestTool(BaseModel):
+    id: str
+    name: str
+    description: str | None
+    auth: ToolAuth | None
+    supports_async: bool
+    client_dependencies: list[str]
+    integration_dependencies: (
+        list[ManifestDeclaredIntegrationDependency] | list[ManifestRegisteredIntegrationDependency]
+    ) = Field(description="The tool's declared dependencies when it declares any, else those registered for its name.")
+    approval: ManifestApproval
+    automated_runs: bool = Field(description="False when the tool is never offered to automated runs.")
+
+
+class ManifestSubAgent(BaseModel):
+    id: str | None = Field(description="The sub-agent's agent id.")
+    name: str
+    description: str | None
+    approval: ManifestApproval
+    automated_runs: bool
+
+
+class AgentManifest(BaseModel):
+    """The content catalog assigned to one agent."""
+
+    agent: str = Field(description="The agent name.")
+    prompts: ManifestPrompts
+    artifacts: list[ManifestArtifactType]
+    skills: list[ManifestSkill]
+    tools: list[ManifestTool]
+    sub_agents: list[ManifestSubAgent]
 
 
 # Read-only; a delegated workflow token (the automation owner's, agent-chat scope) may read it so the API can
@@ -53,24 +156,28 @@ router = APIRouter(tags=["manifests"])
 _MANIFEST_READER = Security(get_catalog_inspection_principal, scopes=[MACHINE_AGENT_CHAT_SCOPE])
 
 
-@router.get("/agents/{agent_id}/manifest", dependencies=[_MANIFEST_READER])
-async def get_agent_manifest(agent_id: str = Path(..., description="The agent id")) -> dict:
+@router.get(
+    "/agents/{agent_id}/manifest",
+    summary="Get an agent's content manifest",
+    response_model=AgentManifest,
+    dependencies=[_MANIFEST_READER],
+)
+async def get_agent_manifest(agent_id: str = Path(..., description="The agent id")) -> AgentManifest:
     """Return the content catalog assigned to the agent via the junction tables."""
-    return await _manifest(await get_agent_by_id(agent_id))
-
-
-async def _manifest(agent: Agent) -> dict:
+    agent = await get_agent_by_id(agent_id)
     name = agent.name
-    agent_id = _require_db_agent_id(agent, name)
+    db_agent_id = _require_db_agent_id(agent, name)
     db = await get_database()
-    return {
-        "agent": name,
-        "prompts": prompts(name, role=agent.role),
-        "artifacts": await artifacts(db, agent_id),
-        "skills": await skills(db, agent_id),
-        "tools": tools(agent),
-        "sub_agents": sub_agents(agent),
-    }
+    return AgentManifest.model_validate(
+        {
+            "agent": name,
+            "prompts": prompts(name, role=agent.role),
+            "artifacts": await artifacts(db, db_agent_id),
+            "skills": await skills(db, db_agent_id),
+            "tools": tools(agent),
+            "sub_agents": sub_agents(agent),
+        }
+    )
 
 
 def _require_db_agent_id(agent: Agent, name: str) -> str:
@@ -156,9 +263,6 @@ def _integration_dependencies_payload(tool) -> list[dict]:
     if declared:
         return integration_dependencies_to_dicts(declared)
     return integration_dependency_payload(tool.name)
-
-
-ApprovalMode = Literal["none", "always", "conditional"]
 
 
 def manifest_approval(agent: Agent, executable: Any) -> dict[str, Any]:

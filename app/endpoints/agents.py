@@ -26,7 +26,7 @@ from app.endpoints.agent_assignment_routes import (
     load_assignment_agent,
 )
 from app.endpoints.knowledge_bases.helpers import knowledge_base_assignment_authorizer
-from app.endpoints.principal_guards import is_tenant_admin_principal
+from app.endpoints.principal_guards import AGENT_IDENTITY_WRITE_SCOPE, is_tenant_admin_principal, principal_has_scope
 from app.endpoints.resource_models import CatalogResourceBase, ResourceAgentRef
 from app.endpoints.shared import (
     PromptBlockCreateMutation,
@@ -71,6 +71,7 @@ from framework.services.subagent_service import (
     InvalidToolAssignmentsError,
     SubAgentService,
 )
+from framework.services.tenant_config_service import set_agent_display_name_override
 
 router = APIRouter(tags=["agents"])
 
@@ -102,6 +103,8 @@ class AgentSummary(CatalogResourceBase):
 
     label: str | None
     display_name: str = Field(description="Server-resolved name: tenant override, then label, then the agent name.")
+    default_display_name: str = Field(description="The name shown when the agent has no tenant override.")
+    display_name_override: str | None = Field(description="The tenant's display name for this agent.")
     created_by_user_id: str | None
     icon: str | None
     icon_type: str | None
@@ -324,10 +327,17 @@ class AgentUpdateRequest(_AgentSettings):
     style: str | SkipJsonSchema[None] = None
     verbosity: str | SkipJsonSchema[None] = None
     prompt_chips: list[PromptChip] | None = Field(default=None, max_length=PROMPT_CHIP_MAX_ITEMS)
+    display_name_override: Annotated[str, Field(max_length=255)] | None = Field(
+        default=None,
+        description=(
+            f"The tenant's display name for this agent; null clears it. Requires `{AGENT_IDENTITY_WRITE_SCOPE}` or "
+            "tenant-admin authority when it is the only field."
+        ),
+    )
 
     @model_validator(mode="after")
     def reject_ambiguous_nulls(self) -> Self:
-        nullable = {"prompt_chips", "reflection_model", "reflection_criteria"}
+        nullable = {"prompt_chips", "reflection_model", "reflection_criteria", "display_name_override"}
         nulls = sorted(name for name in self.model_fields_set - nullable if getattr(self, name) is None)
         if nulls:
             raise ValueError(f"Fields cannot be null; omit them to keep their values: {', '.join(nulls)}")
@@ -343,9 +353,19 @@ class AgentUpdateRequest(_AgentSettings):
     def validate_llm_config_setting(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
         return validate_llm_config_update(value) if value is not None else None
 
+    @field_validator("display_name_override")
+    @classmethod
+    def validate_display_name_override(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("display_name_override cannot be blank; send null to clear it")
+        return stripped
+
     def updates(self) -> dict[str, Any]:
-        """The fields to write; an empty ``reflection_criteria`` clears it."""
-        values = self.model_dump(include=self.model_fields_set)
+        """The agent fields to write; an empty ``reflection_criteria`` clears it."""
+        values = self.model_dump(include=self.model_fields_set - {"display_name_override"})
         if "reflection_criteria" in values and not values["reflection_criteria"]:
             values["reflection_criteria"] = None
         return values
@@ -363,6 +383,15 @@ async def _is_admin(current_user: AuthenticatedPrincipal) -> bool:
 async def _require_admin(current_user: AuthenticatedPrincipal) -> None:
     if not await _is_admin(current_user):
         raise ApiError(status.HTTP_403_FORBIDDEN, "permission_denied", _ADMIN_MESSAGE)
+
+
+async def _require_updater(current_user: AuthenticatedPrincipal, request: AgentUpdateRequest) -> None:
+    """Tenant admins update every field; the agent-identity scope alone updates ``display_name_override``."""
+    if request.model_fields_set == {"display_name_override"} and principal_has_scope(
+        current_user, AGENT_IDENTITY_WRITE_SCOPE
+    ):
+        return
+    await _require_admin(current_user)
 
 
 async def _require_reader(current_user: AuthenticatedPrincipal, include_unavailable: bool) -> None:
@@ -653,7 +682,7 @@ async def get_agent(agent_id: AgentIdPath, current_user: CurrentUser) -> AgentDe
     responses=api_error_responses(403, 404, 409, 422),
 )
 async def update_agent(agent_id: AgentIdPath, request: AgentUpdateRequest, current_user: CurrentUser) -> AgentDetail:
-    await _require_admin(current_user)
+    await _require_updater(current_user, request)
     agent = await load_assignment_agent(agent_id, current_user)
     if request.available is False and is_main_agent(agent):
         raise ApiError(
@@ -663,20 +692,26 @@ async def update_agent(agent_id: AgentIdPath, request: AgentUpdateRequest, curre
             {"agent_id": agent_id},
         )
     before = await _detail(agent_id, current_user)
-    try:
-        updated = await SubAgentService.update_agent(agent_id, request.updates())
-    except PermissionError as exc:
-        raise ApiError(status.HTTP_409_CONFLICT, "agent_system_readonly", str(exc), {"agent_id": agent_id}) from exc
-    except ReasoningNotSupportedError:
-        raise
-    except RequiredToolError as exc:
-        raise ApiError(status.HTTP_409_CONFLICT, "agent_conflict", str(exc)) from exc
-    except LookupError as exc:
-        raise _not_found(agent_id) from exc
-    except ValueError as exc:
-        raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, "agent_invalid", str(exc)) from exc
-    if updated is None:
-        raise _not_found(agent_id)
+    updates = request.updates()
+    if updates:
+        try:
+            updated = await SubAgentService.update_agent(agent_id, updates)
+        except PermissionError as exc:
+            raise ApiError(status.HTTP_409_CONFLICT, "agent_system_readonly", str(exc), {"agent_id": agent_id}) from exc
+        except ReasoningNotSupportedError:
+            raise
+        except RequiredToolError as exc:
+            raise ApiError(status.HTTP_409_CONFLICT, "agent_conflict", str(exc)) from exc
+        except LookupError as exc:
+            raise _not_found(agent_id) from exc
+        except ValueError as exc:
+            raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, "agent_invalid", str(exc)) from exc
+        if updated is None:
+            raise _not_found(agent_id)
+    if "display_name_override" in request.model_fields_set:
+        await set_agent_display_name_override(
+            agent.name, request.display_name_override, updated_by=current_user.user_id
+        )
     parents = (await SubAgentService.list_active_parent_ids_by_child([agent_id])).get(agent_id, [])
     await _invalidate_runtime_caches(agent_id, *parents)
     after = await _detail(agent_id, current_user)

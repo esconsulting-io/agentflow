@@ -253,8 +253,9 @@ Every customer-facing route lives under **`/api/v1`**.
 - `/api/v1/tenant/brand-assets` reads or partially updates `website_url`, `favicon_url`, `logo_url`, and `icon_url`;
   writes require `agentflow:branding:write` or tenant-admin authority, normalize bare hostnames to HTTPS, validate
   URLs with the shared SSRF guard, and can trigger brand-skill re-rendering / website autofill.
-- `/api/v1/tenant/agents/{id}/display-name` writes require `agentflow:agent-identity:write` or tenant-admin
-  authority. Display-name reads retain their authenticated-user behavior.
+- The tenant display-name override is the agent's `display_name_override` field (with `default_display_name` and the
+  resolved `display_name` on every agent model). `PATCH /api/v1/agents/{agent_id}` with only `display_name_override`
+  requires `agentflow:agent-identity:write` or tenant-admin authority; null clears it.
 - The managed `brand` skill is edited through the brand profile and brand-assets APIs; direct skill `PATCH` /
   `DELETE` of `brand` returns `409` `skill_not_editable` (only `available` may change), and creating a skill named
   `brand` returns `409` `skill_name_taken`.
