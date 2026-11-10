@@ -85,6 +85,7 @@ async def completion(processing_tenant, processing_tool_catalog, monkeypatch, re
             },
             budget_context=tenant_budget_context(processing_tenant).model_dump(mode="json", by_alias=True),
             model_policy_overlay=None,
+            runtime_scope_snapshot=None,
         ),
     )
     async with db.async_session_factory() as session:

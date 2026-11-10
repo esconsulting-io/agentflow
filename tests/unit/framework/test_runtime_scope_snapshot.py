@@ -19,7 +19,7 @@ def test_queued_scope_snapshot_restores_the_proxy_principal_without_credentials(
         user_id=canonical_test_user_id("runtime-user"),
         tenant_name="tenant-a",
         runtime_provider="bridge",
-        runtime_scope_path=scope_path,
+        runtime_scope_path=({**scope_path[0], "displayName": "Account 17", "metadata": {"region": "west"}},),
         runtime_effective_config=effective_config,
         runtime_context=runtime_context,
         raw_token="must-not-be-serialized",

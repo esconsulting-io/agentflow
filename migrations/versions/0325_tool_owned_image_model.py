@@ -22,14 +22,21 @@ def upgrade() -> None:
         .scalars()
         .all()
     )
-    default = connection.execute(
-        sa.text("SELECT default_image_generation_model FROM tenant_config")
-    ).scalar_one_or_none()
-    if len(set(choices) | ({default} if default is not None else set())) > 1:
+    defaults = (
+        connection.execute(
+            sa.text(
+                "SELECT DISTINCT default_image_generation_model FROM tenant_config "
+                "WHERE default_image_generation_model IS NOT NULL"
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if len(set(choices) | set(defaults)) > 1:
         raise RuntimeError(
             "Conflicting image-model choices: select one tenant default and clear agent overrides before migrating."
         )
-    if choices and default is None:
+    if choices and not defaults:
         connection.execute(
             sa.text(
                 "INSERT INTO tenant_config (id, default_image_generation_model) "

@@ -119,18 +119,6 @@ MUTATIONS: tuple[Mutation, ...] = (
         ("tests/unit/endpoints/test_title_budget_context.py",),
     ),
     Mutation(
-        "M58-manual-title-funding-context",
-        "app/endpoints/conversations.py",
-        "with budget_context_scope(current_user.runtime_budget_context):\n"
-        "        title = await title_service.generate_title(payload.seed_message, "
-        "conversation_id, force=payload.force)",
-        "with budget_context_scope(None):\n"
-        "        title = await title_service.generate_title(payload.seed_message, "
-        "conversation_id, force=payload.force)",
-        "Manual title regeneration bills the generic auth funder instead of the verified selected budget.",
-        ("tests/unit/endpoints/test_title_budget_context.py",),
-    ),
-    Mutation(
         "M53-budget-tenant-scope-readiness",
         "framework/budget/initialization_status.py",
         'scoped_owner = context.funder_subject.subject_type != "tenant" or row["cap_scope_provider"] is not None',

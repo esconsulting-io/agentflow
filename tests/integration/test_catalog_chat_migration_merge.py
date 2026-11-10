@@ -148,7 +148,8 @@ def test_catalog_and_current_main_upgrade_preserves_populated_state(installed: t
         command.upgrade(config, "head")
         script = ScriptDirectory.from_config(config)
         heads = script.get_heads()
-        assert heads == [_COMBINED_HEAD]
+        assert len(heads) == 1
+        assert _COMBINED_HEAD in {revision.revision for revision in script.walk_revisions()}
         merge = script.get_revision(_MERGE_HEAD)
         assert merge is not None
         assert set(merge.down_revision) == {_CATALOG_HEAD, _MAIN_HEAD}

@@ -373,6 +373,7 @@ class TestDrainOutbox:
             "wants_reply": True,
             "seq": seq,
             "model_policy_overlay": None,
+            "runtime_scope_snapshot": None,
             "budget_context": tenant_budget_context(os.environ["TENANT"]).model_dump(mode="json", by_alias=True),
         }
         message_part_id = f"child_message_{uuid4().hex}"

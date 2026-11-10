@@ -323,7 +323,10 @@ async def test_managed_reindex_preserves_or_atomically_rebuilds_exact_originals(
 
     monkeypatch.setattr(LiteLLMEmbedder, "embed_documents", embed)
     submission = await refresh.submit_reindex_job(
-        kb=kb, user_id="source-reindex-owner", tenant_id=processing_tenant, budget_context=budget_context
+        kb=kb,
+        user_id=canonical_test_user_id("source-reindex-owner"),
+        tenant_id=processing_tenant,
+        budget_context=budget_context,
     )
     job_id = submission.job_id
     try:
@@ -392,7 +395,7 @@ async def test_cancelled_reindex_cannot_stamp_changed_settings_on_published_chun
     await _publish(database, source, version)
     submission = await refresh.submit_reindex_job(
         kb=kb,
-        user_id="source-reindex-owner",
+        user_id=canonical_test_user_id("source-reindex-owner"),
         tenant_id=processing_tenant,
         budget_context=tenant_budget_context(processing_tenant),
     )
@@ -446,7 +449,7 @@ async def test_reindex_admission_deduplication_and_resubmission_use_bounded_io(
     async def submit():
         return await refresh.submit_reindex_job(
             kb=kb,
-            user_id="reindex-owner",
+            user_id=canonical_test_user_id("reindex-owner"),
             tenant_id=processing_tenant,
             budget_context=tenant_budget_context(processing_tenant),
         )
@@ -508,7 +511,7 @@ async def test_reindex_rejection_preserves_entire_source_inventory(source_kb, pr
     with pytest.raises(exception):
         await refresh.submit_reindex_job(
             kb=kb,
-            user_id="reindex-owner",
+            user_id=canonical_test_user_id("reindex-owner"),
             tenant_id=processing_tenant,
             budget_context=tenant_budget_context(processing_tenant),
             denied_document_ids=("two",) if conflict == "denied_id" else (),
@@ -562,7 +565,7 @@ async def test_reindex_replay_after_publication_does_not_repeat_downloads_or_pro
 
     monkeypatch.setattr(refresh, "_complete_index_job", lose_checkpoint)
     submission = await refresh.submit_reindex_job(
-        kb=kb, user_id="reindex-owner", tenant_id=processing_tenant, budget_context=context
+        kb=kb, user_id=canonical_test_user_id("reindex-owner"), tenant_id=processing_tenant, budget_context=context
     )
     try:
         await process_kb_index_job(

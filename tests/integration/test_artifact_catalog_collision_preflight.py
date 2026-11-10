@@ -83,14 +83,10 @@ async def test_private_archived_collision_is_reported_without_catalog_writes():
         assert await audit_catalogs([missing], defaults) == [
             {"tenant": missing, "collisions": [], "error": "catalog_read_failed"}
         ]
-        import asyncpg
-
-        admin_url = provisioner._build_connection_url(
-            provisioner.admin_database, drivername="postgresql"
-        ).render_as_string(hide_password=False)
-        connection = await asyncpg.connect(admin_url)
+        connection = await provisioner._connect_admin_database()
         try:
-            assert await connection.fetchval("SELECT count(*) FROM pg_database WHERE datname = $1", missing) == 0
+            cursor = await connection.execute("SELECT count(*) FROM pg_database WHERE datname = %s", (missing,))
+            assert (await cursor.fetchone())[0] == 0
         finally:
             await connection.close()
     finally:

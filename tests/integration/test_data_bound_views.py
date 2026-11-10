@@ -962,14 +962,13 @@ async def test_pre_deploy_bounded_preview_source_is_fed_back_as_a_re_run(harness
 
     def re_run(messages):
         feedback = next(str(m["content"]) for m in messages if is_view_feedback(str(m.get("content"))))
-        assert f"{cache_id} came from get_sales_timeseries before its rows were stored" in feedback
-        assert "Re-run get_sales_timeseries" in feedback
+        assert f"{cache_id} was stored truncated; its complete data is unavailable" in feedback
         return "I need to re-run the sales query to chart it again.", None
 
     bar = f'<bar_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} />'
     await harness.turn(conversation_id, "Re-plot that as a bar chart.", lambda _m: (bar, None), re_run)
     assert bar not in await agent_text(conversation_id)
-    assert "Re-run get_sales_timeseries" in (await harness.dataset(conversation_id, cache_id, status=422))["detail"]
+    assert "complete data is unavailable" in (await harness.dataset(conversation_id, cache_id, status=422))["detail"]
 
 
 async def test_pre_migration_cache_rows_regain_provenance_from_their_tool_response(harness):
@@ -2843,7 +2842,7 @@ async def test_report_ref_to_a_pre_deploy_preview_source_is_fed_back_as_a_re_run
         repair,
         emit(lambda cache_id: report_xml("Revenue", {**chart, "ref": cache_id})),
     )
-    assert "Chart 1:" in feedback[0] and "Re-run get_sales_timeseries" in feedback[0]
+    assert "Chart 1:" in feedback[0] and "complete data is unavailable" in feedback[0]
     (saved,) = saved_charts((await only_report(conversation_id)).content["content"])
     assert len(saved["rows"]) == 12 and saved["source"]["cache_id"] != stale
 
@@ -3268,7 +3267,7 @@ async def test_forecast_of_a_pre_deploy_preview_source_asks_for_a_re_run(harness
         record,
     )
     assert "ForecastDatasetUnavailable" in errors[0]
-    assert "Re-run get_sales_timeseries" in errors[0]
+    assert "complete data is unavailable" in errors[0]
 
 
 async def test_list_valued_period_label_in_a_dataset_is_fed_back_for_repair(harness, monkeypatch):

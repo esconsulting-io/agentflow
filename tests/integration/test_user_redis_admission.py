@@ -91,7 +91,7 @@ async def test_user_admission_never_reads_historical_ledger(monkeypatch):
 async def test_observe_mode_settles_user_redis_and_enabling_needs_no_repair(monkeypatch):
     from tests.integration.test_durable_attempt_evidence import record
 
-    async with recovery_stack(monkeypatch, user_cap=Decimal("0")) as (sessions, _, context, fence, authority):
+    async with recovery_stack(monkeypatch, user_cap=Decimal("0.10")) as (sessions, _, context, fence, authority):
         counter = UserCounter(fence.shard, fence.period_start, "qa")
         users = UserRedisCounter(authority.redis)
         first = await prepared(context)

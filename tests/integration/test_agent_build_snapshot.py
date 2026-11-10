@@ -439,7 +439,7 @@ async def test_cold_registry_build_ignores_catalog_revision_markers(owned_tenant
     from httpx import ASGITransport, AsyncClient
 
     from app.asgi import app
-    from app.endpoints import meta, shared
+    from app.endpoints import agents, shared
     from app.middleware.auth0_middleware import get_current_user
     from framework.agents.database_registry import DatabaseBackedRegistry
     from tests.fixtures.principals import authenticated_principal_fixture
@@ -463,7 +463,7 @@ async def test_cold_registry_build_ignores_catalog_revision_markers(owned_tenant
     registry = DatabaseBackedRegistry()
     monkeypatch.delenv("TENANT", raising=False)
     monkeypatch.delenv("PREWARM_TENANTS", raising=False)
-    monkeypatch.setattr(meta, "get_agent_registry", lambda: registry)
+    monkeypatch.setattr(agents, "get_agent_registry", lambda: registry)
     monkeypatch.setattr(shared, "get_agent_registry", lambda: registry)
     principal = authenticated_principal_fixture(user_id=f"auth0|rollback-{uuid4()}", tenant_name=owned_tenant)
     monkeypatch.setattr(app, "dependency_overrides", {**app.dependency_overrides, get_current_user: lambda: principal})

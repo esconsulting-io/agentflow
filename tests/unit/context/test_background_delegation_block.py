@@ -63,7 +63,7 @@ async def test_present_when_tenant_user_token_and_tool_bound(monkeypatch):
     assert "get_sub_agent_progress" in result
     assert "Use message_sub_agent for new constraints or corrections." in result
     assert (
-        "Cancel a task only if it is duplicate, obsolete, explicitly superseded, or clearly stalled—meaning "
+        "Cancel a task only if requested by the user, duplicate, obsolete, explicitly superseded, or clearly stalled: "
         "get_sub_agent_progress shows stale: true or idle_seconds well beyond the expected duration of current_step. "
         "Do not redispatch a task while an active child is already handling it." in result
     )
@@ -92,7 +92,10 @@ async def test_messaging_and_cancel_sentences_require_their_tools(monkeypatch):
     set_tools(["get_sub_agent_progress", "stop_sub_agent"])
     with_cancel = await background_delegation_mod.render()
     assert "message_sub_agent" not in with_cancel
-    assert "Cancel a task only if it is duplicate, obsolete, explicitly superseded, or clearly stalled" in with_cancel
+    assert (
+        "Cancel a task only if requested by the user, duplicate, obsolete, explicitly superseded, or clearly stalled"
+        in with_cancel
+    )
 
 
 async def test_present_when_tools_unbound(monkeypatch):

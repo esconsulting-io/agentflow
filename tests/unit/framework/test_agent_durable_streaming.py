@@ -1239,6 +1239,7 @@ async def test_nested_chat_final_payload_preserves_artifact_marker_for_parent(mo
             self._buffer = ""
             self.generation_feedback = None
             self.generation_failure_explanation = None
+            self.generation_repair_mode = None
 
         async def process_chunk(self, content: str) -> str:
             self._buffer += content

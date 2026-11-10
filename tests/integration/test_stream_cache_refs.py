@@ -20,6 +20,7 @@ from framework.artifacts.markers import iter_artifact_markers
 from framework.artifacts.specs import ArtifactContentValidationError
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.context.tool_context import set_tenant_context
+from framework.database.base import ConversationPartData
 from framework.database.connection import get_database
 from framework.extensions.contributions import extension_contribution_registry, register_extension_streaming_tags
 from framework.services.artifact_service import ArtifactService
@@ -29,6 +30,7 @@ from framework.streaming.artifact_parsers import get_artifact_types, invalidate_
 from framework.tools import result_summarizers
 from framework.tools.result_cache import get_result_cache
 from tests.fixtures.cache_ref_probe_summarizers import PROBE_TOOL, register_probe_summarizer
+from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.utils.real_data_factory import RealTestDataFactory
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -90,15 +92,30 @@ async def conversation_id(requires_database: str) -> AsyncIterator[str]:  # noqa
 
 async def _cache(conversation_id: str, payload: dict[str, Any], *, tool_name: str) -> str:
     encoded = json.dumps(payload)
+    call_id = RealTestDataFactory.create_unique_id("call")
     cache_id = await get_result_cache().store(
         conversation_id,
         encoded,
         len(encoded),
         tool_name=tool_name,
-        tool_call_id=RealTestDataFactory.create_unique_id("call"),
+        tool_call_id=call_id,
         ttl_seconds=300,
     )
     assert cache_id is not None
+    seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=1)
+    await insert_historical_conversation_parts(
+        ConversationPartData(
+            id=RealTestDataFactory.create_unique_id("part"),
+            conversation_id=conversation_id,
+            part_type="tool_response",
+            seq=seq,
+            call_id=call_id,
+            tool_name=tool_name,
+            status="completed",
+            output_data=payload,
+            extra_metadata={"cached_tool_result": {"cache_id": cache_id}},
+        )
+    )
     return cache_id
 
 

@@ -506,7 +506,7 @@ async def test_the_scan_the_wakeup_check_and_the_claim_agree_on_what_is_pending(
                 INSERT INTO conversation_maintenance_progress
                     (conversation_id, operation, structural_version, completed_seq,
                      failure_streak, retry_not_before, runtime_scope_snapshot, runtime_scope_snapshot_recorded)
-                VALUES (:id, 'memory', 0, :completed, :failure_streak, :retry_not_before, NULL, true)
+                VALUES (:id, 'memory', 0, :completed, :failure_streak, :retry_not_before, 'null'::jsonb, true)
             """),
                 {
                     "id": other,
@@ -645,7 +645,7 @@ async def test_pending_scan_rotates_an_attempted_conversation_behind_the_rest_of
                 INSERT INTO conversation_maintenance_progress
                     (conversation_id, operation, structural_version, completed_seq, updated_at,
                      runtime_scope_snapshot, runtime_scope_snapshot_recorded)
-                VALUES (:id, 'memory', 0, -1, now() - interval '1 day', NULL, true)
+                VALUES (:id, 'memory', 0, -1, now() - interval '1 day', 'null'::jsonb, true)
             """),
                 {"id": other},
             )

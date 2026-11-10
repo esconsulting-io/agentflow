@@ -131,6 +131,7 @@ async def _create_manager_job(state: CompletionIntent) -> tuple[str, str]:
                         tenant_id=state.tenant,
                         budget_context=tenant_budget_context(state.tenant).model_dump(mode="json", by_alias=True),
                         model_policy_overlay=None,
+                        runtime_scope_snapshot=None,
                         config={
                             "operation": "sub_agent_async",
                             "mode": "non_blocking",

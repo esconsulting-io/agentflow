@@ -33,6 +33,12 @@ def test_consolidation_preserves_choices_or_refuses_conflict(monkeypatch, choice
             connection.execute(
                 sa.text("CREATE TEMP TABLE tenant_config (id uuid PRIMARY KEY, default_image_generation_model text)")
             )
+            connection.execute(
+                sa.text(
+                    "INSERT INTO tenant_config VALUES ('00000000-0000-0000-0000-000000000002', NULL), "
+                    "('00000000-0000-0000-0000-000000000003', NULL)"
+                )
+            )
             if default is not None:
                 connection.execute(
                     sa.text("INSERT INTO tenant_config VALUES ('00000000-0000-0000-0000-000000000001', :model)"),
@@ -50,7 +56,10 @@ def test_consolidation_preserves_choices_or_refuses_conflict(monkeypatch, choice
             else:
                 migration.upgrade()
                 assert connection.execute(
-                    sa.text("SELECT default_image_generation_model FROM tenant_config")
+                    sa.text(
+                        "SELECT default_image_generation_model FROM tenant_config "
+                        "WHERE default_image_generation_model IS NOT NULL"
+                    )
                 ).scalar_one_or_none() == (default or (choices[0] if choices else None))
                 assert (
                     connection.execute(

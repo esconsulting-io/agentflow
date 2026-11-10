@@ -832,6 +832,7 @@ async def test_subagent_run_direct_image_attachment_overrides_text_only_model(te
 
     image_payload = [
         {
+            "vision_image": {"url": "https://example.com/chart.png", "detail": "low"},
             "metadata": {
                 "file_id": TEST_IMAGE_ATTACHMENT_ID,
                 "original_name": "chart.png",

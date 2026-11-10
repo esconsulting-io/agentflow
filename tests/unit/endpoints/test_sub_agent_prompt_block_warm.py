@@ -107,7 +107,7 @@ async def test_warms_every_sub_agent_with_only_the_preloadable_blocks(monkeypatc
     built: list[tuple[str, bool, Any, bool]] = []
 
     async def _fake_build(
-        agent, *, prompt_configs, preload_only, label, db_prompt_blocks, eval_environment, is_evaluation
+        agent, *, prompt_configs, preload_only, label, db_prompt_blocks, eval_environment, is_evaluation, user_timezone
     ):
         built.append((agent.name, preload_only, db_prompt_blocks, is_evaluation))
         return {}, []

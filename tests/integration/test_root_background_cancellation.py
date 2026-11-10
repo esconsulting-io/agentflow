@@ -101,6 +101,7 @@ async def background_child(
             metadata,
             budget_context=tenant_budget_context(state.tenant).model_dump(mode="json", by_alias=True),
             model_policy_overlay=None,
+            runtime_scope_snapshot=None,
         )
     await job_store.create_job(job_id, owner or state.owner, [], metadata)
     with bound_scope_partition(state.partition):

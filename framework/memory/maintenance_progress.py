@@ -146,7 +146,8 @@ current_maintenance_claim: ContextVar[MaintenanceClaim | None] = ContextVar("mai
 _CLAIMABLE_WORK = (
     "c.is_active AND ("
     ":scoped_maintenance_enabled OR (c.scope_partition_key IS NULL AND ("
-    "p.runtime_scope_snapshot IS NULL OR p.runtime_scope_snapshot->'runtime_scope_path' = '[]'::jsonb"
+    "p.runtime_scope_snapshot IS NULL OR p.runtime_scope_snapshot = 'null'::jsonb "
+    "OR p.runtime_scope_snapshot->'runtime_scope_path' = '[]'::jsonb"
     "))"
     ") "
     "AND p.runtime_scope_snapshot_recorded IS TRUE "

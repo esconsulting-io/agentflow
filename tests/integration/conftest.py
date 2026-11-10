@@ -362,6 +362,7 @@ async def create_completed_sub_agent_source(
         },
         budget_context=tenant_budget_context(state.tenant).model_dump(mode="json", by_alias=True),
         model_policy_overlay=None,
+        runtime_scope_snapshot=None,
     )
     now = datetime.now(timezone.utc)
     part_time = as_utc_naive(now)

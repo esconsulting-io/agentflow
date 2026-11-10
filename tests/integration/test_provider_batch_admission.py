@@ -48,7 +48,8 @@ def _request() -> CompletionRequest:
 
 
 async def _admit(monkeypatch, context) -> tuple[llm.ProviderChargePlan, llm.ProviderDispatchAttempt]:
-    monkeypatch.setattr(processor, "_provider_batch_job_budget_context", AsyncMock(return_value=context))
+    monkeypatch.setattr(processor, "_provider_batch_job_context", AsyncMock(return_value=(context, None)))
+    monkeypatch.setattr(processor, "_provider_batch_usage_context", AsyncMock(return_value=(context, None, False)))
     charge_plan = await llm.capture_provider_charge_plan(
         model=_MODEL,
         operation="chat_completion",

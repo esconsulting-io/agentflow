@@ -41,6 +41,7 @@ from framework.knowledge.source_files import (
     register_source_files_in_session,
 )
 from framework.knowledge.source_jobs import SourceJobSubmission, submit_failed_source_retry_job
+from tests.fixtures.principals import canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]
 
@@ -91,7 +92,7 @@ async def _retry(kb_id, versions, tenant_id, *, denied_ids=(), denied_names=()):
     return await submit_failed_source_retry_job(
         kb_id=UUID(kb_id),
         versions=versions,
-        user_id="source-ingestion-owner",
+        user_id=canonical_test_user_id("source-ingestion-owner"),
         tenant_id=tenant_id,
         budget_context=tenant_budget_context(tenant_id),
         denied_document_ids=denied_ids,
@@ -173,10 +174,11 @@ async def test_retry_job_collision_rolls_back_source_generations(source_kb, proc
         await create_job_in_session(
             session,
             job_id=job_id,
-            user_id="source-ingestion-owner",
+            user_id=canonical_test_user_id("source-ingestion-owner"),
             items=[SourceIngestItem(source_version=versions[0]).model_dump(mode="json")],
             metadata=JobMetadata(
                 operation="kb_ingest",
+                runtime_scope_snapshot=None,
                 config={"kb_id": kb.id},
                 tenant_id=processing_tenant,
                 budget_context=tenant_budget_context(processing_tenant).model_dump(mode="json", by_alias=True),
@@ -509,6 +511,7 @@ async def test_worker_indexes_exact_originals_and_recovers_checkpoint_without_re
     monkeypatch.setattr(LiteLLMEmbedder, "embed_documents", embed)
     metadata = JobMetadata(
         operation="kb_ingest",
+        runtime_scope_snapshot=None,
         tenant_id=processing_tenant,
         config={"kb_id": kb.id},
         budget_context=tenant_budget_context(processing_tenant).model_dump(mode="json", by_alias=True),
@@ -524,7 +527,7 @@ async def test_worker_indexes_exact_originals_and_recovers_checkpoint_without_re
             await create_job_in_session(
                 session,
                 job_id=job_id,
-                user_id="source-ingestion-owner",
+                user_id=canonical_test_user_id("source-ingestion-owner"),
                 items=[SourceIngestItem(source_version=version).model_dump(mode="json") for version in versions],
                 metadata=metadata,
             )
@@ -574,7 +577,7 @@ async def test_worker_indexes_exact_originals_and_recovers_checkpoint_without_re
             await create_job_in_session(
                 session,
                 job_id=replay_id,
-                user_id="source-ingestion-owner",
+                user_id=canonical_test_user_id("source-ingestion-owner"),
                 items=[SourceIngestItem(source_version=version).model_dump(mode="json") for version in versions[:2]],
                 metadata=metadata,
             )
@@ -634,10 +637,11 @@ async def test_worker_rejects_invalid_attempt_before_embedding_and_preserves_pub
             await create_job_in_session(
                 session,
                 job_id=job_id,
-                user_id="source-ingestion-owner",
+                user_id=canonical_test_user_id("source-ingestion-owner"),
                 items=[SourceIngestItem(source_version=attempted).model_dump(mode="json")],
                 metadata=JobMetadata(
                     operation="kb_ingest",
+                    runtime_scope_snapshot=None,
                     tenant_id=processing_tenant,
                     config={"kb_id": kb.id},
                     budget_context=tenant_budget_context(processing_tenant).model_dump(mode="json", by_alias=True),
@@ -692,9 +696,14 @@ async def test_cancelled_claim_cannot_start_sources_or_record_late_failures(sour
             await create_job_in_session(
                 session,
                 job_id=job_id,
-                user_id="source-ingestion-owner",
+                user_id=canonical_test_user_id("source-ingestion-owner"),
                 items=[SourceIngestItem(source_version=version).model_dump(mode="json") for version in versions],
-                metadata=JobMetadata(operation="kb_ingest", config={"kb_id": kb.id}, tenant_id=processing_tenant),
+                metadata=JobMetadata(
+                    operation="kb_ingest",
+                    runtime_scope_snapshot=None,
+                    config={"kb_id": kb.id},
+                    tenant_id=processing_tenant,
+                ),
             )
             await session.commit()
         ownership = await mark_processing(job_id)

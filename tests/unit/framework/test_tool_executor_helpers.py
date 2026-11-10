@@ -53,6 +53,7 @@ from framework.context.tool_context import (
     set_agent_id,
     set_agent_name,
     set_personalization,
+    set_tenant_context,
     set_tools,
 )
 from framework.exceptions import ToolExecutionError
@@ -2744,6 +2745,7 @@ def _owned_retrieval_fixture(monkeypatch, *, call_id, tool_name, payload, part_t
     Real PostgreSQL authorization/privacy cases remain authoritative in the
     integration suite. These unit cases exercise result fitting and paging.
     """
+    set_tenant_context("cache-tenant")
     part = SimpleNamespace(
         id=f"part_{call_id}",
         call_id=call_id,
@@ -2761,6 +2763,10 @@ def _owned_retrieval_fixture(monkeypatch, *, call_id, tool_name, payload, part_t
         assert (conversation_id, requested_call_id) == ("conv_1", call_id)
         return part
 
+    async def _responses_by_cache_id(conversation_id, cache_id):
+        assert (conversation_id, cache_id) == ("conv_1", "cr_123456abcdef")
+        return []
+
     async def _scalar(statement):
         values = statement.compile().params.values()
         assert all(value in values for value in (part.id, "conv_1", "cache-user", "cache-agent"))
@@ -2771,6 +2777,12 @@ def _owned_retrieval_fixture(monkeypatch, *, call_id, tool_name, payload, part_t
         yield SimpleNamespace(scalar=_scalar)
 
     monkeypatch.setattr("tools.internal.cached_result.ConversationService.get_execution_response_by_call_id", _response)
+    monkeypatch.setattr(
+        "tools.internal.cached_result.ConversationService.get_execution_response_including_replaced", _response
+    )
+    monkeypatch.setattr(
+        "tools.internal.cached_result.ConversationService.get_execution_responses_by_cache_id", _responses_by_cache_id
+    )
     monkeypatch.setattr("framework.database.connection.get_async_session", _session)
     monkeypatch.setattr("framework.database.connection.resolved_tenant_name", lambda: "cache-tenant")
 

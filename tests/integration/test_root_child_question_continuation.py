@@ -98,6 +98,7 @@ async def running_child(state: CompletionIntent) -> tuple[str, job_store.BatchJo
                     },
                     budget_context=tenant_budget_context(state.tenant).model_dump(mode="json", by_alias=True),
                     model_policy_overlay=None,
+                    runtime_scope_snapshot=None,
                 ),
             )
             if admitted is not None:

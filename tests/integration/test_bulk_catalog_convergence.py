@@ -449,7 +449,11 @@ async def test_bulk_tool_defaults_are_bounded_and_preserve_user_opt_out(processi
         await state.sync_system_tools_to_db(db)
         async with db.async_session_factory() as session:
             assert (
-                await session.scalar(text("SELECT count(*) FROM tools WHERE name LIKE 'bulk-tool-%' AND is_active"))
+                await session.scalar(
+                    text(
+                        "SELECT count(*) FROM tools WHERE name LIKE 'bulk-tool-%' AND available AND archived_at IS NULL"
+                    )
+                )
                 == 0
             )
             assert (

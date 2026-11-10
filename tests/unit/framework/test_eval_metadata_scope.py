@@ -34,6 +34,7 @@ def binding(tmp_path, monkeypatch):
     root.mkdir()
     (root / "ENVIRONMENT.json").write_text("{}")
     monkeypatch.setattr(eval_environment_registry, "_environments", {})
+    monkeypatch.setattr(eval_environment_registry, "_datasets", {})
     state = {"subject": SharedIntegrationSubject("business_namespace", "synthetic_actor")}
 
     async def resolve(request, resources):

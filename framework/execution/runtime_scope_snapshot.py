@@ -24,17 +24,14 @@ class RuntimeScopeSnapshot:
         if principal is None:
             return None
         provider = principal.runtime_provider
-        scope_path = principal.runtime_scope_path
-        if not scope_path:
-            from framework.execution.runtime_partition import verified_scope_path
+        from framework.execution.runtime_partition import verified_scope_path
 
-            selected_path = verified_scope_path(principal)
-            scope_path = tuple(
-                {"provider": ref.provider, "scopeType": ref.scope_type, "scopeId": ref.scope_id}
-                for ref in selected_path
-            )
-            if scope_path:
-                provider = selected_path[0].provider
+        selected_path = verified_scope_path(principal)
+        scope_path = tuple(
+            {"provider": ref.provider, "scopeType": ref.scope_type, "scopeId": ref.scope_id} for ref in selected_path
+        )
+        if scope_path:
+            provider = selected_path[0].provider
         return cls(
             runtime_provider=provider,
             runtime_scope_path=tuple(deepcopy(scope_path)),

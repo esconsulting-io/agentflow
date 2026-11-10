@@ -807,16 +807,16 @@ async def test_retained_stop_drains_the_actual_producer_and_its_descendants_with
                 for key in ("agent_id", "conversation_id", "tool_name", "parent_call_id", "root_call_id", "depth")
             }
             old_config["tool_call_id"] = old_call
-            assert (
-                await job_store.create_job(
-                    old_job,
-                    harness.user_id,
-                    [],
-                    job_store.JobMetadata(operation="sub_agent_async", tenant_id=harness.tenant, config=old_config),
-                )
-                is None
-            )
             with detached_root_turn():
+                assert (
+                    await job_store.create_job(
+                        old_job,
+                        harness.user_id,
+                        [],
+                        job_store.JobMetadata(operation="sub_agent_async", tenant_id=harness.tenant, config=old_config),
+                    )
+                    is None
+                )
                 old_seq = await ConversationService.reserve_conversation_part_seq_block(
                     harness.conversation_id, block_size=1
                 )

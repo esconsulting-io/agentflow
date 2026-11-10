@@ -341,7 +341,7 @@ async def _snapshot(conversation_id: str, spec: dict[str, Any], datasets: dict[s
         except DatasetSourceMismatchError as exc:
             raise ArtifactDataRecoveryRequired(str(exc)) from exc
         except DatasetUnavailableError as exc:
-            raise ReportChartError(str(exc)) from exc
+            raise ArtifactDataRecoveryRequired(str(exc)) from exc
         if resolved is None:
             raise ReportChartError(
                 f"{cache_id} is not a cached result issued in this conversation. "

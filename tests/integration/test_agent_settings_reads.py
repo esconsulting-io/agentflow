@@ -212,10 +212,8 @@ async def test_settings_reads_are_independent_of_execution_graph(settings_rows, 
         assert {item.id for item in kbs} == {str(id) for id in resource_ids}
         guardrails = await measure(lambda: _agent_guardrails(ids[0], user), 5, 1)
         assert guardrails and all(item.assignment.instance_id for item in guardrails)
-        blocks = await measure(lambda: prompts.get_prompt_blocks(id=ids[0], _current_user=user), 3, 2)
-        config = await measure(lambda: prompts.get_prompt_configuration(id=ids[0], current_user=user), 4, 3)
-        assert config.block_ids == [] and config.revision == 1
-        assert config.catalog_revision == blocks.catalog_revision
+        blocks = await measure(lambda: prompts.get_agent_prompt_blocks(agent_id=ids[0], current_user=user), 3, 2)
+        assert blocks.prompt_block_ids == [] and blocks.revision == 1
 
         async with db.async_session_factory() as session:
             await session.execute(

@@ -467,7 +467,7 @@ async def test_scoped_binding_intent_survives_persistence_and_idempotent_replay(
                 )
             ).scalar_one()
 
-        assert persisted_context == {"version": 1, "knowledge_base_binding": binding}
+        assert persisted_context == {"version": 1, "knowledge_base_binding": binding, "runtime_scope_snapshot": None}
 
         replay = await begin_operation(
             manifests=[_manifest(object_key=f"temp/op/{marker}/sources/0000-retry_notes.txt")],
