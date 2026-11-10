@@ -13,7 +13,7 @@ from app.endpoints.principal_guards import require_tenant_admin_principal, requi
 from app.endpoints.shared import invalidate_agent_runtime_cache
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from config.settings import MAIN_AGENT_NAME, settings
-from framework.database.migration_models import SlackInstallation, SlackUserLink
+from framework.database.migration_models import SlackBot, SlackInstallation, SlackUserLink
 from framework.security.redaction import redact_text
 from framework.services.slack_app_provisioning_service import (
     MAX_SLACK_ICON_BYTES,
@@ -117,14 +117,7 @@ async def list_slack_bots(
     current_user: AuthenticatedPrincipal = Depends(_require_slack_admin),
 ) -> list[SlackBotResponse]:
     profiles = await SlackAppProvisioningService().list_bot_profiles(tenant_id=current_user.tenant_name)
-    return [
-        SlackBotResponse(
-            **SlackBotRequest.model_validate(bot, from_attributes=True).model_dump(),
-            id=cast(uuid.UUID, bot.id),
-            display_name=name,
-        )
-        for bot, name in profiles
-    ]
+    return [_bot_response(bot, name) for bot, name in profiles]
 
 
 @router.post("/bots", response_model=SlackBotResponse, status_code=201)
@@ -152,10 +145,19 @@ async def _save_bot(bot_id: uuid.UUID, body: SlackBotRequest, user: Authenticate
     except ValueError as exc:
         raise HTTPException(400, detail=str(exc)) from exc
     appearance = await SlackAppProvisioningService().get_bot_appearance(tenant_id=user.tenant_name, bot_id=bot_id)
+    return _bot_response(bot, appearance.display_name)
+
+
+def _bot_response(bot: SlackBot, display_name: str) -> SlackBotResponse:
+    row = cast(Any, bot)
     return SlackBotResponse(
-        **SlackBotRequest.model_validate(bot, from_attributes=True).model_dump(),
-        id=bot_id,
-        display_name=appearance.display_name,
+        id=row.id,
+        agent_id=row.agent_id,
+        name=row.name,
+        commands=row.commands,
+        bot_scopes=row.bot_scopes,
+        is_active=row.is_active,
+        display_name=display_name,
     )
 
 

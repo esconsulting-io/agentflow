@@ -682,7 +682,7 @@ async def test_bot_selector_uses_public_names_without_exposing_credentials(owned
                 agent_id=bot.agent_id,
                 name="Internal binding",
                 commands=[],
-                bot_scopes=["chat:write"],
+                bot_scopes=[],
                 encrypted_credentials={"bot_token": "must-not-be-exposed"},
                 credentials_metadata={"bot_display_name": "Pic Studio"},
                 is_active=True,
@@ -695,4 +695,5 @@ async def test_bot_selector_uses_public_names_without_exposing_credentials(owned
     assert profiles[bot_id]["name"] == "Default Slack Bot"
     assert profiles[bot_id]["display_name"] == "Tenant Research"
     assert profiles[second_id]["display_name"] == "Pic Studio"
+    assert profiles[second_id]["bot_scopes"] == []
     assert all("credentials" not in key for row in profiles.values() for key in row)
