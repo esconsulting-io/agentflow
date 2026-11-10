@@ -8,6 +8,7 @@ import re
 
 import pytest
 
+from framework.artifacts.timeline_icons import TIMELINE_ICON_KEYS
 from framework.knowledge.icon_contract import KB_UI_ICON_KEYS
 from tests.utils.source_index import repository_python_trees
 
@@ -54,6 +55,7 @@ BUILTIN_UI_ICON_KEYS = frozenset(
         "event_available",
         "eye",
         "film",
+        "flag",
         "folder",
         "globe_alt",
         "gmail",
@@ -106,6 +108,7 @@ BUILTIN_UI_ICON_KEYS = frozenset(
         "user_plus",
         "view_column",
         "waveform-lines",
+        "warning",
         "web-crawl",
         "wrench_screwdriver",
         "x_circle",
@@ -213,6 +216,10 @@ def test_bundled_icon_literals_are_approved_wire_contract_keys() -> None:
 def test_kb_write_icon_keys_are_exact_sicon_contract_keys() -> None:
     assert KB_UI_ICON_KEYS <= BUILTIN_UI_ICON_KEYS
     assert {"book-open", "book_open", "document-text"}.isdisjoint(KB_UI_ICON_KEYS)
+
+
+def test_timeline_icon_keys_are_exact_sicon_contract_keys() -> None:
+    assert TIMELINE_ICON_KEYS <= BUILTIN_UI_ICON_KEYS
 
 
 @pytest.mark.parametrize(

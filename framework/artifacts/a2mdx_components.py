@@ -15,6 +15,7 @@ from pydantic import JsonValue
 from framework.artifacts.a2mdx_bindings import match_binding, replace_bindings
 from framework.artifacts.a2mdx_contract import COMPONENT_CONTRACT
 from framework.artifacts.a2mdx_diagram import DiagramGraph
+from framework.artifacts.timeline_icons import TIMELINE_ICON_KEYS
 from framework.attachments.policy import validate_attachment_file_id
 from framework.tools.datasets import ISO_4217_CODES
 
@@ -426,7 +427,7 @@ def _validate_timeline(attributes: dict[str, str], data: dict[str, JsonValue]) -
     for row in rows:
         if not isinstance(row, dict) or not {"id", "title"} <= row.keys():
             raise ValueError("Timeline rows require id and title")
-        if set(row) - {"id", "title", "date", "description", "status", "tone"}:
+        if set(row) - {"id", "title", "date", "description", "status", "tone", "icon"}:
             raise ValueError("Timeline row contains unsupported fields")
         identity = _string(row["id"], "Timeline row id")
         if identity in ids:
@@ -435,6 +436,8 @@ def _validate_timeline(attributes: dict[str, str], data: dict[str, JsonValue]) -
         for key in ("title", "date", "description", "status"):
             if key in row:
                 _string(row[key], f"Timeline row {key}")
+        if "icon" in row and _string(row["icon"], "Timeline row icon") not in TIMELINE_ICON_KEYS:
+            raise ValueError("Timeline row icon must be a supported timeline icon key")
         if "tone" in row:
             if "status" not in row:
                 raise ValueError("Timeline row tone requires status")

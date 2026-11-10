@@ -9,6 +9,7 @@ from typing import Annotated, ClassVar, Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictFloat, StrictInt, field_validator, model_validator
 
 from framework.artifacts.data_views import validate_view_spec
+from framework.artifacts.timeline_icons import TimelineIcon
 from framework.tools.datasets import DatasetColumn
 
 Number = Annotated[StrictInt | StrictFloat, Field(ge=-sys.float_info.max, le=sys.float_info.max)]
@@ -161,6 +162,7 @@ class SparklineContent(VisualModel):
 
 class TimelineItem(VisualModel):
     title: Text
+    icon: TimelineIcon | None = None
     description: str | None = None
     date: str | None = None
     status: Literal["completed", "current", "upcoming", "error"] | None = None
