@@ -524,14 +524,17 @@ class BatchJobWorker:
     async def _process_job(self, job: dict[str, Any]) -> None:
         """Dispatch one queued job to its background task or process it inline.
 
-        Expected operational failures (``_DISPATCH_FAILURE_ERRORS``) terminalize the job; any other exception
-        propagates to the caller of ``poll()``.
+        Any exception while preparing the job for dispatch terminalizes that job at its observed claim generation,
+        so one malformed job cannot hold its place among the oldest queued jobs and stall the tenant's queue.
+        Expected operational failures (``_DISPATCH_FAILURE_ERRORS``) during dispatch terminalize the job the same
+        way; any other dispatch exception propagates to the caller of ``poll()``.
         """
         job_id: str = job["id"]
         claim_generation = job["claim_generation"]
         metadata: dict[str, Any] = job["metadata"]
         operation = metadata.get("operation")
         on_preclaim_failure: Callable[[str], Awaitable[bool]] | None = None
+        awaitable_factory: Callable[[], Awaitable[Any]] | None = None
         try:
             if type(claim_generation) is not int or claim_generation < 0:
                 raise ValueError("Batch job claim_generation must be a non-negative integer")
@@ -540,6 +543,24 @@ class BatchJobWorker:
             request_payload = _request_payload_from_job(job, metadata)
             if operation in _BACKGROUND_OPERATIONS:
                 awaitable_factory = self._background_job_factory(job, operation, metadata, request_payload)
+        except Exception as exc:
+            logger.error(
+                "Batch job failed before dispatch",
+                event="batch_job_predispatch_failed",
+                exc_info=True,
+                data={
+                    "job_id": job_id,
+                    "operation": operation,
+                    "tenant": self.tenant,
+                    "error_type": type(exc).__name__,
+                    "error": redact_text(str(exc), max_chars=500),
+                },
+            )
+            _metrics.increment("worker.batch.jobs_failed", tags=[f"tenant:{self.tenant}", "reason:predispatch"])
+            await self._mark_dispatch_failed(job_id, str(exc), claim_generation, on_preclaim_failure)
+            return
+        try:
+            if operation in _BACKGROUND_OPERATIONS:
                 if awaitable_factory is None:
                     return
                 dispatched = self._dispatch_background_job(
