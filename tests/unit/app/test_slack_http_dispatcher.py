@@ -471,3 +471,23 @@ async def test_mention_preference_blocks_ingress_and_rechecks_queued_delivery(mo
     assert handled == [("app_mention", "Ev123")]
     assert service.receipts == [("tenant_b", "T123", "Ev123")]
     assert service.statuses[-1] == "processed"
+
+
+@pytest.mark.parametrize("bound", [False, True])
+async def test_only_bound_channel_threads_enter_the_durable_queue(monkeypatch, bound):
+    from unittest.mock import AsyncMock
+
+    service = FakeSlackIntegrationService()
+    service.get_thread_binding = AsyncMock(return_value=SimpleNamespace(conversation_id="conv1") if bound else None)
+    queue = AsyncMock()
+    monkeypatch.setattr(http_dispatcher, "_enqueue_slack_callback", queue)
+    payload = _event_payload()
+    payload["event"].update(type="message", channel_type="channel", channel="C123", thread_ts="1700000000.1")
+    await SlackHttpDispatcher(integration_service=service).enqueue_event_callback(payload, "tenant_b")
+    assert queue.await_count == int(bound)
+    service.get_thread_binding.assert_awaited_once_with(
+        tenant_id="tenant_b",
+        slack_team_id="T123",
+        slack_channel_id="C123",
+        slack_thread_ts="1700000000.1",
+    )

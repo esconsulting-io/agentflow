@@ -440,7 +440,8 @@ async def test_mention_provisioning_uses_saved_credentials_then_applies_changed_
         agent_id=agent_id,
         name="Design assistant",
         commands=["/design"] if slash else [],
-        bot_scopes=["commands", "chat:write", "app_mentions:read"],
+        bot_scopes=["commands", "chat:write", "app_mentions:read"]
+        + (["channels:history", "groups:history", "im:history", "mpim:history"] if slash else []),
         is_active=True,
         updated_by_user_id="verified-admin",
     )
@@ -511,7 +512,9 @@ async def test_mention_provisioning_uses_saved_credentials_then_applies_changed_
     assert result.app_id == created_app_id
     assert updates[0]["settings"]["event_subscriptions"] == {
         "request_url": args["event_request_url"],
-        "bot_events": ["app_mention"],
+        "bot_events": ["app_mention", "message.channels", "message.groups", "message.im", "message.mpim"]
+        if slash
+        else ["app_mention"],
     }
     assert ("slash_commands" in updates[0]["features"]) is slash
     assert ("commands" in updates[0]["oauth_config"]["scopes"]["bot"]) is slash

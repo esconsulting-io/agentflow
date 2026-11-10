@@ -150,9 +150,14 @@ def _regenerate_action() -> SlackRegenerateAction:
 class FakeIntegrationService:
     from framework.services.slack_integration_service import DEFAULT_SLACK_BOT_ID as bot_id
 
+    async def get_thread_binding(self, **kwargs):
+        return None
+
     async def require_bot(self, *, tenant_id):
         assert tenant_id == "tenant-a"
-        return SimpleNamespace(agent_id="agent-db-main", is_active=True)
+        return SimpleNamespace(
+            agent_id="agent-db-main", is_active=True, bot_scopes=["channels:history", "groups:history", "mpim:history"]
+        )
 
     async def require_enabled_installation(self, tenant_id, slack_team_id):
         assert tenant_id == "tenant-a"
@@ -294,7 +299,8 @@ async def test_slack_thread_editor_grant_skips_existing_owner_grant(monkeypatch)
     await handler._grant_thread_editor(conversation_id="conv-owner", principal_id=_CANONICAL_ALICE_ID)
 
 
-async def test_slack_turn_handler_reuses_thread_binding_and_grants_user_access(monkeypatch) -> None:
+@pytest.mark.parametrize("channel_type", ["im", "channel", "group", "mpim"])
+async def test_slack_turn_handler_reuses_thread_binding_and_grants_user_access(monkeypatch, channel_type) -> None:
     captured: dict[str, object] = {}
 
     class LinkedIntegrationService(FakeIntegrationService):
@@ -321,16 +327,35 @@ async def test_slack_turn_handler_reuses_thread_binding_and_grants_user_access(m
             captured["bridge_turn"] = turn
             captured["attachment_ids"] = attachment_ids
             captured["conversation_id"] = conversation_id
+            return "done" if channel_type != "im" else None
 
     async def upsert_grant(**kwargs):
         captured["grant"] = kwargs
         return SimpleNamespace()
 
+    monkeypatch.setattr(
+        "app.slack_turn_handler.build_slack_follow_up_messages",
+        AsyncMock(side_effect=AssertionError("Unsupported Slack surfaces must not generate invisible follow-ups")),
+    )
     monkeypatch.setattr("app.slack_turn_handler.AgentFlowSlackRuntimeService", Runtime)
     monkeypatch.setattr("app.slack_turn_handler.SlackAgentBridge", Bridge)
     monkeypatch.setattr("app.slack_turn_handler.ConversationService.upsert_grant", upsert_grant)
 
-    turn = _message_turn()
+    turn = normalize_slack_event(
+        {
+            "team_id": "T123",
+            "event_id": "E-thread-reply",
+            "event": {
+                "type": "message",
+                "channel_type": channel_type,
+                "channel": "D123" if channel_type == "im" else "C123",
+                "thread_ts": "1737678000.123456",
+                "ts": "1737678001.123456",
+                "user": "U123",
+                "text": "Please continue",
+            },
+        }
+    )
     handler = SlackAgentTurnHandler(
         tenant_id="tenant-a",
         slack_client=FakeSlackClient(),
@@ -342,7 +367,7 @@ async def test_slack_turn_handler_reuses_thread_binding_and_grants_user_access(m
     assert captured["binding_lookup"] == {
         "tenant_id": "tenant-a",
         "slack_team_id": "T123",
-        "slack_channel_id": "D123",
+        "slack_channel_id": "D123" if channel_type == "im" else "C123",
         "slack_thread_ts": "1737678000.123456",
     }
     assert captured["grant"] == {
@@ -528,7 +553,8 @@ async def test_slack_turn_handler_does_not_claim_blank_lifecycle_turn(monkeypatc
     }
 
 
-async def test_slack_turn_handler_claims_active_assistant_context_lifecycle_turn(monkeypatch) -> None:
+@pytest.mark.parametrize("link_failure", [False, True])
+async def test_slack_turn_handler_claims_active_assistant_context_lifecycle_turn(monkeypatch, link_failure) -> None:
     captured: dict[str, object] = {}
 
     class LinkedIntegrationService(FakeIntegrationService):
@@ -567,6 +593,27 @@ async def test_slack_turn_handler_claims_active_assistant_context_lifecycle_turn
     monkeypatch.setattr("app.slack_turn_handler.ConversationService.upsert_grant", upsert_grant)
 
     slack_client = FakeSlackClient()
+    monkeypatch.setattr("app.slack_turn_handler.deployment_settings.WEB_BASE_URL", "https://{tenant}.example.test")
+    if link_failure:
+        from slack_sdk.errors import SlackApiError
+        from slack_sdk.web.slack_response import SlackResponse
+
+        async def fail_link(**kwargs):
+            slack_client.messages.append(kwargs)
+            raise SlackApiError(
+                "service unavailable",
+                SlackResponse(
+                    client=None,
+                    http_verb="POST",
+                    api_url="https://slack.com/api/chat.postMessage",
+                    req_args={},
+                    data={"ok": False, "error": "service_unavailable"},
+                    headers={},
+                    status_code=503,
+                ),
+            )
+
+        slack_client.chat_postMessage = fail_link
     handler = SlackAgentTurnHandler(
         tenant_id="tenant-a",
         slack_client=slack_client,
@@ -575,6 +622,15 @@ async def test_slack_turn_handler_claims_active_assistant_context_lifecycle_turn
 
     await handler.handle_turn(_assistant_context_turn())
 
+    assert slack_client.messages == [
+        {
+            "channel": "D123",
+            "thread_ts": "1737678000.123456",
+            "text": "<https://tenant-a.example.test/agent/c/conv-new|Open conversation in the app>",
+            "unfurl_links": False,
+            "unfurl_media": False,
+        }
+    ]
     assert slack_client.conversations_info_calls == [{"channel": "C999"}]
     assert captured["conversation"]["origin_metadata"]["assistant_context"] == {"channel_id": "C999", "team_id": "T123"}
     active_ref = next(
@@ -1369,16 +1425,15 @@ async def test_binding_route_falls_back_to_app_mention(binding) -> None:
 
 
 @pytest.mark.asyncio
-async def test_command_setup_failure_removes_its_progress_message():
+async def test_command_creates_a_thread_anchor_without_republishing_private_command_text():
     from framework.slack.commands import SlackCommand
+    from framework.slack.events import slack_origin_id
 
-    client = SimpleNamespace(
-        chat_postMessage=AsyncMock(return_value={"ok": True, "ts": "progress-ts"}),
-        chat_delete=AsyncMock(return_value={"ok": True}),
-    )
+    client = SimpleNamespace(chat_postMessage=AsyncMock(return_value={"ok": True, "ts": "1700000000.000001"}))
+    context = SimpleNamespace(is_mapped=True, slack_client=client)
     handler = SlackAgentTurnHandler(tenant_id="tenant-a", slack_client=client)
-    handler._resolve_turn_context = AsyncMock(return_value=SimpleNamespace(is_mapped=True, slack_client=client))
-    handler._resolve_runtime_agent_id = AsyncMock(side_effect=RuntimeError("Agent unavailable"))
+    handler._resolve_turn_context = AsyncMock(return_value=context)
+    handler._handle_thread_turn = AsyncMock()
     turn = SlackCommand(
         invocation_id=uuid4(),
         api_app_id="ATEST",
@@ -1386,12 +1441,22 @@ async def test_command_setup_failure_removes_its_progress_message():
         channel_id="CTEST",
         user_id="UTEST",
         command="/example",
-        text="request",
+        text="request <!channel>",
     ).to_turn()
-    with pytest.raises(RuntimeError, match="Agent unavailable"):
-        await handler._handle_command(turn)
-    client.chat_postMessage.assert_awaited_once_with(channel="CTEST", text="Working on your request…")
-    client.chat_delete.assert_awaited_once_with(channel="CTEST", ts="progress-ts")
+    await handler.handle_turn(turn)
+    client.chat_postMessage.assert_awaited_once_with(
+        channel="CTEST",
+        text="<@UTEST> started /example",
+        unfurl_links=False,
+        unfurl_media=False,
+    )
+    threaded, received_context = handler._handle_thread_turn.await_args.args
+    assert received_context is context
+    assert threaded.thread_ts == "1700000000.000001"
+    assert threaded.text == "request <!channel>"
+    assert threaded.origin_id == slack_origin_id(team_id="TTEST", channel_id="CTEST", thread_ts=threaded.thread_ts)
+    assert threaded.message_id == turn.message_id
+    assert handler._handle_thread_turn.await_args.kwargs == {"binding": None}
 
 
 @pytest.mark.parametrize(
@@ -1433,3 +1498,43 @@ async def test_workspace_access_refuses_unverified_or_ineligible_members(monkeyp
     assert len(slack.messages) == 1
     assert "Workspace bot access could not be verified" in slack.messages[0]["markdown_text"]
     assert "not linked" not in slack.messages[0]["markdown_text"]
+
+
+@pytest.mark.parametrize(
+    "bound,scopes,text,handled",
+    [
+        (False, ["channels:history"], "continue", False),
+        (True, [], "continue", False),
+        (True, ["channels:history", "app_mentions:read"], "<@UBOT> continue", False),
+        (True, ["channels:history", "app_mentions:read"], "ask <@UOTHER> too", True),
+    ],
+)
+async def test_thread_reply_gate_ignores_unclaimed_disabled_and_duplicate_mentions(bound, scopes, text, handled):
+    turn = normalize_slack_event(
+        {
+            "team_id": "T123",
+            "event_id": "Ev1",
+            "event": {
+                "type": "message",
+                "channel_type": "channel",
+                "channel": "C123",
+                "thread_ts": "1700000000.1",
+                "ts": "1700000001.1",
+                "user": "U123",
+                "text": text,
+            },
+        }
+    )
+    integration = SimpleNamespace(
+        get_thread_binding=AsyncMock(return_value=SimpleNamespace(conversation_id="conv1") if bound else None),
+        require_bot=AsyncMock(return_value=SimpleNamespace(bot_scopes=scopes)),
+        get_installation=AsyncMock(return_value=SimpleNamespace(bot_user_id="UBOT")),
+    )
+    handler = SlackAgentTurnHandler(
+        tenant_id="tenant-a", slack_client=FakeSlackClient(), integration_service=integration
+    )
+    handler._resolve_turn_context = AsyncMock(return_value=SimpleNamespace())
+    handler._handle_thread_turn = AsyncMock()
+    await handler.handle_turn(turn)
+    assert handler._resolve_turn_context.await_count == int(handled)
+    assert handler._handle_thread_turn.await_count == int(handled)

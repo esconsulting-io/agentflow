@@ -37,10 +37,13 @@ def test_tenant_origin_rejects_missing_or_invalid_dns_label(monkeypatch: pytest.
     monkeypatch.setattr(current_conversation, "get_tenant_id", lambda: tenant)
 
     with pytest.raises(RuntimeError, match="requires a tenant context containing one lowercase DNS label"):
-        current_conversation.web_base_url_for_tenant("https://{tenant}.app.example.test")
+        current_conversation.conversation_url("https://{tenant}.app.example.test", "conv-test", tenant_id=tenant)
 
 
 def test_plain_origin_is_used_without_tenant_context(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(current_conversation, "get_tenant_id", lambda: None)
 
-    assert current_conversation.web_base_url_for_tenant("https://app.example.test") == "https://app.example.test"
+    assert (
+        current_conversation.conversation_url("https://app.example.test", "conv-test", tenant_id=None)
+        == "https://app.example.test/agent/c/conv-test"
+    )

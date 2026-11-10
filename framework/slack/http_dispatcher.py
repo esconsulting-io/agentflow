@@ -148,6 +148,18 @@ class SlackHttpDispatcher:
             )
             return
 
+        if turn.route == "message.thread":
+            if turn.thread_ts is None:
+                raise ValueError("Slack thread timestamp is required.")
+            binding = await self._integration_service.get_thread_binding(
+                tenant_id=resolved_tenant_id,
+                slack_team_id=turn.team_id,
+                slack_channel_id=turn.channel_id,
+                slack_thread_ts=turn.thread_ts,
+            )
+            if binding is None:
+                return
+
         if turn.route == "app_mention":
             bot = await self._integration_service.require_bot(tenant_id=resolved_tenant_id)
             if "app_mentions:read" not in bot.bot_scopes:

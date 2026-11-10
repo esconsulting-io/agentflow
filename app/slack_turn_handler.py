@@ -7,12 +7,15 @@ from dataclasses import dataclass, replace
 from typing import Any, Literal, cast, get_args, overload
 
 import httpx
+from slack_sdk.errors import SlackApiError
 
 from app.slack_runtime import AgentFlowSlackRuntimeService
+from config import settings as deployment_settings
 from framework.artifacts.defaults import artifact_server_managed_content_keys
 from framework.artifacts.markers import iter_artifact_markers
 from framework.attachments import collect_file_ids_from_artifact_content
 from framework.attachments.policy import MAX_ATTACHMENT_FILE_COUNT, MAX_ATTACHMENT_FILE_SIZE_BYTES
+from framework.database.migration_models import SlackThreadBinding
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.services.agent_chat_runtime import resolve_agent_db_id_by_name_or_id
@@ -27,6 +30,7 @@ from framework.services.slack_workspace_access_service import SlackWorkspaceAcce
 from framework.slack.agent_bridge import SLACK_CONVERSATION_ORIGIN_TYPE, SlackAgentBridge, SlackOutputDeliveryError
 from framework.slack.assistant_surface import (
     SLACK_ASSISTANT_LOADING_MESSAGES,
+    SLACK_ASSISTANT_PROMPT_ROUTES,
     seed_assistant_thread,
     set_assistant_follow_up_prompts,
     set_assistant_thread_status,
@@ -55,15 +59,16 @@ from framework.slack.interactive import (
     build_interrupted_notice_blocks,
     build_regenerating_notice_blocks,
 )
+from framework.slack.mrkdwn import parse_slack_mrkdwn_mentions
 from framework.slack.stream_sink import (
     SlackStreamError,
     _call_slack_api,
     _ensure_ok,
-    delete_slack_message,
     post_slack_blocks_message,
     post_slack_message,
     update_slack_blocks_message,
 )
+from framework.utils.conversation_links import conversation_url
 
 logger = get_logger()
 
@@ -276,7 +281,39 @@ class SlackAgentTurnHandler:
         if turn.route == "slash_command":
             await self._handle_command(turn)
             return
+        if turn.thread_ts is None:
+            raise ValueError("Slack thread timestamp is required.")
+        binding = await self._integration_service.get_thread_binding(
+            tenant_id=self._tenant_id,
+            slack_team_id=turn.team_id,
+            slack_channel_id=turn.channel_id,
+            slack_thread_ts=turn.thread_ts,
+        )
+        if turn.route == "message.thread":
+            if binding is None:
+                return
+            bot = await self._integration_service.require_bot(tenant_id=self._tenant_id)
+            scope = {"channel": "channels:history", "group": "groups:history", "mpim": "mpim:history"}[
+                turn.raw_event["channel_type"]
+            ]
+            if scope not in bot.bot_scopes:
+                return
+            if "app_mentions:read" in bot.bot_scopes and "<@" in turn.text:
+                installation = await self._integration_service.get_installation(
+                    tenant_id=self._tenant_id, slack_team_id=turn.team_id
+                )
+                # Slack can send both event forms; the mention route owns an explicit bot mention.
+                if installation is not None and any(
+                    mention.kind == "user" and mention.id == installation.bot_user_id
+                    for mention in parse_slack_mrkdwn_mentions(turn.text, allow_broad_mentions=True)
+                ):
+                    return
         context = await self._resolve_turn_context(slack_team_id=turn.team_id, slack_user_id=turn.user_id)
+        await self._handle_thread_turn(turn, context, binding=binding)
+
+    async def _handle_thread_turn(
+        self, turn: SlackTurn, context: _ResolvedTurnContext, *, binding: SlackThreadBinding | None
+    ) -> None:
         await seed_assistant_thread(context.slack_client, turn)
         if not context.is_mapped:
             await post_slack_message(
@@ -288,12 +325,6 @@ class SlackAgentTurnHandler:
             return
         principal_id = _require_mapped(context.principal_user_id)
 
-        binding = await self._integration_service.get_thread_binding(
-            tenant_id=self._tenant_id,
-            slack_team_id=turn.team_id,
-            slack_channel_id=turn.channel_id,
-            slack_thread_ts=turn.thread_ts,
-        )
         conversation_id = str(binding.conversation_id) if binding is not None else None
         assistant_resolution = await self._resolve_assistant_context(
             turn=turn,
@@ -311,11 +342,27 @@ class SlackAgentTurnHandler:
             else None
         )
         if binding is None:
-            conversation_id = await self._claim_thread_conversation(
+            conversation_id, claimed_thread = await self._claim_thread_conversation(
                 turn,
                 principal_id=principal_id,
                 agent_id=agent_id or await self._resolve_runtime_agent_id(),
             )
+            if claimed_thread and deployment_settings.WEB_BASE_URL is not None:
+                url = conversation_url(deployment_settings.WEB_BASE_URL, conversation_id, tenant_id=self._tenant_id)
+                try:
+                    await context.slack_client.chat_postMessage(
+                        channel=turn.channel_id,
+                        thread_ts=turn.thread_ts,
+                        text=f"<{url}|Open conversation in the app>",
+                        unfurl_links=False,
+                        unfurl_media=False,
+                    )
+                except SlackApiError as exc:
+                    logger.warning(
+                        f"Slack conversation link could not be delivered: {redact_text(str(exc))}",
+                        event="slack_conversation_link_failed",
+                        data={"conversation_id": conversation_id},
+                    )
         elif conversation_id is not None and assistant_resolution.had_candidate:
             if assistant_resolution.should_persist:
                 await self._persist_thread_assistant_context(turn)
@@ -433,6 +480,8 @@ class SlackAgentTurnHandler:
         return deliver
 
     async def _handle_command(self, turn: SlackTurn) -> None:
+        if turn.user_id is None:
+            raise ValueError("Slack commands require a user.")
         context = await self._resolve_turn_context(slack_team_id=turn.team_id, slack_user_id=turn.user_id)
         if not context.is_mapped:
             await context.slack_client.chat_postEphemeral(
@@ -441,39 +490,23 @@ class SlackAgentTurnHandler:
                 text=context.access_error or UNMAPPED_SLACK_USER_MESSAGE,
             )
             return
-        # Posting verifies channel participation before a paid turn, and its
-        # persisted timestamp lets delivery remove the progress message afterward.
-        progress = await context.slack_client.chat_postMessage(
+        # Keep the root message: it anchors both Slack replies and the app conversation.
+        root = await context.slack_client.chat_postMessage(
             channel=turn.channel_id,
-            text="Working on your request…",
+            text=f"<@{turn.user_id}> started {turn.origin_metadata['command']}",
+            unfurl_links=False,
+            unfurl_media=False,
         )
-        progress_ts = progress["ts"]
-        if not isinstance(progress_ts, str) or not progress_ts:
-            raise RuntimeError("Slack did not acknowledge the progress message.")
-        queued_files = False
-        try:
-            agent_id = await self._resolve_runtime_agent_id()
-            runtime = self._build_runtime(context)
-            deliver_files = self._artifact_delivery_callback(turn, context, runtime, progress_ts=progress_ts)
-
-            async def deliver(content: str, message_ts: str | None) -> bool:
-                nonlocal queued_files
-                queued_files = await deliver_files(content, message_ts)
-                return queued_files
-
-            await SlackAgentBridge(
-                runtime_service=runtime,
-                slack_client=context.slack_client,
-                agent_ref=agent_id,
-                streaming_enabled=False,
-                progress_message_ts=progress_ts,
-                artifact_callback=deliver,
-            ).handle_turn(self._runtime_turn(turn))
-        finally:
-            # File responses clear progress only after their durable Slack post.
-            # Text/error responses are already published when the bridge returns.
-            if not queued_files:
-                await delete_slack_message(context.slack_client, channel_id=turn.channel_id, ts=progress_ts)
+        thread_ts = root["ts"]
+        if not isinstance(thread_ts, str) or not thread_ts:
+            raise RuntimeError("Slack did not acknowledge the thread message.")
+        threaded_turn = replace(
+            turn,
+            thread_ts=thread_ts,
+            origin_id=slack_origin_id(team_id=turn.team_id, channel_id=turn.channel_id, thread_ts=thread_ts),
+            origin_metadata={**turn.origin_metadata, "thread_ts": thread_ts},
+        )
+        await self._handle_thread_turn(threaded_turn, context, binding=None)
 
     async def handle_regenerate(self, action: SlackRegenerateAction) -> None:
         """Re-run a thread's failed turn when a participant clicks the Regenerate button.
@@ -640,6 +673,8 @@ class SlackAgentTurnHandler:
         conversation_id: str,
         assistant_text: str,
     ) -> None:
+        if turn.route not in SLACK_ASSISTANT_PROMPT_ROUTES:
+            return
         messages = await build_slack_follow_up_messages(
             conversation_id=conversation_id,
             turn=turn,
@@ -807,7 +842,9 @@ class SlackAgentTurnHandler:
             last_slack_message_ts=turn.message_ts,
         )
 
-    async def _claim_thread_conversation(self, turn: SlackTurn, *, principal_id: str, agent_id: str) -> str:
+    async def _claim_thread_conversation(
+        self, turn: SlackTurn, *, principal_id: str, agent_id: str
+    ) -> tuple[str, bool]:
         origin = _validated_slack_origin(turn)
         conversation, _ = await ConversationService.get_or_create_conversation_by_origin(
             owner_user_id=principal_id,
@@ -839,7 +876,7 @@ class SlackAgentTurnHandler:
             )
             if updated_binding is not None:
                 binding = updated_binding
-        return str(binding.conversation_id)
+        return str(binding.conversation_id), created_binding
 
     def _runtime_turn(self, turn: SlackTurn) -> SlackTurn:
         bot_id = str(self._integration_service.bot_id)

@@ -17,7 +17,7 @@ _ASSISTANT_THREAD_METADATA_ROUTES = frozenset(
         "assistant_thread_context_changed",
     }
 )
-_ASSISTANT_THREAD_PROMPT_ROUTES = frozenset(
+SLACK_ASSISTANT_PROMPT_ROUTES = frozenset(
     {
         "message.im",
         "app_mention",
@@ -80,7 +80,7 @@ async def _set_assistant_thread_prompts(
     title: str,
     prompts: Sequence[Mapping[str, str]],
 ) -> None:
-    if turn.route not in _ASSISTANT_THREAD_PROMPT_ROUTES:
+    if turn.route not in SLACK_ASSISTANT_PROMPT_ROUTES:
         return
     await _best_effort_assistant_call(
         slack_client,

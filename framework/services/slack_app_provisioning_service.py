@@ -529,10 +529,21 @@ class SlackAppProvisioningService:
                     {"command": command, "description": f"Ask {bot.name}", "url": command_request_url}
                     for command in bot.commands
                 ]
-            if mentions_enabled:
+            events = ["app_mention"] if mentions_enabled else []
+            events.extend(
+                event
+                for scope, event in (
+                    ("channels:history", "message.channels"),
+                    ("groups:history", "message.groups"),
+                    ("im:history", "message.im"),
+                    ("mpim:history", "message.mpim"),
+                )
+                if scope in bot.bot_scopes
+            )
+            if events:
                 final_manifest["settings"]["event_subscriptions"] = {
                     "request_url": event_request_url,
-                    "bot_events": ["app_mention"],
+                    "bot_events": events,
                 }
             if state is None or state.stage == "creation_failed":
                 await self._api("apps.manifest.validate", {"manifest": final_manifest}, token=token)

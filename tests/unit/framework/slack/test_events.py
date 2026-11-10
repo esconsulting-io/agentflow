@@ -315,3 +315,29 @@ def test_ignores_events_without_slack_team_identity() -> None:
         )
         is None
     )
+
+
+@pytest.mark.parametrize("channel_type", ["channel", "group", "mpim"])
+def test_normalizes_human_thread_replies_but_not_unaddressed_channel_messages(channel_type):
+    event = {
+        "type": "message",
+        "channel_type": channel_type,
+        "channel": "C123",
+        "user": "U123",
+        "ts": "1700000001.000001",
+        "text": "continue",
+    }
+    assert normalize_slack_event({"team_id": "T123", "event": event}) is None
+    event["thread_ts"] = "1700000000.000001"
+    reply = normalize_slack_event({"team_id": "T123", "event": event})
+    assert reply.route == "message.thread"
+    assert reply.thread_ts == "1700000000.000001"
+    assert reply.text == "continue"
+    assert reply.origin_metadata["channel_type"] == (
+        "public_channel" if channel_type == "channel" else "private_channel"
+    )
+    event["subtype"] = "channel_topic"
+    assert normalize_slack_event({"team_id": "T123", "event": event}) is None
+    event.pop("subtype")
+    event["bot_id"] = "B123"
+    assert normalize_slack_event({"team_id": "T123", "event": event}) is None

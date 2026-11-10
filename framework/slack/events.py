@@ -9,6 +9,7 @@ import uuid
 SlackRoute = Literal[
     "slash_command",
     "message.im",
+    "message.thread",
     "app_mention",
     "assistant_thread_started",
     "assistant_thread_context_changed",
@@ -106,9 +107,8 @@ class SlackTurn:
 def normalize_slack_event(envelope: Mapping[str, Any]) -> SlackTurn | None:
     """Normalize a Socket Mode envelope or Events API payload into a SlackTurn.
 
-    Supported routes intentionally mirror Slack's direct Web API event concepts:
-    ``message.im``, ``app_mention``, ``assistant_thread_started``, and
-    ``assistant_thread_context_changed``.
+    Routes cover direct messages, mentions, channel-thread replies and assistant lifecycle events.
+    Channel-thread replies still require a bot-owned binding before execution.
     """
     payload = _payload_from_envelope(envelope)
     event = payload.get("event") if isinstance(payload.get("event"), Mapping) else payload
@@ -255,6 +255,13 @@ def _resolve_route(event: Mapping[str, Any]) -> SlackRoute | None:
     channel_id = _first_string(event.get("channel"))
     if channel_type == "im" or (channel_id and channel_id.startswith("D")):
         return "message.im"
+    if (
+        _first_string(event.get("thread_ts"))
+        and _first_string(event.get("user"))
+        and channel_type in {"channel", "group", "mpim"}
+        and event.get("subtype") in {None, "file_share", "thread_broadcast"}
+    ):
+        return "message.thread"
     return None
 
 
@@ -385,7 +392,7 @@ def _conversation_type(event: Mapping[str, Any], channel_id: str) -> str:
     channel_type = _first_string(event.get("channel_type"))
     if channel_type == "im" or channel_id.startswith("D"):
         return "direct_message"
-    if channel_type == "mpim" or channel_id.startswith("G"):
+    if channel_type in {"group", "mpim"} or channel_id.startswith("G"):
         return "private_channel"
     if channel_type == "channel" or channel_id.startswith("C"):
         return "public_channel"

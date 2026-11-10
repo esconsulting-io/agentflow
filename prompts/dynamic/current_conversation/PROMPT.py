@@ -13,15 +13,10 @@ caches intact across conversations.
 
 from __future__ import annotations
 
-import re
-from urllib.parse import quote
-
 from config import settings
-from config.settings import WEB_BASE_URL_TENANT_PLACEHOLDER
 from framework.context.tool_context import get_conversation_id, get_tenant_id
 from framework.prompts.block_registry import PromptBlockEmpty, prompt_block
-
-_DNS_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+from framework.utils.conversation_links import conversation_url
 
 _NOT_CONFIGURED = (
     "<current_conversation>Conversation links are not configured in this deployment; "
@@ -37,16 +32,6 @@ _GUIDANCE = (
 
 def _conversation_scope_key() -> str:
     return get_conversation_id() or ""
-
-
-def web_base_url_for_tenant(web_base_url: str) -> str:
-    """Fill the configured origin's tenant label from authenticated runtime context, never from arguments."""
-    if WEB_BASE_URL_TENANT_PLACEHOLDER not in web_base_url:
-        return web_base_url
-    tenant = get_tenant_id()
-    if not tenant or _DNS_LABEL.fullmatch(tenant) is None:
-        raise RuntimeError("AGENTFLOW_WEB_BASE_URL requires a tenant context containing one lowercase DNS label")
-    return web_base_url.replace(WEB_BASE_URL_TENANT_PLACEHOLDER, tenant)
 
 
 @prompt_block(
@@ -67,5 +52,5 @@ async def render() -> str:
     web_base_url = settings.WEB_BASE_URL
     if web_base_url is None:
         return _NOT_CONFIGURED
-    url = f"{web_base_url_for_tenant(web_base_url)}/agent/c/{quote(conversation_id, safe='')}"
+    url = conversation_url(web_base_url, conversation_id, tenant_id=get_tenant_id())
     return f"<current_conversation>\nurl: {url}\n{_GUIDANCE}\n</current_conversation>"
