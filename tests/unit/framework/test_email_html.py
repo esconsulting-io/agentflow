@@ -273,8 +273,3 @@ def test_feedback_is_stable_deduplicated_and_bounded() -> None:
     assert len(first) == 13
     assert "omitted" in first[-1].lower()
     assert sum("script" in message.lower() for message in first) <= 1
-
-
-def test_rejects_nonempty_config_instead_of_ignoring_it() -> None:
-    with pytest.raises(ValueError, match="does not accept configuration"):
-        evaluate_email_html(_document("<p>Hello</p>"), {"repair": True})

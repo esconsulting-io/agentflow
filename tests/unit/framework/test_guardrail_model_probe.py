@@ -10,8 +10,10 @@ import pytest
 from framework.guardrails import model_probe
 from framework.guardrails.constants import (
     GUARDRAIL_POLICY_NATIVE_MAX_TOKENS,
+    GUARDRAIL_POLICY_NATIVE_MODELS,
     GUARDRAIL_POLICY_NATIVE_TEMPERATURE,
 )
+from framework.guardrails.parsing import build_policy_native_messages, build_structured_guardrail_messages
 from framework.llm.litellm_service import ProviderChargePlan
 from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
 
@@ -316,7 +318,18 @@ async def test_probe_validates_the_active_policy_verdict(
 
     if accepted:
         await probe()
-        assert 'The active guardrail ID is "pii_detection"' in completion.await_args.kwargs["messages"][0]["content"]
+        runtime_messages = (
+            build_policy_native_messages(
+                guardrail_id="pii_detection", policy="Policy text.", user_text=model_probe._PROBE_USER_TEXT
+            )
+            if model in GUARDRAIL_POLICY_NATIVE_MODELS
+            else build_structured_guardrail_messages(
+                policies={"pii_detection": "Policy text."},
+                content_stage="prompt",
+                user_text=model_probe._PROBE_USER_TEXT,
+            )
+        )
+        assert completion.await_args.kwargs["messages"] == runtime_messages
     else:
         with pytest.raises(ValueError, match="returned an invalid probe verdict"):
             await probe()

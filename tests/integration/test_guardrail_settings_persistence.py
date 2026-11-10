@@ -535,6 +535,12 @@ async def test_unavailable_guardrail_stops_running_unless_mandatory(monkeypatch:
         ]
         assert (mandatory.mandatory, mandatory.available) == (True, False)
         evaluation = await execution.evaluate_guardrails(
-            "x" * (int(mandatory.config["max_characters"]) + 1), (mandatory,), stage="response"
+            "x" * (int(mandatory.config["max_characters"]) + 1),
+            (mandatory,),
+            stage="response",
+            tenant=None,
+            conversation_id=None,
+            root_call_id=None,
+            model_policy=None,
         )
         assert evaluation.passed is False

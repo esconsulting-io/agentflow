@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from config.settings import DEFAULT_GUARDRAIL_REQUEST_TIMEOUT
 from framework.guardrails import prompt_guardrails
 from framework.guardrails.types import GuardrailRuntimeSettings
 from framework.llm import model_registry
@@ -40,14 +41,13 @@ def provider(monkeypatch):
 async def _evaluate(ids: tuple[str, ...], *, model: str = "anthropic/claude-sonnet-4-6"):
     return await prompt_guardrails._evaluate_structured_guardrails(
         user_text="What are your store hours?",
-        guardrail_settings={
-            slug: GuardrailRuntimeSettings(policy=f"Evaluate {slug}.", replacement_message="Blocked.", model=model)
-            for slug in ids
-        },
+        guardrail_settings={slug: GuardrailRuntimeSettings(policy=f"Evaluate {slug}.", model=model) for slug in ids},
         model=model,
         tenant="syncly",
         conversation_id="conv_guardrail_contract",
         root_call_id="call_guardrail_contract",
+        content_stage="prompt",
+        request_timeout=DEFAULT_GUARDRAIL_REQUEST_TIMEOUT,
     )
 
 
@@ -170,7 +170,6 @@ async def test_policy_native_custom_policy_names_its_active_id_and_preserves_raw
         guardrail_settings={
             "pii_detection": GuardrailRuntimeSettings(
                 policy="Detect sensitive identifiers.",
-                replacement_message="Blocked.",
                 model=model,
             )
         },
@@ -178,6 +177,7 @@ async def test_policy_native_custom_policy_names_its_active_id_and_preserves_raw
         tenant="syncly",
         conversation_id="conv_guardrail_contract",
         root_call_id="call_guardrail_contract",
+        request_timeout=DEFAULT_GUARDRAIL_REQUEST_TIMEOUT,
     )
     request = provider.await_args.kwargs
     assert '"pii_detection"' in request["messages"][0]["content"]

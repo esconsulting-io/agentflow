@@ -13,6 +13,7 @@ from framework.guardrails.constants import (
     PII_GUARDRAIL_ID,
 )
 from framework.guardrails.review import (
+    build_guardrail_evaluation_record,
     guardrail_evaluation_review,
     guardrail_review_from_assistant_extra,
     guardrail_review_from_run_metadata,
@@ -35,6 +36,42 @@ def test_is_reviewable_guardrail_evaluation_detects_caution_and_block():
     assert is_reviewable_guardrail_evaluation({"status": "failed_open", "error_type": "TimeoutError"}) is True
     assert is_reviewable_guardrail_evaluation({"status": "block_pending", "state": GUARDRAIL_BLOCK_STATE}) is True
     assert is_reviewable_guardrail_evaluation({"status": "block_applying", "state": GUARDRAIL_BLOCK_STATE}) is True
+
+
+def test_failed_closed_response_run_surfaces_on_review_above_failed_open():
+    failed_closed = build_guardrail_evaluation_record(
+        status="failed_closed",
+        stage="response",
+        execution_mode="blocking",
+        guardrail_ids=[PII_GUARDRAIL_ID],
+        latency_ms=15000,
+        verdict=None,
+        attempt=1,
+        error_type="TimeoutError",
+        error_message="guardrail model timed out",
+    )
+    failed_open = build_guardrail_evaluation_record(
+        status="failed_open",
+        stage="prompt",
+        execution_mode="background",
+        guardrail_ids=[ADHERENCE_GUARDRAIL_ID],
+        latency_ms=120000,
+        verdict=None,
+        error_type="TimeoutError",
+    )
+    metadata = {
+        "guardrails": {
+            "evaluations": {"response:blocking": failed_closed, "prompt:background": failed_open},
+        }
+    }
+
+    review = guardrail_review_from_run_metadata(metadata)
+
+    assert review is not None
+    assert review["status"] == "failed_closed"
+    assert review["stage"] == "response"
+    assert review["error_type"] == "TimeoutError"
+    assert review["guardrail_ids"] == sorted([PII_GUARDRAIL_ID, ADHERENCE_GUARDRAIL_ID])
 
 
 def test_guardrail_review_from_run_metadata_projects_keyed_review_payload():

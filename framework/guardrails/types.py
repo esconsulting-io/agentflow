@@ -7,5 +7,4 @@ from typing_extensions import TypedDict
 
 class GuardrailRuntimeSettings(TypedDict):
     policy: str
-    replacement_message: str
     model: str

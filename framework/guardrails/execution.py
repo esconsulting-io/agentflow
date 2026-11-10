@@ -11,7 +11,11 @@ from typing import TYPE_CHECKING, cast
 from config.settings import DEFAULT_GUARDRAIL_BACKGROUND_REQUEST_TIMEOUT, DEFAULT_GUARDRAIL_REQUEST_TIMEOUT
 from framework.context.tool_context import get_auth_principal
 from framework.database.connection import get_database
-from framework.execution.scoped_runtime import resource_is_enabled_by_runtime_decisions, runtime_resource_decisions
+from framework.execution.scoped_runtime import (
+    RuntimeResourceDecision,
+    resource_is_enabled_by_runtime_decisions,
+    runtime_resource_decisions,
+)
 from framework.guardrails import prompt_guardrails
 from framework.guardrails.config import validate_guardrail_config
 from framework.guardrails.constants import (
@@ -21,15 +25,21 @@ from framework.guardrails.constants import (
 )
 from framework.guardrails.definition import (
     GUARDRAIL_CADENCES,
+    GUARDRAIL_EVALUATOR_TYPES,
+    GUARDRAIL_EXECUTION_MODES,
+    GUARDRAIL_STAGES,
     DeterministicGuardrailEvaluator,
     GuardrailCadence,
     GuardrailDefinition,
     GuardrailEvaluatorType,
     GuardrailExecutionMode,
     GuardrailStage,
+    validate_guardrail_evaluator_settings,
 )
 from framework.guardrails.definitions import load_guardrail_definitions
+from framework.guardrails.review import build_guardrail_evaluation_record
 from framework.guardrails.types import GuardrailRuntimeSettings
+from framework.services.conversation_service import ConversationService
 
 if TYPE_CHECKING:
     from framework.services.tenant_llm_service import TenantModelPolicy
@@ -46,23 +56,19 @@ class GuardrailRuntime:
     model: str | None
     config: Mapping[str, object]
     replacement_message: str
-    resource_id: str | None = None
     deterministic_evaluator: DeterministicGuardrailEvaluator | None = None
     user_prompt_only: bool = False
     mandatory: bool = False
     available: bool = True
 
     def __post_init__(self) -> None:
-        if self.evaluator_type == "llm":
-            if not isinstance(self.policy, str) or not self.policy or not isinstance(self.model, str) or not self.model:
-                raise ValueError(f"LLM guardrail {self.slug!r} has incomplete evaluator settings")
-            if self.deterministic_evaluator is not None:
-                raise ValueError(f"LLM guardrail {self.slug!r} cannot declare a deterministic evaluator")
-        else:
-            if self.policy is not None or self.model is not None:
-                raise ValueError(f"Deterministic guardrail {self.slug!r} cannot declare LLM settings")
-            if self.deterministic_evaluator is None:
-                raise ValueError(f"Deterministic guardrail {self.slug!r} requires an evaluator")
+        validate_guardrail_evaluator_settings(
+            self.slug,
+            evaluator_type=self.evaluator_type,
+            policy=self.policy,
+            model=self.model,
+            deterministic_evaluator=self.deterministic_evaluator,
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,9 +81,9 @@ class GuardrailExecutionPlan:
     def for_turn(self, *, is_first_message: bool) -> GuardrailExecutionPlan:
         """Narrow the agent's plan to the guardrails this turn should run.
 
-        Cadence is the only per-turn dimension: ``once_per_conversation``
-        guardrails run on the first message and are dropped afterwards. It is
-        a pure post-filter over an already-resolved plan.
+        Cadence is the only per-turn dimension: ``first_message`` guardrails
+        run on the first message and are dropped afterwards. It is a pure
+        post-filter over an already-resolved plan.
         """
         if is_first_message:
             return self
@@ -113,13 +119,13 @@ def _runtime_from_row(
         raise ValueError(f"Unknown guardrail instance: {slug!r}")
     definition = definitions[slug]
     stage = row.get("stage")
-    if stage not in ("prompt", "response"):
+    if stage not in GUARDRAIL_STAGES:
         raise ValueError(f"Guardrail {slug!r} has invalid stage")
     execution_mode = row.get("execution_mode")
-    if execution_mode not in ("blocking", "background"):
+    if execution_mode not in GUARDRAIL_EXECUTION_MODES:
         raise ValueError(f"Guardrail {slug!r} has invalid execution_mode")
     evaluator_type = row.get("evaluator_type")
-    if evaluator_type not in ("llm", "deterministic"):
+    if evaluator_type not in GUARDRAIL_EVALUATOR_TYPES:
         raise ValueError(f"Guardrail {slug!r} has invalid evaluator_type")
     cadence = row.get("cadence")
     if cadence not in GUARDRAIL_CADENCES:
@@ -140,7 +146,6 @@ def _runtime_from_row(
         raise ValueError(f"Guardrail {slug!r} requires availability")
     return GuardrailRuntime(
         slug=slug,
-        resource_id=str(row.get("id") or slug),
         stage=cast(GuardrailStage, stage),
         execution_mode=cast(GuardrailExecutionMode, execution_mode),
         evaluator_type=cast(GuardrailEvaluatorType, evaluator_type),
@@ -156,6 +161,21 @@ def _runtime_from_row(
     )
 
 
+def _guardrail_runs_for_caller(
+    guardrail: GuardrailRuntime,
+    decisions: dict[tuple[str, str], RuntimeResourceDecision],
+) -> bool:
+    """A mandatory guardrail always runs; others run when available and not disabled by the caller's decisions."""
+    return guardrail.mandatory or (
+        guardrail.available
+        and resource_is_enabled_by_runtime_decisions(
+            decisions,
+            resource_type="guardrail",
+            resource_name=guardrail.slug,
+        )
+    )
+
+
 async def resolve_guardrail_execution_plan(agent_id: str | None) -> GuardrailExecutionPlan:
     """Resolve every guardrail assigned to this agent that runs for this caller.
 
@@ -168,18 +188,11 @@ async def resolve_guardrail_execution_plan(agent_id: str | None) -> GuardrailExe
         return GuardrailExecutionPlan()
     db = await get_database()
     definitions = {definition.slug: definition for definition in load_guardrail_definitions()}
-    resource_decisions = runtime_resource_decisions(get_auth_principal())
+    decisions = runtime_resource_decisions(get_auth_principal())
     guardrails = [
         guardrail
         for row in await db.list_active_agent_guardrails(agent_id)
-        if (guardrail := _runtime_from_row(row, definitions)).mandatory
-        or guardrail.available
-        and resource_is_enabled_by_runtime_decisions(
-            resource_decisions,
-            resource_type="guardrail",
-            resource_name=guardrail.slug,
-            resource_id=guardrail.resource_id or guardrail.slug,
-        )
+        if _guardrail_runs_for_caller(guardrail := _runtime_from_row(row, definitions), decisions)
     ]
     return GuardrailExecutionPlan(
         prompt_blocking=tuple(
@@ -217,24 +230,13 @@ async def evaluate_guardrails(
     guardrails: tuple[GuardrailRuntime, ...],
     *,
     stage: GuardrailStage,
-    tenant: str | None = None,
-    conversation_id: str | None = None,
-    root_call_id: str | None = None,
-    model_policy: TenantModelPolicy | None = None,
+    tenant: str | None,
+    conversation_id: str | None,
+    root_call_id: str | None,
+    model_policy: TenantModelPolicy | None,
 ) -> GuardrailEvaluation:
     decisions = runtime_resource_decisions(get_auth_principal())
-    guardrails = tuple(
-        guardrail
-        for guardrail in guardrails
-        if guardrail.mandatory
-        or guardrail.available
-        and resource_is_enabled_by_runtime_decisions(
-            decisions,
-            resource_type="guardrail",
-            resource_name=guardrail.slug,
-            resource_id=guardrail.resource_id or guardrail.slug,
-        )
-    )
+    guardrails = tuple(guardrail for guardrail in guardrails if _guardrail_runs_for_caller(guardrail, decisions))
     if not guardrails:
         return GuardrailEvaluation(passed=True)
     if any(item.stage != stage for item in guardrails):
@@ -249,11 +251,7 @@ async def evaluate_guardrails(
         settings: dict[str, GuardrailRuntimeSettings] = {}
         for item in llm_guardrails:
             assert item.policy is not None and item.model is not None
-            settings[item.slug] = GuardrailRuntimeSettings(
-                policy=item.policy,
-                model=item.model,
-                replacement_message=item.replacement_message,
-            )
+            settings[item.slug] = GuardrailRuntimeSettings(policy=item.policy, model=item.model)
         verdict = await prompt_guardrails.evaluate_guardrail_policies(
             user_text=content,
             guardrail_settings=settings,
@@ -341,34 +339,17 @@ async def record_guardrail_run_evaluation(
         else:
             status = "allowed"
 
-    from framework.services.conversation_service import ConversationService
-    from framework.utils.datetime_utils import utc_now_naive
-
-    payload: dict[str, object] = {
-        "status": status,
-        "stage": stage,
-        "execution_mode": execution_mode,
-        "guardrail_ids": [guardrail.slug for guardrail in guardrails],
-        "latency_ms": int((time.perf_counter() - started_at) * 1000),
-        "evaluated_at": utc_now_naive().isoformat(),
-    }
-    if evaluation is not None:
-        payload.update(
-            {
-                "state": evaluation.state,
-                "label": evaluation.label,
-                "triggered_guardrail_ids": list(evaluation.triggered_guardrail_ids),
-            }
-        )
-        if evaluation.evidence is not None:
-            payload["evidence"] = evaluation.evidence
-    if attempt is not None:
-        payload["attempt"] = attempt
-    if error_type is not None:
-        payload["error_type"] = error_type
-    if error_message is not None:
-        payload["error_message"] = error_message
-
+    payload = build_guardrail_evaluation_record(
+        status=status,
+        stage=stage,
+        execution_mode=execution_mode,
+        guardrail_ids=[guardrail.slug for guardrail in guardrails],
+        latency_ms=int((time.perf_counter() - started_at) * 1000),
+        verdict=evaluation,
+        attempt=attempt,
+        error_type=error_type,
+        error_message=error_message,
+    )
     await ConversationService.record_run_guardrail_evaluation(
         run_id,
         f"{stage}:{execution_mode}",

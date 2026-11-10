@@ -1,32 +1,25 @@
-"""Project persisted guardrail evaluation onto conversation history surfaces."""
+"""Build persisted guardrail evaluation records and project them onto conversation history surfaces."""
 
 from __future__ import annotations
 
-from typing import Any
+from collections.abc import Sequence
+from typing import Any, Protocol
 
 from framework.database.base import ConversationRunData
 from framework.guardrails.constants import GUARDRAIL_BLOCK_STATE, GUARDRAIL_CLEAR_STATE
+from framework.utils.datetime_utils import utc_now_naive
 
-_REVIEWABLE_STATUSES = frozenset(
-    {
-        "caution",
-        "flagged",
-        "failed_open",
-        "blocked_not_applied",
-        "block_pending",
-        "block_applying",
-        "blocked",
-    }
-)
 _STATUS_PRIORITY = {
     "caution": 1,
     "flagged": 2,
     "failed_open": 3,
-    "blocked_not_applied": 4,
-    "block_pending": 5,
-    "block_applying": 6,
-    "blocked": 7,
+    "failed_closed": 4,
+    "blocked_not_applied": 5,
+    "block_pending": 6,
+    "block_applying": 7,
+    "blocked": 8,
 }
+_REVIEWABLE_STATUSES = frozenset(_STATUS_PRIORITY)
 
 _REVIEW_KEYS = (
     "status",
@@ -44,6 +37,60 @@ _REVIEW_KEYS = (
     "error_type",
     "error_message",
 )
+
+
+class GuardrailVerdictFields(Protocol):
+    """The verdict fields every guardrail evaluation record carries."""
+
+    @property
+    def state(self) -> int: ...
+
+    @property
+    def label(self) -> str: ...
+
+    @property
+    def evidence(self) -> str | None: ...
+
+    @property
+    def triggered_guardrail_ids(self) -> tuple[str, ...]: ...
+
+
+def build_guardrail_evaluation_record(
+    *,
+    status: str,
+    guardrail_ids: Sequence[str],
+    latency_ms: int,
+    verdict: GuardrailVerdictFields | None,
+    stage: str | None = None,
+    execution_mode: str | None = None,
+    attempt: int | None = None,
+    error_type: str | None = None,
+    error_message: str | None = None,
+) -> dict[str, Any]:
+    """Build one evaluation record for ``conversation_runs.metadata.guardrails``; ``None`` fields are omitted."""
+    record: dict[str, Any] = {
+        "status": status,
+        "guardrail_ids": list(guardrail_ids),
+        "latency_ms": latency_ms,
+        "evaluated_at": utc_now_naive().isoformat(),
+    }
+    if stage is not None:
+        record["stage"] = stage
+    if execution_mode is not None:
+        record["execution_mode"] = execution_mode
+    if verdict is not None:
+        record["state"] = verdict.state
+        record["label"] = verdict.label
+        record["triggered_guardrail_ids"] = list(verdict.triggered_guardrail_ids)
+        if verdict.evidence is not None:
+            record["evidence"] = verdict.evidence
+    if attempt is not None:
+        record["attempt"] = attempt
+    if error_type is not None:
+        record["error_type"] = error_type
+    if error_message is not None:
+        record["error_message"] = error_message
+    return record
 
 
 def is_reviewable_guardrail_evaluation(evaluation: dict[str, Any]) -> bool:

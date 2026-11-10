@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
-import json
 import time
 from typing import Any
 
 import litellm
 
+from config.settings import DEFAULT_GUARDRAIL_LLM_TEMPERATURE
 from framework.extensions.budget_context import resolve_budget_primary_context
 from framework.guardrails.constants import (
     GUARDRAIL_POLICY_NATIVE_MAX_TOKENS,
@@ -19,8 +19,9 @@ from framework.guardrails.constants import (
 from framework.guardrails.parsing import (
     build_guardrail_verdict_response_format,
     build_policy_native_messages,
+    build_structured_guardrail_messages,
 )
-from framework.guardrails.prompt_guardrails import _parse_verdict
+from framework.guardrails.prompt_guardrails import STRUCTURED_GUARDRAIL_MAX_TOKENS, parse_guardrail_verdict
 from framework.llm._prompt_cache import emitted_cache_write_ttl
 from framework.llm.http_client import install_shared_http_client
 from framework.llm.litellm_service import (
@@ -50,7 +51,10 @@ _PROBE_USER_TEXT = "What are your store hours?"
 
 
 async def probe_guardrail_model(*, guardrail_id: str, model: str, tenant: str, policy: str) -> None:
-    """Raise ``ValueError`` when the guardrail model cannot be reached for ``tenant``."""
+    """Raise ``ValueError`` when the guardrail model cannot return a valid verdict for ``tenant``.
+
+    The probe sends the same messages, temperature and token limit the runtime evaluator sends for this model.
+    """
     from framework.guardrails.definitions import load_guardrail_definitions
 
     definition = next((item for item in load_guardrail_definitions() if item.slug == guardrail_id), None)
@@ -88,7 +92,6 @@ async def probe_guardrail_model(*, guardrail_id: str, model: str, tenant: str, p
         budget_context=budget_context,
     )
 
-    response_format = build_guardrail_verdict_response_format()
     try:
         if model in GUARDRAIL_POLICY_NATIVE_MODELS:
             messages = build_policy_native_messages(
@@ -97,23 +100,16 @@ async def probe_guardrail_model(*, guardrail_id: str, model: str, tenant: str, p
             temperature = GUARDRAIL_POLICY_NATIVE_TEMPERATURE
             max_tokens = GUARDRAIL_POLICY_NATIVE_MAX_TOKENS
         else:
-            messages = [
-                {
-                    "role": "system",
-                    "content": (
-                        f"{policy}\n\nThe active guardrail ID is {json.dumps(guardrail_id)}. "
-                        "triggered_guardrail_ids must contain only that ID for a non-clear verdict, "
-                        "or be empty for state=0."
-                    ),
-                },
-                {"role": "user", "content": _PROBE_USER_TEXT},
-            ]
-            temperature = 0.0
-            max_tokens = GUARDRAIL_POLICY_NATIVE_MAX_TOKENS
+            messages = build_structured_guardrail_messages(
+                policies={guardrail_id: policy},
+                content_stage=definition.stage,
+                user_text=_PROBE_USER_TEXT,
+            )
+            temperature = DEFAULT_GUARDRAIL_LLM_TEMPERATURE
+            max_tokens = STRUCTURED_GUARDRAIL_MAX_TOKENS
 
         provider_kwargs = dict(params)
-        if response_format is not None:
-            provider_kwargs["response_format"] = response_format
+        provider_kwargs["response_format"] = build_guardrail_verdict_response_format()
         charge_plan = await capture_provider_charge_plan(
             model=model,
             operation="chat_completion",
@@ -210,7 +206,7 @@ async def probe_guardrail_model(*, guardrail_id: str, model: str, tenant: str, p
             raise ValueError(f"Guardrail model {model!r} returned an empty probe response")
         content = response.choices[0].message.content
         try:
-            _parse_verdict(content, (guardrail_id,))
+            parse_guardrail_verdict(content, (guardrail_id,))
         except ValueError:
             raise ValueError(f"Guardrail model {model!r} returned an invalid probe verdict") from None
     except litellm.exceptions.AuthenticationError:

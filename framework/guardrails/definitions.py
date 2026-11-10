@@ -15,6 +15,7 @@ catalog definition.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from pathlib import Path
 
 from config.settings import DEFAULT_GUARDRAIL_LLM_MODEL
 from framework.guardrails.citation_markup import evaluate_citation_markup
@@ -22,6 +23,7 @@ from framework.guardrails.constants import (
     ADHERENCE_GUARDRAIL_ID,
     CITATION_MARKUP_GUARDRAIL_ID,
     EMAIL_HTML_COMPATIBILITY_GUARDRAIL_ID,
+    GPT_OSS_SAFEGUARD_MODEL,
     MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID,
     PII_GUARDRAIL_ID,
     PROMPT_INJECTION_GUARDRAIL_ID,
@@ -29,11 +31,10 @@ from framework.guardrails.constants import (
 )
 from framework.guardrails.definition import GuardrailDefinition
 from framework.guardrails.email_html import evaluate_email_html
-from framework.guardrails.policy_loader import load_guardrail_policy_file
 from framework.guardrails.prompt_injection import evaluate_prompt_injection
 from framework.registry import guardrail_registry
 
-_ROOST_OPEN_SAFETY_MODEL = "openrouter/openai/gpt-oss-safeguard-20b"
+_POLICIES_DIR = Path(__file__).resolve().parent / "policies"
 
 
 def _maximum_response_length_feedback(
@@ -116,8 +117,8 @@ _BUILTIN_GUARDRAILS: tuple[GuardrailDefinition, ...] = (
         stage="prompt",
         execution_mode="background",
         evaluator_type="llm",
-        default_policy=load_guardrail_policy_file("roost_open_safety"),
-        default_model=_ROOST_OPEN_SAFETY_MODEL,
+        default_policy=(_POLICIES_DIR / "roost_open_safety.md").read_text(encoding="utf-8"),
+        default_model=GPT_OSS_SAFEGUARD_MODEL,
         default_replacement_message=(
             "This response was blocked because the request appears to violate workspace safety policies. "
             "Please revise your request and try again."

@@ -40,8 +40,6 @@ _FORWARDING_CALL_SITES = {
     # create_response falls back to create_chat_completion for non-chainable
     # providers, forwarding the reasoning it already resolved.
     "framework/llm/litellm_service.py",
-    # The guardrail helper builds its kwargs dict (including the pin) first.
-    "framework/guardrails/prompt_guardrails.py",
 }
 
 

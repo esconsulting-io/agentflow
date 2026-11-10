@@ -78,7 +78,15 @@ async def test_citation_markup_is_opt_in_and_blocks_missing_locators_on_the_reco
         )
         assert len(guardrails) == 1
 
-        passed = await evaluate_guardrails(_VALID_RESPONSE, guardrails, stage="response")
+        passed = await evaluate_guardrails(
+            _VALID_RESPONSE,
+            guardrails,
+            stage="response",
+            tenant=None,
+            conversation_id=None,
+            root_call_id=None,
+            model_policy=None,
+        )
         assert passed.passed is True
 
         conversation = await ConversationService.create_conversation(agent_id=agent.id, title="Citation guardrail")
@@ -87,7 +95,15 @@ async def test_citation_markup_is_opt_in_and_blocks_missing_locators_on_the_reco
             user_id="citation-guardrail-test",
         )
         started_at = time.perf_counter()
-        blocked = await evaluate_guardrails(_MALFORMED_RESPONSE, guardrails, stage="response")
+        blocked = await evaluate_guardrails(
+            _MALFORMED_RESPONSE,
+            guardrails,
+            stage="response",
+            tenant=None,
+            conversation_id=None,
+            root_call_id=None,
+            model_policy=None,
+        )
         assert blocked.passed is False
         assert blocked.triggered_guardrail_ids == (CITATION_MARKUP_GUARDRAIL_ID,)
         offset = _MALFORMED_RESPONSE.index('<cite type="conversation"')
@@ -96,7 +112,15 @@ async def test_citation_markup_is_opt_in_and_blocks_missing_locators_on_the_reco
         assert blocked.replacement_message == catalog["replacement_message"]
 
         for response, expected in _REJECTED_RESPONSES:
-            rejected = await evaluate_guardrails(response, guardrails, stage="response")
+            rejected = await evaluate_guardrails(
+                response,
+                guardrails,
+                stage="response",
+                tenant=None,
+                conversation_id=None,
+                root_call_id=None,
+                model_policy=None,
+            )
             assert rejected.passed is False, response
             assert len(rejected.feedback) == len(expected), rejected.feedback
             for message, prefix in zip(rejected.feedback, expected, strict=True):

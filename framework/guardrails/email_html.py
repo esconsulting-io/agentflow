@@ -138,6 +138,12 @@ _ALLOWED_CSS_PROPERTIES = frozenset(
     | _MARGIN_PROPERTIES
     | _PADDING_PROPERTIES
 )
+# Properties that are only allowed on some elements, mapped to those elements.
+_CSS_PROPERTY_ELEMENTS: dict[str, frozenset[str]] = {
+    **dict.fromkeys(_MARGIN_PROPERTIES, _TEXT_SPACING_ELEMENTS),
+    **dict.fromkeys(_PADDING_PROPERTIES, _PADDING_ELEMENTS),
+    **dict.fromkeys(("width", "height"), _DIMENSION_ELEMENTS),
+}
 _CSS_KEYWORD_VALUES = {
     "border-collapse": frozenset({"collapse", "separate"}),
     "display": frozenset({"block", "inline", "inline-block", "none", "table", "table-cell", "table-row"}),
@@ -172,6 +178,10 @@ class _StartTag:
     parent: str | None
     line: int
     column: int
+
+
+def _tag_violation(tag: _StartTag, key: str, detail: str) -> _Violation:
+    return _Violation(key, _message(detail, tag.line, tag.column))
 
 
 def _location(line: int, column: int) -> str:
@@ -299,9 +309,10 @@ def _attrs_dict(tag: _StartTag, violations: list[_Violation]) -> dict[str, str]:
     for name, value in tag.attrs:
         if name in result:
             violations.append(
-                _Violation(
+                _tag_violation(
+                    tag,
                     f"attribute:duplicate:{tag.tag}:{name}",
-                    _message(f"Element <{tag.tag}> contains duplicate attribute `{name}`", tag.line, tag.column),
+                    f"Element <{tag.tag}> contains duplicate attribute `{name}`",
                 )
             )
             continue
@@ -314,7 +325,7 @@ def _integer(value: str, *, minimum: int = 0, maximum: int | None = None) -> boo
         return False
     try:
         parsed = int(value)
-    except ValueError:
+    except ValueError:  # digit strings longer than sys.get_int_max_str_digits()
         return False
     return parsed >= minimum and (maximum is None or parsed <= maximum)
 
@@ -378,21 +389,18 @@ def _valid_css_value(property_name: str, value: list[object]) -> bool:
     tokens = _tokens(value)
     if not tokens:
         return False
+    maximum = 4 if property_name in _MULTI_VALUE_PROPERTIES else 1
     if property_name in _COLOR_PROPERTIES:
-        maximum = 4 if property_name in _MULTI_VALUE_PROPERTIES else 1
         return 1 <= len(tokens) <= maximum and all(_is_color_token(token) for token in tokens)
     if property_name in _BORDER_STYLE_PROPERTIES:
-        maximum = 4 if property_name in _MULTI_VALUE_PROPERTIES else 1
         return _keyword_tokens(tokens, frozenset({"none", "solid", "dashed", "dotted", "double"}), maximum=maximum)
     if property_name in _BORDER_WIDTH_PROPERTIES:
-        maximum = 4 if property_name in _MULTI_VALUE_PROPERTIES else 1
         return 1 <= len(tokens) <= maximum and all(
             _length_token(token, units=frozenset({"px"}))
             or (getattr(token, "type", None) == "ident" and str(token.value).lower() in {"thin", "medium", "thick"})
             for token in tokens
         )
     if property_name in _MARGIN_PROPERTIES | _PADDING_PROPERTIES:
-        maximum = 4 if property_name in _MULTI_VALUE_PROPERTIES else 1
         return 1 <= len(tokens) <= maximum and all(
             _length_token(token, allow_auto=property_name in _MARGIN_PROPERTIES) for token in tokens
         )
@@ -443,54 +451,34 @@ def _validate_css(tag: _StartTag, style: str, violations: list[_Violation]) -> N
     for declaration in declarations:
         declaration_type = getattr(declaration, "type", None)
         if declaration_type == "comment":
-            violations.append(_Violation("css:comment", _message("CSS comments are not allowed", tag.line, tag.column)))
+            violations.append(_tag_violation(tag, "css:comment", "CSS comments are not allowed"))
             continue
         if declaration_type == "error":
-            violations.append(
-                _Violation("css:parse", _message("The style attribute contains invalid CSS", tag.line, tag.column))
-            )
+            violations.append(_tag_violation(tag, "css:parse", "The style attribute contains invalid CSS"))
             continue
         if declaration_type != "declaration":
-            violations.append(_Violation("css:at-rule", _message("CSS at-rules are not allowed", tag.line, tag.column)))
+            violations.append(_tag_violation(tag, "css:at-rule", "CSS at-rules are not allowed"))
             continue
         property_name = declaration.lower_name
         if declaration.important:
             violations.append(
-                _Violation(
-                    f"css:important:{property_name}",
-                    _message(f"CSS property `{property_name}` cannot use `!important`", tag.line, tag.column),
+                _tag_violation(
+                    tag, f"css:important:{property_name}", f"CSS property `{property_name}` cannot use `!important`"
                 )
             )
             continue
         if property_name not in _ALLOWED_CSS_PROPERTIES:
             violations.append(
-                _Violation(
-                    f"css:property:{property_name}",
-                    _message(f"CSS property `{property_name}` is not allowed", tag.line, tag.column),
-                )
+                _tag_violation(tag, f"css:property:{property_name}", f"CSS property `{property_name}` is not allowed")
             )
             continue
-        if property_name in _MARGIN_PROPERTIES and tag.tag not in _TEXT_SPACING_ELEMENTS:
+        allowed_elements = _CSS_PROPERTY_ELEMENTS.get(property_name)
+        if allowed_elements is not None and tag.tag not in allowed_elements:
             violations.append(
-                _Violation(
+                _tag_violation(
+                    tag,
                     f"css:placement:{property_name}:{tag.tag}",
-                    _message(f"CSS property `{property_name}` is not allowed on <{tag.tag}>", tag.line, tag.column),
-                )
-            )
-            continue
-        if property_name in _PADDING_PROPERTIES and tag.tag not in _PADDING_ELEMENTS:
-            violations.append(
-                _Violation(
-                    f"css:placement:{property_name}:{tag.tag}",
-                    _message(f"CSS property `{property_name}` is not allowed on <{tag.tag}>", tag.line, tag.column),
-                )
-            )
-            continue
-        if property_name in {"width", "height"} and tag.tag not in _DIMENSION_ELEMENTS:
-            violations.append(
-                _Violation(
-                    f"css:placement:{property_name}:{tag.tag}",
-                    _message(f"CSS property `{property_name}` is not allowed on <{tag.tag}>", tag.line, tag.column),
+                    f"CSS property `{property_name}` is not allowed on <{tag.tag}>",
                 )
             )
             continue
@@ -504,17 +492,15 @@ def _validate_css(tag: _StartTag, style: str, violations: list[_Violation]) -> N
         )
         if forbidden_function is not None:
             violations.append(
-                _Violation(
-                    f"css:function:{forbidden_function}",
-                    _message(f"CSS function `{forbidden_function}` is not allowed", tag.line, tag.column),
+                _tag_violation(
+                    tag, f"css:function:{forbidden_function}", f"CSS function `{forbidden_function}` is not allowed"
                 )
             )
             continue
         if not _valid_css_value(property_name, declaration.value):
             violations.append(
-                _Violation(
-                    f"css:value:{property_name}",
-                    _message(f"CSS property `{property_name}` has a value outside profile v1", tag.line, tag.column),
+                _tag_violation(
+                    tag, f"css:value:{property_name}", f"CSS property `{property_name}` has a value outside profile v1"
                 )
             )
 
@@ -575,48 +561,56 @@ def _valid_basic_attribute(tag: str, name: str, value: str) -> bool:
     return True
 
 
+def _validate_attributes(tag: _StartTag, attrs: dict[str, str], violations: list[_Violation]) -> None:
+    allowed = _GLOBAL_ATTRIBUTES | _ELEMENT_ATTRIBUTES.get(tag.tag, frozenset())
+    for name, value in attrs.items():
+        if name.startswith("on") or name.startswith("data-") or ":" in name or name not in allowed:
+            violations.append(
+                _tag_violation(tag, f"attribute:{tag.tag}:{name}", f"Attribute `{name}` is not allowed on <{tag.tag}>")
+            )
+            continue
+        if name == "style":
+            _validate_css(tag, value, violations)
+        elif name not in _SPECIAL_ATTRIBUTES and not _valid_basic_attribute(tag.tag, name, value):
+            violations.append(
+                _tag_violation(
+                    tag,
+                    f"attribute-value:{tag.tag}:{name}",
+                    f"Attribute `{name}` on <{tag.tag}> has a value outside profile v1",
+                )
+            )
+
+
+def _validate_image(tag: _StartTag, attrs: dict[str, str], violations: list[_Violation]) -> None:
+    src = attrs.get("src")
+    alt = attrs.get("alt")
+    role = attrs.get("role")
+    if src is None or not _valid_url(src, _IMAGE_SCHEMES):
+        violations.append(_tag_violation(tag, "url:img:src", "Attribute `src` on <img> must use an absolute HTTPS URL"))
+    if alt is None:
+        violations.append(_tag_violation(tag, "img:alt:missing", "Every image must declare `alt`"))
+    elif not alt and role != "presentation":
+        violations.append(
+            _tag_violation(tag, "img:alt:decorative", 'An image with empty `alt` must declare role="presentation"')
+        )
+    elif alt and role == "presentation":
+        violations.append(_tag_violation(tag, "img:alt:semantic", "A presentational image must use empty `alt`"))
+    if role is not None and role != "presentation":
+        violations.append(_tag_violation(tag, "img:role", "Attribute `role` on <img> may only be `presentation`"))
+
+
 def _validate_start_tags(scanner: _SourceScanner, violations: list[_Violation]) -> None:
     charset_count = 0
     viewport_count = 0
     for tag in scanner.start_tags:
         if tag.tag not in _ALLOWED_ELEMENTS:
-            violations.append(
-                _Violation(
-                    f"element:{tag.tag}",
-                    _message(f"Element <{tag.tag}> is not allowed", tag.line, tag.column),
-                )
-            )
+            violations.append(_tag_violation(tag, f"element:{tag.tag}", f"Element <{tag.tag}> is not allowed"))
         attrs = _attrs_dict(tag, violations)
-        allowed = _GLOBAL_ATTRIBUTES | _ELEMENT_ATTRIBUTES.get(tag.tag, frozenset())
-        for name, value in attrs.items():
-            if name.startswith("on") or name.startswith("data-") or ":" in name or name not in allowed:
-                violations.append(
-                    _Violation(
-                        f"attribute:{tag.tag}:{name}",
-                        _message(f"Attribute `{name}` is not allowed on <{tag.tag}>", tag.line, tag.column),
-                    )
-                )
-                continue
-            if name == "style":
-                _validate_css(tag, value, violations)
-            elif name not in _SPECIAL_ATTRIBUTES and not _valid_basic_attribute(tag.tag, name, value):
-                violations.append(
-                    _Violation(
-                        f"attribute-value:{tag.tag}:{name}",
-                        _message(
-                            f"Attribute `{name}` on <{tag.tag}> has a value outside profile v1", tag.line, tag.column
-                        ),
-                    )
-                )
+        _validate_attributes(tag, attrs, violations)
 
         if tag.tag == "meta":
             if tag.parent != "head":
-                violations.append(
-                    _Violation(
-                        "meta:placement",
-                        _message("The meta element is only allowed inside head", tag.line, tag.column),
-                    )
-                )
+                violations.append(_tag_violation(tag, "meta:placement", "The meta element is only allowed inside head"))
                 continue
             lowered = {name: value.strip().lower() for name, value in attrs.items()}
             if set(lowered) == {"charset"} and lowered["charset"] == "utf-8":
@@ -628,69 +622,22 @@ def _validate_start_tags(scanner: _SourceScanner, violations: list[_Violation]) 
                 viewport_count += 1
             else:
                 violations.append(
-                    _Violation(
-                        "meta:unsupported",
-                        _message(
-                            "The meta element is not an approved charset or viewport declaration", tag.line, tag.column
-                        ),
+                    _tag_violation(
+                        tag, "meta:unsupported", "The meta element is not an approved charset or viewport declaration"
                     )
                 )
         elif tag.tag == "title" and tag.parent != "head":
-            violations.append(
-                _Violation(
-                    "title:placement",
-                    _message("The title element is only allowed inside head", tag.line, tag.column),
-                )
-            )
+            violations.append(_tag_violation(tag, "title:placement", "The title element is only allowed inside head"))
         elif tag.tag == "table" and attrs.get("role", "").lower() != "presentation":
-            violations.append(
-                _Violation("table:role", _message('Every table must declare role="presentation"', tag.line, tag.column))
-            )
+            violations.append(_tag_violation(tag, "table:role", 'Every table must declare role="presentation"'))
         elif tag.tag == "a":
             href = attrs.get("href")
             if href is None or not _valid_url(href, _LINK_SCHEMES):
                 violations.append(
-                    _Violation(
-                        "url:a:href",
-                        _message("Attribute `href` on <a> must use an approved absolute URL", tag.line, tag.column),
-                    )
+                    _tag_violation(tag, "url:a:href", "Attribute `href` on <a> must use an approved absolute URL")
                 )
         elif tag.tag == "img":
-            src = attrs.get("src")
-            alt = attrs.get("alt")
-            role = attrs.get("role")
-            if src is None or not _valid_url(src, _IMAGE_SCHEMES):
-                violations.append(
-                    _Violation(
-                        "url:img:src",
-                        _message("Attribute `src` on <img> must use an absolute HTTPS URL", tag.line, tag.column),
-                    )
-                )
-            if alt is None:
-                violations.append(
-                    _Violation("img:alt:missing", _message("Every image must declare `alt`", tag.line, tag.column))
-                )
-            elif not alt and role != "presentation":
-                violations.append(
-                    _Violation(
-                        "img:alt:decorative",
-                        _message('An image with empty `alt` must declare role="presentation"', tag.line, tag.column),
-                    )
-                )
-            elif alt and role == "presentation":
-                violations.append(
-                    _Violation(
-                        "img:alt:semantic",
-                        _message("A presentational image must use empty `alt`", tag.line, tag.column),
-                    )
-                )
-            if role is not None and role != "presentation":
-                violations.append(
-                    _Violation(
-                        "img:role",
-                        _message("Attribute `role` on <img> may only be `presentation`", tag.line, tag.column),
-                    )
-                )
+            _validate_image(tag, attrs, violations)
 
     if charset_count != 1:
         violations.append(
@@ -721,11 +668,8 @@ def _deduplicated_feedback(violations: list[_Violation]) -> tuple[str, ...]:
     return tuple(feedback)
 
 
-def evaluate_email_html(content: str, config: Mapping[str, object]) -> tuple[str, ...]:
+def evaluate_email_html(content: str, _config: Mapping[str, object]) -> tuple[str, ...]:
     """Return deterministic profile-v1 violations for a completed response."""
-    if config:
-        raise ValueError("email_html_compatibility does not accept configuration")
-
     scanner = _SourceScanner()
     scanner.feed(content)
     scanner.close()

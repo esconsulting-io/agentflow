@@ -160,7 +160,15 @@ async def test_scoped_guardrail_remove_filters_execution_plan_and_direct_evaluat
             row,
             {item.slug: item for item in load_guardrail_definitions()},
         )
-        result = await execution.evaluate_guardrails("too long", (guardrail,), stage="response")
+        result = await execution.evaluate_guardrails(
+            "too long",
+            (guardrail,),
+            stage="response",
+            tenant=None,
+            conversation_id=None,
+            root_call_id=None,
+            model_policy=None,
+        )
     finally:
         set_auth_principal(None)
 
@@ -173,7 +181,6 @@ async def test_mandatory_guardrail_cannot_be_removed_by_descendant_policy() -> N
     definition = next(item for item in load_guardrail_definitions() if item.slug == "maximum_response_length")
     guardrail = execution.GuardrailRuntime(
         slug="maximum_response_length",
-        resource_id="maximum_response_length",
         stage="response",
         execution_mode="blocking",
         evaluator_type="deterministic",
@@ -188,7 +195,15 @@ async def test_mandatory_guardrail_cannot_be_removed_by_descendant_policy() -> N
     )
     set_auth_principal(_scoped_guardrail_principal(slug=guardrail.slug, enabled=False))
     try:
-        result = await execution.evaluate_guardrails("too long", (guardrail,), stage="response")
+        result = await execution.evaluate_guardrails(
+            "too long",
+            (guardrail,),
+            stage="response",
+            tenant=None,
+            conversation_id=None,
+            root_call_id=None,
+            model_policy=None,
+        )
     finally:
         set_auth_principal(None)
 
@@ -210,7 +225,15 @@ async def test_descendant_enablement_cannot_restore_an_unavailable_guardrail(mon
     try:
         plan = await execution.resolve_guardrail_execution_plan("agent-1")
         runtime = execution._runtime_from_row(row, {item.slug: item for item in load_guardrail_definitions()})
-        result = await execution.evaluate_guardrails("too long", (runtime,), stage="response")
+        result = await execution.evaluate_guardrails(
+            "too long",
+            (runtime,),
+            stage="response",
+            tenant=None,
+            conversation_id=None,
+            root_call_id=None,
+            model_policy=None,
+        )
     finally:
         set_auth_principal(None)
     assert plan.response_blocking == ()
@@ -233,8 +256,20 @@ async def test_maximum_response_length_counts_unicode_code_points() -> None:
         deterministic_evaluator=definition.deterministic_evaluator,
     )
 
-    assert (await execution.evaluate_guardrails("a😀b", (guardrail,), stage="response")).passed is True
-    result = await execution.evaluate_guardrails("a😀bc", (guardrail,), stage="response")
+    assert (
+        await execution.evaluate_guardrails(
+            "a😀b",
+            (guardrail,),
+            stage="response",
+            tenant=None,
+            conversation_id=None,
+            root_call_id=None,
+            model_policy=None,
+        )
+    ).passed is True
+    result = await execution.evaluate_guardrails(
+        "a😀bc", (guardrail,), stage="response", tenant=None, conversation_id=None, root_call_id=None, model_policy=None
+    )
 
     assert result.passed is False
     assert result.triggered_guardrail_ids == ("maximum_response_length",)
@@ -309,6 +344,7 @@ async def test_llm_response_guardrail_uses_response_stage_and_returns_feedback(m
         tenant="tenant-1",
         conversation_id="conversation-1",
         root_call_id="call-1",
+        model_policy=None,
     )
 
     assert result.passed is False

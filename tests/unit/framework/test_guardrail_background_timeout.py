@@ -55,7 +55,7 @@ def provider(monkeypatch):
         ),
     )
     monkeypatch.setattr(
-        prompt_guardrails, "_resolve_guardrail_models", AsyncMock(side_effect=lambda settings, **_: settings)
+        prompt_guardrails, "_require_available_guardrail_models", AsyncMock(side_effect=lambda settings, **_: settings)
     )
     return completion
 
@@ -71,6 +71,7 @@ async def test_runtime_mode_selects_provider_timeout_without_changing_verdict(pr
         tenant="syncly",
         conversation_id="conv_guardrail_timeout",
         root_call_id="call_guardrail_timeout",
+        model_policy=None,
     )
     assert evaluation.passed is True
     assert evaluation.state == 0
@@ -92,6 +93,7 @@ async def test_background_deadline_does_not_retry_or_swallow_provider_failure(pr
             tenant="syncly",
             conversation_id="conv_guardrail_timeout",
             root_call_id="call_guardrail_timeout",
+            model_policy=None,
         )
     assert provider.await_count == 1
 
@@ -108,6 +110,7 @@ async def test_background_deadline_override_is_independent_of_blocking_budget(pr
             tenant="syncly",
             conversation_id="conv_guardrail_timeout",
             root_call_id="call_guardrail_timeout",
+            model_policy=None,
         )
     assert [invocation.kwargs["request_timeout"] for invocation in provider.await_args_list] == [135, 7]
 
@@ -125,6 +128,7 @@ async def test_mixed_modes_never_extend_a_blocking_guardrail_budget(provider):
         tenant="syncly",
         conversation_id="conv_guardrail_timeout",
         root_call_id="call_guardrail_timeout",
+        model_policy=None,
     )
     assert provider.await_count == 1
     assert provider.await_args.kwargs["request_timeout"] == 15
@@ -152,6 +156,7 @@ async def test_deterministic_blocking_policy_also_keeps_mixed_evaluation_short(p
         tenant="syncly",
         conversation_id="conv_guardrail_timeout",
         root_call_id="call_guardrail_timeout",
+        model_policy=None,
     )
     assert provider.await_args.kwargs["request_timeout"] == 15
 
@@ -174,6 +179,7 @@ async def test_background_policy_native_fallback_retains_structured_deadline(pro
         tenant="syncly",
         conversation_id="conv_guardrail_timeout",
         root_call_id="call_guardrail_timeout",
+        model_policy=None,
     )
     assert evaluation.passed is True
     assert provider.await_count == 2  # Existing sibling plus strict-schema fallback, no timeout retry.
@@ -181,9 +187,10 @@ async def test_background_policy_native_fallback_retains_structured_deadline(pro
 
 
 @pytest.mark.asyncio
-async def test_policy_native_primary_keeps_its_short_deadline(provider):
+@pytest.mark.parametrize(("mode", "expected_timeout"), [("background", 120), ("blocking", 15)])
+async def test_policy_native_primary_uses_the_plan_deadline(provider, mode, expected_timeout):
     guardrail = replace(
-        _runtime("prompt", "background"),
+        _runtime("prompt", mode),
         slug="roost_open_safety",
         model="openrouter/openai/gpt-oss-safeguard-20b",
     )
@@ -195,10 +202,11 @@ async def test_policy_native_primary_keeps_its_short_deadline(provider):
             tenant="syncly",
             conversation_id="conv_guardrail_timeout",
             root_call_id="call_guardrail_timeout",
+            model_policy=None,
         )
     ).passed is True
     assert provider.await_count == 1
-    assert provider.await_args.kwargs["request_timeout"] == 15
+    assert provider.await_args.kwargs["request_timeout"] == expected_timeout
 
 
 @pytest.mark.parametrize("value", [None, "135", "0", "-1", "nan", "1.5"])

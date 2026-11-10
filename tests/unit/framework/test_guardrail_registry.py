@@ -126,14 +126,14 @@ def test_definition_accepts_any_preferred_model_id() -> None:
 
 
 def test_llm_definition_requires_policy_and_model() -> None:
-    with pytest.raises(ValueError, match="requires a default policy"):
+    with pytest.raises(ValueError, match="requires a policy"):
         _definition("missing_policy", default_policy=None)
-    with pytest.raises(ValueError, match="requires a default model"):
+    with pytest.raises(ValueError, match="requires a model"):
         _definition("missing_model", default_model=None)
 
 
 def test_deterministic_definition_rejects_llm_configuration() -> None:
-    with pytest.raises(ValueError, match="cannot declare LLM configuration"):
+    with pytest.raises(ValueError, match="cannot declare LLM settings"):
         _definition(
             "deterministic_with_model",
             evaluator_type="deterministic",
@@ -143,7 +143,7 @@ def test_deterministic_definition_rejects_llm_configuration() -> None:
 
 
 def test_deterministic_definition_requires_evaluator() -> None:
-    with pytest.raises(ValueError, match="requires a deterministic evaluator"):
+    with pytest.raises(ValueError, match="requires an evaluator"):
         _definition(
             "missing_evaluator",
             evaluator_type="deterministic",

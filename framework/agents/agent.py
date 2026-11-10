@@ -4250,6 +4250,7 @@ class Agent(PromptMixin, Executable):
                             tenant=get_tenant_id(),
                             conversation_id=context.conversation_id or context.call_id,
                             root_call_id=context.root_call_id,
+                            model_policy=None,
                         )
                         for evaluation_content, guardrails in prompt_blocking_groups
                     )
@@ -6697,6 +6698,7 @@ class Agent(PromptMixin, Executable):
                     tenant=get_tenant_id(),
                     conversation_id=context.conversation_id or context.call_id,
                     root_call_id=context.root_call_id or context.call_id,
+                    model_policy=None,
                 )
             )
             if response_guardrails
@@ -6971,6 +6973,7 @@ class Agent(PromptMixin, Executable):
                     tenant=get_tenant_id(),
                     conversation_id=context.conversation_id or context.call_id,
                     root_call_id=context.root_call_id or context.call_id,
+                    model_policy=None,
                 )
             )
         except Exception as exc:  # noqa: BLE001 - blocking enforcement fails closed
@@ -7049,6 +7052,7 @@ class Agent(PromptMixin, Executable):
                 tenant=get_tenant_id(),
                 conversation_id=context.conversation_id or context.call_id,
                 root_call_id=context.root_call_id or context.call_id,
+                model_policy=None,
             )
         except Exception as exc:  # noqa: BLE001 - background checks fail open by contract
             try:

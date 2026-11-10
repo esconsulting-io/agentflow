@@ -18,36 +18,19 @@ async def seed_default_guardrails_for_agent(
     session: AsyncSession,
     guardrail_ids: Sequence[str] | None = None,
 ) -> int:
-    """Bind a set of catalog guardrails to ``agent_id`` as a system default.
+    """Bind catalog guardrails to ``agent_id`` and return the number of active bindings seeded.
 
     ``guardrail_ids`` selects which catalog guardrail UUIDs to bind:
 
-    - ``None`` (no selection) binds the shipped default set — code-declared
-      built-ins with ``assigned_by_default=True`` — as active. Tenant bootstrap and
-      a create with no selection both take this branch, so a freshly created
-      agent carries the same bindings a bootstrap-seeded agent has. This branch
-      never writes an
-      inactive row, so it leaves any existing opt-out untouched.
-    - A provided list binds EXACTLY those catalog UUIDs as active (already
-      validated as real, available catalog guardrails at the request boundary).
-      Every built-in NOT in that list is a create-time deselection: it gets a
-      durable ``is_active=false`` opt-out row, the same inactive-row shape the
-      detach path (``DELETE /agents/{id}/guardrails/{gid}``) leaves behind. That
-      opt-out is what makes deselection survive the next tenant bootstrap — its
-      ``None``-path reseed inserts the same built-ins via ``ON CONFLICT DO
-      NOTHING``, which preserves the inactive row instead of re-activating it.
-      Without the opt-out row bootstrap would backfill an active binding and
-      silently re-enable a guardrail the user removed at create. An empty list
-      opts out of every built-in.
+    - ``None`` binds the code-declared built-ins with ``assigned_by_default=True`` as active. Tenant bootstrap and
+      agent creation without a selection both take this branch, so a created agent carries the same bindings a
+      bootstrap-seeded agent has. It never writes an inactive row, so existing opt-outs stay untouched.
+    - A list binds exactly those catalog UUIDs as active and writes an inactive ``user`` opt-out row for every other
+      built-in. The bootstrap reseed inserts with ``ON CONFLICT DO NOTHING``, so the opt-out row keeps a deselected
+      built-in unassigned across later bootstraps. An empty list opts out of every built-in.
 
-    Participates in the caller's ``session`` and never commits — the caller owns
-    the transaction boundary. Agent creation seeds guardrails on the same
-    transaction that inserts the agent row (after a ``flush`` satisfies the
-    ``agent_guardrails.agent_id`` foreign key), so a seeding failure rolls the
-    agent back instead of leaving it persisted with the wrong bindings. Tenant
-    bootstrap passes its own session and commits at its boundary. Idempotent via
-    ``ON CONFLICT DO NOTHING``. Returns the number of ACTIVE guardrail bindings
-    seeded.
+    Runs in the caller's ``session`` and never commits; agent creation seeds on the transaction that inserts the agent
+    row, so a seeding failure rolls the agent back. Idempotent via ``ON CONFLICT DO NOTHING``.
     """
     if guardrail_ids is None:
         default_definitions = tuple(

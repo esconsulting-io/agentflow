@@ -7,8 +7,8 @@ guardrail analog of an ``ArtifactDefault`` (see
 tenant bootstrap upserts it into the per-tenant ``guardrails`` catalog table,
 and the ``agent_guardrails`` junction records the default agent bindings.
 
-This module is intentionally a leaf (stdlib + guardrail constants only) so the
-low-level ``framework.registry`` can import it without a cycle.
+This module is a leaf (stdlib only) so the low-level ``framework.registry`` can
+import it without a cycle.
 """
 
 from __future__ import annotations
@@ -24,9 +24,9 @@ GuardrailExecutionMode = Literal["blocking", "background"]
 GuardrailEvaluatorType = Literal["llm", "deterministic"]
 DeterministicGuardrailEvaluator = Callable[[str, Mapping[str, object]], tuple[str, ...]]
 GUARDRAIL_CADENCES: frozenset[str] = frozenset({"every_turn", "first_message"})
-_GUARDRAIL_STAGES: frozenset[str] = frozenset({"prompt", "response"})
-_GUARDRAIL_EXECUTION_MODES: frozenset[str] = frozenset({"blocking", "background"})
-_GUARDRAIL_EVALUATOR_TYPES: frozenset[str] = frozenset({"llm", "deterministic"})
+GUARDRAIL_STAGES: frozenset[str] = frozenset({"prompt", "response"})
+GUARDRAIL_EXECUTION_MODES: frozenset[str] = frozenset({"blocking", "background"})
+GUARDRAIL_EVALUATOR_TYPES: frozenset[str] = frozenset({"llm", "deterministic"})
 _CONFIG_SCHEMA_KEYS = frozenset({"type", "properties", "required", "additionalProperties"})
 _CONFIG_FIELD_SCHEMA_KEYS = frozenset({"type", "title", "description", "minimum"})
 _CONFIG_FIELD_TYPES = frozenset({"integer", "string"})
@@ -50,6 +50,29 @@ def _empty_config_schema() -> dict[str, object]:
         "required": [],
         "additionalProperties": False,
     }
+
+
+def validate_guardrail_evaluator_settings(
+    slug: str,
+    *,
+    evaluator_type: GuardrailEvaluatorType,
+    policy: str | None,
+    model: str | None,
+    deterministic_evaluator: DeterministicGuardrailEvaluator | None,
+) -> None:
+    """Require LLM guardrails to carry a policy and model, and deterministic ones an evaluator and neither."""
+    if evaluator_type == "llm":
+        if not policy:
+            raise ValueError(f"LLM guardrail {slug!r} requires a policy")
+        if not model:
+            raise ValueError(f"LLM guardrail {slug!r} requires a model")
+        if deterministic_evaluator is not None:
+            raise ValueError(f"LLM guardrail {slug!r} cannot declare a deterministic evaluator")
+        return
+    if policy is not None or model is not None:
+        raise ValueError(f"Deterministic guardrail {slug!r} cannot declare LLM settings")
+    if deterministic_evaluator is None:
+        raise ValueError(f"Deterministic guardrail {slug!r} requires an evaluator")
 
 
 def _validate_config_schema(slug: str, schema: dict[str, object]) -> None:
@@ -85,9 +108,8 @@ def _validate_config_schema(slug: str, schema: dict[str, object]) -> None:
         title = field_schema.get("title")
         if not isinstance(title, str) or not title:
             raise ValueError(f"GuardrailDefinition {slug!r} config field {key!r} requires a title")
-        for text_key in ("title", "description"):
-            if text_key in field_schema and not isinstance(field_schema[text_key], str):
-                raise ValueError(f"GuardrailDefinition {slug!r} config field {key!r} has invalid {text_key}")
+        if "description" in field_schema and not isinstance(field_schema["description"], str):
+            raise ValueError(f"GuardrailDefinition {slug!r} config field {key!r} has invalid description")
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,24 +147,19 @@ class GuardrailDefinition:
                 f"GuardrailDefinition {self.slug!r} cadence must be one of "
                 f"{sorted(GUARDRAIL_CADENCES)}; got {self.cadence!r}"
             )
-        if self.stage not in _GUARDRAIL_STAGES:
+        if self.stage not in GUARDRAIL_STAGES:
             raise ValueError(f"GuardrailDefinition {self.slug!r} has invalid stage {self.stage!r}")
-        if self.execution_mode not in _GUARDRAIL_EXECUTION_MODES:
+        if self.execution_mode not in GUARDRAIL_EXECUTION_MODES:
             raise ValueError(f"GuardrailDefinition {self.slug!r} has invalid execution_mode {self.execution_mode!r}")
-        if self.evaluator_type not in _GUARDRAIL_EVALUATOR_TYPES:
+        if self.evaluator_type not in GUARDRAIL_EVALUATOR_TYPES:
             raise ValueError(f"GuardrailDefinition {self.slug!r} has invalid evaluator_type {self.evaluator_type!r}")
-        if self.evaluator_type == "llm":
-            if not self.default_policy:
-                raise ValueError(f"GuardrailDefinition {self.slug!r} requires a default policy")
-            if not self.default_model:
-                raise ValueError(f"GuardrailDefinition {self.slug!r} requires a default model")
-        else:
-            if self.default_policy is not None or self.default_model is not None:
-                raise ValueError(f"GuardrailDefinition {self.slug!r} cannot declare LLM configuration")
-            if self.deterministic_evaluator is None:
-                raise ValueError(f"GuardrailDefinition {self.slug!r} requires a deterministic evaluator")
-        if self.evaluator_type == "llm" and self.deterministic_evaluator is not None:
-            raise ValueError(f"GuardrailDefinition {self.slug!r} cannot declare a deterministic evaluator")
+        validate_guardrail_evaluator_settings(
+            self.slug,
+            evaluator_type=self.evaluator_type,
+            policy=self.default_policy,
+            model=self.default_model,
+            deterministic_evaluator=self.deterministic_evaluator,
+        )
         _validate_config_schema(self.slug, self.config_schema)
 
     @property
