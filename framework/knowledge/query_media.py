@@ -22,18 +22,21 @@ from framework.llm.model_registry import supports_vision
 from framework.logging.enhanced_logger import get_logger
 from framework.vision.analyzer import VisionAnalyzer
 from framework.vision.message_formatter import is_ready_vision_file
-from framework.vision.types import DEFAULT_VISION_MODEL
 
 logger = get_logger()
 
 
-def _resolve_caption_model(model: str | None) -> str | None:
-    """Pick a vision-capable model for captioning, or None if none is available."""
+async def _resolve_caption_model(model: str | None) -> str | None:
+    """The turn's model when it has vision, else the tenant model waterfall's vision model; None if none."""
     if model and supports_vision(model):
         return model
-    if supports_vision(DEFAULT_VISION_MODEL):
-        return DEFAULT_VISION_MODEL
-    return None
+    from framework.services.tenant_llm_service import TenantModelPolicyError, resolve_task_model
+
+    try:
+        return (await resolve_task_model("image captioning for retrieval", require_vision=True)).model
+    except TenantModelPolicyError as exc:
+        logger.warning(f"No vision-capable model for retrieval captioning: {exc}")
+        return None
 
 
 async def build_retrieval_query_text(
@@ -55,7 +58,7 @@ async def build_retrieval_query_text(
     if not images:
         return message
 
-    caption_model = _resolve_caption_model(model)
+    caption_model = await _resolve_caption_model(model)
     if caption_model is None:
         logger.warning(
             "Caption-first retrieval skipped: no vision-capable model available; "

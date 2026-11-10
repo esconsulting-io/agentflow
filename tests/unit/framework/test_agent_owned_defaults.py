@@ -17,11 +17,7 @@ pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 def test_agent_config_owns_generation_and_memory_defaults() -> None:
     default_config = AgentConfig(name="DefaultAgent")
-    assert default_config.llm_config == {
-        "model": "openai/gpt-5.4",
-        "temperature": 1.0,
-        "max_tokens": 16384,
-    }
+    assert default_config.llm_config == {}
 
     config = AgentConfig(
         name="ResearchAgent",

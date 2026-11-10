@@ -208,7 +208,7 @@ async def rebuild_chat_history(state: CompletionIntent) -> tuple[str, bool]:
 async def test_chat_checkpoint_window_never_hides_an_unconsumed_receipt(completion_intent):
     """Fails if a checkpoint window drops a receipt the model has not consumed, or stops windowing without one."""
     state = completion_intent
-    fingerprint = build_memory_checkpoint_fingerprint(keep_messages=2).model_dump()
+    fingerprint = build_memory_checkpoint_fingerprint(keep_messages=2, summary_model="openai/gpt-5.4").model_dump()
     await ordinary_turns(state, turns=2, filler_tokens=10)
     with bound_scope_partition(state.partition):
         covered = await ConversationService.reserve_conversation_part_seq_block(state.cid, block_size=1)
@@ -242,7 +242,9 @@ async def test_conversation_persisted_on_main_replays_and_windows(completion_int
     main_checkpoint = {
         "summary_text": "Main summary",
         "covered_until_seq": covered,
-        "fingerprint": build_memory_checkpoint_fingerprint(keep_messages=2).model_dump(),
+        "fingerprint": build_memory_checkpoint_fingerprint(
+            keep_messages=2, summary_model="openai/gpt-5.4"
+        ).model_dump(),
         "updated_at": "2026-10-25T00:00:00+00:00",
     }
     assert await ConversationService.compare_and_set_memory_checkpoint(state.cid, main_checkpoint, None) is True

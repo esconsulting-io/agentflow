@@ -188,8 +188,9 @@ Code-defined tools use an exact runtime contract. They may not declare `**kwargs
 conversation, principal, resource-scope, client-capability, or cancellation state declares one
 required keyword-only `runtime: ToolRuntimeContext` parameter imported from `framework`. The runtime parameter is
 framework-injected and excluded from the model-facing JSON schema. Plain-tool dispatch never forwards an agent's
-`model`, `temperature`, or `request_context`; tools that call an LLM own their model configuration through their
-implementation/settings. Framework code that invokes `Tool.run(...)` directly must pass an explicit
+`model`, `temperature`, or `request_context`; a tool that calls an LLM declares its task and required capabilities
+and gets its model from the tenant model waterfall (`resolve_task_model`: explicit choice, tenant Default model,
+cheapest capable enabled model), with a named max-tokens constant beside it and no temperature unless the task needs one. Framework code that invokes `Tool.run(...)` directly must pass an explicit
 `runtime=ToolRuntimeContext`; there is no ambient or synthesized fallback. Sub-agents retain their separate per-call
 LLM override contract.
 

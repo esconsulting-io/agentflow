@@ -168,10 +168,12 @@ def _merge_tenant_owned_llm_config(name: str, agent_data: dict[str, Any], existi
         },
         **tenant_owned,
     }
-    model = merged["model"]
+    model = merged.get("model")
     try:
         reasoning = configured_llm_reasoning(merged)
-        if reasoning is not None:
+        # A code-owned config without a model resolves its model per run; the
+        # saved reasoning is then checked against that model at dispatch.
+        if reasoning is not None and model is not None:
             resolve_reasoning(reasoning, get_model_spec(model))
         agent_data["llm_config"] = build_llm_config(merged)
     except (ReasoningNotSupportedError, ValueError) as exc:
@@ -814,11 +816,12 @@ async def _sync_guardrail_catalog(db: Any) -> int:
         return 0
 
     from framework.database.connection import get_current_tenant
+    from framework.guardrails.constants import GUARDRAIL_POLICY_NATIVE_MODELS
     from framework.services.tenant_llm_service import (
         TenantModelPolicy,
-        TenantModelPolicyError,
+        chat_model_waterfall,
+        get_available_guardrail_model_ids,
         get_tenant_llm_service,
-        resolve_guardrail_model_from_policy,
     )
 
     tenant = get_current_tenant()
@@ -831,36 +834,33 @@ async def _sync_guardrail_catalog(db: Any) -> int:
         agent_ids = [r.id for r in rows.fetchall()]
 
     # Upsert every catalog row before seeding any binding — assignments
-    # reference guardrails.id, so the catalog must exist first.
+    # reference guardrails.id, so the catalog must exist first. An LLM
+    # guardrail's default model is its declared model when the tenant can run
+    # it, else the first non-policy-native strict-schema model of the tenant
+    # model waterfall. A guardrail no tenant model can evaluate is left out of
+    # this convergence (its existing row is untouched) so the tenant still starts.
+    synced: list[Any] = []
     for definition in definitions:
         default_model = definition.default_model
         if definition.evaluator_type == "llm":
-            try:
-                if model_policy is None:
-                    raise TenantModelPolicyError(
-                        "the tenant has no model policy from which to select a strict JSON-schema model"
-                    )
-                default_model = resolve_guardrail_model_from_policy(
-                    model_policy,
-                    definition.default_model,
-                    tenant_id=tenant,
+            if model_policy is None:
+                default_model = None
+            elif default_model not in get_available_guardrail_model_ids(model_policy):
+                default_model = next(
+                    (
+                        model
+                        for model in chat_model_waterfall(model_policy, (), require_json_schema=True)
+                        if model not in GUARDRAIL_POLICY_NATIVE_MODELS
+                    ),
+                    None,
                 )
-            except TenantModelPolicyError as exc:
-                # Catalog convergence is metadata synchronization, not guardrail
-                # execution. Preserve the code-declared model so admins can see
-                # and repair the unavailable configuration without making the
-                # entire tenant unable to start. Runtime evaluation still
-                # validates every active binding against the live tenant policy.
+            if default_model is None:
                 logger.warning(
-                    f"Keeping declared model for unavailable LLM guardrail {definition.slug!r}: {exc}",
+                    f"Skipping LLM guardrail {definition.slug!r}: the tenant has no model that can evaluate it",
                     event="tenant_bootstrap.guardrail_model_unavailable",
-                    data={
-                        "tenant": tenant,
-                        "guardrail": definition.slug,
-                        "declared_model": definition.default_model,
-                        "error_type": type(exc).__name__,
-                    },
+                    data={"tenant": tenant, "guardrail": definition.slug, "declared_model": definition.default_model},
                 )
+                continue
         await db.upsert_db_guardrail(
             id=definition.id,
             slug=definition.slug,
@@ -875,18 +875,19 @@ async def _sync_guardrail_catalog(db: Any) -> int:
             default_replacement_message=definition.default_replacement_message,
             cadence=definition.cadence,
         )
+        synced.append(definition)
 
     # Seed all agents in one transaction and commit at this boundary; the
     # helper participates in the session without committing. Catalog upserts
     # above already committed, so the guardrails.id FK targets exist.
     if agent_ids:
         async with db.async_session_factory() as session:
-            default_ids = [definition.id for definition in definitions if definition.assigned_by_default]
+            default_ids = [definition.id for definition in synced if definition.assigned_by_default]
             for offset in range(0, len(agent_ids), 256):
                 await db.assign_guardrails_if_absent_in_session(session, agent_ids[offset : offset + 256], default_ids)
             await session.commit()
 
-    return len(definitions)
+    return len(synced)
 
 
 async def _retire_removed_system_skills(db: Any, *, active_skill_ids: list[str]) -> int:

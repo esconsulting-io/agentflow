@@ -54,8 +54,6 @@ logger = get_logger()
 
 _TOOL_NAME = "create_podcast_episode"
 _ARTIFACT_TYPE = "podcast_episode"
-# TODO: bring back script-model choice from the tenant's configured models instead of one hardcoded model.
-_SCRIPT_MODEL = "xai/grok-4.3"
 _DEFAULT_VOICE_A = "ara"
 _DEFAULT_VOICE_B = "rex"
 _DEFAULT_LANGUAGE = "en"
@@ -390,8 +388,8 @@ async def _generate_script(
     try:
         resolved_model = await resolve_tenant_model(
             get_tenant_id(),
-            _SCRIPT_MODEL,
-            allow_fallback=True,
+            None,
+            task="podcast script writing",
             require_json_schema=True,
         )
     except TenantModelPolicyError as exc:
@@ -620,7 +618,7 @@ async def create_podcast_episode(
             "audio_content_type": _MP3_CONTENT_TYPE,
             "duration_seconds": None,
             "size_bytes": None,
-            "script_model": _SCRIPT_MODEL,
+            "script_model": None,
             "tts_provider": "xai",
             "voice_a_id": host_a_voice,
             "voice_b_id": host_b_voice,

@@ -125,11 +125,10 @@ def test_definition_accepts_any_preferred_model_id() -> None:
     assert definition.default_model == "openai/not-in-the-built-in-catalog"
 
 
-def test_llm_definition_requires_policy_and_model() -> None:
+def test_llm_definition_requires_policy_and_resolves_an_unset_model_per_tenant() -> None:
     with pytest.raises(ValueError, match="requires a policy"):
         _definition("missing_policy", default_policy=None)
-    with pytest.raises(ValueError, match="requires a model"):
-        _definition("missing_model", default_model=None)
+    assert _definition("waterfall_model", default_model=None).default_model is None
 
 
 def test_deterministic_definition_rejects_llm_configuration() -> None:

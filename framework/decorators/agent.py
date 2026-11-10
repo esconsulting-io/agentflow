@@ -80,7 +80,8 @@ def agent(
         )
 
         config = AgentConfig(**config_kwargs)
-        validate_model_response_format(config.llm_config["model"], config.llm_config.get("response_format"))
+        if "model" in config.llm_config:
+            validate_model_response_format(config.llm_config["model"], config.llm_config.get("response_format"))
         cls._agent_config = config
         cls._admin_only = admin_only
 

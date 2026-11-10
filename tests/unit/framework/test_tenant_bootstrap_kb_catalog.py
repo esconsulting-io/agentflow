@@ -11,6 +11,7 @@ import pytest
 from framework.bootstrap import tenant_bootstrap
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.knowledge.system_kbs import SystemKBSpec
+from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 
 
 class _SeedResult:
@@ -78,7 +79,7 @@ class _GuardrailSessionContext:
         return None
 
 
-def _llm_guardrail_definition(default_model: str) -> SimpleNamespace:
+def _llm_guardrail_definition(default_model: str | None) -> SimpleNamespace:
     return SimpleNamespace(
         id="11111111-1111-1111-1111-111111111111",
         slug="pii_detection",
@@ -201,59 +202,37 @@ async def test_load_tenant_system_kb_specs_rejects_async_seed_apply(monkeypatch:
 
 
 @pytest.mark.asyncio
-async def test_guardrail_bootstrap_uses_enabled_model_for_unavailable_code_default(
+async def test_guardrail_bootstrap_uses_waterfall_model_for_unavailable_declared_model(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    unavailable_default = "openrouter/openai/gpt-oss-safeguard-20b"
-    available_default = "openai/gpt-5.4-mini"
-    definitions = [_llm_guardrail_definition(unavailable_default)]
+    definitions = [_llm_guardrail_definition("openrouter/openai/gpt-oss-safeguard-20b")]
     db = _GuardrailCatalogDatabase()
-
-    class _ModelService:
-        async def get_model_policy(self, _tenant: str) -> object:
-            return object()
-
+    use_tenant_model_policy(monkeypatch, platform_model_policy(enabled={"openai/gpt-5.4-mini"}))
     monkeypatch.setattr("framework.guardrails.definitions.load_guardrail_definitions", lambda: definitions)
     monkeypatch.setattr("framework.database.connection.get_current_tenant", lambda: "tenant-a")
-    monkeypatch.setattr("framework.services.tenant_llm_service.get_tenant_llm_service", lambda: _ModelService())
-    monkeypatch.setattr(
-        "framework.services.tenant_llm_service.get_available_guardrail_model_ids",
-        lambda _policy: {available_default},
-    )
     monkeypatch.setattr("framework.guardrails.seeding.seed_default_guardrails_for_agent", AsyncMock())
 
     await tenant_bootstrap._sync_guardrail_catalog(db)
 
-    assert db.upserts[0]["default_model"] == available_default
+    assert db.upserts[0]["default_model"] == "openai/gpt-5.4-mini"
 
 
 @pytest.mark.asyncio
-async def test_guardrail_bootstrap_preserves_declared_model_when_none_is_enabled(
+async def test_guardrail_bootstrap_skips_llm_guardrail_no_tenant_model_can_evaluate(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    definitions = [_llm_guardrail_definition("openai/gpt-5.4-mini")]
+    definitions = [_llm_guardrail_definition(None)]
     db = _GuardrailCatalogDatabase()
-
-    class _ModelService:
-        async def get_model_policy(self, _tenant: str) -> object:
-            return object()
-
+    use_tenant_model_policy(monkeypatch, platform_model_policy(enabled=set()))
     monkeypatch.setattr("framework.guardrails.definitions.load_guardrail_definitions", lambda: definitions)
     monkeypatch.setattr("framework.database.connection.get_current_tenant", lambda: "tenant-a")
-    monkeypatch.setattr("framework.services.tenant_llm_service.get_tenant_llm_service", lambda: _ModelService())
-    monkeypatch.setattr(
-        "framework.services.tenant_llm_service.get_available_guardrail_model_ids",
-        lambda _policy: set(),
-    )
-    seed = AsyncMock()
-    monkeypatch.setattr("framework.guardrails.seeding.seed_default_guardrails_for_agent", seed)
+    monkeypatch.setattr("framework.guardrails.seeding.seed_default_guardrails_for_agent", AsyncMock())
     warning = Mock()
     monkeypatch.setattr(tenant_bootstrap.logger, "warning", warning)
 
-    assert await tenant_bootstrap._sync_guardrail_catalog(db) == 1
+    assert await tenant_bootstrap._sync_guardrail_catalog(db) == 0
 
-    assert db.upserts[0]["default_model"] == "openai/gpt-5.4-mini"
-    db.assign_guardrails_if_absent_in_session.assert_awaited_once()
+    assert db.upserts == []
     assert warning.call_args.kwargs["event"] == "tenant_bootstrap.guardrail_model_unavailable"
 
 

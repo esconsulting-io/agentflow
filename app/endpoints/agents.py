@@ -35,7 +35,7 @@ from app.endpoints.shared import (
     validate_resource_uuid_ids,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
-from config.settings import DEFAULT_AGENT_LLM_CONFIG, DEFAULT_MAX_REFLECTION_ATTEMPTS
+from config.settings import DEFAULT_MAX_REFLECTION_ATTEMPTS
 from framework.agent_request_options import (
     AGENT_REQUEST_ID_LIST_MAX_ITEMS,
     AGENT_REQUEST_SELECTED_TOOLS_MAX_ITEMS,
@@ -47,7 +47,11 @@ from framework.agents.agent_factory import AgentFactory
 from framework.agents.identity import is_main_agent
 from framework.agents.new_agent_template import NewAgentTemplate, build_new_agent_template
 from framework.database.connection import get_database
-from framework.execution.scoped_runtime import executable_is_enabled_by_runtime_decisions, runtime_resource_decisions
+from framework.execution.scoped_runtime import (
+    executable_is_enabled_by_runtime_decisions,
+    merge_runtime_effective_model_policy,
+    runtime_resource_decisions,
+)
 from framework.knowledge.retrieval_mode import RetrievalMode
 from framework.llm.model_registry import (
     JsonSchemaModelId,
@@ -72,6 +76,13 @@ from framework.services.subagent_service import (
     SubAgentService,
 )
 from framework.services.tenant_config_service import set_agent_display_name_override
+from framework.services.tenant_llm_service import (
+    TenantModelPolicy,
+    TenantModelPolicyError,
+    get_tenant_llm_service,
+    resolve_reflection_model_from_policy,
+    resolved_agent_llm_config,
+)
 
 router = APIRouter(tags=["agents"])
 
@@ -92,6 +103,28 @@ class AgentPerformanceStats(BaseModel):
     success_rate: float
     total_duration: float
     avg_duration: float
+
+
+class ResolvedLLMConfig(BaseModel):
+    """The model and generation values the agent's turns run with, from the runtime's model waterfall."""
+
+    model: str | None = Field(description="The model turns run on; null only when no tenant model can run the agent.")
+    temperature: float | None = Field(description="Stored value fitted to the model, else the model's default.")
+    top_p: float | None = Field(description="Stored value, else the provider default; null when the model rejects it.")
+    frequency_penalty: float | None = Field(
+        description="Stored value, else the provider default; null when the model rejects it."
+    )
+    presence_penalty: float | None = Field(
+        description="Stored value, else the provider default; null when the model rejects it."
+    )
+    max_tokens: int = Field(description="Stored output budget, else the agent-turn default.")
+    reasoning: dict[str, Any] | None = Field(description="The reasoning intent turns send; null when model is null.")
+    reflection_model: str | None = Field(
+        description=(
+            "The reflection judge model: the agent's reflection model, else the tenant reflection default, else the "
+            "model waterfall's strict-JSON-schema model; null when no tenant model can judge."
+        )
+    )
 
 
 class AgentSummary(CatalogResourceBase):
@@ -121,7 +154,8 @@ class AgentSummary(CatalogResourceBase):
     knowledge_base_count: int
     skill_count: int
     enable_reflection: bool
-    llm_config: dict[str, Any]
+    llm_config: dict[str, Any] = Field(description="The stored settings; an absent key is resolved per run.")
+    resolved_llm_config: ResolvedLLMConfig
     memory_policy: MemoryPolicy
     retrieval_mode: RetrievalMode
     kb_retrieval_options: KBRetrievalOptions
@@ -158,6 +192,9 @@ class NewAgentTemplateResponse(BaseModel):
     prompt_block_ids: list[str]
     mention_type_ids: list[str]
     parent_ids: list[str]
+    resolved_llm_config: ResolvedLLMConfig = Field(
+        description="What a new agent created with no llm_config runs with in this tenant."
+    )
 
 
 def _validate_unique_ids(value: list[str], field_name: str, *, max_items: int = AGENT_REQUEST_ID_LIST_MAX_ITEMS):
@@ -244,8 +281,6 @@ class AgentCreateRequest(_AgentSettings):
             unselected = set(created_ids) - set(self.prompt_block_ids)
             if unselected:
                 raise ValueError(f"Created prompt blocks must be selected in prompt_block_ids: {sorted(unselected)}")
-        if self.llm_config is not None and self.llm_config.get("top_p") is not None:
-            build_llm_config(self.llm_config, defaults=DEFAULT_AGENT_LLM_CONFIG)
         return self
 
     @field_validator("name")
@@ -456,15 +491,35 @@ async def _catalog(
     return catalog, parents
 
 
+def _resolved_llm_config(
+    model_policy: TenantModelPolicy, llm_config: dict[str, Any], reflection_model: str | None
+) -> dict[str, Any]:
+    """What an agent's turns and its reflection judge run with, from the runtime resolvers."""
+    try:
+        judge = resolve_reflection_model_from_policy(model_policy, reflection_model)
+    except TenantModelPolicyError:
+        judge = None
+    return {**resolved_agent_llm_config(model_policy, llm_config), "reflection_model": judge}
+
+
+async def _tenant_model_policy(current_user: AuthenticatedPrincipal) -> TenantModelPolicy:
+    """The caller's effective model policy: the tenant's, narrowed by the caller's runtime scope."""
+    policy = await get_tenant_llm_service().get_model_policy(current_user.tenant_name)
+    return merge_runtime_effective_model_policy(policy, current_user)
+
+
 def _summary_values(
     payload: dict[str, Any],
     *,
     parent_ids: list[str],
     names: dict[str, str],
     is_admin: bool,
+    model_policy: TenantModelPolicy,
+    reflection_model: str | None,
 ) -> dict[str, Any]:
     return {
         **payload,
+        "resolved_llm_config": _resolved_llm_config(model_policy, payload["llm_config"], reflection_model),
         "editable": is_admin and payload["source"] == "custom",
         "default_for_new_agent": False,
         "agents": [
@@ -479,12 +534,18 @@ def _summaries(
     agent_ids: list[str],
     *,
     is_admin: bool,
+    model_policy: TenantModelPolicy,
 ) -> list[AgentSummary]:
     names = {agent_id: payload["name"] for agent_id, (_entry, payload) in catalog.items()}
     return [
         AgentSummary(
             **_summary_values(
-                catalog[agent_id][1], parent_ids=parents.get(agent_id, []), names=names, is_admin=is_admin
+                catalog[agent_id][1],
+                parent_ids=parents.get(agent_id, []),
+                names=names,
+                is_admin=is_admin,
+                model_policy=model_policy,
+                reflection_model=catalog[agent_id][0].config.reflection_model,
             )
         )
         for agent_id in agent_ids
@@ -507,7 +568,12 @@ async def _detail(agent_id: str, current_user: AuthenticatedPrincipal) -> AgentD
     names = {other_id: other_payload["name"] for other_id, (_entry, other_payload) in catalog.items()}
     return AgentDetail(
         **_summary_values(
-            payload, parent_ids=parents.get(agent_id, []), names=names, is_admin=await _is_admin(current_user)
+            payload,
+            parent_ids=parents.get(agent_id, []),
+            names=names,
+            is_admin=await _is_admin(current_user),
+            model_policy=await _tenant_model_policy(current_user),
+            reflection_model=config.reflection_model,
         ),
         tenant_configurable_llm=config.tenant_configurable_llm,
         additional_context=config.additional_context,
@@ -544,7 +610,13 @@ async def list_agents(
     await _require_reader(current_user, include_unavailable)
     catalog, parents = await _catalog(current_user, include_unavailable=include_unavailable)
     agent_ids = [agent_id for agent_id, (entry, _payload) in catalog.items() if name is None or entry.name == name]
-    return _summaries(catalog, parents, agent_ids, is_admin=await _is_admin(current_user))
+    return _summaries(
+        catalog,
+        parents,
+        agent_ids,
+        is_admin=await _is_admin(current_user),
+        model_policy=await _tenant_model_policy(current_user),
+    )
 
 
 @router.get(
@@ -556,7 +628,10 @@ async def list_agents(
 async def get_new_agent_template(current_user: CurrentUser) -> NewAgentTemplateResponse:
     await _require_admin(current_user)
     template = await build_new_agent_template(await get_database())
-    return NewAgentTemplateResponse(**asdict(template))
+    return NewAgentTemplateResponse(
+        **asdict(template),
+        resolved_llm_config=_resolved_llm_config(await _tenant_model_policy(current_user), {}, None),
+    )
 
 
 def _template(template: NewAgentTemplate | None) -> NewAgentTemplate:
@@ -776,12 +851,24 @@ async def _list_sub_agents(
     del session  # the catalog read owns its lease
     catalog, parents = await _catalog(current_user, include_unavailable=include_unavailable)
     child_ids = sorted(child_id for child_id, parent_ids in parents.items() if agent.id in parent_ids)
-    return _summaries(catalog, parents, child_ids, is_admin=await _is_admin(current_user))
+    return _summaries(
+        catalog,
+        parents,
+        child_ids,
+        is_admin=await _is_admin(current_user),
+        model_policy=await _tenant_model_policy(current_user),
+    )
 
 
 async def _sub_agent_summary(child_id: str, current_user: AuthenticatedPrincipal) -> AgentSummary:
     catalog, parents = await _catalog(current_user, include_unavailable=True)
-    summaries = _summaries(catalog, parents, [child_id], is_admin=await _is_admin(current_user))
+    summaries = _summaries(
+        catalog,
+        parents,
+        [child_id],
+        is_admin=await _is_admin(current_user),
+        model_policy=await _tenant_model_policy(current_user),
+    )
     if not summaries:
         raise _not_found(child_id)
     return summaries[0]

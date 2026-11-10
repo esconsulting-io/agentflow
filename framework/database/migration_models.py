@@ -34,7 +34,6 @@ from sqlalchemy.orm import declarative_base, deferred, relationship as orm_relat
 from sqlalchemy.sql import func
 
 from config.settings import (
-    DEFAULT_AGENT_LLM_CONFIG,
     DEFAULT_MAX_REFLECTION_ATTEMPTS,
     DEFAULT_MAX_TURNS,
     MAIN_AGENT_NAME,
@@ -258,8 +257,8 @@ class Agent(Base):
     llm_config = Column(
         JSON,
         nullable=False,
-        default=lambda: DEFAULT_AGENT_LLM_CONFIG.copy(),
-        server_default=sa.text(f"'{json.dumps(DEFAULT_AGENT_LLM_CONFIG)}'::json"),
+        default=dict,
+        server_default=sa.text("'{}'::json"),
     )
     memory_policy = Column(
         JSONB(none_as_null=True),
@@ -2739,6 +2738,7 @@ class TenantConfigModel(Base):
         server_default=sa.text(f"'{json.dumps(default_agentflow_helper_models())}'::jsonb"),
     )
     service_tier = Column(String(32), nullable=True)
+    default_model = Column(String(255), nullable=True)
     default_reflection_model = Column(String(255), nullable=True)
     default_image_generation_model = Column(String(255), nullable=True)
     website_url = Column(String(2048), nullable=True)

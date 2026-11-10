@@ -50,7 +50,7 @@ class EvalJudgeLLMClient:
         *,
         messages: list[dict[str, Any]],
         model: str,
-        temperature: float,
+        temperature: float | None = None,
         stream: bool = False,
         response_format: dict[str, Any] | None = None,
     ) -> Any:
@@ -73,11 +73,12 @@ class EvalJudgeLLMClient:
         params: dict[str, Any] = {
             "model": model,
             "messages": normalized_messages,
-            "temperature": temperature,
             "stream": stream,
             "timeout": self.request_timeout,
             "drop_params": True,
         }
+        if temperature is not None:
+            params["temperature"] = temperature
         if self.reasoning_effort:
             params["reasoning_effort"] = self.reasoning_effort
         if response_format:

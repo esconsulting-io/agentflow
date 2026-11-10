@@ -145,23 +145,21 @@ _DETAIL_REGION_TRANSCRIPTION_PROMPT = (
 
 
 async def default_file_image_text_config(tenant_id: str) -> PdfRegionImageTextConfig:
-    """Choose and pin a verified tenant vision model once, before admitting ingestion."""
-    from config.settings import DEFAULT_ENRICHMENT_LLM_MODEL
-    from framework.llm.model_registry import get_model_category, sort_model_ids_for_display, supports_vision
+    """Choose and pin a verified tenant vision model once, before admitting ingestion.
+
+    The model is the first vision-capable model of the tenant model waterfall whose
+    provider access is verified.
+    """
     from framework.llm.provider_model_access import resolve_scope_provider_access
     from framework.services.tenant_llm_service import (
         TenantModelPolicyError,
-        get_available_chat_model_ids,
+        chat_model_waterfall,
         get_tenant_llm_service,
     )
 
     service = get_tenant_llm_service()
     policy = await service.get_model_policy(tenant_id)
-    candidates = sort_model_ids_for_display(
-        model
-        for model in (policy.allowed_models if policy.uses_byo else get_available_chat_model_ids(policy))
-        if policy.is_model_enabled(model) and get_model_category(model) == "chat" and supports_vision(model)
-    )
+    candidates = chat_model_waterfall(policy, (), require_vision=True)
     access = (
         await resolve_scope_provider_access(
             service, tenant_id=tenant_id, model_ids=candidates, credential_mode="byo" if policy.uses_byo else "platform"
@@ -174,8 +172,7 @@ async def default_file_image_text_config(tenant_id: str) -> PdfRegionImageTextCo
         raise TenantModelPolicyError(
             "No available vision model could be verified for image processing. Check model access or retry."
         )
-    model = DEFAULT_ENRICHMENT_LLM_MODEL if DEFAULT_ENRICHMENT_LLM_MODEL in available else available[0]
-    return PdfRegionImageTextConfig(model=model)
+    return PdfRegionImageTextConfig(model=available[0])
 
 
 def file_image_text_config(source_config: dict[str, Any]) -> ImageTextConfig | None:
@@ -274,7 +271,6 @@ async def transcribe_document_image(image: bytes, *, config: ImageTextConfig, te
         completion = await service.create_chat_completion(
             messages=[{"role": "user", "content": content_parts}],
             model=config.model,
-            temperature=0,
             stream=False,
             max_tokens=8192,
             reasoning=background_reasoning_for_model(config.model),

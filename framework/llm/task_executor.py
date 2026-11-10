@@ -116,12 +116,26 @@ async def execute_operation(
     # callers can override.
     template = LABELING_TEMPLATES.get(config.template_name) if config.template_name else None
     resolved_response_format = config.response_format or (template.get("response_format") if template else None)
+    model = config.model
+    if model is None:
+        from framework.services.tenant_llm_service import resolve_tenant_model
+
+        response_format_type = resolved_response_format.get("type") if resolved_response_format else None
+        model = (
+            await resolve_tenant_model(
+                tenant_id,
+                None,
+                task=f"the {config.operation or 'batch'} operation",
+                require_json_object=response_format_type == "json_object",
+                require_json_schema=response_format_type == "json_schema",
+            )
+        ).model
 
     results = await batch_service.process_batch(
         items=config.items,
         build_messages=lambda item: message_builder(item),
-        model=config.model,
-        temperature=config.temperature if config.temperature is not None else 0.7,
+        model=model,
+        temperature=config.temperature,
         max_tokens=config.max_tokens,
         response_format=resolved_response_format,
         reasoning=config.reasoning,

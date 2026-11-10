@@ -4,7 +4,6 @@ from unittest.mock import AsyncMock
 import pytest
 
 from agents import register_agent_implementations
-from config.settings import DEFAULT_AGENT_LLM_CONFIG
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.sub_agent import SubAgent
 from framework.bootstrap import tenant_bootstrap
@@ -199,7 +198,7 @@ async def test_agent_bootstrap_preserves_model_only_for_opted_in_system_agents(m
         name: SimpleNamespace(
             is_system_agent=True,
             metadata={TENANT_CONFIGURABLE_LLM_METADATA_KEY: True},
-            llm_config={**DEFAULT_AGENT_LLM_CONFIG, "temperature": 0.2},
+            llm_config={"model": "openai/gpt-5.4", "temperature": 0.2},
             enable_reflection=False,
             retrieval_mode="both",
             max_reflection_attempts=3,
@@ -226,7 +225,7 @@ async def test_agent_bootstrap_preserves_model_only_for_opted_in_system_agents(m
 
     assert "llm_config" not in db.upserts[opted_in.name]
     opted_out_data = db.upserts[opted_out.name]
-    assert opted_out_data["llm_config"] == DEFAULT_AGENT_LLM_CONFIG
+    assert opted_out_data["llm_config"] == {}
     assert opted_out_data["metadata"][TENANT_CONFIGURABLE_LLM_METADATA_KEY] is False
 
 

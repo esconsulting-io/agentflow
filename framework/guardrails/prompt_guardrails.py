@@ -13,11 +13,6 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 from sqlalchemy import and_, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config.settings import (
-    DEFAULT_GUARDRAIL_LLM_MODEL,
-    DEFAULT_GUARDRAIL_LLM_TEMPERATURE,
-    DEFAULT_GUARDRAIL_MAX_TOKENS,
-)
 from framework.cancellation import cancel_call, wait_for_call_inactive
 from framework.database.base import AGENT_TEXT_PART_TYPE, is_user_visible_part
 from framework.database.connection import get_database, tenant_context
@@ -55,9 +50,9 @@ from framework.services.execution_contract import TERMINAL_OUTCOME_BLOCKED
 from framework.services.tenant_llm_service import (
     TenantModelPolicy,
     TenantModelPolicyError,
+    chat_model_waterfall,
     get_available_guardrail_model_ids,
     get_tenant_llm_service,
-    resolve_guardrail_model_from_policy,
 )
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
@@ -77,9 +72,7 @@ _FAILED_OPEN_CIRCUIT_THRESHOLD = 5
 _POLICY_NATIVE_PARSE_ATTEMPTS = 2
 _VERDICT_KEYS = frozenset({"state", "label", "evidence", "triggered_guardrail_ids"})
 _failed_open_counts_by_tenant: dict[str, int] = {}
-if DEFAULT_GUARDRAIL_MAX_TOKENS is None:
-    raise RuntimeError("DEFAULT_GUARDRAIL_MAX_TOKENS must be configured")
-STRUCTURED_GUARDRAIL_MAX_TOKENS = DEFAULT_GUARDRAIL_MAX_TOKENS
+STRUCTURED_GUARDRAIL_MAX_TOKENS = 1024
 
 
 @dataclass(frozen=True, slots=True)
@@ -512,12 +505,15 @@ async def _evaluate_policy_native_runtime_fallback(
             policy = (
                 model_policy if model_policy is not None else await get_tenant_llm_service().get_model_policy(tenant)
             )
-            fallback_model = resolve_guardrail_model_from_policy(
-                policy,
-                DEFAULT_GUARDRAIL_LLM_MODEL,
-                tenant_id=tenant,
+            fallback_model = next(
+                (
+                    model
+                    for model in chat_model_waterfall(policy, (), require_json_schema=True)
+                    if model not in GUARDRAIL_POLICY_NATIVE_MODELS
+                ),
+                None,
             )
-            if fallback_model in GUARDRAIL_POLICY_NATIVE_MODELS:
+            if fallback_model is None:
                 raise TenantModelPolicyError("No non-policy-native strict-schema fallback model is available")
 
         safe_increment(
@@ -643,7 +639,7 @@ async def _evaluate_structured_guardrails(
             user_text=user_text,
         ),
         model=model,
-        temperature=DEFAULT_GUARDRAIL_LLM_TEMPERATURE,
+        temperature=None,
         max_tokens=STRUCTURED_GUARDRAIL_MAX_TOKENS,
         response_format=build_guardrail_verdict_response_format(),
         tenant=tenant,
@@ -747,7 +743,7 @@ async def _call_guardrail_model(
     *,
     messages: list[dict[str, str]],
     model: str,
-    temperature: float,
+    temperature: float | None,
     max_tokens: int,
     response_format: dict[str, Any],
     tenant: str,

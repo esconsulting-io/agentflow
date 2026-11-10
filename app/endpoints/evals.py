@@ -1149,8 +1149,13 @@ async def _validate_run_agent(agent_id: str) -> None:
         raise HTTPException(status_code=404, detail=f"Evaluation agent was not found: {agent_id}")
 
 
-async def _evaluation_judge_config(requested: EvaluationJudgeCreateRequest | None) -> tuple[str, EvaluationModelConfig]:
-    """The judge agent and the judge a run uses: the requested one, else the agent's configured model and reasoning."""
+async def _evaluation_judge_config(
+    requested: EvaluationJudgeCreateRequest | None, *, principal: AuthenticatedPrincipal
+) -> tuple[str, EvaluationModelConfig]:
+    """The judge agent and the judge a run uses: the requested one, else the agent's model and reasoning.
+
+    A judge agent without a configured model resolves one through the tenant model waterfall.
+    """
     judge = await get_agent_registry().get_agent_by_name(EVALUATION_JUDGE_AGENT_NAME)
     if judge is None:
         raise HTTPException(
@@ -1163,10 +1168,23 @@ async def _evaluation_judge_config(requested: EvaluationJudgeCreateRequest | Non
     judge_model_id = judge_llm_config.get("model") if isinstance(judge_llm_config, dict) else None
     if not isinstance(judge_agent_id, str) or not judge_agent_id or judge_agent_id != judge_agent_id.strip():
         raise HTTPException(status_code=503, detail="The evaluation judge agent has invalid persisted identity.")
-    if not isinstance(judge_model_id, str) or not judge_model_id or judge_model_id != judge_model_id.strip():
-        raise HTTPException(status_code=503, detail="The evaluation judge agent has no configured model.")
     if requested is not None:
         return judge_agent_id, EvaluationModelConfig(model_id=requested.model_id, reasoning=requested.reasoning)
+    if judge_model_id is None:
+        try:
+            judge_model_id = (
+                await get_tenant_llm_service().resolve_model(
+                    principal.tenant_name,
+                    None,
+                    task="the evaluation judge",
+                    principal=principal,
+                    require_json_schema=True,
+                )
+            ).model
+        except TenantModelPolicyError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if not isinstance(judge_model_id, str) or not judge_model_id or judge_model_id != judge_model_id.strip():
+        raise HTTPException(status_code=503, detail="The evaluation judge agent has an invalid configured model.")
     # An agent without a reasoning selector sends none, which is ReasoningConfig's omitted mode.
     configured_reasoning = configured_llm_reasoning(judge_llm_config) or ReasoningConfig()
     return judge_agent_id, EvaluationModelConfig(model_id=judge_model_id, reasoning=configured_reasoning)
@@ -2222,7 +2240,7 @@ async def create_evaluation_run(
     await _validate_run_agent(request.agent_id)
     snapshot_questions = await _run_again_questions(request)
     configurations, judge_overrides, lineage, saved_configuration = await _run_again_configurations(request)
-    judge_agent_id, judge = await _evaluation_judge_config(request.judge)
+    judge_agent_id, judge = await _evaluation_judge_config(request.judge, principal=current_user)
     await _require_runnable_evaluation_models(
         current_user.tenant_name,
         principal=current_user,
@@ -2273,7 +2291,7 @@ async def preflight_evaluation_run(
     require_user_principal(current_user, detail="Evaluation runs require a user principal.")
     _require_evaluation_budget_enforcement()
     current_user = await get_execution_principal(http_request, current_user)
-    _judge_agent_id, judge = await _evaluation_judge_config(request.judge)
+    _judge_agent_id, judge = await _evaluation_judge_config(request.judge, principal=current_user)
     await _require_runnable_evaluation_models(
         current_user.tenant_name,
         principal=current_user,

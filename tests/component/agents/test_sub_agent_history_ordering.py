@@ -38,12 +38,21 @@ from framework.utils.kwargs_utils import build_call_id
 from tests.fixtures.batch_jobs import make_batch_job_ownership
 from tests.fixtures.nonpersistent_agent import nonpersistent_agent_admission
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
+from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 from tests.utils.agent_dispatch import execute_agent_sub_agent
 
 pytestmark = [
     pytest.mark.core,
     pytest.mark.sub_agents,
 ]
+
+
+@pytest.fixture(autouse=True)
+def _tenant_model_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    use_tenant_model_policy(
+        monkeypatch, platform_model_policy(enabled={"openai/gpt-5.4", "openai/gpt-5.4-mini"}), tenant_id="tenant-a"
+    )
+
 
 CONV_ID = "conv_ordering_test"
 
@@ -273,7 +282,7 @@ class TestInitialSeqPropagation:
                     metadata=context.metadata,
                 )
 
-        master = Agent(name="Master")
+        master = Agent(name="Master", llm_config={"model": "openai/gpt-5.4"})
         sub = SeqCapturingSub(name="CaptureSub", description="test")
         master.register_sub_agent(sub)
 
@@ -329,7 +338,7 @@ class TestInitialSeqPropagation:
                     metadata=context.metadata,
                 )
 
-        master = Agent(name="MasterBlocking")
+        master = Agent(name="MasterBlocking", llm_config={"model": "openai/gpt-5.4"})
         sub = SeqCapturingSub(name="CaptureSubBlocking", description="test")
         master.register_sub_agent(sub)
 
@@ -470,7 +479,7 @@ class TestInitialSeqPropagation:
                     metadata=context.metadata,
                 )
 
-        master = Agent(name="MasterNonBlocking")
+        master = Agent(name="MasterNonBlocking", llm_config={"model": "openai/gpt-5.4"})
         sub = NoopSub(name="CaptureSubNonBlocking", description="test")
         master.register_sub_agent(sub)
 
@@ -601,7 +610,7 @@ class TestInitialSeqPropagation:
                     metadata=context.metadata,
                 )
 
-        master = Agent(name=f"MasterSetupFailure{blocking}")
+        master = Agent(name=f"MasterSetupFailure{blocking}", llm_config={"model": "openai/gpt-5.4"})
         sub = DispatchCapturingSub(name=f"SetupFailureSub{blocking}", description="test")
         master.register_sub_agent(sub)
 
@@ -688,7 +697,7 @@ class TestInitialSeqPropagation:
                     metadata=context.metadata,
                 )
 
-        master = Agent(name="MasterParallelCutoff")
+        master = Agent(name="MasterParallelCutoff", llm_config={"model": "openai/gpt-5.4"})
         sub = NoopSub(name="ParallelCutoffSub", description="test")
         master.register_sub_agent(sub)
 
@@ -803,7 +812,7 @@ class TestInitialSeqPropagation:
                     metadata=context.metadata,
                 )
 
-        master = Agent(name="MasterSiblingBlocks")
+        master = Agent(name="MasterSiblingBlocks", llm_config={"model": "openai/gpt-5.4"})
         sub = SeqCapturingSub(name="SiblingBlockSub", description="test")
         master.register_sub_agent(sub)
 
@@ -1048,7 +1057,7 @@ class TestScopedHistoryCaching:
 
     @pytest.mark.asyncio
     async def test_same_cutoff_delegations_call_shared_cache_helper(self):
-        master = Agent(name="MemoMaster")
+        master = Agent(name="MemoMaster", llm_config={"model": "openai/gpt-5.4"})
         sub = _RecordingSub(name="MemoSub", description="test")
         master.register_sub_agent(sub)
 
@@ -1124,7 +1133,7 @@ class TestScopedHistoryCaching:
     @pytest.mark.asyncio
     async def test_out_of_order_concurrent_history_rebuilds_do_not_share_executor_memo(self):
         """Concurrent duplicate sub-agent calls rely on the shared cache helper."""
-        master = Agent(name="MemoMasterRace")
+        master = Agent(name="MemoMasterRace", llm_config={"model": "openai/gpt-5.4"})
         sub = _RecordingSub(name="MemoSubRace", description="test")
         master.register_sub_agent(sub)
 
@@ -1195,7 +1204,7 @@ class TestScopedHistoryCaching:
     @pytest.mark.asyncio
     async def test_successful_empty_history_flows_through_shared_cache_helper(self):
         """An empty scoped history is still a successful shared-cache helper result."""
-        master = Agent(name="MemoMasterEmpty")
+        master = Agent(name="MemoMasterEmpty", llm_config={"model": "openai/gpt-5.4"})
         sub = _RecordingSub(name="MemoSubEmpty", description="test")
         master.register_sub_agent(sub)
 

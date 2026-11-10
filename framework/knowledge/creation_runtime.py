@@ -39,11 +39,11 @@ async def generate_and_persist_kb_description(
     boundary (fire_and_forget for the inline flow, the durable worker's
     post-publish guard for the operations flow).
     """
-    from config.settings import DEFAULT_ENRICHMENT_LLM_MODEL, DEFAULT_ENRICHMENT_LLM_TEMPERATURE
     from framework.knowledge.kb_persistence import update_kb_description
     from framework.llm.litellm_service import LiteLLMService
     from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
     from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
+    from framework.services.tenant_llm_service import resolve_tenant_model
 
     llm_service = ServiceRegistry.get("llm_service", LiteLLMService)
     file_list_preview = "\n".join(f"- {Path(name).name}" for name in file_names[:20])
@@ -54,17 +54,18 @@ async def generate_and_persist_kb_description(
         f"Files (sample):\n{file_list_preview}\n\n"
         "Return only the description."
     )
+    resolved = await resolve_tenant_model(tenant_id, None, task="knowledge base description")
     completion = await llm_service.create_chat_completion(
         messages=[{"role": "user", "content": prompt}],
-        model=DEFAULT_ENRICHMENT_LLM_MODEL,
-        temperature=DEFAULT_ENRICHMENT_LLM_TEMPERATURE,
+        model=resolved.model,
         stream=False,
         # Pin background reasoning explicitly: this helper must never inherit a
         # chat-path reasoning default, whose change would silently move its
         # cost and latency budget.
-        reasoning=background_reasoning_for_model(DEFAULT_ENRICHMENT_LLM_MODEL),
+        reasoning=background_reasoning_for_model(resolved.model),
         tenant_id=tenant_id,
         context=LLMUsageContext(agent_name=SYSTEM_USAGE_AGENT_NAME, budget_context=budget_context),
+        _resolved_model=resolved,
     )
     choices = getattr(completion, "choices", None)
     if not choices:

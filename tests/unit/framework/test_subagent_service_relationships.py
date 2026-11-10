@@ -10,7 +10,6 @@ import uuid
 
 import pytest
 
-from config.settings import DEFAULT_AGENT_LLM_CONFIG, DEFAULT_REFLECTION_LLM_MODEL
 from framework.database.connection import get_current_tenant, set_current_tenant
 from framework.llm.response_formats import strict_json_schema
 from framework.models.agent_models import AgentConfig
@@ -94,7 +93,7 @@ class _DbAgent:
     enable_reflection: bool = False
     retrieval_mode: str = "both"
     max_reflection_attempts: int = 3
-    reflection_model: str = DEFAULT_REFLECTION_LLM_MODEL
+    reflection_model: str = "openai/gpt-5.4-mini"
     reflection_criteria: str | None = None
     keep_messages: int = 5
     extra_metadata: dict[str, Any] | None = None
@@ -804,7 +803,7 @@ async def test_system_subagent_llm_config_requires_opt_in_but_keeps_reasoning_po
         id="child",
         name="Child",
         is_system_agent=True,
-        llm_config={**DEFAULT_AGENT_LLM_CONFIG, "temperature": 0.2},
+        llm_config={"model": "openai/gpt-5.4", "temperature": 0.2},
     )
     fake_database.agents["child"] = code_owned
 
@@ -829,7 +828,7 @@ async def test_update_sub_agent_preserves_existing_model_for_partial_llm_config(
         id="user_child",
         name="UserChild",
         is_system_agent=False,
-        llm_config={**DEFAULT_AGENT_LLM_CONFIG, "model": "xai/grok-4", "temperature": 0.2, "max_tokens": 8000},
+        llm_config={"model": "xai/grok-4", "temperature": 0.2, "max_tokens": 8000},
     )
 
     await SubAgentService.update_agent("user_child", {"llm_config": {"temperature": 0.8}})
@@ -838,6 +837,23 @@ async def test_update_sub_agent_preserves_existing_model_for_partial_llm_config(
     assert updates["llm_config"]["model"] == "xai/grok-4"
     assert updates["llm_config"]["temperature"] == 0.8
     assert updates["llm_config"]["max_tokens"] == 8000
+
+
+async def test_update_sub_agent_null_clears_model_and_sampling_without_reapplying_defaults(fake_database):
+    fake_database.agents["user_child"] = AgentConfig(
+        id="user_child",
+        name="UserChild",
+        is_system_agent=False,
+        llm_config={"model": "xai/grok-4", "temperature": 0.2, "max_tokens": 8000},
+    )
+
+    updated = await SubAgentService.update_agent(
+        "user_child", {"llm_config": {"model": None, "temperature": None, "max_tokens": None}}
+    )
+
+    _, updates = fake_database.updates[0]
+    assert updates["llm_config"] == {}
+    assert updated.llm_config == {}
 
 
 async def test_update_sub_agent_can_remove_only_response_format(fake_database):
@@ -850,7 +866,7 @@ async def test_update_sub_agent_can_remove_only_response_format(fake_database):
         name="UserChild",
         is_system_agent=False,
         llm_config={
-            **DEFAULT_AGENT_LLM_CONFIG,
+            "model": "openai/gpt-5.4",
             "max_tokens": 9000,
             "response_format": response_format,
         },
@@ -975,7 +991,7 @@ async def test_create_agent_activates_initial_tool_assignment_rows(fake_database
     assert "tool_assignments" not in created.metadata
     assert created.metadata["label"] == "Research Helper"
     assert created.metadata["require_approval"] is True
-    assert created.llm_config == DEFAULT_AGENT_LLM_CONFIG
+    assert created.llm_config == {}
     assert created.max_turns == 25
     assert fake_database.replaced_tool_assignments == [(created.id, [kept_tool_id, new_tool_id])]
     assert fake_database.tool_approval_overrides == {kept_tool_id: True}

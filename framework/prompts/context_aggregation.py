@@ -21,7 +21,6 @@ from typing import Any
 
 import litellm
 
-from config.settings import DEFAULT_AGENT_LLM_MODEL
 from framework.attachments.policy import MAX_ATTACHMENT_CONTEXT_TOKENS
 from framework.knowledge.kb_search_model_view import build_kb_chunk_model_view
 from framework.logging.enhanced_logger import get_logger
@@ -282,7 +281,8 @@ def _format_document_tag(
 
     def fits_context_limit(tag: str) -> bool:
         try:
-            return litellm.token_counter(model=DEFAULT_AGENT_LLM_MODEL, text=tag) <= MAX_ATTACHMENT_CONTEXT_TOKENS
+            # LiteLLM's default tokenizer: the attachment is sized before any model is chosen.
+            return litellm.token_counter(text=tag) <= MAX_ATTACHMENT_CONTEXT_TOKENS
         except Exception:  # noqa: BLE001 - byte bound is a safe upper bound when tokenizer lookup fails
             return len(tag.encode("utf-8")) <= MAX_ATTACHMENT_CONTEXT_TOKENS
 

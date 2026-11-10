@@ -5,7 +5,6 @@ A centralized service for analyzing images with vision-capable LLMs.
 import base64
 from typing import Any
 
-from config.settings import DEFAULT_TOOL_LLM_MODEL
 from framework.budget.context import BudgetContext, get_current_budget_context
 from framework.context.tool_context import get_auth_principal, get_tenant_id
 from framework.execution.runtime_session_tokens import RUNTIME_SESSION_TOKEN_USE
@@ -81,7 +80,6 @@ class VisionAnalyzer:
         response = await self.llm_service.create_chat_completion(
             messages=[{"role": "user", "content": content}],
             model=model,
-            temperature=0.1,
             stream=False,
             # Pin background reasoning explicitly: this helper must never inherit a
             # chat-path reasoning default, whose change would silently move its
@@ -151,9 +149,11 @@ class VisionAnalyzer:
             ):
                 raise ValueError("Vision image content is unavailable.")
 
-            content = await self._complete(
-                vision_message_content, model=DEFAULT_TOOL_LLM_MODEL, context=await _image_usage_context()
-            )
+            from framework.services.tenant_llm_service import resolve_task_model
+
+            usage_context = await _image_usage_context()
+            resolved = await resolve_task_model("image analysis", require_vision=True)
+            content = await self._complete(vision_message_content, model=resolved.model, context=usage_context)
             if content is None:
                 return "Vision analysis failed: No content in response."
             return content

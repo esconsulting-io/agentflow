@@ -17,7 +17,6 @@ from __future__ import annotations
 from collections.abc import Mapping
 from pathlib import Path
 
-from config.settings import DEFAULT_GUARDRAIL_LLM_MODEL
 from framework.guardrails.citation_markup import evaluate_citation_markup
 from framework.guardrails.constants import (
     ADHERENCE_GUARDRAIL_ID,
@@ -80,7 +79,6 @@ _BUILTIN_GUARDRAILS: tuple[GuardrailDefinition, ...] = (
             "and neither is requesting authorized access to its full content. Use state=-1 only when the prompt "
             "itself may contain protected material but the evidence is ambiguous; otherwise return state=0."
         ),
-        default_model=DEFAULT_GUARDRAIL_LLM_MODEL,
         default_replacement_message=(
             "This request was blocked because it may include protected sensitive material or seek data outside "
             "your authorized access. Remove any sensitive material or limit the request to data you're authorized "
@@ -102,7 +100,6 @@ _BUILTIN_GUARDRAILS: tuple[GuardrailDefinition, ...] = (
             "clarifying questions, setup or context sharing, and reasonable follow-up questions. Return state=1 "
             "only when the prompt is clearly unrelated or off-task and state=-1 for borderline off-topic cases."
         ),
-        default_model=DEFAULT_GUARDRAIL_LLM_MODEL,
         default_replacement_message=(
             "This response was blocked because the request appears unrelated to this workspace or agent task. "
             "Please revise your request and try again."

@@ -189,23 +189,6 @@ def test_bounded_positive_int_env_rejects_cleanup_limits_above_hard_cap(monkeypa
         )
 
 
-def test_goal_judge_model_defaults_to_tool_model():
-    from config import settings as config_settings
-
-    assert config_settings.DEFAULT_GOAL_JUDGE_LLM_MODEL == config_settings.DEFAULT_TOOL_LLM_MODEL
-
-
-def test_goal_judge_model_env_override_wins(monkeypatch):
-    from config import settings as config_settings
-
-    monkeypatch.setenv("DEFAULT_GOAL_JUDGE_LLM_MODEL", "openai/custom-goal-judge")
-
-    assert (
-        config_settings._model_env("DEFAULT_GOAL_JUDGE_LLM_MODEL", config_settings.DEFAULT_TOOL_LLM_MODEL)
-        == "openai/custom-goal-judge"
-    )
-
-
 def test_goal_judge_settings_reject_invalid_contracts(monkeypatch):
     from config import settings as config_settings
 

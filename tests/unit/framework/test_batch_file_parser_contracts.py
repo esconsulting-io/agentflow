@@ -2,7 +2,6 @@ from pathlib import Path
 
 import pytest
 
-from config.settings import DEFAULT_TOOL_LLM_MODEL
 from framework.batch.models import CompletionRequest, JobResultsResponse, JobStatusResponse, OperationJobResponse
 from framework.knowledge.enrichment.models import CategoryMode, EnrichmentField, EnrichmentType
 from framework.llm.model_registry import ReasoningConfig
@@ -135,12 +134,12 @@ def test_completion_request_maps_enrichment_public_aliases_to_schema():
     assert "- industry (category): Classify the account industry." in (config.user_prompt_template or "")
 
 
-def test_completion_request_defaults_to_tool_model_for_omitted_model():
+def test_completion_request_leaves_omitted_model_for_the_tenant_waterfall():
     request = CompletionRequest(items=[{"content": "I love the product."}])
 
     config = request.to_config()
 
-    assert config.model == DEFAULT_TOOL_LLM_MODEL
+    assert config.model is None
 
 
 def test_completion_request_preserves_explicit_model():

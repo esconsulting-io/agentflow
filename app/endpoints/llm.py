@@ -24,6 +24,7 @@ from pydantic import (
 )
 from sqlalchemy.exc import ProgrammingError, SQLAlchemyError
 
+from app.api_errors import ApiError, api_error_responses
 from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.principal_guards import (
     MACHINE_AGENT_CHAT_SCOPE,
@@ -41,12 +42,7 @@ from app.middleware.auth0_middleware import (
     get_current_user,
 )
 from config.settings import (
-    DEFAULT_AGENT_LLM_MODEL,
-    DEFAULT_AGENT_LLM_TEMPERATURE,
     DEFAULT_AGENT_MAX_TOKENS,
-    DEFAULT_AUTOCOMPLETE_LLM_TEMPERATURE,
-    DEFAULT_RECOMMENDER_LLM_TEMPERATURE,
-    DEFAULT_RECOMMENDER_MAX_TOKENS,
     DEFAULT_RECOMMENDER_SYSTEM_PROMPT,
 )
 from framework.billing.provider_billing_identity import byo_billing_scope_id
@@ -112,13 +108,17 @@ from framework.services.bedrock_llm import (
     validate_bedrock_region,
     validate_bedrock_secret_value,
 )
-from framework.services.image_generation_service import available_image_generation_models
+from framework.services.image_generation_service import (
+    available_image_generation_models,
+    choose_image_generation_model,
+)
 from framework.services.tenant_external_api_key_service import (
     get_tenant_external_api_key_service,
     is_external_api_key_provider,
 )
 from framework.services.tenant_llm_service import (
     ModelAccessReferenced,
+    TenantLLMService,
     TenantModelPolicyError,
     TenantProviderConfigurationSnapshot,
     get_supported_byo_model_ids,
@@ -126,6 +126,7 @@ from framework.services.tenant_llm_service import (
     get_supported_provider_ids,
     get_tenant_llm_service,
     is_supported_provider_id,
+    resolve_chat_model_from_policy,
     resolve_model_access_availability,
     resolve_reflection_model_from_policy,
 )
@@ -168,6 +169,7 @@ class GenerationConfigValidationResponse(BaseModel):
 
 logger = get_logger()
 API_KEY_TEST_MAX_MODELS = 2
+RECOMMEND_MAX_TOKENS = 512
 _LLM_ENDPOINT_ERRORS = (ConnectionError, TimeoutError, litellm.exceptions.OpenAIError)
 _LLM_MODEL_CAPABILITY_ERRORS = (ReasoningNotSupportedError, ResponsesAPIRequiredError)
 LLMChatHelper: TypeAlias = Literal[
@@ -491,8 +493,6 @@ async def llm_chat(
     handler_start = time.perf_counter()
     agent_id = _request_agent_id_or_422(request.agent_id)
 
-    # Defaults
-    temperature = request.temperature if request.temperature is not None else DEFAULT_AGENT_LLM_TEMPERATURE
     max_tokens = request.max_tokens if request.max_tokens is not None else DEFAULT_AGENT_MAX_TOKENS
     messages: list[dict[str, Any]] = [msg.model_dump(exclude_none=True) for msg in request.messages]
     reasoning_effort = request.reasoning_effort
@@ -510,12 +510,15 @@ async def llm_chat(
         if resolved is None:
             return JSONResponse(content={"content": None, "model": None, "usage": None})
     else:
-        model = request.model or DEFAULT_AGENT_LLM_MODEL
+        response_format_type = request.response_format.get("type") if request.response_format else None
         model = await _resolve_request_model(
             tenant_id=tenant_id,
-            model=model,
-            requested_model=request.model,
+            model=request.model,
+            task="LLM chat",
             principal=current_user,
+            require_tools=bool(request.tools),
+            require_json_object=response_format_type == "json_object",
+            require_json_schema=response_format_type == "json_schema",
         )
     if resolved is not None:
         model = resolved.model
@@ -539,7 +542,7 @@ async def llm_chat(
             result = await llm_service.create_chat_completion(
                 messages=messages,
                 model=model,
-                temperature=temperature,
+                temperature=request.temperature,
                 stream=False,
                 tools=request.tools,
                 tool_choice=request.tool_choice or "auto",
@@ -645,7 +648,7 @@ async def llm_chat(
             stream_iter = await llm_service.create_chat_completion(
                 messages=messages,
                 model=model,
-                temperature=temperature,
+                temperature=request.temperature,
                 stream=True,
                 tools=request.tools,
                 tool_choice=request.tool_choice or "auto",
@@ -816,12 +819,11 @@ async def llm_recommend(
 
     model = await _resolve_request_model(
         tenant_id=current_user.tenant_name,
-        model=DEFAULT_AGENT_LLM_MODEL,
-        requested_model=None,
+        model=None,
+        task="candidate recommendation",
         principal=current_user,
     )
-    temperature = request.temperature if request.temperature is not None else DEFAULT_RECOMMENDER_LLM_TEMPERATURE
-    max_tokens = request.max_tokens if request.max_tokens is not None else DEFAULT_RECOMMENDER_MAX_TOKENS
+    max_tokens = request.max_tokens if request.max_tokens is not None else RECOMMEND_MAX_TOKENS
     system_prompt = request.system_prompt or DEFAULT_RECOMMENDER_SYSTEM_PROMPT
 
     try:
@@ -875,7 +877,7 @@ async def llm_recommend(
         result = await llm_service.create_chat_completion(
             messages=messages,
             model=model,
-            temperature=temperature,
+            temperature=request.temperature,
             stream=False,
             # Pin background reasoning explicitly: this helper must never inherit a
             # chat-path reasoning default, whose change would silently move its
@@ -938,9 +940,6 @@ async def autocomplete_prompt(
     # Cap max_tokens at 100 for performance, but ensure at least 50 for quality
     max_tokens = min(max(request.max_tokens, 50), 100)
 
-    # Use autocomplete temperature (0.7 is good for creative but controlled completions)
-    temperature = DEFAULT_AUTOCOMPLETE_LLM_TEMPERATURE
-
     # Optimized system prompt for inline completions
     system_prompt = """You are an autocomplete assistant. The user is typing and you provide the next few words.
 
@@ -972,7 +971,6 @@ Rules:
         result = await llm_service.create_chat_completion(
             messages=messages,
             model=model,
-            temperature=temperature,
             stream=False,
             # Pin background reasoning explicitly: this helper must never inherit a
             # chat-path reasoning default, whose change would silently move its
@@ -1076,9 +1074,22 @@ class LLMConfigListResponse(BaseModel):
     available_chat_models: list[str]
     enabled_embedding_models: list[str]
     helper_models: dict[str, str | None]
+    resolved_helper_models: dict[str, str | None] = Field(
+        description="Per helper, the model it runs on now; null when the helper is off or nothing can run it."
+    )
+    default_model: str | None = Field(description="Tenant Default model; null when unset or no longer invocable.")
+    resolved_default_model: str | None = Field(
+        description=(
+            "The model a call with no explicit model and no capability needs runs on now: "
+            "the Default model, else the cheapest enabled chat model. Null when none is invocable."
+        )
+    )
     default_reflection_model: str | None
     resolved_reflection_model: str | None
     default_image_generation_model: str | None
+    resolved_image_generation_model: str | None = Field(
+        description="The image model the image tool uses now; null when none is available."
+    )
     available_image_generation_models: list[str]
     disabled_providers: list[str]
     provider_options: list[APIKeyProviderOption]
@@ -1109,6 +1120,15 @@ class LLMHelperModelsRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     helper_models: dict[str, str | None]
+
+
+class LLMDefaultModelRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    default_model: str | None = Field(
+        min_length=1,
+        description="Tenant Default model (an enabled chat model); null clears it.",
+    )
 
 
 class LLMReflectionDefaultRequest(BaseModel):
@@ -1308,17 +1328,37 @@ async def _configuration_list_response(tenant_id: str) -> LLMConfigListResponse:
         if policy.default_reflection_model and policy.default_reflection_model in invocable_chat_model_ids
         else None
     )
-    # The judge an agent actually runs when it leaves ``reflection_model`` unset,
-    # resolved through the same chain as the runtime (tenant default → platform
-    # default → cheapest enabled schema-capable model). ``None`` only when the
-    # tenant has no schema-capable chat model at all; the UI then shows nothing
-    # rather than a stale placeholder.
+    # The models calls run on when they make no explicit choice, resolved through
+    # the runtime waterfall (tenant default → tenant Default model → cheapest
+    # capable enabled model). ``None`` when the tenant has no such invocable
+    # model; the UI then shows nothing rather than a stale placeholder.
+    visible_default_model = (
+        policy.default_model if policy.default_model and policy.default_model in invocable_chat_model_ids else None
+    )
+    try:
+        resolved_default_model: str | None = resolve_chat_model_from_policy(
+            policy, (), task="a call with no explicit model", tenant_id=tenant_id
+        )
+    except TenantModelPolicyError:
+        resolved_default_model = None
+    if resolved_default_model not in invocable_chat_model_ids:
+        resolved_default_model = None
     try:
         resolved_reflection_model = resolve_reflection_model_from_policy(policy, None)
     except TenantModelPolicyError:
         resolved_reflection_model = None
     if resolved_reflection_model not in invocable_chat_model_ids:
         resolved_reflection_model = None
+    resolved_helper_models = {
+        helper.value: (
+            resolved.model
+            if (resolved := TenantLLMService.helper_model_for_policy(policy, helper_models, helper)) is not None
+            and resolved.model in invocable_chat_model_ids
+            else None
+        )
+        for helper in AgentFlowLLMHelper
+    }
+    image_models = await available_image_generation_models(tenant_id, policy=policy, configurations=configs)
     configuration_responses = [_configuration_response(config, tenant_id=tenant_id) for config in llm_configs]
     return LLMConfigListResponse(
         mode=policy.mode,
@@ -1330,12 +1370,16 @@ async def _configuration_list_response(tenant_id: str) -> LLMConfigListResponse:
         available_chat_models=sort_model_ids_for_display(invocable_chat_model_ids),
         enabled_embedding_models=sort_model_ids_for_display(policy.enabled_embedding_models),
         helper_models=visible_helper_models,
+        resolved_helper_models=resolved_helper_models,
+        default_model=visible_default_model,
+        resolved_default_model=resolved_default_model,
         default_reflection_model=visible_default_reflection_model,
         resolved_reflection_model=resolved_reflection_model,
         default_image_generation_model=policy.default_image_generation_model,
-        available_image_generation_models=await available_image_generation_models(
-            tenant_id, policy=policy, configurations=configs
+        resolved_image_generation_model=choose_image_generation_model(
+            policy.default_image_generation_model, image_models
         ),
+        available_image_generation_models=image_models,
         disabled_providers=sorted(policy.disabled_providers),
         provider_options=_api_key_provider_options(),
     )
@@ -1702,15 +1746,23 @@ def _reject_bedrock_fields_for_non_bedrock(request: SaveLLMConfigRequest | TestA
 async def _resolve_request_model(
     *,
     tenant_id: str,
-    model: str,
-    requested_model: str | None,
+    model: str | None,
+    task: str,
     principal: AuthenticatedPrincipal,
+    require_tools: bool = False,
+    require_json_object: bool = False,
+    require_json_schema: bool = False,
 ) -> str:
+    """A requested model must pass the tenant policy as is; without one the model waterfall picks it."""
     resolved = await get_tenant_llm_service().resolve_model(
         tenant_id,
         model,
+        task=task,
         principal=principal,
-        allow_fallback=requested_model is None,
+        allow_fallback=model is None,
+        require_tools=require_tools,
+        require_json_object=require_json_object,
+        require_json_schema=require_json_schema,
     )
     return resolved.model
 
@@ -1941,6 +1993,33 @@ async def set_llm_helper_models(
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
+    return await _configuration_list_response(current_user.tenant_name)
+
+
+@router.put(
+    "/config/default-model",
+    response_model=LLMConfigListResponse,
+    responses=api_error_responses(422),
+)
+async def set_llm_default_model(
+    request: LLMDefaultModelRequest,
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+):
+    """Set the tenant Default model (or clear it); calls without an explicit model run on it."""
+    await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
+    try:
+        await get_tenant_llm_service().set_default_model(
+            current_user.tenant_name,
+            request.default_model,
+            updated_by=current_user.user_id,
+        )
+    except ValueError as exc:
+        raise ApiError(
+            422,
+            "llm_default_model_invalid",
+            str(exc),
+            {"default_model": request.default_model},
+        ) from exc
     return await _configuration_list_response(current_user.tenant_name)
 
 

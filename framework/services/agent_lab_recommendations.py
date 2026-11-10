@@ -10,10 +10,6 @@ from typing import Any
 
 from pydantic import TypeAdapter, ValidationError
 
-from config.settings import (
-    DEFAULT_RECOMMENDER_LLM_TEMPERATURE,
-    DEFAULT_RECOMMENDER_MAX_TOKENS,
-)
 from framework.database.base import ConversationData
 from framework.llm.litellm_service import LiteLLMService
 from framework.llm.model_registry import (
@@ -43,7 +39,7 @@ from framework.security.redaction import is_sensitive_key, redact_text, redact_v
 from framework.services import ServiceRegistry
 from framework.services.agent_lab_conversations import AGENT_LAB_METADATA_KEY
 from framework.services.conversation_service import ConversationService
-from framework.services.tenant_llm_service import resolve_reflection_model, resolve_tenant_model
+from framework.services.tenant_llm_service import resolve_tenant_model
 
 MAX_RECOMMENDATION_EVIDENCE_CHARS = 500_000
 # Per-string caps tried in order until the evidence fits. A large tool result is
@@ -58,7 +54,7 @@ EVIDENCE_REPEAT_MIN_CHARS = 500
 _EVIDENCE_MAX_DEPTH = 8
 _EVIDENCE_MAX_ITEMS = 1000
 MAX_RECOMMENDATION_PROMPT_CHARS = 560_000
-RECOMMENDATION_MAX_TOKENS = max(DEFAULT_RECOMMENDER_MAX_TOKENS, 2048)
+RECOMMENDATION_MAX_TOKENS = 2048
 logger = get_logger()
 
 _ANALYST_SYSTEM_PROMPT = """You are the read-only Agent Lab recommendation analyst.
@@ -660,20 +656,15 @@ async def recommend_agent_lab_configurations(
     tenant_id: str,
 ) -> AgentLabRecommendationResult:
     """Ask the product-owned analyst for strict, advisory configuration proposals."""
-    # Use the existing tenant-aware reflection/judge resolution chain for this
-    # structured analyst. It honors the tenant house default, requires an
-    # enabled schema-capable model, and never hardcodes a model the tenant may
-    # have disabled.
-    analyst_model = await resolve_reflection_model(tenant_id, None)
     resolved_model = await resolve_tenant_model(
         tenant_id,
-        analyst_model,
-        allow_fallback=False,
+        None,
+        task="Agent Lab recommendations",
         require_json_schema=True,
     )
     logger.info(
         "Agent Lab recommendation analyst model resolved",
-        extra={"requested_model": analyst_model, "resolved_model": resolved_model.model},
+        extra={"resolved_model": resolved_model.model},
     )
     # Web startup registers the shared service; standalone workers do not run
     # application startup, so construct the same service at that boundary.
@@ -688,7 +679,6 @@ async def recommend_agent_lab_configurations(
         response = await llm_service.create_chat_completion(
             messages=messages,
             model=resolved_model.model,
-            temperature=DEFAULT_RECOMMENDER_LLM_TEMPERATURE,
             max_tokens=RECOMMENDATION_MAX_TOKENS,
             stream=False,
             # Pin background reasoning explicitly: this helper must never inherit a

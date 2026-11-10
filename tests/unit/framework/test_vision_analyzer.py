@@ -9,7 +9,6 @@ from unittest.mock import AsyncMock
 from PIL import Image
 import pytest
 
-from config.settings import DEFAULT_TOOL_LLM_MODEL
 from framework.attachments import ingestion as ingestion_module
 from framework.attachments.parsers import ImageParser
 from framework.budget.context import BudgetContext, BudgetGuardrailIdentity, BudgetSubject, budget_context_scope
@@ -24,8 +23,14 @@ from framework.execution.runtime_session_tokens import RUNTIME_SESSION_TOKEN_USE
 from framework.extensions import budget_context as extensions
 from framework.vision import analyzer as analyzer_module
 from tests.fixtures.principals import authenticated_principal_fixture
+from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
+
+
+@pytest.fixture(autouse=True)
+def _tenant_model_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    use_tenant_model_policy(monkeypatch, platform_model_policy(enabled={"openai/gpt-5.4-mini"}))
 
 
 @pytest.fixture(autouse=True)
@@ -93,7 +98,7 @@ async def test_analyze_image_from_bytes_uses_tool_model(monkeypatch: pytest.Monk
 
     assert result == "A receipt for office supplies."
     assert len(calls) == 1
-    assert calls[0]["model"] == DEFAULT_TOOL_LLM_MODEL
+    assert calls[0]["model"] == "openai/gpt-5.4-mini"
     assert "model_" + "use_case" not in calls[0]
     assert calls[0]["require_vision_model"] is True
     assert calls[0]["stream"] is False

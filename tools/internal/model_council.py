@@ -366,7 +366,6 @@ async def _cascade_structured_call(
     response_format: dict[str, Any],
     validate: Callable[[Any], Any],
     max_tokens: int,
-    temperature: float,
     tenant_id: str | None,
     error_type: str,
     exhausted_message: str,
@@ -389,7 +388,6 @@ async def _cascade_structured_call(
             response = await llm_service.create_chat_completion(
                 messages=messages,
                 model=model,
-                temperature=temperature,
                 stream=False,
                 # Pin background reasoning explicitly: this helper must never inherit a
                 # chat-path reasoning default, whose change would silently move its
@@ -461,7 +459,6 @@ async def _cast_council(
         response_format=CASTING_RESPONSE_FORMAT,
         validate=_extract_cast,
         max_tokens=1200,
-        temperature=0.7,
         tenant_id=tenant_id,
         error_type="CASTING_EXHAUSTED",
         exhausted_message=f"{panel_label} casting failed: no casting model produced a usable council member.",
@@ -583,7 +580,6 @@ async def _direct_next_speaker(
         response_format=DIRECTOR_RESPONSE_FORMAT,
         validate=_extract_decision,
         max_tokens=300,
-        temperature=0.2,
         tenant_id=tenant_id,
         error_type="DIRECTOR_EXHAUSTED",
         exhausted_message="Model Council director failed: no scheduler model returned a usable next speaker decision.",
@@ -689,7 +685,6 @@ async def _run_member_turn_with_model(
             message=message,
             conversation_id=conversation_id,
             model=model,
-            temperature=0.7,
             blocking=True,
             parent_call_id=parent_call_id,
             message_id=message_id,
@@ -1250,7 +1245,6 @@ async def _stream_synthesis(
             stream = await llm_service.create_chat_completion(
                 messages=messages,
                 model=model,
-                temperature=0.3,
                 stream=True,
                 # Pin background reasoning explicitly: this helper must never inherit a
                 # chat-path reasoning default, whose change would silently move its
@@ -1438,7 +1432,6 @@ async def _stream_rapporteur_synthesis(
             stream = await llm_service.create_chat_completion(
                 messages=messages,
                 model=model,
-                temperature=0.3,
                 stream=True,
                 # Pin background reasoning explicitly: this helper must never inherit a
                 # chat-path reasoning default, whose change would silently move its

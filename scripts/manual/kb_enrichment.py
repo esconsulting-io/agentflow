@@ -26,7 +26,7 @@ async def main() -> None:
         raise RuntimeError("OPENAI_API_KEY is required")
 
     ServiceRegistry.clear()
-    ServiceRegistry.register("llm_service", LiteLLMService(default_model="openai/gpt-4o"))
+    ServiceRegistry.register("llm_service", LiteLLMService())
     try:
         with tempfile.TemporaryDirectory(prefix="agentflow-kb-enrichment-") as temp_dir:
             fixture_dir = Path(temp_dir)

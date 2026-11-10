@@ -53,6 +53,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
 
 logger = get_logger()
+BRAND_PROFILE_MAX_TOKENS = 4096
 
 # Cap the LLM input — no need to feed a 200KB blog index when 20K characters
 # of page text + extracted color hexes is more than enough to identify the
@@ -1741,11 +1742,7 @@ async def _extract_profile_with_llm(
     ):
         return fallback
 
-    from config.settings import (
-        DEFAULT_ENRICHMENT_LLM_MODEL,
-        DEFAULT_ENRICHMENT_LLM_TEMPERATURE,
-        DEFAULT_ENRICHMENT_MAX_TOKENS,
-    )
+    from framework.services.tenant_llm_service import resolve_task_model
 
     user_content = text or "(page text unavailable)"
     if company_information is not None:
@@ -1777,29 +1774,29 @@ async def _extract_profile_with_llm(
         user_content += "\n\nCSS design token hints:\n" + json.dumps(design_tokens.model_dump(), separators=(",", ":"))
 
     has_company_name_candidate = bool(company_information and company_information.company_name_candidate)
+    resolved = await resolve_task_model("brand profile extraction", require_json_schema=True)
     logger.info(
         "Requesting structured brand profile from LLM",
         event="website_to_brand.llm_extract.request",
         data={
-            "model": DEFAULT_ENRICHMENT_LLM_MODEL,
-            "max_tokens": DEFAULT_ENRICHMENT_MAX_TOKENS,
+            "model": resolved.model,
+            "max_tokens": BRAND_PROFILE_MAX_TOKENS,
             "has_company_name_candidate": has_company_name_candidate,
         },
     )
-    llm = LiteLLMService(default_model=DEFAULT_ENRICHMENT_LLM_MODEL)
+    llm = LiteLLMService()
     response = await llm.create_chat_completion(
         messages=[
             {"role": "system", "content": _SYSTEM_PROMPT},
             {"role": "user", "content": user_content},
         ],
-        model=DEFAULT_ENRICHMENT_LLM_MODEL,
-        temperature=DEFAULT_ENRICHMENT_LLM_TEMPERATURE,
+        model=resolved.model,
         stream=False,
         # Pin background reasoning explicitly: this helper must never inherit a
         # chat-path reasoning default, whose change would silently move its
         # cost and latency budget.
-        reasoning=background_reasoning_for_model(DEFAULT_ENRICHMENT_LLM_MODEL),
-        max_tokens=DEFAULT_ENRICHMENT_MAX_TOKENS,
+        reasoning=background_reasoning_for_model(resolved.model),
+        max_tokens=BRAND_PROFILE_MAX_TOKENS,
         response_format=strict_json_schema(
             "BrandSuggestion",
             _BRAND_SUGGESTION_SCHEMA,
@@ -1807,6 +1804,7 @@ async def _extract_profile_with_llm(
         ),
         tenant_id=get_tenant_id(),
         context=LLMUsageContext(agent_name=SYSTEM_USAGE_AGENT_NAME),
+        _resolved_model=resolved,
     )
 
     raw = _extract_response_text(response)

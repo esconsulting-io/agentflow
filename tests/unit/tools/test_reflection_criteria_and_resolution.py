@@ -75,10 +75,10 @@ def _system_content(messages: list[dict[str, Any]]) -> str:
 
 
 @pytest.mark.asyncio
-async def test_judge_uses_resolved_model_with_platform_sampling() -> None:
+async def test_judge_uses_resolved_model_without_temperature() -> None:
     fake = await _run(reflection_criteria=None, resolved_model=_RESOLVED_MODEL)
     assert fake.captured["model"] == _RESOLVED_MODEL
-    assert fake.captured["temperature"] == 0.0
+    assert fake.captured["temperature"] is None
     assert fake.captured["response_format"]["type"] == "json_schema"
 
 

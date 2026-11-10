@@ -1680,11 +1680,6 @@ async def _resolve_agent_lab_effective_config(
         runtime_defaults if runtime_defaults is not None else context.source_agent.llm_config or {}
     )
     requested_model = runtime_overrides.model or source_llm_config.get("model")
-    if not isinstance(requested_model, str) or not requested_model:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="Recommendation runtime settings require a configured model",
-        )
     effective_response_format = (
         runtime_overrides.response_format
         if runtime_overrides.response_format is not None
@@ -1701,6 +1696,7 @@ async def _resolve_agent_lab_effective_config(
         resolved_model = await resolve_tenant_model(
             tenant_id,
             requested_model,
+            task="the Agent Lab configuration",
             principal=principal,
             allow_fallback=allow_model_fallback,
             require_tools=require_tools,

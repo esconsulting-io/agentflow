@@ -48,7 +48,6 @@ from app.endpoints.shared import (
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user, security
 from app.schemas.knowledge_bases import resolve_agent_retrieval_options
 from config.settings import (
-    DEFAULT_AGENT_LLM_MODEL,
     DEFAULT_RETRIEVAL_SEARCH_TYPE,
     DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD,
     DEFAULT_RETRIEVAL_TOP_K,
@@ -1009,9 +1008,8 @@ async def _preview_system_prompt_for_agent(
             if isinstance(message, dict)
             and (message.get("role") == "system" or getattr(message.get("role"), "value", None) == "system")
         ).strip()
-        estimated_tokens = await asyncio.to_thread(
-            litellm.token_counter, model=DEFAULT_AGENT_LLM_MODEL, messages=messages
-        )
+        # LiteLLM's default tokenizer: the preview is an estimate independent of the run's model.
+        estimated_tokens = await asyncio.to_thread(litellm.token_counter, messages=messages)
 
         db_rows_by_name = {block["name"]: block for block in db_prompt_blocks}
         rendered_blocks: list[dict[str, str]] = []

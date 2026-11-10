@@ -27,6 +27,7 @@ class TestAgentInitialization:
             name="FullTestAgent",
             description="A fully configured test agent",
             enable_reflection=True,
+            llm_config={"model": "openai/gpt-5.4"},
         )
 
         assert agent.name == "FullTestAgent"
@@ -39,7 +40,7 @@ class TestAgentInitialization:
         mock_llm = TestServiceFactory.create_mock_llm_service()
         ServiceRegistry.register("llm_service", mock_llm)
 
-        agent = Agent(name="TestAgent")
+        agent = Agent(name="TestAgent", llm_config={"model": "openai/gpt-5.4"})
 
         # Verify agent uses the registered service
         assert agent.llm_service is mock_llm
@@ -93,12 +94,12 @@ class TestAgentSubAgentManagement:
 
     def test_multiple_sub_agents(self, full_test_environment):  # noqa: ARG002
         """Test registering multiple sub-agents."""
-        parent_agent = Agent(name="ParentAgent")
+        parent_agent = Agent(name="ParentAgent", llm_config={"model": "openai/gpt-5.4"})
 
         # Create multiple sub-agents
         sub_agent_names = []
         for i in range(3):
-            sub_agent = SubAgent(name=f"SubAgent{i}")
+            sub_agent = SubAgent(name=f"SubAgent{i}", llm_config={"model": "openai/gpt-5.4"})
             sub_agent_names.append(f"SubAgent{i}")
             parent_agent.register_sub_agent(sub_agent)
 
@@ -113,10 +114,7 @@ class TestAgentCapabilities:
 
     def test_reflection_capability(self, full_test_environment):  # noqa: ARG002
         """Reflection stays flag-gated and internal instead of becoming an LLM tool."""
-        agent = Agent(
-            name="TestAgent",
-            enable_reflection=True,
-        )
+        agent = Agent(name="TestAgent", enable_reflection=True, llm_config={"model": "openai/gpt-5.4"})
         agent._ensure_initialized()
 
         capabilities = agent.get_capabilities()
@@ -130,7 +128,7 @@ class TestAgentErrorHandling:
 
     def test_invalid_tool_registration(self, full_test_environment):  # noqa: ARG002
         """Test error handling for invalid tool registration."""
-        agent = Agent(name="TestAgent")
+        agent = Agent(name="TestAgent", llm_config={"model": "openai/gpt-5.4"})
 
         # Try to register invalid tool (None)
         with pytest.raises((ValueError, TypeError)):
@@ -138,11 +136,11 @@ class TestAgentErrorHandling:
 
     def test_duplicate_sub_agent_registration(self, full_test_environment):  # noqa: ARG002
         """Test error handling for duplicate sub-agent names."""
-        parent_agent = Agent(name="ParentAgent")
+        parent_agent = Agent(name="ParentAgent", llm_config={"model": "openai/gpt-5.4"})
 
         # Create two sub-agents with same name
-        sub_agent1 = SubAgent(name="DuplicateName")
-        sub_agent2 = SubAgent(name="DuplicateName")
+        sub_agent1 = SubAgent(name="DuplicateName", llm_config={"model": "openai/gpt-5.4"})
+        sub_agent2 = SubAgent(name="DuplicateName", llm_config={"model": "openai/gpt-5.4"})
 
         # First registration should succeed
         parent_agent.register_sub_agent(sub_agent1)
@@ -166,11 +164,10 @@ class TestAgentConfiguration:
         assert agent.config.llm_config["temperature"] == 0.7
         assert agent.config.llm_config["max_tokens"] == 1000
 
-    def test_empty_llm_config_uses_defaults(self, full_test_environment):  # noqa: ARG002
+    def test_empty_llm_config_stays_empty(self, full_test_environment):  # noqa: ARG002
         agent = Agent(name="TestAgent", llm_config={})
 
-        assert agent.config.llm_config["model"] == "openai/gpt-5.4"
-        assert agent.config.llm_config["temperature"] == 1.0
+        assert agent.config.llm_config == {}
 
     def test_partial_llm_config_preserves_base_model(self, full_test_environment):  # noqa: ARG002
         base_config = AgentConfig(

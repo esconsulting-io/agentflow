@@ -19,7 +19,14 @@ from framework.observability.usage_context import LLMUsageContext
 from framework.services import xai_tts_service
 from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
 from framework.tools.runtime_context import build_tool_runtime_context
+from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 from tools.internal import podcast_episode as podcast_module
+
+
+@pytest.fixture(autouse=True)
+def _tenant_model_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    use_tenant_model_policy(monkeypatch, platform_model_policy(enabled={"openai/gpt-5.4-mini"}), tenant_id="tenant-a")
+
 
 _RUNTIME = build_tool_runtime_context(
     call_id="call_podcast_episode",
@@ -696,7 +703,7 @@ async def test_generate_script_resolves_schema_model_and_uses_long_tool_request_
             voice_b_id="rex",
         )
 
-    resolve_model.assert_awaited_once_with("tenant-a", "xai/grok-4.3", allow_fallback=True, require_json_schema=True)
+    resolve_model.assert_awaited_once_with("tenant-a", None, task="podcast script writing", require_json_schema=True)
     assert generated["title"] == "Renewal Briefing"
     assert captured_kwargs["request_timeout"] == podcast_module.LLM_LONG_TOOL_REQUEST_TIMEOUT
 

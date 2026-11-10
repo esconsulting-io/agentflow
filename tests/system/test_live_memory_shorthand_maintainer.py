@@ -22,7 +22,6 @@ import litellm
 from litellm.types.utils import ModelResponse
 import pytest
 
-from config.settings import DEFAULT_TOOL_LLM_MODEL
 from framework.database.base import MemoryData
 from framework.llm.model_registry import background_reasoning_for_model
 from framework.memory.memory_service import MAX_MEMORY_OPERATIONS, MemoryOperation
@@ -83,10 +82,10 @@ async def _maintain(variant: str, memories: list[MemoryData], conversation: str)
     else:
         prompt = _CREATION_PROMPT_WITH_AGENT.format(agent_label="Sales", agent_id=_AGENT_ID, **shared)
         active_agent_id = _AGENT_ID
-    effort = background_reasoning_for_model(DEFAULT_TOOL_LLM_MODEL).effort
+    effort = background_reasoning_for_model("openai/gpt-5.4-mini").effort
     assert effort in ("low", "medium", "high"), effort
     response = await litellm.acompletion(
-        model=DEFAULT_TOOL_LLM_MODEL,
+        model="openai/gpt-5.4-mini",
         messages=[{"role": "user", "content": prompt}],
         temperature=0.0,
         reasoning_effort=effort,

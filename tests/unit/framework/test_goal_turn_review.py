@@ -29,8 +29,14 @@ from framework.services.goal_turn_review import (
 )
 from tests.fixtures.batch_jobs import make_batch_job_ownership
 from tests.fixtures.principals import set_full_context_fixture
+from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
+
+
+@pytest.fixture(autouse=True)
+def _tenant_model_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    use_tenant_model_policy(monkeypatch, platform_model_policy(enabled={"openai/gpt-5.4-mini"}), tenant_id="tenant-a")
 
 
 def _now() -> datetime:

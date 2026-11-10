@@ -29,7 +29,6 @@ class ContextualConfig:
     model: str
     max_context_tokens: int = 8000
     batch_size: int = 10  # Max concurrent per-chunk context calls
-    temperature: float = 0.0
 
     def __post_init__(self) -> None:
         if self.max_context_tokens < 1:
@@ -118,7 +117,6 @@ class ContxtProcessor:
             summary_resp = await self.llm_service.create_chat_completion(
                 messages=[{"role": "user", "content": summary_prompt}],
                 model=self.config.model,
-                temperature=self.config.temperature,
                 stream=False,
                 # Pin background reasoning explicitly: this helper must never inherit a
                 # chat-path reasoning default, whose change would silently move its
@@ -204,7 +202,6 @@ document for search retrieval. Be specific and concise."""
         response = await self.llm_service.create_chat_completion(
             messages=[{"role": "user", "content": prompt}],
             model=self.config.model,
-            temperature=self.config.temperature,
             stream=False,
             # Pin background reasoning explicitly: this helper must never inherit a
             # chat-path reasoning default, whose change would silently move its

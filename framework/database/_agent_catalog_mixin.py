@@ -9,7 +9,7 @@ from sqlalchemy import desc, func, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config.settings import DEFAULT_AGENT_LLM_CONFIG, DEFAULT_MAX_REFLECTION_ATTEMPTS, DEFAULT_MAX_TURNS
+from config.settings import DEFAULT_MAX_REFLECTION_ATTEMPTS, DEFAULT_MAX_TURNS
 from framework.database._postgresql_helpers import _validate_agent_name
 from framework.database.migration_models import Agent
 from framework.logging.enhanced_logger import get_logger
@@ -596,7 +596,7 @@ class _AgentCatalogMixin:
                         created_by_user_id=agent_data.get("created_by_user_id"),  # Auth0 user ID string
                         is_system_agent=agent_data.get("is_system_agent", True),
                         sub_agent_count=agent_data.get("sub_agent_count", 0),
-                        llm_config=agent_data.get("llm_config", DEFAULT_AGENT_LLM_CONFIG.copy()),
+                        llm_config=agent_data.get("llm_config", {}),
                         additional_context=agent_data.get("additional_context"),
                         retrieval_mode=agent_data.get("retrieval_mode", "both"),
                         max_turns=agent_data.get("max_turns", DEFAULT_MAX_TURNS),

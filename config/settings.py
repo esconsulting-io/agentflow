@@ -3,7 +3,6 @@ Application configuration.
 Constants are defined BEFORE imports to avoid circular dependencies.
 """
 
-from dataclasses import dataclass
 import math
 import os
 from typing import Annotated, Any
@@ -46,11 +45,6 @@ def _bounded_positive_int_env(name: str, default: str, *, maximum: int) -> int:
     if value > maximum:
         raise ValueError(f"{name} must be at most {maximum}")
     return value
-
-
-def _model_env(name: str, default: str) -> str:
-    """Read an import-time model override with a caller-owned fallback."""
-    return os.getenv(name, default)
 
 
 def _unit_fraction_env(name: str, default: str) -> float:
@@ -153,82 +147,14 @@ def _web_base_url_env() -> str | None:
     return raw
 
 
-# ============ LLM CONFIG DATACLASS ============
-@dataclass(frozen=True)
-class LLMConfig:
-    """Immutable LLM configuration."""
-
-    model: str
-    temperature: float
-    max_tokens: int | None = None
-    top_p: float | None = None
-    frequency_penalty: float | None = None
-    presence_penalty: float | None = None
-
-    def to_dict(self) -> dict[str, Any]:
-        cfg: dict[str, Any] = {"model": self.model, "temperature": self.temperature}
-        if self.max_tokens is not None:
-            cfg["max_tokens"] = self.max_tokens
-        if self.top_p is not None:
-            cfg["top_p"] = self.top_p
-        if self.frequency_penalty is not None:
-            cfg["frequency_penalty"] = self.frequency_penalty
-        if self.presence_penalty is not None:
-            cfg["presence_penalty"] = self.presence_penalty
-        return cfg
-
-
-# ============ LLM CONFIGURATIONS ============
+# ============ LLM CALLS ============
+# Framework code names no model: every LLM call resolves its model through the
+# tenant model waterfall (explicit choice -> tenant Default model -> cheapest
+# enabled model with the call's capabilities). Temperature has no default: an
+# unset temperature is omitted so the provider default applies.
+#
+# Output budget of an agent turn whose ``llm_config`` sets no ``max_tokens``.
 DEFAULT_AGENT_MAX_TOKENS = 16384
-_AGENT_LLM = LLMConfig(
-    "openai/gpt-5.4",
-    1.0,
-    DEFAULT_AGENT_MAX_TOKENS,
-)
-_TOOL_LLM = LLMConfig("openai/gpt-5.4-mini", 0.0)
-_ENRICHMENT_LLM = LLMConfig("openai/gpt-5.4-mini", 1.0, 4096)
-_AUTOCOMPLETE_LLM = LLMConfig("openai/gpt-5.4-mini", 0.7, 100)
-_REFLECTION_LLM = LLMConfig("openai/gpt-5.4-mini", 0.0, 1024)
-_TITLE_LLM = LLMConfig("openai/gpt-5.4-mini", 0.3, 100)
-_GOAL_JUDGE_LLM = LLMConfig(_model_env("DEFAULT_GOAL_JUDGE_LLM_MODEL", _TOOL_LLM.model), 0.0, 1400)
-_RECOMMENDER_LLM = LLMConfig(_REFLECTION_LLM.model, 0.0, 512)
-_TRANSCRIPT_SUMMARY_LLM = LLMConfig("openai/gpt-5.4-mini", 0.0, 8192)
-_QUERY_PROCESSOR_LLM = LLMConfig("openai/gpt-5.4-mini", 0.3, 300)
-_GUARDRAIL_LLM = LLMConfig(_TOOL_LLM.model, 0.0, 1024)
-
-# Scalar exports for callers that need one field; dict exports below are the full config shape.
-DEFAULT_AGENT_LLM_MODEL = _AGENT_LLM.model
-DEFAULT_AGENT_LLM_TEMPERATURE = _AGENT_LLM.temperature
-DEFAULT_TOOL_LLM_MODEL = _TOOL_LLM.model
-DEFAULT_TOOL_LLM_TEMPERATURE = _TOOL_LLM.temperature
-DEFAULT_TOOL_MAX_TOKENS = 20480
-DEFAULT_ENRICHMENT_LLM_MODEL = _ENRICHMENT_LLM.model
-DEFAULT_ENRICHMENT_LLM_TEMPERATURE = _ENRICHMENT_LLM.temperature
-DEFAULT_ENRICHMENT_MAX_TOKENS = _ENRICHMENT_LLM.max_tokens
-DEFAULT_REFLECTION_LLM_MODEL = _REFLECTION_LLM.model
-DEFAULT_TITLE_LLM_MODEL = _TITLE_LLM.model
-DEFAULT_TITLE_LLM_TEMPERATURE = _TITLE_LLM.temperature
-DEFAULT_TITLE_MAX_TOKENS = _TITLE_LLM.max_tokens
-DEFAULT_GOAL_JUDGE_LLM_MODEL = _GOAL_JUDGE_LLM.model
-DEFAULT_GOAL_JUDGE_LLM_TEMPERATURE = _GOAL_JUDGE_LLM.temperature
-DEFAULT_GOAL_JUDGE_MAX_TOKENS = _GOAL_JUDGE_LLM.max_tokens
-DEFAULT_RECOMMENDER_LLM_TEMPERATURE = _RECOMMENDER_LLM.temperature
-DEFAULT_RECOMMENDER_MAX_TOKENS = _RECOMMENDER_LLM.max_tokens
-DEFAULT_AUTOCOMPLETE_LLM_TEMPERATURE = _AUTOCOMPLETE_LLM.temperature
-DEFAULT_TRANSCRIPT_SUMMARY_LLM_MODEL = _TRANSCRIPT_SUMMARY_LLM.model
-DEFAULT_TRANSCRIPT_SUMMARY_LLM_TEMPERATURE = _TRANSCRIPT_SUMMARY_LLM.temperature
-DEFAULT_TRANSCRIPT_SUMMARY_MAX_TOKENS = _TRANSCRIPT_SUMMARY_LLM.max_tokens
-DEFAULT_QUERY_PROCESSOR_LLM_MODEL = _QUERY_PROCESSOR_LLM.model
-DEFAULT_QUERY_PROCESSOR_LLM_TEMPERATURE = _QUERY_PROCESSOR_LLM.temperature
-DEFAULT_QUERY_PROCESSOR_MAX_TOKENS = _QUERY_PROCESSOR_LLM.max_tokens
-DEFAULT_GUARDRAIL_LLM_MODEL = _GUARDRAIL_LLM.model
-DEFAULT_GUARDRAIL_LLM_TEMPERATURE = _GUARDRAIL_LLM.temperature
-DEFAULT_GUARDRAIL_MAX_TOKENS = _GUARDRAIL_LLM.max_tokens
-
-# Dict exports (primary consumption pattern for tool/agent code)
-DEFAULT_AGENT_LLM_CONFIG = _AGENT_LLM.to_dict()
-DEFAULT_TOOL_LLM_CONFIG = _TOOL_LLM.to_dict()
-DEFAULT_REFLECTION_LLM_CONFIG = _REFLECTION_LLM.to_dict()
 DEFAULT_GUARDRAIL_REQUEST_TIMEOUT = _positive_int_env("GUARDRAIL_LLM_TIMEOUT_SECONDS", "15")
 DEFAULT_GUARDRAIL_BACKGROUND_REQUEST_TIMEOUT = _positive_int_env("GUARDRAIL_BACKGROUND_LLM_TIMEOUT_SECONDS", "120")
 GOAL_FEATURE_TENANT_ALLOWLIST = frozenset(
@@ -965,8 +891,6 @@ _validate_production_security_config()
 
 # Export what's needed
 __all__ = [
-    # LLM config dataclass
-    "LLMConfig",
     # Concurrency defaults
     "DEFAULT_CONCURRENCY_LIMIT",
     "EVALUATION_CANDIDATE_CONCURRENCY_LIMIT",
@@ -989,14 +913,9 @@ __all__ = [
     "AGENTFLOW_BUDGET_REDIS_SOCKET_TIMEOUT_MS",
     "AGENTFLOW_BUDGET_UNKNOWN_HOLD_HOURS",
     "AGENTFLOW_PROVIDER_BATCH_HOLD_MARGIN_HOURS",
-    # Core LLM defaults
-    "DEFAULT_AGENT_LLM_CONFIG",
-    "DEFAULT_AGENT_LLM_MODEL",
-    "DEFAULT_AGENT_LLM_TEMPERATURE",
+    # LLM calls
     "DEFAULT_AGENT_MAX_TOKENS",
     # Capability configurations
-    "DEFAULT_REFLECTION_LLM_CONFIG",
-    "DEFAULT_REFLECTION_LLM_MODEL",
     "DEFAULT_ENABLE_REFLECTION",
     "DEFAULT_MAX_REFLECTION_ATTEMPTS",
     "REFLECTION_CRITERIA_MAX_CHARS",
@@ -1009,31 +928,13 @@ __all__ = [
     "HISTORY_RECENT_TAIL_PCT",
     "HISTORY_SUMMARY_MAX_TOKENS",
     "HISTORY_SUMMARY_TIMEOUT_SECONDS",
-    # Title generation
-    "DEFAULT_TITLE_LLM_MODEL",
-    "DEFAULT_TITLE_LLM_TEMPERATURE",
-    "DEFAULT_TITLE_MAX_TOKENS",
-    "DEFAULT_GOAL_JUDGE_LLM_MODEL",
-    "DEFAULT_GOAL_JUDGE_LLM_TEMPERATURE",
-    "DEFAULT_GOAL_JUDGE_MAX_TOKENS",
     # Retrieval configuration
     "DEFAULT_RETRIEVAL_TOP_K",
     "DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD",
     "DEFAULT_RETRIEVAL_SEARCH_TYPE",
     "RETRIEVAL_QUERY_CAPTION_MAX_IMAGES",
     "RETRIEVAL_QUERY_CAPTION_MAX_CHARS",
-    # Transcript summary defaults
-    "DEFAULT_TRANSCRIPT_SUMMARY_LLM_MODEL",
-    "DEFAULT_TRANSCRIPT_SUMMARY_LLM_TEMPERATURE",
-    "DEFAULT_TRANSCRIPT_SUMMARY_MAX_TOKENS",
-    # Query processor defaults
-    "DEFAULT_QUERY_PROCESSOR_LLM_MODEL",
-    "DEFAULT_QUERY_PROCESSOR_LLM_TEMPERATURE",
-    "DEFAULT_QUERY_PROCESSOR_MAX_TOKENS",
-    # Guardrail defaults
-    "DEFAULT_GUARDRAIL_LLM_MODEL",
-    "DEFAULT_GUARDRAIL_LLM_TEMPERATURE",
-    "DEFAULT_GUARDRAIL_MAX_TOKENS",
+    # Guardrail timeouts
     "DEFAULT_GUARDRAIL_REQUEST_TIMEOUT",
     "DEFAULT_GUARDRAIL_BACKGROUND_REQUEST_TIMEOUT",
     "GOAL_FEATURE_TENANT_ALLOWLIST",
@@ -1057,15 +958,6 @@ __all__ = [
     "DEFAULT_TOOL_MAX_RETRIES",
     "DEFAULT_TOOL_RETRY_DELAY",
     "DEFAULT_TOOL_BACKOFF_FACTOR",
-    # Tool LLM defaults
-    "DEFAULT_TOOL_LLM_MODEL",
-    "DEFAULT_TOOL_LLM_TEMPERATURE",
-    "DEFAULT_TOOL_MAX_TOKENS",
-    "DEFAULT_TOOL_LLM_CONFIG",
-    # Enrichment defaults
-    "DEFAULT_ENRICHMENT_LLM_MODEL",
-    "DEFAULT_ENRICHMENT_LLM_TEMPERATURE",
-    "DEFAULT_ENRICHMENT_MAX_TOKENS",
     # Content packs
     "AGENTFLOW_BASE_CONTENT_PATHS",
     "AGENTFLOW_EXTENSION_MODULES",

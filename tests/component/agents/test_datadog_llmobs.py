@@ -6,7 +6,6 @@ from unittest.mock import AsyncMock, patch
 from pydantic import BaseModel
 import pytest
 
-from config.settings import DEFAULT_REFLECTION_LLM_MODEL
 from framework.agents.tool_executor import ToolExecutor
 from framework.cancellation import OperationCancelled
 from framework.context.tool_context import clear_context
@@ -922,7 +921,7 @@ class _CapabilityMixinHost:
         from framework.agents.agent import Agent
 
         self.name = "TestAgent"
-        self.config = SimpleNamespace(reflection_model=DEFAULT_REFLECTION_LLM_MODEL, reflection_criteria=None)
+        self.config = SimpleNamespace(reflection_model="openai/gpt-5.4-mini", reflection_criteria=None)
         self._registered_knowledge_bases: list[str] = []
         self.reflection_tool = _FakeCapabilityTool("reflection")
         self.tool_manager = _FakeCapabilityToolManager(
@@ -978,7 +977,7 @@ async def test_reflect_creates_task_llmobs_span():
     assert llmobs_calls[0][1]["name"] == "agent.reflect"
     assert llmobs_calls[0][1]["session_id"] == "conv-refl"
     tool_input = json.loads(host.reflection_tool.calls[0]["input"])
-    assert tool_input["reflection_model"] == DEFAULT_REFLECTION_LLM_MODEL
+    assert tool_input["reflection_model"] == "openai/gpt-5.4-mini"
     completed_annotations = [c for c in annotate_calls if c.get("tags", {}).get("status") == "completed"]
     assert completed_annotations, "Expected a completion annotation with status=completed"
     assert completed_annotations[0]["tags"]["capability"] == "reflection"

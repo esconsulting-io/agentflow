@@ -11,7 +11,6 @@ from typing import Any
 import redis.exceptions
 
 from config import settings
-from config.settings import DEFAULT_TOOL_LLM_MODEL
 from framework.citations.egress import expand_citation_arguments, expand_visible_citation_parts
 from framework.context.tool_context import get_tenant_id
 from framework.database.base import (
@@ -55,6 +54,8 @@ from framework.utils.datetime_utils import iso_or_none
 from framework.wiki.sleep_time_curator import run_sleep_time_wiki_curation
 
 logger = get_logger()
+
+MEMORY_REVIEW_MAX_TOKENS = 3000
 
 # Records one named maintenance outcome: ``outcome(name, level=..., scope_tag=..., **fields)``.
 MaintenanceOutcome = Callable[..., None]
@@ -770,22 +771,24 @@ async def _run_sleep_time_creation(
     """
     from framework.memory.memory_service import apply_memory_operations
     from framework.services.service_registry import ServiceRegistry
+    from framework.services.tenant_llm_service import resolve_task_model
 
     llm_service = ServiceRegistry.get("llm_service")
+    resolved = await resolve_task_model("memory review", require_json_schema=True)
     response = await llm_service.create_chat_completion(
         messages=[{"role": "user", "content": prompt}],
-        model=DEFAULT_TOOL_LLM_MODEL,
-        temperature=0.0,
+        model=resolved.model,
         stream=False,
         # Pin background reasoning explicitly: this helper must never inherit a
         # chat-path reasoning default, whose change would silently move its
         # cost and latency budget.
-        reasoning=background_reasoning_for_model(DEFAULT_TOOL_LLM_MODEL),
-        max_tokens=3000,
+        reasoning=background_reasoning_for_model(resolved.model),
+        max_tokens=MEMORY_REVIEW_MAX_TOKENS,
         response_format=_build_memory_operation_schema(current_memories, active_agent_id=active_agent_id),
         tenant_id=get_tenant_id(),
         context=maintenance_usage_context(agent_id=active_agent_id),
         _on_provider_dispatch=on_provider_dispatch,
+        _resolved_model=resolved,
     )
     on_provider_dispatch()
 
@@ -1064,7 +1067,8 @@ async def _review_memory(
 def _count_transcript_tokens(text: str) -> int:
     from framework.llm.litellm_service import _litellm_token_counter
 
-    count = _litellm_token_counter(model=DEFAULT_TOOL_LLM_MODEL, text=text)
+    # LiteLLM's default tokenizer (empty model id): the transcript budget is sized before the model is resolved.
+    count = _litellm_token_counter(model="", text=text)
     if count <= 0:
         raise RuntimeError("sleep-time transcript token counting is unavailable")
     return count

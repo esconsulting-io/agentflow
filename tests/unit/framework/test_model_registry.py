@@ -12,7 +12,6 @@ from typing import Any
 from pydantic import BaseModel, ValidationError
 import pytest
 
-from config.settings import DEFAULT_AGENT_LLM_MODEL, DEFAULT_TOOL_LLM_MODEL
 from framework.llm import model_catalog
 import framework.llm.model_registry as model_registry
 from framework.llm.model_registry import (
@@ -439,10 +438,10 @@ def test_current_gpt_56_models_use_live_first_party_rates_without_silent_tenant_
 
 
 def test_gpt_54_mini_aligned_to_litellm_catalog_272k_for_tool_defaults() -> None:
-    spec = get_model_spec(DEFAULT_TOOL_LLM_MODEL)
+    spec = get_model_spec("openai/gpt-5.4-mini")
 
     assert spec is not None
-    assert DEFAULT_TOOL_LLM_MODEL == "openai/gpt-5.4-mini"
+    assert "openai/gpt-5.4-mini" == "openai/gpt-5.4-mini"
     assert spec.context_window == 272_000
     assert spec.max_tokens == 128_000
     assert spec.reasoning.supported_efforts == ("none", "low", "medium", "high", "xhigh")
@@ -550,14 +549,14 @@ def test_openai_release_snapshot_aliases_are_lookup_only() -> None:
 
 
 def test_default_agent_model_is_supported() -> None:
-    assert is_supported_model(DEFAULT_AGENT_LLM_MODEL)
+    assert is_supported_model("openai/gpt-5.4")
 
 
 def test_static_catalog_remains_ready_without_dynamic_overlay() -> None:
     set_model_catalog_ready(False)
     try:
         assert get_agentflow_model_catalog_ids()
-        assert model_registry.is_model_catalog_candidate(DEFAULT_AGENT_LLM_MODEL) is True
+        assert model_registry.is_model_catalog_candidate("openai/gpt-5.4") is True
     finally:
         clear_spec_overrides()
 
@@ -576,8 +575,8 @@ def test_static_catalog_defaults_ready_in_a_fresh_process() -> None:
     assert fresh.is_model_catalog_ready() is True
     assert fresh.get_agentflow_model_catalog_ids()
     assert fresh.get_model_access_catalog_ids()
-    assert fresh.is_model_catalog_candidate(DEFAULT_AGENT_LLM_MODEL) is True
-    assert fresh.is_catalog_model(DEFAULT_AGENT_LLM_MODEL) is False
+    assert fresh.is_model_catalog_candidate("openai/gpt-5.4") is True
+    assert fresh.is_catalog_model("openai/gpt-5.4") is False
 
     # Clearing dynamic enrichment cannot erase the code-owned catalog.
     fresh.set_model_catalog_ready(True)
@@ -592,7 +591,7 @@ def test_static_catalog_is_the_runtime_candidate_registry() -> None:
         model for model in model_registry._CANONICAL_REGISTRY if model_registry.get_model_category(model) == "chat"
     ]
     assert set(model_registry.get_image_generation_model_ids()).isdisjoint(get_supported_model_ids())
-    assert get_model_spec(DEFAULT_AGENT_LLM_MODEL) == model_registry._CANONICAL_REGISTRY[DEFAULT_AGENT_LLM_MODEL]
+    assert get_model_spec("openai/gpt-5.4") == model_registry._CANONICAL_REGISTRY["openai/gpt-5.4"]
 
 
 def test_static_catalog_digest_and_pi_provenance_are_verifiable() -> None:
@@ -828,7 +827,7 @@ def test_static_catalog_fails_closed_for_missing_or_malformed_execution_metadata
     error: str,
 ) -> None:
     payload = json.loads(model_registry._CODE_CATALOG_PATH.read_text(encoding="utf-8"))
-    spec = payload["models"][DEFAULT_AGENT_LLM_MODEL]["spec"]
+    spec = payload["models"]["openai/gpt-5.4"]["spec"]
     mutation(spec)
     payload["content_sha256"] = sha256(
         json.dumps(payload["models"], sort_keys=True, separators=(",", ":")).encode()
@@ -842,7 +841,7 @@ def test_static_catalog_fails_closed_for_missing_or_malformed_execution_metadata
 
 def test_static_catalog_digest_changes_with_a_financial_fact(tmp_path: Path) -> None:
     payload = json.loads(model_registry._CODE_CATALOG_PATH.read_text(encoding="utf-8"))
-    payload["models"][DEFAULT_AGENT_LLM_MODEL]["spec"]["cost_per_1k_tokens"]["input"] = "999"
+    payload["models"]["openai/gpt-5.4"]["spec"]["cost_per_1k_tokens"]["input"] = "999"
     payload["content_sha256"] = sha256(
         json.dumps(payload["models"], sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
@@ -856,7 +855,7 @@ def test_static_catalog_digest_changes_with_a_financial_fact(tmp_path: Path) -> 
 
 def test_static_catalog_rejects_incomplete_required_pricing(tmp_path: Path) -> None:
     payload = json.loads(model_registry._CODE_CATALOG_PATH.read_text(encoding="utf-8"))
-    del payload["models"][DEFAULT_AGENT_LLM_MODEL]["spec"]["cost_per_1k_tokens"]["input"]
+    del payload["models"]["openai/gpt-5.4"]["spec"]["cost_per_1k_tokens"]["input"]
     payload["content_sha256"] = sha256(
         json.dumps(payload["models"], sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
@@ -1167,8 +1166,7 @@ def test_build_llm_config_validates_model_ids() -> None:
     with pytest.raises(ValueError, match="Unsupported llm_config.model 'null'"):
         build_llm_config({"model": "null"})
 
-    with pytest.raises(ValueError, match="llm_config.model is required"):
-        build_llm_config({"model": None})
+    assert build_llm_config({"model": None, "temperature": 0.7}) == {"temperature": 0.7}
 
 
 def test_build_llm_config_validates_max_tokens() -> None:
@@ -1325,8 +1323,7 @@ def test_apply_llm_config_update_enforces_partial_patch_contract() -> None:
 
     with pytest.raises(ValueError, match="unsupported keys"):
         apply_llm_config_update(existing, {"unknown": None})
-    with pytest.raises(ValueError, match="llm_config.model is required"):
-        apply_llm_config_update(existing, {"model": None})
+    assert "model" not in apply_llm_config_update(existing, {"model": None})
 
 
 def test_supported_model_id_type_alias_validates_and_advertises_enum() -> None:

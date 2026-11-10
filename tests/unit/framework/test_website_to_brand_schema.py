@@ -48,8 +48,16 @@ from framework.services.website_to_brand import (
     _format_search_context,
     suggest_brand_profile_from_url,
 )
+from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.fixture(autouse=True)
+def _tenant_model_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    use_tenant_model_policy(
+        monkeypatch, platform_model_policy(enabled={"openai/gpt-5.4-mini"}), tenant_id="test-tenant"
+    )
 
 
 _UNSUPPORTED_STRICT_KEYWORDS = ("pattern", "format", "default")
@@ -204,18 +212,15 @@ async def test_extract_profile_round_trips_richer_payload() -> None:
             "framework.services.website_to_brand.get_tenant_id",
             return_value="test-tenant",
         ),
-        patch("config.settings.DEFAULT_ENRICHMENT_LLM_MODEL", "test-enrichment-model"),
-        patch("config.settings.DEFAULT_ENRICHMENT_LLM_TEMPERATURE", 0.7),
-        patch("config.settings.DEFAULT_ENRICHMENT_MAX_TOKENS", 2048),
     ):
         mock_service_cls.return_value.create_chat_completion = AsyncMock(return_value=_fake_llm_response(payload))
         suggestion = await _extract_profile_with_llm("Acme is a company.", ["#81FBA5", "#0A0A0A", "#FF00AA"])
 
     assert isinstance(suggestion, BrandSuggestion)
     request_kwargs = mock_service_cls.return_value.create_chat_completion.await_args.kwargs
-    assert request_kwargs["model"] == "test-enrichment-model"
-    assert request_kwargs["temperature"] == 0.7
-    assert request_kwargs["max_tokens"] == 2048
+    assert request_kwargs["model"] == "openai/gpt-5.4-mini"
+    assert "temperature" not in request_kwargs
+    assert request_kwargs["max_tokens"] == 4096
     assert suggestion.company_name == "Acme"
     assert [c.role for c in suggestion.colors] == ["key", "base", "accent"]
     assert [c.hex for c in suggestion.colors] == ["#81FBA5", "#0A0A0A", "#FF00AA"]

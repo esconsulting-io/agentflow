@@ -251,7 +251,7 @@ async def test_sub_agent_entries_keep_the_keys_of_a_loaded_sub_agent(monkeypatch
     payloads = {entry.name: payload for entry, payload in await catalog.list_agent_catalog(_ReadyRegistry())}
 
     loaded = SubAgent(config=helper, llm_service=None).to_dict()
-    endpoint_keys = {"editable", "default_for_new_agent", "agents"}
+    endpoint_keys = {"editable", "default_for_new_agent", "agents", "resolved_llm_config"}
     for payload in payloads.values():
         assert set(payload) - {"parent_ids"} | endpoint_keys == set(AgentSummary.model_fields)
     assert payloads["custom_helper"]["role"] == "sub_agent"

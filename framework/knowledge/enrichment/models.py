@@ -10,8 +10,6 @@ from typing import Any
 
 from pydantic import BaseModel, Field, model_validator
 
-from config.settings import DEFAULT_ENRICHMENT_LLM_MODEL
-
 
 class EnrichmentType(str, Enum):
     """Types of enrichment operations."""
@@ -82,12 +80,12 @@ class EnrichmentSchema(BaseModel):
     fields: list[EnrichmentField] = Field(min_length=1, description="Fields to extract (must have at least one)")
 
     # LLM configuration
-    model: str = Field(
-        default_factory=lambda: DEFAULT_ENRICHMENT_LLM_MODEL,
-        description="LLM model to use for extraction (defaults to DEFAULT_ENRICHMENT_LLM_MODEL from settings)",
+    model: str | None = Field(
+        default=None,
+        description="LLM model for extraction; unset resolves through the tenant model waterfall",
     )
-    temperature: float = Field(
-        default=1.0, ge=0.0, le=2.0, description="LLM temperature (1.0 required for GPT-5 models)"
+    temperature: float | None = Field(
+        default=None, ge=0.0, le=2.0, description="LLM temperature; omitted from the request when unset"
     )
     max_tokens: int = Field(default=1024, ge=64, le=4096, description="Maximum tokens in LLM response")
 

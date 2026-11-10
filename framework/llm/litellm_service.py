@@ -5394,19 +5394,20 @@ _record_llm_usage_event = record_llm_usage_event
 def normalize_llm_parameters(model_name: str, **params: Any) -> dict[str, Any]:
     """Normalize LLM parameters based on model-specific requirements.
 
-    Currently only normalizes temperature via the model registry — kept as a
-    function so both the chat-completions and responses code paths (and tests
-    that patch it) share one entry point for future parameter coercions.
+    An unset temperature is omitted so the provider default applies; a set one
+    is fitted to the model's allowed range.
     """
     normalized = dict(params)
-    normalized["temperature"] = _dispatch_temperature(model_name, normalized.get("temperature"))
+    temperature = normalized.pop("temperature", None)
+    if temperature is not None:
+        normalized["temperature"] = _dispatch_temperature(model_name, temperature)
     return normalized
 
 
 _LOGGED_OUT_OF_RANGE_TEMPERATURES: set[tuple[str, float]] = set()
 
 
-def _dispatch_temperature(model_name: str, temperature: float | None) -> float:
+def _dispatch_temperature(model_name: str, temperature: float) -> float:
     """The temperature dispatched for ``model_name``, warning when a configured value is not honoured.
 
     A temperature outside the model's allowed range is replaced by the nearest
@@ -5415,7 +5416,7 @@ def _dispatch_temperature(model_name: str, temperature: float | None) -> float:
     counted on every call.
     """
     normalized = normalize_temperature_for_model(model_name, temperature)
-    if temperature is not None and normalized != temperature:
+    if normalized != temperature:
         spec = get_model_spec(model_name)
         allowed_range = [spec.min_temperature, spec.max_temperature] if spec is not None else None
         key = (model_name, float(temperature))
@@ -6104,7 +6105,6 @@ class LiteLLMService:
 
     def __init__(
         self,
-        default_model: str = "openai/gpt-5.4",
         retry_attempts: int = 3,
         enable_token_counting: bool = True,
         enable_cost_tracking: bool = True,
@@ -6115,14 +6115,12 @@ class LiteLLMService:
         Initialize LiteLLM service.
 
         Args:
-            default_model: Default model to use (e.g., "openai/gpt-5.4")
             retry_attempts: Number of retry attempts (LiteLLM handles retry logic internally)
             enable_token_counting: Enable token counting
             enable_cost_tracking: Enable cost tracking
             request_timeout: Request timeout in seconds
             enable_overhead_monitoring: Enable monitoring of LiteLLM processing overhead
         """
-        self.default_model = default_model
         self.request_timeout = request_timeout
 
         # Configure LiteLLM settings. modify_params is left at LiteLLM's
@@ -6205,7 +6203,7 @@ class LiteLLMService:
             except (ConnectionError, TimeoutError, ValueError, RuntimeError) as e:
                 logger.warning(f"Failed to enable LiteLLM request cache: {e}")
 
-        logger.info(f"LiteLLMService initialized with model: {default_model}")
+        logger.info("LiteLLMService initialized")
 
     def _wrap_stream_with_llm_slot(self, stream):
         """Release the LLM concurrency slot only after a provider stream is closed."""
@@ -7609,7 +7607,7 @@ class LiteLLMService:
         self,
         messages: list[dict],
         model: str,
-        temperature: float,
+        temperature: float | None = None,
         stream: bool = True,
         tools: list[dict] | None = None,
         tool_choice: str = "auto",
@@ -7651,13 +7649,11 @@ class LiteLLMService:
             tenant_id: Optional tenant identifier for API key lookup
         Maintains exact same interface as OpenAICompletionService for drop-in replacement.
         """
-        target_model = model or self.default_model
+        target_model = model
         effective_request_timeout = _resolve_request_timeout(self.request_timeout, request_timeout)
 
         if not target_model:
-            raise ValueError(
-                "Model must be specified either as parameter or as default_model in LiteLLMCompletionService"
-            )
+            raise ValueError("Model must be specified")
 
         if tenant_id is None:
             tenant_id = get_tenant_id()
@@ -9836,7 +9832,7 @@ class LiteLLMService:
         self,
         messages: list[dict],
         model: str,
-        temperature: float,
+        temperature: float | None = None,
         stream: bool = True,
         tools: list[dict] | None = None,
         tool_choice: str = "auto",
@@ -9885,7 +9881,7 @@ class LiteLLMService:
         reasoning intent. The same model capability resolver is applied before
         either the native Responses or chat-completions transport is selected.
         """
-        target_model = model or self.default_model
+        target_model = model
         effective_request_timeout = _resolve_request_timeout(self.request_timeout, request_timeout)
         if not target_model:
             raise ValueError("Model must be specified")
@@ -10153,7 +10149,7 @@ class LiteLLMService:
             spec = get_model_spec(target_model)
             supported_sampling_params = spec.supported_sampling_params if spec is not None else frozenset()
             has_variable_temperature = spec is None or spec.min_temperature != spec.max_temperature
-            if has_variable_temperature and "temperature" in supported_sampling_params:
+            if temperature is not None and has_variable_temperature and "temperature" in supported_sampling_params:
                 params["temperature"] = temperature
 
             effective_sampling_params = {
@@ -11161,7 +11157,7 @@ class LiteLLMService:
         self,
         message_sets: list[list[dict]],
         model: str,
-        temperature: float,
+        temperature: float | None = None,
         max_concurrent: int = 10,
         stream: bool = False,
         tools: list[dict] | None = None,

@@ -70,12 +70,30 @@ async def test_helper_uses_its_exact_admin_assignment() -> None:
     assert resolved.model == "anthropic/claude-haiku-4-5-20251001"
 
 
-def test_helper_is_off_instead_of_falling_back_when_its_assignment_is_unavailable() -> None:
+def test_unavailable_helper_assignment_continues_down_the_model_waterfall() -> None:
     helper_models = {
         "autocomplete": "openai/gpt-5.4-mini",
         "conversation_title": "openai/gpt-5.4-mini",
         "follow_up_suggestions": None,
         "welcome_intro": "anthropic/claude-haiku-4-5-20251001",
+    }
+
+    resolved = TenantLLMService.helper_model_for_policy(
+        _policy("openai/gpt-5.4-mini"),
+        helper_models,
+        AgentFlowLLMHelper.WELCOME_INTRO,
+    )
+
+    assert resolved is not None
+    assert resolved.model == "openai/gpt-5.4-mini"
+
+
+def test_null_helper_assignment_turns_the_helper_off() -> None:
+    helper_models = {
+        "autocomplete": "openai/gpt-5.4-mini",
+        "conversation_title": "openai/gpt-5.4-mini",
+        "follow_up_suggestions": None,
+        "welcome_intro": None,
     }
 
     resolved = TenantLLMService.helper_model_for_policy(
@@ -91,7 +109,7 @@ async def test_persisted_helper_assignment_survives_catalog_availability_drift()
     """A stored assignment whose model left the live catalog must not fail the
     tenant policy read.
 
-    Availability drift turns that helper off at resolution (the tests above);
+    Availability drift moves that helper down the model waterfall at resolution (the tests above);
     it must never take the tenant down. Re-validating persisted rows against
     the moving catalog is exactly what failed every tenant bootstrap when the
     dev OpenAI inventory stopped listing the stored autocomplete model.
@@ -105,7 +123,7 @@ async def test_persisted_helper_assignment_survives_catalog_availability_drift()
         "welcome_intro": None,
         "conversation_topics": None,
     }
-    row = ("platform", [], [], [], ["bedrock/amazon.titan-embed-text-v2:0"], drifted, None, None, None)
+    row = ("platform", [], [], [], ["bedrock/amazon.titan-embed-text-v2:0"], drifted, None, None, None, None)
     session = SimpleNamespace(execute=AsyncMock(return_value=SimpleNamespace(all=lambda: [row])))
 
     @asynccontextmanager
@@ -119,7 +137,7 @@ async def test_persisted_helper_assignment_survives_catalog_availability_drift()
     service = TenantLLMService()
     service._database_for_tenant = database_for_tenant
 
-    _, _, helper_models, _, _ = await service._load_model_policy_inputs("tenant-a")
+    _, _, helper_models, _, _, _ = await service._load_model_policy_inputs("tenant-a")
 
     assert helper_models["autocomplete"] == "openai/model-retired-upstream"
     # The write boundary keeps rejecting what the catalog does not carry.

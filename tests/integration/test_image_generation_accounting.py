@@ -12,7 +12,7 @@ from PIL import Image
 import pytest
 import sqlalchemy as sa
 
-from config.settings import DEFAULT_AGENT_LLM_CONFIG, settings
+from config.settings import settings
 from framework.budget import funder_runtime
 from framework.observability.usage_context import LLMUsageContext
 from framework.services import image_generation_service as images
@@ -211,8 +211,8 @@ async def test_image_tool_uses_tenant_default_or_available_provider(processing_t
     from framework.services.tenant_llm_service import TenantLLMService
 
     service = TenantLLMService()
-    # Active agents keep the default chat model selected, so the availability edits must retain it.
-    agent_model = DEFAULT_AGENT_LLM_CONFIG["model"]
+    # A chat model stays enabled alongside the image models.
+    agent_model = "openai/gpt-5.4"
     keys = {"google": "google-test-only"}
     monkeypatch.setattr(service, "_get_platform_api_key", AsyncMock(side_effect=lambda provider: keys.get(provider)))
     monkeypatch.setattr(images, "get_tenant_llm_service", lambda: service)

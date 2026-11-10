@@ -12,7 +12,6 @@ from typing import Annotated, Any, Literal, Self, TypeAlias
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, StrictBool, field_validator, model_validator
 
 from config.settings import (
-    DEFAULT_AGENT_LLM_CONFIG,
     DEFAULT_ENABLE_REFLECTION,
     DEFAULT_MAX_REFLECTION_ATTEMPTS,
     DEFAULT_MAX_TURNS,
@@ -24,7 +23,6 @@ from framework.knowledge.retrieval_mode import RetrievalMode
 from framework.llm.model_registry import (
     JsonSchemaModelId,
     build_llm_config,
-    validate_top_p_capability,
 )
 from framework.models.core_models import BaseAgentInfo
 from framework.models.kb_retrieval_options import KBRetrievalOptions
@@ -122,7 +120,8 @@ class AgentConfig(BaseAgentInfo):
     metadata: dict[str, Any] | None = None
 
     # Agent configuration fields
-    llm_config: dict[str, Any] = Field(default_factory=lambda: DEFAULT_AGENT_LLM_CONFIG.copy())
+    # Absent keys are unset: no model means the tenant model waterfall picks one per run.
+    llm_config: dict[str, Any] = Field(default_factory=dict)
     _explicit_llm_config_keys: frozenset[str] = PrivateAttr(default_factory=frozenset)
     memory_policy: MemoryPolicy = Field(default_factory=MemoryPolicy)
     retrieval_mode: RetrievalMode = "both"
@@ -181,14 +180,13 @@ class AgentConfig(BaseAgentInfo):
         # Authoring and dispatch enforce model compatibility.
         validated = build_llm_config(value, check_response_format_model=False)
         if validated.get("top_p") is not None and "model" not in validated:
-            validate_top_p_capability(DEFAULT_AGENT_LLM_CONFIG.get("model"), field_name="llm_config")
+            raise ValueError("llm_config.top_p requires llm_config.model")
         return validated
 
     def model_post_init(self, _context: Any) -> None:
         explicitly_set_fields = set(self.model_fields_set)
         if "llm_config" in explicitly_set_fields:
             self._explicit_llm_config_keys = frozenset(self.llm_config)
-        self.llm_config = {**DEFAULT_AGENT_LLM_CONFIG, **self.llm_config}
         self.voice = normalize_voice(self.voice)
         self.style = normalize_style(self.style)
         self.verbosity = normalize_verbosity(self.verbosity)

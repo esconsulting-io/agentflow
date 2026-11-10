@@ -1360,7 +1360,9 @@ def _resolve_checkpoint_window(
         checkpoint = MemoryCheckpoint.model_validate(raw)
         if not checkpoint.summary_text or checkpoint.covered_until_seq <= 0:
             return None, None
-        if not is_memory_checkpoint_compatible(checkpoint, keep_messages=agent.config.keep_messages):
+        if not is_memory_checkpoint_compatible(
+            checkpoint, keep_messages=agent.config.keep_messages, summary_model=None
+        ):
             return None, None
 
         return checkpoint.covered_until_seq, checkpoint.summary_text

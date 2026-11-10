@@ -40,9 +40,16 @@ from tests.fixtures.nonpersistent_agent import nonpersistent_agent_admission
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.root_turn import patch_root_turn_ownership
 from tests.fixtures.settings import user_settings_fixture
+from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 
 # Mark all tests in this module as API tests
 pytestmark = [pytest.mark.api, pytest.mark.sub_agents, pytest.mark.streaming]
+
+
+@pytest.fixture(autouse=True)
+def _tenant_model_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    use_tenant_model_policy(monkeypatch, platform_model_policy(enabled={"openai/gpt-5.4", "openai/gpt-5.4-mini"}))
+
 
 TEST_ATTACHMENT_ID = "11111111-1111-4111-8111-111111111111"
 TEST_IMAGE_ATTACHMENT_ID = "22222222-2222-4222-8222-222222222222"

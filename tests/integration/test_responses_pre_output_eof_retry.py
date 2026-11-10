@@ -193,7 +193,7 @@ async def _run_agent(*, processing_tenant: str, funded_processing_tenant, monkey
 
     agent = Agent(
         name="ResponsesEOFAgent",
-        llm_service=LiteLLMService(default_model=MODEL, enable_overhead_monitoring=False),
+        llm_service=LiteLLMService(enable_overhead_monitoring=False),
         llm_config={"model": MODEL},
         enable_reflection=False,
         max_turns=3,

@@ -64,7 +64,6 @@ class _FakeLLMService:
         *,
         messages,
         model,  # noqa: ARG002
-        temperature,  # noqa: ARG002
         stream,  # noqa: ARG002
         max_tokens,  # noqa: ARG002
         reasoning=None,  # noqa: ARG002

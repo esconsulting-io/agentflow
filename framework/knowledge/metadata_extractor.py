@@ -174,20 +174,21 @@ class MetadataExtractor:
                 "Document content (truncated if long):\n" + content[:4000]
             )
 
-            from config.settings import DEFAULT_ENRICHMENT_LLM_MODEL, DEFAULT_ENRICHMENT_LLM_TEMPERATURE
+            from framework.services.tenant_llm_service import resolve_task_model
 
+            resolved = await resolve_task_model("document metadata extraction", require_json_schema=True)
             completion = await llm_service.create_chat_completion(
                 messages=[{"role": "user", "content": prompt}],
-                model=DEFAULT_ENRICHMENT_LLM_MODEL,
-                temperature=DEFAULT_ENRICHMENT_LLM_TEMPERATURE,
+                model=resolved.model,
                 stream=False,
                 # Pin background reasoning explicitly: this helper must never inherit a
                 # chat-path reasoning default, whose change would silently move its
                 # cost and latency budget.
-                reasoning=background_reasoning_for_model(DEFAULT_ENRICHMENT_LLM_MODEL),
+                reasoning=background_reasoning_for_model(resolved.model),
                 response_format=_METADATA_ENRICHMENT_SCHEMA,
                 tenant_id=get_tenant_id(),
                 context=LLMUsageContext(agent_name=SYSTEM_USAGE_AGENT_NAME),
+                _resolved_model=resolved,
             )
 
             if completion and getattr(completion, "choices", None):

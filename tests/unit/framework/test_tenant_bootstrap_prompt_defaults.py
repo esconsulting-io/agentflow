@@ -299,11 +299,7 @@ async def test_upsert_system_agents_uses_lightweight_name_lookup_before_reconcil
     assert fake_db.lookup_session.select_params == [{"name": "ArtifactAuthorAgent"}]
     assert len(fake_db.upserts) == 1
     assert fake_db.upserts[0]["agent_id"] == "5b1f3a7c-9d2e-4e62-9a31-7f7b9d4a1c20"
-    assert fake_db.upserts[0]["llm_config"] == {
-        "model": "openai/gpt-5.4",
-        "temperature": 1.0,
-        "max_tokens": 16384,
-    }
+    assert fake_db.upserts[0]["llm_config"] == {}
     assert fake_db.upserts[0]["enable_reflection"] is True
     assert fake_db.upserts[0]["retrieval_mode"] == "tool_calls"
     assert fake_db.upserts[0]["max_reflection_attempts"] == 4

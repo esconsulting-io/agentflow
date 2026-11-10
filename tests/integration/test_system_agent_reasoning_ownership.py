@@ -10,7 +10,6 @@ from __future__ import annotations
 import pytest
 import sqlalchemy as sa
 
-from config.settings import DEFAULT_AGENT_LLM_CONFIG
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.agents.shared_registry import set_agent_registry
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
@@ -66,8 +65,8 @@ async def test_admin_reasoning_on_system_agents_survives_bootstrap(processing_te
 
     main_config = (await _agent("MainAgent")).llm_config
     assert main_config["reasoning"] == MEDIUM
-    assert main_config["model"] == DEFAULT_AGENT_LLM_CONFIG["model"]
-    assert main_config["temperature"] == DEFAULT_AGENT_LLM_CONFIG["temperature"]
+    assert "model" not in main_config
+    assert "temperature" not in main_config
     assert (await _agent("ResearchAgent")).llm_config["reasoning"] == {"mode": "disabled"}
 
     await SubAgentService.update_agent(main.id, {"llm_config": {"reasoning": None}})

@@ -123,7 +123,6 @@ async def classify_one(
             service.create_chat_completion(
                 messages=messages,
                 model=model.model,
-                temperature=0.0,
                 stream=False,
                 response_format=schema,
                 max_tokens=MAX_OUTPUT_TOKENS,

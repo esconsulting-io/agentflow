@@ -9,6 +9,7 @@ clusters.
 """
 
 import types
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -17,6 +18,16 @@ from framework.agents.message_seq import SEQ_KEY
 from framework.services.conversation_service import ConversationService
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.fixture(autouse=True)
+def _summary_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    """History summaries resolve their model through the tenant waterfall; these tests pin its result."""
+    monkeypatch.setattr(
+        ConversationMemoryManager,
+        "_resolve_summary_model",
+        staticmethod(AsyncMock(return_value="openai/gpt-5.4")),
+    )
 
 
 class _FakeLLMService:
@@ -28,7 +39,6 @@ class _FakeLLMService:
         *,
         messages,
         model,  # noqa: ARG002
-        temperature,  # noqa: ARG002
         stream,  # noqa: ARG002
         max_tokens,  # noqa: ARG002
         reasoning=None,  # noqa: ARG002

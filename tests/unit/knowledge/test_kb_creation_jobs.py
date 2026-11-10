@@ -17,8 +17,14 @@ from framework.knowledge import creation, creation_runtime
 from framework.plugins.contracts import ScopeRef
 from framework.services import ServiceRegistry
 from tests.fixtures.batch_jobs import make_batch_job_ownership
+from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast, pytest.mark.asyncio]
+
+
+@pytest.fixture(autouse=True)
+def _tenant_model_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    use_tenant_model_policy(monkeypatch, platform_model_policy(enabled={"openai/gpt-5.4-mini"}), tenant_id="tenant-a")
 
 
 class _KB:

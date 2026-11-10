@@ -122,7 +122,6 @@ class FailureReportSummarizer:
     async def summarize_scenario(self, report: ScenarioReport) -> ScenarioReport:
         response = await self._client.create_chat_completion(
             model=self.model,
-            temperature=0.2,
             response_format={"type": "json_object"},
             messages=[
                 {"role": "system", "content": SCENARIO_SYSTEM_PROMPT},
@@ -178,7 +177,6 @@ class FailureReportSummarizer:
     ) -> ExecutiveSummary:
         response = await self._client.create_chat_completion(
             model=self.model,
-            temperature=0.3,
             response_format={"type": "json_object"},
             messages=[
                 {"role": "system", "content": EXECUTIVE_SYSTEM_PROMPT},

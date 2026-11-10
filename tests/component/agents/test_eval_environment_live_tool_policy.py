@@ -21,9 +21,17 @@ from framework.execution.runtime_context import RuntimeContext
 from framework.models.enums import MessageRole
 from framework.models.executable import Event, ExecutionContext
 from framework.tools.tool import Tool
+from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 from tests.unit.framework.eval_environment_test_support import install_in_memory_eval_environment_dispatcher
 
 pytestmark = [pytest.mark.core, pytest.mark.mock_only]
+
+
+@pytest.fixture(autouse=True)
+def _tenant_model_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    use_tenant_model_policy(
+        monkeypatch, platform_model_policy(enabled={"openai/gpt-5.4", "openai/gpt-5.4-mini"}), tenant_id="tenant-a"
+    )
 
 
 class _RecordingSubAgent(SubAgent):
@@ -54,7 +62,9 @@ def _parent_agent(live_calls: list[str]) -> Agent:
     async def get_record(object_type: str, record_id: str) -> dict[str, Any]:
         raise AssertionError("a mocked tool must not execute live")
 
-    parent = Agent(name="EvalParent", description="Parent agent for eval policy tests")
+    parent = Agent(
+        name="EvalParent", description="Parent agent for eval policy tests", llm_config={"model": "openai/gpt-5.4"}
+    )
     for func in (update_contact_account, search_current_conversation, get_record):
         parent.register_tool(
             Tool(name=func.__name__, description=func.__name__, func=func, strict_runtime_contract=True)

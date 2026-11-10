@@ -10,6 +10,7 @@ import pytest
 
 from framework.knowledge import query_media as query_media_module
 from framework.knowledge.query_media import build_retrieval_query_text
+from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 
 pytestmark = [pytest.mark.unit, pytest.mark.smoke]
 
@@ -45,6 +46,11 @@ class _RecordingAnalyzer:
 
 
 @pytest.fixture(autouse=True)
+def _tenant_model_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    use_tenant_model_policy(monkeypatch, platform_model_policy(enabled={"openai/gpt-5.4"}), tenant_id="tenant-a")
+
+
+@pytest.fixture(autouse=True)
 def _reset_recorder():
     _RecordingAnalyzer.instances = []
     yield
@@ -61,7 +67,8 @@ def _install_analyzer(monkeypatch, caption="a bar chart of Q3 revenue by region"
 
 def _force_vision_supported(monkeypatch, supported: bool):
     monkeypatch.setattr(query_media_module, "supports_vision", lambda _model: supported)
-    monkeypatch.setattr(query_media_module, "DEFAULT_VISION_MODEL", "openai/vision-model")
+    if not supported:
+        use_tenant_model_policy(monkeypatch, platform_model_policy(enabled=set()), tenant_id="tenant-a")
 
 
 async def test_text_only_query_passes_through_without_vision_call(monkeypatch):
@@ -127,19 +134,14 @@ async def test_caption_count_is_capped(monkeypatch):
     assert len(captioned) == 2
 
 
-async def test_caption_model_falls_back_to_default_when_request_model_lacks_vision(monkeypatch):
+async def test_caption_model_uses_tenant_vision_model_when_request_model_lacks_vision(monkeypatch):
     _install_analyzer(monkeypatch)
-    # Request model is not vision-capable, but the default vision model is.
-    monkeypatch.setattr(
-        query_media_module,
-        "supports_vision",
-        lambda model: model == "openai/default-vision",
-    )
-    monkeypatch.setattr(query_media_module, "DEFAULT_VISION_MODEL", "openai/default-vision")
+    # The request model is not vision-capable; the tenant waterfall supplies one that is.
+    monkeypatch.setattr(query_media_module, "supports_vision", lambda model: model == "openai/gpt-5.4")
 
     result = await build_retrieval_query_text("x", [_image_content()], model="text-only-model")
 
-    assert _RecordingAnalyzer.instances[0].calls[0]["model"] == "openai/default-vision"
+    assert _RecordingAnalyzer.instances[0].calls[0]["model"] == "openai/gpt-5.4"
     assert "[image:" in result
 
 

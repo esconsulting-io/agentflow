@@ -4,7 +4,6 @@ import uuid
 import litellm
 import pytest
 
-from config.settings import DEFAULT_AGENT_LLM_MODEL
 from framework.attachments.policy import MAX_ATTACHMENT_CONTEXT_TOKENS
 from framework.prompts.context_aggregation import (
     build_llm_input_with_context_tags,
@@ -40,7 +39,7 @@ def test_pack_document_serialized_tag_stays_within_per_file_token_cap(source_tex
 
     match = re.search(r"<attached_document\b.*?</attached_document>", packed.llm_input, re.DOTALL)
     assert match is not None
-    assert litellm.token_counter(model=DEFAULT_AGENT_LLM_MODEL, text=match.group(0)) <= MAX_ATTACHMENT_CONTEXT_TOKENS
+    assert litellm.token_counter(model="openai/gpt-5.4", text=match.group(0)) <= MAX_ATTACHMENT_CONTEXT_TOKENS
     assert f'id="{file_id}"' in match.group(0)
     assert "read_attachment" in match.group(0)
 

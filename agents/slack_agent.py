@@ -1,4 +1,4 @@
-from config.settings import DEFAULT_AGENT_LLM_CONFIG, MAIN_AGENT_NAME
+from config.settings import MAIN_AGENT_NAME
 from framework.agents.sub_agent import SubAgent
 from framework.artifacts import ProgressPhrase
 from framework.decorators import sub_agent
@@ -43,7 +43,6 @@ static_block(
         "addressed to the user; and posting, editing, deleting or reacting as the user. Handle a single Slack "
         "search, read or send directly."
     ),
-    llm_config=DEFAULT_AGENT_LLM_CONFIG,
     enable_reflection=False,
     icon="slack-agent",
     icon_type="heroicon",

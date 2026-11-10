@@ -9,7 +9,6 @@ from typing import Any
 
 import litellm
 
-from config.settings import DEFAULT_GUARDRAIL_LLM_TEMPERATURE
 from framework.extensions.budget_context import resolve_budget_primary_context
 from framework.guardrails.constants import (
     GUARDRAIL_POLICY_NATIVE_MAX_TOKENS,
@@ -105,7 +104,7 @@ async def probe_guardrail_model(*, guardrail_id: str, model: str, tenant: str, p
                 content_stage=definition.stage,
                 user_text=_PROBE_USER_TEXT,
             )
-            temperature = DEFAULT_GUARDRAIL_LLM_TEMPERATURE
+            temperature = None
             max_tokens = STRUCTURED_GUARDRAIL_MAX_TOKENS
 
         provider_kwargs = dict(params)

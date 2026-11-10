@@ -59,12 +59,18 @@ def validate_guardrail_evaluator_settings(
     policy: str | None,
     model: str | None,
     deterministic_evaluator: DeterministicGuardrailEvaluator | None,
+    model_required: bool,
 ) -> None:
-    """Require LLM guardrails to carry a policy and model, and deterministic ones an evaluator and neither."""
+    """Require LLM guardrails to carry a policy (and, when ``model_required``, a model).
+
+    A definition may leave its model unset; the tenant model waterfall picks it at
+    catalog convergence. A runtime guardrail always carries one. Deterministic
+    guardrails require an evaluator and neither policy nor model.
+    """
     if evaluator_type == "llm":
         if not policy:
             raise ValueError(f"LLM guardrail {slug!r} requires a policy")
-        if not model:
+        if model_required and not model:
             raise ValueError(f"LLM guardrail {slug!r} requires a model")
         if deterministic_evaluator is not None:
             raise ValueError(f"LLM guardrail {slug!r} cannot declare a deterministic evaluator")
@@ -159,6 +165,7 @@ class GuardrailDefinition:
             policy=self.default_policy,
             model=self.default_model,
             deterministic_evaluator=self.deterministic_evaluator,
+            model_required=False,
         )
         _validate_config_schema(self.slug, self.config_schema)
 

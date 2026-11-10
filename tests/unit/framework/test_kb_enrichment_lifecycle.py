@@ -28,6 +28,12 @@ from framework.knowledge.knowledge_base import (
 )
 from framework.knowledge.metadata_extractor import DocumentMetadata, MetadataExtractor
 from framework.plugins.contracts import ScopeRef
+from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
+
+
+@pytest.fixture(autouse=True)
+def _tenant_model_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    use_tenant_model_policy(monkeypatch, platform_model_policy(enabled={"openai/gpt-5.4-mini"}), tenant_id="tenant-a")
 
 
 def _make_extractor_with_basic_metadata(monkeypatch: pytest.MonkeyPatch) -> MetadataExtractor:

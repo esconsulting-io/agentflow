@@ -67,7 +67,7 @@ async def test_model_request_projects_display_markers_without_mutating_transcrip
     ]
     original = deepcopy(messages)
     service = _RecordingLLMService(responses=["ok"])
-    agent = Agent(name="ArtifactHistoryAgent", llm_service=service)
+    agent = Agent(name="ArtifactHistoryAgent", llm_service=service, llm_config={"model": "openai/gpt-5.4"})
     context = ExecutionContext(call_id="call_history", root_call_id="call_history")
     async for _ in agent.chat(
         messages=messages, context=context, system_messages=[{"role": "system", "content": "Agent instructions."}]
@@ -125,14 +125,14 @@ async def test_per_call_max_tokens_overrides_agent_config():
 
 
 @pytest.mark.asyncio
-async def test_agent_without_llm_config_uses_default_max_tokens():
+async def test_agent_without_max_tokens_leaves_the_output_budget_to_the_llm_service():
     service = _RecordingLLMService(responses=["ok"])
-    agent = Agent(name="DefaultAgent", llm_service=service)
+    agent = Agent(name="DefaultAgent", llm_service=service, llm_config={"model": "openai/gpt-5.4"})
 
-    assert agent.config.llm_config["max_tokens"] == 16384
+    assert "max_tokens" not in agent.config.llm_config
     await _run_chat(agent)
 
-    assert service.create_response_calls[0]["max_tokens"] == 16384
+    assert service.create_response_calls[0]["max_tokens"] is None
 
 
 @pytest.mark.asyncio
@@ -212,7 +212,7 @@ async def test_run_response_format_overrides_agent_response_format():
 async def test_response_format_bypasses_artifact_markup_processing(monkeypatch):
     content = '{"answer":"<artifact ref=\\"art_1\\" />"}'
     service = _RecordingLLMService(responses=[content])
-    agent = Agent(name="StructuredAgent", llm_service=service)
+    agent = Agent(name="StructuredAgent", llm_service=service, llm_config={"model": "openai/gpt-5.4"})
     context = ExecutionContext(
         call_id="call_1",
         root_call_id="call_1",
@@ -376,7 +376,7 @@ async def test_sub_agent_as_conversation_root_gets_agent_execution_role():
 @pytest.mark.asyncio
 async def test_default_agent_request_omits_optional_sampling_overrides():
     service = _RecordingLLMService(responses=["ok"])
-    agent = Agent(name="DefaultAgent", llm_service=service)
+    agent = Agent(name="DefaultAgent", llm_service=service, llm_config={"model": "openai/gpt-5.4"})
 
     await _run_chat(agent)
 
@@ -447,7 +447,7 @@ async def test_per_call_generation_knobs_override_agent_config():
 @pytest.mark.asyncio
 async def test_tool_choice_uses_provider_facing_tool_name_for_aliased_tools():
     service = _RecordingLLMService(responses=["ok"])
-    agent = Agent(name="ToolChoiceAgent", llm_service=service)
+    agent = Agent(name="ToolChoiceAgent", llm_service=service, llm_config={"model": "openai/gpt-5.4"})
     agent.register_tool(
         Tool(
             name="weather lookup",
@@ -500,7 +500,11 @@ async def test_pre_resolved_tenant_model_reaches_llm_request():
 
 @pytest.mark.asyncio
 async def test_forced_tool_choice_is_consumed_after_first_turn(monkeypatch):
-    agent = Agent(name="ToolChoiceAgent", llm_service=_RecordingLLMService(responses=["ok"]))
+    agent = Agent(
+        name="ToolChoiceAgent",
+        llm_service=_RecordingLLMService(responses=["ok"]),
+        llm_config={"model": "openai/gpt-5.4"},
+    )
     calls: list[dict] = []
 
     async def fake_process_chat_turn(_context: ExecutionContext, **kwargs):

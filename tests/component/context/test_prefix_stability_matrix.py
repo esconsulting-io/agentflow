@@ -106,9 +106,17 @@ from framework.prompts.context_aggregation import TURN_INPUT_ENRICHMENT_KEY, bui
 from framework.prompts.runtime_block_names import GOAL_MODE_PROMPT_BLOCK_NAME
 from framework.services.system_events import SystemEventKind, build_system_event
 from framework.tools.result_serialization import tool_result_to_json_string
+from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 from tests.utils.cache_attribution import digest_body, first_divergence
 
 pytestmark = [pytest.mark.component, pytest.mark.regression]
+
+
+@pytest.fixture(autouse=True)
+def _tenant_model_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    use_tenant_model_policy(
+        monkeypatch, platform_model_policy(enabled={"openai/gpt-5.4", "openai/gpt-5.4-mini"}), tenant_id="tenant-a"
+    )
 
 
 # ---------------------------------------------------------------------------

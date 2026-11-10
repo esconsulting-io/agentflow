@@ -22,9 +22,17 @@ from framework.agents.agent import Agent
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.prompts.system_context import wrap_turn_context
 from framework.tools.tool import Tool
+from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 from tests.utils.mock_services import MockLLMService
 
 pytestmark = [pytest.mark.component, pytest.mark.regression]
+
+
+@pytest.fixture(autouse=True)
+def _tenant_model_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    use_tenant_model_policy(
+        monkeypatch, platform_model_policy(enabled={"openai/gpt-5.4", "openai/gpt-5.4-mini"}), tenant_id="tenant-a"
+    )
 
 
 def _direct_context(agent: Agent) -> RuntimeContext:
@@ -44,7 +52,9 @@ def _datetime_blocks(call: dict[str, Any]) -> list[str]:
 
 
 def _new_agent(name: str, llm_service: MockLLMService) -> Agent:
-    return Agent(name=name, llm_service=llm_service, enable_reflection=False, max_turns=1)
+    return Agent(
+        name=name, llm_service=llm_service, enable_reflection=False, max_turns=1, llm_config={"model": "openai/gpt-5.4"}
+    )
 
 
 @pytest.mark.asyncio
@@ -117,6 +127,7 @@ async def test_anchor_is_pinned_for_the_whole_run_across_a_tool_round_trip() -> 
         llm_service=llm_service,
         enable_reflection=False,
         max_turns=2,
+        llm_config={"model": "openai/gpt-5.4"},
     )
     agent.register_tool(Tool(name="echo_value", description="Echo a value", func=lambda value: value))
 

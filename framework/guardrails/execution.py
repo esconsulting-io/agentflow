@@ -68,6 +68,7 @@ class GuardrailRuntime:
             policy=self.policy,
             model=self.model,
             deterministic_evaluator=self.deterministic_evaluator,
+            model_required=True,
         )
 
 

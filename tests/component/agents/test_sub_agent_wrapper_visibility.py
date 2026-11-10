@@ -7,6 +7,7 @@ from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor
 from framework.models.executable import Event, EventType, ExecutionContext
 from framework.utils.kwargs_utils import build_call_id
+from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 
 # Mark all tests in this module
 pytestmark = [
@@ -17,9 +18,16 @@ pytestmark = [
 ]
 
 
+@pytest.fixture(autouse=True)
+def _tenant_model_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    use_tenant_model_policy(
+        monkeypatch, platform_model_policy(enabled={"openai/gpt-5.4", "openai/gpt-5.4-mini"}), tenant_id="tenant-a"
+    )
+
+
 class TextStreamingSubAgent(SubAgent):
     def __init__(self, name: str = "TextStreamer"):
-        super().__init__(name=name, description="Streams text and ends")
+        super().__init__(name=name, description="Streams text and ends", llm_config={"model": "openai/gpt-5.4"})
 
     async def _do(self, _input: str, context: ExecutionContext, **_kwargs):  # type: ignore[override]
         # Sub-agent emits its own deltas; verbose=True forwards them on the
@@ -43,7 +51,7 @@ class TextStreamingSubAgent(SubAgent):
 
 @pytest.mark.asyncio
 async def test_sub_agent_wrapper_emits_single_end_and_no_nested_container():
-    master = Agent(name="Master", description="Master for tests")
+    master = Agent(name="Master", description="Master for tests", llm_config={"model": "openai/gpt-5.4"})
     sub = TextStreamingSubAgent(name="MySub")
     master.register_sub_agent(sub)
 
@@ -94,7 +102,7 @@ async def test_sub_agent_wrapper_emits_single_end_and_no_nested_container():
 
 @pytest.mark.asyncio
 async def test_sub_agent_wrapper_emits_deltas_on_wrapper_when_verbose_true():
-    master = Agent(name="Master", description="Master for tests")
+    master = Agent(name="Master", description="Master for tests", llm_config={"model": "openai/gpt-5.4"})
     sub = TextStreamingSubAgent(name="MySub")
     master.register_sub_agent(sub)
 

@@ -108,8 +108,8 @@ def llm_service(monkeypatch) -> _RecordingLLMService:
     snapshot = dict(ServiceRegistry._services)
     ServiceRegistry.register("llm_service", service)
 
-    async def _passthrough_model(*, tenant_id, model, requested_model, principal=None):  # noqa: ARG001
-        return model
+    async def _passthrough_model(*, model, **_kwargs):
+        return model or "openai/gpt-5.4"
 
     monkeypatch.setattr(llm_endpoint, "_resolve_request_model", _passthrough_model)
     _stub_helper_model_resolver(monkeypatch)
@@ -124,8 +124,8 @@ def failing_llm_service(monkeypatch) -> _RecordingLLMService:
     snapshot = dict(ServiceRegistry._services)
     ServiceRegistry.register("llm_service", service)
 
-    async def _passthrough_model(*, tenant_id, model, requested_model, principal=None):  # noqa: ARG001
-        return model
+    async def _passthrough_model(*, model, **_kwargs):
+        return model or "openai/gpt-5.4"
 
     monkeypatch.setattr(llm_endpoint, "_resolve_request_model", _passthrough_model)
     _stub_helper_model_resolver(monkeypatch)
@@ -511,8 +511,8 @@ async def test_chat_capability_errors_are_client_errors_not_generic_500(
     snapshot = dict(ServiceRegistry._services)
     ServiceRegistry.register("llm_service", service)
 
-    async def _passthrough_model(*, tenant_id, model, requested_model, principal=None):  # noqa: ARG001
-        return model
+    async def _passthrough_model(*, model, **_kwargs):
+        return model or "openai/gpt-5.4"
 
     monkeypatch.setattr(llm_endpoint, "_resolve_request_model", _passthrough_model)
     _stub_helper_model_resolver(monkeypatch)

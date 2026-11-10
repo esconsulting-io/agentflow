@@ -34,10 +34,16 @@ from framework.tools.tool import (
 )
 from framework.tools.tool_manager import ToolManager
 from tests.conftest import create_unique_tool_copy
+from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 from tests.utils.agent_dispatch import execute_agent_tool
 
 # Mark all tests in this module as unit tests
 pytestmark = [pytest.mark.unit, pytest.mark.smoke]
+
+
+@pytest.fixture(autouse=True)
+def _tenant_model_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    use_tenant_model_policy(monkeypatch, platform_model_policy(enabled={"openai/gpt-5.4-mini"}), tenant_id="tenant-a")
 
 
 def _remove_registered_tool(tool_name: str) -> None:

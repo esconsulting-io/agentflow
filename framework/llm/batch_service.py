@@ -63,7 +63,7 @@ class BatchLLMService:
         items: list[Any],
         build_messages: Callable[[Any], list[dict]],
         model: str,
-        temperature: float = 0.7,
+        temperature: float | None = None,
         max_tokens: int | None = None,
         response_format: dict | None = None,
         reasoning: ReasoningConfig | None = None,

@@ -11,8 +11,14 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.batch.models import CompletionRequest
 from framework.budget.providers import tenant_budget_context
 from framework.identity.principal import PrincipalRef
+from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast, pytest.mark.asyncio]
+
+
+@pytest.fixture(autouse=True)
+def _tenant_model_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    use_tenant_model_policy(monkeypatch, platform_model_policy(enabled={"openai/gpt-5.4-mini"}))
 
 
 @pytest.mark.parametrize("concurrent_insert", [False, True])

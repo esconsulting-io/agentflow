@@ -1,6 +1,7 @@
 from copy import deepcopy
 import json
 import types
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -12,6 +13,7 @@ from framework.agents.conversation_memory import (
     MemoryCheckpoint,
     MemoryConfig,
     build_memory_checkpoint_fingerprint,
+    is_memory_checkpoint_compatible,
 )
 from framework.agents.message_seq import SEQ_KEY
 from framework.agents.trace_phases import TracePhaseRecorder
@@ -20,6 +22,16 @@ from framework.models.executable import ExecutionContext
 from framework.prompts.system_context import conversation_summary_event
 from framework.services.conversation_service import ConversationService
 from framework.utils.async_tasks import drain_background_tasks
+
+
+@pytest.fixture(autouse=True)
+def _summary_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    """History summaries resolve their model through the tenant waterfall; these tests pin its result."""
+    monkeypatch.setattr(
+        conversation_memory_module.ConversationMemoryManager,
+        "_resolve_summary_model",
+        staticmethod(AsyncMock(return_value="openai/gpt-5.4")),
+    )
 
 
 class _FakeLLMService:
@@ -32,7 +44,6 @@ class _FakeLLMService:
         *,
         messages,
         model,  # noqa: ARG002
-        temperature,  # noqa: ARG002
         stream,  # noqa: ARG002
         max_tokens,  # noqa: ARG002
         reasoning=None,  # noqa: ARG002
@@ -64,7 +75,6 @@ class _LongSummaryLLMService:
         *,
         messages,
         model,  # noqa: ARG002
-        temperature,  # noqa: ARG002
         stream,  # noqa: ARG002
         max_tokens,  # noqa: ARG002
         reasoning=None,  # noqa: ARG002
@@ -83,7 +93,6 @@ class _FailingLLMService:
         *,
         messages,  # noqa: ARG002
         model,  # noqa: ARG002
-        temperature,  # noqa: ARG002
         stream,  # noqa: ARG002
         max_tokens,  # noqa: ARG002
         reasoning=None,  # noqa: ARG002  # noqa: ARG002
@@ -98,7 +107,6 @@ class _WhitespaceLLMService:
         *,
         messages,  # noqa: ARG002
         model,  # noqa: ARG002
-        temperature,  # noqa: ARG002
         stream,  # noqa: ARG002
         max_tokens,  # noqa: ARG002
         reasoning=None,  # noqa: ARG002
@@ -217,7 +225,7 @@ async def test_memory_checkpoint_is_persisted_and_reused(monkeypatch):
     assert len(llm.prompts) == 1
     _assert_conversation_summary_event(pruned_v1[1])
     assert checkpoint_store[conv_id]["covered_until_seq"] == 3
-    assert llm.reasoning_configs == [background_reasoning_for_model(conversation_memory_module.DEFAULT_AGENT_LLM_MODEL)]
+    assert llm.reasoning_configs == [background_reasoning_for_model("openai/gpt-5.4")]
 
     # Same history should reuse checkpoint without another summarize call.
     pruned_v1_repeat = await manager.manage_conversation_history(
@@ -428,7 +436,9 @@ async def test_explicit_summary_waits_for_stale_checkpoint_refresh(monkeypatch):
             "covered_until_seq": 3,
             "keep_messages": 2,
             "summary_model": "openai/gpt-5.4-mini",
-            "fingerprint": build_memory_checkpoint_fingerprint(keep_messages=2).model_dump(),
+            "fingerprint": build_memory_checkpoint_fingerprint(
+                keep_messages=2, summary_model="openai/gpt-5.4"
+            ).model_dump(),
             "updated_at": "2026-01-01T00:00:00+00:00",
         }
     }
@@ -859,7 +869,9 @@ async def test_oversized_checkpoint_summary_is_compacted(monkeypatch):
         "covered_until_seq": 3,
         "keep_messages": 2,
         "summary_model": "openai/gpt-5.4-mini",
-        "fingerprint": build_memory_checkpoint_fingerprint(keep_messages=2).model_dump(),
+        "fingerprint": build_memory_checkpoint_fingerprint(
+            keep_messages=2, summary_model="openai/gpt-5.4"
+        ).model_dump(),
         "updated_at": "2026-01-01T00:00:00+00:00",
     }
 
@@ -898,7 +910,9 @@ async def test_checkpoint_persist_retries_after_compare_miss(monkeypatch):
             "covered_until_seq": 2,
             "keep_messages": 2,
             "summary_model": "openai/gpt-5.4-mini",
-            "fingerprint": build_memory_checkpoint_fingerprint(keep_messages=2).model_dump(),
+            "fingerprint": build_memory_checkpoint_fingerprint(
+                keep_messages=2, summary_model="openai/gpt-5.4"
+            ).model_dump(),
             "updated_at": "2026-01-01T00:00:00+00:00",
         }
     }
@@ -979,8 +993,8 @@ async def test_checkpoint_cas_retry_does_not_accept_incompatible_winner(monkeypa
         config=MemoryConfig(keep_messages=2),
         llm_service=_FakeLLMService(),
     )
-    previous = manager._build_checkpoint(summary_text="initial", covered_until_seq=4)
-    candidate = manager._build_checkpoint(summary_text="updated", covered_until_seq=5)
+    previous = manager._build_checkpoint(summary_text="initial", covered_until_seq=4, summary_model="openai/gpt-5.4")
+    candidate = manager._build_checkpoint(summary_text="updated", covered_until_seq=5, summary_model="openai/gpt-5.4")
     incompatible = previous.model_copy(update={"covered_until_seq": 5})
     incompatible.fingerprint = incompatible.fingerprint.model_copy(update={"prompt_version": "old"})
     checkpoint_store = {"conv_cas_fingerprint": incompatible.model_dump()}
@@ -1121,7 +1135,7 @@ async def test_summarizer_chunks_complete_turns_and_reduces_once(monkeypatch):
         {"role": "assistant", "content": "a3" * 275},
     ]
 
-    summary = await manager._summarize_messages(messages)
+    summary = await manager._summarize_messages(messages, model="openai/gpt-5.4")
 
     assert summary == "summary-3"
     # Two chunk summaries plus one deterministic reduction request.
@@ -1155,10 +1169,10 @@ async def test_multi_chunk_reduce_stays_within_the_summarizer_budget(monkeypatch
         messages.append({"role": "user", "content": f"u{index}" * 300})
         messages.append({"role": "assistant", "content": f"a{index}" * 300})
 
-    summary = await manager._summarize_messages(messages)
+    summary = await manager._summarize_messages(messages, model="openai/gpt-5.4")
 
     assert summary.startswith("s")
-    budget = manager._summary_prompt_budget(conversation_memory_module.DEFAULT_AGENT_LLM_MODEL, output_tokens=200)
+    budget = manager._summary_prompt_budget("openai/gpt-5.4", output_tokens=200)
     assert [prompt for prompt in manager.llm_service.prompts if len(prompt) > budget] == []
     # More than the map calls: the reduce folded in budget-sized batches.
     assert len(manager.llm_service.prompts) > 3
@@ -1180,7 +1194,6 @@ async def test_real_tokenizer_charges_a_nonzero_base_for_an_empty_message_list(m
 
 
 def test_checkpoint_fingerprint_is_required_for_reuse():
-    manager = ConversationMemoryManager(config=MemoryConfig(keep_messages=2))
     checkpoint = MemoryCheckpoint(
         summary_text="summary",
         covered_until_seq=2,
@@ -1188,7 +1201,7 @@ def test_checkpoint_fingerprint_is_required_for_reuse():
         summary_model="openai/gpt-5.4-mini",
     )
 
-    assert manager._is_checkpoint_compatible(checkpoint) is False
+    assert is_memory_checkpoint_compatible(checkpoint, keep_messages=2, summary_model=None) is False
 
 
 @pytest.mark.asyncio
@@ -1302,7 +1315,7 @@ async def test_force_refresh_passes_prior_summary_when_old_msgs_starts_with_summ
 
     captured: dict[str, object] = {}
 
-    async def _fake_summarize(self, messages, *, prior_summary=None, usage_context=None, material_sink=None):  # noqa: ARG001
+    async def _fake_summarize(self, messages, *, model, prior_summary=None, usage_context=None, material_sink=None):  # noqa: ARG001
         captured["messages"] = list(messages)
         captured["prior_summary"] = prior_summary
         return "fresh summary"
@@ -1352,7 +1365,9 @@ async def test_incremental_delta_strips_leading_summary_from_messages(monkeypatc
             "covered_until_seq": 0,
             "keep_messages": 2,
             "summary_model": "openai/gpt-5.4-mini",
-            "fingerprint": build_memory_checkpoint_fingerprint(keep_messages=2).model_dump(),
+            "fingerprint": build_memory_checkpoint_fingerprint(
+                keep_messages=2, summary_model="openai/gpt-5.4"
+            ).model_dump(),
             "updated_at": "2026-01-01T00:00:00+00:00",
         }
     }
@@ -1377,7 +1392,7 @@ async def test_incremental_delta_strips_leading_summary_from_messages(monkeypatc
 
     captured: dict[str, object] = {}
 
-    async def _fake_summarize(self, messages, *, prior_summary=None, usage_context=None, material_sink=None):  # noqa: ARG001
+    async def _fake_summarize(self, messages, *, model, prior_summary=None, usage_context=None, material_sink=None):  # noqa: ARG001
         captured["messages"] = list(messages)
         captured["prior_summary"] = prior_summary
         return "incremental summary"
@@ -1675,7 +1690,7 @@ async def test_summary_headed_history_does_not_duplicate_summary(monkeypatch):
 
     captured: dict[str, object] = {}
 
-    async def _fake_summarize(self, messages, *, prior_summary=None, usage_context=None, material_sink=None):  # noqa: ARG001
+    async def _fake_summarize(self, messages, *, model, prior_summary=None, usage_context=None, material_sink=None):  # noqa: ARG001
         captured["messages"] = list(messages)
         captured["prior_summary"] = prior_summary
         return "rebuilt summary"
@@ -1732,7 +1747,9 @@ async def test_synthetic_seq_collision_slices_summarizer_input_positionally(monk
             "covered_until_seq": 2,
             "keep_messages": 2,
             "summary_model": "openai/gpt-5.4-mini",
-            "fingerprint": build_memory_checkpoint_fingerprint(keep_messages=2).model_dump(),
+            "fingerprint": build_memory_checkpoint_fingerprint(
+                keep_messages=2, summary_model="openai/gpt-5.4"
+            ).model_dump(),
             "updated_at": "2026-01-01T00:00:00+00:00",
         }
     }
@@ -1753,7 +1770,7 @@ async def test_synthetic_seq_collision_slices_summarizer_input_positionally(monk
 
     captured: dict[str, object] = {}
 
-    async def _fake_summarize(self, messages, *, prior_summary=None, usage_context=None, material_sink=None):  # noqa: ARG001
+    async def _fake_summarize(self, messages, *, model, prior_summary=None, usage_context=None, material_sink=None):  # noqa: ARG001
         captured["delta"] = [m.get("content") for m in messages]
         captured["prior_summary"] = prior_summary
         return "updated summary"
@@ -1808,7 +1825,9 @@ async def test_checkpoint_loaded_with_synthetic_boundary_seq(monkeypatch):
             "covered_until_seq": 2,
             "keep_messages": 2,
             "summary_model": "openai/gpt-5.4-mini",
-            "fingerprint": build_memory_checkpoint_fingerprint(keep_messages=2).model_dump(),
+            "fingerprint": build_memory_checkpoint_fingerprint(
+                keep_messages=2, summary_model="openai/gpt-5.4"
+            ).model_dump(),
             "updated_at": "2026-01-01T00:00:00+00:00",
         }
     }
@@ -1868,7 +1887,9 @@ async def test_no_duplicate_background_scheduling_while_pending(monkeypatch):
             "covered_until_seq": 1,
             "keep_messages": 2,
             "summary_model": "openai/gpt-5.4-mini",
-            "fingerprint": build_memory_checkpoint_fingerprint(keep_messages=2).model_dump(),
+            "fingerprint": build_memory_checkpoint_fingerprint(
+                keep_messages=2, summary_model="openai/gpt-5.4"
+            ).model_dump(),
             "updated_at": "2026-01-01T00:00:00+00:00",
         }
     }
@@ -1883,7 +1904,7 @@ async def test_no_duplicate_background_scheduling_while_pending(monkeypatch):
     gate = asyncio.Event()
     summarize_calls = {"count": 0}
 
-    async def _gated_summarize(self, messages, *, prior_summary=None, usage_context=None, material_sink=None):  # noqa: ARG001
+    async def _gated_summarize(self, messages, *, model, prior_summary=None, usage_context=None, material_sink=None):  # noqa: ARG001
         summarize_calls["count"] += 1
         await gate.wait()
         return "updated summary"
@@ -1975,7 +1996,9 @@ async def test_stale_checkpoint_gap_notice_emitted_with_synthetic_boundary_seq(m
             "covered_until_seq": 2,
             "keep_messages": 2,
             "summary_model": "openai/gpt-5.4-mini",
-            "fingerprint": build_memory_checkpoint_fingerprint(keep_messages=2).model_dump(),
+            "fingerprint": build_memory_checkpoint_fingerprint(
+                keep_messages=2, summary_model="openai/gpt-5.4"
+            ).model_dump(),
             "updated_at": "2026-01-01T00:00:00+00:00",
         }
     }

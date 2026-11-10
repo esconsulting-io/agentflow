@@ -1737,7 +1737,7 @@ def _compare_group_id(turn_root_call_id: str) -> str:
 
 
 def _variant_runtime_kwargs(
-    base_kwargs: dict[str, Any], variant: ChatResponseVariant, *, agent_default_model: str
+    base_kwargs: dict[str, Any], variant: ChatResponseVariant, *, agent_default_model: str | None
 ) -> dict[str, Any]:
     """Layer one variant's LLM overrides over the turn's own overrides.
 
@@ -2053,7 +2053,7 @@ def _build_compare_variant_streams(
     *,
     slots: list[_CompareVariantSlot],
     base_kwargs: dict[str, Any],
-    agent_default_model: str,
+    agent_default_model: str | None,
     build_run: Callable[..., AsyncIterator[Any]],
     turn_cancellation_token: asyncio.Event,
 ) -> list[tuple[int, str, AsyncIterator[Any]]]:
@@ -2156,7 +2156,7 @@ async def _compare_variant_fan_out(
     slots: list[_CompareVariantSlot],
     turn_root_call_id: str,
     base_kwargs: dict[str, Any],
-    agent_default_model: str,
+    agent_default_model: str | None,
     build_run: Callable[..., AsyncIterator[Any]],
     turn_cancellation_token: asyncio.Event,
 ) -> AsyncIterator[Any]:
@@ -2206,7 +2206,7 @@ def _build_turn_event_generator(
     base_initial_seq: int,
     base_request_context: RuntimeContext,
     base_kwargs: dict[str, Any],
-    agent_default_model: str,
+    agent_default_model: str | None,
     build_run: Callable[..., AsyncIterator[Any]],
     turn_cancellation_token: asyncio.Event,
 ) -> AsyncIterator[Any]:
@@ -3097,9 +3097,14 @@ async def _prewarm_agent_cache_impl(
     set_agent_name(agent.name)
 
     # Warm the configured agent model used by the first turn.
-    requested_model = agent.config.llm_config["model"]
     tenant_id = get_tenant_id()
-    resolved = await resolve_tenant_model(tenant_id, requested_model, principal=current_user, allow_fallback=True)
+    resolved = await resolve_tenant_model(
+        tenant_id,
+        agent.config.llm_config.get("model"),
+        task=f"agent '{agent.name}'",
+        principal=current_user,
+        allow_fallback=True,
+    )
     target_model = resolved.model
     provider = extract_provider(target_model, default=None)
     if provider not in {"anthropic", "openai"}:
@@ -3122,7 +3127,7 @@ async def _prewarm_agent_cache_impl(
     # The single user message sits after the cache breakpoint; its content is
     # irrelevant to the warmed prefix. Any non-whitespace placeholder works.
     warm_messages = [*system_messages, {"role": "user", "content": "."}]
-    temperature = agent.config.llm_config["temperature"]
+    temperature = agent.config.llm_config.get("temperature")
     target_spec = get_model_spec(target_model)
     if provider == "anthropic" and target_spec is not None and target_spec.thinking_mechanism == "adaptive":
         # Adaptive-thinking models key the tools+system cache on the thinking
@@ -3877,7 +3882,7 @@ async def _chat_with_agent_impl(
                         base_initial_seq=prepared_run.initial_seq,
                         base_request_context=prepared_run.request_context,
                         base_kwargs=kwargs,
-                        agent_default_model=agent.config.llm_config["model"],
+                        agent_default_model=agent.config.llm_config.get("model"),
                         build_run=_build_variant_run,
                         turn_cancellation_token=turn_token,
                     )

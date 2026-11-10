@@ -11,6 +11,8 @@ from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
 
+QUERY_REWRITE_MAX_TOKENS = 120
+
 
 # Bound the history we send to the rewriter; older turns add noise and cost.
 _HISTORY_TURN_BUDGET = 6
@@ -61,23 +63,24 @@ class LLMQueryRewriter:
         if not formatted_history:
             return query
 
-        from config.settings import DEFAULT_QUERY_PROCESSOR_LLM_MODEL
         from framework.prompts.templates import QUERY_REWRITE_PROMPT as DEFAULT_QUERY_REWRITE_PROMPT
+        from framework.services.tenant_llm_service import resolve_task_model
 
         prompt = DEFAULT_QUERY_REWRITE_PROMPT.format(history=formatted_history, query=query)
 
         try:
+            resolved = await resolve_task_model("retrieval query rewriting")
             completion = await self.llm_service.create_chat_completion(
                 messages=[{"role": "user", "content": prompt}],
-                model=DEFAULT_QUERY_PROCESSOR_LLM_MODEL,
-                temperature=0.0,
-                max_tokens=120,
+                model=resolved.model,
+                max_tokens=QUERY_REWRITE_MAX_TOKENS,
                 stream=False,
                 # Pin background reasoning explicitly: this helper must never inherit a
                 # chat-path reasoning default, whose change would silently move its
                 # cost and latency budget.
-                reasoning=background_reasoning_for_model(DEFAULT_QUERY_PROCESSOR_LLM_MODEL),
+                reasoning=background_reasoning_for_model(resolved.model),
                 tenant_id=get_tenant_id(),
+                _resolved_model=resolved,
             )
         except Exception as e:  # noqa: BLE001 — query rewriting is optional; degrade to original query
             logger.warning(f"Query rewrite failed: {e}")

@@ -340,7 +340,8 @@ async def evaluate_lab_configurations(
         evals.EvaluationJudgeCreateRequest(
             model_id=source.judge_model_id,
             reasoning=source.judge_reasoning,
-        )
+        ),
+        principal=principal,
     )
     judge_config = EvaluationModelConfig(
         model_id=judge_config.model_id,

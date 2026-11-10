@@ -20,7 +20,6 @@ from typing import Any
 
 import litellm
 
-from config.settings import DEFAULT_AGENT_LLM_MODEL
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.agent_blocks import (
     get_agent_blocks,
@@ -86,7 +85,8 @@ def _estimate_tokens(text: str, *, model: str | None = None) -> int | None:
     else:
         return None
     try:
-        return litellm.token_counter(model=model or DEFAULT_AGENT_LLM_MODEL, text=text)
+        # Without a model, LiteLLM counts with its default tokenizer.
+        return litellm.token_counter(model=model, text=text) if model else litellm.token_counter(text=text)
     except (ValueError, TypeError, RuntimeError) as e:
         logger.warning(f"Token estimation failed: {e}")
         return None

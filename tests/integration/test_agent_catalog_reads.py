@@ -8,7 +8,6 @@ import pytest
 from sqlalchemy import event, text
 
 from app.endpoints import agents, mention_types
-from config.settings import DEFAULT_AGENT_LLM_CONFIG
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.agents.registry_errors import AgentRegistryUnavailable
@@ -118,9 +117,9 @@ async def test_agent_list_is_read_only_bounded_and_observes_revocation(processin
             assert {agent["id"]: agent["retrieval_mode"] for agent in payload} == {
                 ident: ("automatic", "tool_calls", "both")[index % 3] for index, ident in enumerate(agent_ids[:count])
             }
-            assert len(statements) == 2
+            assert len(statements) == 3
             assert all(statement.lstrip().upper().startswith("SELECT") for statement in statements)
-            assert len(checkouts) == 1
+            assert len(checkouts) == 2
             assert opens == []
             main = next(agent for agent in payload if agent["id"] == agent_ids[0])
             assert main["role"] == "agent"
@@ -158,7 +157,7 @@ async def test_agent_list_is_read_only_bounded_and_observes_revocation(processin
             assert all(child.agents == [main_ref] for child in children)
             assert len(statements) <= 8
             assert all(statement.lstrip().upper().startswith("SELECT") for statement in statements)
-            assert len(checkouts) == 1
+            assert len(checkouts) == 2
             assert engine.pool.checkedout() == 0
 
             statements.clear()
@@ -202,7 +201,7 @@ async def test_agent_list_is_read_only_bounded_and_observes_revocation(processin
             await session.commit()
         custom = next(agent for agent in await _list_agents(principal) if agent["id"] == agent_ids[1])
         assert custom["llm_config"]["temperature"] == 0.1
-        assert custom["llm_config"]["model"] == DEFAULT_AGENT_LLM_CONFIG["model"]
+        assert "model" not in custom["llm_config"]
         assert custom["memory_policy"]["include_agent_core"] is False
         assert custom["memory_policy"]["include_user_core"] is True
         assert custom["kb_retrieval_options"]["limit"] == 7
@@ -288,7 +287,7 @@ async def test_agent_list_skips_only_the_agent_with_a_malformed_authority_row(pr
     try:
         payload = await _list_agents(principal)
         assert {agent["id"] for agent in payload} == {main_id, healthy_id}
-        assert len(checkouts) == 1
+        assert len(checkouts) == 2
         assert engine.pool.checkedout() == 0
     finally:
         event.remove(engine, "checkout", checkout)
@@ -635,9 +634,9 @@ async def test_catalog_integration_status_is_shared_outside_the_metadata_lease(p
         assert {agent["id"] for agent in payload} == {main_id, *child_ids}
         main = next(agent for agent in payload if agent["id"] == main_id)
         assert main["sub_agent_count"] == count
-        assert len(statements) == 3
+        assert len(statements) == 4
         assert sum("FROM tenant_integrations" in statement for statement in statements) == 1
-        assert len(checkouts) == 2
+        assert len(checkouts) == 3
         assert engine.pool.checkedout() == 0
     finally:
         event.remove(engine, "before_cursor_execute", query)

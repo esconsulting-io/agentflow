@@ -13,7 +13,7 @@ from artifacts.html_canvas.progress import HTML_CANVAS_PROGRESS_UPDATES as _HTML
 from artifacts.motion_html_canvas.progress import (
     MOTION_HTML_CANVAS_PROGRESS_UPDATES as _MOTION_HTML_CANVAS_PROGRESS_UPDATES,
 )
-from config.settings import DEFAULT_TOOL_LLM_CONFIG, DEFAULT_TOOL_MAX_TOKENS, LLM_LONG_TOOL_REQUEST_TIMEOUT
+from config.settings import LLM_LONG_TOOL_REQUEST_TIMEOUT
 from framework import ToolRuntimeContext, tool
 import framework.artifacts
 from framework.artifacts import ProgressPhrase
@@ -40,11 +40,11 @@ from framework.llm.litellm_service import LiteLLMService
 from framework.llm.model_registry import background_reasoning_for_model
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
-from framework.models.core_models import LLMParams
 from framework.security.redaction import redact_text
 from framework.services.artifact_service import ArtifactService
 from framework.services.brand_profile_service import get_artifact_brand_guidance
 from framework.services.service_registry import ServiceRegistry
+from framework.services.tenant_llm_service import resolve_task_model
 from framework.utils.serialization import safe_json_loads
 
 logger = get_logger()
@@ -84,6 +84,7 @@ _HTML_CANVAS_TYPE = "html_canvas"
 _MOTION_HTML_CANVAS_TYPE = "motion_html_canvas"
 _SOURCE_CONTEXT_LIMIT = 12000
 _HTML_REPAIR_LIMIT = 50000
+HTML_CANVAS_MAX_TOKENS = 20480
 _DEFAULT_ASPECT_RATIO: AspectRatio = "16:9"
 _ALLOWED_ASPECT_RATIOS = {"16:9", "1:1", "9:16"}
 _HTML_RESUBMIT_INSTRUCTION = "Fix the HTML and resubmit it in the html parameter."
@@ -149,10 +150,6 @@ def _validate_supplied_html(html: str, *, require_motion: bool, tool_name: str) 
         raise _html_contract_tool_error(str(error), tool_name=tool_name) from None
 
 
-def _base_llm_config() -> dict[str, Any]:
-    return {**DEFAULT_TOOL_LLM_CONFIG, "max_tokens": DEFAULT_TOOL_MAX_TOKENS}
-
-
 async def _llm_json(
     *,
     prompt: str,
@@ -160,23 +157,20 @@ async def _llm_json(
     tool_name: str,
 ) -> dict[str, Any]:
     llm_service = ServiceRegistry.get("llm_service", LiteLLMService)
-    llm_config = _base_llm_config()
-    llm_config["response_format"] = response_format
-    messages = [{"role": "user", "content": prompt}]
-    params = LLMParams.from_config(config=llm_config, messages=messages, stream=False)
+    resolved = await resolve_task_model("HTML canvas generation", require_json_schema=True)
     completion = await llm_service.create_chat_completion(
-        messages=params.messages,
-        model=params.model,
-        temperature=params.temperature,
-        max_tokens=llm_config.get("max_tokens"),
-        response_format=params.response_format,
+        messages=[{"role": "user", "content": prompt}],
+        model=resolved.model,
+        max_tokens=HTML_CANVAS_MAX_TOKENS,
+        response_format=response_format,
         stream=False,
         # Pin background reasoning explicitly: this helper must never inherit a
         # chat-path reasoning default, whose change would silently move its
         # cost and latency budget.
-        reasoning=background_reasoning_for_model(params.model),
+        reasoning=background_reasoning_for_model(resolved.model),
         tenant_id=get_tenant_id(),
         request_timeout=LLM_LONG_TOOL_REQUEST_TIMEOUT,
+        _resolved_model=resolved,
     )
     content = completion.choices[0].message.content if completion and completion.choices else ""
     parsed = safe_json_loads(content, fallback=None, context="html_canvas_generation")

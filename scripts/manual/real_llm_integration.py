@@ -101,7 +101,7 @@ class RealLLMIntegrationTester:
         print("   ✅ Cleared existing services")
 
         # 3. Create REAL LiteLLM service (configured for OpenAI)
-        llm_service = LiteLLMService(default_model=REAL_MODEL)
+        llm_service = LiteLLMService()
 
         # 4. Register REAL service
         ServiceRegistry.register("llm_service", llm_service)

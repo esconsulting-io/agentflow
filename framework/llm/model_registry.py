@@ -1935,15 +1935,13 @@ def build_llm_config(
     defaults: Mapping[str, Any] | None = None,
     check_response_format_model: bool = True,
 ) -> dict[str, Any]:
-    """Build a newly authored LLM config, omitting optional null values."""
+    """Build a newly authored LLM config; a null value (including ``model``) leaves that setting unset."""
     if not isinstance(config, dict):
         raise ValueError(f"{field_name} must be an object")
 
     unknown_keys = sorted((set(defaults or {}) | set(config)) - LLM_CONFIG_KEYS)
     if unknown_keys:
         raise ValueError(f"{field_name} contains unsupported keys: {', '.join(unknown_keys)}")
-    if "model" in config and config["model"] is None:
-        raise ValueError(f"{field_name}.model is required and must be one of: {', '.join(get_supported_model_ids())}")
 
     merged = {**dict(defaults or {}), **{key: value for key, value in config.items() if value is not None}}
     _validate_llm_config_values(merged, field_name, check_response_format_model=check_response_format_model)
@@ -1957,18 +1955,16 @@ def validate_llm_config_update(
     *,
     field_name: str = "llm_config",
 ) -> dict[str, Any]:
-    """Validate a partial update without rewriting its patch semantics."""
+    """Validate a partial update without rewriting its patch semantics; null clears a setting (``model`` included)."""
     unknown_keys = sorted(set(update) - LLM_CONFIG_KEYS)
     if unknown_keys:
         raise ValueError(f"{field_name} contains unsupported keys: {', '.join(unknown_keys)}")
-    if "model" in update and update["model"] is None:
-        raise ValueError(f"{field_name}.model is required and must be one of: {', '.join(get_supported_model_ids())}")
 
     _validate_llm_config_values(
         {key: value for key, value in update.items() if value is not None},
         field_name,
     )
-    if update.get("top_p") is not None and "model" in update:
+    if update.get("top_p") is not None and update.get("model") is not None:
         validate_top_p_value(update["model"], update["top_p"], field_name=field_name)
     return update
 
@@ -2182,28 +2178,15 @@ def get_model_spec(model: str) -> ModelSpec | None:
     return _CANONICAL_REGISTRY.get(canonical_model)
 
 
-def normalize_temperature_for_model(model: str, temperature: float | None) -> float:
-    """
-    Normalize temperature value based on model-specific requirements.
+def normalize_temperature_for_model(model: str, temperature: float) -> float:
+    """Clamp a requested temperature to the model's allowed range.
 
-    Args:
-        model: Model identifier
-        temperature: Requested temperature (or None for default)
-
-    Returns:
-        Normalized temperature value appropriate for the model
+    A model whose minimum equals its maximum accepts exactly one temperature.
+    A model without a registry spec receives the requested value unchanged.
     """
     spec = get_model_spec(model)
-
-    # If no spec found, use provided temperature or 0.0 as default
     if spec is None:
-        return temperature if temperature is not None else 0.0
-
-    # If no temperature provided, use model default
-    if temperature is None:
-        return spec.default_temperature
-
-    # Clamp to model's valid range (if min==max, this enforces a fixed temperature)
+        return temperature
     return max(spec.min_temperature, min(spec.max_temperature, temperature))
 
 

@@ -21,7 +21,6 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import text
 
-from config.settings import DEFAULT_AGENT_LLM_CONFIG
 from framework.agents import identity as agent_identity
 from framework.database.connection import get_database
 from framework.database.migration_models import Agent, ArtifactModel, SkillModel, ToolModel
@@ -68,14 +67,14 @@ async def test_tenant_model_opt_in_allows_full_subagent_llm_update_and_default_r
                         id=opted_in_id,
                         name=opted_in_name,
                         is_system_agent=True,
-                        llm_config=dict(DEFAULT_AGENT_LLM_CONFIG),
+                        llm_config={"model": "openai/gpt-5.4"},
                         extra_metadata={"tenant_configurable_llm": True},
                     ),
                     Agent(
                         id=opted_out_id,
                         name=opted_out_name,
                         is_system_agent=True,
-                        llm_config=dict(DEFAULT_AGENT_LLM_CONFIG),
+                        llm_config={"model": "openai/gpt-5.4"},
                         extra_metadata={"tenant_configurable_llm": False},
                     ),
                 ]

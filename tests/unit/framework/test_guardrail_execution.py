@@ -83,7 +83,9 @@ async def test_resolve_execution_plan_partitions_stage_and_mode(monkeypatch) -> 
                 "evaluator_type": definition.evaluator_type,
                 "cadence": definition.cadence,
                 "policy": definition.default_policy,
-                "model": definition.default_model,
+                # Catalog convergence stores a tenant-resolved model for LLM guardrails.
+                "model": definition.default_model
+                or ("openai/gpt-5.4-mini" if definition.evaluator_type == "llm" else None),
                 "config": dict(definition.default_config),
                 "replacement_message": definition.default_replacement_message,
                 "available": True,

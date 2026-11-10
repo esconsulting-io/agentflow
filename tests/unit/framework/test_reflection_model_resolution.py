@@ -1,34 +1,25 @@
-"""Reflection judge-model resolution chain.
+"""Reflection judge-model resolution through the tenant model waterfall.
 
-The resolver is the fix for a latent bug: a tenant that disabled its configured
-judge model silently fell through to an arbitrary — possibly non-schema-capable
-(broken-verdict) or expensive — model. These tests pin the chain
-
-    agent override -> tenant default -> platform default -> cheapest enabled
-    schema-capable chat model
+    agent override -> tenant reflection default -> tenant Default model -> cheapest
+    enabled strict-JSON-schema chat model
 
 with tenant enablement and strict-JSON-schema capability enforced at every step.
 """
 
 from __future__ import annotations
 
-from types import SimpleNamespace
-from unittest.mock import AsyncMock
-
 import pytest
 
-from config.settings import DEFAULT_REFLECTION_LLM_MODEL
 from framework.llm.model_registry import (
     ModelSpec,
     set_catalog_model_specs,
 )
-from framework.services import tenant_llm_service as tenant_llm_service_module
 from framework.services.tenant_llm_service import (
     TenantLLMService,
-    TenantModelPolicy,
     TenantModelPolicyError,
     resolve_reflection_model,
 )
+from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 
 pytestmark = pytest.mark.unit
 
@@ -68,28 +59,8 @@ def controlled_models():
     yield
 
 
-def _policy(*, enabled: set[str], default_reflection_model: str | None = None) -> TenantModelPolicy:
-    return TenantModelPolicy(
-        mode="platform",
-        configured_providers=frozenset(),
-        allowed_models=frozenset(),
-        enabled_models=frozenset(enabled),
-        default_reflection_model=default_reflection_model,
-    )
-
-
-def _patch_policy(monkeypatch: pytest.MonkeyPatch, policy: TenantModelPolicy) -> AsyncMock:
-    get_policy = AsyncMock(return_value=policy)
-    require_entitlement = AsyncMock(return_value=None)
-    monkeypatch.setattr(
-        tenant_llm_service_module,
-        "get_tenant_llm_service",
-        lambda: SimpleNamespace(
-            get_model_policy=get_policy,
-            _require_provider_model_entitlement=require_entitlement,
-        ),
-    )
-    return get_policy
+_policy = platform_model_policy
+_patch_policy = use_tenant_model_policy
 
 
 @pytest.mark.asyncio
@@ -134,12 +105,13 @@ async def test_tenant_default_used_when_agent_model_disabled(monkeypatch, contro
 
 
 @pytest.mark.asyncio
-async def test_platform_default_used_when_agent_and_tenant_absent(monkeypatch) -> None:
-    # gpt-5.4-mini is enabled and schema-capable, so it wins when there is no
-    # usable agent override and no tenant default.
-    _patch_policy(monkeypatch, _policy(enabled={DEFAULT_REFLECTION_LLM_MODEL}))
+async def test_tenant_default_model_used_when_agent_and_reflection_default_absent(
+    monkeypatch, controlled_models
+) -> None:
+    # The tenant Default model outranks the cheaper schema-capable model.
+    _patch_policy(monkeypatch, _policy(enabled={_CHEAP_JSON, _PRICEY_JSON}, default_model=_PRICEY_JSON))
     resolved = await resolve_reflection_model("tenant-a", None)
-    assert resolved == DEFAULT_REFLECTION_LLM_MODEL
+    assert resolved == _PRICEY_JSON
 
 
 @pytest.mark.asyncio
@@ -156,8 +128,8 @@ async def test_inheriting_agent_null_uses_tenant_default(monkeypatch, controlled
 
 @pytest.mark.asyncio
 async def test_inheriting_agent_null_falls_through_to_cheapest(monkeypatch, controlled_models) -> None:
-    # Null agent value, no tenant default, and the platform default is disabled:
-    # resolution falls all the way to the cheapest enabled schema-capable model.
+    # Null agent value and no tenant defaults: resolution falls all the way to the
+    # cheapest enabled schema-capable model.
     _patch_policy(monkeypatch, _policy(enabled={_CHEAP_JSON, _PRICEY_JSON, _CHEAPEST_NO_JSON}))
     resolved = await resolve_reflection_model("tenant-a", None)
     assert resolved == _CHEAP_JSON
@@ -165,9 +137,9 @@ async def test_inheriting_agent_null_falls_through_to_cheapest(monkeypatch, cont
 
 @pytest.mark.asyncio
 async def test_cheapest_enabled_schema_capable_when_preferred_disabled(monkeypatch, controlled_models) -> None:
-    # Nothing in the preferred chain is usable: the agent model, tenant default,
-    # and platform default are all disabled. The cheapest ENABLED schema-capable
-    # chat model must win, and the (cheaper) non-schema model must be skipped.
+    # Nothing in the explicit chain is usable and no tenant Default model is set.
+    # The cheapest ENABLED schema-capable chat model must win, and the (cheaper)
+    # non-schema model must be skipped.
     _patch_policy(
         monkeypatch,
         _policy(enabled={_CHEAP_JSON, _PRICEY_JSON, _CHEAPEST_NO_JSON}),
@@ -179,7 +151,7 @@ async def test_cheapest_enabled_schema_capable_when_preferred_disabled(monkeypat
 @pytest.mark.asyncio
 async def test_raises_when_no_enabled_schema_capable_chat_model(monkeypatch, controlled_models) -> None:
     _patch_policy(monkeypatch, _policy(enabled={_CHEAPEST_NO_JSON}))
-    with pytest.raises(TenantModelPolicyError, match="schema-capable"):
+    with pytest.raises(TenantModelPolicyError, match="strict JSON-schema responses"):
         await resolve_reflection_model("tenant-a", "openai/gpt-5.4")
 
 

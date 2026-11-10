@@ -16,10 +16,7 @@ from typing import Annotated, Any
 
 from pydantic import Field
 
-from config.settings import (
-    DEFAULT_REFLECTION_LLM_CONFIG,
-    REFLECTION_JUDGE_REQUEST_TIMEOUT_SECONDS,
-)
+from config.settings import REFLECTION_JUDGE_REQUEST_TIMEOUT_SECONDS
 from framework import ToolRuntimeContext
 from framework.agent_request_options import AGENT_REQUEST_MESSAGE_MAX_CHARS
 from framework.citations.egress import expand_owned_citation_messages
@@ -173,16 +170,14 @@ async def reflection(
     # Get shared LLM service
     llm_service = ServiceRegistry.get("llm_service", LiteLLMService)
 
-    # Sampling and output bounds remain platform-owned; only the model id is
-    # overridden. Resolution enforces tenant enablement + strict-JSON-schema
+    # The judge call sets only the model. Resolution enforces tenant enablement + strict-JSON-schema
     # capability: the agent's persisted judge is used when the tenant still
-    # allows it, otherwise the tenant house default, the platform default, or
+    # allows it, otherwise the tenant house default, the utility model tier, or
     # the cheapest enabled schema-capable chat model — never a disabled,
     # verdict-incapable, or arbitrarily expensive judge.
     tenant_id = get_tenant_id()
     resolved_model = await resolve_reflection_model(tenant_id, reflection_model)
-    llm_config = DEFAULT_REFLECTION_LLM_CONFIG.copy()
-    llm_config["model"] = resolved_model
+    llm_config: dict[str, Any] = {"model": resolved_model}
 
     # Prepare conversation context. ``format_conversation_history`` applies the
     # single recency bound, so this is the only place the window is capped.

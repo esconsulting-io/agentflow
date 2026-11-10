@@ -110,7 +110,8 @@ async def compress_conversation_history(
             memory_manager = agent.memory_manager
             resolved_model = await resolve_tenant_model(
                 current_user.tenant_name,
-                agent.config.llm_config["model"],
+                agent.config.llm_config.get("model"),
+                task="manual history compaction",
                 principal=current_user,
                 allow_fallback=True,
             )

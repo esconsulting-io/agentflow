@@ -189,20 +189,16 @@ def test_recommendation_schema_only_allows_run_scoped_editable_paths() -> None:
 async def test_recommendations_use_tenant_reflection_model_and_strict_json(monkeypatch) -> None:
     calls: list[dict] = []
 
-    async def resolve_reflection(_tenant_id, _agent_reflection_model):
-        return "anthropic/tenant-house-model"
-
     async def resolve_model(_tenant_id, model, **kwargs):
-        assert model == "anthropic/tenant-house-model"
-        assert kwargs == {"allow_fallback": False, "require_json_schema": True}
-        return SimpleNamespace(model=model)
+        assert model is None
+        assert kwargs == {"task": "Agent Lab recommendations", "require_json_schema": True}
+        return SimpleNamespace(model="anthropic/tenant-house-model")
 
     class FakeLlm:
         async def create_chat_completion(self, **kwargs):
             calls.append(kwargs)
             return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content='{"proposals": []}'))])
 
-    monkeypatch.setattr("framework.services.agent_lab_recommendations.resolve_reflection_model", resolve_reflection)
     monkeypatch.setattr("framework.services.agent_lab_recommendations.resolve_tenant_model", resolve_model)
     ServiceRegistry.register("llm_service", FakeLlm())
     try:
@@ -363,9 +359,6 @@ async def test_analyst_rejects_unrunnable_output_before_recommendations_are_publ
         return_value=SimpleNamespace(
             choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps({"proposals": [proposal]})))]
         )
-    )
-    monkeypatch.setattr(
-        "framework.services.agent_lab_recommendations.resolve_reflection_model", AsyncMock(return_value=model)
     )
     monkeypatch.setattr(
         "framework.services.agent_lab_recommendations.resolve_tenant_model",

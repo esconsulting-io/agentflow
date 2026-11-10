@@ -24,6 +24,14 @@ from framework.models.enums import USER_TURN_STARTED_AT_KEY, MessageRole
 from framework.models.executable import Event, EventType, ExecutionContext
 from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED
 from framework.tools.tool import Tool
+from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
+
+
+@pytest.fixture(autouse=True)
+def _tenant_model_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    use_tenant_model_policy(
+        monkeypatch, platform_model_policy(enabled={"openai/gpt-5.4", "openai/gpt-5.4-mini"}), tenant_id="tenant-a"
+    )
 
 
 def _assert_user_stopped_result(result: dict) -> None:
@@ -33,7 +41,7 @@ def _assert_user_stopped_result(result: dict) -> None:
 
 @pytest.mark.asyncio
 async def test_turn_loop_does_not_force_final_response_after_tool_cancellation(monkeypatch):
-    agent = Agent(name="CancellationAgent")
+    agent = Agent(name="CancellationAgent", llm_config={"model": "openai/gpt-5.4"})
     token = asyncio.Event()
     context = ExecutionContext(
         call_id="agent_root_force_guard",
@@ -334,7 +342,7 @@ async def test_pre_tool_persistence_recorded_when_tool_raises(monkeypatch):
     tool execution but must still be awaited (and recorded) on every exit path
     — including a tool turn that ends in a tool ERROR.
     """
-    agent = Agent(name="DeferPersistAgent", enable_reflection=False)
+    agent = Agent(name="DeferPersistAgent", enable_reflection=False, llm_config={"model": "openai/gpt-5.4"})
     context = ExecutionContext(
         call_id="agent_root_defer",
         root_call_id="agent_root_defer",
@@ -426,7 +434,7 @@ async def test_cancelled_dispatch_forwards_sub_agent_terminal_end(monkeypatch):
     cancel the dispatch filter must forward it (so the client spinner clears)
     while still dropping unrelated nested chatter.
     """
-    agent = Agent(name="CancelForwardAgent", enable_reflection=False)
+    agent = Agent(name="CancelForwardAgent", enable_reflection=False, llm_config={"model": "openai/gpt-5.4"})
     token = asyncio.Event()
     token.set()
     context = ExecutionContext(
@@ -529,7 +537,9 @@ async def test_silent_model_stop_survives_agent_trace_teardown_without_another_t
                 ),
             )
 
-    agent = SilentModelAgent(name="SilentCancellationAgent", enable_reflection=False)
+    agent = SilentModelAgent(
+        name="SilentCancellationAgent", enable_reflection=False, llm_config={"model": "openai/gpt-5.4"}
+    )
     agent.memory_manager.manage_conversation_history = AsyncMock(side_effect=lambda history, **_kwargs: history)
     monkeypatch.setattr(service, "_record_stream_usage_accounting", accounting)
     monkeypatch.setattr(service, "_finalize_stream_observability", lambda **_kwargs: None)

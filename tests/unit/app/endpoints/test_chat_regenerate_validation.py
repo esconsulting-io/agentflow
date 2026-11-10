@@ -110,7 +110,9 @@ def test_checkpoint_window_requires_fingerprint_but_ignores_legacy_message_cap()
                 # ignored key; the current reader must not depend on it.
                 "max_conversation_messages": 1,
                 "keep_messages": 5,
-                "fingerprint": build_memory_checkpoint_fingerprint(keep_messages=5).model_dump(),
+                "fingerprint": build_memory_checkpoint_fingerprint(
+                    keep_messages=5, summary_model="openai/gpt-5.4"
+                ).model_dump(),
             }
         }
     )

@@ -68,28 +68,32 @@ async def available_image_generation_models(
     return available
 
 
+def choose_image_generation_model(requested: str | None, available: list[str]) -> str | None:
+    """The tenant's image model: its chosen default when available, else the first available model.
+
+    ``None`` when the chosen default is unavailable or, with no default, when nothing is available.
+    """
+    if requested is not None:
+        return requested if requested in available else None
+    return available[0] if available else None
+
+
 async def resolve_image_generation_model(tenant_id: str) -> str:
     configurations, policy, _ = await get_tenant_llm_service().get_model_configuration_snapshot(tenant_id)
     requested = policy.default_image_generation_model
     if requested is not None:
         validate_image_generation_model_id(requested)
+    available = await available_image_generation_models(tenant_id, policy=policy, configurations=configurations)
+    model = choose_image_generation_model(requested, available)
+    if model is not None:
+        return model
+    if requested is not None:
         if not policy.is_model_enabled(requested):
             raise ImageGenerationError(f"Image model {requested!r} is disabled or not allowed for this tenant.")
-        credentials = await get_tenant_llm_service().resolve_litellm_credentials(
-            tenant_id,
-            requested,
-            credential_mode=policy.mode,
-            provider_snapshot=TenantProviderConfigurationSnapshot(tenant_id, tuple(configurations)),
-        )
-        if not credentials.params.get("api_key"):
-            raise ImageGenerationError(f"Credentials for selected image model {requested!r} are unavailable.")
-        return requested
-    available = await available_image_generation_models(tenant_id, policy=policy, configurations=configurations)
-    if not available:
-        raise ImageGenerationError(
-            "No image-generation model is configured. Choose one in LLM settings and configure its provider."
-        )
-    return available[0]
+        raise ImageGenerationError(f"Credentials for selected image model {requested!r} are unavailable.")
+    raise ImageGenerationError(
+        "No image-generation model is configured. Choose one in LLM settings and configure its provider."
+    )
 
 
 def _request(model: str, prompt: str, options: ImageGenerationOptions, safety_identifier: str):

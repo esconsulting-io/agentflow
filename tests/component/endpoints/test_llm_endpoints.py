@@ -9,7 +9,6 @@ import pytest
 
 from app.endpoints import llm
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
-from config.settings import DEFAULT_AGENT_LLM_MODEL
 from framework.llm.helper_models import AgentFlowLLMHelper
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
@@ -73,9 +72,13 @@ def test_recommend_threads_tenant_id_to_llm_service():
     assert response.status_code == 200
     tenant_service.resolve_model.assert_awaited_once_with(
         "tenant-a",
-        DEFAULT_AGENT_LLM_MODEL,
-        allow_fallback=True,
+        None,
+        task="candidate recommendation",
         principal=_test_user(),
+        allow_fallback=True,
+        require_tools=False,
+        require_json_object=False,
+        require_json_schema=False,
     )
     llm_service.create_chat_completion.assert_awaited_once()
     kwargs = llm_service.create_chat_completion.await_args.kwargs

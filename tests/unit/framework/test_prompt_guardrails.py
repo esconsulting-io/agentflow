@@ -480,8 +480,8 @@ async def test_policy_native_only_guardrail_resolves_policy_compliant_structured
         mode="platform",
         configured_providers=frozenset({"openai"}),
         allowed_models=frozenset({"openai/gpt-5.4-mini"}),
+        enabled_models=frozenset({"openai/gpt-5.4-mini", "openrouter/openai/gpt-oss-safeguard-20b"}),
     )
-    resolve_fallback = Mock(return_value="openai/gpt-5.4-mini")
     structured_evaluate = AsyncMock(return_value=_verdict(state=GUARDRAIL_CLEAR_STATE))
     monkeypatch.setattr(
         prompt_guardrails, "_require_available_guardrail_models", AsyncMock(side_effect=lambda value, **_: value)
@@ -492,7 +492,6 @@ async def test_policy_native_only_guardrail_resolves_policy_compliant_structured
         AsyncMock(side_effect=TimeoutError("timed out")),
     )
     monkeypatch.setattr(prompt_guardrails, "_evaluate_structured_guardrails", structured_evaluate)
-    monkeypatch.setattr(prompt_guardrails, "resolve_guardrail_model_from_policy", resolve_fallback)
     monkeypatch.setattr(prompt_guardrails, "safe_increment", Mock())
     monkeypatch.setattr(prompt_guardrails.logger, "warning", Mock())
     cancel = AsyncMock()
@@ -516,11 +515,6 @@ async def test_policy_native_only_guardrail_resolves_policy_compliant_structured
     )
 
     assert verdict.state == GUARDRAIL_CLEAR_STATE
-    resolve_fallback.assert_called_once_with(
-        policy,
-        prompt_guardrails.DEFAULT_GUARDRAIL_LLM_MODEL,
-        tenant_id="syncly",
-    )
     assert structured_evaluate.await_args.kwargs["model"] == "openai/gpt-5.4-mini"
     cancel.assert_not_awaited()
 
@@ -612,6 +606,7 @@ async def test_policy_native_runtime_fallback_failure_without_sibling_is_typed_a
         mode="platform",
         configured_providers=frozenset({"openai"}),
         allowed_models=frozenset({"openai/gpt-5.4-mini"}),
+        enabled_models=frozenset({"openai/gpt-5.4-mini"}),
     )
     metric = Mock()
     logger_warning = Mock()
@@ -628,11 +623,6 @@ async def test_policy_native_runtime_fallback_failure_without_sibling_is_typed_a
         prompt_guardrails,
         "_evaluate_structured_guardrails",
         AsyncMock(side_effect=ValueError("fallback api_key=provider-secret")),
-    )
-    monkeypatch.setattr(
-        prompt_guardrails,
-        "resolve_guardrail_model_from_policy",
-        Mock(return_value="openai/gpt-5.4-mini"),
     )
     monkeypatch.setattr(prompt_guardrails, "safe_increment", metric)
     monkeypatch.setattr(prompt_guardrails.logger, "warning", logger_warning)

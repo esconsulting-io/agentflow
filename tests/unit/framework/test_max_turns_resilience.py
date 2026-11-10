@@ -249,7 +249,7 @@ async def test_structured_final_response_is_validated_before_publish(
     error_type,
     stream,
 ):
-    agent = Agent(name="StructuredAgent", enable_reflection=False, max_turns=1)
+    agent = Agent(name="StructuredAgent", enable_reflection=False, max_turns=1, llm_config={"model": "openai/gpt-5.4"})
     context = _context()
     context.stream = stream
     run_state = _run_state(max_turns=1, response_format=response_format)
@@ -303,7 +303,7 @@ async def test_structured_final_response_is_validated_before_publish(
 @pytest.mark.asyncio
 async def test_response_guardrail_retries_structured_candidate_before_publish(monkeypatch, captured_persist, stream):
     response_format = strict_json_schema("workflow_response", properties={"answer": {"type": "string"}})
-    agent = Agent(name="StructuredAgent", enable_reflection=False, max_turns=1)
+    agent = Agent(name="StructuredAgent", enable_reflection=False, max_turns=1, llm_config={"model": "openai/gpt-5.4"})
     context = _context()
     context.stream = stream
     run_state = _run_state(max_turns=1, response_format=response_format)
@@ -356,7 +356,7 @@ async def test_response_guardrail_retries_structured_candidate_before_publish(mo
 
 @pytest.mark.asyncio
 async def test_email_html_guardrail_retries_before_publishing(monkeypatch, captured_persist):
-    agent = Agent(name="EmailAgent", enable_reflection=False, max_turns=1)
+    agent = Agent(name="EmailAgent", enable_reflection=False, max_turns=1, llm_config={"model": "openai/gpt-5.4"})
     context = _context()
     run_state = _run_state(max_turns=1)
     run_state.guardrail_execution_plan = GuardrailExecutionPlan(response_blocking=(_email_html_guardrail(),))
@@ -388,7 +388,7 @@ async def test_email_html_guardrail_retries_before_publishing(monkeypatch, captu
 
 @pytest.mark.asyncio
 async def test_response_guardrail_and_reflection_run_concurrently(monkeypatch, captured_persist):
-    agent = Agent(name="GuardedAgent", enable_reflection=True, max_turns=1)
+    agent = Agent(name="GuardedAgent", enable_reflection=True, max_turns=1, llm_config={"model": "openai/gpt-5.4"})
     context = _context()
     run_state = _run_state(max_turns=1)
     run_state.effective_reflection = True
@@ -426,7 +426,7 @@ async def test_response_guardrail_and_reflection_run_concurrently(monkeypatch, c
 
 @pytest.mark.asyncio
 async def test_response_guardrail_and_reflection_failures_share_one_retry(monkeypatch, captured_persist):
-    agent = Agent(name="GuardedAgent", enable_reflection=True, max_turns=1)
+    agent = Agent(name="GuardedAgent", enable_reflection=True, max_turns=1, llm_config={"model": "openai/gpt-5.4"})
     context = _context()
     run_state = _run_state(max_turns=1)
     run_state.effective_reflection = True
@@ -483,7 +483,7 @@ async def test_response_guardrail_and_reflection_failures_share_one_retry(monkey
 
 @pytest.mark.asyncio
 async def test_cancelling_reflection_also_cancels_parallel_response_guardrail(monkeypatch):
-    agent = Agent(name="GuardedAgent", enable_reflection=True, max_turns=1)
+    agent = Agent(name="GuardedAgent", enable_reflection=True, max_turns=1, llm_config={"model": "openai/gpt-5.4"})
     context = _context()
     context.stream = False
     run_state = _run_state(max_turns=1)
@@ -533,7 +533,7 @@ async def test_cancelling_reflection_also_cancels_parallel_response_guardrail(mo
 @pytest.mark.parametrize("forced_final", [False, True], ids=["normal_final", "forced_final"])
 @pytest.mark.asyncio
 async def test_blocking_response_guardrail_evaluator_failure_fails_closed(monkeypatch, captured_persist, forced_final):
-    agent = Agent(name="GuardedAgent", enable_reflection=False, max_turns=1)
+    agent = Agent(name="GuardedAgent", enable_reflection=False, max_turns=1, llm_config={"model": "openai/gpt-5.4"})
     context = _context()
     run_state = _run_state(max_turns=1)
     run_state.guardrail_execution_plan = GuardrailExecutionPlan(
@@ -562,7 +562,7 @@ async def test_blocking_response_guardrail_evaluator_failure_fails_closed(monkey
 
 @pytest.mark.asyncio
 async def test_background_response_guardrail_failure_is_recorded_and_fails_open(monkeypatch):
-    agent = Agent(name="GuardedAgent", enable_reflection=False, max_turns=1)
+    agent = Agent(name="GuardedAgent", enable_reflection=False, max_turns=1, llm_config={"model": "openai/gpt-5.4"})
     context = _context()
     guardrail = _maximum_response_length_guardrail(5, execution_mode="background")
     recorded: list[dict] = []
@@ -592,7 +592,7 @@ async def test_background_response_guardrail_failure_is_recorded_and_fails_open(
 @pytest.mark.asyncio
 async def test_structured_final_is_not_published_when_persistence_fails(monkeypatch):
     response_format = strict_json_schema("workflow_response", properties={"answer": {"type": "string"}})
-    agent = Agent(name="StructuredAgent", enable_reflection=False, max_turns=1)
+    agent = Agent(name="StructuredAgent", enable_reflection=False, max_turns=1, llm_config={"model": "openai/gpt-5.4"})
     context = _context()
     context.conversation_id = "conv_structured"
     run_state = _run_state(max_turns=1, response_format=response_format)
@@ -618,7 +618,7 @@ async def test_structured_final_is_not_published_when_persistence_fails(monkeypa
 @pytest.mark.asyncio
 async def test_structured_pre_tool_prose_stays_internal(monkeypatch, captured_persist):
     response_format = strict_json_schema("workflow_response", properties={"answer": {"type": "string"}})
-    agent = Agent(name="StructuredAgent", enable_reflection=False, max_turns=2)
+    agent = Agent(name="StructuredAgent", enable_reflection=False, max_turns=2, llm_config={"model": "openai/gpt-5.4"})
     context = _context()
     run_state = _run_state(max_turns=2, response_format=response_format)
     dispatched_content: list[str] = []
@@ -679,7 +679,7 @@ async def test_structured_pre_tool_prose_stays_internal(monkeypatch, captured_pe
 @pytest.mark.asyncio
 async def test_short_structured_candidate_still_runs_reflection(monkeypatch):
     response_format = strict_json_schema("workflow_response", properties={"answer": {"type": "string"}})
-    agent = Agent(name="StructuredAgent", enable_reflection=True, max_turns=3)
+    agent = Agent(name="StructuredAgent", enable_reflection=True, max_turns=3, llm_config={"model": "openai/gpt-5.4"})
     context = _context()
     run_state = _run_state(max_turns=3, response_format=response_format)
     run_state.effective_reflection = True
@@ -715,7 +715,7 @@ async def test_short_structured_candidate_still_runs_reflection(monkeypatch):
 @pytest.mark.asyncio
 async def test_structured_forced_final_fails_closed_without_streaming_invalid_content(monkeypatch, captured_persist):
     response_format = strict_json_schema("workflow_response", properties={"answer": {"type": "string"}})
-    agent = Agent(name="StructuredAgent", enable_reflection=False, max_turns=1)
+    agent = Agent(name="StructuredAgent", enable_reflection=False, max_turns=1, llm_config={"model": "openai/gpt-5.4"})
     context = _context()
     run_state = _run_state(max_turns=1, response_format=response_format)
     calls: list[tuple[bool, str | dict | None]] = []
@@ -749,7 +749,7 @@ async def test_structured_forced_final_fails_closed_without_streaming_invalid_co
 @pytest.mark.asyncio
 async def test_structured_forced_final_publishes_during_persist_phase(monkeypatch, captured_persist):
     response_format = strict_json_schema("workflow_response", properties={"answer": {"type": "string"}})
-    agent = Agent(name="StructuredAgent", enable_reflection=False, max_turns=1)
+    agent = Agent(name="StructuredAgent", enable_reflection=False, max_turns=1, llm_config={"model": "openai/gpt-5.4"})
     context = _context()
     run_state = _run_state(max_turns=1, response_format=response_format)
 
@@ -783,7 +783,7 @@ async def test_structured_forced_final_publishes_during_persist_phase(monkeypatc
 
 @pytest.mark.asyncio
 async def test_forced_final_response_guardrail_retries_before_publish(monkeypatch, captured_persist):
-    agent = Agent(name="GuardedAgent", enable_reflection=False, max_turns=1)
+    agent = Agent(name="GuardedAgent", enable_reflection=False, max_turns=1, llm_config={"model": "openai/gpt-5.4"})
     context = _context()
     run_state = _run_state(max_turns=1)
     run_state.guardrail_execution_plan = GuardrailExecutionPlan(
@@ -815,7 +815,7 @@ async def test_forced_final_response_guardrail_retries_before_publish(monkeypatc
 
 @pytest.mark.asyncio
 async def test_forced_final_reflection_and_guardrail_share_private_retry(monkeypatch, captured_persist):
-    agent = Agent(name="GuardedAgent", enable_reflection=True, max_turns=1)
+    agent = Agent(name="GuardedAgent", enable_reflection=True, max_turns=1, llm_config={"model": "openai/gpt-5.4"})
     context = _context()
     run_state = _run_state(max_turns=1)
     run_state.effective_reflection = True
@@ -1004,6 +1004,7 @@ async def test_do_emits_pre_turn_trace_events(monkeypatch):
         llm_service=SimpleNamespace(),
         enable_reflection=False,
         max_turns=0,
+        llm_config={"model": "openai/gpt-5.4"},
     )
     context = _context(persist_trace_phases=True)
     phase = TracePhase.start(context, "prepare_request_context", "Prepare request context")
@@ -1047,6 +1048,7 @@ async def test_blocking_prompt_guardrail_stops_before_agent_run_preparation(
         llm_service=SimpleNamespace(),
         enable_reflection=False,
         max_turns=1,
+        llm_config={"model": "openai/gpt-5.4"},
     )
     context = _context()
     run_state = _run_state(max_turns=1)
@@ -1121,6 +1123,7 @@ async def test_user_prompt_only_guardrail_uses_raw_root_prompt_and_skips_delegat
         llm_service=SimpleNamespace(),
         enable_reflection=False,
         max_turns=1,
+        llm_config={"model": "openai/gpt-5.4"},
     )
     guardrail = GuardrailRuntime(
         slug="prompt_injection_detection",
@@ -1186,6 +1189,7 @@ async def test_mixed_prompt_guardrails_use_their_owned_inputs(monkeypatch):
         llm_service=SimpleNamespace(),
         enable_reflection=False,
         max_turns=1,
+        llm_config={"model": "openai/gpt-5.4"},
     )
     ordinary = GuardrailRuntime(
         slug="prompt_policy",
@@ -1244,6 +1248,7 @@ async def test_do_emits_prepare_failure_trace_events(monkeypatch):
         llm_service=SimpleNamespace(),
         enable_reflection=False,
         max_turns=0,
+        llm_config={"model": "openai/gpt-5.4"},
     )
     context = _context(persist_trace_phases=True)
 
@@ -1297,7 +1302,13 @@ async def test_turn_budget_warning_injected_once_on_penultimate_turn_and_removed
             return _stream()
 
     llm = _ToolToolFinalLLM()
-    agent = Agent(name="ResilientAgent", llm_service=llm, enable_reflection=False, max_turns=3)
+    agent = Agent(
+        name="ResilientAgent",
+        llm_service=llm,
+        enable_reflection=False,
+        max_turns=3,
+        llm_config={"model": "openai/gpt-5.4"},
+    )
     context = _context()
     context.conversation_history.append({"role": MessageRole.USER, "content": "Do several tool-backed checks."})
     run_state = _run_state(max_turns=3)
@@ -1344,7 +1355,7 @@ def test_turn_budget_warning_cleanup_removes_copied_transient_message():
 
 @pytest.mark.asyncio
 async def test_max_turns_zero_does_not_run_forced_final_turn(monkeypatch):
-    agent = Agent(name="ResilientAgent", enable_reflection=False, max_turns=0)
+    agent = Agent(name="ResilientAgent", enable_reflection=False, max_turns=0, llm_config={"model": "openai/gpt-5.4"})
     context = _context()
     run_state = _run_state(max_turns=0)
 
@@ -1368,6 +1379,7 @@ async def test_max_turns_zero_skips_memory_and_turn_loop(monkeypatch):
         llm_service=SimpleNamespace(),
         enable_reflection=False,
         max_turns=3,
+        llm_config={"model": "openai/gpt-5.4"},
     )
     context = ExecutionContext(
         call_id="root_call_1",
@@ -1415,6 +1427,7 @@ async def test_negative_max_turns_is_rejected_before_history_mutation(monkeypatc
         llm_service=SimpleNamespace(),
         enable_reflection=False,
         max_turns=3,
+        llm_config={"model": "openai/gpt-5.4"},
     )
     context = _context()
 
@@ -1439,6 +1452,7 @@ async def test_empty_response_retry_does_not_chain_unusable_response(captured_pe
         llm_service=llm,
         enable_reflection=False,
         max_turns=2,
+        llm_config={"model": "openai/gpt-5.4"},
     )
     context = _context()
     context.conversation_history.append({"role": MessageRole.USER, "content": "do the work"})
@@ -1457,7 +1471,13 @@ async def test_empty_response_retry_does_not_chain_unusable_response(captured_pe
 async def test_empty_model_response_returns_prepare_stream_diagnostics():
     """An empty provider response still returns its bounded stream diagnostics."""
     llm = _EmptyThenTextLLM()
-    agent = Agent(name="ResilientAgent", llm_service=llm, enable_reflection=False, max_turns=2)
+    agent = Agent(
+        name="ResilientAgent",
+        llm_service=llm,
+        enable_reflection=False,
+        max_turns=2,
+        llm_config={"model": "openai/gpt-5.4"},
+    )
     context = _context()
     context.conversation_history.append({"role": MessageRole.USER, "content": "do the work"})
     run_state = _run_state(max_turns=2)
@@ -1491,6 +1511,7 @@ async def test_provider_stream_failure_ends_stream_trace_phase():
         llm_service=_FailingStreamLLM(),
         enable_reflection=False,
         max_turns=1,
+        llm_config={"model": "openai/gpt-5.4"},
     )
     context = _context()
     context.conversation_history.append({"role": MessageRole.USER, "content": "do the work"})
@@ -1539,7 +1560,13 @@ async def test_reasoning_only_stream_timeout_retries_turn_and_refunds_budget(mon
             ],
         ]
     )
-    agent = Agent(name="ResilientAgent", llm_service=llm, enable_reflection=False, max_turns=2)
+    agent = Agent(
+        name="ResilientAgent",
+        llm_service=llm,
+        enable_reflection=False,
+        max_turns=2,
+        llm_config={"model": "openai/gpt-5.4"},
+    )
     run_state = _patch_prepared_run(monkeypatch, agent, max_turns=2)
 
     events = [
@@ -1616,7 +1643,13 @@ async def test_reflection_buffered_content_stream_timeout_retries_without_leakin
             ],
         ]
     )
-    agent = Agent(name="ResilientAgent", llm_service=llm, enable_reflection=True, max_turns=2)
+    agent = Agent(
+        name="ResilientAgent",
+        llm_service=llm,
+        enable_reflection=True,
+        max_turns=2,
+        llm_config={"model": "openai/gpt-5.4"},
+    )
     run_state = _patch_prepared_run(monkeypatch, agent, max_turns=2)
     run_state.effective_reflection = True
     run_state.max_reflection_attempts = 1
@@ -1656,7 +1689,7 @@ async def test_reflection_buffered_content_stream_timeout_retries_without_leakin
 
 @pytest.mark.asyncio
 async def test_reflection_rejected_draft_does_not_record_final_finish_reason(monkeypatch):
-    agent = Agent(name="ResilientAgent", enable_reflection=True, max_turns=2)
+    agent = Agent(name="ResilientAgent", enable_reflection=True, max_turns=2, llm_config={"model": "openai/gpt-5.4"})
     context = _context()
     run_state = _run_state(max_turns=2)
     run_state.effective_reflection = True
@@ -1737,7 +1770,13 @@ async def test_visible_content_stream_timeout_does_not_retry_and_marks_failed_pa
             ],
         ]
     )
-    agent = Agent(name="ResilientAgent", llm_service=llm, enable_reflection=False, max_turns=2)
+    agent = Agent(
+        name="ResilientAgent",
+        llm_service=llm,
+        enable_reflection=False,
+        max_turns=2,
+        llm_config={"model": "openai/gpt-5.4"},
+    )
     _patch_prepared_run(monkeypatch, agent, max_turns=2)
 
     with nonpersistent_agent_admission():
@@ -1783,7 +1822,13 @@ async def test_authentication_error_mid_stream_does_not_retry(monkeypatch):
             ],
         ]
     )
-    agent = Agent(name="ResilientAgent", llm_service=llm, enable_reflection=False, max_turns=2)
+    agent = Agent(
+        name="ResilientAgent",
+        llm_service=llm,
+        enable_reflection=False,
+        max_turns=2,
+        llm_config={"model": "openai/gpt-5.4"},
+    )
     _patch_prepared_run(monkeypatch, agent, max_turns=2)
 
     events = [
@@ -1822,7 +1867,13 @@ async def test_third_consecutive_stream_timeout_is_terminal_original_error(monke
             ],
         ]
     )
-    agent = Agent(name="ResilientAgent", llm_service=llm, enable_reflection=False, max_turns=5)
+    agent = Agent(
+        name="ResilientAgent",
+        llm_service=llm,
+        enable_reflection=False,
+        max_turns=5,
+        llm_config={"model": "openai/gpt-5.4"},
+    )
     run_state = _patch_prepared_run(monkeypatch, agent, max_turns=5)
 
     events = [
@@ -1852,7 +1903,7 @@ async def test_third_consecutive_stream_timeout_is_terminal_original_error(monke
 
 @pytest.mark.asyncio
 async def test_stream_retry_counter_resets_after_productive_tool_turn(monkeypatch, captured_persist):
-    agent = Agent(name="ResilientAgent", enable_reflection=False, max_turns=5)
+    agent = Agent(name="ResilientAgent", enable_reflection=False, max_turns=5, llm_config={"model": "openai/gpt-5.4"})
     context = _context()
     run_state = _run_state(max_turns=5)
 
@@ -1913,7 +1964,7 @@ async def test_max_turns_prior_answer_fallback_obeys_response_guardrails(
     fallback_allowed,
 ):
     """A valid prior answer survives an empty wrap-up; an invalid one does not."""
-    agent = Agent(name="ResilientAgent", enable_reflection=False, max_turns=1)
+    agent = Agent(name="ResilientAgent", enable_reflection=False, max_turns=1, llm_config={"model": "openai/gpt-5.4"})
     context = _context()
     run_state = _run_state(max_turns=1)
     # Simulate prior productive work: the agent already streamed this answer
@@ -2018,7 +2069,7 @@ async def test_forced_final_steers_and_retries_then_succeeds(monkeypatch, captur
         "type": "function",
         "function": {"name": "lookup", "description": "Look things up", "parameters": {"type": "object"}},
     }
-    agent = Agent(name="ResilientAgent", enable_reflection=False, max_turns=1)
+    agent = Agent(name="ResilientAgent", enable_reflection=False, max_turns=1, llm_config={"model": "openai/gpt-5.4"})
     context = _context()
     run_state = _run_state(max_turns=1)
     run_state.tools = [lookup_tool_definition]
@@ -2147,6 +2198,7 @@ async def test_forced_final_provider_request_preserves_system_prompt_after_tool_
         llm_service=llm,
         enable_reflection=False,
         max_turns=1,
+        llm_config={"model": "openai/gpt-5.4"},
     )
     context = _context()
     context.conversation_history.append({"role": MessageRole.USER, "content": "Look up the renewal risk."})
@@ -2219,7 +2271,13 @@ async def test_forced_final_low_turn_partial_work_discloses_unfinished_part(monk
             return _stream()
 
     llm = _PartialWorkLLM()
-    agent = Agent(name="ResilientAgent", llm_service=llm, enable_reflection=False, max_turns=1)
+    agent = Agent(
+        name="ResilientAgent",
+        llm_service=llm,
+        enable_reflection=False,
+        max_turns=1,
+        llm_config={"model": "openai/gpt-5.4"},
+    )
     context = _context()
     context.conversation_history.append(
         {"role": MessageRole.USER, "content": "Do part 1, part 2, and part 3 before answering."}
@@ -2286,6 +2344,7 @@ async def test_forced_final_request_uses_tool_choice_none_prompt_and_keeps_tool_
         llm_service=llm,
         enable_reflection=False,
         max_turns=1,
+        llm_config={"model": "openai/gpt-5.4"},
     )
     context = _context()
     context.conversation_history.extend(
@@ -2339,7 +2398,7 @@ async def test_forced_final_request_uses_tool_choice_none_prompt_and_keeps_tool_
 
 @pytest.mark.asyncio
 async def test_forced_final_length_status_event_matches_event_iterator_contract(monkeypatch):
-    agent = Agent(name="ResilientAgent", enable_reflection=False, max_turns=1)
+    agent = Agent(name="ResilientAgent", enable_reflection=False, max_turns=1, llm_config={"model": "openai/gpt-5.4"})
     context = _context()
     run_state = _run_state(max_turns=1)
 
@@ -2397,7 +2456,7 @@ async def test_forced_final_length_status_event_matches_event_iterator_contract(
 
 @pytest.mark.asyncio
 async def test_forced_final_cleanup_removes_steering_prompt_on_error(monkeypatch):
-    agent = Agent(name="ResilientAgent", enable_reflection=False, max_turns=1)
+    agent = Agent(name="ResilientAgent", enable_reflection=False, max_turns=1, llm_config={"model": "openai/gpt-5.4"})
     context = ExecutionContext(
         call_id="root_call_1",
         root_call_id="root_call_1",
@@ -2429,7 +2488,7 @@ async def test_forced_final_cleanup_removes_steering_prompt_on_error(monkeypatch
 
 @pytest.mark.asyncio
 async def test_forced_final_cleanup_skips_when_prompt_was_already_removed(monkeypatch):
-    agent = Agent(name="ResilientAgent", enable_reflection=False, max_turns=1)
+    agent = Agent(name="ResilientAgent", enable_reflection=False, max_turns=1, llm_config={"model": "openai/gpt-5.4"})
     context = ExecutionContext(
         call_id="root_call_1",
         root_call_id="root_call_1",
@@ -2460,7 +2519,7 @@ async def test_forced_final_cleanup_skips_when_prompt_was_already_removed(monkey
 async def test_max_turns_with_no_prior_work_still_errors(monkeypatch, captured_persist):
     """C4: with genuinely nothing to fall back to, fail loud — the bare
     MaxTurnsExhaustedError is still emitted (no silent empty completion)."""
-    agent = Agent(name="ResilientAgent", enable_reflection=False, max_turns=1)
+    agent = Agent(name="ResilientAgent", enable_reflection=False, max_turns=1, llm_config={"model": "openai/gpt-5.4"})
     context = _context()
     original_metadata = EventMetadata(display_name="Relay counter", icon="keyword-tag", additional_data={"marker": 7})
     context = dataclasses.replace(context, metadata=original_metadata)
@@ -2513,7 +2572,7 @@ async def test_max_turns_with_no_prior_work_still_errors(monkeypatch, captured_p
 @pytest.mark.asyncio
 async def test_empty_response_error_preserves_stream_diagnostics(monkeypatch):
     """Provider counters remain available when an empty turn reaches the terminal error."""
-    agent = Agent(name="ResilientAgent", enable_reflection=False, max_turns=1)
+    agent = Agent(name="ResilientAgent", enable_reflection=False, max_turns=1, llm_config={"model": "openai/gpt-5.4"})
     context = _context()
     run_state = _run_state(max_turns=1)
     diagnostics = {
@@ -2558,7 +2617,7 @@ async def test_empty_response_error_preserves_stream_diagnostics(monkeypatch):
 async def test_transient_empty_response_does_not_consume_turn_budget(monkeypatch, captured_persist):
     """H13: a transient empty LLM response is retried without burning one of
     the user's max_turns, and surfaces a progress event before the backoff."""
-    agent = Agent(name="ResilientAgent", enable_reflection=False, max_turns=2)
+    agent = Agent(name="ResilientAgent", enable_reflection=False, max_turns=2, llm_config={"model": "openai/gpt-5.4"})
     context = _context()
     run_state = _run_state(max_turns=2)
 
@@ -2601,7 +2660,7 @@ async def test_empty_response_counter_resets_after_productive_turn(monkeypatch, 
     """A long, healthy run that hits scattered empty blips between productive
     turns must not die: the counter resets on output, so the cap bounds
     *consecutive* empties rather than accumulating run-wide."""
-    agent = Agent(name="ResilientAgent", enable_reflection=False, max_turns=10)
+    agent = Agent(name="ResilientAgent", enable_reflection=False, max_turns=10, llm_config={"model": "openai/gpt-5.4"})
     context = _context()
     run_state = _run_state(max_turns=10)
 
@@ -2722,7 +2781,9 @@ async def test_dispatch_tool_calls_records_last_assistant_content(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_dispatch_tool_calls_emits_trace_phase(monkeypatch):
-    agent = Agent(name="TraceDispatchAgent", enable_reflection=False, max_turns=3)
+    agent = Agent(
+        name="TraceDispatchAgent", enable_reflection=False, max_turns=3, llm_config={"model": "openai/gpt-5.4"}
+    )
     context = _context()
     run_state = _run_state(max_turns=3)
 
@@ -2783,7 +2844,7 @@ async def test_forced_final_fallback_does_not_double_persist(monkeypatch):
     answer = "I analyzed the Q3 pipeline and found three at-risk deals."
     pretool_part_id = "seg_pretool0001"
 
-    agent = Agent(name="ResilientAgent", enable_reflection=False, max_turns=1)
+    agent = Agent(name="ResilientAgent", enable_reflection=False, max_turns=1, llm_config={"model": "openai/gpt-5.4"})
     context = ExecutionContext(
         call_id="root_call_1",
         root_call_id="root_call_1",
@@ -2913,7 +2974,9 @@ async def test_forced_final_fallback_does_not_double_persist_for_sub_agent(monke
     """
     answer = "Pulled the account list; three deals are at risk."
 
-    sub_agent = SubAgent(name="ChildAgent", llm_service=SimpleNamespace(), max_turns=1)
+    sub_agent = SubAgent(
+        name="ChildAgent", llm_service=SimpleNamespace(), max_turns=1, llm_config={"model": "openai/gpt-5.4"}
+    )
     context = ExecutionContext(
         call_id="child_call_1",
         parent_call_id="parent_call_1",
@@ -3041,7 +3104,7 @@ async def test_forced_final_steering_text_matches_invocation_mode(
     expected_phrase,
     forbidden_phrase,
 ):
-    agent = Agent(name="SteeringAgent", enable_reflection=False, max_turns=1)
+    agent = Agent(name="SteeringAgent", enable_reflection=False, max_turns=1, llm_config={"model": "openai/gpt-5.4"})
     context = _context()
     run_state = _run_state(max_turns=1)
     run_state.request_context = RuntimeContext(agent_invocation_mode=invocation_mode)
@@ -3072,7 +3135,13 @@ async def test_exhausted_child_remains_incomplete_through_background_consumer(mo
     from framework.batch.background_follow_up import background_result_extra_metadata
     from framework.batch.processor import _consume_background_runner_events
 
-    child = SubAgent(name="RelayChild", llm_service=SimpleNamespace(), enable_reflection=False, max_turns=1)
+    child = SubAgent(
+        name="RelayChild",
+        llm_service=SimpleNamespace(),
+        enable_reflection=False,
+        max_turns=1,
+        llm_config={"model": "openai/gpt-5.4"},
+    )
 
     async def _partial_turn(self, context, **kwargs):
         assert kwargs["params"].tool_choice == "none"

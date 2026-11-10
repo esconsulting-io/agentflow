@@ -34,12 +34,21 @@ from framework.execution.runtime_context import RuntimeContext
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
 from framework.services import ServiceRegistry
 from tests.fixtures.nonpersistent_agent import nonpersistent_agent_admission
+from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 
 pytestmark = [
     pytest.mark.core,
     pytest.mark.mock_only,
     pytest.mark.streaming,
 ]
+
+
+@pytest.fixture(autouse=True)
+def _tenant_model_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    use_tenant_model_policy(
+        monkeypatch, platform_model_policy(enabled={"openai/gpt-5.4", "openai/gpt-5.4-mini"}), tenant_id="tenant-a"
+    )
+
 
 # Distinct drafts make the reflection and retry sequence easy to assert.
 _FIRST_DRAFT = "First draft — likely rejected. This is a substantive multi-sentence answer that the judge will assess."
@@ -66,6 +75,7 @@ class _ReflectionAgent(Agent):
             name="ReflectionAgent",
             enable_reflection=True,
             max_turns=5,
+            llm_config={"model": "openai/gpt-5.4"},
         )
         # Framework allows up to 3 reflection attempts by default; bump to
         # the outcome list length so the test controls every attempt.
@@ -602,9 +612,7 @@ async def test_verifying_status_absent_when_reflection_disabled():
     class _NoReflectAgent(Agent):
         def __init__(self):
             super().__init__(
-                name="NoReflectAgent",
-                enable_reflection=False,
-                max_turns=2,
+                name="NoReflectAgent", enable_reflection=False, max_turns=2, llm_config={"model": "openai/gpt-5.4"}
             )
 
         async def chat(self, messages, context, **_kwargs):  # noqa: ARG002
@@ -946,9 +954,7 @@ async def test_refinement_event_absent_when_reflection_disabled():
     class _NoReflectAgent(Agent):
         def __init__(self):
             super().__init__(
-                name="NoReflectAgent",
-                enable_reflection=False,
-                max_turns=2,
+                name="NoReflectAgent", enable_reflection=False, max_turns=2, llm_config={"model": "openai/gpt-5.4"}
             )
 
         async def chat(self, messages, context, **_kwargs):  # noqa: ARG002

@@ -771,7 +771,7 @@ async def main() -> int:
     install_diagnosis_injector()
 
     system_prompt = build_static_system_prompt()
-    service = LiteLLMService(default_model=MODEL)
+    service = LiteLLMService()
     started_at = datetime.now(timezone.utc)
 
     print(f"static system prompt: {len(system_prompt)} chars")

@@ -919,8 +919,7 @@ class TestModelOverrideValidation:
         with pytest.raises(ValueError, match="Unsupported llm_config.model 'null'"):
             AgentUpdateRequest(llm_config={"model": "null"})
 
-        with pytest.raises(ValueError, match="llm_config.model is required"):
-            AgentUpdateRequest(llm_config={"model": None})
+        assert AgentUpdateRequest(llm_config={"model": None}).llm_config == {"model": None}
 
     @pytest.mark.parametrize(
         "field_name",
@@ -992,8 +991,7 @@ class TestModelOverrideValidation:
         with pytest.raises(ValueError, match="Unsupported llm_config.model 'null'"):
             AgentUpdateRequest(llm_config={"model": "null"})
 
-        with pytest.raises(ValueError, match="llm_config.model is required"):
-            AgentUpdateRequest(llm_config={"model": None})
+        assert AgentUpdateRequest(llm_config={"model": None}).llm_config == {"model": None}
 
     def test_image_detail_validation(self):
         """Valid image_detail values accepted; invalid rejected."""

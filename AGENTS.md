@@ -60,6 +60,10 @@ Both tools read the same canonical files — edit in `.cursor/rules/` to update 
   `runtime: ToolRuntimeContext` only when runtime capabilities are needed. Plain tools do not inherit agent LLM
   settings or `request_context`. Every direct `Tool.run(...)` caller must supply an explicit runtime; there is no
   ambient fallback.
+- **LLM models**: framework code names no model id. Every LLM call resolves its model through the tenant model
+  waterfall in `framework/services/tenant_llm_service.py` (explicit choice -> tenant Default model -> cheapest enabled
+  model with the call's required capabilities -> `TenantModelPolicyError`); framework-owned calls use
+  `resolve_task_model(task, require_...)`. No temperature defaults; max tokens are named constants beside each task.
 - **Tool result caching**: `@tool(cache="never" | "threshold" | "always")` owns when caching occurs. Every cached
   tool must register exactly one domain summarizer; retrieval/cache-read tools stay `cache="never"`.
 - **Tool result size**: tools return their natural output; never cap, chunk, or cache a result only to fit the

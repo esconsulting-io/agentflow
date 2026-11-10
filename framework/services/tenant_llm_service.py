@@ -2,7 +2,7 @@
 
 import asyncio
 from collections import OrderedDict
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 import contextlib
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -19,7 +19,7 @@ from sqlalchemy.exc import IntegrityError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import settings as config_settings
-from config.settings import DEFAULT_EMBEDDING_MODEL, DEFAULT_REFLECTION_LLM_MODEL
+from config.settings import DEFAULT_AGENT_MAX_TOKENS, DEFAULT_EMBEDDING_MODEL
 from framework.billing.bedrock_billing_dimensions import (
     BedrockBillingDimensionError,
     bedrock_pricing_model_id,
@@ -45,6 +45,7 @@ from framework.database.migration_models import Agent, LLMConfigurationModel, Te
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.llm.helper_models import AgentFlowLLMHelper
 from framework.llm.model_registry import (
+    agent_turn_reasoning,
     get_agentflow_model_catalog_ids,
     get_default_enabled_model_ids,
     get_image_generation_model_ids,
@@ -57,8 +58,8 @@ from framework.llm.model_registry import (
     is_agentflow_model_catalog_id,
     is_catalog_model,
     is_model_catalog_candidate,
-    model_display_sort_key,
     normalize_supported_model_id,
+    normalize_temperature_for_model,
     sort_model_ids_for_display,
     supports_json_object_response_format,
     supports_json_schema_response_format,
@@ -200,10 +201,12 @@ __all__ = [
     "resolve_model_access_availability",
     "resolve_reflection_model",
     "resolve_reflection_model_from_policy",
-    "resolve_guardrail_model_from_policy",
+    "resolve_chat_model_from_policy",
+    "resolved_agent_llm_config",
     "resolve_tenant_api_key",
     "validate_tenant_embedding_model",
     "resolve_tenant_litellm_credentials",
+    "resolve_task_model",
     "resolve_tenant_model",
     "store_tenant_litellm_credentials",
 ]
@@ -232,9 +235,11 @@ class TenantModelPolicy:
     disabled_providers: frozenset[str] = field(default_factory=frozenset)
     disabled_models: frozenset[str] = field(default_factory=frozenset)
     enabled_embedding_models: frozenset[str] = field(default_factory=lambda: frozenset({DEFAULT_EMBEDDING_MODEL}))
+    # Tenant Default model: the second step of the model waterfall, used by every
+    # call without an explicit model choice. ``None`` means "not set".
+    default_model: str | None = None
     # Tenant-admin house default judge for reflection. ``None`` means "no tenant
-    # default"; the reflection resolver then falls back to the platform default
-    # or the cheapest enabled schema-capable chat model.
+    # default"; reflection then continues down the model waterfall.
     default_reflection_model: str | None = None
     default_image_generation_model: str | None = None
     runtime_allowed_models: frozenset[str] | None = None
@@ -483,23 +488,6 @@ def get_available_guardrail_model_ids(policy: TenantModelPolicy) -> set[str]:
         and policy.is_guardrail_model_enabled(model_id)
         and supports_json_schema_response_format(model_id)
     }
-
-
-def resolve_guardrail_model_from_policy(
-    policy: TenantModelPolicy,
-    preferred_model: str | None,
-    *,
-    tenant_id: str | None = None,
-) -> str:
-    """Select a live strict-schema guardrail model, preferring the shipped default."""
-    available_models = get_available_guardrail_model_ids(policy)
-    if not available_models:
-        raise TenantModelPolicyError(
-            f"Tenant '{tenant_id}' has no enabled chat model that supports strict JSON-schema responses."
-        )
-    if preferred_model is not None and preferred_model in available_models:
-        return preferred_model
-    return sort_model_ids_for_display(available_models)[0]
 
 
 def get_supported_byo_model_ids(provider: str | None = None) -> list[str]:
@@ -1105,6 +1093,7 @@ class TenantLLMService:
         enabled_models: frozenset[str],
         disabled_models: frozenset[str],
         enabled_embedding_models: frozenset[str] | None = None,
+        default_model: str | None = None,
         default_reflection_model: str | None = None,
         default_image_generation_model: str | None = None,
     ) -> TenantModelPolicy:
@@ -1118,6 +1107,7 @@ class TenantLLMService:
             enabled_embedding_models=(
                 enabled_embedding_models if enabled_embedding_models is not None else policy.enabled_embedding_models
             ),
+            default_model=default_model,
             default_reflection_model=default_reflection_model,
             default_image_generation_model=default_image_generation_model,
         )
@@ -1334,6 +1324,7 @@ class TenantLLMService:
         dict[str, str | None],
         str | None,
         str | None,
+        str | None,
     ]:
         """Load the complete persisted policy snapshot in one tenant query."""
         if session is not None and get_current_tenant() != tenant_id:
@@ -1347,6 +1338,7 @@ class TenantLLMService:
                     TenantConfigModel.llm_disabled_models,
                     TenantConfigModel.llm_enabled_embedding_models,
                     TenantConfigModel.llm_helper_models,
+                    TenantConfigModel.default_model,
                     TenantConfigModel.default_reflection_model,
                     TenantConfigModel.default_image_generation_model,
                     LLMConfigurationModel,
@@ -1367,8 +1359,15 @@ class TenantLLMService:
             raise ValueError("Tenant LLM policy row is missing.")
 
         state = self._model_policy_state_from_row(rows[0][:5])
-        configs = [row[8] for row in rows if row[8] is not None]
-        return state, configs, self._validate_persisted_helper_models(rows[0][5]), rows[0][6], rows[0][7]
+        configs = [row[9] for row in rows if row[9] is not None]
+        return (
+            state,
+            configs,
+            self._validate_persisted_helper_models(rows[0][5]),
+            rows[0][6],
+            rows[0][7],
+            rows[0][8],
+        )
 
     async def _validate_agent_model_access_in_session(
         self,
@@ -1702,6 +1701,7 @@ class TenantLLMService:
             state,
             configs,
             helper_models,
+            default_model,
             default_reflection_model,
             default_image_generation_model,
         ) = await self._load_model_policy_inputs(tenant_id, session=session)
@@ -1712,6 +1712,7 @@ class TenantLLMService:
             enabled_models=state.enabled_models,
             disabled_models=state.disabled_models,
             enabled_embedding_models=state.enabled_embedding_models,
+            default_model=default_model,
             default_reflection_model=default_reflection_model,
             default_image_generation_model=default_image_generation_model,
         )
@@ -1781,8 +1782,8 @@ class TenantLLMService:
     ) -> str | None:
         """Set the tenant house-default reflection judge model.
 
-        ``None`` clears the tenant default so reflection resolves the platform
-        default or the cheapest enabled schema-capable chat model. A non-null
+        ``None`` clears the tenant default so reflection continues down the model
+        waterfall (tenant Default model, then the cheapest capable model). A non-null
         value must be an exact, enabled model ID and strict-JSON-schema capable;
         blank and whitespace-padded values are rejected at this boundary.
         """
@@ -1814,6 +1815,64 @@ class TenantLLMService:
                     """
                     UPDATE tenant_config
                     SET default_reflection_model = :model,
+                        updated_by_user_id = :updated_by,
+                        updated_at = NOW()
+                    WHERE id = CAST(:id AS UUID)
+                    """
+                ),
+                {
+                    "id": _TENANT_CONFIG_SINGLETON_ID,
+                    "model": normalized,
+                    "updated_by": updated_by,
+                },
+            )
+            await session.commit()
+        return normalized
+
+    async def set_default_model(
+        self,
+        tenant_id: str,
+        model: str | None,
+        *,
+        updated_by: str,
+    ) -> str | None:
+        """Set the tenant Default model, the second step of the model waterfall.
+
+        ``None`` clears it. A non-null value must be an exact, enabled chat model
+        the tenant can invoke (in BYO mode, one its keys allow).
+        """
+        normalized = (
+            normalize_supported_model_id(model, field_name="default model", allow_none=False)
+            if model is not None
+            else None
+        )
+        async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
+            policy_state = await self._lock_model_policy_state_in_session(session)
+            if normalized is not None:
+                if get_model_category(normalized) != "chat":
+                    raise ValueError(f"Model {normalized!r} is not a chat model.")
+                result = await session.execute(
+                    sa.select(LLMConfigurationModel).where(
+                        sa.and_(
+                            LLMConfigurationModel.is_active,
+                            LLMConfigurationModel.deleted_at.is_(None),
+                        )
+                    )
+                )
+                policy = self._with_model_availability(
+                    self._build_model_policy_from_configs(policy_state.mode, list(result.scalars().all())),
+                    disabled_providers=policy_state.disabled_providers,
+                    enabled_models=policy_state.enabled_models,
+                    disabled_models=policy_state.disabled_models,
+                    enabled_embedding_models=policy_state.enabled_embedding_models,
+                )
+                if not policy.is_model_enabled(normalized):
+                    raise ValueError(f"Model {normalized!r} is not available in this tenant.")
+            await session.execute(
+                sa.text(
+                    """
+                    UPDATE tenant_config
+                    SET default_model = :model,
                         updated_by_user_id = :updated_by,
                         updated_at = NOW()
                     WHERE id = CAST(:id AS UUID)
@@ -1888,8 +1947,9 @@ class TenantLLMService:
     async def resolve_model(
         self,
         tenant_id: str | None,
-        model: str,
+        model: str | None,
         *,
+        task: str | None = None,
         principal: AuthenticatedPrincipal | None = None,
         allow_fallback: bool = True,
         require_vision: bool = False,
@@ -1898,7 +1958,20 @@ class TenantLLMService:
         require_json_schema: bool = False,
         effective_policy: TenantModelPolicy | None = None,
     ) -> ResolvedTenantModel:
-        """Resolve an effective model the tenant policy and the provider both allow."""
+        """Resolve the model one LLM call runs on through the model waterfall.
+
+        1. ``model``, the explicit choice for this call;
+        2. the tenant Default model;
+        3. the tenant's cheapest enabled chat model with the required capabilities
+           (input price, then model id);
+        4. otherwise :class:`TenantModelPolicyError` naming ``task`` and the capability.
+
+        Every step must pass the tenant policy and provider entitlement. With
+        ``allow_fallback=False`` an explicit ``model`` that fails is an error.
+        ``task`` names the call in errors and is required when ``model`` is ``None``.
+        """
+        if model is None and not task:
+            raise ValueError("A model request without an explicit model must name its task.")
         resolved = await self._resolve_policy_model(
             tenant_id,
             model,
@@ -1910,13 +1983,65 @@ class TenantLLMService:
             require_json_schema=require_json_schema,
             effective_policy=effective_policy,
         )
-        if tenant_id:
-            await self._require_provider_model_entitlement(
-                tenant_id,
-                resolved.model,
-                credential_mode=resolved.policy.mode,
+        entitlement_errors: list[str] = []
+        if isinstance(resolved, ResolvedTenantModel):
+            if not tenant_id:
+                return resolved
+            try:
+                await self._require_provider_model_entitlement(
+                    tenant_id,
+                    resolved.model,
+                    credential_mode=resolved.policy.mode,
+                )
+            except TenantModelPolicyError as exc:
+                if not allow_fallback or get_model_category(resolved.model) != "chat":
+                    raise
+                entitlement_errors.append(str(exc))
+                policy = resolved.policy
+                candidates = [
+                    candidate
+                    for candidate in chat_model_waterfall(
+                        policy,
+                        (resolved.model,),
+                        require_vision=require_vision,
+                        require_tools=require_tools,
+                        require_json_object=require_json_object,
+                        require_json_schema=require_json_schema,
+                    )
+                    if candidate != resolved.model
+                ]
+            else:
+                return resolved
+        else:
+            policy, candidates = resolved
+        assert tenant_id is not None
+        for candidate in candidates:
+            try:
+                await self._require_provider_model_entitlement(tenant_id, candidate, credential_mode=policy.mode)
+            except TenantModelPolicyError as exc:
+                entitlement_errors.append(str(exc))
+                continue
+            if model is not None and candidate != model:
+                logger.info(
+                    f"Resolved tenant model for tenant={tenant_id} task={task} requested={model} effective={candidate}",
+                    event="tenant_llm.model_waterfall_fallthrough",
+                    data={"tenant_id": tenant_id, "task": task, "requested_model": model, "effective_model": candidate},
+                )
+            return ResolvedTenantModel(
+                model=candidate, policy=policy, was_remapped=model is not None and candidate != model
             )
-        return resolved
+        raise TenantModelPolicyError(
+            _no_model_message(
+                task or f"model '{model}'",
+                tenant_id=tenant_id,
+                uses_byo=policy.uses_byo,
+                require_vision=require_vision,
+                require_tools=require_tools,
+                require_json_object=require_json_object,
+                require_json_schema=require_json_schema,
+            )
+            + (f" Provider access: {'; '.join(entitlement_errors)}" if entitlement_errors else "")
+        )
 
     @staticmethod
     async def _require_provider_model_entitlement(
@@ -1957,7 +2082,7 @@ class TenantLLMService:
     async def _resolve_policy_model(
         self,
         tenant_id: str | None,
-        model: str,
+        model: str | None,
         *,
         principal: AuthenticatedPrincipal | None = None,
         allow_fallback: bool = True,
@@ -1966,12 +2091,33 @@ class TenantLLMService:
         require_json_object: bool = False,
         require_json_schema: bool = False,
         effective_policy: TenantModelPolicy | None = None,
-    ) -> ResolvedTenantModel:
-        """Resolve an effective model satisfying the tenant policy and requested capabilities."""
+    ) -> ResolvedTenantModel | tuple[TenantModelPolicy, list[str]]:
+        """Resolve an explicit model, or the policy and ordered waterfall candidates for a chat call.
+
+        Returns a :class:`ResolvedTenantModel` when ``model`` passes the policy (or is a
+        non-chat model resolved by its category). Otherwise returns the tenant policy and
+        the ordered chat candidates from :func:`chat_model_waterfall`; the caller applies
+        provider entitlement to each in order.
+        """
         if principal is None:
             from framework.context.tool_context import get_auth_principal
 
             principal = get_auth_principal()
+        if model is None:
+            if not tenant_id:
+                raise TenantModelPolicyError("A model request needs an explicit model when no tenant is active.")
+            policy = effective_policy if effective_policy is not None else await self.get_model_policy(tenant_id)
+            from framework.execution.scoped_runtime import merge_runtime_effective_model_policy
+
+            policy = merge_runtime_effective_model_policy(policy, principal)
+            return policy, chat_model_waterfall(
+                policy,
+                (),
+                require_vision=require_vision,
+                require_tools=require_tools,
+                require_json_object=require_json_object,
+                require_json_schema=require_json_schema,
+            )
         if model != model.strip():
             raise TenantModelPolicyError("Model id cannot include leading or trailing whitespace.")
         requested = model
@@ -2063,10 +2209,17 @@ class TenantLLMService:
                 "Choose a model from the tenant BYO LLM policy."
             )
 
+        if requested_category == "chat":
+            return policy, chat_model_waterfall(
+                policy,
+                (requested,),
+                require_vision=require_vision,
+                require_tools=require_tools,
+                require_json_object=require_json_object,
+                require_json_schema=require_json_schema,
+            )
         if policy.uses_byo and requested_category != "embedding":
             candidate_model_ids = policy.allowed_models
-        elif requested_category == "chat":
-            candidate_model_ids = policy.enabled_models
         elif requested_category == "embedding":
             candidate_model_ids = policy.enabled_embedding_models
         else:
@@ -2130,14 +2283,17 @@ class TenantLLMService:
         from framework.execution.scoped_runtime import merge_runtime_effective_model_policy
 
         policy = merge_runtime_effective_model_policy(policy, principal)
-        resolved = self.helper_model_for_policy(policy, helper_models, helper)
-        if resolved is not None:
-            await self._require_provider_model_entitlement(
-                tenant_id,
-                resolved.model,
-                credential_mode=resolved.policy.mode,
-            )
-        return resolved
+        if self.helper_model_for_policy(policy, helper_models, helper) is None:
+            return None
+        return await self.resolve_model(
+            tenant_id,
+            helper_models[helper.value],
+            task=f"the {helper.value} helper",
+            principal=principal,
+            require_json_object=helper.requires_json_object,
+            require_json_schema=helper.requires_json_schema,
+            effective_policy=policy,
+        )
 
     @staticmethod
     def helper_model_for_policy(
@@ -2145,15 +2301,21 @@ class TenantLLMService:
         helper_models: dict[str, str | None],
         helper: AgentFlowLLMHelper,
     ) -> ResolvedTenantModel | None:
+        """The helper's model through the waterfall; ``None`` when the helper is off or nothing qualifies.
+
+        A ``null`` helper model turns the helper off. A chosen model the tenant can no
+        longer run continues down the waterfall (tenant Default model, then cheapest).
+        """
         model = helper_models[helper.value]
-        if (
-            model is None
-            or not policy.is_model_enabled(model)
-            or (helper.requires_json_object and not supports_json_object_response_format(model))
-            or (helper.requires_json_schema and not supports_json_schema_response_format(model))
-        ):
+        if model is None:
             return None
-        return ResolvedTenantModel(model=model, policy=policy)
+        candidates = chat_model_waterfall(
+            policy,
+            (model,),
+            require_json_object=helper.requires_json_object,
+            require_json_schema=helper.requires_json_schema,
+        )
+        return ResolvedTenantModel(model=candidates[0], policy=policy) if candidates else None
 
     async def _set_tenant_uses_custom_keys_in_session(self, tenant_id: str, use_custom: bool, _session) -> None:
         """
@@ -3217,8 +3379,9 @@ async def resolve_tenant_litellm_credentials(
 
 async def resolve_tenant_model(
     tenant_id: str | None,
-    model: str,
+    model: str | None,
     *,
+    task: str | None = None,
     principal: AuthenticatedPrincipal | None = None,
     allow_fallback: bool = True,
     require_vision: bool = False,
@@ -3227,10 +3390,11 @@ async def resolve_tenant_model(
     require_json_schema: bool = False,
     effective_policy: TenantModelPolicy | None = None,
 ) -> ResolvedTenantModel:
-    """Resolve the effective model under tenant BYO policy."""
+    """Resolve the model one LLM call runs on through the model waterfall (see ``TenantLLMService.resolve_model``)."""
     return await get_tenant_llm_service().resolve_model(
         tenant_id,
         model,
+        task=task,
         principal=principal,
         allow_fallback=allow_fallback,
         require_vision=require_vision,
@@ -3241,22 +3405,226 @@ async def resolve_tenant_model(
     )
 
 
+async def resolve_task_model(
+    task: str,
+    *,
+    require_vision: bool = False,
+    require_tools: bool = False,
+    require_json_object: bool = False,
+    require_json_schema: bool = False,
+) -> ResolvedTenantModel:
+    """The current tenant's model for a framework-owned call that has no explicit model choice.
+
+    The call declares only its task and required capabilities; the model waterfall
+    (tenant Default model, then the cheapest capable enabled model) picks the model.
+    Pass the result to the LLM service as ``model=resolved.model, _resolved_model=resolved``.
+    """
+    from framework.context.tool_context import get_tenant_id
+
+    return await get_tenant_llm_service().resolve_model(
+        get_tenant_id(),
+        None,
+        task=task,
+        require_vision=require_vision,
+        require_tools=require_tools,
+        require_json_object=require_json_object,
+        require_json_schema=require_json_schema,
+    )
+
+
 async def validate_tenant_embedding_model(tenant_id: str | None, model: str) -> None:
     """Validate a KB-pinned embedding model against supported tenant access."""
     await get_tenant_llm_service().validate_explicit_embedding_model(tenant_id, model)
 
 
-def _reflection_model_input_cost(model: str) -> Decimal:
-    """Per-1k input-token price used to rank reflection judge candidates.
-
-    Missing pricing sorts last so an unpriced model is never chosen as the
-    cheapest judge over a priced one.
-    """
+def _model_input_cost(model: str) -> Decimal:
+    """Per-1k input-token price that ranks waterfall candidates; unpriced models sort last."""
     spec = get_model_spec(model)
     if spec is None or not spec.cost_per_1k_tokens:
         return Decimal("Infinity")
     input_rate = spec.cost_per_1k_tokens.get("input")
     return input_rate if input_rate is not None else Decimal("Infinity")
+
+
+def chat_model_waterfall(
+    policy: TenantModelPolicy,
+    explicit_models: Sequence[str | None],
+    *,
+    require_vision: bool = False,
+    require_tools: bool = False,
+    require_json_object: bool = False,
+    require_json_schema: bool = False,
+) -> list[str]:
+    """Order the chat models one call may run on, most preferred first.
+
+    The explicit choices in order, then the tenant Default model, then every other
+    enabled (BYO: allowed) chat model by input price and model id. Only models the
+    policy enables and that have every required capability are listed. The
+    cheapest-model step never moves a call onto OpenRouter unless an explicit choice
+    or the Default model is itself an OpenRouter model.
+    """
+
+    def qualifies(model: str) -> bool:
+        return (
+            get_model_category(model) == "chat"
+            and policy.is_model_enabled(model)
+            and (not require_vision or supports_vision(model))
+            and (not require_tools or supports_tools(model))
+            and (not require_json_object or supports_json_object_response_format(model))
+            and (not require_json_schema or supports_json_schema_response_format(model))
+        )
+
+    ordered: list[str] = []
+    for model in (*explicit_models, policy.default_model):
+        if model is not None and model not in ordered and qualifies(model):
+            ordered.append(model)
+    openrouter_chosen = any(
+        model is not None and get_model_provider(model, default=None) == OPENROUTER_PROVIDER_ID
+        for model in (*explicit_models, policy.default_model)
+    )
+    pool = policy.allowed_models if policy.uses_byo else frozenset(get_agentflow_model_catalog_ids())
+    ordered.extend(
+        sorted(
+            (
+                model
+                for model in pool
+                if model not in ordered
+                and qualifies(model)
+                and (openrouter_chosen or get_model_provider(model, default=None) != OPENROUTER_PROVIDER_ID)
+            ),
+            key=lambda model: (_model_input_cost(model), model),
+        )
+    )
+    return ordered
+
+
+# Provider API defaults for sampling parameters the catalog publishes no default for.
+PROVIDER_DEFAULT_TOP_P = 1.0
+PROVIDER_DEFAULT_PENALTY = 0.0
+
+
+def resolved_agent_llm_config(policy: TenantModelPolicy, llm_config: Mapping[str, Any]) -> dict[str, Any]:
+    """The model and generation values an agent turn with ``llm_config`` runs with under ``policy``.
+
+    The model comes from :func:`chat_model_waterfall`, the resolver agent turns use; a stored model is the
+    explicit choice, and a stored ``response_format`` adds its JSON capability (with no fallback past a
+    stored model, as at run time). Each sampling value is the stored one fitted to the model, else what the
+    provider applies: the catalog default temperature, and the API defaults for ``top_p`` and penalties on
+    models that accept them (``None`` where the model does not). ``max_tokens`` is the stored budget, else
+    :data:`DEFAULT_AGENT_MAX_TOKENS`. ``model`` is ``None`` only when nothing can run the agent.
+    """
+    response_format = llm_config.get("response_format")
+    response_format_type = response_format.get("type") if isinstance(response_format, Mapping) else None
+    stored_model = llm_config.get("model")
+    candidates = chat_model_waterfall(
+        policy,
+        (stored_model,),
+        require_json_object=response_format_type == "json_object",
+        require_json_schema=response_format_type == "json_schema",
+    )
+    model = candidates[0] if candidates else None
+    if response_format_type is not None and stored_model is not None and model != stored_model:
+        model = None
+    spec = get_model_spec(model) if model is not None else None
+    supported = spec.supported_sampling_params if spec is not None else frozenset()
+
+    def sampling(key: str, provider_default: float) -> float | None:
+        if model is None or key not in supported:
+            return None
+        value = llm_config.get(key)
+        return value if value is not None else provider_default
+
+    stored_temperature = llm_config.get("temperature")
+    temperature = None
+    if model is not None:
+        temperature = (
+            normalize_temperature_for_model(model, stored_temperature)
+            if stored_temperature is not None
+            else spec.default_temperature
+            if spec is not None
+            else None
+        )
+    max_tokens = llm_config.get("max_tokens")
+    return {
+        "model": model,
+        "temperature": temperature,
+        "top_p": sampling("top_p", PROVIDER_DEFAULT_TOP_P),
+        "frequency_penalty": sampling("frequency_penalty", PROVIDER_DEFAULT_PENALTY),
+        "presence_penalty": sampling("presence_penalty", PROVIDER_DEFAULT_PENALTY),
+        "max_tokens": max_tokens if max_tokens is not None else DEFAULT_AGENT_MAX_TOKENS,
+        "reasoning": (
+            agent_turn_reasoning(llm_config, model).model_dump(mode="json", exclude_none=True)
+            if model is not None
+            else None
+        ),
+    }
+
+
+def _no_model_message(
+    task: str,
+    *,
+    tenant_id: str | None,
+    uses_byo: bool,
+    require_vision: bool,
+    require_tools: bool,
+    require_json_object: bool,
+    require_json_schema: bool,
+) -> str:
+    required = [
+        capability
+        for needed, capability in (
+            (require_vision, "vision"),
+            (require_tools, "tool calling"),
+            (require_json_object, "JSON object responses"),
+            (require_json_schema, "strict JSON-schema responses"),
+        )
+        if needed
+    ]
+    capability_hint = f" with {' and '.join(required)} support" if required else ""
+    source = "allowed" if uses_byo else "enabled"
+    return (
+        f"No chat model can run {task} for tenant '{tenant_id}': the tenant has no {source} chat model"
+        f"{capability_hint}. Enable one or set a Default model that has it."
+    )
+
+
+def resolve_chat_model_from_policy(
+    policy: TenantModelPolicy,
+    explicit_models: Sequence[str | None],
+    *,
+    task: str,
+    tenant_id: str | None,
+    require_vision: bool = False,
+    require_tools: bool = False,
+    require_json_object: bool = False,
+    require_json_schema: bool = False,
+) -> str:
+    """The first model of :func:`chat_model_waterfall`, from an already-loaded policy.
+
+    Raises :class:`TenantModelPolicyError` naming ``task`` when no model qualifies.
+    Provider entitlement is applied by :meth:`TenantLLMService.resolve_model` at dispatch.
+    """
+    candidates = chat_model_waterfall(
+        policy,
+        explicit_models,
+        require_vision=require_vision,
+        require_tools=require_tools,
+        require_json_object=require_json_object,
+        require_json_schema=require_json_schema,
+    )
+    if not candidates:
+        raise TenantModelPolicyError(
+            _no_model_message(
+                task,
+                tenant_id=tenant_id,
+                uses_byo=policy.uses_byo,
+                require_vision=require_vision,
+                require_tools=require_tools,
+                require_json_object=require_json_object,
+                require_json_schema=require_json_schema,
+            )
+        )
+    return candidates[0]
 
 
 def _validate_reflection_model(model: object) -> str | None:
@@ -3273,61 +3641,43 @@ async def resolve_reflection_model(
     *,
     principal: AuthenticatedPrincipal | None = None,
 ) -> str:
-    """Resolve the effective reflection judge model for a tenant.
+    """Resolve the reflection judge model through the model waterfall.
 
-    Resolution chain (highest priority first), skipping any candidate that is
-    not enabled in the tenant AND strict-JSON-schema capable:
-
-    1. the agent's persisted ``reflection_model``,
-    2. the tenant house default (``tenant_config.default_reflection_model``),
-    3. the platform default (:data:`DEFAULT_REFLECTION_LLM_MODEL`),
-    4. otherwise the cheapest enabled schema-capable chat model in the tenant
-       (ties broken by display sort).
-
-    Every resolved model is guaranteed enabled + schema-capable, so a tenant
-    that disables its configured judge can never fall through to a disabled,
-    verdict-incapable, or arbitrarily expensive model. Raises
-    :class:`TenantModelPolicyError` when no enabled schema-capable chat model
-    exists — the reflection tool then publishes the draft under its fail-open
-    policy, unchanged.
+    Explicit choices are the agent's ``reflection_model``, then the tenant house
+    default (``tenant_config.default_reflection_model``); after them come the tenant
+    Default model and the cheapest enabled strict-JSON-schema chat model. Raises
+    :class:`TenantModelPolicyError` when no model qualifies; the reflection tool
+    then publishes the draft under its fail-open policy, unchanged.
     """
+    service = get_tenant_llm_service()
+    if not tenant_id:
+        if agent_reflection_model is None:
+            raise TenantModelPolicyError("Reflection needs an explicit reflection model when no tenant is active.")
+        resolved = await service.resolve_model(
+            None,
+            agent_reflection_model,
+            task="reflection",
+            principal=principal,
+            allow_fallback=False,
+            require_json_schema=True,
+        )
+        return resolved.model
     if principal is None:
         from framework.context.tool_context import get_auth_principal
 
         principal = get_auth_principal()
-    if not tenant_id:
-        preferred = agent_reflection_model or DEFAULT_REFLECTION_LLM_MODEL
-        from framework.execution.scoped_runtime import merge_runtime_effective_model_policy
-
-        policy = merge_runtime_effective_model_policy(
-            TenantModelPolicy("platform", frozenset(), frozenset()), principal
-        )
-        if policy.runtime_allowed_models is not None and preferred not in policy.runtime_allowed_models:
-            raise TenantModelPolicyError(
-                f"Reflection judge model '{preferred}' is excluded by the active runtime scope."
-            )
-        if preferred in policy.disabled_models or not policy.is_provider_enabled(get_model_provider(preferred)):
-            raise TenantModelPolicyError(
-                f"Reflection judge model '{preferred}' is excluded by the active runtime scope."
-            )
-        if not supports_json_schema_response_format(preferred):
-            raise TenantModelPolicyError(
-                f"Reflection judge model '{preferred}' does not support strict JSON-schema responses."
-            )
-        return preferred
-
-    service = get_tenant_llm_service()
-    policy = await service.get_model_policy(tenant_id)
     from framework.execution.scoped_runtime import merge_runtime_effective_model_policy
 
-    policy = merge_runtime_effective_model_policy(policy, principal)
-    resolved = resolve_reflection_model_from_policy(policy, agent_reflection_model, tenant_id=tenant_id)
-    await service._require_provider_model_entitlement(
+    policy = merge_runtime_effective_model_policy(await service.get_model_policy(tenant_id), principal)
+    resolved = await service.resolve_model(
         tenant_id,
-        resolved,
-        credential_mode=policy.mode,
+        resolve_reflection_model_from_policy(policy, agent_reflection_model, tenant_id=tenant_id),
+        task="reflection",
+        principal=principal,
+        require_json_schema=True,
+        effective_policy=policy,
     )
-    return resolved
+    return resolved.model
 
 
 def resolve_reflection_model_from_policy(
@@ -3336,28 +3686,15 @@ def resolve_reflection_model_from_policy(
     *,
     tenant_id: str | None = None,
 ) -> str:
-    """Resolve the effective reflection judge model from an already-loaded policy.
+    """Resolve the reflection judge model from an already-loaded policy.
 
-    Shares the tenant resolution chain with :func:`resolve_reflection_model` so
-    callers holding a policy (e.g. the config endpoint building its effective
-    default) never re-fetch it or drift from the runtime resolver.
+    Shares the waterfall with :func:`resolve_reflection_model` so callers holding a
+    policy (the config endpoint's effective default) never re-fetch it or drift.
     """
-    for candidate in (agent_reflection_model, policy.default_reflection_model, DEFAULT_REFLECTION_LLM_MODEL):
-        if candidate and policy.is_model_enabled(candidate) and supports_json_schema_response_format(candidate):
-            return candidate
-
-    schema_capable_chat_models = [
-        model
-        for model in policy.enabled_models
-        if get_model_category(model) == "chat"
-        and policy.is_model_enabled(model)
-        and supports_json_schema_response_format(model)
-    ]
-    if not schema_capable_chat_models:
-        raise TenantModelPolicyError(
-            f"Tenant '{tenant_id}' has no enabled JSON-schema-capable chat model for reflection."
-        )
-    return min(
-        schema_capable_chat_models,
-        key=lambda model: (_reflection_model_input_cost(model), model_display_sort_key(model)),
+    return resolve_chat_model_from_policy(
+        policy,
+        (agent_reflection_model, policy.default_reflection_model),
+        task="reflection",
+        tenant_id=tenant_id,
+        require_json_schema=True,
     )

@@ -22,7 +22,17 @@ from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED
 from framework.services.outbox_handlers import HANDLER_RECORD_AGENT_TEXT_SEGMENT
 from framework.utils.async_tasks import drain_background_tasks
 from tests.fixtures.nonpersistent_agent import nonpersistent_agent_admission
+from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 from tests.utils.mock_services import MockLLMService
+
+
+@pytest.fixture(autouse=True)
+def _tenant_model_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    use_tenant_model_policy(
+        monkeypatch,
+        platform_model_policy(enabled={"openai/gpt-5.4", "openai/gpt-5.4-mini", "xai/grok-4"}),
+        tenant_id="tenant-a",
+    )
 
 
 class MockLLMServiceWithReasoning(MockLLMService):
@@ -180,7 +190,7 @@ class TestReasoningEventEmission:
         mock_llm = MockLLMServiceWithReasoning(responses=["Hello there."])
         ServiceRegistry.register("llm_service", mock_llm)
 
-        agent = Agent(name="TestAgent")
+        agent = Agent(name="TestAgent", llm_config={"model": "openai/gpt-5.4"})
         context = ExecutionContext(call_id="test_thinking_progress")
         events = []
         async for event, _payload in agent.chat(
@@ -247,7 +257,7 @@ class TestReasoningEventEmission:
         )
         ServiceRegistry.register("llm_service", mock_llm)
 
-        agent = Agent(name="TestAgent")
+        agent = Agent(name="TestAgent", llm_config={"model": "openai/gpt-5.4"})
 
         context = ExecutionContext(call_id="test_reasoning")
         events = []
@@ -276,7 +286,7 @@ class TestReasoningEventEmission:
         )
         ServiceRegistry.register("llm_service", mock_llm)
 
-        agent = Agent(name="TestAgent")
+        agent = Agent(name="TestAgent", llm_config={"model": "openai/gpt-5.4"})
         context = ExecutionContext(
             call_id="test_subagent_reasoning",
             parent_call_id="parent_call",
@@ -306,7 +316,7 @@ class TestReasoningEventEmission:
         mock_llm = MockLLMServiceWithReasoning(responses=["Hello."])
         ServiceRegistry.register("llm_service", mock_llm)
 
-        agent = Agent(name="TestAgent")
+        agent = Agent(name="TestAgent", llm_config={"model": "openai/gpt-5.4"})
         context = ExecutionContext(call_id="test_no_reasoning")
         events = []
         async for event, _payload in agent.chat(
@@ -335,7 +345,7 @@ class TestReasoningEventEmission:
         )
         ServiceRegistry.register("llm_service", mock_llm)
 
-        agent = Agent(name="TestAgent")
+        agent = Agent(name="TestAgent", llm_config={"model": "openai/gpt-5.4"})
         context = ExecutionContext(call_id="test_streaming_reasoning")
         events = []
         async for event, _payload in agent.chat(
@@ -368,7 +378,7 @@ class TestReasoningEventEmission:
         )
         ServiceRegistry.register("llm_service", mock_llm)
 
-        agent = Agent(name="TestAgent")
+        agent = Agent(name="TestAgent", llm_config={"model": "openai/gpt-5.4"})
         context = ExecutionContext(call_id="test_no_dup")
         events = []
         async for event, _payload in agent.chat(
@@ -396,7 +406,7 @@ class TestReasoningEventEmission:
         )
         ServiceRegistry.register("llm_service", mock_llm)
 
-        agent = Agent(name="TestAgent")
+        agent = Agent(name="TestAgent", llm_config={"model": "openai/gpt-5.4"})
         context = ExecutionContext(call_id="test_final_delta")
         payloads = []
         async for event, payload in agent.chat(
@@ -427,7 +437,7 @@ class TestReasoningEventEmission:
         )
         ServiceRegistry.register("llm_service", mock_llm)
 
-        agent = Agent(name="TestAgent")
+        agent = Agent(name="TestAgent", llm_config={"model": "openai/gpt-5.4"})
         events = []
         async for event in agent.run(
             input="What is 2+2?",
@@ -459,7 +469,7 @@ class TestReasoningEventEmission:
         )
         ServiceRegistry.register("llm_service", mock_llm)
 
-        sub_agent = SubAgent(name="TestSubAgent")
+        sub_agent = SubAgent(name="TestSubAgent", llm_config={"model": "openai/gpt-5.4"})
         events = []
         async for event in sub_agent.run(
             input="What is 2+2?",
@@ -492,7 +502,7 @@ class TestReasoningEventEmission:
         )
         ServiceRegistry.register("llm_service", mock_llm)
 
-        sub_agent = SubAgent(name="TestSubAgent")
+        sub_agent = SubAgent(name="TestSubAgent", llm_config={"model": "openai/gpt-5.4"})
         events = []
         async for event in sub_agent.run(
             input="What is 2+2?",
@@ -529,7 +539,7 @@ class TestResponseIdChaining:
         )
         ServiceRegistry.register("llm_service", mock_llm)
 
-        agent = Agent(name="TestAgent")
+        agent = Agent(name="TestAgent", llm_config={"model": "openai/gpt-5.4"})
         context = ExecutionContext(call_id="test_resp_id")
         async for _ in agent.chat(
             messages=[{"role": "user", "content": "hi"}],
@@ -547,7 +557,7 @@ class TestResponseIdChaining:
         mock_llm = MockLLMServiceWithReasoning(responses=["ok"])
         ServiceRegistry.register("llm_service", mock_llm)
 
-        agent = Agent(name="TestAgent")
+        agent = Agent(name="TestAgent", llm_config={"model": "openai/gpt-5.4"})
         context = ExecutionContext(call_id="test_chain")
         context.add_custom_metric("last_response_id", "resp_previous")
         context.add_custom_metric("last_response_provider", "openai")
@@ -566,7 +576,7 @@ class TestResponseIdChaining:
         """When context lacks last_response_id, _do loads it from conversation metadata."""
         mock_llm = MockLLMServiceWithReasoning(responses=["Recovered chain works."])
         ServiceRegistry.register("llm_service", mock_llm)
-        agent = Agent(name="TestAgent")
+        agent = Agent(name="TestAgent", llm_config={"model": "openai/gpt-5.4"})
         agent.memory_manager.manage_conversation_history = AsyncMock(side_effect=lambda history, **_kwargs: history)
 
         context = ExecutionContext(
@@ -611,7 +621,7 @@ class TestResponseIdChaining:
             responses=["Persist metadata."],
         )
         ServiceRegistry.register("llm_service", mock_llm)
-        agent = Agent(name="TestAgent")
+        agent = Agent(name="TestAgent", llm_config={"model": "openai/gpt-5.4"})
         agent.memory_manager.manage_conversation_history = AsyncMock(side_effect=lambda history, **_kwargs: history)
 
         context = ExecutionContext(
@@ -661,7 +671,7 @@ class TestResponseIdChaining:
             responses=["Recovered after clearing stale chain."],
         )
         ServiceRegistry.register("llm_service", mock_llm)
-        agent = Agent(name="TestAgent")
+        agent = Agent(name="TestAgent", llm_config={"model": "openai/gpt-5.4"})
         agent.memory_manager.manage_conversation_history = AsyncMock(side_effect=lambda history, **_kwargs: history)
 
         context = ExecutionContext(
@@ -718,7 +728,7 @@ class TestResponseIdChaining:
             responses=["Recovered from interrupted tool turn."],
         )
         ServiceRegistry.register("llm_service", mock_llm)
-        agent = Agent(name="TestAgent")
+        agent = Agent(name="TestAgent", llm_config={"model": "openai/gpt-5.4"})
         agent.memory_manager.manage_conversation_history = AsyncMock(side_effect=lambda history, **_kwargs: history)
 
         context = ExecutionContext(
@@ -803,7 +813,7 @@ class TestResponseIdChaining:
             finally:
                 context.finalize_execution_metrics = _record_finalize
 
-        agent = Agent(name="TestAgent")
+        agent = Agent(name="TestAgent", llm_config={"model": "openai/gpt-5.4"})
 
         with (
             nonpersistent_agent_admission(),
@@ -868,7 +878,7 @@ class TestResponseIdChaining:
         mock_llm = MockLLMServiceWithReasoning(responses=["ok"])
         ServiceRegistry.register("llm_service", mock_llm)
 
-        agent = Agent(name="TestAgent")
+        agent = Agent(name="TestAgent", llm_config={"model": "openai/gpt-5.4"})
         context = ExecutionContext(call_id="test_provider_switch")
         context.add_custom_metric("last_response_id", "7056b9a8-187f-934e-9316-0ff6ca15a009")
         context.add_custom_metric("last_response_provider", "xai")
@@ -1037,7 +1047,7 @@ class TestReasoningPersistence:
         )
         ServiceRegistry.register("llm_service", mock_llm)
 
-        agent = Agent(name="TestAgent")
+        agent = Agent(name="TestAgent", llm_config={"model": "openai/gpt-5.4"})
         agent.memory_manager.manage_conversation_history = AsyncMock(side_effect=lambda history, **_kwargs: history)
 
         context = ExecutionContext(

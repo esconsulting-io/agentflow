@@ -436,18 +436,12 @@ class Application:
         except ImportError as e:
             raise ValueError("LiteLLM not installed. Sync dependencies with `uv sync --locked`.") from e
 
-        from config.settings import DEFAULT_AGENT_LLM_MODEL
-
-        default_model = DEFAULT_AGENT_LLM_MODEL
         request_timeout = int(os.getenv("LITELLM_TIMEOUT", str(int(LLM_STREAM_FIRST_CHUNK_TIMEOUT))))
 
-        self.llm_service = LiteLLMService(
-            default_model=default_model,
-            request_timeout=request_timeout,
-        )
+        self.llm_service = LiteLLMService(request_timeout=request_timeout)
 
         ServiceRegistry.register("llm_service", self.llm_service)
-        logger.debug(f"LiteLLM service registered with model: {default_model}")
+        logger.debug("LiteLLM service registered")
 
         # Register batch service with the LLM service
         batch_service = BatchLLMService(self.llm_service)

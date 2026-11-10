@@ -92,7 +92,7 @@ async def test_background_checkpoint_requires_same_canonical_prefix_and_commits_
             MemoryCheckpoint(
                 summary_text="prior summary",
                 covered_until_seq=1,
-                fingerprint=build_memory_checkpoint_fingerprint(keep_messages=1),
+                fingerprint=build_memory_checkpoint_fingerprint(keep_messages=1, summary_model="openai/gpt-5.4"),
             ).model_dump()
             if mode == "window"
             else None

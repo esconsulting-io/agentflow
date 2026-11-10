@@ -18,6 +18,8 @@ from framework.services.service_registry import ServiceRegistry
 
 logger = get_logger()
 
+TITLE_MAX_TOKENS = 100
+
 _WRAPPING_QUOTE_PAIRS = {'"': '"', "'": "'", "\u201c": "\u201d", "\u2018": "\u2019"}
 
 
@@ -167,16 +169,7 @@ class ConversationTitleService:
                 f"Generating title for conversation {conversation_id} using message: {truncated_message[:100]}..."
             )
 
-            # Use title-specific configuration for optimal cost/performance
-            from config.settings import (
-                DEFAULT_TITLE_LLM_TEMPERATURE,
-                DEFAULT_TITLE_MAX_TOKENS,
-            )
-
-            logger.debug(
-                f"Using title service config: model={resolved_model.model}, "
-                f"temperature={DEFAULT_TITLE_LLM_TEMPERATURE}, max_tokens={DEFAULT_TITLE_MAX_TOKENS}"
-            )
+            logger.debug(f"Using title service config: model={resolved_model.model}, max_tokens={TITLE_MAX_TOKENS}")
 
             # Title generation is a background / non-interactive LLM call,
             # so use the cheaper ``flex`` service tier when configured.
@@ -186,8 +179,7 @@ class ConversationTitleService:
             response = await self.llm_service.create_chat_completion(
                 messages=messages,
                 model=resolved_model.model,
-                temperature=DEFAULT_TITLE_LLM_TEMPERATURE,
-                max_tokens=DEFAULT_TITLE_MAX_TOKENS,
+                max_tokens=TITLE_MAX_TOKENS,
                 stream=False,
                 tools=None,
                 tool_choice="auto",
@@ -256,7 +248,7 @@ class ConversationTitleService:
     def _auto_initialize_llm_service(self, model: str) -> LiteLLMService:
         """Auto-initialize LLM service using title-specific configuration (supports 100+ providers via LiteLLM)."""
         # Create LiteLLM service with title-specific defaults
-        llm_service = LiteLLMService(default_model=model)
+        llm_service = LiteLLMService()
 
         # Register it in ServiceRegistry for future use
         ServiceRegistry.register("llm_service", llm_service)

@@ -202,6 +202,7 @@ async def test_model_policy_snapshot_uses_exact_persisted_selection_in_one_query
                 [non_chat_restriction],
                 [SUPPORTED_EMBEDDING_MODEL_IDS[0]],
                 default_agentflow_helper_models(),
+                "openai/gpt-5.4",
                 None,
                 "gemini/gemini-3.1-flash-image",
                 config,
@@ -214,6 +215,7 @@ async def test_model_policy_snapshot_uses_exact_persisted_selection_in_one_query
 
     assert policy.enabled_models == frozenset({selected_model})
     assert policy.disabled_models == frozenset({non_chat_restriction})
+    assert policy.default_model == "openai/gpt-5.4"
     assert policy.default_image_generation_model == "gemini/gemini-3.1-flash-image"
     session.execute.assert_awaited_once()
 

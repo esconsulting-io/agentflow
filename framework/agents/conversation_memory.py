@@ -22,7 +22,6 @@ from litellm.exceptions import ContextWindowExceededError as _LitellmContextWind
 from pydantic import BaseModel, Field
 
 from config.settings import (
-    DEFAULT_AGENT_LLM_MODEL,
     HISTORY_COMPACTION_THRESHOLD_PCT,
     HISTORY_KEEP_MESSAGES,
     HISTORY_RECENT_TAIL_PCT,
@@ -496,18 +495,32 @@ class MemoryCheckpoint(BaseModel):
 SUMMARY_PROMPT_VERSION = "conversation-summary-v2"
 
 
-def build_memory_checkpoint_fingerprint(*, keep_messages: int) -> MemoryCheckpointFingerprint:
-    """Build the canonical identity for a local summary checkpoint."""
+def build_memory_checkpoint_fingerprint(*, keep_messages: int, summary_model: str) -> MemoryCheckpointFingerprint:
+    """Build the canonical identity for a local summary checkpoint written by ``summary_model``."""
     return MemoryCheckpointFingerprint(
-        summary_model=DEFAULT_AGENT_LLM_MODEL,
+        summary_model=summary_model,
         prompt_version=SUMMARY_PROMPT_VERSION,
         retention_policy=f"keep_messages:{keep_messages}",
     )
 
 
-def is_memory_checkpoint_compatible(checkpoint: MemoryCheckpoint, *, keep_messages: int) -> bool:
-    """Return whether a persisted checkpoint belongs to the current policy."""
-    return checkpoint.fingerprint == build_memory_checkpoint_fingerprint(keep_messages=keep_messages)
+def is_memory_checkpoint_compatible(
+    checkpoint: MemoryCheckpoint, *, keep_messages: int, summary_model: str | None
+) -> bool:
+    """Return whether a persisted checkpoint belongs to the current policy.
+
+    ``summary_model`` is the model the next summary would be written with. ``None``
+    accepts a summary written by any model: a reader that only reuses a stored
+    summary (history windowing) does not depend on which model wrote it.
+    """
+    fingerprint = checkpoint.fingerprint
+    if fingerprint is None:
+        return False
+    return (
+        fingerprint.prompt_version == SUMMARY_PROMPT_VERSION
+        and fingerprint.retention_policy == f"keep_messages:{keep_messages}"
+        and (summary_model is None or fingerprint.summary_model == summary_model)
+    )
 
 
 class ConversationMemoryManager:
@@ -860,7 +873,7 @@ class ConversationMemoryManager:
         # a compaction gate in Phase A.
         sizing_history: list[dict[str, Any]] | None = None
         if not recovery_mode and not force_refresh_summary and not summarize_even_if_under_limit:
-            trigger_model = active_model or DEFAULT_AGENT_LLM_MODEL
+            trigger_model = active_model or await self._resolve_summary_model()
             _context_window, trigger_tokens = self.config.compaction_limit_for(trigger_model)
             sizing_history = await self.fit_tool_messages_to_model(history, model=trigger_model)
             projected_tokens = await self.count_history_tokens(sizing_history, model=trigger_model)
@@ -1121,7 +1134,9 @@ class ConversationMemoryManager:
         # an async update. Only block when there's NO existing checkpoint.
         if (
             existing_checkpoint
-            and self._is_checkpoint_compatible(existing_checkpoint)
+            and is_memory_checkpoint_compatible(
+                existing_checkpoint, keep_messages=self.config.keep_messages, summary_model=None
+            )
             and existing_checkpoint.summary_text.strip()
             and not force_refresh_summary
         ):
@@ -1222,7 +1237,9 @@ class ConversationMemoryManager:
                 result=summary_result,
                 parent_call_id=trace_parent_call_id,
             ):
+                summary_model = await self._resolve_summary_model()
                 summary_text = await self._resolve_summary_text(
+                    summary_model=summary_model,
                     old_msgs=old_msgs,
                     conversation_seqs=body_seqs,
                     conversation_seq_is_real=body_seq_is_real,
@@ -1284,6 +1301,7 @@ class ConversationMemoryManager:
             checkpoint = self._build_checkpoint(
                 summary_text=summary_text,
                 covered_until_seq=target_covered_seq,
+                summary_model=summary_model,
             )
             persist_result: dict[str, Any] = {
                 "checkpoint_scope": checkpoint_scope_key or "root",
@@ -1468,7 +1486,9 @@ class ConversationMemoryManager:
         async def _background_summarize():
             try:
                 summary_material: dict[str, Any] = {}
+                summary_model = await self._resolve_summary_model()
                 summary_text = await self._resolve_summary_text(
+                    summary_model=summary_model,
                     old_msgs=captured_old_msgs,
                     conversation_seqs=captured_conversation_seqs,
                     conversation_seq_is_real=captured_sequence_is_real,
@@ -1483,6 +1503,7 @@ class ConversationMemoryManager:
                     checkpoint = self._build_checkpoint(
                         summary_text=summary_text,
                         covered_until_seq=target_covered_seq,
+                        summary_model=summary_model,
                     )
                     root_atomic = checkpoint_scope_key is None and root_issuer is not None
                     if root_atomic:
@@ -1588,6 +1609,7 @@ class ConversationMemoryManager:
     async def _resolve_summary_text(
         self,
         *,
+        summary_model: str,
         old_msgs: list[dict[str, Any]],
         conversation_seqs: list[int],
         conversation_seq_is_real: list[bool],
@@ -1612,6 +1634,7 @@ class ConversationMemoryManager:
             log(reason, data={"message_count": len(real_old_msgs), **extra})
             return await self._summarize_messages(
                 real_old_msgs,
+                model=summary_model,
                 prior_summary=prior_summary,
                 usage_context=usage_context,
                 material_sink=material_sink,
@@ -1620,7 +1643,9 @@ class ConversationMemoryManager:
         if force_refresh_summary or not existing_checkpoint:
             return await _rebuild_summary("Building fresh conversation summary")
 
-        if not self._is_checkpoint_compatible(existing_checkpoint):
+        if not is_memory_checkpoint_compatible(
+            existing_checkpoint, keep_messages=self.config.keep_messages, summary_model=summary_model
+        ):
             return await _rebuild_summary("Checkpoint incompatible (config/prompt mismatch); rebuilding summary")
 
         if existing_checkpoint.covered_until_seq < 0:
@@ -1643,7 +1668,9 @@ class ConversationMemoryManager:
         base_summary = existing_checkpoint.summary_text
         if len(base_summary) > self.MAX_PRIOR_SUMMARY_CHARS:
             logger.info(f"Compacting oversized summary (chars={len(base_summary)})")
-            base_summary = await self._compact_summary_text(base_summary, usage_context=usage_context)
+            base_summary = await self._compact_summary_text(
+                base_summary, model=summary_model, usage_context=usage_context
+            )
 
         if covered_count == target_covered_count:
             return base_summary
@@ -1670,19 +1697,26 @@ class ConversationMemoryManager:
         )
         return await self._summarize_messages(
             delta_msgs,
+            model=summary_model,
             prior_summary=base_summary,
             usage_context=usage_context,
             material_sink=material_sink,
         )
 
-    def _is_checkpoint_compatible(self, checkpoint: MemoryCheckpoint) -> bool:
-        return is_memory_checkpoint_compatible(checkpoint, keep_messages=self.config.keep_messages)
+    @staticmethod
+    async def _resolve_summary_model() -> str:
+        """The model that writes history summaries: the tenant model waterfall with no explicit choice."""
+        from framework.services.tenant_llm_service import resolve_task_model
 
-    def _build_checkpoint(self, *, summary_text: str, covered_until_seq: int) -> MemoryCheckpoint:
+        return (await resolve_task_model("conversation history compaction")).model
+
+    def _build_checkpoint(self, *, summary_text: str, covered_until_seq: int, summary_model: str) -> MemoryCheckpoint:
         return MemoryCheckpoint(
             summary_text=summary_text.strip(),
             covered_until_seq=covered_until_seq,
-            fingerprint=build_memory_checkpoint_fingerprint(keep_messages=self.config.keep_messages),
+            fingerprint=build_memory_checkpoint_fingerprint(
+                keep_messages=self.config.keep_messages, summary_model=summary_model
+            ),
         )
 
     async def _load_checkpoint(
@@ -1780,7 +1814,7 @@ class ConversationMemoryManager:
         if previous and (
             previous.covered_until_seq == checkpoint.covered_until_seq
             and previous.summary_text == checkpoint.summary_text
-            and self._is_checkpoint_compatible(previous)
+            and previous.fingerprint == checkpoint.fingerprint
         ):
             return False
         try:
@@ -1815,7 +1849,7 @@ class ConversationMemoryManager:
                 if (
                     latest
                     and latest.covered_until_seq >= checkpoint.covered_until_seq
-                    and self._is_checkpoint_compatible(latest)
+                    and latest.fingerprint == checkpoint.fingerprint
                 ):
                     # Lost the CAS to a concurrent writer that already advanced
                     # coverage to/past this boundary. Log it so the suppressed
@@ -2094,11 +2128,11 @@ class ConversationMemoryManager:
         self,
         messages: list[dict[str, Any]],
         *,
+        model: str,
         prior_summary: str | None = None,
         usage_context: LLMUsageContext | None = None,
         material_sink: dict[str, Any] | None = None,
     ) -> str:
-        model = DEFAULT_AGENT_LLM_MODEL
         messages = await expand_owned_citation_messages(messages, surface="history_compaction")
         turns = self._complete_turns(messages)
         if material_sink is not None:
@@ -2143,6 +2177,7 @@ class ConversationMemoryManager:
         summaries = [
             await self._run_summary_prompt(
                 prompt,
+                model=model,
                 usage_context=usage_context,
                 preflight_tokens=prompt_tokens,
             )
@@ -2150,12 +2185,13 @@ class ConversationMemoryManager:
         ]
         if len(summaries) == 1:
             return summaries[0]
-        return await self._reduce_summaries(summaries, usage_context=usage_context)
+        return await self._reduce_summaries(summaries, model=model, usage_context=usage_context)
 
     async def _reduce_summaries(
         self,
         summaries: list[str],
         *,
+        model: str,
         usage_context: LLMUsageContext | None,
     ) -> str:
         """Fold chunk summaries into one, in batches the summarizer can read.
@@ -2171,7 +2207,6 @@ class ConversationMemoryManager:
         Each pass merges at least two summaries into one, so the list strictly
         shrinks and the loop terminates.
         """
-        model = DEFAULT_AGENT_LLM_MODEL
         budget = self._summary_prompt_budget(model, output_tokens=self._compact_output_tokens())
         while len(summaries) > 1:
             sizes = [await self._summary_prompt_tokens(summary, model) for summary in summaries]
@@ -2192,7 +2227,7 @@ class ConversationMemoryManager:
             summaries = [
                 batch[0]
                 if len(batch) == 1
-                else await self._compact_summary_text("\n\n".join(batch), usage_context=usage_context)
+                else await self._compact_summary_text("\n\n".join(batch), model=model, usage_context=usage_context)
                 for batch in batches
             ]
         return summaries[0]
@@ -2213,11 +2248,11 @@ class ConversationMemoryManager:
         self,
         prompt: str,
         *,
+        model: str,
         usage_context: LLMUsageContext | None,
         output_tokens: int | None = None,
         preflight_tokens: int | None = None,
     ) -> str:
-        model = DEFAULT_AGENT_LLM_MODEL
         max_tokens = self.config.summary_max_tokens if output_tokens is None else output_tokens
         prompt_tokens = preflight_tokens
         if prompt_tokens is None:
@@ -2232,7 +2267,6 @@ class ConversationMemoryManager:
             self.llm_service.create_chat_completion(
                 messages=[{"role": "user", "content": prompt}],
                 model=model,
-                temperature=0.0,
                 stream=False,
                 max_tokens=max_tokens,
                 reasoning=background_reasoning_for_model(model),
@@ -2246,6 +2280,7 @@ class ConversationMemoryManager:
         self,
         summary_text: str,
         *,
+        model: str,
         usage_context: LLMUsageContext | None = None,
     ) -> str:
         prompt = f"""Condense this running conversation summary while preserving key facts:
@@ -2263,6 +2298,7 @@ Condensed summary:"""
 
         compacted = await self._run_summary_prompt(
             prompt,
+            model=model,
             usage_context=usage_context,
             output_tokens=self._compact_output_tokens(),
         )

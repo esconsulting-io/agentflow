@@ -54,8 +54,8 @@ the funder's monthly cap until they deny, exactly as before. With it:
 
 The judge is an ordinary agent turn (`_chat_with_agent_impl`) run with the **run owner's principal and the budget
 context captured on the batch job** (`batch_jobs.metadata.budget_context`). It uses the same user counter and funder as
-the candidates. The judge model is the judge agent's configured model (`DEFAULT_GOAL_JUDGE_LLM_MODEL`, default
-`openai/gpt-5.4-mini`, max 1,400 output tokens). Judges are admitted, reserved and settled exactly like candidates.
+the candidates. The judge model is the requested judge model, else the tenant model waterfall's strict-JSON-schema
+model (tenant Default model, then the cheapest capable enabled model); the judge agent caps output at 4,096 tokens. Judges are admitted, reserved and settled exactly like candidates.
 
 ### Unknown or uncertain paid outcomes
 
@@ -242,7 +242,7 @@ export ENVIRONMENT=development LOCAL_DEVELOPMENT=true DEV_AUTH_BYPASS=true \
   DATABASE_URL=postgresql://postgres:postgres@localhost:5432/evals_gate5_op_20260926 \
   REDIS_URL=redis://127.0.0.1:16395/3 AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED=true \
   ANTHROPIC_API_KEY=sk-ant-fake-local ANTHROPIC_API_BASE=http://127.0.0.1:18097 \
-  DEFAULT_GOAL_JUDGE_LLM_MODEL=anthropic/claude-haiku-4-5-20251001 MODEL_CATALOG_AUTO_REFRESH=false \
+  MODEL_CATALOG_AUTO_REFRESH=false \
   BATCH_WORKER_POLL_INTERVAL_SECONDS=1
 uv run alembic upgrade head
 FAKE_PROVIDER_DELAY_SECONDS=10 uvicorn fake_openrouter:app --port 18097 &
@@ -327,8 +327,8 @@ the run starts.
 ### Runbook (owed to Justin; paid)
 
 1. Deploy or start the cumulative stack on dev-next or locally with `AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED=true`.
-   Resolve blocker 1 or accept Gemini as "unsupported". Pin the judge with
-   `DEFAULT_GOAL_JUDGE_LLM_MODEL=openai/gpt-5.4-mini` and restart so the judge agent re-seeds.
+   Resolve blocker 1 or accept Gemini as "unsupported". Pin the judge by passing
+   `judge.model_id` on the run (or set the tenant Default model with `PUT /api/v1/llm/config/default-model`).
 2. Confirm the models are enabled: `GET /api/v1/models?scope=tenant` must list all five chosen candidate ids.
 3. Create a question set with three questions: answer-only, a safe live tool read, and a live read plus an operation
    mocked by the selected eval environment.

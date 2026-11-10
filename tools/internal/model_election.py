@@ -268,7 +268,6 @@ async def _cast_vote_with_model(
     response = await llm_service.create_chat_completion(
         messages=[{"role": "user", "content": prompt}],
         model=model,
-        temperature=0.1,
         stream=False,
         # Pin background reasoning explicitly: this helper must never inherit a
         # chat-path reasoning default, whose change would silently move its

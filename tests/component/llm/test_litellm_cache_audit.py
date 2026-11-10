@@ -40,7 +40,7 @@ def _fresh_service(monkeypatch, *, redis_url: str | None = None):
     mock_litellm.enable_cache = enable_cache_mock
     mock_litellm.cache = None
     with patch.object(litellm_service, "_litellm_any", mock_litellm):
-        litellm_service.LiteLLMService(default_model="openai/gpt-5.4")
+        litellm_service.LiteLLMService()
     return enable_cache_mock
 
 
@@ -152,7 +152,7 @@ def test_cache_disabled_when_env_flag_false(monkeypatch):
     mock_litellm.enable_cache = enable_cache_mock
     mock_litellm.cache = None
     with patch.object(litellm_service, "_litellm_any", mock_litellm):
-        litellm_service.LiteLLMService(default_model="openai/gpt-5.4")
+        litellm_service.LiteLLMService()
 
     enable_cache_mock.assert_not_called()
 
@@ -169,8 +169,8 @@ def test_cache_is_initialized_once_per_process(monkeypatch):
 
     enable_cache.side_effect = install_cache
     with patch.object(litellm_service, "_litellm_any", mock_litellm):
-        litellm_service.LiteLLMService(default_model="openai/gpt-5.4")
-        litellm_service.LiteLLMService(default_model="openai/gpt-5.4-mini")
+        litellm_service.LiteLLMService()
+        litellm_service.LiteLLMService()
 
     enable_cache.assert_called_once()
 

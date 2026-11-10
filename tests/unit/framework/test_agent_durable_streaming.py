@@ -680,7 +680,7 @@ async def test_responses_incomplete_marks_accepted_final_response(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_process_chat_turn_coalesces_small_visible_delta_checkpoints(monkeypatch):
-    agent = Agent(name="DurableAgent")
+    agent = Agent(name="DurableAgent", llm_config={"model": "openai/gpt-5.4"})
     context = ExecutionContext(
         call_id="call_1",
         root_call_id="call_1",
@@ -752,7 +752,7 @@ async def test_mid_stream_checkpoints_honor_the_configured_interval(monkeypatch)
     current value. Each delta is one character, well under
     ``DURABLE_TEXT_CHECKPOINT_MIN_CHARS``, so only the interval can fire.
     """
-    agent = Agent(name="DurableAgent")
+    agent = Agent(name="DurableAgent", llm_config={"model": "openai/gpt-5.4"})
     context = ExecutionContext(
         call_id="call_1",
         root_call_id="call_1",
@@ -810,7 +810,7 @@ async def test_mid_stream_checkpoints_honor_the_configured_interval(monkeypatch)
 
 @pytest.mark.asyncio
 async def test_process_chat_turn_passes_refreshed_system_messages_to_chat(monkeypatch):
-    agent = Agent(name="DurableAgent")
+    agent = Agent(name="DurableAgent", llm_config={"model": "openai/gpt-5.4"})
     context = ExecutionContext(
         call_id="call_1",
         root_call_id="call_1",
@@ -857,7 +857,7 @@ async def test_process_chat_turn_passes_refreshed_system_messages_to_chat(monkey
 
 @pytest.mark.asyncio
 async def test_process_chat_turn_yields_first_delta_before_durable_begin_finishes(monkeypatch):
-    agent = Agent(name="DurableAgent")
+    agent = Agent(name="DurableAgent", llm_config={"model": "openai/gpt-5.4"})
     context = ExecutionContext(
         call_id="call_1",
         root_call_id="call_1",
@@ -916,7 +916,7 @@ async def test_process_chat_turn_yields_first_delta_before_durable_begin_finishe
 
 @pytest.mark.asyncio
 async def test_process_chat_turn_forwards_live_artifact_progress_delta(monkeypatch):
-    agent = Agent(name="DurableAgent")
+    agent = Agent(name="DurableAgent", llm_config={"model": "openai/gpt-5.4"})
     context = ExecutionContext(
         call_id="call_1",
         root_call_id="call_1",
@@ -978,7 +978,7 @@ async def test_process_chat_turn_forwards_live_artifact_progress_delta(monkeypat
 
 @pytest.mark.asyncio
 async def test_process_chat_turn_emits_reasoning_and_text_trace_phases(monkeypatch):
-    agent = Agent(name="ReasoningAgent")
+    agent = Agent(name="ReasoningAgent", llm_config={"model": "openai/gpt-5.4"})
     context = ExecutionContext(
         call_id="call_1",
         root_call_id="call_1",
@@ -1025,7 +1025,7 @@ async def test_process_chat_turn_emits_reasoning_and_text_trace_phases(monkeypat
 async def test_process_chat_turn_consumes_terminal_payload_fields(monkeypatch):
     """Every terminal-payload field lands on the ChatTurnResult, and no
     dict-shaped Event ever rides the delta channel to a client-bound stream."""
-    agent = Agent(name="DurableAgent")
+    agent = Agent(name="DurableAgent", llm_config={"model": "openai/gpt-5.4"})
     context = ExecutionContext(
         call_id="call_1",
         root_call_id="call_1",
@@ -1086,7 +1086,7 @@ async def test_process_chat_turn_consumes_terminal_payload_fields(monkeypatch):
 @pytest.mark.asyncio
 async def test_text_turn_signed_reasoning_persists_exact_provenance(monkeypatch):
     """Visible text turns persist the same replay fence as tool-only turns."""
-    agent = Agent(name="ReasoningPersistenceAgent")
+    agent = Agent(name="ReasoningPersistenceAgent", llm_config={"model": "openai/gpt-5.4"})
     context = ExecutionContext(
         call_id="call_1",
         root_call_id="call_1",
@@ -1150,7 +1150,7 @@ async def test_dict_sentinel_terminal_event_never_reaches_consumer(monkeypatch):
     collected. The terminal signal now travels as a ``ChatTurnPayload`` on the
     second tuple slot, never as an Event.
     """
-    agent = Agent(name="DurableAgent")
+    agent = Agent(name="DurableAgent", llm_config={"model": "openai/gpt-5.4"})
     context = ExecutionContext(
         call_id="call_1",
         root_call_id="call_1",
@@ -1198,7 +1198,7 @@ async def test_dict_sentinel_terminal_event_never_reaches_consumer(monkeypatch):
 
 
 def test_processed_content_events_keeps_artifact_markers_in_visible_text():
-    agent = Agent(name="ArtifactAgent")
+    agent = Agent(name="ArtifactAgent", llm_config={"model": "openai/gpt-5.4"})
     context = ExecutionContext(call_id="call_1", root_call_id="call_1", conversation_id="conv_1")
 
     marker = (
@@ -1266,6 +1266,7 @@ async def test_nested_chat_final_payload_preserves_artifact_marker_for_parent(mo
     agent = Agent(
         name="ArtifactAgent",
         llm_service=MockLLMService(responses=[f"Before {marker} after"]),
+        llm_config={"model": "openai/gpt-5.4"},
     )
     context = ExecutionContext(
         call_id="sub_1",
@@ -1307,6 +1308,7 @@ async def test_chat_propagates_artifact_presentation_contract_errors(monkeypatch
     agent = Agent(
         name="ArtifactAgent",
         llm_service=MockLLMService(responses=['<artifact ref="art_foreign" />']),
+        llm_config={"model": "openai/gpt-5.4"},
     )
     context = ExecutionContext(
         call_id="call_artifact_contract",
@@ -1329,7 +1331,7 @@ async def test_chat_propagates_artifact_presentation_contract_errors(monkeypatch
 
 @pytest.mark.asyncio
 async def test_process_chat_turn_marks_failed_partial_on_stream_error(monkeypatch):
-    agent = Agent(name="DurableAgent")
+    agent = Agent(name="DurableAgent", llm_config={"model": "openai/gpt-5.4"})
     context = ExecutionContext(
         call_id="call_1",
         root_call_id="call_1",
@@ -1363,7 +1365,7 @@ async def test_process_chat_turn_marks_failed_partial_on_stream_error(monkeypatc
 
 @pytest.mark.asyncio
 async def test_process_chat_turn_terminal_durable_checkpoint_errors_propagate(monkeypatch):
-    agent = Agent(name="DurableAgent")
+    agent = Agent(name="DurableAgent", llm_config={"model": "openai/gpt-5.4"})
     context = ExecutionContext(
         call_id="call_1",
         root_call_id="call_1",
@@ -1404,7 +1406,7 @@ async def test_process_chat_turn_error_event_checkpoint_not_overwritten_by_wrapp
     with the wrapper's stringified RuntimeError — that would overwrite the
     accurate provider info recorded by the ERROR-event branch.
     """
-    agent = Agent(name="DurableAgent")
+    agent = Agent(name="DurableAgent", llm_config={"model": "openai/gpt-5.4"})
     context = ExecutionContext(
         call_id="call_1",
         root_call_id="call_1",
@@ -1449,7 +1451,7 @@ async def test_process_chat_turn_error_event_checkpoint_not_overwritten_by_wrapp
 
 @pytest.mark.asyncio
 async def test_process_chat_turn_does_not_create_empty_partial_for_error_before_text(monkeypatch):
-    agent = Agent(name="DurableAgent")
+    agent = Agent(name="DurableAgent", llm_config={"model": "openai/gpt-5.4"})
     context = ExecutionContext(
         call_id="call_1",
         root_call_id="call_1",
@@ -1502,7 +1504,7 @@ async def test_process_chat_turn_terminal_checkpoint_per_exception_type(
     ``cancelled_partial`` with the cancel wording; a non-cancel ``Exception``
     → ``failed_partial`` with the error's fields.
     """
-    agent = Agent(name="DurableAgent")
+    agent = Agent(name="DurableAgent", llm_config={"model": "openai/gpt-5.4"})
     context = ExecutionContext(
         call_id="call_1",
         root_call_id="call_1",
@@ -1541,7 +1543,7 @@ async def test_process_chat_turn_terminal_checkpoint_on_aclose_stream_closed(mon
     ``cancelled_partial`` with the StreamClosed wording — matching the prior
     ``finally``-only handler for non-``OperationCancelled`` interrupts.
     """
-    agent = Agent(name="DurableAgent")
+    agent = Agent(name="DurableAgent", llm_config={"model": "openai/gpt-5.4"})
     context = ExecutionContext(
         call_id="call_1",
         root_call_id="call_1",
@@ -1579,7 +1581,7 @@ async def test_process_chat_turn_terminal_checkpoint_on_aclose_stream_closed(mon
 
 @pytest.mark.asyncio
 async def test_process_chat_turn_uses_unique_durable_part_per_turn(monkeypatch):
-    agent = Agent(name="DurableAgent")
+    agent = Agent(name="DurableAgent", llm_config={"model": "openai/gpt-5.4"})
     context = ExecutionContext(
         call_id="call_1",
         root_call_id="call_1",
@@ -1614,7 +1616,7 @@ async def test_process_chat_turn_uses_unique_durable_part_per_turn(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_complete_or_record_turn_text_outbox_uses_deterministic_part_id(monkeypatch):
-    agent = Agent(name="DurableAgent")
+    agent = Agent(name="DurableAgent", llm_config={"model": "openai/gpt-5.4"})
     context = ExecutionContext(call_id="call_1", root_call_id="call_1", conversation_id="conv_1")
     turn_result = ChatTurnResult(
         content="visible text",
@@ -1657,7 +1659,7 @@ async def test_complete_or_record_turn_text_outbox_uses_deterministic_part_id(mo
 
 @pytest.mark.asyncio
 async def test_complete_or_record_turn_text_outbox_requires_part_id():
-    agent = Agent(name="DurableAgent")
+    agent = Agent(name="DurableAgent", llm_config={"model": "openai/gpt-5.4"})
     context = ExecutionContext(call_id="call_1", root_call_id="call_1", conversation_id="conv_1")
     turn_result = ChatTurnResult(
         content="visible text",
@@ -1687,7 +1689,7 @@ async def test_complete_or_record_turn_text_enqueues_under_same_part_id_when_dur
     inline-apply lands. Instead the fallback must re-enqueue under the SAME
     part id so the unique-constraint collision absorbs whichever lands second.
     """
-    agent = Agent(name="DurableAgent")
+    agent = Agent(name="DurableAgent", llm_config={"model": "openai/gpt-5.4"})
     context = ExecutionContext(call_id="call_1", root_call_id="call_1", conversation_id="conv_1")
     turn_result = ChatTurnResult(
         content="visible text",
@@ -1745,7 +1747,7 @@ async def test_complete_or_record_turn_text_marks_failed_partial_on_checkpoint_e
     both). Instead, mark the durable row ``failed_partial`` so timeline
     rendering has a coherent terminal state, and skip the fallback write.
     """
-    agent = Agent(name="DurableAgent")
+    agent = Agent(name="DurableAgent", llm_config={"model": "openai/gpt-5.4"})
     context = ExecutionContext(call_id="call_1", root_call_id="call_1", conversation_id="conv_1")
     turn_result = ChatTurnResult(
         content="visible text",
@@ -1789,7 +1791,7 @@ async def test_complete_or_record_turn_text_skips_duplicate_when_failed_partial_
     logged via ``_record_context_error``) — but we still must not write
     a duplicate segment via ``record_agent_text_segment``.
     """
-    agent = Agent(name="DurableAgent")
+    agent = Agent(name="DurableAgent", llm_config={"model": "openai/gpt-5.4"})
     context = ExecutionContext(call_id="call_1", root_call_id="call_1", conversation_id="conv_1")
     turn_result = ChatTurnResult(
         content="visible text",
@@ -1833,7 +1835,7 @@ async def test_prepare_run_closes_llmobs_span_when_run_state_build_raises(monkey
     try-block never starts and the span would leak — ``_prepare_run``'s
     ``except Exception: handle.close()`` guard must close it exactly once.
     """
-    agent = Agent(name="DurableAgent")
+    agent = Agent(name="DurableAgent", llm_config={"model": "openai/gpt-5.4"})
     context = ExecutionContext(
         call_id="call_1",
         root_call_id="call_1",
@@ -1872,7 +1874,7 @@ async def test_prepare_run_closes_llmobs_span_when_run_state_build_raises(monkey
 @pytest.mark.asyncio
 async def test_streamed_reasoning_falls_back_when_terminal_payload_lacks_summary(monkeypatch):
     """Private reasoning deltas stay out of visible text even if metadata casing drifts."""
-    agent = Agent(name="ReasoningAgent")
+    agent = Agent(name="ReasoningAgent", llm_config={"model": "openai/gpt-5.4"})
     context = ExecutionContext(
         call_id="call_1",
         root_call_id="call_1",
@@ -1915,7 +1917,7 @@ async def test_streamed_reasoning_falls_back_when_terminal_payload_lacks_summary
 async def test_streamed_reasoning_overridden_by_terminal_payload_summary(monkeypatch):
     """When the terminal payload DOES carry ``reasoning_summary``, that wins over
     the streamed buffer — the server-side aggregation is more authoritative."""
-    agent = Agent(name="ReasoningAgent")
+    agent = Agent(name="ReasoningAgent", llm_config={"model": "openai/gpt-5.4"})
     context = ExecutionContext(
         call_id="call_1",
         root_call_id="call_1",
@@ -2069,7 +2071,7 @@ async def test_streaming_artifact_finalization_failure_continues_with_trailing_p
     llm_service = SimpleNamespace(
         create_response=AsyncMock(return_value=_persistence_failure_stream()),
     )
-    agent = Agent(name="ArtifactPersistenceAgent", llm_service=llm_service)
+    agent = Agent(name="ArtifactPersistenceAgent", llm_service=llm_service, llm_config={"model": "openai/gpt-5.4"})
     context = ExecutionContext(
         call_id="call_finalize",
         root_call_id="call_finalize",
@@ -2186,7 +2188,7 @@ async def test_c4_stream_interrupt_mid_artifact_marks_terminal_status_and_aclose
     (compose with PR #44's ``contextlib.aclosing`` slot release)."""
     captured = _install_agent_artifact_fakes(monkeypatch, artifact_id="art_c4")
     llm = _MidArtifactInterruptLLMService(exc)
-    agent = Agent(name="C4Agent", llm_service=llm)
+    agent = Agent(name="C4Agent", llm_service=llm, llm_config={"model": "openai/gpt-5.4"})
     context = ExecutionContext(
         call_id="call_c4",
         root_call_id="call_c4",
@@ -2232,7 +2234,9 @@ async def test_c4_process_chat_turn_checkpoints_terminal_artifact_marker_on_inte
     """
     captured = _install_agent_artifact_fakes(monkeypatch, artifact_id="art_c4_durable")
     exc = StreamIdleTimeout("gpt-5.4", 30.0, "inter_chunk")
-    agent = Agent(name="C4Agent", llm_service=_MidArtifactInterruptLLMService(exc))
+    agent = Agent(
+        name="C4Agent", llm_service=_MidArtifactInterruptLLMService(exc), llm_config={"model": "openai/gpt-5.4"}
+    )
     context = ExecutionContext(
         call_id="call_c4_durable",
         root_call_id="call_c4_durable",
@@ -2272,7 +2276,9 @@ async def test_c4_rescue_failure_preserves_original_stream_exception(monkeypatch
     """
     _install_agent_artifact_fakes(monkeypatch, artifact_id="art_c4_rescue_failure")
     exc = StreamIdleTimeout("gpt-5.4", 30.0, "inter_chunk")
-    agent = Agent(name="C4Agent", llm_service=_MidArtifactInterruptLLMService(exc))
+    agent = Agent(
+        name="C4Agent", llm_service=_MidArtifactInterruptLLMService(exc), llm_config={"model": "openai/gpt-5.4"}
+    )
     context = ExecutionContext(
         call_id="call_c4_rescue_failure",
         root_call_id="call_c4_rescue_failure",
@@ -2309,7 +2315,9 @@ async def test_c4_rescue_cancellation_preserves_original_stream_exception(monkey
     rescue_exc = asyncio.CancelledError()
     _install_agent_artifact_fakes(monkeypatch, artifact_id="art_c4_base_exc")
     exc = StreamIdleTimeout("gpt-5.4", 30.0, "inter_chunk")
-    agent = Agent(name="C4Agent", llm_service=_MidArtifactInterruptLLMService(exc))
+    agent = Agent(
+        name="C4Agent", llm_service=_MidArtifactInterruptLLMService(exc), llm_config={"model": "openai/gpt-5.4"}
+    )
     context = ExecutionContext(
         call_id="call_c4_base_exc",
         root_call_id="call_c4_base_exc",
@@ -2343,7 +2351,9 @@ async def test_c4_rescue_generator_exit_propagates_the_close_signal(monkeypatch)
     """
     _install_agent_artifact_fakes(monkeypatch, artifact_id="art_c4_gen_exit")
     exc = StreamIdleTimeout("gpt-5.4", 30.0, "inter_chunk")
-    agent = Agent(name="C4CloseAgent", llm_service=_MidArtifactInterruptLLMService(exc))
+    agent = Agent(
+        name="C4CloseAgent", llm_service=_MidArtifactInterruptLLMService(exc), llm_config={"model": "openai/gpt-5.4"}
+    )
     context = ExecutionContext(
         call_id="call_c4_gen_exit",
         root_call_id="call_c4_gen_exit",
@@ -2450,7 +2460,11 @@ async def test_invalid_generated_artifact_returns_private_feedback_and_repairs_o
     monkeypatch.setattr("framework.agents.response_chain.ConversationService.clear_last_response_id", clear_response_id)
     retire_artifacts = AsyncMock()
     monkeypatch.setattr("framework.agents.agent.supersede_streamed_artifacts", retire_artifacts)
-    agent = Agent(name="RepairAgent", llm_service=SimpleNamespace(create_response=create_response))
+    agent = Agent(
+        name="RepairAgent",
+        llm_service=SimpleNamespace(create_response=create_response),
+        llm_config={"model": "openai/gpt-5.4"},
+    )
     dispatched_calls = []
 
     async def dispatch(**kwargs):
@@ -2578,7 +2592,7 @@ def test_released_turn_checkpoint_upgrade_preserves_completed_repairs(repair_att
 
 @pytest.mark.asyncio
 async def test_artifact_repair_after_checkpoint_resume_refuses_tool_calls_and_clears_continuation(monkeypatch):
-    agent = Agent(name="ArtifactRepairGuard")
+    agent = Agent(name="ArtifactRepairGuard", llm_config={"model": "openai/gpt-5.4"})
     previous = _run_state_for_finish_reason()
     previous.turn_state.turn = 1
     previous.turn_state.generation_repair_attempts = 1
@@ -2667,6 +2681,7 @@ async def test_streaming_validation_failure_ends_partial_state_and_gives_agent_t
     agent = Agent(
         name="StreamingRepairAgent",
         llm_service=SimpleNamespace(create_response=AsyncMock(return_value=stream())),
+        llm_config={"model": "openai/gpt-5.4"},
     )
     context = ExecutionContext(
         call_id="call_repair_stream", root_call_id="call_repair_stream", conversation_id="conv_repair_stream"

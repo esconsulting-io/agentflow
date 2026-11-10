@@ -14,10 +14,12 @@ from framework.batch.models import CompletionRequest, OperationJobResponse
 from framework.batch.provider_batches import (
     ProviderBatchError,
     is_provider_batch_request,
+    resolved_request_response_format,
     validate_provider_batch_request,
 )
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
+from framework.services.tenant_llm_service import TenantModelPolicyError, resolve_tenant_model
 
 MAX_RESULTS_LIMIT = 10_000
 _MISSING_BUDGET_CONTEXT = object()
@@ -48,6 +50,21 @@ async def submit_async_operation(
     runtime_scope_snapshot = RuntimeScopeSnapshot.capture(current_user)
     expected_overlay = model_policy_overlay.to_payload() if model_policy_overlay is not None else None
     expected_scope_snapshot = runtime_scope_snapshot.to_payload() if runtime_scope_snapshot is not None else None
+    if request.model is None:
+        response_format = resolved_request_response_format(request)
+        response_format_type = response_format.get("type") if response_format else None
+        try:
+            resolved = await resolve_tenant_model(
+                tenant,
+                None,
+                task=f"the {request.operation or 'batch'} operation",
+                principal=current_user,
+                require_json_object=response_format_type == "json_object",
+                require_json_schema=response_format_type == "json_schema",
+            )
+        except TenantModelPolicyError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        request = request.model_copy(update={"model": resolved.model})
     if is_provider_batch_request(request):
         try:
             await validate_provider_batch_request(request, tenant, principal=current_user)

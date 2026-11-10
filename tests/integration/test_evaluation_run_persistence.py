@@ -2540,7 +2540,7 @@ async def test_recorded_provider_charge_is_known_zero_or_unknown_through_worker_
     async def call_provider(
         step: str, body: str | None, *, model: str, reasoning: ReasoningConfig, message: str, context, key: str
     ) -> None:
-        service = llm.LiteLLMService(default_model=model, enable_overhead_monitoring=False)
+        service = llm.LiteLLMService(enable_overhead_monitoring=False)
         request = {
             "messages": [{"role": "user", "content": message}],
             "model": model,

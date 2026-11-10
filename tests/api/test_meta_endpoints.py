@@ -33,8 +33,14 @@ from framework.services.tenant_llm_service import (
     _TenantModelPolicyState,
 )
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 
 pytestmark = [pytest.mark.api]
+
+
+@pytest.fixture(autouse=True)
+def _tenant_model_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    use_tenant_model_policy(monkeypatch, platform_model_policy(enabled={"openai/gpt-5.4", "openai/gpt-5.4-mini"}))
 
 
 class _StubRegistry:
@@ -390,6 +396,7 @@ async def test_models_reflects_external_availability_write_without_policy_cache_
                 dict.fromkeys(default_agentflow_helper_models()),
                 None,
                 None,
+                None,
             ),
             (
                 _TenantModelPolicyState(
@@ -401,6 +408,7 @@ async def test_models_reflects_external_availability_write_without_policy_cache_
                 ),
                 [],
                 dict.fromkeys(default_agentflow_helper_models()),
+                None,
                 None,
                 None,
             ),

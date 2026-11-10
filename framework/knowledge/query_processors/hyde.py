@@ -15,7 +15,6 @@ from typing import TYPE_CHECKING, Any, Optional
 if TYPE_CHECKING:
     from framework.llm.litellm_service import LiteLLMService
 
-from config.settings import DEFAULT_QUERY_PROCESSOR_LLM_MODEL
 from framework.context.tool_context import get_tenant_id
 from framework.knowledge.query_processors.base import (
     BaseQueryProcessor,
@@ -29,6 +28,8 @@ from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
+
+HYDE_MAX_TOKENS = 400
 
 
 # JSON-schema response format for HyDE. The LLM is constrained to emit
@@ -76,9 +77,7 @@ class HyDEProcessor(BaseQueryProcessor):
             priority=40,  # higher priority than multi-query — runs earlier
             config={
                 "include_original": True,
-                "model": DEFAULT_QUERY_PROCESSOR_LLM_MODEL,
-                "temperature": 0.7,  # higher for creative passage generation
-                "max_tokens": 400,
+                "max_tokens": HYDE_MAX_TOKENS,
             },
         )
         if config:
@@ -95,16 +94,22 @@ class HyDEProcessor(BaseQueryProcessor):
             raise QueryProcessorError("Query cannot be empty", self.processor_type, query)
 
         include_original = kwargs.get("include_original", self.get_config("include_original", True))
-        model = kwargs.get("model", self.get_config("model", DEFAULT_QUERY_PROCESSOR_LLM_MODEL))
-        temperature = kwargs.get("temperature", self.get_config("temperature", 0.7))
-        max_tokens = kwargs.get("max_tokens", self.get_config("max_tokens", 400))
+        model = kwargs.get("model", self.get_config("model"))
+        temperature = kwargs.get("temperature", self.get_config("temperature"))
+        max_tokens = kwargs.get("max_tokens", self.get_config("max_tokens", HYDE_MAX_TOKENS))
 
         # Lazy prompt import — kb_prompts imports this module indirectly via registry.
         from framework.prompts.kb_prompts import HYDE_PROMPT
 
         prompt = HYDE_PROMPT.format(question=query)
 
+        from framework.services.tenant_llm_service import resolve_tenant_model
+
         try:
+            resolved = await resolve_tenant_model(
+                get_tenant_id(), model, task="HyDE passage generation", require_json_schema=True
+            )
+            model = resolved.model
             completion = await asyncio.wait_for(
                 self._get_llm_service().create_chat_completion(
                     messages=[{"role": "user", "content": prompt}],
@@ -116,6 +121,7 @@ class HyDEProcessor(BaseQueryProcessor):
                     # chat-path reasoning default, whose change would silently move its
                     # cost and latency budget.
                     reasoning=background_reasoning_for_model(model),
+                    _resolved_model=resolved,
                     response_format=_HYDE_RESPONSE_FORMAT,
                     tenant_id=get_tenant_id(),
                 ),

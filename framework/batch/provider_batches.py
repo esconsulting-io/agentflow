@@ -21,8 +21,7 @@ from litellm.exceptions import (
     UnprocessableEntityError,
 )
 
-from config.settings import DEFAULT_AGENT_MAX_TOKENS, DEFAULT_TOOL_LLM_MODEL
-from framework.batch.models import CompletionRequest
+from framework.batch.models import BATCH_MAX_TOKENS, CompletionRequest
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.llm.model_registry import get_canonical_model_id
 from framework.llm.task_executor import _build_message_builder
@@ -167,11 +166,10 @@ def canonical_provider_batch_model_id(
 
 
 def request_model(request: CompletionRequest) -> str:
-    return (request.model or DEFAULT_TOOL_LLM_MODEL).strip()
-
-
-def _has_explicit_model(request: CompletionRequest) -> bool:
-    return bool((request.model or "").strip())
+    """The batch's model; submission resolves it through the tenant model waterfall when the caller names none."""
+    if request.model is None:
+        raise ProviderBatchError("Batch request has no model; batch submission resolves one before admission")
+    return request.model.strip()
 
 
 async def _resolved_batch_model(
@@ -187,7 +185,7 @@ async def _resolved_batch_model(
         tenant_id,
         model,
         principal=principal,
-        allow_fallback=not _has_explicit_model(request),
+        allow_fallback=False,
     )
     return resolved.model
 
@@ -204,7 +202,7 @@ async def resolved_provider_batch_request(
     return request.model_copy(
         update={
             "model": model,
-            "max_tokens": request.max_tokens or DEFAULT_AGENT_MAX_TOKENS,
+            "max_tokens": request.max_tokens or BATCH_MAX_TOKENS,
         }
     )
 
@@ -239,7 +237,7 @@ async def validate_provider_batch_request(
         _captured_api_key((await resolve_tenant_litellm_credentials(tenant_id, model)).params)
 
 
-def _resolved_response_format(request: CompletionRequest) -> dict[str, Any] | None:
+def resolved_request_response_format(request: CompletionRequest) -> dict[str, Any] | None:
     config = request.to_config()
     template = LABELING_TEMPLATES.get(config.template_name) if config.template_name else None
     return config.response_format or (template.get("response_format") if template else None)
@@ -261,7 +259,7 @@ def build_provider_batch_work_items(
     work_items: list[ProviderBatchWorkItem] = []
     for index, item in enumerate(config.items):
         work_items.append(ProviderBatchWorkItem(index=index, custom_id=f"item_{index}", messages=message_builder(item)))
-    return work_items, _resolved_response_format(request)
+    return work_items, resolved_request_response_format(request)
 
 
 async def submit_provider_batch(
@@ -468,7 +466,7 @@ async def _poll_litellm_batch(
         raise ProviderBatchError(f"{provider} completed batch {batch_id} without output_file_id or error_file_id")
 
     results: list[dict[str, Any]] = []
-    response_format = _resolved_response_format(request)
+    response_format = resolved_request_response_format(request)
     if output_file_id:
         content = await litellm.afile_content(
             file_id=output_file_id,
@@ -572,7 +570,7 @@ async def _poll_anthropic_batch(
     expected_job_id = _required_str(provider_metadata, "provider_job_name") if identity_bound else None
     results = _parse_anthropic_jsonl(
         results_response.text,
-        _resolved_response_format(request),
+        resolved_request_response_format(request),
         expected_job_id=expected_job_id,
     )
     if expected_job_id is not None:
@@ -660,7 +658,7 @@ async def _poll_xai_batch(
         }
         if provider_status != "processing":
             results_text = await _fetch_xai_results(client, batch_id, api_key)
-            results = _parse_xai_results(results_text, _resolved_response_format(request))
+            results = _parse_xai_results(results_text, resolved_request_response_format(request))
         if provider_status == "cancelled":
             return ProviderBatchCancelled(
                 provider_metadata=metadata,
@@ -756,9 +754,9 @@ async def _poll_gemini_batch(
                 headers={"x-goog-api-key": api_key},
             )
             file_response.raise_for_status()
-            results = _parse_gemini_jsonl(file_response.text, _resolved_response_format(request))
+            results = _parse_gemini_jsonl(file_response.text, resolved_request_response_format(request))
         else:
-            results = _parse_gemini_inline(response_payload, _resolved_response_format(request))
+            results = _parse_gemini_inline(response_payload, resolved_request_response_format(request))
         if provider_status == "JOB_STATE_CANCELLED":
             return ProviderBatchCancelled(
                 provider_metadata=metadata,
@@ -815,7 +813,7 @@ def _anthropic_message_params(request: CompletionRequest, messages: list[dict[st
             conversation.append({"role": "user", "content": str(content)})
     params: dict[str, Any] = {
         "model": provider_model_name(request_model(request)),
-        "max_tokens": request.max_tokens or DEFAULT_AGENT_MAX_TOKENS,
+        "max_tokens": request.max_tokens or BATCH_MAX_TOKENS,
         "messages": conversation or [{"role": "user", "content": ""}],
     }
     if request.temperature is not None:

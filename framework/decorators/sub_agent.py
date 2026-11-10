@@ -13,7 +13,6 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from config.settings import DEFAULT_TOOL_LLM_CONFIG
 from framework.artifacts.defaults import normalize_progress_phrases
 from framework.decorators.exceptions import InvalidAgentDefinitionError
 from framework.decorators.tool import ApprovalConfigInput, _process_approval_config
@@ -99,10 +98,7 @@ def sub_agent(
             enable_reflection=enable_reflection,
             reflection_model=reflection_model,
             additional_context_for_prompt=additional_context_for_prompt,
-            llm_config=build_llm_config(
-                llm_config if llm_config is not None else {},
-                defaults=DEFAULT_TOOL_LLM_CONFIG,
-            ),
+            llm_config=build_llm_config(llm_config if llm_config is not None else {}),
             max_reflection_attempts=max_reflection_attempts,
             voice=voice,
             style=style,

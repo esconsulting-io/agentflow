@@ -39,12 +39,20 @@ from framework.models.executable import Event, EventType, ExecutionContext
 from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED
 from framework.tools.tool import Tool
 from framework.utils.kwargs_utils import build_call_id
+from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 
 pytestmark = [
     pytest.mark.core,
     pytest.mark.sub_agents,
     pytest.mark.streaming,
 ]
+
+
+@pytest.fixture(autouse=True)
+def _tenant_model_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    use_tenant_model_policy(
+        monkeypatch, platform_model_policy(enabled={"openai/gpt-5.4", "openai/gpt-5.4-mini"}), tenant_id="tenant-a"
+    )
 
 
 def _assert_user_stopped_result(result: dict) -> None:

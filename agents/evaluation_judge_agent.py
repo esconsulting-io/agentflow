@@ -2,7 +2,6 @@
 
 from typing import cast
 
-from config.settings import DEFAULT_GOAL_JUDGE_LLM_MODEL
 from framework.agents.sub_agent import SubAgent
 from framework.decorators import sub_agent
 from framework.llm.response_formats import ResponseFormat, strict_json_schema
@@ -77,7 +76,6 @@ static_block(
     icon_type="heroicon",
     label="Evaluation Judge",
     llm_config={
-        "model": DEFAULT_GOAL_JUDGE_LLM_MODEL,
         # No temperature: judges run with reasoning, where providers fix or reject it
         # (OpenAI reasoning models pin 1.0; Anthropic extended thinking rejects anything else).
         "max_tokens": 4096,

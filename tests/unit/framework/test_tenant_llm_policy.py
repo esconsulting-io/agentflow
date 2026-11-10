@@ -468,7 +468,7 @@ async def test_resolve_model_remaps_default_chat_to_allowed_byo_model() -> None:
 
 
 @pytest.mark.asyncio
-async def test_resolve_model_fallback_uses_display_order_for_chat_models() -> None:
+async def test_resolve_model_fallback_uses_cheapest_capable_chat_model() -> None:
     service = TenantLLMService()
     service.get_model_policy = AsyncMock(
         return_value=_byo_policy(
@@ -482,7 +482,7 @@ async def test_resolve_model_fallback_uses_display_order_for_chat_models() -> No
 
     resolved = await service.resolve_model("tenant-a", "openai/gpt-5.4")
 
-    assert resolved.model == "anthropic/claude-opus-4-8"
+    assert resolved.model == "anthropic/claude-haiku-4-5-20251001"
     assert resolved.was_remapped is True
 
 
@@ -1756,6 +1756,7 @@ async def test_get_model_policy_ignores_external_api_key_configs() -> None:
             dict.fromkeys(default_agentflow_helper_models()),
             None,
             None,
+            None,
         )
     )
 
@@ -1789,6 +1790,7 @@ async def test_get_model_policy_ignores_dormant_byo_config_in_platform_mode() ->
             dict.fromkeys(default_agentflow_helper_models()),
             None,
             None,
+            None,
         )
     )
 
@@ -1814,6 +1816,7 @@ async def test_get_model_policy_keeps_embedding_availability_separate_from_legac
             ),
             [],
             dict.fromkeys(default_agentflow_helper_models()),
+            None,
             None,
             None,
         )

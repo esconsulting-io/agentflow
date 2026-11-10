@@ -36,9 +36,17 @@ from framework.services.runtime_resource_catalog import RuntimeResourceCatalog
 from framework.tools.tool import Tool
 from framework.utils.kwargs_utils import build_call_id
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
+from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 from tests.utils.mock_services import MockLLMService
 
 pytestmark = [pytest.mark.core, pytest.mark.sub_agents]
+
+
+@pytest.fixture(autouse=True)
+def _tenant_model_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    use_tenant_model_policy(
+        monkeypatch, platform_model_policy(enabled={"openai/gpt-5.4", "openai/gpt-5.4-mini"}), tenant_id="tenant-a"
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -260,7 +268,7 @@ async def test_dispatch_routes_sub_agent_by_role_not_name():
     discriminator or lookup path changes and sub-agents stop being
     dispatched, this test notices via the missing END event.
     """
-    master = Agent(name="DispatchMaster", description="t")
+    master = Agent(name="DispatchMaster", description="t", llm_config={"model": "openai/gpt-5.4"})
     master.register_sub_agent(_EchoSubAgent(name="DispatchSub"))
 
     tool_calls = [
@@ -300,7 +308,7 @@ async def test_dispatch_routes_sub_agent_by_role_not_name():
 async def test_blocking_sub_agent_dispatch_is_approval_gated():
     get_approval_manager.cache_clear()
     try:
-        master = Agent(name="ApprovalMaster", description="t")
+        master = Agent(name="ApprovalMaster", description="t", llm_config={"model": "openai/gpt-5.4"})
         sub = _CaptureRunKwargsSubAgent(name="ApprovalSub")
         sub.approval_config = ApprovalConfig(timeout_seconds=30)
         master.register_sub_agent(sub)
@@ -362,7 +370,7 @@ async def test_dispatch_binds_child_agent_context_before_sub_agent_do_wrapper():
     _ContextCapturingToolSubAgent.seen_do_agent_id = None
     _ContextCapturingToolSubAgent.seen_tool_agent_id = None
 
-    master = Agent(name="ContextDispatchMaster", description="t")
+    master = Agent(name="ContextDispatchMaster", description="t", llm_config={"model": "openai/gpt-5.4"})
     master.config.id = "parent-agent-id"
     master._db_agent_id = "parent-agent-id"
     sub = _ContextCapturingToolSubAgent(name="ContextDispatchSub")
@@ -411,7 +419,7 @@ async def test_dispatch_binds_child_agent_context_before_sub_agent_do_wrapper():
 
 @pytest.mark.asyncio
 async def test_dispatch_skips_known_empty_scoped_history_and_emits_quiet_progress(monkeypatch):
-    master = Agent(name="FastPathDispatchMaster", description="t")
+    master = Agent(name="FastPathDispatchMaster", description="t", llm_config={"model": "openai/gpt-5.4"})
     sub = _CaptureRunKwargsSubAgent(name="FastPathDispatchSub")
     master.register_sub_agent(sub)
 
@@ -476,7 +484,7 @@ async def test_dispatch_skips_known_empty_scoped_history_and_emits_quiet_progres
 
 @pytest.mark.asyncio
 async def test_dispatch_prefers_sub_agent_tool_reasoning_over_defaults():
-    master = Agent(name="ReasoningOverrideMaster", description="t")
+    master = Agent(name="ReasoningOverrideMaster", description="t", llm_config={"model": "openai/gpt-5.4"})
     sub = _CaptureRunKwargsSubAgent(name="ReasoningOverrideSub")
     master.register_sub_agent(sub)
 
@@ -539,7 +547,7 @@ async def test_dispatch_prefers_sub_agent_tool_reasoning_over_defaults():
 
 @pytest.mark.asyncio
 async def test_dispatch_does_not_inherit_parent_reasoning_by_default():
-    master = Agent(name="ParentReasoningMaster", description="t")
+    master = Agent(name="ParentReasoningMaster", description="t", llm_config={"model": "openai/gpt-5.4"})
     sub = _CaptureRunKwargsSubAgent(name="DefaultReasoningSub")
     master.register_sub_agent(sub)
 
@@ -583,7 +591,7 @@ async def test_dispatch_does_not_inherit_parent_reasoning_by_default():
 
 @pytest.mark.asyncio
 async def test_dispatch_propagates_explicit_generation_overrides():
-    master = Agent(name="ParentGenerationMaster", description="t")
+    master = Agent(name="ParentGenerationMaster", description="t", llm_config={"model": "openai/gpt-5.4"})
     sub = _CaptureRunKwargsSubAgent(name="ConfiguredGenerationSub")
     master.register_sub_agent(sub)
     context = ExecutionContext(
@@ -629,7 +637,7 @@ async def test_dispatch_propagates_explicit_generation_overrides():
 @pytest.mark.asyncio
 async def test_dispatch_excludes_reasoning_from_sub_agent_tool_result():
     """The actual parent tool-call path must not feed sub-agent reasoning back as tool output."""
-    master = Agent(name="ReasoningDispatchMaster", description="t")
+    master = Agent(name="ReasoningDispatchMaster", description="t", llm_config={"model": "openai/gpt-5.4"})
     master.register_sub_agent(_ReasoningEchoSubAgent(name="ReasoningDispatchSub"))
 
     tool_calls = [
@@ -682,7 +690,7 @@ async def test_dispatch_excludes_reasoning_from_sub_agent_tool_result():
 @pytest.mark.asyncio
 async def test_dispatch_forwards_nested_reasoning_when_verbose_false():
     """Nested sub-agent reasoning is live timeline data, but not tool result text."""
-    master = Agent(name="NonVerboseReasoningDispatchMaster", description="t")
+    master = Agent(name="NonVerboseReasoningDispatchMaster", description="t", llm_config={"model": "openai/gpt-5.4"})
     master.register_sub_agent(_ReasoningEchoSubAgent(name="NonVerboseReasoningDispatchSub"))
 
     tool_calls = [
@@ -741,7 +749,7 @@ async def test_dispatch_forwards_nested_reasoning_when_verbose_false():
 
 @pytest.mark.asyncio
 async def test_dispatch_validates_sub_agent_schema_before_calling_sub_agent():
-    master = Agent(name="TypedHandoffMaster", description="t")
+    master = Agent(name="TypedHandoffMaster", description="t", llm_config={"model": "openai/gpt-5.4"})
     sub = _TypedHandoffSubAgent(name="TypedHandoffSub")
     master.register_sub_agent(sub)
 
@@ -780,7 +788,7 @@ async def _execute_model_override_capture(
     model: str | None = None,
     request_context: RuntimeContext | None = None,
 ) -> tuple[list[Event], _CaptureRunKwargsSubAgent]:
-    master = Agent(name="ModelOverrideDispatchMaster", description="t")
+    master = Agent(name="ModelOverrideDispatchMaster", description="t", llm_config={"model": "openai/gpt-5.4"})
     sub = _CaptureRunKwargsSubAgent(name="ModelOverrideDispatchSub")
     master.register_sub_agent(sub)
 
@@ -839,7 +847,7 @@ async def test_dispatch_rejects_invalid_parent_model_override():
 
 @pytest.mark.asyncio
 async def test_dispatch_preserves_explicit_null_typed_sub_agent_fields_without_control_noise():
-    master = Agent(name="NullableHandoffMaster", description="t")
+    master = Agent(name="NullableHandoffMaster", description="t", llm_config={"model": "openai/gpt-5.4"})
     sub = _CaptureInputSubAgent(name="NullableHandoffSub")
     master.register_sub_agent(sub)
 
@@ -995,7 +1003,7 @@ async def test_json_valued_delegated_message_survives_single_extraction():
     re-extracts, so a JSON-string message can never be mangled into
     "Structured input:" form by a second extraction pass.
     """
-    master = Agent(name="JsonMessageMaster")
+    master = Agent(name="JsonMessageMaster", llm_config={"model": "openai/gpt-5.4"})
     sub = _DoInputCaptureSubAgent(name="JsonMessageSub")
     master.register_sub_agent(sub)
 
@@ -1090,7 +1098,7 @@ def _use_real_authority(monkeypatch, *, tool_snapshot=None, relationship_snapsho
 
 @pytest.mark.asyncio
 async def test_dispatch_recheck_allows_active_sub_agent(monkeypatch):
-    master = Agent(name="RecheckActiveMaster", description="t")
+    master = Agent(name="RecheckActiveMaster", description="t", llm_config={"model": "openai/gpt-5.4"})
     master._db_agent_id = "parent-id"
     sub = _EchoSubAgent(name="RecheckActiveSub")
     sub._db_agent_id = "child-id"
@@ -1131,7 +1139,7 @@ async def test_dispatch_recheck_allows_active_sub_agent(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_dispatch_recheck_blocks_disabled_tool(monkeypatch):
-    master = Agent(name="RecheckDisabledToolMaster", description="t")
+    master = Agent(name="RecheckDisabledToolMaster", description="t", llm_config={"model": "openai/gpt-5.4"})
     master._db_agent_id = "parent-id"
     master.register_tool(Tool(name="live_tool", description="t", func=lambda: "ok"))
 
@@ -1192,6 +1200,7 @@ async def test_delegating_to_a_revoked_child_returns_a_tool_error_and_the_turn_c
         ),
         enable_reflection=False,
         max_turns=2,
+        llm_config={"model": "openai/gpt-5.4"},
     )
     delegator._db_agent_id = "default-sub-agent-id"
     for name, child_id in (("ResearchAgent", "research-id"), ("SlackAgent", "slack-id")):
@@ -1251,7 +1260,7 @@ async def test_sub_agent_disabled_during_approval_wait_blocks_execution(monkeypa
     the post-approval recheck raises a loud authority error and the child never runs."""
     get_approval_manager.cache_clear()
     try:
-        master = Agent(name="ApprovalRaceMaster", description="t")
+        master = Agent(name="ApprovalRaceMaster", description="t", llm_config={"model": "openai/gpt-5.4"})
         master._db_agent_id = "parent-id"
         sub = _CaptureRunKwargsSubAgent(name="ApprovalRaceSub")
         sub._db_agent_id = "child-id"
@@ -1334,7 +1343,7 @@ async def test_delegation_call_replays_with_the_arguments_it_was_sent_with():
     re-writes the delegation turn into the provider prompt cache instead of
     reading it back.
     """
-    master = Agent(name="ReplayDispatchMaster", description="t")
+    master = Agent(name="ReplayDispatchMaster", description="t", llm_config={"model": "openai/gpt-5.4"})
     master.register_sub_agent(_EchoSubAgent(name="ReplayDispatchSub"))
     tool_calls = [
         {

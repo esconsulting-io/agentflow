@@ -11,7 +11,6 @@ from typing import TYPE_CHECKING, Any, Literal, TypeVar
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.exc import SQLAlchemyError
 
-from config.settings import DEFAULT_TOOL_LLM_MODEL
 from framework.context.tool_context import get_tenant_id
 from framework.database.base import WikiPageSummaryData
 from framework.llm.litellm_service import ModelPricingMissingError
@@ -233,6 +232,7 @@ async def _call_json_llm(
     on_provider_dispatch: Callable[[], None] | None = None,
 ) -> _CuratorOutputT | None:
     from framework.services.service_registry import ServiceRegistry
+    from framework.services.tenant_llm_service import resolve_task_model
 
     llm_service = ServiceRegistry.get("llm_service")
     dispatch_reported = False
@@ -246,20 +246,21 @@ async def _call_json_llm(
             on_provider_dispatch()
 
     with main_agent_usage_attribution():
+        resolved = await resolve_task_model("wiki curation", require_json_schema=True)
         response = await llm_service.create_chat_completion(
             messages=[{"role": "user", "content": prompt}],
-            model=DEFAULT_TOOL_LLM_MODEL,
-            temperature=0.0,
+            model=resolved.model,
             stream=False,
             # Pin background reasoning explicitly: this helper must never inherit a
             # chat-path reasoning default, whose change would silently move its
             # cost and latency budget.
-            reasoning=background_reasoning_for_model(DEFAULT_TOOL_LLM_MODEL),
+            reasoning=background_reasoning_for_model(resolved.model),
             max_tokens=max_tokens,
             response_format=schema,
             tenant_id=get_tenant_id(),
             context=maintenance_usage_context(),
             _on_provider_dispatch=report_provider_dispatch,
+            _resolved_model=resolved,
         )
         report_provider_dispatch()
     raw_content = response.choices[0].message.content

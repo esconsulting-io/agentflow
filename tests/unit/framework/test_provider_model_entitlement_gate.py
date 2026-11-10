@@ -268,7 +268,7 @@ async def test_the_resolve_gate_itself_enforces_provider_entitlement() -> None:
         )
 
         with pytest.raises(TenantModelPolicyError, match="do not include"):
-            await service.resolve_model("tenant-a", _MODEL)
+            await service.resolve_model("tenant-a", _MODEL, allow_fallback=False)
 
 
 @pytest.mark.asyncio
@@ -340,6 +340,6 @@ async def test_cold_platform_dispatch_denies_model_omitted_by_authoritative_cata
         patch.object(TenantLLMService, "_resolve_policy_model", new=AsyncMock(return_value=resolved)),
         pytest.raises(TenantModelPolicyError, match="claude-sonnet-4-20250514"),
     ):
-        await service.resolve_model("tenant-a", _ANTHROPIC_MODEL)
+        await service.resolve_model("tenant-a", _ANTHROPIC_MODEL, allow_fallback=False)
 
     resolve_credentials.assert_not_awaited()

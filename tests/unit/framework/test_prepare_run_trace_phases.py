@@ -38,7 +38,7 @@ _EXPECTED_PHASES = {
 
 @pytest.fixture
 def prepared_agent(monkeypatch) -> Agent:
-    agent = Agent(name="TracePhaseSetupAgent")
+    agent = Agent(name="TracePhaseSetupAgent", llm_config={"model": "openai/gpt-5.4"})
 
     async def _prepare_request_context(request_context, _context):
         return request_context

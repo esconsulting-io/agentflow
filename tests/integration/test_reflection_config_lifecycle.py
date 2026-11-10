@@ -23,7 +23,6 @@ import uuid
 import pytest
 from sqlalchemy import text
 
-from config.settings import DEFAULT_REFLECTION_LLM_MODEL
 from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.llm.model_registry import (
     get_model_category,
@@ -77,7 +76,7 @@ async def _alternate_enabled_judge(policy) -> str | None:
     candidates = sorted(
         model
         for model in policy.enabled_models
-        if model != DEFAULT_REFLECTION_LLM_MODEL
+        if model != "openai/gpt-5.4-mini"
         and get_model_category(model) == "chat"
         and policy.is_model_enabled(model)
         and supports_json_schema_response_format(model)

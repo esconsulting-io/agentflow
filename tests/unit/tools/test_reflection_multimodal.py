@@ -24,7 +24,7 @@ from unittest.mock import patch
 
 import pytest
 
-from config.settings import DEFAULT_REFLECTION_LLM_MODEL, REFLECTION_JUDGE_REQUEST_TIMEOUT_SECONDS
+from config.settings import REFLECTION_JUDGE_REQUEST_TIMEOUT_SECONDS
 from framework.exceptions import ToolError
 from framework.tools.runtime_context import build_tool_runtime_context
 from tests.utils.real_data_factory import RealTestDataFactory
@@ -295,7 +295,7 @@ async def test_invalid_original_query_is_rejected_before_loading_judge(query: An
             async for result in reflection(
                 response="A candidate answer.",
                 original_query=query,
-                reflection_model=DEFAULT_REFLECTION_LLM_MODEL,
+                reflection_model="openai/gpt-5.4-mini",
                 runtime=_runtime(),
             )
         ]
@@ -326,7 +326,7 @@ async def test_judge_runs_on_agent_reflection_model() -> None:
 async def test_judge_uses_tight_request_timeout() -> None:
     """The judge call must pass the dedicated short timeout so a slow judge
     cannot blank the UI for the full 300s request timeout."""
-    fake = await _run_reflection("Plain text question.", model=DEFAULT_REFLECTION_LLM_MODEL)
+    fake = await _run_reflection("Plain text question.", model="openai/gpt-5.4-mini")
     assert fake.captured["request_timeout"] == REFLECTION_JUDGE_REQUEST_TIMEOUT_SECONDS
 
 
@@ -362,7 +362,7 @@ async def test_completion_rubric_rejects_offer_to_do_available_lookup() -> None:
             async for result in reflection(
                 response="Want me to check the pipeline forecast?",
                 original_query="Check the enterprise pipeline forecast for this quarter and summarize the risk.",
-                reflection_model=DEFAULT_REFLECTION_LLM_MODEL,
+                reflection_model="openai/gpt-5.4-mini",
                 runtime=_runtime(
                     _available_lookup_tool_history(
                         tool_name=tool_name,
@@ -394,7 +394,7 @@ async def test_completion_rubric_allows_clarifying_question_for_missing_required
             async for result in reflection(
                 response="Which region should I check before I pull the pipeline forecast?",
                 original_query="Check the pipeline forecast and summarize the risk.",
-                reflection_model=DEFAULT_REFLECTION_LLM_MODEL,
+                reflection_model="openai/gpt-5.4-mini",
                 runtime=_runtime(
                     _available_lookup_tool_history(
                         tool_name=tool_name,
@@ -431,7 +431,7 @@ async def test_invalid_judge_output_records_errored(content: str) -> None:
             async for result in reflection(
                 response="A concise answer.",
                 original_query="What is the capital of France?",
-                reflection_model=DEFAULT_REFLECTION_LLM_MODEL,
+                reflection_model="openai/gpt-5.4-mini",
                 runtime=_runtime(),
             )
         ]

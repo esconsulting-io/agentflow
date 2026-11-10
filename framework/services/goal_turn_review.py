@@ -11,9 +11,6 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from config.settings import (
-    DEFAULT_GOAL_JUDGE_LLM_MODEL,
-    DEFAULT_GOAL_JUDGE_LLM_TEMPERATURE,
-    DEFAULT_GOAL_JUDGE_MAX_TOKENS,
     GOAL_JUDGE_MODE,
     GOAL_JUDGE_SAMPLE_RATE,
 )
@@ -46,6 +43,8 @@ from framework.services.goal_service import GoalService
 from framework.services.service_registry import ServiceRegistry
 
 logger = get_logger()
+
+GOAL_JUDGE_MAX_TOKENS = 1400
 
 _ID_MAX_CHARS = 255
 _MESSAGE_MAX_CHARS = 6000
@@ -322,23 +321,26 @@ async def evaluate_goal_turn(
     agent_id: str | None = None,
 ) -> GoalTurnReviewDecision:
     llm_service = ServiceRegistry.get("llm_service", LiteLLMService)
+    from framework.services.tenant_llm_service import resolve_task_model
+
+    resolved = await resolve_task_model("goal turn review", require_json_schema=True)
     response = await llm_service.create_chat_completion(
         messages=[
             {"role": "system", "content": _SYSTEM_PROMPT},
             {"role": "user", "content": _evaluation_prompt(snapshot, visible_turn, evidence_sources)},
         ],
-        model=DEFAULT_GOAL_JUDGE_LLM_MODEL,
-        temperature=DEFAULT_GOAL_JUDGE_LLM_TEMPERATURE,
-        max_tokens=DEFAULT_GOAL_JUDGE_MAX_TOKENS,
+        model=resolved.model,
+        max_tokens=GOAL_JUDGE_MAX_TOKENS,
         stream=False,
         # Pin background reasoning explicitly: this helper must never inherit a
         # chat-path reasoning default, whose change would silently move its
         # cost and latency budget.
-        reasoning=background_reasoning_for_model(DEFAULT_GOAL_JUDGE_LLM_MODEL),
+        reasoning=background_reasoning_for_model(resolved.model),
         response_format=_decision_response_format(),
         tenant_id=get_tenant_id(),
         service_tier=get_background_service_tier(),
         context=LLMUsageContext(agent_id=agent_id, conversation_id=snapshot.goal.conversation_id),
+        _resolved_model=resolved,
     )
     return GoalTurnReviewDecision.model_validate_json(_extract_response_text(response))
 

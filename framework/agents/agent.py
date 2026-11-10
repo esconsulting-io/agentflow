@@ -22,7 +22,6 @@ from typing import Any, ClassVar, cast
 import litellm.exceptions
 
 from config.settings import (
-    DEFAULT_AGENT_LLM_MODEL,
     DEFAULT_AGENT_MAX_TOKENS,
     DEFAULT_LLM_TIMEOUT,
     TURN_BUDGET_WARNING_REMAINING_TURNS,
@@ -1026,11 +1025,6 @@ class Agent(PromptMixin, Executable):
             content["conversation_id"] = context.conversation_id
         return content
 
-    def _validate_llm_config(self, llm_config: dict[str, Any]) -> None:
-        """Validate required LLM configuration."""
-        if "model" not in llm_config or "temperature" not in llm_config:
-            raise ValueError(f"Agent '{self.name}' missing required 'model' or 'temperature' in llm_config")
-
     def __init__(
         self,
         config: AgentConfig | None = None,
@@ -1327,7 +1321,7 @@ class Agent(PromptMixin, Executable):
 
     def _auto_initialize_llm_service(self) -> LiteLLMService:
         """Auto-initialize LiteLLM service. API verified: litellm v1.x"""
-        llm_service = LiteLLMService(default_model=DEFAULT_AGENT_LLM_MODEL)
+        llm_service = LiteLLMService()
         ServiceRegistry.register("llm_service", llm_service)
         return llm_service
 
@@ -2059,17 +2053,15 @@ class Agent(PromptMixin, Executable):
         # intent wins, else the effective model's catalog default. The
         # prompt-cache pre-warm resolves the same helper so it warms the prefix
         # this turn reads.
-        turn_model = resolved_tenant_model.model if resolved_tenant_model is not None else llm_config["model"]
+        turn_model = resolved_tenant_model.model if resolved_tenant_model is not None else llm_config.get("model")
+        if not isinstance(turn_model, str) or not turn_model:
+            raise ValueError(f"Agent '{self.name}' turn has no resolved model")
         llm_config["reasoning"] = (
             params.reasoning if params.reasoning is not None else agent_turn_reasoning(llm_config, turn_model)
         )
         llm_config.pop("reasoning_effort", None)
-        self._validate_llm_config(llm_config)
-        target_model = llm_config.get("model")
-        if not isinstance(target_model, str) or not target_model:
-            raise ValueError("Agent LLM config must include a non-empty model")
-        requested_model = target_model
-        effective_model = resolved_tenant_model.model if resolved_tenant_model is not None else requested_model
+        requested_model = llm_config.get("model") or turn_model
+        effective_model = turn_model
         from framework.vision.slide_messages import append_slide_images
 
         async def _prepare_llm_messages(history: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -2121,7 +2113,7 @@ class Agent(PromptMixin, Executable):
             # so it never reaches the provider request.
             "messages": strip_seq_keys(working_messages),
             "model": requested_model,
-            "temperature": llm_config["temperature"],
+            "temperature": llm_config.get("temperature"),
             "stream": True,
             "tools": tools,
             "tool_choice": self._tool_choice_for_llm_request(params.tool_choice, tools),
@@ -4499,9 +4491,7 @@ class Agent(PromptMixin, Executable):
         normalized_model = (
             normalize_supported_model_id(model, field_name="model override") if model is not None else None
         )
-        current_model = normalized_model or self.config.llm_config.get("model")
-        if not isinstance(current_model, str) or not current_model:
-            raise ValueError(f"Agent '{self.name}' missing required 'model' in llm_config")
+        current_model: str | None = normalized_model or self.config.llm_config.get("model")
         configured_response_format = self.config.llm_config.get("response_format")
         effective_response_format = response_format if response_format is not None else configured_response_format
         validated_response_format = (
@@ -4528,7 +4518,7 @@ class Agent(PromptMixin, Executable):
             resolved_max_turns = admitted_budget.base_max_turns
 
         resolved_tenant_model = None
-        if resolved_max_turns > 0:
+        if resolved_max_turns > 0 or current_model is None:
             model_policy_result: dict[str, Any] = {}
             with trace_recorder.capture(
                 "resolve_model_policy",
@@ -4538,6 +4528,7 @@ class Agent(PromptMixin, Executable):
                 resolved_tenant_model = await resolve_tenant_model(
                     get_tenant_id(),
                     current_model,
+                    task=f"agent '{self.name}'",
                     principal=get_auth_principal(),
                     allow_fallback=normalized_model is None and validated_response_format is None,
                     require_json_object=requires_json_object,
@@ -4547,6 +4538,7 @@ class Agent(PromptMixin, Executable):
                 model_policy_result["effective_model"] = resolved_tenant_model.model
                 model_policy_result["model_remapped"] = resolved_tenant_model.model != current_model
                 current_model = resolved_tenant_model.model
+        assert current_model is not None, "an agent run without an explicit model always resolves one"
         # Pin the resolved model on context so downstream consumers (notably
         # the tool-executor's compaction call) can size the per-call token
         # ceiling without re-resolving overrides.

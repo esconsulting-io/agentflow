@@ -10,6 +10,7 @@ import asyncio
 from contextlib import contextmanager
 import time
 import types
+from unittest.mock import AsyncMock
 import uuid
 
 import pytest
@@ -27,6 +28,16 @@ from tests.fixtures.root_memory_checkpoint import install_root_checkpoint_bounda
 pytestmark = pytest.mark.unit
 
 
+@pytest.fixture(autouse=True)
+def _summary_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    """History summaries resolve their model through the tenant waterfall; these tests pin its result."""
+    monkeypatch.setattr(
+        ConversationMemoryManager,
+        "_resolve_summary_model",
+        staticmethod(AsyncMock(return_value="openai/gpt-5.4")),
+    )
+
+
 class _FakeLLMService:
     """Records every summarization prompt and its usage-attribution context."""
 
@@ -41,7 +52,6 @@ class _FakeLLMService:
         *,
         messages,
         model,  # noqa: ARG002
-        temperature,  # noqa: ARG002
         stream,  # noqa: ARG002
         max_tokens,  # noqa: ARG002
         reasoning=None,  # noqa: ARG002
@@ -649,9 +659,7 @@ async def test_background_cold_start_defaults_to_correctness_first(monkeypatch):
     from framework.models.executable import ExecutionContext
 
     agent = Agent(
-        name="TestAgent",
-        llm_service=types.SimpleNamespace(),
-        keep_messages=2,
+        name="TestAgent", llm_service=types.SimpleNamespace(), keep_messages=2, llm_config={"model": "openai/gpt-5.4"}
     )
     calls: list[dict[str, object]] = []
 
@@ -684,9 +692,7 @@ async def test_background_cold_start_is_only_enabled_when_explicitly_requested(m
     from framework.models.executable import ExecutionContext
 
     agent = Agent(
-        name="TestAgent",
-        llm_service=types.SimpleNamespace(),
-        keep_messages=2,
+        name="TestAgent", llm_service=types.SimpleNamespace(), keep_messages=2, llm_config={"model": "openai/gpt-5.4"}
     )
     calls: list[dict[str, object]] = []
 

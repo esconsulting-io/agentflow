@@ -36,9 +36,17 @@ from framework.llm.litellm_service import (
 from framework.models.executable import ExecutionContext
 from framework.services.conversation_service import ConversationService
 from framework.tools.result_bounding import STORED_RESULT_MAX_CHARS, tool_result_budget_tokens
+from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 from tests.utils.real_data_factory import RealTestDataFactory
 
 pytestmark = [pytest.mark.component, pytest.mark.regression]
+
+
+@pytest.fixture(autouse=True)
+def _tenant_model_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    use_tenant_model_policy(
+        monkeypatch, platform_model_policy(enabled={"openai/gpt-5.4", "openai/gpt-5.4-mini"}), tenant_id="tenant-a"
+    )
 
 
 @pytest.mark.asyncio

@@ -76,7 +76,9 @@ class LLMParams(BaseModel):
     """Configuration for direct LLM service requests."""
 
     model: str = Field(description="The model identifier to use")
-    temperature: float = Field(default=0.7, ge=0.0, le=2.0, description="Sampling temperature between 0 and 2")
+    temperature: float | None = Field(
+        default=None, ge=0.0, le=2.0, description="Sampling temperature; omitted from the request when unset"
+    )
     messages: list[dict] = Field(description="List of message objects for the conversation")
     stream: bool = Field(default=False, description="Whether to stream the response")
     tools: list[dict] | None = Field(default=None, description="List of tool definitions available to the model")
@@ -100,7 +102,7 @@ class LLMParams(BaseModel):
         """
         return cls(
             model=config["model"],
-            temperature=config.get("temperature", 0.7),
+            temperature=config.get("temperature"),
             messages=messages,
             stream=stream,
             tools=config.get("tools"),
