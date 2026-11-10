@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Annotated, Any, Literal, cast
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
+from fastapi import APIRouter, Depends, File, HTTPException, Path, Query, Request, Response, UploadFile
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, SecretStr, StrictStr, field_validator
 
 from app.endpoints.principal_guards import require_tenant_admin_principal, require_user_principal
@@ -16,7 +16,9 @@ from config.settings import MAIN_AGENT_NAME, settings
 from framework.database.migration_models import SlackInstallation, SlackUserLink
 from framework.security.redaction import redact_text
 from framework.services.slack_app_provisioning_service import (
+    MAX_SLACK_ICON_BYTES,
     SlackAppProvisioningService,
+    SlackBotAppearance,
     SlackProvisioningConflictError,
     SlackProvisioningError,
     SlackProvisioningNotConfiguredError,
@@ -754,6 +756,57 @@ def _provisioning_http_error(exc: ValueError | SlackProvisioningError) -> HTTPEx
     else:
         status_code = 400 if isinstance(exc, ValueError) else 502
     return HTTPException(status_code, detail=redact_text(str(exc)))
+
+
+class SlackBotAppearanceRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    display_name: str = Field(min_length=1, max_length=80)
+
+
+@router.get("/bots/{bot_id}/appearance", response_model=SlackBotAppearance)
+async def get_slack_bot_appearance(
+    bot_id: uuid.UUID,
+    current_user: Annotated[AuthenticatedPrincipal, Depends(_require_slack_admin)],
+) -> SlackBotAppearance:
+    try:
+        return await SlackAppProvisioningService().get_bot_appearance(tenant_id=current_user.tenant_name, bot_id=bot_id)
+    except ValueError as exc:
+        raise HTTPException(404, detail=str(exc)) from exc
+
+
+@router.put("/bots/{bot_id}/appearance", response_model=SlackBotAppearance)
+async def set_slack_bot_appearance(
+    bot_id: uuid.UUID,
+    request: SlackBotAppearanceRequest,
+    current_user: Annotated[AuthenticatedPrincipal, Depends(_require_slack_admin)],
+) -> SlackBotAppearance:
+    try:
+        return await SlackAppProvisioningService().set_bot_display_name(
+            tenant_id=current_user.tenant_name,
+            bot_id=bot_id,
+            user_id=current_user.user_id,
+            display_name=request.display_name,
+        )
+    except (ValueError, SlackProvisioningError) as exc:
+        raise _provisioning_http_error(exc) from exc
+
+
+@router.put("/bots/{bot_id}/icon", response_model=SlackBotAppearance)
+async def set_slack_bot_icon(
+    bot_id: uuid.UUID,
+    current_user: Annotated[AuthenticatedPrincipal, Depends(_require_slack_admin)],
+    image: Annotated[UploadFile, File()],
+) -> SlackBotAppearance:
+    content = await image.read(MAX_SLACK_ICON_BYTES + 1)
+    if len(content) > MAX_SLACK_ICON_BYTES:
+        raise HTTPException(413, detail="Choose an image no larger than 5 MB.")
+    try:
+        return await SlackAppProvisioningService().set_bot_icon(
+            tenant_id=current_user.tenant_name, bot_id=bot_id, user_id=current_user.user_id, content=content
+        )
+    except (ValueError, SlackProvisioningError) as exc:
+        raise _provisioning_http_error(exc) from exc
 
 
 @router.get("/provisioning", response_model=SlackProvisionerResponse)

@@ -6,17 +6,19 @@ Each scenario owns its tenant: provisioning-only agents must not leak into later
 import asyncio
 from collections import Counter
 from datetime import timedelta
+from io import BytesIO
 import json
 from urllib.parse import parse_qsl
 import uuid
 
 import httpx
+from PIL import Image
 import pytest
 import sqlalchemy as sa
 
 from config.settings import settings
 from framework.database.connection import get_async_session
-from framework.database.migration_models import Agent, SlackBot, TenantIntegrationModel
+from framework.database.migration_models import Agent, SlackBot, SlackInstallation, TenantIntegrationModel
 from framework.services.slack_app_provisioning_service import (
     AUTHORIZATION_FIELD,
     AUTHORIZATION_INTEGRATION_ID,
@@ -37,7 +39,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 async def create_bot():
     agent_id, bot_id = str(uuid.uuid4()), uuid.uuid4()
     async with get_async_session() as session:
-        session.add(Agent(id=agent_id, name=f"Provision {agent_id}"))
+        session.add(Agent(id=agent_id, name="Analyst agent"))
         await session.flush()
         session.add(
             SlackBot(
@@ -128,7 +130,7 @@ async def test_refresh_persists_before_create_and_configuration_resumes_same_app
         if method == "apps.manifest.validate":
             assert len(body["manifest"]["features"]["slash_commands"]) == 2
             assert body["manifest"]["display_information"]["name"] == "Research assistant"
-            assert body["manifest"]["features"]["bot_user"]["display_name"] == "research"
+            assert body["manifest"]["features"]["bot_user"]["display_name"] == "Analyst agent"
             assert body["manifest"]["oauth_config"]["scopes"] == {
                 "bot": ["commands", "chat:write"],
                 "user": ["users:read.email", "users:read"],
@@ -453,7 +455,7 @@ async def test_mention_provisioning_uses_saved_credentials_then_applies_changed_
         body = dict(parse_qsl(request.content.decode(), strict_parsing=True))
         assert isinstance(body["manifest"], str)
         manifest = json.loads(body["manifest"])
-        assert manifest["features"]["bot_user"]["display_name"] == "design-assistant"
+        assert manifest["features"]["bot_user"]["display_name"] == "Analyst agent"
         if method == "apps.manifest.create":
             assert "slash_commands" not in manifest["features"]
             assert "event_subscriptions" not in manifest["settings"]
@@ -566,3 +568,93 @@ async def test_no_invocation_or_invalid_username_is_rejected_before_slack_author
         await service.provision_bot(**{**provision_args(owned_tenant, bot_id), "bot_username": "Bad handle"})
     assert await service.get_bot_status(tenant_id=owned_tenant, bot_id=bot_id) is None
     assert (await bot_service.get_app_settings(tenant_id=owned_tenant)).bot_scopes == ("chat:write",)
+
+
+@pytest.mark.parametrize("managed", [True, False])
+async def test_bot_appearance_updates_owned_app_and_retains_confirmed_state(owned_tenant, managed):
+    """A new service read must retain the icon/name, without replacing commands or credentials."""
+    bot_id = await create_bot()
+    rejected = False
+    exported = {
+        "display_information": {"name": "Research assistant"},
+        "features": {"bot_user": {"display_name": "Old name"}, "slash_commands": [{"command": "/research"}]},
+        "oauth_config": {"scopes": {"bot": ["chat:write"]}},
+    }
+    icon_requests = []
+    manifests = []
+
+    async def slack(request):
+        method = request.url.path.split("/")[-1]
+        if method == "tooling.tokens.rotate":
+            return httpx.Response(200, json=rotation_response())
+        assert request.headers["Authorization"] == "Bearer opaque-access-secret-1"
+        if method == "apps.icon.set":
+            assert "multipart/form-data; boundary=" in request.headers["content-type"]
+            assert b'name="app_id"\r\n\r\nA12345' in request.content
+            assert b'filename="icon.png"' in request.content
+            assert b"\x89PNG\r\n\x1a\n" in request.content
+            icon_requests.append(request.content)
+            return httpx.Response(200, json={"ok": not rejected, **({"error": "missing_scope"} if rejected else {})})
+        body = dict(parse_qsl(request.content.decode(), strict_parsing=True))
+        assert body["app_id"] == "A12345"
+        if method == "apps.manifest.export":
+            return httpx.Response(200, json={"ok": True, "manifest": exported})
+        assert method == "apps.manifest.update"
+        manifests.append(json.loads(body["manifest"]))
+        return httpx.Response(200, json={"ok": True})
+
+    service = SlackAppProvisioningService(transport=httpx.MockTransport(slack))
+    assert (await service.get_bot_appearance(tenant_id=owned_tenant, bot_id=bot_id)).display_name == "Analyst agent"
+    # Save a draft override without Slack authorization; creation will consume it.
+    await service.set_bot_display_name(
+        tenant_id=owned_tenant, bot_id=bot_id, user_id="admin", display_name="Pic Studio"
+    )
+    await service.configure_authorization(tenant_id=owned_tenant, refresh_token="refresh", user_id="admin")
+    async with get_async_session() as session:
+        bot = await session.get(SlackBot, bot_id)
+        if managed:
+            bot.credentials_metadata = {
+                **bot.credentials_metadata,
+                "provisioning": {
+                    "stage": "configured",
+                    "app_id": "A12345",
+                    "bot_username": "research",
+                },
+            }
+        else:
+            session.add(
+                SlackInstallation(
+                    bot_id=bot_id, slack_team_id="T12345", app_id="A12345", encrypted_bot_token="ciphertext"
+                )
+            )
+        await session.commit()
+    result = await service.set_bot_display_name(
+        tenant_id=owned_tenant, bot_id=bot_id, user_id="admin", display_name="Pic Creative"
+    )
+    assert result.display_name == "Pic Creative"
+    assert manifests == [
+        {
+            **exported,
+            "features": {
+                **exported["features"],
+                "bot_user": {"display_name": "Pic Creative"},
+            },
+        }
+    ]
+    image = BytesIO()
+    Image.new("RGB", (512, 512), "green").save(image, "PNG")
+    result = await service.set_bot_icon(
+        tenant_id=owned_tenant, bot_id=bot_id, user_id="admin", content=image.getvalue()
+    )
+    assert result.image_data_url.startswith("data:image/png;base64,")
+    rejected = True
+    with pytest.raises(SlackProvisioningError, match="missing_scope"):
+        await service.set_bot_icon(tenant_id=owned_tenant, bot_id=bot_id, user_id="admin", content=image.getvalue())
+    reloaded = await SlackAppProvisioningService().get_bot_appearance(tenant_id=owned_tenant, bot_id=bot_id)
+    assert reloaded == result
+    assert len(icon_requests) == 2
+    async with get_async_session() as session:
+        bot = await session.get(SlackBot, bot_id)
+        assert bot.commands == ["/research", "/summarize"]
+        assert bot.bot_scopes == ["commands", "chat:write"]
+        assert bot.encrypted_credentials == {}

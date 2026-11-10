@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 from datetime import datetime, timedelta
+from io import BytesIO
 import ipaddress
 import json
 import re
@@ -13,6 +15,7 @@ from urllib.parse import urlsplit
 import uuid
 
 import httpx
+from PIL import Image, ImageOps, UnidentifiedImageError
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 import sqlalchemy as sa
 from sqlalchemy.exc import DBAPIError
@@ -21,7 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from config.settings import settings
 from framework.database._sqlstate import sqlstate
 from framework.database.connection import get_database, tenant_context
-from framework.database.migration_models import SlackBot, TenantIntegrationModel
+from framework.database.migration_models import Agent, SlackBot, SlackInstallation, TenantIntegrationModel
 from framework.security.fingerprints import credential_fingerprint
 from framework.services.slack_integration_service import _normalize_scopes, _resolve_oauth_redirect_uri
 from framework.services.slack_user_link_service import slack_user_link_redirect_uris
@@ -33,6 +36,35 @@ from framework.utils.encryption import get_encryption_service
 AUTHORIZATION_INTEGRATION_ID = "slack_app_provisioner"
 AUTHORIZATION_FIELD = "authorization"
 _HTTP_TIMEOUT = 10
+MAX_SLACK_ICON_BYTES = 5 * 1024 * 1024
+
+
+class SlackBotAppearance(BaseModel):
+    display_name: str
+    image_data_url: str | None = None
+
+
+def prepare_slack_icon(content: bytes) -> tuple[bytes, str]:
+    """Validate uploads for Slack; retain only a small preview in bot metadata."""
+    if not content or len(content) > MAX_SLACK_ICON_BYTES:
+        raise ValueError("Choose a PNG or JPEG image no larger than 5 MB.")
+    try:
+        with Image.open(BytesIO(content)) as image:
+            width, height = image.size
+            if image.format not in {"PNG", "JPEG"} or getattr(image, "n_frames", 1) != 1:
+                raise ValueError("Choose a static PNG or JPEG image.")
+            if width != height or not 512 <= width <= 2000:
+                raise ValueError("Choose a square image between 512 and 2000 pixels wide.")
+            image.load()
+            image = ImageOps.exif_transpose(image).convert("RGBA")
+            upload = BytesIO()
+            image.save(upload, format="PNG")
+            image.thumbnail((128, 128))
+            preview = BytesIO()
+            image.save(preview, format="PNG")
+            return upload.getvalue(), "data:image/png;base64," + base64.b64encode(preview.getvalue()).decode("ascii")
+    except (UnidentifiedImageError, OSError, Image.DecompressionBombError):
+        raise ValueError("Choose a readable PNG or JPEG image.") from None
 
 
 class SlackProvisioningError(RuntimeError):
@@ -109,6 +141,94 @@ class _CreatedApp(BaseModel):
 class SlackAppProvisioningService:
     def __init__(self, *, transport: httpx.AsyncBaseTransport | None = None) -> None:
         self._transport = transport
+
+    async def _appearance(self, session, bot) -> SlackBotAppearance:
+        name = bot.credentials_metadata.get("bot_display_name")
+        if name is None:
+            name = await session.scalar(sa.select(Agent.name).where(Agent.id == bot.agent_id))
+        if not isinstance(name, str) or not name:
+            raise ValueError("The agent must have a name before configuring its Slack appearance.")
+        return SlackBotAppearance(display_name=name, image_data_url=bot.credentials_metadata.get("icon_preview"))
+
+    async def _app_id(self, session, bot) -> str | None:
+        state = self._bot_status(bot)
+        if state is not None and state.app_id is not None:
+            return state.app_id
+        app_ids = list(
+            (
+                await session.scalars(
+                    sa.select(SlackInstallation.app_id)
+                    .where(
+                        SlackInstallation.bot_id == bot.id,
+                        SlackInstallation.app_id.is_not(None),
+                    )
+                    .distinct()
+                    .limit(2)
+                )
+            ).all()
+        )
+        if len(app_ids) > 1:
+            raise SlackProvisioningConflictError(
+                "This bot is connected to multiple Slack apps; choose a separate binding."
+            )
+        return app_ids[0] if app_ids else None
+
+    async def get_bot_appearance(self, *, tenant_id: str, bot_id: uuid.UUID) -> SlackBotAppearance:
+        async with self._session(tenant_id) as session:
+            bot = await session.get(SlackBot, bot_id)
+            if bot is None:
+                raise ValueError("Slack bot not found.")
+            return await self._appearance(session, cast(Any, bot))
+
+    async def set_bot_display_name(
+        self, *, tenant_id: str, bot_id: uuid.UUID, user_id: str, display_name: str
+    ) -> SlackBotAppearance:
+        if not display_name or display_name != display_name.strip() or len(display_name) > 80:
+            raise ValueError("Use a display name of 1–80 characters without leading or trailing spaces.")
+        async with self._session(tenant_id) as session:
+            bot = await session.get(SlackBot, bot_id, with_for_update={"nowait": True})
+            if bot is None:
+                raise ValueError("Slack bot not found.")
+            stored = cast(Any, bot)
+            state = self._bot_status(bot)
+            if state is not None and state.stage in {"creating", "creation_unknown"}:
+                raise SlackProvisioningConflictError("Finish Slack app creation before changing its display name.")
+            app_id = await self._app_id(session, stored)
+            if app_id is not None:
+                token = await self._access_token(tenant_id=tenant_id, user_id=user_id)
+                exported = await self._api("apps.manifest.export", {"app_id": app_id}, token=token)
+                manifest = exported.get("manifest")
+                features = manifest.get("features") if isinstance(manifest, dict) else None
+                bot_user = features.get("bot_user") if isinstance(features, dict) else None
+                if not isinstance(bot_user, dict):
+                    raise SlackProvisioningError("Slack did not return a bot manifest to update.")
+                bot_user["display_name"] = display_name
+                await self._api("apps.manifest.update", {"app_id": app_id, "manifest": manifest}, token=token)
+            stored.credentials_metadata = {**stored.credentials_metadata, "bot_display_name": display_name}
+            stored.updated_by_user_id = user_id
+            await session.commit()
+            return await self._appearance(session, stored)
+
+    async def set_bot_icon(
+        self, *, tenant_id: str, bot_id: uuid.UUID, user_id: str, content: bytes
+    ) -> SlackBotAppearance:
+        upload, preview = await asyncio.to_thread(prepare_slack_icon, content)
+        token = await self._access_token(tenant_id=tenant_id, user_id=user_id)
+        async with self._session(tenant_id) as session:
+            bot = await session.get(SlackBot, bot_id, with_for_update={"nowait": True})
+            if bot is None:
+                raise ValueError("Slack bot not found.")
+            app_id = await self._app_id(session, cast(Any, bot))
+            if app_id is None:
+                raise SlackProvisioningConflictError("Create or connect a Slack app before setting its icon.")
+            await self._api(
+                "apps.icon.set", {"app_id": app_id}, token=token, files={"file": ("icon.png", upload, "image/png")}
+            )
+            stored = cast(Any, bot)
+            stored.credentials_metadata = {**stored.credentials_metadata, "icon_preview": preview}
+            stored.updated_by_user_id = user_id
+            await session.commit()
+            return await self._appearance(session, stored)
 
     @contextlib.asynccontextmanager
     async def _session(self, tenant_id: str):
@@ -371,6 +491,9 @@ class SlackAppProvisioningService:
                     "Slack app creation is pending or uncertain. Check your Slack apps before creating another app."
                 )
             token = await self._access_token(tenant_id=tenant_id, user_id=user_id)
+            appearance = await self._appearance(session, bot)
+            if len(appearance.display_name) > 80:
+                raise ValueError("Set a Slack display name of at most 80 characters before creating the app.")
             profile = (bot.name, list(bot.commands), list(bot.bot_scopes))
             scopes = {"bot": bot.bot_scopes}
             user_scopes = _normalize_scopes(settings.SLACK_USER_SCOPES)
@@ -378,7 +501,7 @@ class SlackAppProvisioningService:
                 scopes["user"] = user_scopes
             manifest = {
                 "display_information": {"name": bot.name},
-                "features": {"bot_user": {"display_name": bot_username, "always_online": False}},
+                "features": {"bot_user": {"display_name": appearance.display_name, "always_online": False}},
                 "oauth_config": {
                     "redirect_urls": list(dict.fromkeys((redirect, *slack_user_link_redirect_uris()))),
                     "scopes": scopes,
@@ -476,6 +599,8 @@ class SlackAppProvisioningService:
                 raise SlackProvisioningConflictError(
                     "Slack bot settings changed during setup; apply the changes again."
                 )
+            appearance = await self._appearance(session, stored)
+            manifest["features"]["bot_user"]["display_name"] = appearance.display_name
             app_id = expected_app_id
             await self._api("apps.manifest.update", {"app_id": app_id, "manifest": manifest}, token=token)
             state = SlackProvisioningStatus(stage="configured", app_id=state.app_id, bot_username=state.bot_username)
@@ -484,7 +609,7 @@ class SlackAppProvisioningService:
             await session.commit()
             return SlackConfiguredApp(app_id=app_id)
 
-    async def _api(self, method: str, body: dict, *, token: str | None = None) -> dict:
+    async def _api(self, method: str, body: dict, *, token: str | None = None, files: dict | None = None) -> dict:
         try:
             async with (
                 asyncio.timeout(_HTTP_TIMEOUT),
@@ -494,6 +619,7 @@ class SlackAppProvisioningService:
                     f"https://slack.com/api/{method}",
                     data={**body, "manifest": json.dumps(body["manifest"])} if "manifest" in body else body,
                     headers={"Authorization": f"Bearer {token}"} if token else {},
+                    files=files,
                 )
                 if response.status_code == 429:
                     raise _SlackRejectedError("ratelimited")

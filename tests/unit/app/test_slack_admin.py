@@ -704,3 +704,48 @@ def test_mention_only_bot_creation_preserves_canonical_slack_scope_and_rejects_s
         assert response.json()["detail"][0]["type"] == "string_pattern_mismatch"
         factory.assert_not_called()
         save.assert_not_awaited()
+
+
+def test_bot_icon_upload_and_display_name_use_authenticated_tenant(monkeypatch):
+    bot_id = uuid4()
+    appearance = slack_admin.SlackBotAppearance(display_name="Pic", image_data_url=None)
+    service = SimpleNamespace(
+        set_bot_icon=AsyncMock(return_value=appearance), set_bot_display_name=AsyncMock(return_value=appearance)
+    )
+    monkeypatch.setattr(slack_admin, "SlackAppProvisioningService", lambda: service)
+    client = _api_client(_admin_user())
+    response = client.put(
+        f"/api/v1/admin/slack/bots/{bot_id}/icon", files={"image": ("pic.png", b"image-bytes", "image/png")}
+    )
+    assert response.status_code == 200
+    assert response.json() == {"display_name": "Pic", "image_data_url": None}
+    service.set_bot_icon.assert_awaited_once_with(
+        tenant_id="tenant-a", bot_id=bot_id, user_id=_ADMIN_ID, content=b"image-bytes"
+    )
+    response = client.put(f"/api/v1/admin/slack/bots/{bot_id}/appearance", json={"display_name": "Pic"})
+    assert response.status_code == 200
+    service.set_bot_display_name.assert_awaited_once_with(
+        tenant_id="tenant-a", bot_id=bot_id, user_id=_ADMIN_ID, display_name="Pic"
+    )
+    response = client.put(
+        f"/api/v1/admin/slack/bots/{bot_id}/appearance", json={"display_name": "Pic", "app_id": "AOTHER"}
+    )
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["type"] == "extra_forbidden"
+
+
+@pytest.mark.parametrize("operation", ["appearance_read", "name", "icon"])
+def test_members_cannot_read_or_change_slack_bot_appearance(monkeypatch, operation):
+    factory = Mock()
+    monkeypatch.setattr(slack_admin, "SlackAppProvisioningService", factory)
+    client = _api_client(_admin_user().model_copy(update={"token_scopes": ()}))
+    path = f"/api/v1/admin/slack/bots/{uuid4()}"
+    if operation == "appearance_read":
+        response = client.get(path + "/appearance")
+    elif operation == "name":
+        response = client.put(path + "/appearance", json={"display_name": "Pic"})
+    else:
+        response = client.put(path + "/icon", files={"image": ("pic.png", b"image", "image/png")})
+    assert response.status_code == 403
+    assert response.json() == {"detail": "Tenant admin permission required for Slack integration settings."}
+    factory.assert_not_called()
