@@ -792,33 +792,6 @@ def test_authored_action_enforces_access_snapshot_and_server_owned_summary(mode)
         db.get_conversation_part.assert_not_awaited()
 
 
-def test_tenant_artifact_read_requires_admin_and_preserves_missing_conversation():
-    principal = _test_user()
-    app = _build_test_app(lambda: principal)
-    client = TestClient(app)
-    artifact = _artifact(artifact_id="art_review", content={"subject": "Review me"})
-    with (
-        patch.object(artifacts, "require_conversation_access", new=AsyncMock(side_effect=HTTPException(404))) as access,
-        patch.object(
-            artifacts.ConversationService, "get_conversation", new=AsyncMock(return_value=object())
-        ) as get_chat,
-        patch.object(
-            artifacts.ArtifactService, "get_artifacts_by_conversation", new=AsyncMock(return_value=[artifact])
-        ) as read,
-    ):
-        assert client.get("/artifacts/conversation/conv_123?scope=tenant").status_code == 403
-        read.assert_not_awaited()
-        principal = principal.model_copy(update={"token_scopes": ["agentflow:admin"]})
-        response = client.get("/artifacts/conversation/conv_123?scope=tenant")
-        assert response.status_code == 200
-        assert response.json()[0]["id"] == "art_review"
-        access.assert_not_awaited()
-        assert client.get("/artifacts/conversation/conv_123").status_code == 404
-        get_chat.return_value = None
-        assert client.get("/artifacts/conversation/missing?scope=tenant").status_code == 404
-        assert read.await_count == 1
-
-
 def test_content_snapshot_token_is_opaque_and_maps_conflicts_without_writes():
     client = TestClient(_build_test_app(_test_user))
     token = "2026-10-15T19:01:02.123456+00:00"

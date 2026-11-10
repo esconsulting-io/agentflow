@@ -20,6 +20,7 @@ from typing import Annotated, Any, Literal, TypeVar, cast
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Path, Query, Request, Security
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator, model_validator
 
+from app.endpoints._artifact_response import ArtifactResponse, artifacts_to_responses
 from app.endpoints.cancellation import cancel_active_runs_for_conversation
 from app.endpoints.conversation_changes import conversation_change_events, conversation_revision
 from app.endpoints.conversation_cursor import (
@@ -31,7 +32,6 @@ from app.endpoints.conversation_read_scope import resolve_conversation_read_visi
 from app.endpoints.conversation_title_generation import (
     generate_title_background as _generate_title_background,
     log_title_generation_error as _log_title_generation_error,
-    title_service,
 )
 from app.endpoints.decimal_response import canonical_decimal
 from app.endpoints.execution_principal import bind_selected_scope_partition, get_execution_principal
@@ -79,7 +79,6 @@ from app.schemas.goals import (
 )
 from framework.agents.agent import Agent
 from framework.artifacts.child_drafts import withhold_artifact_drafts
-from framework.budget.context import budget_context_scope
 from framework.cancellation import cancel_call, wait_for_call_inactive
 from framework.citations.egress import expand_visible_citation_parts
 from framework.context.tool_context import get_knowledge_base_scope
@@ -157,11 +156,12 @@ from framework.services.artifact_draft_projection import (
     public_request_snapshot_payload,
     withhold_drafts_from_parts,
 )
+from framework.services.artifact_service import ArtifactService
 from framework.services.budget_warning_service import list_for_viewer as list_budget_warnings_for_viewer
 from framework.services.conversation_info_service import get_conversation_info
 from framework.services.conversation_service import ConversationService, is_stale_conversation_run
 from framework.services.conversation_stream_signatures import pending_execution_signature
-from framework.services.conversation_title_store import TITLE_STATE_KEY, TitleState, read_state, validate_title_metadata
+from framework.services.conversation_title_store import TITLE_STATE_KEY, TitleState, validate_title_metadata
 from framework.services.conversation_trace_service import get_conversation_trace
 from framework.services.dataset_service import DatasetUnavailableError, resolve_dataset
 from framework.services.execution_contract import PENDING_EXECUTION_STATUSES, is_execution_request_part_type
@@ -279,11 +279,6 @@ ConversationTitle = Annotated[
     str,
     BeforeValidator(_strip_string),
     Field(min_length=1, max_length=CONVERSATION_TITLE_MAX_LENGTH),
-]
-ConversationSeedMessage = Annotated[
-    str,
-    BeforeValidator(_strip_string),
-    Field(min_length=1),
 ]
 ConversationMarkerId = Annotated[str, Field(min_length=1, max_length=255)]
 
@@ -628,30 +623,6 @@ class ConversationUpdateRequest(BaseModel):
         raise ValueError("At least one of 'title', 'is_active', or 'metadata' must be provided")
 
 
-class ConversationUpdateSummary(BaseModel):
-    """Minimal updated conversation payload retained for existing clients."""
-
-    id: str
-    title: str | None = None
-    is_active: bool
-    updated_at: str
-
-
-class ConversationUpdateResponse(BaseModel):
-    """Response body for conversation updates."""
-
-    success: bool
-    conversation: ConversationUpdateSummary
-
-
-class ConversationDeleteResponse(BaseModel):
-    """Response body for conversation deletion."""
-
-    success: bool
-    conversation_id: str
-    message: str
-
-
 class ConversationCachedResultResponse(BaseModel):
     """Response body for cached result retrieval."""
 
@@ -693,34 +664,8 @@ class ConversationDatasetResponse(BaseModel):
     note: str | None = Field(description="Caption the source tool declares for views of this dataset, or null.")
 
 
-class ConversationTitleResponse(BaseModel):
-    """Response body for title read/update/generation endpoints."""
-
-    conversation_id: str
-    title: str
-
-
-class ConversationTitleUpdateRequest(BaseModel):
-    """Request body for setting a conversation title."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    title: ConversationTitle
-
-
-class ConversationTitleGenerateRequest(BaseModel):
-    """Request body for generating a conversation title from a seed message."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    seed_message: ConversationSeedMessage
-    force: bool = Field(
-        default=False, description="Refresh an automatic title. Manual and legacy titles return HTTP 409."
-    )
-
-
 class ConversationTitlesResponse(BaseModel):
-    """Response body for listing conversation titles."""
+    """Titles of the caller's conversations keyed by conversation id."""
 
     titles: dict[str, str]
 
@@ -1024,16 +969,6 @@ class ConversationListResponse(BaseModel):
 
     conversations: list[ConversationCursorSummary]
     next_cursor: str | None
-    has_more: bool
-
-
-class AgentConversationListResponse(BaseModel):
-    """Existing agent-scoped list contract, independent of the explorer page."""
-
-    conversations: list[ConversationSummary]
-    total: int
-    limit: int
-    offset: int
     has_more: bool
 
 
@@ -2307,12 +2242,12 @@ async def upsert_conversation_grant(
     return _conversation_grant_response(grant)
 
 
-@router.delete("/{conversation_id}/grants/{grant_id}")
+@router.delete("/{conversation_id}/grants/{grant_id}", status_code=204)
 async def revoke_conversation_grant(
     conversation_id: str = Path(..., description="The conversation ID"),
     grant_id: str = Path(..., description="The grant ID"),
     current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
-):
+) -> None:
     """Revoke a direct conversation share."""
     await require_conversation_access(
         conversation_id,
@@ -2327,7 +2262,6 @@ async def revoke_conversation_grant(
         raise HTTPException(status_code=400, detail="Owner grants cannot be revoked through direct-share APIs")
     if not await ConversationService.revoke_grant(conversation_id, grant_id):
         raise HTTPException(status_code=404, detail=f"Conversation grant {grant_id} not found")
-    return {"success": True, "grant_id": grant_id}
 
 
 @router.get("", response_model=ConversationListResponse)
@@ -2630,6 +2564,20 @@ async def search_conversations(
     )
 
 
+@router.get("/titles", response_model=ConversationTitlesResponse)
+async def list_conversation_titles(
+    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
+) -> ConversationTitlesResponse:
+    """Return the titles of the caller's 1000 most recently updated conversations, keyed by conversation id."""
+    conversations = await ConversationService.list_conversations(
+        user_id=current_user.user_id,
+        limit=1000,
+        offset=0,
+        exclude_origin_type=EXPERIMENT_ORIGIN_TYPE,
+    )
+    return ConversationTitlesResponse(titles={conv.id: conv.title or "New Conversation" for conv in conversations})
+
+
 @router.get("/{conversation_id}", response_model=ConversationMetadataResponse)
 async def get_conversation(
     request: Request,
@@ -2702,6 +2650,25 @@ async def get_conversation_info_view(
         tool_call_count=info.tool_call_count,
         artifact_count=info.artifact_count,
         duration_seconds=info.duration_seconds,
+    )
+
+
+@router.get("/{conversation_id}/artifacts", response_model=list[ArtifactResponse])
+async def list_conversation_artifacts(
+    conversation_id: Annotated[str, Path(description="The conversation ID")],
+    current_user: Annotated[AuthenticatedPrincipal, Depends(get_conversation_principal)],
+    scope: Annotated[Literal["visible", "tenant"], Query()] = "visible",
+) -> list[ArtifactResponse]:
+    """List the conversation's published artifacts in creation order."""
+    if scope == "tenant":
+        await require_tenant_admin_principal(current_user, detail="Tenant admin permission required")
+        if await ConversationService.get_conversation(conversation_id) is None:
+            raise HTTPException(status_code=404, detail="Conversation not found")
+    else:
+        await require_conversation_access(conversation_id, current_user.user_id)
+    artifacts = await ArtifactService.get_artifacts_by_conversation(conversation_id)
+    return await artifacts_to_responses(
+        [artifact for artifact in artifacts if not ArtifactService.is_internal_artifact_type(artifact.artifact_type)]
     )
 
 
@@ -3379,15 +3346,18 @@ async def list_conversation_messages(
         conversation_id,
         current_user.user_id,
     )
-    (message_parts, total), runs = await asyncio.gather(
+    (message_parts, total), runs, artifact_privacy = await asyncio.gather(
         ConversationService.list_conversation_message_parts(
             conversation_id,
             limit=limit,
             offset=offset,
         ),
         ConversationService.list_runs(conversation_id, limit=CONVERSATION_GUARDRAIL_REVIEW_RUN_LIMIT),
+        load_artifact_privacy_context(conversation_id),
     )
-    message_parts = await expand_visible_citation_parts(message_parts, surface="conversation_messages")
+    message_parts = await expand_visible_citation_parts(
+        withhold_drafts_from_parts(message_parts, artifact_privacy), surface="conversation_messages"
+    )
     runs_by_message_id = index_runs_by_message_id(runs)
     messages = [
         message
@@ -4254,28 +4224,15 @@ async def get_conversation_context_usage_detail(
     )
 
 
-@router.delete("/{conversation_id}", response_model=ConversationDeleteResponse)
+@router.delete("/{conversation_id}", status_code=204)
 async def delete_conversation(
     conversation_id: str = Path(..., description="The conversation ID"),
     current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
-):
-    """
-    Delete a conversation and all associated data.
-
-    Deletes:
-    - Conversation metadata
-    - All messages
-    - All tool calls
-    - All attachments
+) -> None:
+    """Delete a conversation with its messages, tool calls, and attachments.
 
     Execution metrics (token-spend / cost audit) are preserved with their
     conversation link nulled.
-
-    Args:
-        conversation_id: The unique conversation identifier
-
-    Returns:
-        Success confirmation
     """
     await _require_conversation_mutation_access(
         conversation_id,
@@ -4283,27 +4240,20 @@ async def delete_conversation(
         required_access_level="owner",
     )
 
-    success = await ConversationService.delete_conversation(conversation_id)
-
-    if not success:
+    if not await ConversationService.delete_conversation(conversation_id):
         raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
 
-    return {"success": True, "conversation_id": conversation_id, "message": "Conversation deleted successfully"}
 
-
-@router.put("/{conversation_id}", response_model=ConversationUpdateResponse)
+@router.patch("/{conversation_id}", response_model=ConversationMetadataResponse)
 async def update_conversation(
     updates: ConversationUpdateRequest,
     conversation_id: str = Path(..., description="The conversation ID"),
     current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
-):
-    """
-    Update conversation metadata.
+) -> ConversationMetadataResponse:
+    """Partially update conversation title, activity, or metadata.
 
-    See :class:`ConversationUpdateRequest` for the request body contract.
-    At least one of ``title``, ``is_active``, or ``metadata`` must be supplied
-    with a non-null value; ``ConversationService.update_conversation`` skips
-    every field left as ``None``.
+    See :class:`ConversationUpdateRequest` for the request body contract. A
+    supplied ``title`` is a manual title, protected from automatic refresh.
     """
     await _require_conversation_mutation_access(
         conversation_id,
@@ -4311,54 +4261,19 @@ async def update_conversation(
         required_access_level="owner",
     )
 
-    updated_conv = await ConversationService.update_conversation(
+    await ConversationService.update_conversation(
         conversation_id,
         title=updates.title,
         is_active=updates.is_active,
         metadata=updates.metadata,
+        return_updated=False,
     )
-
-    if not updated_conv:
+    conversation = await ConversationService.get_conversation(conversation_id, user_id=current_user.user_id)
+    if conversation is None:
         raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
-
-    return {
-        "success": True,
-        "conversation": {
-            "id": updated_conv.id,
-            "title": updated_conv.title,
-            "is_active": updated_conv.is_active,
-            "updated_at": updated_conv.updated_at.isoformat(),
-        },
-    }
-
-
-# ---------------------------------------------------------------------------
-# Agent-scoped conversation CRUD (mounted under /agent/conversations).
-#
-# These endpoints are the agent-chat-surface's view of conversations: the
-# sidebar listing, the playground's "open a past chat" fetch, and the title
-# getters/setters used by the title bar. They live alongside the canonical
-# ``/conversations/*`` router above because they are the same domain — just a
-# different URL shape the agent UI grew up calling. Keeping them side-by-side
-# avoids a second file for a handful of thin DB lookups.
-# ---------------------------------------------------------------------------
-
-
-class MessageSummary(BaseModel):
-    """Summary of a message in a conversation."""
-
-    id: str
-    conversation_id: str
-    role: str
-    content: str
-    timestamp: str
-
-
-class FullConversationResponse(BaseModel):
-    """Response for getting a full conversation with messages."""
-
-    conversation: ConversationSummary
-    messages: list[MessageSummary]
+    payload = _conversation_metadata_payload(conversation)
+    payload["attention_status"] = await ConversationService.get_attention_status(conversation_id, current_user.user_id)
+    return ConversationMetadataResponse(**payload)
 
 
 def _goal_title_seed(snapshot: GoalSnapshot) -> str:
@@ -4370,223 +4285,3 @@ def _goal_title_seed(snapshot: GoalSnapshot) -> str:
     if criteria:
         lines.extend(["", "Success criteria:", *[f"- {criterion.title}" for criterion in criteria]])
     return "\n".join(lines)
-
-
-agent_conversations_router = APIRouter(
-    prefix="/agent/conversations",
-    tags=["agent-conversations"],
-    dependencies=[Depends(bind_selected_scope_partition)],
-)
-
-
-@agent_conversations_router.get("/{conversation_id}/title", response_model=ConversationTitleResponse)
-async def get_conversation_title(
-    conversation_id: str = Path(..., description="The conversation ID"),
-    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
-):
-    """Get the title for a specific conversation."""
-    await require_conversation_access(
-        conversation_id,
-        current_user.user_id,
-    )
-
-    title = await title_service.get_title(conversation_id)
-    if title is None:
-        raise HTTPException(
-            status_code=404,
-            detail=(
-                f"Conversation title not found for {conversation_id}."
-                " Title may still be generating or generation failed."
-            ),
-        )
-    return {"conversation_id": conversation_id, "title": title}
-
-
-@agent_conversations_router.get("/titles", response_model=ConversationTitlesResponse)
-async def get_all_conversation_titles(current_user: AuthenticatedPrincipal = Depends(get_conversation_principal)):
-    """Get all conversation titles (database-backed)."""
-    # Fetch from database
-    conversations = await ConversationService.list_conversations(
-        user_id=current_user.user_id,
-        limit=1000,
-        offset=0,
-        exclude_origin_type=EXPERIMENT_ORIGIN_TYPE,
-    )
-
-    # Return as dict keyed by conversation_id
-    titles = {conv.id: conv.title or "New Conversation" for conv in conversations}
-    return {"titles": titles}
-
-
-@agent_conversations_router.get("", response_model=AgentConversationListResponse)
-async def list_conversations(
-    limit: int = Query(50, ge=1, le=100, description="Number of conversations to return"),
-    offset: int = Query(0, ge=0, description="Number of conversations to skip"),
-    agent_id: str | None = Query(None, description="Filter by agent ID"),
-    include_total: bool = Query(False, description="Return an exact total count"),
-    attention_status: AttentionStatusQuery | None = Query(
-        None,
-        description="Filter by derived attention status: needs_approval, needs_reply, needs_review, or none",
-    ),
-    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
-):
-    """List conversations with pagination for sidebar display."""
-    # When the caller asks for an exact total we issue a separate COUNT
-    # and only need `limit` rows; without one we over-fetch by 1 to
-    # detect more pages without a second query. The two paths derive
-    # `has_more` differently — under `include_total`, `len > limit` is
-    # impossible (we only fetched `limit`), so it would always evaluate
-    # to False and the field would be meaningless.
-    fetch_limit = limit if include_total else limit + 1
-    db = await get_database()
-    read_session = (
-        agent_metadata_read_session(db, agent_id=agent_id) if agent_id is not None else db.async_session_factory()
-    )
-    async with read_session as session:
-        if agent_id is not None:
-            await get_active_agent_catalog_entry(agent_id, session=session)
-        else:
-            await session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
-        conversations = await ConversationService.list_conversations(
-            user_id=current_user.user_id,
-            limit=fetch_limit,
-            offset=offset,
-            agent_id=agent_id,
-            exclude_origin_type=EXPERIMENT_ORIGIN_TYPE,
-            attention_status=attention_status,
-            attention_user_id=current_user.user_id,
-            session=session,
-        )
-        sentinel_has_more = len(conversations) > limit
-        conversations = conversations[:limit]
-
-        total = None
-        if include_total:
-            total = await ConversationService.count_conversations(
-                user_id=current_user.user_id,
-                agent_id=agent_id,
-                exclude_origin_type=EXPERIMENT_ORIGIN_TYPE,
-                attention_status=attention_status,
-                attention_user_id=current_user.user_id,
-                session=session,
-            )
-            has_more = (offset + limit) < total
-        else:
-            has_more = sentinel_has_more
-
-    # Convert to response format
-    conversation_summaries = [ConversationSummary(**_conversation_summary_payload(conv)) for conv in conversations]
-
-    return AgentConversationListResponse(
-        conversations=conversation_summaries,
-        total=total if total is not None else len(conversation_summaries),
-        limit=limit,
-        offset=offset,
-        has_more=has_more,
-    )
-
-
-@agent_conversations_router.get("/{conversation_id}", response_model=FullConversationResponse)
-async def get_full_conversation(
-    conversation_id: str = Path(..., description="The conversation ID"),
-    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
-):
-    """Get a full conversation with all messages."""
-    await require_conversation_access(
-        conversation_id,
-        current_user.user_id,
-    )
-
-    # Get conversation metadata
-    conversation = await ConversationService.get_conversation(conversation_id)
-    if not conversation:
-        raise HTTPException(
-            status_code=404,
-            detail=f"Conversation not found: {conversation_id}",
-        )
-
-    parts = await ConversationService.get_conversation_parts(conversation_id, omit_summarized_tool_output=True)
-    artifact_privacy = await load_artifact_privacy_context(conversation_id)
-    parts = withhold_drafts_from_parts(parts, artifact_privacy)
-    parts = [part for part in parts if _is_visible_flat_message_part(part)]
-    parts = await expand_visible_citation_parts(parts, surface="conversation_full")
-
-    conversation_summary = ConversationSummary(**_conversation_summary_payload(conversation)).model_copy(
-        update={
-            "attention_status": await ConversationService.get_attention_status(
-                conversation_id,
-                current_user.user_id,
-            )
-        }
-    )
-
-    message_summaries = [
-        MessageSummary(
-            id=p.id,
-            conversation_id=p.conversation_id,
-            role="assistant" if p.part_type == AGENT_TEXT_PART_TYPE else p.part_type,
-            content=p.content or "",
-            timestamp=p.started_at.isoformat() if p.started_at else "",
-        )
-        for p in parts
-        if _is_visible_flat_message_part(p)
-    ]
-
-    return FullConversationResponse(
-        conversation=conversation_summary,
-        messages=message_summaries,
-    )
-
-
-@agent_conversations_router.put("/{conversation_id}/title", response_model=ConversationTitleResponse)
-async def update_conversation_title(
-    payload: ConversationTitleUpdateRequest,
-    conversation_id: str = Path(..., description="The conversation ID"),
-    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
-):
-    """Update the title for a specific conversation."""
-    await _require_conversation_mutation_access(
-        conversation_id,
-        current_user.user_id,
-        required_access_level="owner",
-    )
-
-    await title_service.set_title(conversation_id, payload.title)
-
-    return {"conversation_id": conversation_id, "title": payload.title}
-
-
-@agent_conversations_router.post("/{conversation_id}/title/generate", response_model=ConversationTitleResponse)
-async def generate_conversation_title(
-    payload: ConversationTitleGenerateRequest,
-    http_request: Request,
-    conversation_id: str = Path(..., description="The conversation ID"),
-    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
-):
-    """Generate (or regenerate) a title for a conversation using a provided seed message.
-
-    See :class:`ConversationTitleGenerateRequest` for the request body contract.
-    """
-    current_user = await get_execution_principal(http_request, current_user)
-    await _require_conversation_mutation_access(
-        conversation_id,
-        current_user.user_id,
-        required_access_level="owner",
-    )
-
-    if not payload.force:
-        existing = await title_service.get_title(conversation_id)
-        if existing is not None:
-            return {"conversation_id": conversation_id, "title": existing}
-
-    state = await read_state(conversation_id)
-    if state is not None and state[1].mode == "manual":
-        raise HTTPException(status_code=409, detail="Manual and legacy titles are protected from generation")
-
-    with budget_context_scope(current_user.runtime_budget_context):
-        title = await title_service.generate_title(payload.seed_message, conversation_id, force=payload.force)
-    if not title:
-        raise HTTPException(status_code=500, detail="Title generation failed")
-
-    logger.info(f"Generated title for {conversation_id}: '{title}'")
-    return {"conversation_id": conversation_id, "title": title}

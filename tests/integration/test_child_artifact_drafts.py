@@ -266,7 +266,7 @@ async def test_a_child_artifact_is_hidden_from_every_user_read_until_the_root_pr
     assert await _summary_event_count(draft.id) == 1
 
 
-async def test_full_conversation_withholds_historical_child_snapshot_and_keeps_published_root_item(
+async def test_conversation_messages_withhold_historical_child_snapshot_and_keep_published_root_item(
     calls: Calls, bootstrapped_tenant: str
 ) -> None:
     artifact = await _create_report(calls.child)
@@ -294,10 +294,10 @@ async def test_full_conversation_withholds_historical_child_snapshot_and_keeps_p
 
     principal = authenticated_principal_fixture(user_id=_OWNER, tenant_name=bootstrapped_tenant)
     app = FastAPI()
-    app.include_router(conversation_endpoints.agent_conversations_router, prefix="/api/v1")
+    app.include_router(conversation_endpoints.router, prefix="/api/v1")
     app.dependency_overrides[conversation_endpoints.get_current_principal] = lambda: principal
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
-        response = await client.get(f"/api/v1/agent/conversations/{calls.conversation_id}")
+        response = await client.get(f"/api/v1/conversations/{calls.conversation_id}/messages")
 
     assert response.status_code == 200, response.text
     messages = response.json()["messages"]

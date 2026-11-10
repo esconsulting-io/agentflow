@@ -80,7 +80,6 @@ async def test_assigned_resource_reads_preserve_admin_agent_access(
     monkeypatch.setattr(AgentFactory, "create_from_db", forbidden)
     app = FastAPI()
     app.add_exception_handler(ApiError, api_error_handler)
-    app.include_router(conversations.agent_conversations_router, prefix="/api/v1")
     app.include_router(conversations.router, prefix="/api/v1")
     for module in (skills, artifact_types, knowledge_bases_catalog, guardrails, agents):
         app.include_router(module.router, prefix="/api/v1")
@@ -104,7 +103,6 @@ async def test_assigned_resource_reads_preserve_admin_agent_access(
                     f"/api/v1/agents/{private_id}",
                     f"/api/v1/conversations?agent_id={private_id}",
                     f"/api/v1/conversations/counts?agent_id={private_id}",
-                    f"/api/v1/agent/conversations?agent_id={private_id}",
                 ]
                 for path in paths:
                     private = await client.get(path)

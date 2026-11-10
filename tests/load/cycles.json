@@ -18,10 +18,10 @@
       },
       {
         "name": "update",
-        "method": "PUT",
+        "method": "PATCH",
         "path": "/api/v1/conversations/{id}",
         "body": {"title": "Load test cycle {unique} updated"},
-        "expect": {"conversation.id": "{id}", "conversation.title": "Load test cycle {unique} updated"}
+        "expect": {"id": "{id}", "title": "Load test cycle {unique} updated"}
       },
       {
         "name": "mark_read",
@@ -29,12 +29,7 @@
         "path": "/api/v1/conversations/{id}/mark-read",
         "expect": {"id": "{id}"}
       },
-      {
-        "name": "delete",
-        "method": "DELETE",
-        "path": "/api/v1/conversations/{id}",
-        "expect": {"success": true, "conversation_id": "{id}"}
-      }
+      {"name": "delete", "method": "DELETE", "path": "/api/v1/conversations/{id}"}
     ]
   },
   {

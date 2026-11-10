@@ -34,6 +34,7 @@ from framework.conversation_pages import ConversationPage, ConversationPageFilte
 from framework.conversation_visibility import ConversationReadVisibility
 from framework.database._conversation_timeline_mixin import ConversationTimelineData
 from framework.database.base import (
+    ArtifactData,
     ConversationAttentionStatus,
     ConversationData,
     ConversationOriginType,
@@ -1465,6 +1466,45 @@ def test_revoke_conversation_grant_rejects_owner_grant():
     assert response.status_code == 400
     assert "Owner grants cannot be revoked" in response.json()["detail"]
     revoke_mock.assert_not_awaited()
+
+
+def test_conversation_artifacts_list_published_artifacts_and_gate_tenant_scope_on_admin():
+    principal = _test_user()
+    client = TestClient(_build_test_app(lambda: principal))
+    now = datetime.now(timezone.utc)
+    published = ArtifactData(
+        id="art_review",
+        conversation_id="conv_123",
+        artifact_type="draft_email",
+        content={"subject": "Review me"},
+        state={},
+        created_by_part_id="call_1",
+        updated_by_part_id=principal.user_id,
+        created_at=now,
+        updated_at=now,
+    )
+    with (
+        patch.object(
+            conversations, "require_conversation_access", new=AsyncMock(side_effect=HTTPException(404))
+        ) as access,
+        patch.object(
+            conversations.ConversationService, "get_conversation", new=AsyncMock(return_value=object())
+        ) as get_chat,
+        patch.object(
+            conversations.ArtifactService, "get_artifacts_by_conversation", new=AsyncMock(return_value=[published])
+        ) as read,
+    ):
+        assert client.get("/conversations/conv_123/artifacts?scope=tenant").status_code == 403
+        read.assert_not_awaited()
+        principal = principal.model_copy(update={"token_scopes": ["agentflow:admin"]})
+        response = client.get("/conversations/conv_123/artifacts?scope=tenant")
+        assert response.status_code == 200
+        assert [artifact["id"] for artifact in response.json()] == ["art_review"]
+        access.assert_not_awaited()
+        assert client.get("/conversations/conv_123/artifacts").status_code == 404
+        get_chat.return_value = None
+        assert client.get("/conversations/missing/artifacts?scope=tenant").status_code == 404
+        assert read.await_count == 1
 
 
 def test_get_conversation_returns_metadata_only():
@@ -3955,10 +3995,8 @@ def test_delete_conversation_succeeds_for_valid_conversation():
     ):
         response = client.delete("/conversations/conv_valid")
 
-    assert response.status_code == 200
-    body = response.json()
-    assert body["success"] is True
-    assert body["conversation_id"] == "conv_valid"
+    assert response.status_code == 204
+    assert response.content == b""
 
 
 def test_update_conversation_changes_title():
@@ -3976,21 +4014,21 @@ def test_update_conversation_changes_title():
         patch.object(
             conversations.ConversationService,
             "get_conversation",
-            new=AsyncMock(return_value=_make_conversation(conversation_id="conv_upd")),
-        ),
-        patch.object(
-            conversations.ConversationService,
-            "update_conversation",
-            new=AsyncMock(return_value=updated),
-        ) as update_mock,
+            new=AsyncMock(side_effect=[_make_conversation(conversation_id="conv_upd"), updated]),
+        ) as get_mock,
+        patch.object(conversations.ConversationService, "update_conversation", new=AsyncMock()) as update_mock,
     ):
-        response = client.put("/conversations/conv_upd", json={"title": "New Title"})
+        response = client.patch("/conversations/conv_upd", json={"title": "New Title"})
 
     assert response.status_code == 200
     body = response.json()
-    assert body["success"] is True
-    assert body["conversation"]["title"] == "New Title"
-    update_mock.assert_awaited_once_with("conv_upd", title="New Title", is_active=None, metadata=None)
+    assert body["id"] == "conv_upd"
+    assert body["title"] == "New Title"
+    assert body["agent_id"] == updated.agent_id
+    update_mock.assert_awaited_once_with(
+        "conv_upd", title="New Title", is_active=None, metadata=None, return_updated=False
+    )
+    assert get_mock.await_args_list[-1].kwargs == {"user_id": _test_user().user_id}
 
 
 def test_get_conversation_llm_format_returns_messages_and_raw_parts():
@@ -4403,7 +4441,7 @@ def test_update_conversation_rejects_empty_updates():
         "require_conversation_access",
         new=AsyncMock(return_value=None),
     ):
-        response = client.put("/conversations/conv_upd", json={})
+        response = client.patch("/conversations/conv_upd", json={})
 
     # Pydantic's model_validator rejects bodies that supply no actionable field
     # (FastAPI surfaces ValidationError as 422 by default).
@@ -4421,7 +4459,7 @@ def test_update_conversation_rejects_all_none_updates():
         "require_conversation_access",
         new=AsyncMock(return_value=None),
     ):
-        response = client.put(
+        response = client.patch(
             "/conversations/conv_upd",
             json={"title": None, "is_active": None, "metadata": None},
         )
@@ -4442,7 +4480,7 @@ def test_update_conversation_rejects_extra_fields():
         "require_conversation_access",
         new=AsyncMock(return_value=None),
     ):
-        response = client.put(
+        response = client.patch(
             "/conversations/conv_upd",
             json={"title": "New Title", "unexpected_field": True},
         )
@@ -4454,7 +4492,7 @@ def test_update_conversation_rejects_agent_lab_metadata_keys():
     app = _build_test_app(_test_user)
     client = TestClient(app)
 
-    response = client.put(
+    response = client.patch(
         "/conversations/conv_upd",
         json={"metadata": _agent_lab_metadata(candidates=[])},
     )
@@ -4467,7 +4505,7 @@ def test_update_conversation_rejects_agent_lab_origin_type():
     app = _build_test_app(_test_user)
     client = TestClient(app)
 
-    response = client.put("/conversations/conv_upd", json={"title": "New Title", "origin_type": "agent_lab"})
+    response = client.patch("/conversations/conv_upd", json={"title": "New Title", "origin_type": "agent_lab"})
 
     assert response.status_code == 422
     assert "reserved for Agent Lab endpoints" in str(response.json()["detail"])
@@ -4482,7 +4520,7 @@ def test_update_conversation_rejects_blank_title():
         "require_conversation_access",
         new=AsyncMock(return_value=None),
     ):
-        response = client.put("/conversations/conv_upd", json={"title": "   "})
+        response = client.patch("/conversations/conv_upd", json={"title": "   "})
 
     assert response.status_code == 422
 
@@ -4502,21 +4540,20 @@ def test_update_conversation_strips_title_whitespace():
         patch.object(
             conversations.ConversationService,
             "get_conversation",
-            new=AsyncMock(return_value=_make_conversation(conversation_id="conv_upd")),
+            new=AsyncMock(side_effect=[_make_conversation(conversation_id="conv_upd"), updated]),
         ),
-        patch.object(
-            conversations.ConversationService,
-            "update_conversation",
-            new=AsyncMock(return_value=updated),
-        ) as update_mock,
+        patch.object(conversations.ConversationService, "update_conversation", new=AsyncMock()) as update_mock,
     ):
-        response = client.put(
+        response = client.patch(
             "/conversations/conv_upd",
             json={"title": "  Trimmed Title  "},
         )
 
     assert response.status_code == 200
-    update_mock.assert_awaited_once_with("conv_upd", title="Trimmed Title", is_active=None, metadata=None)
+    assert response.json()["title"] == "Trimmed Title"
+    update_mock.assert_awaited_once_with(
+        "conv_upd", title="Trimmed Title", is_active=None, metadata=None, return_updated=False
+    )
 
 
 # ---------------------------------------------------------------------------

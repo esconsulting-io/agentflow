@@ -13,7 +13,7 @@ Everything here goes through the shipping surface:
 - create a conversation via ``POST /api/v1/conversations``,
 - chat via ``POST /api/v1/agents/{id}/chat`` with ``stream=false, verbose=true``,
 - edit a plan via ``PATCH /api/v1/artifacts/{id}/content``,
-- read the plan back via ``GET /api/v1/artifacts/conversation/{id}``.
+- read the plan back via ``GET /api/v1/conversations/{id}/artifacts``.
 
 The checks are about structure — a plan exists, ids are ``step_N``, orders
 equal their index, the content version increments, and a user-removed step
@@ -105,7 +105,7 @@ def _chat(agent_id: str, conversation_id: str, message: str) -> list[dict[str, A
 
 
 def _draft_plan_artifact(conversation_id: str) -> dict[str, Any]:
-    artifacts = _get(f"/api/v1/artifacts/conversation/{conversation_id}")
+    artifacts = _get(f"/api/v1/conversations/{conversation_id}/artifacts")
     plans = [a for a in artifacts if a.get("artifact_type") == "draft_plan"]
     assert plans, f"no draft_plan artifact found for {conversation_id}: {[a.get('artifact_type') for a in artifacts]}"
     # Most-recently-updated plan is the active one (matches the SPA's chrome).

@@ -108,7 +108,7 @@ async def delegations(client: httpx.AsyncClient, email_description: str) -> tupl
     finally:
         if conversation_id is not None:
             response = await client.delete(f"/conversations/{conversation_id}")
-            assert response.status_code == 200, response.text
+            assert response.status_code == 204, response.text
         for agent_id in created:
             response = await client.delete(f"/agents/{agent_id}")
             assert response.status_code == 204, response.text

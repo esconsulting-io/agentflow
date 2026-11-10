@@ -21,10 +21,7 @@ from app.endpoints.budget import router as budget_router
 from app.endpoints.cancellation import router as cancellation_router
 from app.endpoints.capabilities import router as capabilities_router
 from app.endpoints.conversation_topics import router as conversation_topics_router
-from app.endpoints.conversations import (
-    agent_conversations_router,
-    router as conversations_router,
-)
+from app.endpoints.conversations import router as conversations_router
 from app.endpoints.delegation_events import router as delegation_events_router
 from app.endpoints.document_viewer import router as document_viewer_router
 from app.endpoints.evals import router as evals_router
@@ -84,7 +81,6 @@ __all__ = [
     "delegation_events_router",
     "attachments_router",
     "universal_attachments_router",
-    "agent_conversations_router",
     "conversations_router",
     "prompts_router",
     "prompt_blocks_router",

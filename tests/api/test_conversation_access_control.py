@@ -95,7 +95,27 @@ def _assert_conversation_not_found(response_json: dict):
             ),
         ),
         (
-            "PUT",
+            "GET",
+            "/api/v1/conversations/conv-123/messages",
+            None,
+            lambda monkeypatch: monkeypatch.setattr(
+                conversations_endpoints.ConversationService,
+                "list_conversation_message_parts",
+                _unexpected_async_call,
+            ),
+        ),
+        (
+            "GET",
+            "/api/v1/conversations/conv-123/artifacts",
+            None,
+            lambda monkeypatch: monkeypatch.setattr(
+                conversations_endpoints.ArtifactService,
+                "get_artifacts_by_conversation",
+                _unexpected_async_call,
+            ),
+        ),
+        (
+            "PATCH",
             "/api/v1/conversations/conv-123",
             {"title": "Renamed"},
             lambda monkeypatch: monkeypatch.setattr(
@@ -114,100 +134,6 @@ async def test_conversations_endpoints_require_conversation_access(
     json_body: dict | None,
     patch_blockers,
 ):
-    access_checks: list[tuple[str, str]] = []
-
-    async def _deny_access(conversation_id: str, user_id: str, **_kwargs):
-        access_checks.append((conversation_id, user_id))
-        raise HTTPException(status_code=404, detail="Conversation not found")
-
-    monkeypatch.setattr(conversations_endpoints, "require_conversation_access", _deny_access)
-    patch_blockers(monkeypatch)
-
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as ac:
-        response = await ac.request(method, path, json=json_body, headers={"Authorization": "Bearer test-token"})
-
-    assert response.status_code == 404
-    _assert_conversation_not_found(response.json())
-    assert access_checks == [("conv-123", canonical_test_user_id("auth0|test-user"))]
-
-
-@pytest.mark.parametrize(
-    ("method", "path", "json_body", "patch_blockers"),
-    [
-        (
-            "GET",
-            "/api/v1/agent/conversations/conv-123/title",
-            None,
-            lambda monkeypatch: monkeypatch.setattr(
-                conversations_endpoints.title_service,
-                "get_title",
-                _unexpected_async_call,
-            ),
-        ),
-        (
-            "GET",
-            "/api/v1/agent/conversations/conv-123",
-            None,
-            lambda monkeypatch: (
-                monkeypatch.setattr(
-                    conversations_endpoints.ConversationService,
-                    "get_conversation",
-                    _unexpected_async_call,
-                ),
-                monkeypatch.setattr(
-                    conversations_endpoints.ConversationService,
-                    "get_conversation_parts",
-                    _unexpected_async_call,
-                ),
-            ),
-        ),
-        (
-            "PUT",
-            "/api/v1/agent/conversations/conv-123/title",
-            {"title": "Renamed"},
-            lambda monkeypatch: (
-                monkeypatch.setattr(
-                    conversations_endpoints.ConversationService,
-                    "update_conversation",
-                    _unexpected_async_call,
-                ),
-                monkeypatch.setattr(
-                    conversations_endpoints.title_service,
-                    "set_title",
-                    _unexpected_async_call,
-                ),
-            ),
-        ),
-        (
-            "POST",
-            "/api/v1/agent/conversations/conv-123/title/generate",
-            {"seed_message": "Hello"},
-            lambda monkeypatch: (
-                monkeypatch.setattr(
-                    conversations_endpoints.title_service,
-                    "get_title",
-                    _unexpected_async_call,
-                ),
-                monkeypatch.setattr(
-                    conversations_endpoints.title_service,
-                    "generate_title",
-                    _unexpected_async_call,
-                ),
-            ),
-        ),
-    ],
-)
-async def test_agent_conversation_endpoints_require_conversation_access(
-    _auth_override,
-    monkeypatch,
-    method: str,
-    path: str,
-    json_body: dict | None,
-    patch_blockers,
-):
-    """Conversation CRUD routes mounted under /agent/conversations/* live in
-    ``conversations.py``; patch the access-control helper there."""
     access_checks: list[tuple[str, str]] = []
 
     async def _deny_access(conversation_id: str, user_id: str, **_kwargs):

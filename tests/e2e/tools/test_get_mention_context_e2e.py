@@ -131,7 +131,7 @@ async def _chat(
     finally:
         if owns_conversation and conversation_id is not None:
             deleted = await client.delete(f"/api/v1/conversations/{conversation_id}", headers=_headers())
-            assert deleted.status_code == 200, deleted.text[:500]
+            assert deleted.status_code == 204, deleted.text[:500]
 
 
 async def _create_knowledge_base(client: httpx.AsyncClient, *, name: str, text: str) -> str:
@@ -230,7 +230,7 @@ async def test_file_mention_is_identified_by_the_mention_lookup() -> None:
             )
         finally:
             deleted = await client.delete(f"/api/v1/conversations/{upload_conversation_id}", headers=_headers())
-            assert deleted.status_code == 200, deleted.text[:500]
+            assert deleted.status_code == 204, deleted.text[:500]
 
     [lookup, *_] = _lookups(turn, "file", file_id)
     assert f"{stem}.md" in json.dumps(lookup.result)

@@ -13,7 +13,6 @@ from app.endpoints import conversations
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.agents.registry_errors import AgentRegistryUnavailable
-from framework.database.base import EXPERIMENT_ORIGIN_TYPE
 from framework.database.connection import get_current_tenant, get_database
 from framework.database.migration_models import (
     Agent,
@@ -248,104 +247,6 @@ async def test_search_feedback_work_does_not_grow_with_unreviewed_history(proces
     assert engine.pool.checkedout() == 0
 
 
-async def _seed_filter_agent(db):
-    agent_id = str(uuid4())
-    async with db.async_session_factory() as session:
-        session.add(Agent(id=agent_id, name=f"Snapshot{agent_id}", is_system_agent=False))
-        await session.commit()
-    return agent_id
-
-
-def _commit_a_conversation_after_the_list_read(monkeypatch, db, principal, agent_id):
-    original = conversations.ConversationService.list_conversations
-
-    async def intervening_writer(**kwargs):
-        result = await original(**kwargs)
-        id = str(uuid4())
-        async with db.async_session_factory() as writer:
-            writer.add(
-                Conversation(
-                    id=id,
-                    title="Concurrent",
-                    agent_id=agent_id,
-                    owner_user_id=principal.user_id,
-                    origin_type="user_chat",
-                    extra_metadata={},
-                )
-            )
-            await writer.flush()
-            writer.add(
-                ConversationGrant(
-                    id=str(uuid4()),
-                    conversation_id=id,
-                    grantee_type="user",
-                    grantee_id=principal.user_id,
-                    access_level="owner",
-                    grant_source="owner",
-                )
-            )
-            await writer.commit()
-        return result
-
-    monkeypatch.setattr(conversations.ConversationService, "list_conversations", intervening_writer)
-
-
-@pytest.mark.parametrize("agent_filtered", [True, False])
-async def test_agent_inbox_list_and_total_share_a_snapshot_on_one_lease(processing_tenant, monkeypatch, agent_filtered):
-    db = await get_database()
-    principal = authenticated_principal_fixture(user_id=f"snapshot-{uuid4()}", tenant_name=get_current_tenant())
-    agent_id = await _seed_filter_agent(db)
-    hidden_id = str(uuid4())
-    async with db.async_session_factory() as session:
-        session.add(
-            Conversation(
-                id=hidden_id,
-                title="Hidden experiment",
-                agent_id=agent_id,
-                owner_user_id=principal.user_id,
-                origin_type=EXPERIMENT_ORIGIN_TYPE,
-                origin_id=str(uuid4()),
-                extra_metadata={},
-            )
-        )
-        await session.flush()
-        session.add(
-            ConversationGrant(
-                id=str(uuid4()),
-                conversation_id=hidden_id,
-                grantee_type="user",
-                grantee_id=principal.user_id,
-                access_level="owner",
-                grant_source="owner",
-            )
-        )
-        await session.commit()
-    _commit_a_conversation_after_the_list_read(monkeypatch, db, principal, agent_id)
-    engine = db.engine.sync_engine
-    leases = []
-
-    def checkout(*_args):
-        leases.append(1)
-
-    event.listen(engine, "checkout", checkout)
-    try:
-        response = await conversations.list_conversations(
-            **endpoint_kwargs(
-                conversations.list_conversations,
-                current_user=principal,
-                agent_id=agent_id if agent_filtered else None,
-                include_total=True,
-            )
-        )
-    finally:
-        event.remove(engine, "checkout", checkout)
-
-    assert (response.total, len(response.conversations), response.has_more) == (0, 0, False)
-    # One lease for the handler, one for this test's intervening writer.
-    assert len(leases) == 2
-    assert engine.pool.checkedout() == 0
-
-
 async def test_agent_filter_reports_an_unreadable_agent_row_as_registry_unavailable(processing_tenant):
     """An active agent row that AgentConfig rejects stays a retryable 503 on every agent-filtered read."""
     db = await get_database()
@@ -361,7 +262,6 @@ async def test_agent_filter_reports_an_unreadable_agent_row_as_registry_unavaila
         for call, extra in (
             (conversations.list_all_conversations, {}),
             (conversations.count_conversation_inbox, {}),
-            (conversations.list_conversations, {"include_total": True}),
         ):
             with pytest.raises(AgentRegistryUnavailable):
                 await call(**endpoint_kwargs(call, current_user=principal, agent_id=agent_id, **extra))

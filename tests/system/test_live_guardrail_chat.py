@@ -78,7 +78,7 @@ async def agent(client: httpx.AsyncClient) -> AsyncIterator[tuple[str, str, list
     finally:
         for conversation in conversations:
             response = await client.delete(f"/conversations/{conversation}")
-            assert response.status_code == 200, response.text
+            assert response.status_code == 204, response.text
         response = await client.delete(f"/agents/{agent_id}")
         assert response.status_code == 204, response.text
 

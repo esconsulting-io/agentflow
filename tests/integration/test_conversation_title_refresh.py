@@ -47,7 +47,6 @@ async def chat(requires_database, monkeypatch):
     llm = SimpleNamespace(create_chat_completion=AsyncMock(return_value=completion))
     service = ConversationTitleService(llm)
     monkeypatch.setattr(jobs, "title_service", service)
-    monkeypatch.setattr(conversations, "title_service", service)
     monkeypatch.setattr(
         "framework.services.tenant_llm_service.get_tenant_llm_service",
         lambda: SimpleNamespace(
@@ -56,7 +55,6 @@ async def chat(requires_database, monkeypatch):
     )
     principal = authenticated_principal_fixture(user_id=user, tenant_name=get_current_tenant())
     app = FastAPI()
-    app.include_router(conversations.agent_conversations_router)
     app.dependency_overrides[conversations.get_conversation_principal] = lambda: principal
     app.include_router(conversations.router)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -141,17 +139,6 @@ async def test_refresh_counts_human_messages_and_retries_a_missed_threshold(chat
     assert llm.create_chat_completion.await_count == 2
 
 
-async def test_force_endpoint_regenerates_an_existing_automatic_title(chat):
-    identity, _, _, client = await initialized(chat)
-    response = await client.post(
-        f"/agent/conversations/{identity}/title/generate",
-        json={"seed_message": "Plan the hiring pipeline", "force": True},
-    )
-    assert response.status_code == 200
-    assert response.json() == {"conversation_id": identity, "title": "Engineering hiring pipeline"}
-    assert (await store.read_state(identity))[0] == "Engineering hiring pipeline"
-
-
 @pytest.mark.parametrize(
     ("content", "expected"),
     [
@@ -161,28 +148,25 @@ async def test_force_endpoint_regenerates_an_existing_automatic_title(chat):
         ('"Spring yoga promotion ideas', '"Spring yoga promotion ideas'),
     ],
 )
-async def test_generated_title_quotes_roundtrip_through_http_and_database(chat, content, expected):
-    identity, _, llm, client = await initialized(chat)
+async def test_generated_title_quotes_roundtrip_through_database_and_http(chat, content, expected):
+    identity, service, llm, client = await initialized(chat)
     llm.create_chat_completion.return_value.choices[0].message.content = content
-    response = await client.post(
-        f"/agent/conversations/{identity}/title/generate",
-        json={"seed_message": "Plan spring promotions", "force": True},
-    )
-    assert response.status_code == 200
-    assert response.json() == {"conversation_id": identity, "title": expected}
+    assert await service.generate_title("Plan spring promotions", identity, force=True) == expected
     assert (await store.read_state(identity))[0] == expected
+    response = await client.get(f"/conversations/{identity}")
+    assert response.status_code == 200
+    assert response.json()["title"] == expected
 
 
-async def test_title_reads_see_renames_from_another_server(chat, monkeypatch):
+async def test_title_reads_see_renames_from_another_server(chat):
     identity, _, _, client = await initialized(chat)
     observer = ConversationTitleService()
     assert await observer.get_title(identity) == "Quarterly sales review"
-    response = await client.put(f"/agent/conversations/{identity}/title", json={"title": "My saved name"})
+    response = await client.patch(f"/conversations/{identity}", json={"title": "My saved name"})
     assert response.status_code == 200
-    monkeypatch.setattr(conversations, "title_service", observer)
-    response = await client.get(f"/agent/conversations/{identity}/title")
-    assert response.status_code == 200
-    assert response.json() == {"conversation_id": identity, "title": "My saved name"}
+    assert response.json()["title"] == "My saved name"
+    assert await observer.get_title(identity) == "My saved name"
+    assert (await store.read_state(identity))[1].mode == "manual"
 
 
 async def test_manual_title_and_metadata_write_are_both_persisted(chat):
@@ -200,8 +184,8 @@ async def test_manual_title_and_metadata_write_are_both_persisted(chat):
     assert (saved.title, saved.metadata) == (updated.title, updated.metadata)
 
 
-async def test_concurrent_title_requests_share_one_provider_call_and_persist(chat, monkeypatch):
-    identity, _, llm, client = await initialized(chat)
+async def test_concurrent_forced_titles_from_one_seed_share_one_provider_call_and_persist(chat):
+    identity, service, llm, _ = await initialized(chat)
     started, release = asyncio.Event(), asyncio.Event()
 
     async def complete(**_kwargs):
@@ -210,35 +194,12 @@ async def test_concurrent_title_requests_share_one_provider_call_and_persist(cha
         return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="Shared generated title"))])
 
     llm.create_chat_completion.side_effect = complete
-    checked, reads = asyncio.Event(), 0
-    read_state = conversations.read_state
-
-    async def observe_request_check(conversation_id):
-        nonlocal reads
-        current = await read_state(conversation_id)
-        reads += 1
-        if reads == 2:
-            checked.set()
-        return current
-
-    monkeypatch.setattr(conversations, "read_state", observe_request_check)
-
-    async def request_title():
-        return await client.post(
-            f"/agent/conversations/{identity}/title/generate",
-            json={"seed_message": "Plan hiring", "force": True},
-        )
-
-    first = asyncio.create_task(request_title())
+    first = asyncio.create_task(service.generate_title("Plan hiring", identity, force=True))
     await asyncio.wait_for(started.wait(), timeout=5)
-    second = asyncio.create_task(request_title())
-    await asyncio.wait_for(checked.wait(), timeout=5)
+    second = asyncio.create_task(service.generate_title("Plan hiring", identity, force=True))
+    await asyncio.sleep(0)  # the second request joins the in-flight generation before it finishes
     release.set()
-    responses = await asyncio.gather(first, second)
-    assert [response.status_code for response in responses] == [200, 200]
-    assert [response.json() for response in responses] == [
-        {"conversation_id": identity, "title": "Shared generated title"}
-    ] * 2
+    assert await asyncio.gather(first, second) == ["Shared generated title"] * 2
     assert llm.create_chat_completion.await_count == 2  # initial title plus the shared refresh
     assert (await store.read_state(identity))[0] == "Shared generated title"
 
@@ -268,12 +229,9 @@ async def test_disabled_title_helper_uses_initial_seed_but_preserves_title_on_re
     await jobs.generate_title_background(
         identity, "Summarize the renewal blockers and next steps", user_seq=0, budget_context=None
     )
-    response = await client.get(f"/agent/conversations/{identity}/title")
+    response = await client.get(f"/conversations/{identity}")
     assert response.status_code == 200
-    assert response.json() == {
-        "conversation_id": identity,
-        "title": "Summarize the renewal blockers and next steps",
-    }
+    assert response.json()["title"] == "Summarize the renewal blockers and next steps"
     await user_message(identity, 10, "A completely different topic")
     await jobs.refresh_title_background(identity, user_seq=10, interval=1, budget_context=None)
     assert await store.read_state(identity) == (
@@ -326,18 +284,11 @@ async def test_legacy_and_manually_renamed_titles_are_preserved(chat, saved_titl
     if saved_title is None:
         await sql("UPDATE conversations SET extra_metadata=extra_metadata-'title_generation' WHERE id=:id", id=identity)
     else:
-        response = await client.put(f"/agent/conversations/{identity}/title", json={"title": saved_title})
+        response = await client.patch(f"/conversations/{identity}", json={"title": saved_title})
         assert response.status_code == 200
     await user_message(identity, 10)
     await jobs.refresh_title_background(identity, user_seq=10, interval=1, budget_context=None)
     assert (await store.read_state(identity))[0] == ("Quarterly sales review" if saved_title is None else saved_title)
-    assert llm.create_chat_completion.await_count == 1
-    response = await client.post(
-        f"/agent/conversations/{identity}/title/generate",
-        json={"seed_message": "Plan the hiring pipeline", "force": True},
-    )
-    assert response.status_code == 409
-    assert response.json() == {"detail": "Manual and legacy titles are protected from generation"}
     assert llm.create_chat_completion.await_count == 1
 
 
@@ -354,7 +305,7 @@ async def test_manual_rename_wins_over_inflight_refresh(chat):
     llm.create_chat_completion.side_effect = complete
     refresh = asyncio.create_task(jobs.refresh_title_background(identity, user_seq=10, interval=1, budget_context=None))
     await asyncio.wait_for(started.wait(), timeout=5)
-    response = await client.put(f"/agent/conversations/{identity}/title", json={"title": "My saved name"})
+    response = await client.patch(f"/conversations/{identity}", json={"title": "My saved name"})
     release.set()
     await refresh
     assert response.status_code == 200

@@ -379,7 +379,7 @@ class TestArtifactIsolation:
         await _seed_artifact_instance(tenant_a, artifact_id=artifact_id, conversation_id=conv_id)
 
         client_b = await asgi_client_as(tenant_b, user_id="user-b")
-        resp = await client_b.get(f"/api/v1/artifacts/conversation/{conv_id}")
+        resp = await client_b.get(f"/api/v1/conversations/{conv_id}/artifacts")
         # Any surface that returns tenant A's artifact to tenant B is a leak.
         if resp.status_code != 200:
             # A 404 on the conversation itself (doesn't exist in tenant B) is

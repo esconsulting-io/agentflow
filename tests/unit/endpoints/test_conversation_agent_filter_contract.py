@@ -74,8 +74,9 @@ def agent_row(monkeypatch):
     monkeypatch.setattr(conversations_endpoint, "get_database", AsyncMock(return_value=db))
     monkeypatch.setattr(catalog_service, "get_database", AsyncMock(return_value=db))
     monkeypatch.setattr(conversations_endpoint, "_require_conversation_api_access", lambda _user: None)
-    for name in ("list_conversations", "count_conversations", "count_conversation_inbox"):
-        monkeypatch.setattr(conversations_endpoint.ConversationService, name, AsyncMock(return_value=[]))
+    monkeypatch.setattr(
+        conversations_endpoint.ConversationService, "count_conversation_inbox", AsyncMock(return_value=[])
+    )
     monkeypatch.setattr(
         conversations_endpoint.ConversationService,
         "list_conversation_page",
@@ -100,10 +101,6 @@ async def test_agent_filter_reports_invalid_agent_metadata_as_registry_unavailab
         await conversations_endpoint.count_conversation_inbox(**COUNTS)
     with pytest.raises(AgentRegistryUnavailable):
         await conversations_endpoint.list_all_conversations(**LIST_ALL)
-    with pytest.raises(AgentRegistryUnavailable):
-        await conversations_endpoint.list_conversations(
-            limit=50, offset=0, current_user=USER, agent_id=AGENT_ID, include_total=True, attention_status=None
-        )
 
 
 INVALID_FILTERS = [

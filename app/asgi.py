@@ -15,7 +15,6 @@ from app.api_errors import ApiError, api_error_handler
 from app.endpoints import (
     admin_router,
     admin_scopes_router,
-    agent_conversations_router,
     agent_lab_evaluations_router,
     agent_lab_router,
     agents_router,
@@ -800,7 +799,6 @@ _V1_ROUTERS = (
     admin_router,
     admin_scopes_router,
     scopes_runtime_router,
-    agent_conversations_router,
     guardrails_router,
     agent_lab_router,
     agents_router,

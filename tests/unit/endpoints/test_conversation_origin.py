@@ -541,30 +541,6 @@ async def test_list_all_conversations_rejects_invalid_excluded_origin_type(monke
     assert exc_info.value.detail == "'exclude_origin_type' cannot include leading or trailing whitespace"
 
 
-@pytest.mark.asyncio
-async def test_agent_conversation_list_validates_agent_id_filter(monkeypatch) -> None:
-    get_active_agent_catalog_entry = AsyncMock(return_value=SimpleNamespace(id="agent-db-id"))
-    list_conversations = AsyncMock(return_value=[])
-    count_conversations = AsyncMock(return_value=0)
-    monkeypatch.setattr(conversations_endpoint, "get_active_agent_catalog_entry", get_active_agent_catalog_entry)
-    monkeypatch.setattr(conversations_endpoint.ConversationService, "list_conversations", list_conversations)
-    monkeypatch.setattr(conversations_endpoint.ConversationService, "count_conversations", count_conversations)
-
-    response = await conversations_endpoint.list_conversations(
-        limit=50,
-        offset=0,
-        current_user=SimpleNamespace(user_id="auth0|alice"),
-        agent_id="agent-db-id",
-        include_total=True,
-        attention_status=None,
-    )
-
-    get_active_agent_catalog_entry.assert_awaited_once_with("agent-db-id", session=ANY)
-    assert list_conversations.await_args.kwargs["agent_id"] == "agent-db-id"
-    assert count_conversations.await_args.kwargs["agent_id"] == "agent-db-id"
-    assert response.total == 0
-
-
 def test_base_agent_request_rejects_legacy_context_ref_shape() -> None:
     with pytest.raises(ValueError, match="unsupported keys"):
         BaseAgentRequest(

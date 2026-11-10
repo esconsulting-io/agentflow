@@ -23,7 +23,6 @@ from app.endpoints._artifact_response import (
 from app.endpoints.artifact_action_routes import register_artifact_action_routes
 from app.endpoints.execution_principal import bind_selected_scope_partition, get_execution_principal
 from app.endpoints.knowledge_base_scope import bind_knowledge_base_scope_authority
-from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.request_context import (
     set_request_tool_context as _set_request_tool_context,
 )
@@ -60,7 +59,6 @@ from framework.services.artifact_service import (
     ArtifactService,
     ArtifactStatePermissionError,
 )
-from framework.services.conversation_service import ConversationService
 from framework.services.outbox_handlers import (
     HANDLER_ARTIFACT_ACTION_FOLLOW_UP,
 )
@@ -752,30 +750,6 @@ async def download_artifact(
         media_type=media_type,
         headers={"Content-Disposition": f'attachment; filename="{safe_filename}.{output_format}"'},
     )
-
-
-@router.get("/conversation/{conversation_id}", response_model=list[ArtifactResponse])
-async def get_conversation_artifacts(
-    conversation_id: str = Path(..., description="Conversation ID"),
-    current_user: AuthenticatedPrincipal = Depends(get_current_user),
-    scope: Annotated[Literal["visible", "tenant"], Query()] = "visible",
-) -> list[ArtifactResponse]:
-    """Get all artifacts for a conversation.
-
-    Returns artifacts ordered by creation time.
-    """
-    if scope == "tenant":
-        await require_tenant_admin_principal(current_user, detail="Tenant admin permission required")
-        if await ConversationService.get_conversation(conversation_id) is None:
-            raise HTTPException(status_code=404, detail="Conversation not found")
-    else:
-        await require_conversation_access(conversation_id, current_user.user_id)
-    artifacts = await ArtifactService.get_artifacts_by_conversation(conversation_id)
-    artifacts = [
-        artifact for artifact in artifacts if not ArtifactService.is_internal_artifact_type(artifact.artifact_type)
-    ]
-
-    return await artifacts_to_responses(artifacts)
 
 
 register_artifact_action_routes(router)
