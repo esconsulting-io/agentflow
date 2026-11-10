@@ -26,7 +26,6 @@ import os
 import secrets
 from typing import Any, Literal, cast
 from urllib.parse import quote, urlencode, urlsplit
-from uuid import UUID
 
 import httpx
 from mcp.client.auth import PKCEParameters
@@ -64,12 +63,10 @@ from framework.mcp.models import (
 from framework.mcp.service import McpService, McpServiceError
 from framework.security.redaction import redact_text
 from framework.utils.datetime_utils import utc_now_aware, utc_now_naive
-from framework.utils.redis_pool import get_shared_redis
 
 logger = get_logger()
 
 OAUTH_STATE_TTL_SECONDS = 10 * 60
-_OAUTH_LAUNCH_KEY_PREFIX = "agentflow:mcp:oauth-launch:"
 _STATE_INSERT_ATTEMPTS = 3
 _HTTP_TIMEOUT_SECONDS = 15.0
 _CLIENT_NAME = "AgentFlow"
@@ -545,7 +542,6 @@ async def start_authorization(
     user_id: str | None,
     redirect_uri: str,
     direct_callback_tenant: str | None = None,
-    launch_id: UUID | None = None,
     client: httpx.AsyncClient | None = None,
     session: AsyncSession | None = None,
 ) -> StartAuthorizationResult:
@@ -642,39 +638,11 @@ async def start_authorization(
     else:
         async with (await get_database()).async_session_factory() as raw_session:
             state, authorization_url = await persist(cast(AsyncSession, raw_session))
-    if launch_id is not None:
-        redis = await get_shared_redis()
-        if redis is None:
-            raise _redacted("MCP OAuth popup launch storage is unavailable")
-        try:
-            stored = await redis.set(
-                f"{_OAUTH_LAUNCH_KEY_PREFIX}{launch_id}",
-                authorization_url,
-                ex=OAUTH_STATE_TTL_SECONDS,
-            )
-        except Exception as exc:  # noqa: BLE001
-            raise _redacted("MCP OAuth popup launch storage is unavailable") from exc
-        if stored is not True:
-            raise _redacted("MCP OAuth popup launch storage is unavailable")
     return StartAuthorizationResult(
         authorization_url=authorization_url,
         state=state,
         expires_at=expires_at_aware,
     )
-
-
-async def get_oauth_launch_url(*, launch_id: UUID, session: AsyncSession | None = None) -> str | None:
-    """Consume the provider URL for a short-lived popup launch bearer ID."""
-    del session  # Kept only for source compatibility; launch state is global.
-    redis = await get_shared_redis()
-    if redis is None:
-        return None
-    try:
-        value = await redis.getdel(f"{_OAUTH_LAUNCH_KEY_PREFIX}{launch_id}")
-    except Exception:  # noqa: BLE001
-        logger.exception("Failed to consume MCP OAuth popup launch")
-        return None
-    return value if isinstance(value, str) and value else None
 
 
 @dataclass(frozen=True)

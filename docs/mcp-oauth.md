@@ -2,77 +2,63 @@
 
 AgentFlow supports OAuth 2.1 (authorization code + PKCE) for MCP servers. This guide is the contract
 for any client embedding the flow — `agentflow-ui` hosts, apps built on `@useagentflow/sdk`, or
-direct REST consumers. The backend owns discovery, PKCE, token exchange, storage, and refresh; the
-client owns exactly two things: a button that opens the authorization URL, and a redirect landing
-route that posts `code`/`state` back.
+direct REST consumers. The backend owns discovery, PKCE, the token exchange on its own callback,
+storage, and refresh; the client opens the authorization URL and polls the flow status.
 
-## Grant scopes
+## Credential ownership
 
-| Scope | Who consents | Who can start/complete | Shared with |
-|---|---|---|---|
-| `tenant` (default) | A tenant admin, once for the org | tenant-admin principals | every user and background job in the tenant |
-| `user` | Each user individually | any user principal, bound to their own identity | only that user |
-
-Per-server defaults come from `mcp_servers.default_credential_scope` / `allowed_credential_scopes`.
-Resolution at call time is deterministic — there is no silent fallback between scopes.
+An MCP server's `auth_type` fixes who owns its credentials: `oauth` servers take one user-owned
+grant per user (`credential_scope="user"`), `static_headers` servers take one tenant credential, and
+`none` servers take no credential. `allowed_credential_scopes` and `default_credential_scope` on the
+server are derived from `auth_type`. Resolution at call time is deterministic — there is no silent
+fallback between scopes.
 
 ## The flow (client's view)
 
 ```
-client                    agentflow                        third-party auth server
-  |  POST /oauth/start       |                                   |
-  |------------------------->|  discovery + DCR + PKCE + state   |
-  |  {authorization_url}     |                                   |
-  |<-------------------------|                                   |
-  |  open authorization_url (same tab or popup) ---------------->|
-  |                          |                user consents      |
-  |  redirect to redirect_uri?code=...&state=... <---------------|
-  |  POST /oauth/exchange    |                                   |
-  |------------------------->|  consume state + token exchange ->|
-  |  McpCredentialResponse   |  credential persisted (encrypted) |
-  |<-------------------------|                                   |
+client                          agentflow                             third-party auth server
+  |  POST .../oauth-flows         |                                         |
+  |------------------------------>|  discovery + DCR + PKCE + signed state  |
+  |  {authorization_url, flow_id} |                                         |
+  |<------------------------------|                                         |
+  |  open authorization_url (popup) -------------------------------------->|
+  |                               |                       user consents     |
+  |                               |  GET /mcp/oauth/callback <--------------|
+  |                               |  token exchange + tool projection       |
+  |  GET .../oauth-flows/{flow_id} (poll)                                   |
+  |------------------------------>|                                         |
+  |  {status: completed}          |                                         |
+  |<------------------------------|                                         |
 ```
 
-1. `POST /api/v1/mcp/servers/{server_id}/oauth/start` with `{"redirect_uri": "<your-app-callback-url>", "credential_scope": "tenant"|"user"}` (scope optional; defaults to the server's default). Returns `{"authorization_url", "state", "expires_at"}` — the state row lives 10 minutes.
-2. Send the user to `authorization_url`. The `redirect_uri` must be a route **your app** serves.
-3. Your callback route receives `?code=...&state=...`. POST them, authenticated as the same user who started the flow, to `POST /api/v1/mcp/servers/{server_id}/oauth/exchange` with `{"code", "state", "redirect_uri"}` (plus optional `"background_safe": true` for user-scope grants that should be usable by async/background runs). Returns the credential metadata.
-4. The state is consume-once: a second exchange, an expired state, a different user, a different `redirect_uri`, or a mismatched scope all fail with 422.
+1. `POST /api/v1/mcp-servers/{mcp_server_id}/oauth-flows` (no body) as the connecting user. Returns
+   `201 {"authorization_url", "flow_id", "expires_at"}`; the flow lives 10 minutes. The server must be
+   available (`409 mcp_server_unavailable` otherwise) and use OAuth (`409 mcp_server_not_oauth`).
+2. Open `authorization_url`. The provider redirects to AgentFlow's fixed callback
+   (`MCP_OAUTH_PUBLIC_CALLBACK_URL`, served at `GET /api/v1/mcp/oauth/callback`), which
+   exchanges the code server-side; the browser never handles it.
+3. Poll `GET /api/v1/mcp-servers/{mcp_server_id}/oauth-flows/{flow_id}` until `status` is `completed`
+   or `failed`. Only the initiating user can read the flow.
 
-Users can inspect their own grant via `GET /api/v1/mcp/servers/{server_id}/credentials/self`
-(returns a 0-or-1-item list) and revoke it with the existing credential DELETE (owners may delete
-their own user-scoped credential).
+Users can inspect their own grant via `GET /api/v1/mcp-servers/{mcp_server_id}/credentials/self`
+(returns a 0-or-1-item list) and revoke it with
+`DELETE /api/v1/mcp-servers/{mcp_server_id}/credentials/{credential_id}`.
 
 ## Re-authorization contract
 
 When a grant dies (refresh token revoked/expired, or the MCP server returns 401), the credential
 flips to `status="needs_reauth"` and surfaces consistently:
 
-- **HTTP surfaces** (discover/test, any endpoint hitting the dead grant) return **409** with a
-  top-level machine-readable body produced by the app-level handler:
-
-  ```json
-  {
-    "error": "mcp_reauth_required",
-    "error_source": "agentflow",
-    "error_category": "mcp_oauth",
-    "retryable": false,
-    "message": "<human-readable, scope-aware>",
-    "server_id": "<uuid>",
-    "credential_scope": "tenant" | "user"
-  }
-  ```
-
-  When structured errors are enabled (production), the envelope additionally carries `code`
-  (`"mcp_reauth_required"`), `request_id`, and a string `detail`. Branch on the top-level
-  `error` field; render `message` (it already says *who* must act — "a tenant admin must
-  re-authorize" vs "re-authorize").
+- **`POST /api/v1/mcp-servers/{mcp_server_id}/test`** returns **409** with the API error body
+  `{"code": "mcp_reauth_required", "message": "...", "details": {"mcp_server_id", "credential_scope"}}`.
+- **Other HTTP surfaces** that hit the dead grant return **409** from the app-level handler with a
+  top-level `error: "mcp_reauth_required"`, `message`, `server_id`, and `credential_scope`.
 - **Agent/tool surfaces**: tool failures carry `error_type="MCP_REAUTH_REQUIRED"` with
   `details.server_id` / `details.credential_scope`, non-retryable.
-- **Credential listings**: `McpCredentialResponse.needs_reauth` is a derived boolean for rendering
+- **Credential listings**: `McpCredential.needs_reauth` is a derived boolean for rendering
   re-connect CTAs without string-matching `status`.
 
-Route tenant-scope prompts to admins; user-scope prompts to the affected user. Re-authorizing is
-simply running the start/exchange flow again — it replaces the credential in place.
+Re-authorizing is running the flow again — it replaces the user's grant in place.
 
 ## Deployment configuration
 
@@ -80,7 +66,7 @@ simply running the start/exchange flow again — it replaces the credential in p
   Exact origins are supported, along with HTTPS single-label wildcards such as
   `https://*.next.syncly-dev.net`; that pattern matches `https://tenant.next.syncly-dev.net` but
   not the apex domain, nested subdomains, or origins with explicit ports. HTTPS is required except
-  for exact `localhost`/`127.0.0.1`/`::1` origins. Empty = flow disabled with an explicit 422.
+  for exact `localhost`/`127.0.0.1`/`::1` origins. Empty = flow disabled (starting a flow returns 503).
 - CORS: client origins outside the default regex need `CORS_ALLOWED_ORIGINS` (exact CSV) or
   `CORS_ALLOWED_ORIGIN_REGEX` (full replacement). Apps that proxy AgentFlow through their own
   backend/worker (the `agentflow-chat` pattern) don't need CORS changes.
@@ -88,9 +74,6 @@ simply running the start/exchange flow again — it replaces the credential in p
   AgentFlow derives a separate per-tenant signing key from this secret. If omitted, it first
   derives a domain-separated master from `ENCRYPTION_KEY`; it never reuses the raw encryption
   key as an HMAC key.
-- `REDIS_URL` — required for cross-origin popup launches. The provider authorization URL is held
-  only under an opaque launch ID, expires after 10 minutes, and is atomically consumed on first
-  read. It is not persisted in tenant tables or retained as authorization history.
 - Token refresh tuning: `MCP_TOKEN_REFRESH_WORKER_ENABLED` (default true),
   `MCP_TOKEN_REFRESH_WORKER_INTERVAL_SECONDS` (120), `MCP_TOKEN_REFRESH_LEAD_SECONDS` (600).
 - Servers that don't support RFC 7591 dynamic client registration need the pre-registered client
@@ -99,10 +82,7 @@ simply running the start/exchange flow again — it replaces the credential in p
 
 ## Principal requirements
 
-The interactive flow is human-driven: start/exchange bind the state to the initiating principal,
-and the same principal must complete the exchange. Machine (M2M) principals therefore cannot
-usefully drive the consent flow — a browser redirect lands authenticated as a human, and the
-same-initiator check rejects the mismatch. For tenant-scope flows the initiating user must pass the
-tenant-admin gate (`agentflow:admin` scope on agentflow-auth user-exchange tokens). M2M tokens used
-for non-interactive MCP *management* endpoints still require the `tools:write` scope, which
-agentflow-auth does not grant by role — it must be added to the OAuth client's `allowedScopes`.
+The flow is human-driven: starting and polling a flow require a user principal, and the flow is
+bound to that user. MCP server *management* routes (create, update, delete, test, import, tenant
+credentials) require a tenant admin; M2M tokens used for them also need the `tools:write` scope,
+which agentflow-auth does not grant by role — it must be added to the OAuth client's `allowedScopes`.

@@ -27,7 +27,6 @@ CredentialScope: TypeAlias = Literal["tenant", "user"]
 AuthType: TypeAlias = Literal["none", "static_headers", "oauth"]
 CredentialScopePolicy: TypeAlias = Literal["tenant_required", "user_required", "tenant_default_user_override"]
 CatalogStatus: TypeAlias = Literal["active", "unavailable", "needs_review"]
-McpServerStatus: TypeAlias = Literal["active", "disabled"]
 McpCredentialStatus: TypeAlias = Literal["active", "disabled", "needs_reauth", "pending_projection"]
 
 CREDENTIAL_SCOPES: frozenset[str] = frozenset(("tenant", "user"))
@@ -36,7 +35,6 @@ CREDENTIAL_SCOPE_POLICIES: frozenset[str] = frozenset(
     ("tenant_required", "user_required", "tenant_default_user_override")
 )
 CATALOG_STATUSES: frozenset[str] = frozenset(("active", "unavailable", "needs_review"))
-MCP_SERVER_STATUSES: frozenset[str] = frozenset(("active", "disabled"))
 MCP_CREDENTIAL_STATUSES: frozenset[str] = frozenset(("active", "disabled", "needs_reauth", "pending_projection"))
 
 
@@ -492,7 +490,7 @@ class McpServerRecord:
     display_name: str
     description: str | None
     endpoint_url: str
-    status: McpServerStatus
+    available: bool
     allowed_credential_scopes: tuple[CredentialScope, ...]
     default_credential_scope: CredentialScope
     auth_type: AuthType = "none"
@@ -517,14 +515,8 @@ class McpServerRecord:
         )
         object.__setattr__(self, "icon", validate_mcp_icon(self.icon, field_name="server.icon"))
         object.__setattr__(self, "endpoint_url", validate_streamable_http_endpoint(self.endpoint_url))
-        object.__setattr__(
-            self,
-            "status",
-            cast(
-                McpServerStatus,
-                _require_literal(self.status, field_name="server.status", allowed=MCP_SERVER_STATUSES),
-            ),
-        )
+        if not isinstance(self.available, bool):
+            raise ValueError("server.available must be a boolean")
         auth_type = cast(
             AuthType,
             _require_literal(self.auth_type, field_name="server.auth_type", allowed=AUTH_TYPES),
@@ -585,7 +577,7 @@ class McpServerRecord:
 class McpServerSummaryRecord(McpServerRecord):
     """Management metadata; cached tool schemas are not loaded."""
 
-    catalog_tool_count: int | None = None  # None means the connection-only projection omitted the count.
+    catalog_tool_count: int | None = None
 
 
 @dataclass(frozen=True)

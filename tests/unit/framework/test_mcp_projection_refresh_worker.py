@@ -32,7 +32,7 @@ async def test_user_projection_refresh_merges_catalog_and_projection_in_one_tran
     )
     server = SimpleNamespace(
         id="server-a",
-        status="active",
+        available=True,
         auth_type="oauth",
         endpoint_url="https://mcp.example.test/mcp",
         tenant_context_header=None,
@@ -122,7 +122,7 @@ async def test_user_projection_refresh_fences_provider_401_to_the_exact_grant(
     server = SimpleNamespace(
         id="server-a",
         name="Example",
-        status="active",
+        available=True,
         auth_type="oauth",
         endpoint_url="https://mcp.example.test/mcp",
         tenant_context_header=None,

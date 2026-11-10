@@ -7,7 +7,7 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy import event
 
-from app.endpoints import mcp as mcp_endpoint
+from app.endpoints import mcp_servers as mcp_endpoint
 from framework.database.connection import get_database, set_current_tenant
 from framework.mcp.service import McpService
 from framework.services.tool_service import ToolService
@@ -163,7 +163,7 @@ async def test_mcp_server_batch_lookups_use_constant_queries_and_preserve_persis
 
         event.listen(db.engine.sync_engine, "before_cursor_execute", _record_lookup_query)
         try:
-            responses = await mcp_endpoint.list_mcp_servers(principal)
+            responses = await mcp_endpoint.list_mcp_servers(current_user=principal)
         finally:
             event.remove(db.engine.sync_engine, "before_cursor_execute", _record_lookup_query)
 

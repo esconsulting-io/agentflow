@@ -2907,7 +2907,7 @@ class McpServer(Base):
     description = Column(Text, nullable=True)
     icon = Column(String(2048), nullable=True)
     endpoint_url = Column(Text, nullable=False)
-    status = Column(String(32), nullable=False, server_default="active")
+    available = Column(Boolean, nullable=False, server_default=sa.true())
     auth_type = Column(String(64), nullable=False)
     allowed_credential_scopes = Column(postgresql.ARRAY(String(16)), nullable=False)
     default_credential_scope = Column(String(16), nullable=False)
@@ -2923,7 +2923,6 @@ class McpServer(Base):
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now(), nullable=False)
 
     __table_args__ = (
-        CheckConstraint("status IN ('active', 'disabled')", name="check_mcp_servers_status"),
         CheckConstraint("auth_type IN ('none', 'static_headers', 'oauth')", name="check_mcp_servers_auth_type"),
         CheckConstraint(
             "(auth_type = 'oauth' AND allowed_credential_scopes = ARRAY['user']::varchar[] "
@@ -2942,7 +2941,7 @@ class McpServer(Base):
             name="check_mcp_servers_default_scope_allowed",
         ),
         Index("idx_mcp_servers_name", "name", unique=True),
-        Index("idx_mcp_servers_status", "status"),
+        Index("idx_mcp_servers_available", "available"),
     )
 
 

@@ -39,7 +39,7 @@ from app.endpoints.knowledge_bases_catalog import router as knowledge_bases_cata
 from app.endpoints.llm import internal_router as llm_internal_router, router as llm_router
 from app.endpoints.management import router as management_router
 from app.endpoints.manifests import router as manifests_router
-from app.endpoints.mcp import router as mcp_router
+from app.endpoints.mcp_servers import oauth_callback_router as mcp_oauth_callback_router, router as mcp_servers_router
 from app.endpoints.memory import router as memory_router
 from app.endpoints.mention_types import router as mention_types_router
 from app.endpoints.meta import router as meta_router
@@ -75,7 +75,8 @@ __all__ = [
     "memory_router",
     "mention_types_router",
     "model_catalog_router",
-    "mcp_router",
+    "mcp_oauth_callback_router",
+    "mcp_servers_router",
     "execution_router",
     "internal_execution_router",
     "capabilities_router",

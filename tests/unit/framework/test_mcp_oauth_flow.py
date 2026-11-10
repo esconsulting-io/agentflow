@@ -33,7 +33,6 @@ from framework.mcp.oauth_flow import (
     build_direct_callback_state,
     discover_authorization_server,
     exchange_authorization_pending_completion,
-    get_oauth_launch_url,
     peek_oauth_state,
     resolve_client,
     start_authorization,
@@ -50,20 +49,6 @@ REDIRECT_URI = "https://app.example.com/mcp/oauth/callback"
 ALLOWED_ORIGINS = "https://app.example.com"
 ENDPOINT_URL = "https://mcpdemo.tools/mcp"
 AUTH_ISSUER = "https://auth.example.com"
-
-
-class _FakeLaunchRedis:
-    def __init__(self, values: dict[str, str]) -> None:
-        self.values = values
-        self.expirations: dict[str, int] = {}
-
-    async def set(self, key: str, value: str, *, ex: int) -> bool:
-        self.values[key] = value
-        self.expirations[key] = ex
-        return True
-
-    async def getdel(self, key: str) -> str | None:
-        return self.values.pop(key, None)
 
 
 @pytest.fixture(autouse=True)
@@ -109,7 +94,7 @@ def _server(**overrides: Any) -> McpServerRecord:
         "description": None,
         "icon": None,
         "endpoint_url": ENDPOINT_URL,
-        "status": "active",
+        "available": True,
         "auth_type": "oauth",
         "allowed_credential_scopes": ("tenant", "user"),
         "default_credential_scope": "tenant",
@@ -557,7 +542,7 @@ async def test_resolve_client_errors_without_client_or_registration() -> None:
 # --------------------------------------------------------------------------- #
 
 
-async def test_start_authorization_persists_state_and_builds_url(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_start_authorization_persists_state_and_builds_url() -> None:
     server = _server(
         oauth_issuer=AUTH_ISSUER,
         oauth_client_id="client-abc",
@@ -571,20 +556,12 @@ async def test_start_authorization_persists_state_and_builds_url(monkeypatch: py
 
     store: dict[str, _FakeState] = {}
     session = _FakeSession(store)
-    launch_id = uuid.UUID("00000000-0000-4000-8000-000000000001")
-    redis = _FakeLaunchRedis({})
-
-    async def _shared_redis() -> _FakeLaunchRedis:
-        return redis
-
-    monkeypatch.setattr(oauth_flow, "get_shared_redis", _shared_redis)
     async with _client_from_handler(handler) as client:
         result = await start_authorization(
             server=server,
             credential_scope="user",
             user_id="auth0|owner",
             redirect_uri=REDIRECT_URI,
-            launch_id=launch_id,
             client=client,
             session=session,
         )
@@ -610,9 +587,6 @@ async def test_start_authorization_persists_state_and_builds_url(monkeypatch: py
     # RFC 8707 resource is the canonical MCP endpoint URL.
     assert "resource=https%3A%2F%2Fmcpdemo.tools%2Fmcp" in result.authorization_url
     assert "scope=read+write" in result.authorization_url
-    launch_key = f"agentflow:mcp:oauth-launch:{launch_id}"
-    assert redis.values[launch_key] == result.authorization_url
-    assert redis.expirations[launch_key] == oauth_flow.OAUTH_STATE_TTL_SECONDS
 
 
 def test_oauth_state_signing_derives_a_domain_separated_key(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -959,27 +933,6 @@ async def test_peek_oauth_state_none_for_consumed() -> None:
     session = _FakeSession(store)
 
     assert await peek_oauth_state(state="state-xyz", session=session) is None
-
-
-async def test_popup_launch_is_consumed_once_without_tenant_database_routing(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    launch_id = uuid.UUID("00000000-0000-4000-8000-000000000001")
-    redis = _FakeLaunchRedis(
-        {"agentflow:mcp:oauth-launch:00000000-0000-4000-8000-000000000001": "https://auth.example.com/authorize"}
-    )
-
-    async def _database_must_not_be_used() -> None:
-        raise AssertionError("public launch lookup must not require tenant database context")
-
-    async def _shared_redis() -> _FakeLaunchRedis:
-        return redis
-
-    monkeypatch.setattr(oauth_flow, "get_shared_redis", _shared_redis, raising=False)
-    monkeypatch.setattr(oauth_flow, "get_database", _database_must_not_be_used)
-
-    assert await get_oauth_launch_url(launch_id=launch_id) == "https://auth.example.com/authorize"
-    assert await get_oauth_launch_url(launch_id=launch_id) is None
 
 
 class TestTokenEndpointClientAuthentication:

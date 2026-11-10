@@ -35,7 +35,7 @@ class McpConnectionPromptTool(Tool):
                 or runtime.client.automated
                 or runtime.client.goal_unattended
                 or server_now is None
-                or server_now.status != "active"
+                or not server_now.available
                 or server_now.auth_type != "oauth"
                 or not runtime_resource_is_enabled(
                     get_auth_principal(),
@@ -137,7 +137,7 @@ async def add_mcp_connection_prompts(
     servers = [
         server
         for server in await McpService.list_servers()
-        if server.id in candidate_names and server.status == "active" and server.auth_type == "oauth"
+        if server.id in candidate_names and server.available and server.auth_type == "oauth"
     ]
     if not servers:
         return []

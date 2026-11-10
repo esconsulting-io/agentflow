@@ -78,7 +78,7 @@ async def _execute_discovered_tool(
         display_name=display_name,
         description=None,
         endpoint_url=endpoint_url,
-        status="active",
+        available=True,
         allowed_credential_scopes=("tenant",),
         default_credential_scope="tenant",
     )

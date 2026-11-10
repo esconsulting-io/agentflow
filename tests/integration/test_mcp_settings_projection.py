@@ -1,11 +1,11 @@
-"""MCP summaries preserve visibility/counts without fetching schemas or encrypted secrets."""
+"""MCP server reads project metadata without schemas or encrypted secrets, and filter by availability and name."""
 
 import json
 
 import pytest
 from sqlalchemy import event, text
 
-from app.endpoints import mcp
+from app.endpoints import mcp_servers
 from framework.mcp.service import McpService
 from tests.integration.test_settings_catalog_read_leases import catalog_fixture
 
@@ -29,16 +29,6 @@ async def test_mcp_settings_metadata_excludes_catalog_and_secret_payloads(monkey
                 {"catalog": json.dumps(catalog), "secret": "encrypted fixture secret", "ids": ids},
             )
             await session.commit()
-        with monkeypatch.context() as legacy:
-            legacy.setattr(McpService, "list_server_summaries", McpService.list_servers)
-            baseline = await mcp.list_mcp_servers(current_user=principal)
-        with monkeypatch.context() as legacy:
-
-            async def legacy_connections(**kwargs):
-                return await McpService.list_servers(session=kwargs.get("session"))
-
-            legacy.setattr(McpService, "list_server_summaries", legacy_connections)
-            baseline_connections = await mcp.list_mcp_connections(current_user=principal)
         columns = []
         leases = []
 
@@ -52,25 +42,18 @@ async def test_mcp_settings_metadata_excludes_catalog_and_secret_payloads(monkey
         event.listen(db.engine.sync_engine, "after_cursor_execute", query)
         event.listen(db.engine.sync_engine, "checkout", checkout)
         try:
-            actual = await mcp.list_mcp_servers(current_user=principal)
-            assert [r.model_dump() for r in actual] == [r.model_dump() for r in baseline]
+            actual = await mcp_servers.list_mcp_servers(current_user=principal)
             assert len(leases) == 1 and len(columns) == 1
             assert "last_catalog" not in columns[0]
             assert "oauth_client_secret_encrypted" not in columns[0]
             own = [r for r in actual if r.id in ids]
             assert len(own) == count
-            assert all(r.catalog_tool_count == 32 and r.has_oauth_client_secret for r in own)
+            assert all(r.catalog_tool_count == 32 and r.has_oauth_client_secret and r.available for r in own)
             leases.clear()
             columns.clear()
-            detail = await mcp.get_mcp_server(ids[0], current_user=principal)
+            detail = await mcp_servers.get_mcp_server(ids[0], current_user=principal)
             assert detail.model_dump() == next(r.model_dump() for r in actual if r.id == ids[0])
             assert "last_catalog" not in columns[0] and "oauth_client_secret_encrypted" not in columns[0]
-            assert len(leases) == 1
-            leases.clear()
-            columns.clear()
-            connections = await mcp.list_mcp_connections(current_user=principal)
-            assert [r.model_dump() for r in connections] == [r.model_dump() for r in baseline_connections]
-            assert "catalog_tool_count" not in columns[0] and "last_catalog" not in columns[0]
             assert len(leases) == 1
             leases.clear()
             columns.clear()
@@ -93,12 +76,12 @@ async def test_mcp_summary_preserves_zero_count_for_non_array_catalogs(monkeypat
                 {"id": ids[0], "catalog": json.dumps(catalog)},
             )
             await session.commit()
-        own = next(s for s in await McpService.list_server_summaries() if s.id == ids[0])
+        own = next(s for s in await McpService.list_server_summaries(include_unavailable=True) if s.id == ids[0])
         assert own.catalog_tool_count == 0
         assert own.has_oauth_client_secret is False
 
 
-async def test_mcp_server_detail_keeps_stored_status_for_expired_oauth_credential(monkeypatch):
+async def test_mcp_server_list_and_detail_report_expired_oauth_credential_as_needs_reauth(monkeypatch):
     async with catalog_fixture(monkeypatch, 1) as (db, ids, body, principal, suffix):
         async with db.async_session_factory() as session:
             await session.execute(
@@ -110,19 +93,27 @@ async def test_mcp_server_detail_keeps_stored_status_for_expired_oauth_credentia
                 {"id": ids[0]},
             )
             await session.commit()
-        legacy = await mcp._server_response_with_lookups(await McpService.get_server(ids[0]), principal)
-        leases = []
+        detail = await mcp_servers.get_mcp_server(ids[0], current_user=principal)
+        listed = next(r for r in await mcp_servers.list_mcp_servers(current_user=principal) if r.id == ids[0])
+        assert [c.status for c in detail.credentials] == ["needs_reauth"]
+        assert detail.model_dump() == listed.model_dump()
 
-        def checkout(*args):
-            leases.append(1)
 
-        event.listen(db.engine.sync_engine, "checkout", checkout)
-        try:
-            detail = await mcp.get_mcp_server(ids[0], current_user=principal)
-        finally:
-            event.remove(db.engine.sync_engine, "checkout", checkout)
-        assert [c.status for c in detail.credentials] == ["active"]
-        assert detail.model_dump() == legacy.model_dump()
-        assert len(leases) == 1
-        listed = next(r for r in await mcp.list_mcp_servers(current_user=principal) if r.id == ids[0])
-        assert [c.status for c in listed.credentials] == ["needs_reauth"]
+async def test_mcp_server_list_filters_unavailable_servers_and_by_name(monkeypatch):
+    async with catalog_fixture(monkeypatch, 2) as (db, ids, body, principal, suffix):
+        async with db.async_session_factory() as session:
+            await session.execute(text("UPDATE mcp_servers SET available=false WHERE id=:id"), {"id": ids[1]})
+            await session.commit()
+        default_ids = {r.id for r in await mcp_servers.list_mcp_servers(current_user=principal)}
+        assert ids[0] in default_ids and ids[1] not in default_ids
+        every = {
+            r.id: r.available
+            for r in await mcp_servers.list_mcp_servers(current_user=principal, include_unavailable=True)
+        }
+        assert every[ids[0]] is True and every[ids[1]] is False
+        named = await mcp_servers.list_mcp_servers(
+            current_user=principal, include_unavailable=True, name=f"catalog_{suffix}_001"
+        )
+        assert [r.id for r in named] == [ids[1]]
+        detail = await mcp_servers.get_mcp_server(ids[1], current_user=principal)
+        assert detail.available is False

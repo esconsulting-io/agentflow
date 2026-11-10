@@ -11,7 +11,7 @@ from uuid import UUID, uuid4
 import pytest
 from sqlalchemy import event, text
 
-from app.endpoints import artifact_types, mcp, skills
+from app.endpoints import artifact_types, mcp_servers, skills
 from framework.artifacts.catalog import get_artifact
 from framework.context.tool_context import get_auth_principal, set_auth_principal
 from framework.database.connection import parse_database_url, set_current_tenant
@@ -41,12 +41,12 @@ async def catalog_fixture(monkeypatch, count):
         assert db.engine.sync_engine.pool.checkedout() == 0
         return True
 
-    for module in (skills, artifact_types, mcp, mcp_service):
+    for module in (skills, artifact_types, mcp_servers, mcp_service):
         monkeypatch.setattr(module, "get_database", database)
     monkeypatch.setattr(skills, "is_tenant_admin_principal", permitted)
     monkeypatch.setattr(skills, "_require_skill_admin", permitted)
     monkeypatch.setattr(artifact_types, "is_tenant_admin_principal", permitted)
-    monkeypatch.setattr(mcp, "_require_mcp_admin", permitted)
+    monkeypatch.setattr(mcp_servers, "_require_mcp_admin", permitted)
     set_current_tenant(os.environ["TENANT"])
     try:
         async with db.async_session_factory() as session:
@@ -113,7 +113,7 @@ async def catalog_fixture(monkeypatch, count):
 
 
 @pytest.mark.parametrize("count", [1, 50])
-@pytest.mark.parametrize("kind,sql_count", [("skills", 4), ("artifacts", 4), ("mcp", 3), ("connections", 2)])
+@pytest.mark.parametrize("kind,sql_count", [("skills", 4), ("artifacts", 4), ("mcp", 3)])
 async def test_catalog_metadata_uses_one_read_lease_and_preserves_rows(monkeypatch, count, kind, sql_count):
     async with catalog_fixture(monkeypatch, count) as (db, ids, body, principal, agent_name):
         statements = []
@@ -134,8 +134,7 @@ async def test_catalog_metadata_uses_one_read_lease_and_preserves_rows(monkeypat
         module, symbol = {
             "skills": (skills, "_summary_values"),
             "artifacts": (artifact_types, "_field_values"),
-            "mcp": (mcp, "_server_response"),
-            "connections": (mcp, "McpConnectionResponse"),
+            "mcp": (mcp_servers, "_server_response"),
         }[kind]
         original_response = getattr(module, symbol)
 
@@ -155,10 +154,8 @@ async def test_catalog_metadata_uses_one_read_lease_and_preserves_rows(monkeypat
                 ]
             elif kind == "artifacts":
                 result = [row.model_dump() for row in await artifact_types.list_artifact_types(current_user=principal)]
-            elif kind == "mcp":
-                result = [row.model_dump() for row in await mcp.list_mcp_servers(current_user=principal)]
             else:
-                result = [row.model_dump() for row in await mcp.list_mcp_connections(current_user=principal)]
+                result = [row.model_dump() for row in await mcp_servers.list_mcp_servers(current_user=principal)]
             own = [row for row in result if row["id"] in ids]
             assert len(own) == count
             assert {row["id"] for row in own} == set(ids)
@@ -174,8 +171,6 @@ async def test_catalog_metadata_uses_one_read_lease_and_preserves_rows(monkeypat
                 assert all([agent["name"] for agent in row["agents"]] == [agent_name] for row in own)
             if kind == "artifacts":
                 assert "icon, body," not in statements[0]  # No discarded TOAST body transfer.
-            if kind == "connections":
-                assert all(row["credential"] is None for row in own)
             if kind == "mcp":
                 assert all(row["imported_tool_count"] == 0 for row in own)
                 assert all(row["credentials"][0]["auth_type"] == "none" for row in own)

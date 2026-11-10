@@ -128,7 +128,7 @@ def _server(**overrides: Any) -> McpServerRecord:
         "description": None,
         "icon": None,
         "endpoint_url": ENDPOINT_URL,
-        "status": "active",
+        "available": True,
         "allowed_credential_scopes": ("tenant", "user"),
         "default_credential_scope": "tenant",
     }

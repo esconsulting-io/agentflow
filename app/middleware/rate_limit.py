@@ -28,8 +28,7 @@ _HEAVY_ROUTE_PATTERNS: tuple[tuple[str, re.Pattern[str], str], ...] = (
     ("POST", re.compile(r"^/api/v1/knowledge-bases/[^/]+/refresh$"), "/api/v1/knowledge-bases/{id}/refresh"),
     ("POST", re.compile(r"^/api/v1/batches$"), "/api/v1/batches"),
     ("POST", re.compile(r"^/api/v1/batches/upload$"), "/api/v1/batches/upload"),
-    ("POST", re.compile(r"^/api/v1/mcp/servers/[^/]+/discover$"), "/api/v1/mcp/servers/{server_id}/discover"),
-    ("POST", re.compile(r"^/api/v1/mcp/servers/[^/]+/test$"), "/api/v1/mcp/servers/{server_id}/test"),
+    ("POST", re.compile(r"^/api/v1/mcp-servers/[^/]+/test$"), "/api/v1/mcp-servers/{mcp_server_id}/test"),
     ("POST", re.compile(r"^/api/v1/llm/config/test-key$"), "/api/v1/llm/config/test-key"),
 )
 

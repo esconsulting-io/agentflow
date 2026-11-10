@@ -68,7 +68,7 @@ async def _connected_server_tool(server: str, *, tool_name: str, inputs: dict[st
     connected = {
         record.name: record
         for record in await McpService.list_servers_by_ids(tools_by_server)
-        if record.status == "active"
+        if record.available
         and runtime_resource_is_enabled(
             principal,
             resource_type="mcp_server",

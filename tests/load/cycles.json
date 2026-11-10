@@ -133,7 +133,7 @@
       {
         "name": "create",
         "method": "POST",
-        "path": "/api/v1/mcp/servers",
+        "path": "/api/v1/mcp-servers",
         "body": {
           "name": "load-test-{unique}",
           "display_name": "Load test",
@@ -146,21 +146,20 @@
       {
         "name": "read",
         "method": "GET",
-        "path": "/api/v1/mcp/servers/{id}",
+        "path": "/api/v1/mcp-servers/{id}",
         "expect": {"id": "{id}", "name": "load-test-{unique}"}
       },
       {
         "name": "update",
         "method": "PATCH",
-        "path": "/api/v1/mcp/servers/{id}",
+        "path": "/api/v1/mcp-servers/{id}",
         "body": {"description": "Load test updated"},
         "expect": {"id": "{id}", "description": "Load test updated"}
       },
       {
         "name": "delete",
         "method": "DELETE",
-        "path": "/api/v1/mcp/servers/{id}",
-        "expect": {"deleted": true, "id": "{id}"}
+        "path": "/api/v1/mcp-servers/{id}"
       }
     ]
   },

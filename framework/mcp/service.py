@@ -69,7 +69,7 @@ _UNSET = object()
 
 _DISCOVERY_CONFIGURATION_COLUMNS = (
     "endpoint_url",
-    "status",
+    "available",
     "auth_type",
     "allowed_credential_scopes",
     "default_credential_scope",
@@ -101,7 +101,7 @@ def _row_to_server(row: Any) -> McpServerRecord:
         display_name=row.display_name,
         description=row.description,
         endpoint_url=row.endpoint_url,
-        status=row.status,
+        available=row.available,
         auth_type=getattr(row, "auth_type", "none"),
         allowed_credential_scopes=tuple(row.allowed_credential_scopes),
         default_credential_scope=row.default_credential_scope,
@@ -319,7 +319,7 @@ class McpService:
                      AND access.user_id = CAST(:user_id AS text)
                      AND access.credential_grant_id = credential.oauth_grant_id
                     WHERE server.id = ANY(CAST(:server_ids AS uuid[]))
-                      AND server.status = 'active'
+                      AND server.available
                 """),
                 {
                     "server_ids": server_ids,
@@ -530,8 +530,8 @@ class McpService:
         server = await cls.get_server(server_id, session=session)
         if server is None:
             raise McpServiceError(f"MCP server '{server_id}' was not found")
-        if server.status != "active" or server.auth_type != "oauth":
-            raise McpServiceError(f"MCP server '{server.name}' is not an active OAuth server")
+        if not server.available or server.auth_type != "oauth":
+            raise McpServiceError(f"MCP server '{server.name}' is not an available OAuth server")
         discovery = await cls.discover_url(server.endpoint_url, headers=headers)
 
         async def persist(write_session: AsyncSession) -> None:
@@ -558,25 +558,6 @@ class McpService:
                 await db_session.commit()
         return discovery
 
-    @classmethod
-    async def discover_server_for_user(
-        cls,
-        server_id: str,
-        *,
-        user_id: str,
-        credential_grant_id: str,
-        headers: dict[str, str] | None = None,
-        session: AsyncSession | None = None,
-    ) -> McpDiscoveryResult:
-        """Compatibility name for user-scoped discovery and additive catalog merge."""
-        return await cls.discover_user_tools(
-            server_id,
-            user_id=user_id,
-            credential_grant_id=credential_grant_id,
-            headers=headers,
-            session=session,
-        )
-
     _client = StreamableHttpMcpClient()
 
     @staticmethod
@@ -595,7 +576,6 @@ class McpService:
         oauth_client_id: str | None = None,
         oauth_client_secret: str | None = None,
         oauth_scopes: str | None = None,
-        status: str = "active",
         session: AsyncSession | None = None,
     ) -> McpServerRecord:
         try:
@@ -617,7 +597,7 @@ class McpService:
                 description=description,
                 icon=icon,
                 endpoint_url=endpoint_url,
-                status=cast(Any, status),
+                available=True,
                 auth_type=resolved_auth_type,
                 allowed_credential_scopes=validate_allowed_credential_scopes(allowed_credential_scopes),
                 default_credential_scope=cast(Any, default_credential_scope),
@@ -639,13 +619,13 @@ class McpService:
             inserted = await write_session.execute(
                 sa.text("""
                     INSERT INTO mcp_servers (
-                        id, name, display_name, description, icon, endpoint_url, status, auth_type,
+                        id, name, display_name, description, icon, endpoint_url, available, auth_type,
                         allowed_credential_scopes, default_credential_scope, tenant_context_header,
                         oauth_issuer, oauth_client_id, oauth_client_secret_encrypted, oauth_scopes,
                         created_at, updated_at
                     )
                     VALUES (
-                        :id, :name, :display_name, :description, :icon, :endpoint_url, :status, :auth_type,
+                        :id, :name, :display_name, :description, :icon, :endpoint_url, :available, :auth_type,
                         :allowed_credential_scopes, :default_credential_scope, :tenant_context_header,
                         :oauth_issuer, :oauth_client_id, :oauth_client_secret_encrypted, :oauth_scopes,
                         :created_at, :updated_at
@@ -659,7 +639,7 @@ class McpService:
                     "description": server.description,
                     "icon": server.icon,
                     "endpoint_url": server.endpoint_url,
-                    "status": server.status,
+                    "available": server.available,
                     "auth_type": server.auth_type,
                     "allowed_credential_scopes": list(server.allowed_credential_scopes),
                     "default_credential_scope": server.default_credential_scope,
@@ -745,30 +725,36 @@ class McpService:
     async def list_server_summaries(
         *,
         server_id: str | None = None,
-        include_catalog_count: bool = True,
+        name: str | None = None,
+        include_unavailable: bool,
         session: AsyncSession | None = None,
     ) -> list[McpServerSummaryRecord]:
-        """Project response metadata; omit catalog counting for connection-only reads."""
-        catalog_projection = (
-            ", CASE WHEN jsonb_typeof(last_catalog->'tools') = 'array' "
-            "THEN jsonb_array_length(last_catalog->'tools') ELSE 0 END AS catalog_tool_count"
-            if include_catalog_count
-            else ""
-        )
-        server_uuid = _require_uuid(server_id, field_name="server_id") if server_id is not None else None
-        predicate = "WHERE id = :server_id " if server_uuid is not None else ""
+        """Project response metadata without loading cached tool schemas."""
+        predicates: list[str] = []
+        params: dict[str, Any] = {}
+        if server_id is not None:
+            predicates.append("id = :server_id")
+            params["server_id"] = _require_uuid(server_id, field_name="server_id")
+        if name is not None:
+            predicates.append("name = :name")
+            params["name"] = name
+        if not include_unavailable:
+            predicates.append("available")
+        where = f"WHERE {' AND '.join(predicates)} " if predicates else ""
 
         async def fetch(read_session: AsyncSession) -> list[McpServerSummaryRecord]:
             result = await read_session.execute(
                 sa.text(
-                    "SELECT id::text AS id, name, display_name, description, endpoint_url, status, auth_type, "
+                    "SELECT id::text AS id, name, display_name, description, endpoint_url, available, auth_type, "
                     "allowed_credential_scopes, default_credential_scope, tenant_context_header, icon, "
                     "oauth_issuer, oauth_client_id, oauth_scopes, "
                     "oauth_client_secret_encrypted IS NOT NULL AS has_oauth_client_secret, "
-                    "catalog_digest, last_discovered_at"
-                    f"{catalog_projection} FROM mcp_servers {predicate}ORDER BY created_at DESC"
+                    "catalog_digest, last_discovered_at, "
+                    "CASE WHEN jsonb_typeof(last_catalog->'tools') = 'array' "
+                    "THEN jsonb_array_length(last_catalog->'tools') ELSE 0 END AS catalog_tool_count "
+                    f"FROM mcp_servers {where}ORDER BY created_at DESC"
                 ),
-                {"server_id": server_uuid},
+                params,
             )
             rows = result.mappings().all()
             return [McpServerSummaryRecord(**row) for row in rows]
@@ -795,14 +781,12 @@ class McpService:
         icon: Any = _UNSET,
         endpoint_url: Any = _UNSET,
         auth_type: Any = _UNSET,
-        allowed_credential_scopes: Any = _UNSET,
-        default_credential_scope: Any = _UNSET,
         tenant_context_header: Any = _UNSET,
         oauth_issuer: Any = _UNSET,
         oauth_client_id: Any = _UNSET,
         oauth_client_secret: Any = _UNSET,
         oauth_scopes: Any = _UNSET,
-        status: Any = _UNSET,
+        available: Any = _UNSET,
         session: AsyncSession | None = None,
     ) -> McpServerRecord | None:
         server_uuid = _require_uuid(server_id, field_name="server_id")
@@ -818,33 +802,6 @@ class McpService:
                     next_auth_type
                 )
                 next_endpoint_url = current.endpoint_url if endpoint_url is _UNSET else endpoint_url
-                if auth_type is _UNSET:
-                    # Scope ownership is derived from the existing auth method.
-                    # Ignore legacy clients' independently editable scope fields
-                    # instead of turning an otherwise safe metadata edit into a
-                    # breaking 422 response.
-                    next_allowed_scopes = required_scopes
-                    next_default_scope = required_default_scope
-                else:
-                    next_allowed_scopes = (
-                        required_scopes
-                        if allowed_credential_scopes is _UNSET
-                        else validate_allowed_credential_scopes(allowed_credential_scopes)
-                    )
-                    next_default_scope = (
-                        required_default_scope if default_credential_scope is _UNSET else default_credential_scope
-                    )
-                if tuple(next_allowed_scopes) != required_scopes or next_default_scope != required_default_scope:
-                    raise McpServiceError(
-                        f"auth_type {resolved_auth_type!r} requires "
-                        f"allowed_credential_scopes={list(required_scopes)!r} "
-                        f"and default_credential_scope={required_default_scope!r}"
-                    )
-                validate_credential_scope_allowed(
-                    credential_scope=cast(CredentialScope, next_default_scope),
-                    allowed_credential_scopes=next_allowed_scopes,
-                    field_name="default_credential_scope",
-                )
                 next_oauth_issuer = current.oauth_issuer if oauth_issuer is _UNSET else oauth_issuer
                 if next_oauth_issuer is not None:
                     next_oauth_issuer = validate_https_url(next_oauth_issuer, field_name="oauth_issuer")
@@ -869,10 +826,10 @@ class McpService:
                     description=current.description if description is _UNSET else description,
                     icon=current.icon if icon is _UNSET else icon,
                     endpoint_url=next_endpoint_url,
-                    status=current.status if status is _UNSET else cast(Any, status),
+                    available=current.available if available is _UNSET else available,
                     auth_type=resolved_auth_type,
-                    allowed_credential_scopes=next_allowed_scopes,
-                    default_credential_scope=cast(Any, next_default_scope),
+                    allowed_credential_scopes=required_scopes,
+                    default_credential_scope=required_default_scope,
                     tenant_context_header=(
                         current.tenant_context_header if tenant_context_header is _UNSET else tenant_context_header
                     ),
@@ -909,7 +866,7 @@ class McpService:
                         description = :description,
                         icon = :icon,
                         endpoint_url = :endpoint_url,
-                        status = :status,
+                        available = :available,
                         auth_type = :auth_type,
                         allowed_credential_scopes = :allowed_credential_scopes,
                         default_credential_scope = :default_credential_scope,
@@ -933,7 +890,7 @@ class McpService:
                     "description": next_server.description,
                     "icon": next_server.icon,
                     "endpoint_url": next_server.endpoint_url,
-                    "status": next_server.status,
+                    "available": next_server.available,
                     "auth_type": next_server.auth_type,
                     "allowed_credential_scopes": list(next_server.allowed_credential_scopes),
                     "default_credential_scope": next_server.default_credential_scope,
@@ -1736,7 +1693,7 @@ class McpService:
                 "credential.credential_scope = 'user'",
                 "credential.status = 'active'",
                 "credential.oauth_grant_id IS NOT NULL",
-                "server.status = 'active'",
+                "server.available",
                 "(credential.tool_projection_refreshed_at IS NULL "
                 "OR credential.tool_projection_refreshed_at <= :threshold)",
             ]
@@ -1896,8 +1853,8 @@ class McpService:
         server = await cls.get_server(server_id, session=session)
         if server is None:
             raise McpServiceError(f"MCP server '{server_id}' was not found")
-        if server.status != "active":
-            raise McpServiceError(f"MCP server '{server.name}' is not active")
+        if not server.available:
+            raise McpServiceError(f"MCP server '{server.name}' is not available")
         discovery = await cls._client.discover(server.endpoint_url, headers=headers)
         await cls.update_server_catalog(server.id, discovery=discovery, session=session, expected_server=server)
         return discovery
@@ -2140,8 +2097,8 @@ class McpService:
             server = await cls.get_server(server_id, session=write_session)
             if server is None:
                 raise McpServiceError(f"MCP server '{server_id}' was not found")
-            if server.status != "active":
-                raise McpServiceError(f"MCP server '{server.name}' is not active")
+            if not server.available:
+                raise McpServiceError(f"MCP server '{server.name}' is not available")
             try:
                 validate_credential_scope_policy_allowed(
                     credential_scope_policy=credential_scope_policy,

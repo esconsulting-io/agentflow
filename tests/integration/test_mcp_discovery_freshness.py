@@ -57,7 +57,7 @@ async def test_discovery_rejects_server_edits_before_publishing_catalog_or_proje
             remote_tool_name="alpha",
             created_by_user_id=user_id,
             credential_scope_policy="user_required",
-            is_active=True,
+            available=True,
         )
         credential = await McpService.upsert_credential(
             server_id=server.id,
@@ -87,7 +87,7 @@ async def test_discovery_rejects_server_edits_before_publishing_catalog_or_proje
             await started.wait()
             edits = {
                 "endpoint": {"endpoint_url": "https://new.example.com/mcp"},
-                "disable": {"status": "disabled"},
+                "disable": {"available": False},
                 "auth": {"auth_type": "none"},
                 "client-secret": {"oauth_client_secret": "rotated-secret"},
             }

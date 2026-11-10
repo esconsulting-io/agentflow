@@ -302,8 +302,8 @@ class McpTool(Tool):
         server = await McpService.get_server(self.mcp_config.server_id)
         if server is None:
             raise McpCredentialError(f"MCP server '{self.mcp_config.server_id}' was not found")
-        if server.status != "active":
-            raise McpCredentialError(f"MCP server '{server.name}' is not active")
+        if not server.available:
+            raise McpCredentialError(f"MCP server '{server.name}' is not available")
         return server
 
     async def _resolve_credential_context(

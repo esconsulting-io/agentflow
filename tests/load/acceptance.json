@@ -7,8 +7,7 @@
       "GET /api/v1/admin/slack/oauth/install-url": 503,
       "GET /api/v1/conversations/{conversation_id}/goal": 403,
       "GET /api/v1/conversations/{conversation_id}/goal/events": 403,
-      "GET /api/v1/knowledge-base-operations": 404,
-      "GET /api/v1/mcp/servers/{server_id}/catalog": 404
+      "GET /api/v1/knowledge-base-operations": 404
     }
   },
   "write_path": {

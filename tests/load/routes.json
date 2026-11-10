@@ -4,7 +4,8 @@
     {"pattern": "^/internal/", "reason": "Machine-to-machine routes with their own credentials"},
     {"pattern": "^/api/v1/llm/model-access$", "reason": "Requires a verified non-delegated human chat/admin grant; the local load actor has no token scopes and must receive 403. Positive reads and tenant/query isolation are covered by test_model_access_viewer_postgres.py."},
     {"pattern": "/stream$", "reason": "Server-sent event stream; belongs to the chat profile"},
-    {"pattern": "^/api/v1/mcp/oauth/", "reason": "OAuth redirect flow, not a data read"}
+    {"pattern": "^/api/v1/mcp/oauth/", "reason": "OAuth provider redirect target, not a data read"},
+    {"pattern": "^/api/v1/mcp-servers/[^/]+/oauth-flows", "reason": "OAuth connection flow, not a data read"}
   ],
   "provider_bound": [
     "^/api/v1/llm/config$",
@@ -30,7 +31,7 @@
     {"pattern": "^/api/v1/(agents/[^/]+/)?tools/", "param": "tool_id", "fixture": "tool_id"},
     {"pattern": "", "param": "integration_id", "fixture": "integration_id"},
     {"pattern": "", "param": "catalog_id", "fixture": "mcp_catalog_id"},
-    {"pattern": "", "param": "server_id", "fixture": "mcp_server_id"},
+    {"pattern": "", "param": "mcp_server_id", "fixture": "mcp_server_id"},
     {"pattern": "", "param": "tenant", "fixture": "tenant"},
     {"pattern": "", "param": "block_id", "fixture": "prompt_block_id"},
     {"pattern": "^/api/v1/prompt-blocks/", "param": "name", "fixture": "prompt_block_name"},

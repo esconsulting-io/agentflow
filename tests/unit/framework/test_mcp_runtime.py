@@ -106,7 +106,7 @@ def _server(
         display_name="Retail Demo",
         description=None,
         endpoint_url="https://mcpdemo.tools/mcp",
-        status="active",
+        available=True,
         auth_type=auth_type,
         allowed_credential_scopes=allowed_credential_scopes,
         default_credential_scope="user" if auth_type == "oauth" else "tenant",
@@ -325,7 +325,7 @@ async def test_connection_capability_emits_auth_details_and_rechecks_disabled_se
     }
     from dataclasses import replace
 
-    monkeypatch.setattr(McpService, "get_server", AsyncMock(return_value=replace(server, status="disabled")))
+    monkeypatch.setattr(McpService, "get_server", AsyncMock(return_value=replace(server, available=False)))
     credential.reset_mock()
     with pytest.raises(ToolExecutionError) as disabled:
         await prompt._execute_with_retry({}, context, runtime=runtime)
@@ -1589,7 +1589,7 @@ def test_mcp_server_scope_changes_invalidate_imported_tools() -> None:
         display_name=current.display_name,
         description=current.description,
         endpoint_url=current.endpoint_url,
-        status=current.status,
+        available=current.available,
         allowed_credential_scopes=("tenant",),
         default_credential_scope="tenant",
         tenant_context_header=current.tenant_context_header,
@@ -2034,7 +2034,7 @@ async def test_mcp_discover_user_tools_adds_neutral_definitions_and_replaces_onl
 
 
 @pytest.mark.asyncio
-async def test_mcp_discover_server_for_user_merges_observations_and_replaces_only_that_users_projection(
+async def test_mcp_discover_user_tools_merges_observations_and_replaces_only_that_users_projection(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     server = _server(auth_type="oauth", allowed_credential_scopes=("user",))
@@ -2064,7 +2064,7 @@ async def test_mcp_discover_server_for_user_merges_observations_and_replaces_onl
         lambda *_args, **_kwargs: asyncio.sleep(0, result=updates.append("user")),
     )
 
-    result = await McpService.discover_server_for_user(
+    result = await McpService.discover_user_tools(
         server.id,
         user_id="bridge-user-a",
         credential_grant_id=str(uuid.uuid4()),
@@ -2443,7 +2443,7 @@ async def test_mcp_service_create_wraps_server_record_validation_errors() -> Non
 
 
 @pytest.mark.asyncio
-async def test_mcp_service_update_normalizes_legacy_scope_fields_when_auth_type_is_omitted(
+async def test_mcp_service_update_derives_credential_scopes_from_auth_type(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     server = _server(
@@ -2469,12 +2469,7 @@ async def test_mcp_service_update_normalizes_legacy_scope_fields_when_auth_type_
     monkeypatch.setattr(McpService, "get_server", _get_server)
     session = _Session()
 
-    updated = await McpService.update_server(
-        server.id,
-        allowed_credential_scopes=("tenant", "user"),
-        default_credential_scope="tenant",
-        session=cast(Any, session),
-    )
+    updated = await McpService.update_server(server.id, display_name="Renamed", session=cast(Any, session))
 
     assert updated is server
     assert session.params is not None

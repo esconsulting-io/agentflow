@@ -29,7 +29,7 @@ async def refresh_user_projection(
 ) -> McpDiscoveryResult:
     """Refresh one exact OAuth grant, merging observations without global removal."""
     if (
-        server.status != "active"
+        not server.available
         or server.auth_type != "oauth"
         or credential.status != "active"
         or credential.auth_type != "oauth"
