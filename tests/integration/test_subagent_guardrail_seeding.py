@@ -35,8 +35,7 @@ async def _first_active_agent_id(db: object) -> str:
 
 
 async def _create(db: object, parent_id: str, *, guardrail_ids: list[str]):
-    return await SubAgentService.create_sub_agent(
-        parent_agent_id=parent_id,
+    return await SubAgentService.create_agent(
         user_id="guardrail-disposable-test",
         name=f"Guardrail Test {uuid.uuid4().hex}",
         description="disposable guardrail integration agent",
@@ -45,6 +44,7 @@ async def _create(db: object, parent_id: str, *, guardrail_ids: list[str]):
         skill_ids=[],
         artifact_ids=[],
         guardrail_ids=guardrail_ids,
+        parent_ids=[parent_id],
     )
 
 
@@ -117,8 +117,7 @@ async def test_invalid_or_unavailable_selection_never_persists_an_agent(
         for suffix, selected, message in cases:
             agent_name = f"Guardrail Invalid {suffix} {uuid.uuid4().hex}"
             with pytest.raises(ValueError, match=message):
-                await SubAgentService.create_sub_agent(
-                    parent_agent_id=parent_id,
+                await SubAgentService.create_agent(
                     user_id="guardrail-disposable-test",
                     name=agent_name,
                     description="must roll back",
@@ -127,6 +126,7 @@ async def test_invalid_or_unavailable_selection_never_persists_an_agent(
                     skill_ids=[],
                     artifact_ids=[],
                     guardrail_ids=selected,
+                    parent_ids=[parent_id],
                 )
             async with db.async_session_factory() as session:
                 count = (
@@ -146,8 +146,7 @@ async def test_invalid_or_unavailable_selection_never_persists_an_agent(
         monkeypatch.setattr(subagent_service, "validate_guardrail_ids", _return_unavailable_selection)
         raced_name = f"Guardrail Invalid Race {uuid.uuid4().hex}"
         with pytest.raises(ValueError, match="unavailable and not already assigned"):
-            await SubAgentService.create_sub_agent(
-                parent_agent_id=parent_id,
+            await SubAgentService.create_agent(
                 user_id="guardrail-disposable-test",
                 name=raced_name,
                 description="must roll back after a validation race",
@@ -156,6 +155,7 @@ async def test_invalid_or_unavailable_selection_never_persists_an_agent(
                 skill_ids=[],
                 artifact_ids=[],
                 guardrail_ids=[ROOST_OPEN_SAFETY_GUARDRAIL_ID],
+                parent_ids=[parent_id],
             )
         async with db.async_session_factory() as session:
             assert (
@@ -179,8 +179,7 @@ async def test_guardrail_seeding_failure_rolls_back_agent(
 
         monkeypatch.setattr(db, "assign_guardrail_if_absent_in_session", _fail_seeding)
         with pytest.raises(RuntimeError, match="simulated guardrail seeding failure"):
-            await SubAgentService.create_sub_agent(
-                parent_agent_id=parent_id,
+            await SubAgentService.create_agent(
                 user_id="guardrail-disposable-test",
                 name=agent_name,
                 description="must roll back",
@@ -189,6 +188,7 @@ async def test_guardrail_seeding_failure_rolls_back_agent(
                 skill_ids=[],
                 artifact_ids=[],
                 guardrail_ids=[],
+                parent_ids=[parent_id],
             )
 
         async with db.async_session_factory() as session:

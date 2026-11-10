@@ -23,6 +23,7 @@ from app.endpoints.agent_assignment_routes import AgentAssignmentSpec, agent_ass
 from app.endpoints.principal_guards import is_tenant_admin_principal
 from app.endpoints.resource_models import CatalogResourceBase, ResourceAgentRef
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from framework.agents.new_agent_template import new_agent_default_guardrail_ids
 from framework.database.connection import get_database
 from framework.guardrails.constants import GUARDRAIL_POLICY_MAX_LENGTH, GUARDRAIL_REPLACEMENT_MESSAGE_MAX_LENGTH
 from framework.guardrails.definition import GuardrailCadence
@@ -174,7 +175,7 @@ def _summary_values(setting: Mapping[str, Any], *, agents: list[AgentRef], edita
         "source": "system",
         "available": setting["available"],
         "editable": editable,
-        "default_for_new_agent": False,
+        "default_for_new_agent": setting["id"] in new_agent_default_guardrail_ids(),
         "agents": [ResourceAgentRef(id=agent.id, name=agent.name) for agent in agents],
         "created_at": setting["created_at"],
         "updated_at": setting["updated_at"],

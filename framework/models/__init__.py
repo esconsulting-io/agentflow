@@ -9,7 +9,6 @@ __all__ = [
     "LLMParams",
     "RetryConfig",
     "AgentConfig",
-    "AgentInfo",
     "MessageRole",
     "ExecutionType",
     "VisualTreatment",
@@ -58,7 +57,7 @@ def __getattr__(name: str):
 
         return getattr(executable, name)
 
-    if name in {"AgentConfig", "AgentInfo"}:
+    if name == "AgentConfig":
         from framework.models import agent_models
 
         return getattr(agent_models, name)

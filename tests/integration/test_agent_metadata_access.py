@@ -9,14 +9,13 @@ from sqlalchemy import text
 
 from app.api_errors import ApiError, api_error_handler
 from app.endpoints import (
+    agents,
     artifact_types,
     conversations,
     guardrails,
     knowledge_bases_catalog,
-    management,
     prompts,
     skills,
-    subagents,
     tools,
 )
 from app.middleware.auth0_middleware import get_current_principal, get_current_user
@@ -81,10 +80,9 @@ async def test_assigned_resource_reads_preserve_admin_agent_access(
     monkeypatch.setattr(AgentFactory, "create_from_db", forbidden)
     app = FastAPI()
     app.add_exception_handler(ApiError, api_error_handler)
-    # Match the application's static conversation prefix before /agent/{id}.
     app.include_router(conversations.agent_conversations_router, prefix="/api/v1")
     app.include_router(conversations.router, prefix="/api/v1")
-    for module in (skills, artifact_types, knowledge_bases_catalog, guardrails, management):
+    for module in (skills, artifact_types, knowledge_bases_catalog, guardrails, agents):
         app.include_router(module.router, prefix="/api/v1")
     app.dependency_overrides[get_current_user] = verified_principal
     app.dependency_overrides[get_current_principal] = verified_principal
@@ -103,8 +101,7 @@ async def test_assigned_resource_reads_preserve_admin_agent_access(
                     f"/api/v1/agents/{private_id}/{suffix}"
                     for suffix in ("skills", "artifact-types", "knowledge-bases", "guardrails")
                 ] + [
-                    f"/api/v1/agent/{private_id}",
-                    f"/api/v1/agent/{private_id}/config",
+                    f"/api/v1/agents/{private_id}",
                     f"/api/v1/conversations?agent_id={private_id}",
                     f"/api/v1/conversations/counts?agent_id={private_id}",
                     f"/api/v1/agent/conversations?agent_id={private_id}",
@@ -118,7 +115,7 @@ async def test_assigned_resource_reads_preserve_admin_agent_access(
                             "message": "Tenant admin permission required for this agent.",
                             "details": None,
                         }
-                        if path.endswith(("/skills", "/artifact-types", "/knowledge-bases", "/guardrails"))
+                        if path.startswith("/api/v1/agents/")
                         else {"detail": "Tenant admin permission required for this agent."}
                     )
     finally:
@@ -157,7 +154,6 @@ async def test_child_metadata_reads_preserve_admin_agent_access(
     monkeypatch.setattr(AgentFactory, "create_from_db", forbidden)
     app = FastAPI()
     app.include_router(prompts.router, prefix="/api/v1")
-    app.include_router(subagents.router, prefix="/api/v1")
     app.include_router(tools.router, prefix="/api/v1")
     app.add_exception_handler(ApiError, api_error_handler)
     app.dependency_overrides[get_current_user] = verified_principal
@@ -165,8 +161,8 @@ async def test_child_metadata_reads_preserve_admin_agent_access(
     token = current_auth_principal.set(None)
     try:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-            for lookup in (private_id, private_name):
-                response = await client.get(f"/api/v1/agent/{public_id}/subagents/{lookup}/prompts/blocks")
+            for lookup in (private_id,):
+                response = await client.get(f"/api/v1/agents/{lookup}/prompts/blocks")
                 if token_use == "runtime_session":
                     assert response.status_code == 403, response.text
                     assert response.json() == {"detail": "Tenant admin permission required for this agent."}
@@ -192,21 +188,17 @@ async def test_child_metadata_reads_preserve_admin_agent_access(
                     {"parent": public_id, "child": private_id},
                 )
                 await session.commit()
-            unassigned = await client.get(f"/api/v1/agent/{public_id}/subagents/{private_id}/prompts/blocks")
+            unassigned = await client.get(f"/api/v1/agents/{private_id}/prompts/blocks")
             if token_use == "runtime_session":
                 assert unassigned.status_code == 403, unassigned.text
                 assert unassigned.json() == {"detail": "Tenant admin permission required for this agent."}
             else:
                 assert unassigned.status_code == 200, unassigned.text
                 assert block_name in {block["id"] for block in unassigned.json()["blocks"]}
-            # Parent admission cannot be replaced with a child-only check.
-            parent = await client.get(f"/api/v1/agent/{private_id}/subagents/{public_id}/prompts/blocks")
-            if token_use == "runtime_session":
-                assert parent.status_code == 403, parent.text
-                assert parent.json() == {"detail": "Tenant admin permission required for this agent."}
-            else:
-                assert parent.status_code == 200, parent.text
-                assert block_name not in {block["id"] for block in parent.json()["blocks"]}
+            # A public parent's prompt reads stay its own: the child's agent-owned block is not in them.
+            parent = await client.get(f"/api/v1/agents/{public_id}/prompts/blocks")
+            assert parent.status_code == 200, parent.text
+            assert block_name not in {block["id"] for block in parent.json()["blocks"]}
     finally:
         current_auth_principal.reset(token)
     assert db.engine.sync_engine.pool.checkedout() == 0

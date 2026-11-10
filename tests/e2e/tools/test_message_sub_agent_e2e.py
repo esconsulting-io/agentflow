@@ -63,7 +63,7 @@ async def _start_conversation(client: httpx.AsyncClient, message: str) -> str:
     body = {"message": message, "message_id": f"e2e_msg_{uuid.uuid4().hex[:12]}", "stream": True}
     conversation_id: str | None = None
     root_succeeded = False
-    async with client.stream("POST", f"{_BASE_URL}/api/v1/agent/{agent_id}/chat", json=body, headers=_headers()) as r:
+    async with client.stream("POST", f"{_BASE_URL}/api/v1/agents/{agent_id}/chat", json=body, headers=_headers()) as r:
         assert r.status_code == 200, (await r.aread()).decode()[:500]
         async for line in r.aiter_lines():
             if not line.startswith("data: "):

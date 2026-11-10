@@ -15,8 +15,9 @@ import uuid
 import pytest
 from sqlalchemy import text
 
-from app.endpoints.prompts import _PROSPECTIVE_AGENT_NAME, _get_default_prompt_config
+from app.endpoints.prompts import _get_default_prompt_config
 from framework.agents.agent_factory import AgentFactory
+from framework.agents.new_agent_template import PROSPECTIVE_AGENT_NAME as _PROSPECTIVE_AGENT_NAME
 from framework.database.base import PromptRevisionConflict
 from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.models.agent_models import AgentConfig
@@ -103,35 +104,20 @@ async def _row_count(db, table: str) -> int:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("enabled", [None, False])
-async def test_create_without_composition_snapshots_current_defaults(enabled: bool | None) -> None:
+async def test_create_without_composition_snapshots_current_defaults() -> None:
     set_current_tenant(TENANT)
     try:
         db = await get_database()
         parent_id = await _create_parent_agent(db)
         defaults = await _prospective_sub_agent_defaults()
-        created = await SubAgentService.create_sub_agent(
-            parent_agent_id=parent_id,
+        created = await SubAgentService.create_agent(
             user_id=TEST_USER_ID,
             name=f"NoComposition {uuid.uuid4().hex}",
             description="temporary integration-test sub-agent",
-            **({"enabled": enabled} if enabled is not None else {}),
             **_EMPTY_CREATE_RESOURCES,
+            parent_ids=[parent_id],
         )
-        assert await SubAgentService.get_relationship_enabled(parent_id, created.id) is (enabled is not False)
-        listed = await SubAgentService.list_sub_agents(parent_id, include_system_agents=False)
-        assert (created.id in {agent.id for agent in listed}) is (enabled is not False)
-        admin_list = await SubAgentService.list_sub_agents(
-            parent_id, include_system_agents=False, include_disabled=True
-        )
-        assert created.id in {agent.id for agent in admin_list}
-        if enabled is False:
-            await SubAgentService.update_sub_agent(
-                created.id, {"description": "Configured while unavailable"}, parent_agent_id=parent_id
-            )
-            assert await SubAgentService.get_relationship_enabled(parent_id, created.id) is False
-            assert await SubAgentService.set_relationship_enabled(parent_id, created.id, True)
-            assert await SubAgentService.get_relationship_enabled(parent_id, created.id) is True
+        assert await SubAgentService.list_active_parent_ids_by_child([created.id]) == {created.id: [parent_id]}
         config = await db.get_prompt_config(created.id, None)
         assert config is not None
         assert config.revision == 1
@@ -164,13 +150,13 @@ async def test_create_with_customized_block_ids_persists_composition() -> None:
         dropped = defaults[-1]
         customized = [defaults[1], defaults[0], *defaults[2:-1]]
 
-        created = await SubAgentService.create_sub_agent(
-            parent_agent_id=parent_id,
+        created = await SubAgentService.create_agent(
             user_id=TEST_USER_ID,
             name=f"CustomComposition {uuid.uuid4().hex}",
             description="temporary integration-test sub-agent",
             block_ids=customized,
             **_EMPTY_CREATE_RESOURCES,
+            parent_ids=[parent_id],
         )
         config = await db.get_prompt_config(created.id, None)
         assert config is not None
@@ -223,13 +209,13 @@ async def test_create_with_code_agent_name_and_customized_composition_is_rejecte
         agents_before = await _row_count(db, "agents")
         configs_before = await _row_count(db, "prompt_configs")
         with pytest.raises(ValueError, match="collides with a built-in agent"):
-            await SubAgentService.create_sub_agent(
-                parent_agent_id=parent_id,
+            await SubAgentService.create_agent(
                 user_id=TEST_USER_ID,
                 name=collision_name,
                 description="temporary integration-test sub-agent",
                 block_ids=customized,
                 **_EMPTY_CREATE_RESOURCES,
+                parent_ids=[parent_id],
             )
         # The guard fires before any write, so nothing persists and no code agent is shadowed.
         assert await _row_count(db, "agents") == agents_before
@@ -282,14 +268,14 @@ async def test_create_with_create_mutation_persists_agent_owned_block() -> None:
         block_ids = [new_block_id, *_removable_block_ids(projected_catalog)]
         assert new_block_id in block_ids
 
-        created = await SubAgentService.create_sub_agent(
-            parent_agent_id=parent_id,
+        created = await SubAgentService.create_agent(
             user_id=TEST_USER_ID,
             name=f"MutationComposition {uuid.uuid4().hex}",
             description="temporary integration-test sub-agent",
             block_ids=block_ids,
             block_mutations=[mutation],
             **_EMPTY_CREATE_RESOURCES,
+            parent_ids=[parent_id],
         )
         config = await db.get_prompt_config(created.id, None)
         assert config is not None
@@ -316,12 +302,12 @@ async def test_atomic_publish_rejects_shared_block_targeted_to_another_agent() -
     try:
         db = await get_database()
         parent_id = await _create_parent_agent(db)
-        created = await SubAgentService.create_sub_agent(
-            parent_agent_id=parent_id,
+        created = await SubAgentService.create_agent(
             user_id=TEST_USER_ID,
             name=f"TargetIsolation {uuid.uuid4().hex}",
             description="temporary integration-test sub-agent",
             **_EMPTY_CREATE_RESOURCES,
+            parent_ids=[parent_id],
         )
         foreign_block = f"main_only_{uuid.uuid4().hex}"
         await db.create_prompt_block(
@@ -372,14 +358,13 @@ async def test_create_with_unknown_block_id_rolls_back_atomically() -> None:
         guardrails_before = await _row_count(db, "agent_guardrails")
         configs_before = await _row_count(db, "prompt_configs")
         with pytest.raises(InvalidPromptCompositionError):
-            await SubAgentService.create_sub_agent(
-                parent_agent_id=parent_id,
+            await SubAgentService.create_agent(
                 user_id=TEST_USER_ID,
                 name=name,
                 description="temporary integration-test sub-agent",
                 block_ids=["__does_not_exist__"],
-                enabled=False,
                 **_EMPTY_CREATE_RESOURCES,
+                parent_ids=[parent_id],
             )
         # The whole create rolled back: no agent row, and none of the in-session
         # writes (guardrail seeding, prompt-config publish) survived.
@@ -403,14 +388,14 @@ async def test_create_with_update_mutation_rolls_back_atomically() -> None:
         # An update mutation references a block that cannot exist for a
         # brand-new agent; the service must reject it loudly, not coerce it.
         with pytest.raises(InvalidPromptCompositionError):
-            await SubAgentService.create_sub_agent(
-                parent_agent_id=parent_id,
+            await SubAgentService.create_agent(
                 user_id=TEST_USER_ID,
                 name=name,
                 description="temporary integration-test sub-agent",
                 block_ids=["communication"],
                 block_mutations=[{"action": "update", "block_id": "ghost_block", "expected_revision": 1, "body": "x"}],
                 **_EMPTY_CREATE_RESOURCES,
+                parent_ids=[parent_id],
             )
         # Guardrail seeding runs in-session before the composition publish, so a
         # composition failure must roll those rows back too — nothing persists.

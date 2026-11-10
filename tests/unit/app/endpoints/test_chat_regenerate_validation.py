@@ -413,7 +413,7 @@ def test_regenerate_returns_404_when_target_part_is_missing(regenerate_client) -
     client, captured = regenerate_client
     captured["target_part"] = None  # ConversationService.get_conversation_part returns None
 
-    response = client.post(f"/api/v1/agent/{_AGENT_ID}/chat", json=_chat_payload())
+    response = client.post(f"/api/v1/agents/{_AGENT_ID}/chat", json=_chat_payload())
 
     assert response.status_code == 404
     assert "Regenerate target part not found" in response.text
@@ -424,7 +424,7 @@ def test_regenerate_returns_404_when_target_belongs_to_other_conversation(regene
     client, captured = regenerate_client
     captured["target_part"] = _make_part(conversation_id=_OTHER_CONVERSATION_ID)
 
-    response = client.post(f"/api/v1/agent/{_AGENT_ID}/chat", json=_chat_payload())
+    response = client.post(f"/api/v1/agents/{_AGENT_ID}/chat", json=_chat_payload())
 
     assert response.status_code == 404
     assert "Regenerate target part not found" in response.text
@@ -434,7 +434,7 @@ def test_regenerate_returns_400_when_target_is_not_user_message(regenerate_clien
     client, captured = regenerate_client
     captured["target_part"] = _make_part(part_type="agent_text")
 
-    response = client.post(f"/api/v1/agent/{_AGENT_ID}/chat", json=_chat_payload())
+    response = client.post(f"/api/v1/agents/{_AGENT_ID}/chat", json=_chat_payload())
 
     assert response.status_code == 400
     assert "Regenerate target must be a user message" in response.text
@@ -444,7 +444,7 @@ def test_regenerate_returns_409_when_target_is_already_replaced(regenerate_clien
     client, captured = regenerate_client
     captured["target_part"] = _make_part(replaced_at=datetime(2026, 1, 1, tzinfo=timezone.utc))
 
-    response = client.post(f"/api/v1/agent/{_AGENT_ID}/chat", json=_chat_payload())
+    response = client.post(f"/api/v1/agents/{_AGENT_ID}/chat", json=_chat_payload())
 
     assert response.status_code == 409
     assert "Regenerate target has already been replaced" in response.text
@@ -467,7 +467,7 @@ def test_regenerate_returns_404_in_new_conversation(regenerate_client, monkeypat
     # Drop the continuation token so the resolver enters the "create" branch.
     payload = _chat_payload()
     payload.pop("conversation_id")
-    response = client.post(f"/api/v1/agent/{_AGENT_ID}/chat", json=payload)
+    response = client.post(f"/api/v1/agents/{_AGENT_ID}/chat", json=payload)
 
     assert response.status_code == 404
     assert "Cannot regenerate in a new conversation" in response.text
@@ -493,7 +493,7 @@ def test_regenerate_marks_parts_replaced_and_invalidates_checkpoint(regenerate_c
         },
     }
 
-    response = client.post(f"/api/v1/agent/{_AGENT_ID}/chat", json=_chat_payload())
+    response = client.post(f"/api/v1/agents/{_AGENT_ID}/chat", json=_chat_payload())
 
     assert response.status_code == 200, response.text
     assert captured["marked_replaced_calls"] == [(_CONVERSATION_ID, 5)]
@@ -587,7 +587,7 @@ def test_regenerate_retains_the_applied_agent_switch_notice(
     monkeypatch.setattr(ConversationService, "add_system_event_part", staticmethod(save_notice))
 
     response = client.post(
-        f"/api/v1/agent/{_AGENT_ID}/chat",
+        f"/api/v1/agents/{_AGENT_ID}/chat",
         json=_chat_payload(
             chat_configuration_changes=[
                 {
@@ -619,7 +619,7 @@ def test_regenerate_marks_replaced_but_skips_checkpoint_when_target_above_covere
         },
     }
 
-    response = client.post(f"/api/v1/agent/{_AGENT_ID}/chat", json=_chat_payload())
+    response = client.post(f"/api/v1/agents/{_AGENT_ID}/chat", json=_chat_payload())
 
     assert response.status_code == 200, response.text
     assert captured["marked_replaced_calls"] == [(_CONVERSATION_ID, 15)]
@@ -638,7 +638,7 @@ def test_regenerate_returns_409_when_concurrent_request_won_cascade(regenerate_c
     captured["target_part"] = _make_part(seq=5)
     captured["marked_replaced_return"] = 0  # Sibling request won the cascade.
 
-    response = client.post(f"/api/v1/agent/{_AGENT_ID}/chat", json=_chat_payload())
+    response = client.post(f"/api/v1/agents/{_AGENT_ID}/chat", json=_chat_payload())
 
     assert response.status_code == 409
     assert "concurrently replaced by another request" in response.text
@@ -657,7 +657,7 @@ def test_regenerate_proceeds_when_replaced_count_is_positive(regenerate_client) 
     captured["target_part"] = _make_part(seq=5)
     captured["marked_replaced_return"] = 3  # We marked the user msg + 2 follow-up parts.
 
-    response = client.post(f"/api/v1/agent/{_AGENT_ID}/chat", json=_chat_payload())
+    response = client.post(f"/api/v1/agents/{_AGENT_ID}/chat", json=_chat_payload())
 
     assert response.status_code == 200
     assert captured["marked_replaced_calls"] == [(_CONVERSATION_ID, 5)]
@@ -693,7 +693,7 @@ def test_regenerate_cancels_active_runs_before_cascade(regenerate_client, monkey
     monkeypatch.setattr(execution_module, "cancel_active_runs_for_conversation", _ordered_cancel)
     monkeypatch.setattr(ConversationService, "mark_parts_replaced_from_seq", staticmethod(_ordered_mark))
 
-    response = client.post(f"/api/v1/agent/{_AGENT_ID}/chat", json=_chat_payload())
+    response = client.post(f"/api/v1/agents/{_AGENT_ID}/chat", json=_chat_payload())
 
     assert response.status_code == 200
     assert events.index("cancel_active_runs") < events.index("mark_parts_replaced")
@@ -713,7 +713,7 @@ def test_regenerate_preserves_question_history_when_cancellation_is_unconfirmed(
         ),
     )
 
-    response = client.post(f"/api/v1/agent/{_AGENT_ID}/chat", json=_chat_payload())
+    response = client.post(f"/api/v1/agents/{_AGENT_ID}/chat", json=_chat_payload())
 
     assert response.status_code == 409
     assert captured["marked_replaced_calls"] == []
@@ -748,7 +748,7 @@ def test_regenerate_preserves_history_for_unregistered_queued_run(
     # A queued root is absent from both registries, but can still register later.
     monkeypatch.setattr(cancellation_registry, "_read_distributed_active_call", AsyncMock(return_value=None))
 
-    response = client.post(f"/api/v1/agent/{_AGENT_ID}/chat", json=_chat_payload())
+    response = client.post(f"/api/v1/agents/{_AGENT_ID}/chat", json=_chat_payload())
 
     assert response.status_code == 409
     assert response.json()["detail"] == (
@@ -777,7 +777,7 @@ def test_regenerate_skips_preloaded_last_response(regenerate_client) -> None:
         },
     }
 
-    response = client.post(f"/api/v1/agent/{_AGENT_ID}/chat", json=_chat_payload())
+    response = client.post(f"/api/v1/agents/{_AGENT_ID}/chat", json=_chat_payload())
 
     assert response.status_code == 200
     assert len(captured["agent_run_calls"]) == 1
@@ -789,7 +789,7 @@ def test_regenerate_does_not_auto_skip_pending_questions(regenerate_client) -> N
     client, captured = regenerate_client
     captured["target_part"] = _make_part(seq=5)
 
-    response = client.post(f"/api/v1/agent/{_AGENT_ID}/chat", json=_chat_payload())
+    response = client.post(f"/api/v1/agents/{_AGENT_ID}/chat", json=_chat_payload())
 
     assert response.status_code == 200
     assert captured["auto_skip_calls"] == []
@@ -813,7 +813,7 @@ def test_non_regenerate_preloads_last_response(regenerate_client) -> None:
     payload = _chat_payload()
     payload.pop("regenerate_after_user_part_id")
 
-    response = client.post(f"/api/v1/agent/{_AGENT_ID}/chat", json=payload)
+    response = client.post(f"/api/v1/agents/{_AGENT_ID}/chat", json=payload)
 
     assert response.status_code == 200
     assert len(captured["agent_run_calls"]) == 1
@@ -855,7 +855,7 @@ def test_non_regenerate_clears_unreadable_response_chain_state(regenerate_client
     payload.pop("regenerate_after_user_part_id")
 
     with patch.object(prep_mod.logger, "warning") as log_warning:
-        response = client.post(f"/api/v1/agent/{_AGENT_ID}/chat", json=payload)
+        response = client.post(f"/api/v1/agents/{_AGENT_ID}/chat", json=payload)
 
     assert response.status_code == 200, shape
     assert captured["cleared_response_chains"] == [_CONVERSATION_ID]
@@ -910,7 +910,7 @@ def test_root_notice_failure_does_not_discard_model_notice(regenerate_client, mo
             chat_configuration_events, "get_agent_by_id", AsyncMock(side_effect=RuntimeError("lookup failed"))
         )
     response = client.post(
-        f"/api/v1/agent/{_AGENT_ID}/chat",
+        f"/api/v1/agents/{_AGENT_ID}/chat",
         json={
             "message": "Switch both",
             "conversation_id": "conv-regen-1",

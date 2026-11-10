@@ -5,7 +5,7 @@ from fastapi import HTTPException
 import pytest
 from starlette.requests import Request
 
-from app.endpoints import meta, shared
+from app.endpoints import agents, shared
 from framework.context.tool_context import set_auth_principal
 from tests.fixtures.principals import authenticated_principal_fixture
 
@@ -23,20 +23,23 @@ async def test_authoring_agent_catalog_and_direct_access(monkeypatch, token_use,
     principal = authenticated_principal_fixture(
         user_id="auth0|author", tenant_name="tenant", token_use=token_use, token_scopes=scopes
     )
-    main = SimpleNamespace(name="MainAgent")
-    author = SimpleNamespace(name="ArtifactAuthorAgent")
-    entries = [(main, {"id": "main"}), (author, {"id": "author"})]
-    monkeypatch.setattr(meta, "get_agent_registry", lambda: object())
-    monkeypatch.setattr(meta, "list_agent_catalog", AsyncMock(return_value=entries))
+    main = SimpleNamespace(name="MainAgent", config=SimpleNamespace(available=True))
+    author = SimpleNamespace(name="ArtifactAuthorAgent", config=SimpleNamespace(available=True))
+    entries = [(main, {"id": "main", "parent_ids": []}), (author, {"id": "author", "parent_ids": []})]
+    monkeypatch.setattr(agents, "get_agent_registry", lambda: object())
+    monkeypatch.setattr(agents, "list_agent_catalog", AsyncMock(return_value=entries))
+
+    async def listed(include_unavailable: bool = False) -> list[str]:
+        return list((await agents._catalog(principal, include_unavailable=include_unavailable))[0])
+
     monkeypatch.setattr(
         shared, "get_agent_registry", lambda: SimpleNamespace(get_agent_by_id=AsyncMock(return_value=author))
     )
     set_auth_principal(principal)
     try:
-        catalog = await meta.list_agents(current_user=principal)
-        assert catalog == ([{"id": "main"}, {"id": "author"}] if visible else [{"id": "main"}])
+        assert await listed() == (["main", "author"] if visible else ["main"])
         if token_use == "runtime_session":
-            assert await meta.list_agents(current_user=principal, include_scope_disabled=True) == [{"id": "main"}]
+            assert await listed(include_unavailable=True) == ["main"]
         if visible:
             assert await shared.get_agent_by_id("author") is author
         else:

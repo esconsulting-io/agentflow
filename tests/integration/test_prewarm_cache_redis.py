@@ -1,4 +1,4 @@
-"""Prompt-cache pre-warm claims in real Redis (``POST /agent/{id}/prewarm``).
+"""Prompt-cache pre-warm claims in real Redis (``POST /agents/{id}/prewarm``).
 
 The SPA warms once per agent and conversation, so a new chat warms twice and
 every opened conversation warms again. A warm whose exact prefix a recent warm

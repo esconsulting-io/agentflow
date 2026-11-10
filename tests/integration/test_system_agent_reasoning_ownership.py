@@ -1,18 +1,15 @@
 """Reasoning is tenant-owned on system agents; every other ``llm_config`` key stays code-owned.
 
 Real disposable tenant Postgres, real tenant bootstrap, and the production edit paths
-(``PATCH /agent/{id}/config`` handler and ``SubAgentService.update_sub_agent``). A
+(``SubAgentService.update_agent``, behind ``PATCH /agents/{agent_id}``). A
 second ``bootstrap_tenant`` is exactly what a server restart runs for the tenant.
 """
 
 from __future__ import annotations
 
-from fastapi import HTTPException
 import pytest
 import sqlalchemy as sa
 
-from app.endpoints.management import _apply_agent_config_updates
-from app.endpoints.shared import AgentConfigUpdate
 from config.settings import DEFAULT_AGENT_LLM_CONFIG
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.agents.shared_registry import set_agent_registry
@@ -52,8 +49,8 @@ async def test_admin_reasoning_on_system_agents_survives_bootstrap(processing_te
     main = await _agent("MainAgent")
     research = await _agent("ResearchAgent")
 
-    await _apply_agent_config_updates(main.id, AgentConfigUpdate(llm_config={"reasoning": MEDIUM}))
-    await SubAgentService.update_sub_agent(research.id, {"llm_config": {"reasoning": {"mode": "disabled"}}})
+    await SubAgentService.update_agent(main.id, {"llm_config": {"reasoning": MEDIUM}})
+    await SubAgentService.update_agent(research.id, {"llm_config": {"reasoning": {"mode": "disabled"}}})
     db = await get_database()
     async with db.async_session_factory() as session:
         # Drift a code-owned key the way a stale deploy would leave it.
@@ -73,8 +70,8 @@ async def test_admin_reasoning_on_system_agents_survives_bootstrap(processing_te
     assert main_config["temperature"] == DEFAULT_AGENT_LLM_CONFIG["temperature"]
     assert (await _agent("ResearchAgent")).llm_config["reasoning"] == {"mode": "disabled"}
 
-    await _apply_agent_config_updates(main.id, AgentConfigUpdate(llm_config={"reasoning": None}))
-    await SubAgentService.update_sub_agent(research.id, {"llm_config": {"reasoning": None}})
+    await SubAgentService.update_agent(main.id, {"llm_config": {"reasoning": None}})
+    await SubAgentService.update_agent(research.id, {"llm_config": {"reasoning": None}})
     await _bootstrapped()
     assert "reasoning" not in (await _agent("MainAgent")).llm_config
     assert "reasoning" not in (await _agent("ResearchAgent")).llm_config
@@ -86,21 +83,15 @@ async def test_system_agents_reject_code_owned_llm_config_edits(processing_tenan
     main = await _agent("MainAgent")
     research = await _agent("ResearchAgent")
 
-    with pytest.raises(HTTPException) as main_rejection:
-        await _apply_agent_config_updates(
-            main.id,
-            AgentConfigUpdate(llm_config={"model": "openai/gpt-5.4-mini", "reasoning": MEDIUM}),
+    with pytest.raises(PermissionError, match="code-owned keys cannot be edited: model"):
+        await SubAgentService.update_agent(
+            main.id, {"llm_config": {"model": "openai/gpt-5.4-mini", "reasoning": MEDIUM}}
         )
-    assert main_rejection.value.status_code == 403
-    assert "code-owned keys cannot be edited: model" in main_rejection.value.detail
 
     with pytest.raises(PermissionError, match="code-owned keys cannot be edited: temperature"):
-        await SubAgentService.update_sub_agent(research.id, {"llm_config": {"temperature": 0.9}})
+        await SubAgentService.update_agent(research.id, {"llm_config": {"temperature": 0.9}})
 
     # Echoing the whole stored config back with only reasoning changed is a reasoning edit.
-    await _apply_agent_config_updates(
-        main.id,
-        AgentConfigUpdate(llm_config={**main.llm_config, "reasoning": MEDIUM}),
-    )
+    await SubAgentService.update_agent(main.id, {"llm_config": {**main.llm_config, "reasoning": MEDIUM}})
     assert (await _agent("MainAgent")).llm_config["reasoning"] == MEDIUM
-    await _apply_agent_config_updates(main.id, AgentConfigUpdate(llm_config={"reasoning": None}))
+    await SubAgentService.update_agent(main.id, {"llm_config": {"reasoning": None}})

@@ -241,7 +241,7 @@ async def test_agent_compress_endpoint_requires_conversation_access(_auth_overri
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         response = await ac.post(
-            "/api/v1/agent/test-agent/conversations/conv-123/compress",
+            "/api/v1/agents/test-agent/conversations/conv-123/compress",
             headers={"Authorization": "Bearer test-token"},
         )
 

@@ -83,7 +83,7 @@ async def _chat(client: httpx.AsyncClient, agent_id: str, message: str, conversa
     if conversation_id is not None:
         body["conversation_id"] = conversation_id
     root_succeeded = False
-    async with client.stream("POST", f"{_BASE_URL}/api/v1/agent/{agent_id}/chat", json=body, headers=_headers()) as r:
+    async with client.stream("POST", f"{_BASE_URL}/api/v1/agents/{agent_id}/chat", json=body, headers=_headers()) as r:
         assert r.status_code == 200, (await r.aread()).decode()[:500]
         async for line in r.aiter_lines():
             if not line.startswith("data: "):

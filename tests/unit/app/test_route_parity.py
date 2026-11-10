@@ -24,16 +24,16 @@ EXPECTED_AGENT_EXECUTION_ROUTES: frozenset[tuple[str, str, str, str | None]] = f
         ("GET", "/internal/evals/agents", "list_eval_agents_internal", None),
         ("GET", "/internal/evals/models", "list_eval_models_internal", None),
         ("GET", "/internal/evals/runs/{run_id}", "get_eval_conversation_run_context", None),
-        ("POST", "/api/v1/agent/{id}/chat", "chat_with_agent", None),
-        ("POST", "/api/v1/agent/{id}/prewarm", "prewarm_agent_cache", None),
+        ("POST", "/api/v1/agents/{agent_id}/chat", "chat_with_agent", None),
+        ("POST", "/api/v1/agents/{agent_id}/prewarm", "prewarm_agent_cache", None),
         (
             "POST",
-            "/api/v1/agent/{id}/conversations/{conversation_id}/compress",
+            "/api/v1/agents/{agent_id}/conversations/{conversation_id}/compress",
             "compress_conversation_history",
             None,
         ),
-        ("POST", "/api/v1/agent/{id}/subagents/{subagent_id}/run", "run_sub_agent", None),
-        ("POST", "/api/v1/agent/{id}/tools/{tool_id}/run", "run_tool", None),
+        ("POST", "/api/v1/agents/{agent_id}/sub-agents/{sub_agent_id}/run", "run_sub_agent", None),
+        ("POST", "/api/v1/agents/{agent_id}/tools/{tool_id}/run", "run_tool", None),
         ("POST", "/internal/evals/{id}/chat", "chat_with_agent_internal", None),
         ("POST", "/internal/evals/{id}/goal-turn", "run_goal_turn_internal", None),
     }
@@ -102,7 +102,7 @@ def test_supported_capability_route_contract(route_tuples: set[tuple[str, str, s
     """Only reflection remains on the direct capability route surface."""
     assert (
         "POST",
-        "/api/v1/agent/{id}/capability/reflect",
+        "/api/v1/agents/{agent_id}/reflect",
         "call_reflection_capability",
         None,
     ) in route_tuples

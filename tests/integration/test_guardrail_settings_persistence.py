@@ -389,8 +389,7 @@ async def test_agent_instances_are_isolated_and_reactivation_preserves_edits(
         guardrail = await db.get_db_guardrail(slug=PII_GUARDRAIL_ID)
         assert guardrail is not None
         agent_a = (await db.list_agents(limit=1))[0].id
-        agent_b = await SubAgentService.create_sub_agent(
-            parent_agent_id=agent_a,
+        agent_b = await SubAgentService.create_agent(
             user_id="guardrail-disposable-test",
             name=f"Guardrail Isolation {uuid.uuid4().hex}",
             description="disposable isolation test agent",
@@ -399,6 +398,7 @@ async def test_agent_instances_are_isolated_and_reactivation_preserves_edits(
             skill_ids=[],
             artifact_ids=[],
             guardrail_ids=[],
+            parent_ids=[agent_a],
         )
         assert await db.assign_guardrail(agent_a, guardrail["id"]) is True
         assert await db.assign_guardrail(agent_b.id, guardrail["id"]) is True
@@ -425,8 +425,7 @@ async def test_agent_instances_are_isolated_and_reactivation_preserves_edits(
             updated_by="catalog-test",
         )
 
-        agent_c = await SubAgentService.create_sub_agent(
-            parent_agent_id=agent_a,
+        agent_c = await SubAgentService.create_agent(
             user_id="guardrail-disposable-test",
             name=f"Guardrail Catalog {uuid.uuid4().hex}",
             description="disposable catalog snapshot test agent",
@@ -435,6 +434,7 @@ async def test_agent_instances_are_isolated_and_reactivation_preserves_edits(
             skill_ids=[],
             artifact_ids=[],
             guardrail_ids=[PII_GUARDRAIL_ID],
+            parent_ids=[agent_a],
         )
 
         async def runtime(agent_id: str):
@@ -466,15 +466,12 @@ async def test_agent_instances_are_isolated_and_reactivation_preserves_edits(
             ),
             updated_by="agent-b-test",
         )
-        await SubAgentService.update_sub_agent(agent_b.id, {"guardrail_ids": []})
+        await db.unassign_guardrail(agent_b.id, PII_GUARDRAIL_ID)
         assert PII_GUARDRAIL_ID not in {
             row["guardrail_slug"] for row in await db.list_agent_guardrail_instances(agent_b.id)
         }
 
-        await SubAgentService.update_sub_agent(
-            agent_b.id,
-            {"guardrail_ids": [PII_GUARDRAIL_ID]},
-        )
+        await assign_agent_guardrail(agent_b.id, PII_GUARDRAIL_ID, settings=None, updated_by="agent-b-test")
         runtime_b_reactivated = await runtime(agent_b.id)
         assert (
             runtime_b_reactivated.policy,

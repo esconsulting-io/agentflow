@@ -90,7 +90,7 @@ open http://localhost:8000/docs    # OpenAPI explorer
 ```
 
 Leaving `DATABASE_URL` unset is only for explicit health/docs-only mode.
-Tenant-backed routes such as `POST /api/v1/agent/{id}/chat` require
+Tenant-backed routes such as `POST /api/v1/agents/{agent_id}/chat` require
 PostgreSQL, migrations, and authentication or explicit local dev bypass.
 `DEV_AUTH_BYPASS=true` is guarded to non-production environments.
 
@@ -177,7 +177,7 @@ High-level pointers:
 
 - `main.py` — uvicorn shim.
 - `app/asgi.py` — FastAPI app, middleware, router mounting.
-- `app/endpoints/` — HTTP surface (`execution.py` for `/api/v1/agent/{id}/chat`).
+- `app/endpoints/` — HTTP surface (`execution.py` for `/api/v1/agents/{agent_id}/chat`).
 - `framework/` — the engine (agents, tools, prompts, LLM, KB, services).
 - `framework/bootstrap/` — application startup and tenant system-data convergence.
 - `agents/` — concrete agent classes; `agents/__init__.py` registers them.
@@ -261,12 +261,12 @@ Inspect what a given agent has registered:
 
 ```bash
 uv run python scripts/inspect_agent.py MainAgent
-# or: GET /api/v1/agents/MainAgent/manifest
+# or: GET /api/v1/agents/{agent_id}/manifest
 ```
 
 Tenant-admin prompt block CRUD/preview/cache invalidation lives under
-`/api/v1/prompt-blocks/*`. Runtime context block list/build/preload endpoints
-live under `/api/v1/agent/{id}/context/*`.
+`/api/v1/prompt-blocks/*`; an agent's Prompt Builder state, composition and
+previews live under `/api/v1/agents/{agent_id}/prompts/*`.
 
 ## Further reading
 

@@ -43,7 +43,7 @@ export default function () {
   };
   if (PLAN.model) body.model = PLAN.model;
   const tags = { name: TURN };
-  const response = http.post(`${BASE_URL}/api/v1/agent/${PLAN.agent_id}/chat`, JSON.stringify(body), {
+  const response = http.post(`${BASE_URL}/api/v1/agents/${PLAN.agent_id}/chat`, JSON.stringify(body), {
     headers: headers(userId),
     tags,
     timeout: "120s",

@@ -46,7 +46,7 @@ async def test_malformed_metadata_filter_returns_422_before_resource_work(entry,
             error_type = "extra_forbidden"
             message = "Extra inputs are not permitted"
     elif entry == "chat":
-        path = "/api/v1/agent/filter-agent/chat"
+        path = "/api/v1/agents/filter-agent/chat"
         payload = {
             "message": "Find supporting evidence",
             "conversation_id": "conv-filter-validation",

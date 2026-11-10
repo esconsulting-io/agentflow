@@ -2391,8 +2391,7 @@ async def _create_improved_agent(
         assignment_authorization = await assignment_authorizer(kb_ids, None)
         kb_ids = [kb_id for kb_id in kb_ids if kb_id in assignment_authorization.manageable_ids]
     try:
-        created = await SubAgentService.create_sub_agent(
-            parent_agent_id=parent_agent_id,
+        created = await SubAgentService.create_agent(
             user_id=current_user.user_id,
             name=name,
             description=source_agent.description if description is None else description,

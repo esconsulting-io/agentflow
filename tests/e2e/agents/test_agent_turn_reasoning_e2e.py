@@ -111,8 +111,8 @@ async def created(client: httpx.AsyncClient) -> AsyncIterator[list[tuple[str, st
     """(parent_id, agent_id) of every disposable sub-agent, deleted children first."""
     rows: list[tuple[str, str]] = []
     yield rows
-    for parent, agent in reversed(rows):
-        response = await client.delete(f"/agent/{parent}/subagents/{agent}")
+    for _parent, agent in reversed(rows):
+        response = await client.delete(f"/agents/{agent}")
         assert response.status_code == 204, response.text
 
 
@@ -131,16 +131,16 @@ async def _sub_agent(
     if reasoning is not None:
         llm_config["reasoning"] = reasoning
     response = await client.post(
-        f"/agent/{parent}/subagents",
+        "/agents",
         json={
             "name": name,
             "description": f"Echo helper ({role}). Replies with the code word it is given.",
             "tool_ids": [],
-            "kb_ids": [],
+            "knowledge_base_ids": [],
             "skill_ids": [],
-            "artifact_ids": [],
+            "artifact_type_ids": [],
             "guardrail_ids": [],
-            "block_ids": [],
+            "prompt_block_ids": [],
             "llm_config": llm_config,
         },
     )
@@ -174,7 +174,7 @@ async def _chat(
         body["model"] = model
     conversation_id: str | None = None
     succeeded = False
-    async with client.stream("POST", f"/agent/{agent_id}/chat", json=body) as response:
+    async with client.stream("POST", f"/agents/{agent_id}/chat", json=body) as response:
         assert response.status_code == 200, (await response.aread()).decode()[:500]
         async for line in response.aiter_lines():
             if not line.startswith("data: "):
@@ -356,20 +356,16 @@ async def test_system_agent_reasoning_is_editable_and_nothing_else_is(client, ma
     """Fails when a reasoning-only edit on a system agent is refused or ignored, or a model edit is accepted."""
     research_id = (await _agent_ids(client))["ResearchAgent"]
 
-    response = await client.patch(f"/agent/{main_id}/config", json={"llm_config": {"model": "openai/gpt-5.4-mini"}})
+    response = await client.patch(f"/agents/{main_id}", json={"llm_config": {"model": "openai/gpt-5.4-mini"}})
     assert response.status_code == 403
     assert "code-owned keys cannot be edited: model" in response.json()["detail"]
-    response = await client.patch(
-        f"/agent/{main_id}/subagents/{research_id}", json={"llm_config": {"temperature": 0.7}}
-    )
+    response = await client.patch(f"/agents/{research_id}", json={"llm_config": {"temperature": 0.7}})
     assert response.status_code == 403
-    response = await client.patch(
-        f"/agent/{main_id}/subagents/{research_id}", json={"llm_config": {"reasoning": {"mode": "disabled"}}}
-    )
+    response = await client.patch(f"/agents/{research_id}", json={"llm_config": {"reasoning": {"mode": "disabled"}}})
     assert response.status_code == 200, response.text
 
     response = await client.patch(
-        f"/agent/{main_id}/config", json={"llm_config": {"reasoning": {"mode": "effort", "effort": "medium"}}}
+        f"/agents/{main_id}", json={"llm_config": {"reasoning": {"mode": "effort", "effort": "medium"}}}
     )
     assert response.status_code == 200, response.text
     try:
@@ -378,8 +374,8 @@ async def test_system_agent_reasoning_is_editable_and_nothing_else_is(client, ma
         assert set(_efforts(capture.agent_turns("MainAgent", "openai/gpt-5.4"))) == {"medium"}
     finally:
         for path, payload in (
-            (f"/agent/{main_id}/config", {"llm_config": {"reasoning": None}}),
-            (f"/agent/{main_id}/subagents/{research_id}", {"llm_config": {"reasoning": None}}),
+            (f"/agents/{main_id}", {"llm_config": {"reasoning": None}}),
+            (f"/agents/{research_id}", {"llm_config": {"reasoning": None}}),
         ):
             response = await client.patch(path, json=payload)
             assert response.status_code == 200, response.text

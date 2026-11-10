@@ -593,13 +593,18 @@ def executable_is_enabled_by_runtime_decisions(
     executable: Any,
     resource_name: str,
 ) -> bool:
-    """Check the executable plus its MCP server and integration dependencies."""
+    """Check the executable plus its MCP server and integration dependencies.
+
+    An agent or sub-agent that is unavailable in the workspace is never enabled.
+    """
     role = getattr(executable, "role", None)
     role_value = getattr(role, "value", role)
     if role_value in {"agent", "sub_agent"}:
         from framework.agents.access import agent_is_accessible
         from framework.context.tool_context import get_auth_principal
 
+        if not executable.config.available:
+            return False
         if not agent_is_accessible(resource_name, get_auth_principal()):
             return False
     resource_type = role_value if role_value in {"agent", "sub_agent", "tool"} else None

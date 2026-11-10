@@ -1,4 +1,4 @@
-"""Cross-cutting listing endpoints: agents, agent stats, and available LLM models.
+"""Cross-cutting listing endpoints: product features and available LLM models.
 
 Mounted under ``/api/v1`` alongside every other customer-facing router so
 clients can rely on a single consistent version prefix. Health probes
@@ -9,19 +9,12 @@ follow the versioning scheme.
 
 from __future__ import annotations
 
-from typing import Annotated, Literal
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
-from app.endpoints.principal_guards import require_tenant_admin_principal
-from app.endpoints.shared import get_agent_registry
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
-from framework.agents.access import agent_is_accessible, can_access_admin_agents
-from framework.execution.scoped_runtime import (
-    executable_is_enabled_by_runtime_decisions,
-    merge_runtime_effective_model_policy,
-    runtime_resource_decisions,
-)
+from framework.execution.scoped_runtime import merge_runtime_effective_model_policy
 from framework.goals.feature_policy import is_goal_feature_enabled
 from framework.llm.helper_models import AgentFlowLLMHelper
 from framework.llm.model_registry import (
@@ -43,7 +36,6 @@ from framework.llm.provider_model_access import (
     resolve_provider_model_access,
 )
 from framework.logging.enhanced_logger import get_logger
-from framework.services.agent_catalog_service import list_agent_catalog
 from framework.services.bedrock_llm import BEDROCK_PROVIDER_ID, BedrockModelDiscoveryError
 from framework.services.tenant_llm_service import (
     TenantLLMService,
@@ -68,57 +60,6 @@ async def get_product_features(current_user: AuthenticatedPrincipal = Depends(ge
             "enabled": is_goal_feature_enabled(current_user.tenant_name),
         }
     }
-
-
-@router.get(
-    "/agents/stats",
-    summary="Get Agent Registry Statistics",
-)
-async def get_agent_stats(current_user: AuthenticatedPrincipal = Depends(get_current_user)) -> dict:
-    registry = get_agent_registry()
-    agent_configs = [
-        config for config in await registry.list_active_agents() if agent_is_accessible(config.name, current_user)
-    ]
-    return {
-        "total_agents": (
-            await registry.get_agent_count() if can_access_admin_agents(current_user) else len(agent_configs)
-        ),
-        "active_agents": len(agent_configs),
-        "agent_names": [config.name for config in agent_configs],
-        "cache_stats": registry.get_cache_stats(),
-        "source": "database",
-    }
-
-
-@router.get(
-    "/agents",
-    summary="List All Agents",
-    dependencies=[Depends(get_current_user)],
-)
-async def list_agents(
-    current_user: AuthenticatedPrincipal = Depends(get_current_user),
-    include_scope_disabled: Annotated[
-        bool, Query(description="Include scope-disabled agents for tenant-admin inspection")
-    ] = False,
-) -> list[dict]:
-    if include_scope_disabled:
-        await require_tenant_admin_principal(
-            current_user, detail="Tenant admin permission required to inspect scope-disabled agents."
-        )
-    resource_decisions = runtime_resource_decisions(current_user)
-    registry = get_agent_registry()
-    response_agents: list[dict] = []
-    for agent, agent_dict in await list_agent_catalog(registry):
-        if not agent_is_accessible(agent.name, current_user):
-            continue
-        if not include_scope_disabled and not executable_is_enabled_by_runtime_decisions(
-            resource_decisions, executable=agent, resource_name=agent.name
-        ):
-            continue
-        response_agents.append(agent_dict)
-
-    logger.info(f"Returning {len(response_agents)} agents via /agents endpoint")
-    return response_agents
 
 
 def _model_info_dict(

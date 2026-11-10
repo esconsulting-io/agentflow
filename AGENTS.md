@@ -137,8 +137,15 @@ Folder name is the canonical identifier. Numeric prefixes on prompt folders (`10
 
 **External content**: set `AGENTFLOW_BASE_CONTENT_PATHS=/path/to/base_content` for installation base content. A configured `AgentFlowExtension` owns its additive `content_root`; each root may contain `prompts/`, `skills/`, `artifacts/`, `knowledge_bases/`, `mentions/`, and `entity_resolvers/` subdirectories (`context/resolvers/` is also accepted for resolver modules). For named content (prompts, skills, artifacts, KB templates, mention definitions), base content loads before framework built-ins and can replace generic defaults by using the same names. Bundled content packs under `content_packs/` then load their prompt blocks, mention definitions, and entity resolvers generically unless `AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED=false`. Extension content loads last; entries whose names collide with base/framework/pack content are skipped with a WARN log (first-wins). Entity resolvers are imported for decorator side effects and duplicate resolver systems remain invalid.
 
-**Prompt block APIs**: tenant-admin CRUD/preview/cache invalidation lives under `/api/v1/prompt-blocks/*`; runtime
-block introspection/build/preload lives under `/api/v1/agent/{id}/context/*`.
+**Prompt block APIs**: tenant-admin CRUD/preview/cache invalidation lives under `/api/v1/prompt-blocks/*`; an
+agent's Prompt Builder state, composition and previews live under `/api/v1/agents/{agent_id}/prompts/*`.
+
+**Agent APIs**: `/api/v1/agents` holds every agent, root and sub-agent (`GET`, `POST`, `GET/PATCH/DELETE
+/agents/{agent_id}`), with the configuration in the detail model. `GET /agents/new-agent-template`
+(`framework/agents/new_agent_template.py`) is what `POST /agents` applies to each omitted per-type id list and the one
+source of every catalog's `default_for_new_agent`. Sub-agent links are `GET /agents/{agent_id}/sub-agents` and
+`PUT/DELETE /agents/{agent_id}/sub-agents/{sub_agent_id}`. `agents.available` is the workspace switch: an unavailable
+agent is not chatted with, run, delegated to, or assignable as a sub-agent; MainAgent is always available.
 
 **Company context**: `prompts/dynamic/company_context/PROMPT.py` is a configurable, session-cached block (in MainAgent's default composition through its `agents=` target; user-created agents can add it) that injects HTML-escaped brand settings company name, website, and overview as `<company_context>`. Rich brand details stay in the managed `brand` skill and are loaded on demand with `load_skill("brand")`; the skill does not repeat the name, website, or overview.
 
@@ -148,7 +155,7 @@ block introspection/build/preload lives under `/api/v1/agent/{id}/context/*`.
 
 **Runtime skill loading**: `tools/internal/load_skill.py` is globally registered, but it requires an agent execution context and only reads skills assigned to that agent via the DB catalog, using the exact skill names exposed in `<available_skills>` and preventing cross-agent skill probing through unassigned names or IDs.
 
-**Inspect an agent's full catalog**: `uv run python scripts/inspect_agent.py MainAgent` or `GET /api/v1/agents/MainAgent/manifest`.
+**Inspect an agent's full catalog**: `uv run python scripts/inspect_agent.py MainAgent` or `GET /api/v1/agents/{agent_id}/manifest`.
 
 ## Common Commands
 ```bash
@@ -178,7 +185,7 @@ make db-shell     # psql shell
 | `main.py` | Entry point (thin shim, imports from `app/asgi.py`) |
 | `app/asgi.py` | Actual FastAPI app: CORS, middleware, router mounting |
 | `app/endpoints/prompt_blocks.py` | Tenant-admin prompt block CRUD, preview, and cache invalidation |
-| `app/endpoints/context_blocks.py` | Runtime context block listing, build, and preload |
+| `app/endpoints/agents.py` | Agent collection, detail/update/delete, new-agent template, sub-agent links |
 | `app/endpoints/brand_profile.py` | Tenant brand profile CRUD/regeneration that renders the managed `brand` skill |
 | `app/endpoints/tenant_settings.py` | Tenant-level brand asset URLs consumed by the brand skill and KB templates |
 | `app/endpoints/document_viewer.py` | Canonical document viewer for KB documents and uploaded attachments |

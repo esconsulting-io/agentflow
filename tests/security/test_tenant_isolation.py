@@ -809,7 +809,7 @@ class TestPromptConfigIsolation:
         )
 
         client_b = await asgi_client_as(tenant_b, user_id="user-b")
-        resp = await client_b.get(f"/api/v1/agent/{agent_id}/prompts/config")
+        resp = await client_b.get(f"/api/v1/agents/{agent_id}/prompts/config")
         assert resp.status_code == 200, resp.text
         payload = resp.json()
         assert (payload.get("custom_instructions") or "") != marker, (
@@ -845,15 +845,15 @@ class TestPromptConfigIsolation:
 
         monkeypatch.setattr("framework.agents.agent_factory.AgentFactory.create_from_db", forbidden_runtime)
         client_b = await asgi_client_as(tenant_b, user_id="user-b")
-        blocks_resp = await client_b.get(f"/api/v1/agent/{agent_id}/prompts/blocks")
+        blocks_resp = await client_b.get(f"/api/v1/agents/{agent_id}/prompts/blocks")
         assert blocks_resp.status_code == 200, (
             f"Tenant B blocks GET returned {blocks_resp.status_code}; the PUT probe needs the live "
             f"catalog revision to exercise an authorized write. body={blocks_resp.text!r}"
         )
-        config_resp = await client_b.get(f"/api/v1/agent/{agent_id}/prompts/config")
+        config_resp = await client_b.get(f"/api/v1/agents/{agent_id}/prompts/config")
         assert config_resp.status_code == 200, config_resp.text
         resp = await client_b.put(
-            f"/api/v1/agent/{agent_id}/prompts/config",
+            f"/api/v1/agents/{agent_id}/prompts/config",
             json={
                 "block_ids": [],
                 "expected_revision": config_resp.json()["revision"],
@@ -866,7 +866,7 @@ class TestPromptConfigIsolation:
         )
 
         assert resp.json()["revision"] == config_resp.json()["revision"] + 1
-        saved_b = await client_b.get(f"/api/v1/agent/{agent_id}/prompts/config")
+        saved_b = await client_b.get(f"/api/v1/agents/{agent_id}/prompts/config")
         assert saved_b.status_code == 200, saved_b.text
         assert saved_b.json()["revision"] == resp.json()["revision"]
         assert saved_b.json()["block_ids"] == []
@@ -910,10 +910,10 @@ class TestPromptConfigIsolation:
         )
 
         client_b = await asgi_client_as(tenant_b, user_id="user-b")
-        config_resp = await client_b.get(f"/api/v1/agent/{agent_id}/prompts/config")
+        config_resp = await client_b.get(f"/api/v1/agents/{agent_id}/prompts/config")
         assert config_resp.status_code == 200, config_resp.text
         resp = await client_b.delete(
-            f"/api/v1/agent/{agent_id}/prompts/config",
+            f"/api/v1/agents/{agent_id}/prompts/config",
             params={"expected_revision": config_resp.json()["revision"]},
         )
         assert resp.status_code < 500, f"Tenant B DELETE returned 5xx ({resp.status_code}) body={resp.text!r}"

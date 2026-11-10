@@ -3,7 +3,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.endpoints import meta
+from app.endpoints import agents
 
 pytestmark = pytest.mark.unit
 
@@ -28,17 +28,25 @@ async def test_tenant_only_catalog_and_execution_need_no_scope_provider(monkeypa
         name="MainAgent",
         label="Main Agent",
         role=ExecutionType.AGENT,
+        config=SimpleNamespace(available=True),
         to_dict=lambda: {"name": "MainAgent"},
     )
     agent.with_runtime_tool_catalog = AsyncMock(return_value=agent)
-    monkeypatch.setattr(meta, "get_agent_registry", lambda: object())
+    monkeypatch.setattr(agents, "get_agent_registry", lambda: object())
     monkeypatch.setattr(
-        meta, "list_agent_catalog", AsyncMock(return_value=[(agent, {"id": agent_id, "name": "MainAgent"})])
+        agents,
+        "list_agent_catalog",
+        AsyncMock(return_value=[(agent, {"id": agent_id, "name": "MainAgent", "parent_ids": []})]),
     )
+
+    async def listed(current_user, *, include_unavailable=False):
+        catalog, _parents = await agents._catalog(current_user, include_unavailable=include_unavailable)
+        return list(catalog)
+
     monkeypatch.setattr(execution, "get_agent_by_id", AsyncMock(return_value=agent))
     monkeypatch.setattr(execution, "_load_user_settings", AsyncMock(return_value={}))
     monkeypatch.setattr(execution, "_resolve_request_tool_context_admin", AsyncMock(return_value=False))
-    assert [item["id"] for item in await meta.list_agents(current_user=principal)] == [agent_id]
+    assert await listed(principal) == [agent_id]
     _settings, admitted = await execution._init_authenticated_request(
         current_user=principal,
         credentials=None,
@@ -72,10 +80,8 @@ async def test_tenant_only_catalog_and_execution_need_no_scope_provider(monkeypa
             },
         }
     )
-    assert await meta.list_agents(current_user=scoped) == []
-    assert [item["id"] for item in await meta.list_agents(current_user=scoped, include_scope_disabled=True)] == [
-        agent_id
-    ]
+    assert await listed(scoped) == []
+    assert await listed(scoped, include_unavailable=True) == [agent_id]
     from fastapi import HTTPException
 
     with pytest.raises(HTTPException) as denied:

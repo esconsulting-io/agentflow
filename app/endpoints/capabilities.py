@@ -21,7 +21,7 @@ from framework.services.access_control_service import require_conversation_acces
 from framework.utils.event_collection import get_end_event_result, visible_text_delta
 
 router = APIRouter(
-    prefix="/agent",
+    prefix="/agents",
     tags=["agent-capabilities"],
 )
 
@@ -100,15 +100,17 @@ async def _load_capability_history(
         return []
 
 
-@router.post("/{id}/capability/reflect")
+@router.post("/{agent_id}/reflect")
 async def call_reflection_capability(
     request: ReflectionCapabilityRequest,
-    id: str = Path(..., description="The agent ID"),
+    id: str = Path(..., alias="agent_id", description="The agent id"),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ):
     """Call the reflection capability of an agent."""
     agent = await get_agent_by_id(id)
+    if not agent.config.available:
+        raise HTTPException(status_code=409, detail=f"Agent '{agent.name}' is not available in this workspace.")
     await _bind_capability_context(agent=agent, current_user=current_user, credentials=credentials)
     conversation_history = await _load_capability_history(
         conversation_id=request.conversation_id,

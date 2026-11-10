@@ -438,7 +438,7 @@ async def start_root(
         "durable_cancellation": True,
         "durable_cancellation_scope_id": prepared.json()["scope_id"],
     }
-    response = await client.post(f"/api/v1/agent/{harness.agent_ids[agent]}/chat", json=body)
+    response = await client.post(f"/api/v1/agents/{harness.agent_ids[agent]}/chat", json=body)
     assert response.status_code == 200, response.text
     return prepared.json(), body, response.json()
 
@@ -559,7 +559,7 @@ async def test_actual_native_wait_is_inert_then_resumes_the_same_job_without_res
         assert wrong_scope.status_code == 200
         rejected_message_id = f"up_{uuid4().hex[:12]}"
         rejected = await client.post(
-            f"/api/v1/agent/{harness.agent_ids['MainAgent']}/chat",
+            f"/api/v1/agents/{harness.agent_ids['MainAgent']}/chat",
             json={
                 **body,
                 "message_id": rejected_message_id,
@@ -607,7 +607,7 @@ async def test_actual_native_wait_is_inert_then_resumes_the_same_job_without_res
                 )
                 assert denied.status_code == 404, denied.text
                 denied = await other.post(
-                    f"/api/v1/agent/{harness.agent_ids['MainAgent']}/chat",
+                    f"/api/v1/agents/{harness.agent_ids['MainAgent']}/chat",
                     json={**body, "message_id": f"up_{uuid4().hex[:12]}"},
                 )
                 assert denied.status_code == 404, denied.text
@@ -947,7 +947,7 @@ async def test_retained_stop_drains_the_actual_producer_and_its_descendants_with
             assert retry_scope.status_code == 200, retry_scope.text
             independent = asyncio.create_task(
                 client.post(
-                    f"/api/v1/agent/{harness.agent_ids['MainAgent']}/chat",
+                    f"/api/v1/agents/{harness.agent_ids['MainAgent']}/chat",
                     json={
                         **body,
                         "retry_failed_turn": True,

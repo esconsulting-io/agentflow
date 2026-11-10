@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from app.endpoints import subagents
+from app.endpoints import agents
 from config.settings import MAIN_AGENT_NAME
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.sub_agent import SubAgent
@@ -240,7 +240,7 @@ async def test_user_created_sub_agent_metadata_approval_is_reported_and_enforced
     else:
         assert effective is None
 
-    assert subagents._requires_delegation_approval(db.agents["child"]) is require_approval
+    assert agents._requires_delegation_approval(db.agents["child"]) is require_approval
 
 
 @pytest.mark.parametrize(
@@ -295,7 +295,7 @@ async def test_system_sub_agent_approval_override_is_reported_and_enforced(
         else:
             assert effective is None
 
-        assert subagents._requires_delegation_approval(db.agents["child"]) is expected
+        assert agents._requires_delegation_approval(db.agents["child"]) is expected
     finally:
         AgentFactory.clear_registrations()
         for name, implementation in original_implementations.items():

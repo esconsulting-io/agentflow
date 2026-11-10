@@ -161,6 +161,7 @@ def test_agent_mapping_preserves_exact_user_owned_configuration(model: str, resp
         created_at=None,
         updated_at=None,
         is_active=True,
+        available=True,
     )
 
     config = agent_model_to_config(row)

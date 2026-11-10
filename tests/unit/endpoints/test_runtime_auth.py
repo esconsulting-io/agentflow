@@ -60,7 +60,7 @@ async def test_signed_customer_session_cannot_discover_or_execute_admin_only_age
 
     from agents.artifact_author_agent import ArtifactAuthorAgent
     from agents.main_agent import MainAgent
-    from app.endpoints import execution, meta, shared
+    from app.endpoints import agents, execution, shared
 
     main = MainAgent()
     author = ArtifactAuthorAgent()
@@ -69,14 +69,14 @@ async def test_signed_customer_session_cannot_discover_or_execute_admin_only_age
     assert main_id is not None and author_id is not None
     execute = Mock(side_effect=AssertionError("Denied authoring must never execute"))
     monkeypatch.setattr(author, "run", execute)
-    monkeypatch.setattr(meta, "get_agent_registry", lambda: object())
+    monkeypatch.setattr(agents, "get_agent_registry", lambda: object())
     monkeypatch.setattr(
-        meta,
+        agents,
         "list_agent_catalog",
         AsyncMock(
             return_value=[
-                (main, {"id": main_id, "name": main.name}),
-                (author, {"id": author_id, "name": author.name}),
+                (main, {"id": main_id, "name": main.name, "parent_ids": []}),
+                (author, {"id": author_id, "name": author.name, "parent_ids": []}),
             ]
         ),
     )
@@ -90,7 +90,7 @@ async def test_signed_customer_session_cannot_discover_or_execute_admin_only_age
     monkeypatch.setattr(execution, "_load_user_settings", AsyncMock(return_value={}))
     monkeypatch.setattr(execution, "_resolve_request_tool_context_admin", AsyncMock(return_value=False))
     app = _test_app(_FakeEffectiveConfigService(), configured_runtime.snapshot_service)
-    app.include_router(meta.router, prefix="/api/v1")
+    _mount_agent_catalog(app)
     app.include_router(execution.router, prefix="/api/v1")
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         exchanged = await client.post("/api/v1/auth/runtime/exchange", json={"token": "external-runtime-token"})
@@ -100,7 +100,7 @@ async def test_signed_customer_session_cannot_discover_or_execute_admin_only_age
         assert catalog.status_code == 200
         assert catalog.json() == [{"id": main_id, "name": main.name}]
         denied = await client.post(
-            f"/api/v1/agent/{author_id}/chat",
+            f"/api/v1/agents/{author_id}/chat",
             headers=headers,
             json={
                 "message": "Create a tool",
@@ -413,6 +413,22 @@ def configured_runtime(monkeypatch: pytest.MonkeyPatch, registry_snapshot):
     monkeypatch.setattr(runtime_sessions, "_persist_runtime_snapshot", snapshot_service.persist)
     monkeypatch.setattr(auth0_middleware, "_load_runtime_snapshot", snapshot_service.load)
     return auth_provider
+
+
+def _mount_agent_catalog(app: FastAPI) -> None:
+    """The agent listing's catalog read and authorization, without the full summary projection."""
+    from app.api_errors import ApiError, api_error_handler
+    from app.endpoints import agents
+
+    app.add_exception_handler(ApiError, api_error_handler)
+
+    @app.get("/api/v1/agents")
+    async def list_agents(
+        include_unavailable: bool = False, current_user: AuthenticatedPrincipal = Depends(get_current_principal)
+    ):
+        await agents._require_reader(current_user, include_unavailable)
+        catalog, _parents = await agents._catalog(current_user, include_unavailable=include_unavailable)
+        return [payload for _entry, payload in catalog.values()]
 
 
 def _test_app(
@@ -1642,7 +1658,7 @@ async def test_inherited_agent_policy_reaches_runtime_catalog_and_direct_chat(
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
-    from app.endpoints import direct_runs, execution, meta
+    from app.endpoints import agents, direct_runs, execution
     from framework.models.enums import ExecutionType
     from framework.services.scoped_config_effective_service import ScopedConfigEffectiveService
 
@@ -1731,23 +1747,28 @@ async def test_inherited_agent_policy_reaches_runtime_catalog_and_direct_chat(
         name="GymStudioReport",
         label="Gym Studio Report",
         role=ExecutionType.SUB_AGENT,
+        config=SimpleNamespace(available=True),
         to_dict=lambda: {"name": "GymStudioReport", "role": "sub_agent"},
     )
     agent.with_runtime_tool_catalog = AsyncMock(return_value=agent)
     registry = object()
-    monkeypatch.setattr(meta, "get_agent_registry", lambda: registry)
+    monkeypatch.setattr(agents, "get_agent_registry", lambda: registry)
     monkeypatch.setattr(
-        meta, "list_agent_catalog", AsyncMock(return_value=[(agent, {"id": agent_id, **agent.to_dict()})])
+        agents,
+        "list_agent_catalog",
+        AsyncMock(return_value=[(agent, {"id": agent_id, **agent.to_dict(), "parent_ids": []})]),
     )
     parent_id = "b5f1b616-12ec-4f92-9b06-03e83a0f3a41"
-    parent = SimpleNamespace(_db_agent_id=parent_id, name="ParentAgent", role=ExecutionType.AGENT)
+    parent = SimpleNamespace(
+        _db_agent_id=parent_id, name="ParentAgent", role=ExecutionType.AGENT, config=SimpleNamespace(available=True)
+    )
     parent.with_runtime_tool_catalog = AsyncMock(return_value=parent)
     load_agent = AsyncMock(side_effect=lambda target_id: parent if target_id == parent_id else agent)
     monkeypatch.setattr(execution, "get_agent_by_id", load_agent)
     monkeypatch.setattr(execution, "_load_user_settings", AsyncMock(return_value={}))
     monkeypatch.setattr(execution, "_resolve_request_tool_context_admin", AsyncMock(return_value=False))
     app = _test_app(_FakeEffectiveConfigService())
-    app.include_router(meta.router, prefix="/api/v1")
+    _mount_agent_catalog(app)
     app.include_router(execution.router, prefix="/api/v1")
     monkeypatch.setattr(direct_runs, "get_agent_by_id", load_agent)
     monkeypatch.setattr(direct_runs, "require_sub_agent", AsyncMock(return_value=agent))
@@ -1784,6 +1805,7 @@ async def test_inherited_agent_policy_reaches_runtime_catalog_and_direct_chat(
         target.id = agent_id
         target.name = agent.name
         target.role = ExecutionType.SUB_AGENT
+        target.config = SimpleNamespace(available=True)
         manager = ToolManager("MainAgent")
         manager.register_tool(target)
         executor = ToolExecutor(tool_manager=manager, memory_manager=SimpleNamespace(), agent_name="MainAgent")
@@ -1803,10 +1825,10 @@ async def test_inherited_agent_policy_reaches_runtime_catalog_and_direct_chat(
         assert delegated_result.status_code == (200 if allowed else 403), delegated_result.text
         if not allowed:
             for route in (
-                f"agent/{agent_id}/chat",
-                f"agent/{agent_id}/prewarm",
-                f"agent/{agent_id}/tools/tool/run",
-                f"agent/{agent_id}/subagents/{agent_id}/run",
+                f"agents/{agent_id}/chat",
+                f"agents/{agent_id}/prewarm",
+                f"agents/{agent_id}/tools/tool/run",
+                f"agents/{agent_id}/sub-agents/{agent_id}/run",
             ):
                 denied = await client.post(
                     f"/api/v1/{route}",
@@ -1818,7 +1840,7 @@ async def test_inherited_agent_policy_reaches_runtime_catalog_and_direct_chat(
                 assert denied.status_code == 404, (route, denied.text)
                 assert denied.json() == {"detail": f"Agent with ID '{agent_id}' not found"}
             denied_child = await client.post(
-                f"/api/v1/agent/{parent_id}/subagents/{agent_id}/run",
+                f"/api/v1/agents/{parent_id}/sub-agents/{agent_id}/run",
                 json={"message": "test", "message_id": str(uuid.uuid4()), "stream": False},
                 headers=headers,
             )
@@ -1826,7 +1848,7 @@ async def test_inherited_agent_policy_reaches_runtime_catalog_and_direct_chat(
             assert denied_child.json() == {"detail": f"Sub-agent '{agent_id}' not found"}
             acquire.assert_not_awaited()
             resolve_conversation.assert_not_awaited()
-        bypass = await client.get("/api/v1/agents?include_scope_disabled=true", headers=headers)
+        bypass = await client.get("/api/v1/agents?include_unavailable=true", headers=headers)
         assert bypass.status_code == 403
     execute.assert_not_called()
     assert catalog.status_code == 200, catalog.text

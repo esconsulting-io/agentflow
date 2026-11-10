@@ -70,11 +70,9 @@ from framework.database.connection import get_current_tenant
 from framework.execution.runtime_context import AgentInvocationMode
 from framework.knowledge.retrieval_mode import RetrievalMode
 from framework.llm.model_registry import (
-    JsonSchemaModelId,
     ReasoningConfig,
     ReasoningEffortValue,
     SupportedModelId,
-    validate_llm_config_update,
     validate_model_response_format,
 )
 from framework.llm.response_formats import ResponseFormat, validate_response_format
@@ -85,11 +83,6 @@ from framework.memory.recall import (
     build_archival_recall_items,
     build_archival_recall_metadata,
 )
-from framework.models.agent_models import (
-    AGENT_TOOL_COUNT_DESCRIPTION,
-    ReflectionAttemptCount,
-    ReflectionCriteria,
-)
 from framework.models.inline_prompt_block import (
     PROMPT_BLOCK_BODY_MAX_CHARS,
     PROMPT_BLOCK_NAME_MAX_CHARS,
@@ -97,11 +90,6 @@ from framework.models.inline_prompt_block import (
 )
 from framework.models.kb_retrieval_options import KBRetrievalOptions
 from framework.models.memory_policy import MemoryPolicy
-from framework.models.prompt_chips import (
-    PROMPT_CHIP_MAX_ITEMS,
-    PromptChip,
-    PromptChipSource,
-)
 from framework.personalization import validate_style, validate_timezone, validate_verbosity, validate_voice
 from framework.prompts.block_registry import (
     invalidate_tenant_prompt_block_cache,
@@ -1491,145 +1479,6 @@ class IntegrationDependencyRequest(BaseModel):
     mode: Literal["required", "optional", "runtime_only"]
 
 
-class AgentConfigResponse(BaseModel):
-    """Response model for agent configuration."""
-
-    name: str
-    description: str | None
-    icon: str | None
-    icon_color: str | None = None
-    llm_config: dict[str, Any]
-    memory_policy: MemoryPolicy
-    retrieval_mode: RetrievalMode = "both"
-    additional_context: dict[str, Any] | None
-    max_turns: int
-    voice: str
-    style: str
-    verbosity: str
-    prompt_chips: list[PromptChip]
-    prompt_chips_source: PromptChipSource
-    default_prompt_chips: list[PromptChip]
-    kb_retrieval_options: KBRetrievalOptions = Field(default_factory=KBRetrievalOptions)
-    enable_reflection: bool
-    max_reflection_attempts: int
-    # Stored value: null for an inheriting agent, a concrete id when pinned.
-    reflection_model: JsonSchemaModelId | None
-    reflection_criteria: str | None = None
-    tenant_configurable_llm: bool
-    tool_ids: list[str]
-    kb_ids: list[str]
-    skill_ids: list[str]
-    artifact_ids: list[str]
-    guardrail_ids: list[str]
-    tool_count: int = Field(description=AGENT_TOOL_COUNT_DESCRIPTION)
-    sub_agent_count: int
-
-
-class AgentConfigUpdate(BaseModel):
-    """Request model for updating agent configuration."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    description: str | SkipJsonSchema[None] = None
-    icon: str | SkipJsonSchema[None] = None
-    icon_type: str | SkipJsonSchema[None] = None
-    icon_color: str | SkipJsonSchema[None] = None
-    llm_config: dict[str, Any] | SkipJsonSchema[None] = None
-    memory_policy: MemoryPolicy | SkipJsonSchema[None] = None
-    retrieval_mode: RetrievalMode | SkipJsonSchema[None] = None
-    additional_context: dict[str, Any] | SkipJsonSchema[None] = None
-    max_turns: int | SkipJsonSchema[None] = None
-    voice: str | SkipJsonSchema[None] = None
-    style: str | SkipJsonSchema[None] = None
-    verbosity: str | SkipJsonSchema[None] = None
-    prompt_chips: list[PromptChip] | None = Field(default=None, max_length=PROMPT_CHIP_MAX_ITEMS)
-    kb_retrieval_options: KBRetrievalOptions | SkipJsonSchema[None] = None
-    enable_reflection: bool | SkipJsonSchema[None] = None
-    max_reflection_attempts: ReflectionAttemptCount | SkipJsonSchema[None] = None
-    # Null is a MEANINGFUL update: switch the agent to inherit the tenant/global
-    # judge. Exempted from the null-guard below.
-    reflection_model: JsonSchemaModelId | None = None
-    reflection_criteria: ReflectionCriteria | SkipJsonSchema[None] = None
-    tool_ids: list[str] | SkipJsonSchema[None] = None
-    kb_ids: list[str] | SkipJsonSchema[None] = None
-    skill_ids: list[str] | SkipJsonSchema[None] = None
-    artifact_ids: list[str] | SkipJsonSchema[None] = None
-    guardrail_ids: list[str] | SkipJsonSchema[None] = None
-    tool_approval_overrides: dict[str, StrictBool] | SkipJsonSchema[None] = None
-
-    @model_validator(mode="after")
-    def reject_ambiguous_null_updates(self) -> Self:
-        """Keep omission distinct from the explicit reset operations.
-
-        ``reflection_model`` is exempt: null is a real value (switch to inherit
-        the tenant/global judge), not "leave unchanged". ``reflection_criteria``
-        is exempt too: null clears the rubric addendum.
-        """
-        nullable_fields = {
-            "prompt_chips",
-            "reflection_model",
-            "reflection_criteria",
-        }
-        invalid_fields = sorted(
-            field_name for field_name in self.model_fields_set - nullable_fields if getattr(self, field_name) is None
-        )
-        if invalid_fields:
-            raise ValueError(
-                f"Fields cannot be null; omit them to preserve existing values: {', '.join(invalid_fields)}"
-            )
-        return self
-
-    @field_validator("tool_ids")
-    @classmethod
-    def validate_tool_ids(cls, value: list[str] | None, info: ValidationInfo) -> list[str] | None:
-        return cls.validate_resource_ids(
-            value,
-            info,
-            max_items=AGENT_REQUEST_SELECTED_TOOLS_MAX_ITEMS,
-        )
-
-    @field_validator("kb_ids", "skill_ids", "artifact_ids")
-    @classmethod
-    def validate_resource_ids(
-        cls,
-        value: list[str] | None,
-        info: ValidationInfo,
-        *,
-        max_items: int = REQUEST_ID_LIST_MAX_ITEMS,
-    ) -> list[str] | None:
-        if value is None:
-            raise ValueError(f"'{info.field_name}' cannot be null; omit it or send a list")
-        max_items = (
-            AGENT_REQUEST_SELECTED_TOOLS_MAX_ITEMS if info.field_name == "tool_ids" else REQUEST_ID_LIST_MAX_ITEMS
-        )
-        return validate_resource_uuid_ids(value, info.field_name, max_items=max_items)
-
-    @field_validator("guardrail_ids")
-    @classmethod
-    def validate_guardrail_ids(cls, value: list[str] | None, info: ValidationInfo) -> list[str] | None:
-        return _validate_optional_id_list(value, info.field_name)
-
-    @field_validator("voice")
-    @classmethod
-    def validate_voice_setting(cls, value: str | None) -> str | None:
-        return validate_voice(value) if value is not None else None
-
-    @field_validator("style")
-    @classmethod
-    def validate_style_setting(cls, value: str | None) -> str | None:
-        return validate_style(value) if value is not None else None
-
-    @field_validator("verbosity")
-    @classmethod
-    def validate_verbosity_setting(cls, value: str | None) -> str | None:
-        return validate_verbosity(value) if value is not None else None
-
-    @field_validator("llm_config")
-    @classmethod
-    def validate_llm_config_setting(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
-        return validate_llm_config_update(value) if value is not None else None
-
-
 # =============================================================================
 # PROMPT CONFIGURATION MODELS
 # =============================================================================
@@ -2214,15 +2063,6 @@ async def require_sub_agent(agent: Agent, subagent_id: str) -> SubAgent:
             detail=f"Sub-agent '{subagent_id}' not found",
         )
     return cast(SubAgent, sub_agent)
-
-
-def config_to_dict(config_obj: object) -> dict:
-    """Convert a config object to a plain dict, handling both dict and object types."""
-    if isinstance(config_obj, dict):
-        return config_obj
-    if hasattr(config_obj, "__dict__"):
-        return {k: v for k, v in config_obj.__dict__.items() if not k.startswith("_")}
-    return {}
 
 
 async def _agent_text_response_payload(conversation_id: str, root_call_id: str | None) -> dict[str, Any]:

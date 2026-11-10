@@ -496,7 +496,7 @@ async def test_promotion_creates_the_validated_agent_or_returns_an_actionable_co
     )
     create = AsyncMock(return_value=SimpleNamespace(id="new-agent", name="Winner", description="Reviewed improvement"))
     create.side_effect = creation_error
-    monkeypatch.setattr(lab.SubAgentService, "create_sub_agent", create)
+    monkeypatch.setattr(lab.SubAgentService, "create_agent", create)
     principal = authenticated_principal_fixture(user_id=canonical_test_user_id("lab-owner"), tenant_name="lab-tenant")
     monkeypatch.setattr(lab, "bind_knowledge_base_scope_authority", AsyncMock())
     monkeypatch.setattr(

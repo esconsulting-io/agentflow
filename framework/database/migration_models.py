@@ -33,7 +33,12 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import declarative_base, deferred, relationship as orm_relationship
 from sqlalchemy.sql import func
 
-from config.settings import DEFAULT_AGENT_LLM_CONFIG, DEFAULT_MAX_REFLECTION_ATTEMPTS, DEFAULT_MAX_TURNS
+from config.settings import (
+    DEFAULT_AGENT_LLM_CONFIG,
+    DEFAULT_MAX_REFLECTION_ATTEMPTS,
+    DEFAULT_MAX_TURNS,
+    MAIN_AGENT_NAME,
+)
 from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
     VISIBILITY_SUPPRESSING_FLAGS,
@@ -287,6 +292,7 @@ class Agent(Base):
     created_at = Column(DateTime, default=func.now(), nullable=False)
     updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
     is_active = Column(Boolean, default=True, nullable=False)
+    available = Column(Boolean, nullable=False, default=True, server_default=sa.true())
 
     # Relationships
     conversations = orm_relationship("Conversation", back_populates="agent", passive_deletes=True)
@@ -294,6 +300,7 @@ class Agent(Base):
     # Indexes
     __table_args__ = (
         CheckConstraint("retrieval_mode IN ('automatic', 'tool_calls', 'both')", name="ck_agents_retrieval_mode"),
+        CheckConstraint(f"available OR name <> '{MAIN_AGENT_NAME}'", name="ck_agents_main_agent_available"),
         Index("idx_agents_name", "name"),
         Index("idx_agents_is_active", "is_active"),
         Index("idx_agents_created_at", "created_at"),

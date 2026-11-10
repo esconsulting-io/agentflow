@@ -259,7 +259,7 @@ from framework.utils.sse import (
 
 # Create router with authentication required for all routes
 router = APIRouter(
-    prefix="/agent",
+    prefix="",
     tags=["agent-execution"],
 )
 
@@ -361,6 +361,8 @@ async def _load_authenticated_agent(
             "auth_admin_resolution", _resolve_request_tool_context_admin(current_user), timings_ms
         ),
     )
+    if not agent.config.available:
+        raise HTTPException(status_code=409, detail=f"Agent '{agent.name}' is not available in this workspace.")
     if not executable_is_enabled_by_runtime_decisions(
         runtime_resource_decisions(current_user), executable=agent, resource_name=agent.name
     ):
@@ -2947,11 +2949,11 @@ async def _execute_prepared_run(
 # =============================================================================
 
 
-@router.post("/{id}/chat")
+@router.post("/agents/{agent_id}/chat")
 async def chat_with_agent(
     request: BaseAgentRequest,
     http_request: StarletteRequest = None,  # type: ignore[assignment]
-    id: str = Path(..., description="The agent ID"),
+    id: str = Path(..., alias="agent_id", description="The agent id"),
     current_user: AuthenticatedPrincipal = Security(
         get_current_principal,
         scopes=[MACHINE_AGENT_CHAT_SCOPE],
@@ -3030,10 +3032,10 @@ async def _build_prewarm_request_context(
     return request_context
 
 
-@router.post("/{id}/prewarm", status_code=202)
+@router.post("/agents/{agent_id}/prewarm", status_code=202)
 async def prewarm_agent_cache(
     http_request: StarletteRequest = None,  # type: ignore[assignment]
-    id: str = Path(..., description="The agent ID"),
+    id: str = Path(..., alias="agent_id", description="The agent id"),
     current_user: AuthenticatedPrincipal = Security(
         get_current_principal,
         scopes=[MACHINE_AGENT_CHAT_SCOPE],

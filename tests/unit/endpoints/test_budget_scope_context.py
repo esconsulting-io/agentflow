@@ -466,7 +466,7 @@ async def test_admin_chat_http_passes_selected_budget_to_execution(monkeypatch, 
     app.dependency_overrides[execution.get_current_principal] = _principal
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
         response = await client.post(
-            "/api/v1/agent/agent-1/chat",
+            "/api/v1/agents/agent-1/chat",
             headers={
                 "x-agentflow-scope-provider": "xplor",
                 "x-agentflow-scope-type": scope_type,

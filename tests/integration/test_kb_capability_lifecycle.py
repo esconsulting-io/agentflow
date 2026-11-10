@@ -608,12 +608,8 @@ async def test_partial_and_exact_tool_edits_preserve_kb_capability_lifecycle(
 async def test_resource_update_applies_new_kb_capability_tool_approval(lifecycle_state):
     db, state = lifecycle_state
 
-    await SubAgentService.update_sub_agent(
-        state.agent_id,
-        {
-            "kb_ids": [state.kb_id],
-            "tool_approval_overrides": {state.retrieval_id: True},
-        },
+    await db.update_agent_configuration(
+        state.agent_id, {}, kb_ids=[state.kb_id], tool_approval_overrides={state.retrieval_id: True}
     )
 
     rows = {row.name: row for row in await _assignment_rows(db, state.agent_id)}
@@ -624,15 +620,14 @@ async def test_resource_update_applies_new_kb_capability_tool_approval(lifecycle
         "require_approval": True,
     }
 
-    await SubAgentService.update_sub_agent(state.agent_id, {"kb_ids": []})
+    await db.update_agent_configuration(state.agent_id, {}, kb_ids=[])
     assert await _assignment_rows(db, state.agent_id) == []
 
 
 @pytest.mark.asyncio
 async def test_sub_agent_creation_keeps_kb_capability_tools_system_owned(lifecycle_state):
     db, state = lifecycle_state
-    created = await SubAgentService.create_sub_agent(
-        parent_agent_id=state.agent_id,
+    created = await SubAgentService.create_agent(
         user_id=state.agent_id,
         name=f"KB Capability Child {uuid.uuid4().hex}",
         description="temporary integration-test child agent",
@@ -641,6 +636,7 @@ async def test_sub_agent_creation_keeps_kb_capability_tools_system_owned(lifecyc
         skill_ids=[],
         artifact_ids=[],
         guardrail_ids=[],
+        parent_ids=[state.agent_id],
     )
     try:
         rows = {row.name: row for row in await _assignment_rows(db, created.id)}
@@ -654,8 +650,7 @@ async def test_sub_agent_creation_keeps_kb_capability_tools_system_owned(lifecyc
 @pytest.mark.asyncio
 async def test_sub_agent_creation_applies_kb_capability_tool_approval(lifecycle_state):
     db, state = lifecycle_state
-    created = await SubAgentService.create_sub_agent(
-        parent_agent_id=state.agent_id,
+    created = await SubAgentService.create_agent(
         user_id=state.agent_id,
         name=f"KB Capability Approval Child {uuid.uuid4().hex}",
         description="temporary integration-test child agent",
@@ -665,6 +660,7 @@ async def test_sub_agent_creation_applies_kb_capability_tool_approval(lifecycle_
         artifact_ids=[],
         guardrail_ids=[],
         tool_approval_overrides={state.retrieval_id: True},
+        parent_ids=[state.agent_id],
     )
     try:
         rows = {row.name: row for row in await _assignment_rows(db, created.id)}

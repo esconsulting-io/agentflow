@@ -34,10 +34,10 @@ from framework.utils.kwargs_utils import build_call_id
 from framework.utils.sse import acquire_sse_slot_or_503, create_sse_response, try_acquire_sse_slot
 
 
-@router.post("/{id}/conversations/{conversation_id}/compress")
+@router.post("/agents/{agent_id}/conversations/{conversation_id}/compress")
 async def compress_conversation_history(
     http_request: Request,
-    id: str = Path(..., description="The agent ID"),
+    id: str = Path(..., alias="agent_id", description="The agent id"),
     conversation_id: str = Path(..., description="The conversation ID"),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):

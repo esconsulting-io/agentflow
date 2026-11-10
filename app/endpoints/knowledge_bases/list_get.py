@@ -22,6 +22,7 @@ from app.endpoints.knowledge_bases.helpers import (
 from app.endpoints.knowledge_bases.response_models import KnowledgeBaseDetail, KnowledgeBaseSummary
 from app.endpoints.resource_models import ResourceAgentRef
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from framework.agents.new_agent_template import NEW_AGENT_DEFAULT_KNOWLEDGE_BASE_IDS
 from framework.database.connection import get_database
 from framework.execution.scoped_runtime import runtime_resource_decisions
 from framework.knowledge.processing_status import get_processing_status
@@ -169,7 +170,7 @@ def _catalog_fields(
         "description": row["description"],
         "source": "system" if row["managed_by"] == "system_kb" else "custom",
         "available": bool(row["available"]),
-        "default_for_new_agent": False,
+        "default_for_new_agent": row["id"] in NEW_AGENT_DEFAULT_KNOWLEDGE_BASE_IDS,
         "agents": [ResourceAgentRef(id=agent.id, name=agent.name) for agent in agents],
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],

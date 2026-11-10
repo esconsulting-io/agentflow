@@ -1,22 +1,24 @@
 """Settings reads must not build executable graphs or depend on runtime tool availability."""
 
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
-from fastapi import HTTPException, Request
+from fastapi import Request
 import pytest
 from sqlalchemy import delete, event, text
 
 from app.api_errors import ApiError
 from app.endpoints import (
+    agents,
     artifact_types,
     guardrails as guardrail_endpoints,
     knowledge_bases_catalog,
-    management,
     prompts,
     skills,
 )
 from app.endpoints.agent_assignment_routes import load_assignment_agent
 from framework.agents.agent_factory import AgentFactory
+from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.bootstrap.tenant_bootstrap import _sync_guardrail_catalog
 from framework.database.connection import get_current_tenant, get_database
 from framework.database.migration_models import (
@@ -145,8 +147,14 @@ async def test_settings_reads_are_independent_of_execution_graph(settings_rows, 
         raise AssertionError("A settings read constructed an execution graph")
 
     monkeypatch.setattr(AgentFactory, "create_from_db", forbidden)
-    for module in (prompts, management):
-        monkeypatch.setattr(module, "get_agent_by_id", forbidden)
+    monkeypatch.setattr(prompts, "get_agent_by_id", forbidden)
+    registry = DatabaseBackedRegistry(cache_enabled=False)
+    monkeypatch.setattr(registry, "ensure_tenant_ready", AsyncMock())
+    monkeypatch.setattr(agents, "get_agent_registry", lambda: registry)
+    # The fixture owns its root agent; the catalog's required-root check targets it.
+    from framework.services import agent_catalog_service
+
+    monkeypatch.setattr(agent_catalog_service, "MAIN_AGENT_NAME", f"SettingsRead{ids[0][:8]}0")
     engine = db.engine.sync_engine
     sql, leases = [], []
 
@@ -173,17 +181,12 @@ async def test_settings_reads_are_independent_of_execution_graph(settings_rows, 
             assert engine.pool.checkedout() == 0
             return result
 
-        info = await measure(lambda: management.get_agent_info(id=ids[0], current_user=user), 5, 1)
+        # The agent row on its own lease, then the catalog projection on one more.
+        info = await measure(lambda: agents.get_agent(ids[0], user), 6, 2)
         assert info.id == ids[0] and info.name == f"SettingsRead{ids[0][:8]}0"
         assert info.tool_count == 0 and info.sub_agent_count == size - 1
-        detail = await measure(lambda: management.get_agent_config(id=ids[0], current_user=user), 8, 1)
-        assert detail.name == info.name and detail.sub_agent_count == info.sub_agent_count
-        assert info.retrieval_mode == detail.retrieval_mode == "tool_calls"
-        assert detail.tool_ids == [] and detail.tool_count == 0
-        assert set(detail.kb_ids) == {str(id) for id in resource_ids}
-        assert set(detail.skill_ids) == {str(id) for id in resource_ids}
-        assert set(detail.artifact_ids) == {str(id) for id in resource_ids}
-        assert detail.guardrail_ids == [definition.slug]
+        assert info.retrieval_mode == "tool_calls"
+        assert info.skill_count == info.knowledge_base_count == len(resource_ids)
 
         if size > 1:
 
@@ -192,10 +195,12 @@ async def test_settings_reads_are_independent_of_execution_graph(settings_rows, 
                 assert engine.pool.checkedout() == 0
                 return child_name != f"SettingsRead{ids[0][:8]}{size - 1}"
 
+            from framework.services import agent_catalog_service
+
             with monkeypatch.context() as gating:
-                gating.setattr(management, "AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED", True)
-                gating.setattr(management, "agent_available_for_integrations", available_child)
-                gated = await management.get_agent_info(id=ids[0], current_user=user)
+                gating.setattr(agent_catalog_service, "AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED", True)
+                gating.setattr(agent_catalog_service, "agent_available_for_integrations", available_child)
+                gated = await agents.get_agent(ids[0], user)
                 assert gated.sub_agent_count == size - 2
 
         artifacts = await measure(lambda: _agent_artifact_types(ids[0], user), 5, 1)
@@ -226,10 +231,9 @@ async def test_settings_reads_are_independent_of_execution_graph(settings_rows, 
         with pytest.raises(ApiError) as error:
             await _agent_skills(ids[0], user)
         assert (error.value.status_code, error.value.body.code) == (404, "agent_not_found")
-        for call in (management.get_agent_info, management.get_agent_config):
-            with pytest.raises(HTTPException) as detail_error:
-                await call(id=ids[0], current_user=user)
-            assert detail_error.value.status_code == 404
+        with pytest.raises(ApiError) as detail_error:
+            await agents.get_agent(ids[0], user)
+        assert (detail_error.value.status_code, detail_error.value.body.code) == (404, "agent_not_found")
         assert engine.pool.checkedout() == 0
     finally:
         event.remove(engine, "before_cursor_execute", query)

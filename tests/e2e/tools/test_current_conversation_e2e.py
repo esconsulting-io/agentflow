@@ -69,7 +69,7 @@ async def _chat(message: str) -> ChatTurn:
             pytest.fail(f"current_conversation E2E requires a running AgentFlow API at {_BASE_URL}")
         body = {"message": message, "message_id": f"e2e_msg_{uuid.uuid4().hex[:12]}", "stream": True}
         async with client.stream(
-            "POST", f"{_BASE_URL}/api/v1/agent/{agent_id}/chat", json=body, headers=_headers()
+            "POST", f"{_BASE_URL}/api/v1/agents/{agent_id}/chat", json=body, headers=_headers()
         ) as response:
             assert response.status_code == 200, (await response.aread()).decode()[:500]
             async for line in response.aiter_lines():

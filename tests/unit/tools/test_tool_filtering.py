@@ -200,6 +200,7 @@ class TestAgentSelectedToolResolution:
         mock_tool.description = f"{name} test tool"
         mock_tool.input_schema_openai = {"type": "object", "properties": {}}
         mock_tool.role = role
+        mock_tool.config = SimpleNamespace(available=True)
         mock_tool.label = None
         mock_tool.tags = ["test"]
         mock_tool.group = "test_group"

@@ -8,7 +8,7 @@ from sqlalchemy import event, text
 
 from app.endpoints.tools import _assignment
 from framework.database.connection import parse_database_url
-from framework.database.migration_models import Agent, ArtifactModel, SkillModel, ToolModel
+from framework.database.migration_models import Agent, ArtifactModel, SkillModel
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.services.agent_resource_tool_requirements import attach_agent_resource_with_required_tools
 from framework.services.agent_tool_assignment_service import AgentToolAuthorityError, require_active_agent_tools
@@ -144,7 +144,7 @@ async def test_relationship_lifecycle_preserves_explicit_grants_and_restores_opt
     db, root, child = state
     await db.assign_tool_to_agent(root, await tool_id(db, "stop_sub_agent"))
     await db.unassign_tool_from_agent(root, await tool_id(db, "message_sub_agent"))
-    await SubAgentService.set_parent_agent_ids(child, [root])
+    await SubAgentService.assign_sub_agent(root, child)
     rows = await assignments(db, root)
     assert rows["message_sub_agent"].is_active is True
     assert rows["message_sub_agent"].config[USER_DISABLED_CONFIG_KEY] is True
@@ -152,7 +152,7 @@ async def test_relationship_lifecycle_preserves_explicit_grants_and_restores_opt
     assert (await assignments(db, child))["message_parent"].is_active is True
     with pytest.raises(RequiredToolError, match="required by an agent"):
         await ToolService.set_tool_available(await tool_id(db, "get_sub_agent_progress"), False)
-    await SubAgentService.set_relationship_enabled(root, child, False)
+    await SubAgentService.unassign_sub_agent(root, child)
     rows = await assignments(db, root)
     assert rows["stop_sub_agent"].is_active is True
     assert rows["stop_sub_agent"].config == {}
@@ -161,7 +161,7 @@ async def test_relationship_lifecycle_preserves_explicit_grants_and_restores_opt
     assert rows["message_sub_agent"].config == {}
     assert "get_sub_agent_progress" not in rows
     assert "message_parent" not in await assignments(db, child)
-    await SubAgentService.set_relationship_enabled(root, child, True)
+    await SubAgentService.assign_sub_agent(root, child)
     await require_active_agent_tools(db, root, ["message_sub_agent", "get_sub_agent_progress", "stop_sub_agent"])
 
 
@@ -857,7 +857,7 @@ async def test_partial_resource_edit_does_not_relock_preserved_tool_graph_after_
     partial = None
     try:
         await asyncio.wait_for(locked.wait(), timeout=5)
-        partial = asyncio.create_task(SubAgentService.update_sub_agent(root, {"skill_ids": [skill["id"]]}))
+        partial = asyncio.create_task(db.update_agent_configuration(root, {}, skill_ids=[skill["id"]]))
         await asyncio.wait_for(asyncio.gather(writer, partial), timeout=10)
         rows = await assignments(db, root)
         assert rows["planning"].assignment_source == "user"
@@ -974,115 +974,6 @@ async def test_edit_settings_resource_callable_preserves_choices_and_rolls_back_
             await session.execute(text("UPDATE tools SET available = true WHERE id=CAST(:id AS uuid)"), {"id": search})
             await session.execute(text("DELETE FROM admin_audit_events WHERE resource_id=:id"), {"id": root})
             await session.commit()
-
-
-@pytest.mark.parametrize("kind", ["skill", "artifact", "tool-deleted", "tool-disabled", "skill-prerequisite-disabled"])
-async def test_config_resource_invalidated_after_preread_preserves_status_and_rolls_back(state, monkeypatch, kind):
-    from fastapi import FastAPI
-    from httpx import ASGITransport, AsyncClient
-
-    from app.endpoints import management
-    from app.middleware.auth0_middleware import get_current_user
-    from config.settings import settings
-    from tests.fixtures.principals import authenticated_principal_fixture
-
-    db, root, _ = state
-    resource_id = str(uuid4())
-    resource_kind = kind.split("-")[0]
-    if resource_kind == "skill":
-        model = SkillModel(
-            id=resource_id,
-            name=root,
-            description="invalidated during save",
-            required_tools=["search_web"] if kind == "skill-prerequisite-disabled" else [],
-        )
-    elif resource_kind == "artifact":
-        model = ArtifactModel(id=resource_id, name=root, label="Deleted", description="invalidated during save")
-    else:
-        model = ToolModel(id=resource_id, name=root, description="invalidated during save", source="custom")
-    async with db.async_session_factory() as session:
-        await session.execute(text("UPDATE agents SET is_system_agent=false WHERE id=:id"), {"id": root})
-        session.add(model)
-        await session.commit()
-    await db.assign_tool_to_agent(root, await tool_id(db, "planning"))
-    before = (await db.get_agent(root)).description
-    before_tools = await assignments(db, root)
-    validator_name = f"validate_{resource_kind}_ids"
-    real_validate = getattr(management, validator_name)
-    real_write = db.update_agent_configuration_in_session
-    writes = []
-
-    async def invalidate_after_read(db, ids, **kwargs):
-        result = await real_validate(db, ids, **kwargs)
-        if kind == "skill-prerequisite-disabled":
-            async with db.async_session_factory() as session:
-                await session.execute(text("UPDATE tools SET available = false WHERE name='search_web'"))
-                await session.commit()
-        elif kind == "skill":
-            await db.delete_db_skill(resource_id)
-        elif kind == "artifact":
-            await db.archive_db_artifact(resource_id, root)
-        else:
-            async with db.async_session_factory() as session:
-                mutation = "DELETE FROM tools" if kind == "tool-deleted" else "UPDATE tools SET available = false"
-                await session.execute(text(mutation + " WHERE id=CAST(:id AS uuid)"), {"id": resource_id})
-                await session.commit()
-        return result
-
-    async def observe_write(*args, **kwargs):
-        writes.append(kwargs)
-        return await real_write(*args, **kwargs)
-
-    async def database():
-        return db
-
-    monkeypatch.setattr(management, "get_database", database)
-    monkeypatch.setattr(management, validator_name, invalidate_after_read)
-    monkeypatch.setattr(db, "update_agent_configuration_in_session", observe_write)
-    monkeypatch.setattr("framework.services.agent_catalog_service.get_database", database)
-    monkeypatch.setattr(settings, "DEV_AUTH_BYPASS", True)
-    principal = authenticated_principal_fixture(
-        user_id="dev|local-dev-user", tenant_name=os.environ["TENANT"], token_scopes=("agentflow:admin",)
-    )
-    app = FastAPI()
-    app.include_router(management.router, prefix="/api/v1")
-    app.dependency_overrides[get_current_user] = lambda: principal
-    try:
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-            response = await client.patch(
-                f"/api/v1/agent/{root}/config",
-                json={"description": "must not persist", f"{resource_kind}_ids": [resource_id]},
-            )
-        conflict = kind == "skill-prerequisite-disabled"
-        assert response.status_code == (409 if conflict else 422)
-        detail = (
-            "Required tools are missing or unavailable: search_web"
-            if conflict
-            else f"{resource_kind.title()} ids not found or inactive: {resource_id}"
-        )
-        assert response.json() == {"detail": detail}
-        assert (await db.get_agent(root)).description == before
-        assert await assignments(db, root) == before_tools
-        assert await db.get_skills(root) == []
-        assert await db.get_artifacts(root) == []
-        async with db.async_session_factory() as session:
-            assert (
-                await session.scalar(
-                    text("SELECT count(*) FROM admin_audit_events WHERE resource_id=:id"), {"id": root}
-                )
-                == 0
-            )
-        if resource_kind == "tool" or conflict:
-            assert len(writes) == 1  # Rejected by the actual writer after the public preread succeeded.
-    finally:
-        if kind == "skill-prerequisite-disabled":
-            async with db.async_session_factory() as session:
-                await session.execute(text("UPDATE tools SET available = true WHERE name='search_web'"))
-                await session.commit()
-        if resource_kind == "tool":
-            async with db.async_session_factory() as session:
-                await session.execute(text("DELETE FROM tools WHERE id=CAST(:id AS uuid)"), {"id": resource_id})
-                await session.commit()
 
 
 async def test_assigned_skill_refresh_retains_paused_roots_and_never_revives_removed_assignments(state, monkeypatch):

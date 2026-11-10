@@ -86,7 +86,7 @@ async def _chat_turn(client: httpx.AsyncClient, agent_id: str, message: str) -> 
     body = {"message": message, "message_id": f"e2e_msg_{uuid.uuid4().hex[:12]}", "stream": True}
     try:
         async with client.stream(
-            "POST", f"{_BASE_URL}/api/v1/agent/{agent_id}/chat", json=body, headers=_headers()
+            "POST", f"{_BASE_URL}/api/v1/agents/{agent_id}/chat", json=body, headers=_headers()
         ) as response:
             assert response.status_code == 200, (await response.aread()).decode()[:500]
             async for line in response.aiter_lines():

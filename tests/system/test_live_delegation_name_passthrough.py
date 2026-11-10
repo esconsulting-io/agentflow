@@ -54,16 +54,16 @@ async def delegations(client: httpx.AsyncClient, email_description: str) -> tupl
     try:
         for name, description in (("CrmLookup", RESOLVER_DESCRIPTION), ("EmailDesk", email_description)):
             response = await client.post(
-                f"/agent/{parent}/subagents",
+                "/agents",
                 json={
                     "name": f"{name}{suffix}",
                     "description": description,
                     "tool_ids": [],
-                    "kb_ids": [],
+                    "knowledge_base_ids": [],
                     "skill_ids": [],
-                    "artifact_ids": [],
+                    "artifact_type_ids": [],
                     "guardrail_ids": [],
-                    "block_ids": [],
+                    "prompt_block_ids": [],
                     "llm_config": {"model": "openai/gpt-5.4-mini", "max_tokens": 600},
                 },
             )
@@ -73,7 +73,7 @@ async def delegations(client: httpx.AsyncClient, email_description: str) -> tupl
         assert response.status_code == 200, response.text
         conversation_id = response.json()["conversation"]["id"]
         response = await client.post(
-            f"/agent/{parent}/chat",
+            f"/agents/{parent}/chat",
             json={
                 "message": QUERY,
                 "message_id": f"up_{uuid.uuid4().hex}",
@@ -110,7 +110,7 @@ async def delegations(client: httpx.AsyncClient, email_description: str) -> tupl
             response = await client.delete(f"/conversations/{conversation_id}")
             assert response.status_code == 200, response.text
         for agent_id in created:
-            response = await client.delete(f"/agent/{parent}/subagents/{agent_id}")
+            response = await client.delete(f"/agents/{agent_id}")
             assert response.status_code == 204, response.text
 
 

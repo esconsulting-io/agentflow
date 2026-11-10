@@ -60,17 +60,17 @@ FIXTURE_RESPONSES: dict[str, Any] = {
     "/api/v1/attachments": {"attachments": []},
     "/api/v1/agents": [{"id": AGENT_ID, "name": "MainAgent"}],
     "/api/v1/conversations": {"conversations": [], "next_cursor": None, "has_more": False},
-    f"/api/v1/agent/{AGENT_ID}/subagents": [],
+    f"/api/v1/agents/{AGENT_ID}/sub-agents": [],
     "/api/v1/integrations": {"integrations": []},
     "/api/v1/mcp-servers/catalog": [],
     "/api/v1/mcp-servers": [],
     f"/api/v1/agents/{AGENT_ID}/tools": [],
-    f"/api/v1/agent/{AGENT_ID}/prompts/blocks": {"blocks": []},
+    f"/api/v1/agents/{AGENT_ID}/prompts/blocks": {"blocks": []},
     "/api/v1/prompt-blocks": {"blocks": []},
     "/api/v1/skills": [],
     "/api/v1/artifact-types": [],
     "/api/v1/mention-types": [],
-    "/openapi.json": {"paths": {"/api/v1/agent/{id}/chat": {"post": {}}}},
+    "/openapi.json": {"paths": {"/api/v1/agents/{agent_id}/chat": {"post": {}}}},
 }
 
 
@@ -116,7 +116,7 @@ class StandInAgentFlow:
         self.base_url = f"http://127.0.0.1:{self.port}"
         app = Starlette(
             routes=[
-                Route(f"/api/v1/agent/{AGENT_ID}/chat", self.chat, methods=["POST"]),
+                Route(f"/api/v1/agents/{AGENT_ID}/chat", self.chat, methods=["POST"]),
                 Route("/{path:path}", self.fixture, methods=["GET"]),
             ]
         )

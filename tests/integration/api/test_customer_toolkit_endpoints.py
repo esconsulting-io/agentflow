@@ -781,7 +781,7 @@ async def test_created_javascript_tool_is_assigned_and_executes_for_target_agent
         assert assignment["export_name"] == tool_name
 
         run_response = await admin_client.post(
-            f"/api/v1/agent/{test_agent}/tools/{tool_name}/run",
+            f"/api/v1/agents/{test_agent}/tools/{tool_name}/run",
             json={"arguments": {"value": "Acme"}, "message_id": f"msg_{tool_name}", "stream": False},
         )
         assert run_response.status_code == 200, run_response.text

@@ -93,7 +93,7 @@ export default function () {
       if (response.status === 503) rejected.add(1, tags);
     } else {
       if (index >= PLAN.conversations.length) throw new Error("Campaign exceeded its prepared work budget");
-      response = http.post(`${PLAN.base_url}/api/v1/agent/${tenant.agent_id}/chat`, JSON.stringify({
+      response = http.post(`${PLAN.base_url}/api/v1/agents/${tenant.agent_id}/chat`, JSON.stringify({
         conversation_id: PLAN.conversations[index],
         message_id: `msg_${PLAN.stage_id}_${index}`,
         message: PLAN.prompt,

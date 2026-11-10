@@ -92,7 +92,7 @@ def _fail_last_pre_handoff_step(monkeypatch, failure: BaseException) -> None:
 
 async def _post(client, agent_id: str, conversation_id: str, message_id: str, *, stream: bool) -> httpx.Response:
     return await client.post(
-        f"/api/v1/agent/{agent_id}/chat",
+        f"/api/v1/agents/{agent_id}/chat",
         json={
             "message": "Summarize the account.",
             "conversation_id": conversation_id,

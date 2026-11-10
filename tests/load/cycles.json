@@ -43,15 +43,16 @@
       {
         "name": "create",
         "method": "POST",
-        "path": "/api/v1/agent/{agent_id}/subagents",
+        "path": "/api/v1/agents",
         "body": {
           "name": "LoadTest{unique}",
           "description": "Load test sub-agent",
           "tool_ids": [],
-          "kb_ids": [],
+          "knowledge_base_ids": [],
           "skill_ids": [],
-          "artifact_ids": [],
-          "guardrail_ids": []
+          "artifact_type_ids": [],
+          "guardrail_ids": [],
+          "parent_ids": ["{agent_id}"]
         },
         "expect": {"name": "LoadTest{unique}", "description": "Load test sub-agent"},
         "capture": {"id": "id"}
@@ -59,17 +60,17 @@
       {
         "name": "read",
         "method": "GET",
-        "path": "/api/v1/agent/{agent_id}/subagents/{id}",
+        "path": "/api/v1/agents/{id}",
         "expect": {"id": "{id}", "name": "LoadTest{unique}"}
       },
       {
         "name": "update",
         "method": "PATCH",
-        "path": "/api/v1/agent/{agent_id}/subagents/{id}",
+        "path": "/api/v1/agents/{id}",
         "body": {"description": "Load test sub-agent updated"},
         "expect": {"id": "{id}", "description": "Load test sub-agent updated"}
       },
-      {"name": "delete", "method": "DELETE", "path": "/api/v1/agent/{agent_id}/subagents/{id}"}
+      {"name": "delete", "method": "DELETE", "path": "/api/v1/agents/{id}"}
     ]
   },
   {

@@ -439,7 +439,7 @@ class RealEndToEndTester:
                     "message_id": f"real-http-msg-{uuid4().hex}",
                 }
 
-                response = await client.post(f"{self.base_url}/api/v1/agent/{main_agent['id']}/chat", json=chat_data)
+                response = await client.post(f"{self.base_url}/api/v1/agents/{main_agent['id']}/chat", json=chat_data)
 
                 if response.status_code != 200:
                     raise RuntimeError(f"Agent chat failed: {response.status_code} - {response.text}")
@@ -533,7 +533,7 @@ class RealEndToEndTester:
                 }
 
                 response = await client.post(
-                    f"{self.base_url}/api/v1/agent/{main_agent['id']}/chat",
+                    f"{self.base_url}/api/v1/agents/{main_agent['id']}/chat",
                     json=workflow_data,
                 )
 

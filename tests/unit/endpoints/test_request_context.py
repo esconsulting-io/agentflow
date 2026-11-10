@@ -95,7 +95,9 @@ async def test_authenticated_request_binds_context_before_loading_agent(monkeypa
         email="principal@example.com",
         tenant_name="syncly",
     )
-    expected_agent = SimpleNamespace(name="MainAgent", role="agent", _db_agent_id="main-agent-id")
+    expected_agent = SimpleNamespace(
+        config=SimpleNamespace(available=True), name="MainAgent", role="agent", _db_agent_id="main-agent-id"
+    )
     expected_agent.with_runtime_tool_catalog = AsyncMock(return_value=expected_agent)
 
     async def fake_load_user_settings(user_id: str):
@@ -161,7 +163,7 @@ async def test_chat_reuses_settings_checkout_for_verified_profile(
     monkeypatch.setattr(tenant_config_service, "get_database", get_db)
     monkeypatch.setattr(settings_service, "get_current_tenant", lambda: principal.tenant_name)
     monkeypatch.setattr(settings_service.extension_registry, "uses_tenant_chat_settings", lambda: shared_settings)
-    agent = SimpleNamespace(name="MainAgent")
+    agent = SimpleNamespace(config=SimpleNamespace(available=True), name="MainAgent")
     agent.with_runtime_tool_catalog = AsyncMock(return_value=agent)
     monkeypatch.setattr(execution, "get_agent_by_id", AsyncMock(return_value=agent))
     monkeypatch.setattr(execution, "_resolve_request_tool_context_admin", AsyncMock(return_value=False))
@@ -199,7 +201,7 @@ async def test_chat_initialization_shares_integration_reads_with_preparation_but
 
     async def load_agent(_agent_id: str):
         await availability.get_integration_availability("perplexity", tenant_id="syncly")
-        agent = SimpleNamespace(name="MainAgent", _db_agent_id="agent-id")
+        agent = SimpleNamespace(config=SimpleNamespace(available=True), name="MainAgent", _db_agent_id="agent-id")
         agent.with_runtime_tool_catalog = AsyncMock(return_value=agent)
         return agent
 
@@ -235,7 +237,9 @@ async def test_authenticated_request_denies_scoped_off_root_agent(monkeypatch: p
             },
         }
     )
-    agent = SimpleNamespace(name="MainAgent", role="agent", _db_agent_id="agent-1")
+    agent = SimpleNamespace(
+        config=SimpleNamespace(available=True), name="MainAgent", role="agent", _db_agent_id="agent-1"
+    )
 
     async def fake_load_user_settings(_user_id: str):
         return {}

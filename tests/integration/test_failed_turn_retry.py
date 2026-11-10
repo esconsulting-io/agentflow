@@ -124,7 +124,7 @@ async def _runs(conversation_id: str, message_id: str) -> list[sa.Row]:
 async def _failed_turn(client, agent_id: str, conversation_id: str, monkeypatch) -> tuple[str, sa.Row]:
     _fail_after_admission(monkeypatch)
     message_id = f"up_{uuid.uuid4().hex[:12]}"
-    response = await client.post(f"/api/v1/agent/{agent_id}/chat", json=_body(conversation_id, message_id))
+    response = await client.post(f"/api/v1/agents/{agent_id}/chat", json=_body(conversation_id, message_id))
     assert response.status_code == 500, response.text
     (failed,) = await _runs(conversation_id, message_id)
     assert failed.status == "failed"
@@ -134,7 +134,7 @@ async def _failed_turn(client, agent_id: str, conversation_id: str, monkeypatch)
 async def test_refusals_write_nothing(chat, monkeypatch):
     client, agent_id, conversation_id = chat
     message_id, failed = await _failed_turn(client, agent_id, conversation_id, monkeypatch)
-    path = f"/api/v1/agent/{agent_id}/chat"
+    path = f"/api/v1/agents/{agent_id}/chat"
     snapshot = failed.extra_metadata["accepted_request"]
     assert snapshot["request"]["message"] == QUESTION
     assert "callback_secret" not in snapshot["request"] and "message_id" not in snapshot["request"]
@@ -158,7 +158,7 @@ async def test_refusals_write_nothing(chat, monkeypatch):
     )
     try:
         retargeted = await client.post(
-            f"/api/v1/agent/{other.id}/chat", json=_body(conversation_id, message_id, retry_failed_turn=True)
+            f"/api/v1/agents/{other.id}/chat", json=_body(conversation_id, message_id, retry_failed_turn=True)
         )
         assert retargeted.status_code == 422, retargeted.text
         assert retargeted.json()["detail"]["error_code"] == "accepted_input_changed"
@@ -204,7 +204,7 @@ async def test_retry_reuses_the_message_and_settles_its_own_run(chat, monkeypatc
         raise RuntimeError("guardrail store unavailable")
 
     monkeypatch.setattr(execution_endpoint, "prepare_prompt_guardrails", fail_again)
-    path = f"/api/v1/agent/{agent_id}/chat"
+    path = f"/api/v1/agents/{agent_id}/chat"
 
     retried = await client.post(path, json=_body(conversation_id, message_id, retry_failed_turn=True))
 
@@ -276,7 +276,7 @@ async def test_busy_root_turn_returns_retryable_503(chat, monkeypatch):
     assert holder is not None
     try:
         busy = await client.post(
-            f"/api/v1/agent/{agent_id}/chat", json=_body(conversation_id, message_id, retry_failed_turn=True)
+            f"/api/v1/agents/{agent_id}/chat", json=_body(conversation_id, message_id, retry_failed_turn=True)
         )
     finally:
         await release_root_turn(holder.authority)
@@ -327,7 +327,7 @@ async def test_retry_answers_the_original_question_after_its_completed_tool(chil
     agent_id = harness.agent_ids["MainAgent"]
     message_id = f"up_{uuid.uuid4().hex[:12]}"
     body = _body(harness.conversation_id, message_id, model=MODEL)
-    path = f"/api/v1/agent/{agent_id}/chat"
+    path = f"/api/v1/agents/{agent_id}/chat"
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=_app(principal)), base_url="http://t") as client:
         failed_response = await client.post(path, json=body)
         assert failed_response.status_code != 200 or failed_response.json()["run_status"] == "failed"
@@ -446,7 +446,7 @@ async def test_retry_recovers_accepted_input_persistence_failures(children, agen
     conversation_id = harness.conversation_id
     agent_id = harness.agent_ids["MainAgent"]
     message_id = f"up_{uuid.uuid4().hex[:12]}"
-    path = f"/api/v1/agent/{agent_id}/chat"
+    path = f"/api/v1/agents/{agent_id}/chat"
     body = _body(conversation_id, message_id, model=MODEL)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=_app(principal)), base_url="http://t") as client:
         with monkeypatch.context() as injection:
@@ -591,7 +591,7 @@ async def test_retry_admits_current_execution_configuration_changes(chat, monkey
             settings["personalization"]["aboutUser"] = "A changed execution persona"
             await db.replace_user_settings(OWNER, settings)
         changed = await client.post(
-            f"/api/v1/agent/{agent_id}/chat", json=_body(conversation_id, message_id, retry_failed_turn=True)
+            f"/api/v1/agents/{agent_id}/chat", json=_body(conversation_id, message_id, retry_failed_turn=True)
         )
         # The intentional guardrail-store failure is downstream of actual retry admission.
         # This proves admission under current configuration, not a successful provider response.
@@ -622,7 +622,7 @@ async def test_retry_refuses_legacy_request_only_receipt(chat, monkeypatch):
             {"id": failed.id, "metadata": json.dumps(metadata)},
         )
     refused = await client.post(
-        f"/api/v1/agent/{agent_id}/chat", json=_body(conversation_id, message_id, retry_failed_turn=True)
+        f"/api/v1/agents/{agent_id}/chat", json=_body(conversation_id, message_id, retry_failed_turn=True)
     )
     assert refused.status_code == 409, refused.text
     assert refused.json()["detail"]["reason"] == "accepted_input_unavailable"

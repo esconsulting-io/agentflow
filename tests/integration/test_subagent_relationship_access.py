@@ -1,4 +1,4 @@
-"""Nested metadata obeys the same code-owned agent policy as direct reads."""
+"""Sub-agent links and agent reads obey the same code-owned agent policy as direct reads."""
 
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -8,7 +8,8 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 from sqlalchemy import delete, event, update
 
-from app.endpoints import management, meta, subagents
+from app.api_errors import ApiError, api_error_handler
+from app.endpoints import agents
 from app.middleware.auth0_middleware import get_current_principal, get_current_user
 from config.settings import settings
 from framework.agents.agent import Agent as RuntimeAgent
@@ -59,8 +60,7 @@ async def relationship_catalog(processing_tenant, monkeypatch):
     monkeypatch.setattr(settings, "DEV_AUTH_BYPASS", False)
     registry = DatabaseBackedRegistry()
     monkeypatch.setattr(registry, "ensure_tenant_ready", AsyncMock())
-    monkeypatch.setattr(meta, "get_agent_registry", lambda: registry)
-    monkeypatch.setattr(subagents, "get_agent_registry", lambda: registry)
+    monkeypatch.setattr(agents, "get_agent_registry", lambda: registry)
     try:
         async with db.async_session_factory() as session, session.begin():
             session.add_all(
@@ -103,8 +103,8 @@ async def relationship_reader(request, processing_tenant):
         return principal
 
     app = FastAPI()
-    for module in (management, meta, subagents):
-        app.include_router(module.router, prefix="/api/v1")
+    app.include_router(agents.router, prefix="/api/v1")
+    app.add_exception_handler(ApiError, api_error_handler)
     app.dependency_overrides[get_current_user] = verified
     app.dependency_overrides[get_current_principal] = verified
     token = current_auth_principal.set(None)
@@ -115,20 +115,11 @@ async def relationship_reader(request, processing_tenant):
         current_auth_principal.reset(token)
 
 
-async def test_child_list_filters_before_assignment_reads_without_roundtrip_growth(
-    relationship_catalog, relationship_reader, monkeypatch
-):
-    db, ids, public, private, names = relationship_catalog
+async def test_sub_agent_list_reads_one_snapshot_without_roundtrip_growth(relationship_catalog, relationship_reader):
+    db, ids, public, private, _names = relationship_catalog
     client, admin, _scoped_admin = relationship_reader
-    queries, leases, assignment_inputs = [], [], []
+    queries, leases = [], []
     engine = db.engine.sync_engine
-    original = subagents._load_list_sub_agent_assignments
-
-    async def load(db, agent_ids, **kwargs):
-        assignment_inputs.append(set(agent_ids))
-        return await original(db, agent_ids, **kwargs)
-
-    monkeypatch.setattr(subagents, "_load_list_sub_agent_assignments", load)
 
     def query(_conn, _cursor, statement, *_args):
         queries.append(statement)
@@ -149,90 +140,75 @@ async def test_child_list_filters_before_assignment_reads_without_roundtrip_grow
                 )
             queries.clear()
             leases.clear()
-            assignment_inputs.clear()
-            response = await client.get(f"/api/v1/agent/{ids['parent']}/subagents")
+            response = await client.get(f"/api/v1/agents/{ids['parent']}/sub-agents")
             assert response.status_code == 200, response.text
             expected = set(public[:count]) | (set(private[:count]) if admin else set())
             assert {row["id"] for row in response.json()} == expected
-            assert assignment_inputs == [expected]
             assert all(sql.lstrip().upper().startswith(("SELECT", "WITH")) for sql in queries)
             budgets.append((len(queries), len(leases)))
             assert engine.pool.checkedout() == 0
         assert budgets[0] == budgets[1]
-        assert budgets[0][1] == 1
     finally:
         event.remove(engine, "before_cursor_execute", query)
         event.remove(engine, "checkout", checkout)
 
 
-@pytest.mark.parametrize("suffix", ["", "/config"])
-async def test_child_detail_and_config_preserve_agent_admission(relationship_catalog, relationship_reader, suffix):
-    _db, ids, public, private, names = relationship_catalog
+async def test_agent_detail_preserves_agent_admission(relationship_catalog, relationship_reader):
+    _db, _ids, public, private, names = relationship_catalog
     client, admin, _scoped_admin = relationship_reader
-    public_response = await client.get(f"/api/v1/agent/{ids['parent']}/subagents/{public[0]}{suffix}")
+    public_response = await client.get(f"/api/v1/agents/{public[0]}")
     assert public_response.status_code == 200, public_response.text
     assert public_response.json()["name"] == names[public[0]]
-    private_response = await client.get(f"/api/v1/agent/{ids['parent']}/subagents/{private[0]}{suffix}")
+    private_response = await client.get(f"/api/v1/agents/{private[0]}")
     assert private_response.status_code == (200 if admin else 403), private_response.text
-    assert (
-        private_response.json()["name"] == names[private[0]]
-        if admin
-        else private_response.json() == {"detail": "Tenant admin permission required for this agent."}
-    )
+    if admin:
+        assert private_response.json()["name"] == names[private[0]]
+    else:
+        assert private_response.json()["code"] == "permission_denied"
 
 
-@pytest.mark.parametrize("surface", ["nested-config", "parent-ids", "detail", "config", "list"])
-async def test_relationship_projection_omits_hidden_parent_ids_and_child_counts(
+@pytest.mark.parametrize("surface", ["detail", "list", "sub-agents"])
+async def test_agent_projection_omits_hidden_parents_and_child_counts(
     relationship_catalog, relationship_reader, surface
 ):
     _db, ids, public, _private, _names = relationship_catalog
     client, admin, _scoped_admin = relationship_reader
     target = public[0]
     path = {
-        "nested-config": f"/api/v1/agent/{ids['parent']}/subagents/{target}/config",
-        "parent-ids": f"/api/v1/agent/{ids['parent']}/subagents/{target}/config",
-        "detail": f"/api/v1/agent/{target}",
-        "config": f"/api/v1/agent/{target}/config",
+        "detail": f"/api/v1/agents/{target}",
         "list": "/api/v1/agents",
+        "sub-agents": f"/api/v1/agents/{ids['parent']}/sub-agents",
     }[surface]
     response = await client.get(path)
     assert response.status_code == 200, response.text
-    row = next(row for row in response.json() if row["id"] == target) if surface == "list" else response.json()
-    if surface == "parent-ids":
-        assert set(row["parent_ids"]) == ({ids["parent"], ids["hidden_parent"]} if admin else {ids["parent"]})
-    else:
-        assert row["sub_agent_count"] == (2 if admin else 1)
+    row = response.json() if surface == "detail" else next(row for row in response.json() if row["id"] == target)
+    assert {parent["id"] for parent in row["agents"]} == (
+        {ids["parent"], ids["hidden_parent"]} if admin else {ids["parent"]}
+    )
+    assert row["sub_agent_count"] == (2 if admin else 1)
 
 
-@pytest.mark.parametrize("suffix", ["", "/config"])
-async def test_parent_policy_activity_and_strict_relationship_are_preserved(
-    relationship_catalog, relationship_reader, suffix
-):
+@pytest.mark.usefixtures("processing_tool_catalog")
+async def test_sub_agent_links_are_present_or_absent(relationship_catalog, relationship_reader):
     _db, ids, public, _private, _names = relationship_catalog
-    client, admin, scoped_admin = relationship_reader
-    private_parent = await client.get(f"/api/v1/agent/{ids['hidden_parent']}/subagents/{public[0]}{suffix}")
-    assert private_parent.status_code == (200 if admin else 403), private_parent.text
-    inactive = await client.get(f"/api/v1/agent/{ids['inactive_parent']}/subagents/{public[0]}{suffix}")
+    client, _admin, scoped_admin = relationship_reader
+    inactive = await client.get(f"/api/v1/agents/{ids['inactive_parent']}/sub-agents")
     assert inactive.status_code == 404, inactive.text
-    unrelated = await client.get(f"/api/v1/agent/{ids['other']}/subagents/{public[0]}{suffix}")
-    # Existing signed admin scope controls the disabled/unassigned fallback;
-    # the separate code-owned agent policy still excludes protected identities.
-    assert unrelated.status_code == (404 if scoped_admin or not suffix else 403), unrelated.text
-    missing = await client.get(f"/api/v1/agent/{ids['parent']}/subagents/{uuid4()}{suffix}")
-    assert missing.status_code == 404, missing.text
-
-
-async def test_disabled_relationship_and_unassigned_admin_fallback_are_preserved(
-    relationship_catalog, relationship_reader
-):
-    _db, ids, _public, private, _names = relationship_catalog
-    client, admin, scoped_admin = relationship_reader
-    listing = await client.get(f"/api/v1/agent/{ids['parent']}/subagents?include_disabled=true")
-    assert listing.status_code == (200 if scoped_admin else 403), listing.text
+    assert inactive.json()["code"] == "agent_not_found"
+    listing = await client.get(f"/api/v1/agents/{ids['parent']}/sub-agents")
+    assert listing.status_code == 200, listing.text
+    listed = {row["id"] for row in listing.json()}
+    assert ids["disabled"] not in listed
+    assert ids["orphan"] not in listed
+    assigned = await client.put(f"/api/v1/agents/{ids['other']}/sub-agents/{ids['orphan']}")
+    assert assigned.status_code == (200 if scoped_admin else 403), assigned.text
     if scoped_admin:
-        listed = {row["id"] for row in listing.json()}
-        assert {ids["disabled"], ids["orphan"]} <= listed
-        assert set(private) <= listed if admin else set(private).isdisjoint(listed)
-    for target in (ids["disabled"], ids["orphan"]):
-        response = await client.get(f"/api/v1/agent/{ids['parent']}/subagents/{target}/config")
-        assert response.status_code == (200 if scoped_admin else 403), response.text
+        assert {parent["id"] for parent in assigned.json()["agents"]} == {ids["other"]}
+        removed = await client.delete(f"/api/v1/agents/{ids['other']}/sub-agents/{ids['orphan']}")
+        assert removed.status_code == 204, removed.text
+        again = await client.delete(f"/api/v1/agents/{ids['other']}/sub-agents/{ids['orphan']}")
+        assert again.status_code == 204, again.text
+        listing = await client.get(f"/api/v1/agents/{ids['other']}/sub-agents")
+        assert listing.json() == []
+    missing = await client.get(f"/api/v1/agents/{uuid4()}/sub-agents")
+    assert missing.status_code == 404, missing.text

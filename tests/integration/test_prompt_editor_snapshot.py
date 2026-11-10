@@ -64,15 +64,10 @@ async def test_editor_read_is_bounded_and_consistent_across_concurrent_publish(p
         assert "other_owner_only" not in root.catalog.block_ids
         sql.clear()
         leases.clear()
-        child = await prompts.get_subagent_prompt_editor_state(id=ids[0], subagent_id=ids[1])
+        child = await prompts.get_prompt_editor_state(id=ids[1])
         assert child.configuration.agent_name == names[1]
-        assert len(sql) == 5 and len(leases) == 1
+        assert len(sql) == 3 and len(leases) == 1
         assert engine.pool.checkedout() == 0
-        # Parentless non-main agents remain editable; another parent's child does not.
-        await prompts.get_subagent_prompt_editor_state(id=ids[0], subagent_id=ids[2])
-        with pytest.raises(HTTPException) as exc:
-            await prompts.get_subagent_prompt_editor_state(id=ids[2], subagent_id=ids[1])
-        assert exc.value.status_code == 404
 
         original = db.get_prompt_config
         published = False
@@ -110,7 +105,7 @@ async def test_editor_read_is_bounded_and_consistent_across_concurrent_publish(p
             await prompts.get_prompt_editor_state(id=ids[2])
         assert exc.value.status_code == 409 and exc.value.detail["code"] == "agent_prompt_snapshot_missing"
         with pytest.raises(HTTPException) as exc:
-            await prompts.get_subagent_prompt_editor_state(id=ids[0], subagent_id=ids[1])
+            await prompts.get_prompt_editor_state(id=ids[1])
         assert exc.value.status_code == 404
         assert engine.pool.checkedout() == 0
     finally:
@@ -130,57 +125,6 @@ async def _seed_family(db):
         session.add(AgentSubagents(parent_id=ids[2], child_id=ids[3]))
         await session.commit()
     return ids, names
-
-
-async def test_subagent_prompt_reads_resolve_an_assigned_child_by_name(processing_tenant, monkeypatch):
-    """The sub-agent GET routes accept a child's name like the write routes on the same prefix."""
-    db = await get_database()
-    ids, names = await _seed_family(db)
-
-    async def forbidden(*args, **kwargs):
-        raise AssertionError("Sub-agent prompt read constructed a runtime graph")
-
-    monkeypatch.setattr(AgentFactory, "create_from_db", forbidden)
-    monkeypatch.setattr(prompts, "get_agent_by_id", forbidden)
-
-    by_id = await prompts.get_subagent_prompt_blocks(id=ids[0], subagent_id=ids[1], _current_user=None)
-    by_name = await prompts.get_subagent_prompt_blocks(id=ids[0], subagent_id=names[1], _current_user=None)
-    assert by_name == by_id
-    config = await prompts.get_subagent_prompt_configuration(id=ids[0], subagent_id=names[1], current_user=None)
-    assert config.agent_name == names[1]
-    editor = await prompts.get_subagent_prompt_editor_state(id=ids[0], subagent_id=names[1])
-    assert editor.configuration.agent_name == names[1]
-
-    principal = authenticated_principal_fixture(
-        user_id="prompt-editor", tenant_name=processing_tenant, token_scopes=("agentflow:admin",)
-    )
-    saved = await prompts.save_subagent_prompt_configuration(
-        id=ids[0],
-        subagent_id=names[1],
-        request=PromptConfigurationRequest(
-            block_ids=[],
-            expected_revision=config.revision,
-            expected_catalog_revision=editor.catalog.catalog_revision,
-        ),
-        current_user=principal,
-    )
-    assert saved.agent_name == names[1] and saved.revision == config.revision + 1
-    durable = await prompts.get_subagent_prompt_configuration(id=ids[0], subagent_id=ids[1], current_user=principal)
-    assert durable.revision == saved.revision and durable.block_ids == []
-
-    # A name resolves only among this parent's active children; misses keep the legacy 404.
-    for parent_id, lookup in ((ids[0], names[3]), (ids[0], ids[3]), (ids[0], "nope"), (ids[0], names[1].lower())):
-        with pytest.raises(HTTPException) as exc:
-            await prompts.get_subagent_prompt_blocks(id=parent_id, subagent_id=lookup, _current_user=None)
-        assert exc.value.status_code == 404
-        assert exc.value.detail == f"Sub-agent '{lookup}' not found"
-    async with db.async_session_factory() as writer:
-        await writer.execute(update(Agent).where(Agent.id == ids[1]).values(is_active=False))
-        await writer.commit()
-    with pytest.raises(HTTPException) as exc:
-        await prompts.get_subagent_prompt_blocks(id=ids[0], subagent_id=names[1], _current_user=None)
-    assert exc.value.status_code == 404
-    assert db.engine.sync_engine.pool.checkedout() == 0
 
 
 async def test_editor_rejects_a_malformed_block_row_like_the_legacy_reads(processing_tenant):
@@ -291,10 +235,7 @@ async def test_editor_applies_verified_selected_scope_before_projecting_blocks(
     app = FastAPI()
     app.include_router(prompts.router, prefix="/api/v1")
     app.dependency_overrides[prompts._require_prompt_admin] = lambda: principal
-    route = f"/api/v1/agent/{ids[0]}"
-    if subagent:
-        route += f"/subagents/{ids[1]}"
-    route += "/prompts/editor"
+    route = f"/api/v1/agents/{ids[1] if subagent else ids[0]}/prompts/editor"
     headers = {
         "x-agentflow-scope-provider": "test",
         "x-agentflow-scope-type": "hq",

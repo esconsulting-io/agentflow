@@ -1,4 +1,4 @@
-"""Tests for the chat prompt-cache pre-warm endpoint (``POST /agent/{id}/prewarm``).
+"""Tests for the chat prompt-cache pre-warm endpoint (``POST /agents/{id}/prewarm``).
 
 The pre-warm fires a near-empty completion that writes the *same* cacheable
 prefix (agent-static system message + tool definitions) a real chat turn
@@ -34,6 +34,7 @@ class _PrefixHost(PromptMixin):
         self._include_datetime: bool | None = False
         self.name = "PrewarmAgent"
         self.role = ExecutionType.AGENT
+        self.config = SimpleNamespace(available=True)
         self._db_agent_id = "agent-db-id"
         self._configured_prompt_cache = {}
         self.config = SimpleNamespace(
@@ -153,7 +154,7 @@ class _FakeAgent:
     def __init__(self, model: str, *, gate: asyncio.Event | None = None) -> None:
         self._db_agent_id = "agent-db-id"
         self.name = "PrewarmAgent"
-        self.config = SimpleNamespace(llm_config={"model": model, "temperature": 0.5})
+        self.config = SimpleNamespace(available=True, llm_config={"model": model, "temperature": 0.5})
         self.llm_service = _CaptureLLMService(gate=gate)
         self.last_request_context = None
 

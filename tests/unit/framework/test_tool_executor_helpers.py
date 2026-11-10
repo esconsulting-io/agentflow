@@ -1564,6 +1564,7 @@ async def test_sub_agent_batch_rechecks_relationship_authority_before_dispatch(m
         _db_agent_id = "child-id"
         name = "RemovedChild"
         role = ExecutionType.SUB_AGENT
+        config = SimpleNamespace(available=True)
 
         def run(self, **_kwargs):
             raise AssertionError("a detached child must not run")
@@ -2506,7 +2507,7 @@ class _TerminalStringSubAgent:
     args_schema = _NoArgs
     control_field_names = frozenset()
     approval_config = None
-    config = SimpleNamespace(memory_policy=MemoryPolicy(), retrieval_mode="both")
+    config = SimpleNamespace(available=True, memory_policy=MemoryPolicy(), retrieval_mode="both")
     _db_agent_id = None
 
     def __init__(self, *, name: str, result: str) -> None:

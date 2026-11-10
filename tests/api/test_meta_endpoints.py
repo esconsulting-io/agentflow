@@ -1,9 +1,6 @@
-"""API tests for the meta_router — /api/v1/agents, /agents/stats, /models.
+"""API tests for /api/v1/models and the /api/v1/agents mount.
 
-Pins the post-consistency URL shape (all three moved under /api/v1 in
-the same change that relocated them from app-level @app.get decorators).
-A regression that re-adds a duplicate app-level mount, or renames the
-router prefix, will make these fail.
+A duplicate app-level mount or a renamed router prefix makes these fail.
 """
 
 from __future__ import annotations
@@ -106,7 +103,7 @@ def client_with_stub_registry(monkeypatch):
         return {model_id: ProviderModelAccess(accessible=True) for model_id in model_ids}
 
     monkeypatch.setattr("app.endpoints.meta.resolve_provider_model_access", allow_provider_access)
-    monkeypatch.setattr("app.endpoints.meta.list_agent_catalog", AsyncMock(return_value=[]))
+    monkeypatch.setattr("app.endpoints.agents.list_agent_catalog", AsyncMock(return_value=[]))
     app.dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
         user_id=canonical_test_user_id("auth0|test"),
         email="test@example.com",
@@ -126,17 +123,6 @@ async def test_agents_list_mounted_under_api_v1(client_with_stub_registry):
         r = await client.get("/api/v1/agents")
         assert r.status_code == 200
         assert r.json() == []
-
-
-@pytest.mark.asyncio
-async def test_agents_stats_mounted_under_api_v1(client_with_stub_registry):
-    async with client_with_stub_registry as client:
-        r = await client.get("/api/v1/agents/stats")
-        assert r.status_code == 200
-        body = r.json()
-        assert body["total_agents"] == 0
-        assert body["active_agents"] == 0
-        assert body["agent_names"] == []
 
 
 @pytest.mark.asyncio

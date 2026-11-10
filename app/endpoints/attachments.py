@@ -244,10 +244,10 @@ async def _write_upload_to_temp(file: UploadFile, original_filename: str) -> tup
     return temp_dir, file_path
 
 
-@router.post("/{id}/attachments", response_model=AttachmentResponse)
+@router.post("/{agent_id}/attachments", response_model=AttachmentResponse)
 async def upload_attachment(
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
-    id: str = Path(..., description="The agent ID"),
+    id: str = Path(..., alias="agent_id", description="The agent id"),
     conversation_id: str = Form(..., description="Conversation ID for the attachment"),
     file: UploadFile = _FILE_UPLOAD,
 ):
@@ -309,10 +309,10 @@ async def upload_attachment(
         shutil.rmtree(temp_dir, ignore_errors=True)
 
 
-@router.get("/{id}/attachments", response_model=AttachmentListResponse)
+@router.get("/{agent_id}/attachments", response_model=AttachmentListResponse)
 async def list_attachments(
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
-    id: str = Path(..., description="The agent ID"),
+    id: str = Path(..., alias="agent_id", description="The agent id"),
     conversation_id: str | None = None,
     file_type: str | None = None,
     file_types: list[str] | None = Query(None),
@@ -388,10 +388,10 @@ async def list_attachments(
     )
 
 
-@router.get("/{id}/attachments/{file_id}")
+@router.get("/{agent_id}/attachments/{file_id}")
 async def get_attachment_details(
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
-    id: str = Path(..., description="The agent ID"),
+    id: str = Path(..., alias="agent_id", description="The agent id"),
     file_id: str = Path(..., description="The file ID"),
 ):
     """Get detailed information about a specific attachment."""
@@ -437,10 +437,10 @@ async def get_attachment_details(
     }
 
 
-@router.delete("/{id}/attachments/{file_id}", response_model=MessageResponse)
+@router.delete("/{agent_id}/attachments/{file_id}", response_model=MessageResponse)
 async def delete_attachment_endpoint(
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
-    id: str = Path(..., description="The agent ID"),
+    id: str = Path(..., alias="agent_id", description="The agent id"),
     file_id: str = Path(..., description="The file ID"),
 ):
     """Delete an attachment."""
@@ -464,20 +464,20 @@ async def delete_attachment_endpoint(
     return MessageResponse(message=f"Attachment {file_id} deleted successfully")
 
 
-@router.get("/{id}/attachments/{file_id}/content")
+@router.get("/{agent_id}/attachments/{file_id}/content")
 async def get_attachment_content_endpoint(
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
-    id: str = Path(..., description="The agent ID"),
+    id: str = Path(..., alias="agent_id", description="The agent id"),
     file_id: str = Path(..., description="The file ID"),
 ):
     """Get full text content of an attachment for preview."""
     return await get_attachment_document_view(current_user=current_user, file_id=file_id, agent_id=id)
 
 
-@router.get("/{id}/attachments/{file_id}/download")
+@router.get("/{agent_id}/attachments/{file_id}/download")
 async def download_attachment(
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
-    id: str = Path(..., description="The agent ID"),
+    id: str = Path(..., alias="agent_id", description="The agent id"),
     file_id: str = Path(..., description="The file ID"),
 ):
     """Download the original attachment file."""

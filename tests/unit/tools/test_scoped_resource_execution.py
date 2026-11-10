@@ -53,6 +53,7 @@ def test_scoped_remove_denies_fabricated_executable_dispatch(
     executable.id = resource_id
     executable.name = name
     executable.role = role
+    executable.config = SimpleNamespace(available=True)
     manager = ToolManager("MainAgent")
     manager.register_tool(executable)
     executor = ToolExecutor(

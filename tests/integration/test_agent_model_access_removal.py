@@ -220,9 +220,7 @@ async def test_removal_winning_race_rejects_unavailable_selection(model_access_d
                 )
             )
         if writer == "update":
-            return await subagent_service.SubAgentService.update_sub_agent(
-                agent_id, {"llm_config": {"model": SELECTED}}
-            )
+            return await subagent_service.SubAgentService.update_agent(agent_id, {"llm_config": {"model": SELECTED}})
         return await db.update_agent(
             agent_id, {"is_active": True} if writer == "reactivate" else {"llm_config": {"model": SELECTED}}
         )

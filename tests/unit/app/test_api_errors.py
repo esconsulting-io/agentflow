@@ -201,7 +201,7 @@ def test_chat_registry_failures_release_admission_and_preserve_error_contract(mo
     client = TestClient(app, raise_server_exceptions=False)
     for _ in range(2):
         response = client.post(
-            "/api/v1/agent/agent-retry/chat",
+            "/api/v1/agents/agent-retry/chat",
             json={"message": "hello", "message_id": "retry-message", "stream": stream},
         )
         # Repeating the exact message also proves the request lock was released.

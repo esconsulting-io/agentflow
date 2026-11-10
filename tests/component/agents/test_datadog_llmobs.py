@@ -670,6 +670,8 @@ class _FakeSubAgentArgs(BaseModel):
 class _FakeSubAgent:
     """Minimal sub-agent stub for testing."""
 
+    config = SimpleNamespace(available=True)
+
     name = "delegate_agent"
     icon = None
     icon_color = None

@@ -9,7 +9,7 @@ Usage::
     uv run python scripts/inspect_agent.py MainAgent --json
 
 Prints a human-readable table by default. Pass ``--json`` for the same
-data structure returned by the ``/api/v1/agents/<name>/manifest`` HTTP endpoint.
+data structure returned by the ``/api/v1/agents/<agent_id>/manifest`` HTTP endpoint for that agent.
 """
 
 from __future__ import annotations
@@ -42,7 +42,7 @@ def _print_section(title: str, rows: list[tuple[str, ...]], headers: tuple[str, 
 
 
 async def _gather(agent_name: str) -> dict:
-    """Build the same shape as ``/api/v1/agents/<name>/manifest``, with one
+    """Build the same shape as ``/api/v1/agents/<agent_id>/manifest`` for the named agent, with one
     deliberate divergence: when the agent has no ``_db_agent_id`` (e.g. a
     locally built agent that was never persisted), the HTTP handler returns
     404 while this script returns empty ``artifacts`` / ``skills`` lists so

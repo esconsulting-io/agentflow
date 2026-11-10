@@ -623,171 +623,57 @@ def fake_database(monkeypatch):
         set_current_tenant(previous_tenant)
 
 
-async def test_require_sub_agent_enforces_parent_child_relationship(fake_database):
-    child = await SubAgentService.require_sub_agent("parent", "child")
+async def test_assign_sub_agent_adds_one_parent_and_is_idempotent(fake_database):
+    await SubAgentService.assign_sub_agent("a", "child")
+    await SubAgentService.assign_sub_agent("a", "child")
 
-    assert child.id == "child"
-
-
-async def test_require_sub_agent_rejects_unrelated_child(fake_database):
-    with pytest.raises(LookupError):
-        await SubAgentService.require_sub_agent("parent", "a")
+    assert fake_database.session.edges[("parent", "child")] is True
+    assert fake_database.session.edges[("a", "child")] is True
+    assert fake_database.session.inserted_edges == [("a", "child")]
 
 
-async def test_require_sub_agent_excludes_disabled_relationship_by_default(fake_database):
-    fake_database.session.edges[("parent", "a")] = False
-
-    with pytest.raises(LookupError):
-        await SubAgentService.require_sub_agent("parent", "a")
-
-    child = await SubAgentService.require_sub_agent("parent", "a", include_disabled=True)
-    assert child.id == "a"
-
-
-async def test_list_sub_agent_relationships_can_include_disabled(fake_database):
-    fake_database.session.edges[("parent", "a")] = False
-
-    active_relationships = await SubAgentService.list_sub_agent_relationships("parent")
-    assert [(agent.id, enabled) for agent, enabled in active_relationships] == [("child", True), ("user_child", True)]
-
-    all_relationships = await SubAgentService.list_sub_agent_relationships("parent", include_disabled=True)
-    assert [(agent.id, enabled) for agent, enabled in all_relationships] == [
-        ("child", True),
-        ("user_child", True),
-        ("a", False),
-    ]
-    assert fake_database.get_agent_calls == []
-    assert len(fake_database.session.executed_sql) == 2
-    assert all("JOIN agents" in sql for sql in fake_database.session.executed_sql)
-
-
-async def test_list_sub_agent_relationships_always_excludes_inactive_agents(fake_database):
-    fake_database.agents["child"].is_active = False
-
-    relationships = await SubAgentService.list_sub_agent_relationships("parent", include_disabled=True)
-
-    assert [(agent.id, enabled) for agent, enabled in relationships] == [("user_child", True)]
-    assert "agents.is_active IS true" in fake_database.session.executed_sql[-1]
-
-
-async def test_would_create_cycle_detects_descendant_path(fake_database):
-    assert await SubAgentService.would_create_cycle("a", "b") is True
-    assert await SubAgentService.would_create_cycle("parent", "parent") is True
-    assert await SubAgentService.would_create_cycle("parent", "a") is False
-
-
-async def test_enable_relationship_rejects_cycles(fake_database):
-    fake_database.session.edges[("a", "b")] = False
-
-    with pytest.raises(ValueError, match="cycle"):
-        await SubAgentService.set_relationship_enabled("a", "b", True)
-
-    assert ("a", "b") not in fake_database.session.inserted_edges
-
-
-async def test_enable_relationship_locks_before_cycle_check(fake_database):
-    """The advisory lock must be taken before the graph is read, so concurrent
-    opposing inserts serialize and the second observes the first's edge."""
-    fake_database.session.edges[("parent", "a")] = False
-    await SubAgentService.set_relationship_enabled("parent", "a", True)
-
-    executed = fake_database.session.executed_sql
-    lock_index = next(i for i, sql in enumerate(executed) if "pg_advisory_xact_lock" in sql)
-    read_index = next(i for i, sql in enumerate(executed) if "SELECT parent_id, child_id FROM agent_subagents" in sql)
-    update_index = next(i for i, sql in enumerate(executed) if "UPDATE agent_subagents" in sql)
-    assert lock_index < read_index < update_index
-
-
-async def test_enable_relationship_uses_graph_wide_lock_key(fake_database):
-    """Every graph mutation shares one lock so longer concurrent cycles serialize."""
-    assert SubAgentService._cycle_lock_key() == "subagent-relationship-graph"
-
-
-async def test_enable_relationship_rejects_cycle_from_concurrent_edge(fake_database):
-    """Second inserter observing the first's edge (within the locked transaction)
-    must reject the opposing edge as a cycle rather than persist it."""
-    fake_database.session.edges[("parent", "a")] = False
-    fake_database.session.edges[("a", "parent")] = False
-    await SubAgentService.set_relationship_enabled("parent", "a", True)
-    assert fake_database.session.edges[("parent", "a")] is True
-
-    with pytest.raises(ValueError, match="cycle"):
-        await SubAgentService.set_relationship_enabled("a", "parent", True)
-
-    assert fake_database.session.edges[("a", "parent")] is False
-
-
-async def test_set_relationship_enabled_filters_relationship_after_disable(fake_database):
-    assert await SubAgentService.set_relationship_enabled("parent", "child", False) is True
-    assert fake_database.session.edges[("parent", "child")] is False
-    assert await SubAgentService.relationship_exists("parent", "child") is False
-    assert await SubAgentService.relationship_exists("parent", "child", include_disabled=True) is True
-    assert await SubAgentService.get_relationship_enabled("parent", "child") is False
-    assert fake_database.session.count_refreshes == ["parent"]
-    assert any("pg_advisory_xact_lock" in sql for sql in fake_database.session.executed_sql)
-
-
-async def test_set_relationship_enabled_returns_false_for_missing_relationship(fake_database):
-    assert ("parent", "a") not in fake_database.session.edges
-
-    assert await SubAgentService.set_relationship_enabled("parent", "a", True) is False
-
-    assert ("parent", "a") not in fake_database.session.edges
-    assert fake_database.session.inserted_edges == []
-    assert fake_database.session.count_refreshes == []
-
-
-async def test_list_parent_agent_ids_returns_all_active_parents(fake_database):
-    fake_database.session.edges[("a", "child")] = True
-    fake_database.session.edges[("b", "child")] = False
-
-    assert await SubAgentService.list_parent_agent_ids("child") == ["a", "parent"]
-
-
-async def test_set_parent_agent_ids_replaces_the_active_parent_set(fake_database):
-    assert await SubAgentService.set_parent_agent_ids("child", ["a", "b"]) == ["a", "b"]
+async def test_unassign_sub_agent_removes_only_that_parent_and_is_idempotent(fake_database):
+    await SubAgentService.assign_sub_agent("a", "child")
+    await SubAgentService.unassign_sub_agent("parent", "child")
+    await SubAgentService.unassign_sub_agent("parent", "child")
 
     assert fake_database.session.edges[("parent", "child")] is False
     assert fake_database.session.edges[("a", "child")] is True
-    assert fake_database.session.edges[("b", "child")] is True
-    assert set(fake_database.session.count_refreshes) == {"parent", "a", "b"}
 
 
-async def test_set_parent_agent_ids_rejects_a_cycle_without_changing_edges(fake_database):
-    original_edges = dict(fake_database.session.edges)
+async def test_assign_sub_agent_rejects_a_cycle_without_changing_edges(fake_database):
+    edges = dict(fake_database.session.edges)
 
     with pytest.raises(ValueError, match="cycle"):
-        await SubAgentService.set_parent_agent_ids("b", ["a"])
+        await SubAgentService.assign_sub_agent("a", "b")
 
-    assert fake_database.session.edges == original_edges
+    assert fake_database.session.edges == edges
 
 
-async def test_set_parent_agent_ids_rejects_missing_parents(fake_database):
+async def test_assign_sub_agent_rejects_a_missing_parent(fake_database):
     with pytest.raises(LookupError, match="missing"):
-        await SubAgentService.set_parent_agent_ids("child", ["missing"])
+        await SubAgentService.assign_sub_agent("missing", "child")
 
 
-async def test_set_parent_agent_ids_rejects_inactive_parents(fake_database):
-    fake_database.agents["b"] = fake_database.agents["b"].model_copy(update={"is_active": False})
+async def test_update_agent_rejects_making_main_agent_unavailable(fake_database):
+    fake_database.agents["main"] = AgentConfig(id="main", name="MainAgent")
 
-    with pytest.raises(LookupError, match="b"):
-        await SubAgentService.set_parent_agent_ids("child", ["b"])
+    with pytest.raises(ValueError, match="always available"):
+        await SubAgentService.update_agent("main", {"available": False})
+
+    assert fake_database.updates == []
 
 
-async def test_update_sub_agent_can_attach_an_unrelated_route_parent(fake_database):
-    await SubAgentService.update_sub_agent(
-        "user_child",
-        {"parent_ids": ["a"]},
-        parent_agent_id="a",
-    )
+async def test_update_system_agent_accepts_availability(fake_database):
+    updated = await SubAgentService.update_agent("child", {"available": False})
 
-    assert fake_database.session.edges[("parent", "user_child")] is False
-    assert fake_database.session.edges[("a", "user_child")] is True
+    assert updated is not None
+    assert updated.available is False
 
 
 async def test_update_user_sub_agent_preserves_empty_and_null_prompt_chip_overrides(fake_database):
-    disabled = await SubAgentService.update_sub_agent("user_child", {"prompt_chips": []})
-    inherited = await SubAgentService.update_sub_agent("user_child", {"prompt_chips": None})
+    disabled = await SubAgentService.update_agent("user_child", {"prompt_chips": []})
+    inherited = await SubAgentService.update_agent("user_child", {"prompt_chips": None})
 
     assert disabled.prompt_chips == []
     assert inherited.prompt_chips is None
@@ -797,85 +683,22 @@ async def test_update_user_sub_agent_preserves_empty_and_null_prompt_chip_overri
     ]
 
 
-async def test_update_sub_agent_rejects_an_unrelated_route_without_attachment(fake_database):
-    with pytest.raises(LookupError, match="not assigned"):
-        await SubAgentService.update_sub_agent(
-            "user_child",
-            {"description": "Unscoped update"},
-            parent_agent_id="a",
-        )
-
-
-async def test_update_system_sub_agent_allows_parent_assignments(fake_database):
-    updated = await SubAgentService.update_sub_agent(
-        "child",
-        {"parent_ids": ["a"]},
-        parent_agent_id="parent",
-    )
-
-    assert updated is fake_database.agents["child"]
-    assert fake_database.updates == []
-    assert fake_database.session.edges[("parent", "child")] is False
-    assert fake_database.session.edges[("a", "child")] is True
-
-
-async def test_update_system_sub_agent_accepts_exact_resource_snapshot(fake_database, monkeypatch):
-    tool_id = fake_database.tool_ids["new_tool"]
-    old_kb_id, new_kb_id = (str(uuid.uuid4()) for _ in range(2))
-    old_skill_id, new_skill_id = (str(uuid.uuid4()) for _ in range(2))
-    old_artifact_id, new_artifact_id = (str(uuid.uuid4()) for _ in range(2))
-    fake_database.active_knowledge_bases["child"] = {old_kb_id}
-    fake_database.active_skills["child"] = {old_skill_id}
-    fake_database.active_artifacts["child"] = {old_artifact_id}
-    fake_database.active_skill_ids.add(new_skill_id)
-    fake_database.active_artifact_ids.add(new_artifact_id)
-    validate_kbs = AsyncMock(return_value=[new_kb_id])
-    monkeypatch.setattr(
-        "framework.services.subagent_service.validate_knowledge_base_ids",
-        validate_kbs,
-    )
-
-    updated = await SubAgentService.update_sub_agent(
-        "child",
-        {
-            "tool_ids": [tool_id],
-            "kb_ids": [new_kb_id],
-            "skill_ids": [new_skill_id],
-            "artifact_ids": [new_artifact_id],
-            "tool_approval_overrides": {tool_id: True},
-        },
-    )
-
-    assert updated is fake_database.agents["child"]
-    assert validate_kbs.await_count == 2
-    assert validate_kbs.await_args_list[1].args[1] == [new_kb_id]
-    assert fake_database.replaced_tool_assignments == [("child", [tool_id])]
-    assert fake_database.active_knowledge_bases["child"] == {new_kb_id}
-    assert fake_database.active_skills["child"] == {new_skill_id}
-    assert fake_database.active_artifacts["child"] == {new_artifact_id}
-    assert fake_database.unassigned_knowledge_bases == [("child", old_kb_id)]
-    assert fake_database.unassigned_skills == [("child", old_skill_id)]
-    assert fake_database.unassigned_artifacts == [("child", old_artifact_id)]
-    assert fake_database.tool_approval_overrides == {tool_id: True}
-    assert fake_database.updates == []
-
-
 @pytest.mark.parametrize(
     ("updates", "message"),
     [
-        ({"description": "Tenant override"}, "Cannot edit system agent configuration"),
+        ({"description": "Tenant override"}, "Cannot edit code-defined agent fields"),
         ({"llm_config": {"model": "openai/gpt-5.4-mini"}}, "code-owned keys cannot be edited: model"),
     ],
 )
 async def test_update_system_sub_agent_rejects_configuration_updates(fake_database, updates, message):
     with pytest.raises(PermissionError, match=message):
-        await SubAgentService.update_sub_agent("child", updates)
+        await SubAgentService.update_agent("child", updates)
 
     assert fake_database.updates == []
 
 
 async def test_update_system_sub_agent_allows_tenant_owned_reflection_configuration(fake_database):
-    updated = await SubAgentService.update_sub_agent(
+    updated = await SubAgentService.update_agent(
         "child",
         {
             "enable_reflection": True,
@@ -907,7 +730,7 @@ async def test_update_system_sub_agent_stores_tenant_require_approval_override(f
     persisted as ``extra_metadata.require_approval`` — the value
     ``AgentFactory.sub_agent_approval_config`` reads back for dispatch.
     """
-    updated = await SubAgentService.update_sub_agent("child", {"require_approval": True})
+    updated = await SubAgentService.update_agent("child", {"require_approval": True})
 
     assert updated is not None
     assert updated.metadata["require_approval"] is True
@@ -917,7 +740,7 @@ async def test_update_system_sub_agent_stores_tenant_require_approval_override(f
 async def test_update_sub_agent_clears_reflection_model_to_inherit(fake_database):
     # An explicit null in the updates dict must reach the write path so the
     # column is cleared (switch to inherit), not silently dropped.
-    updated = await SubAgentService.update_sub_agent("child", {"reflection_model": None})
+    updated = await SubAgentService.update_agent("child", {"reflection_model": None})
 
     assert updated is not None
     assert updated.reflection_model is None
@@ -930,7 +753,7 @@ async def test_update_sub_agent_clears_reflection_model_to_inherit(fake_database
 )
 async def test_update_sub_agent_rejects_invalid_reflection_model_before_write(fake_database, invalid_model):
     with pytest.raises(ValueError):
-        await SubAgentService.update_sub_agent("child", {"reflection_model": invalid_model})
+        await SubAgentService.update_agent("child", {"reflection_model": invalid_model})
 
     assert fake_database.updates == []
 
@@ -938,7 +761,7 @@ async def test_update_sub_agent_rejects_invalid_reflection_model_before_write(fa
 async def test_update_sub_agent_clears_reflection_criteria(fake_database):
     # An explicit null in the updates dict must reach the write path so the
     # rubric addendum is cleared, not silently dropped.
-    updated = await SubAgentService.update_sub_agent("child", {"reflection_criteria": None})
+    updated = await SubAgentService.update_agent("child", {"reflection_criteria": None})
 
     assert updated is not None
     assert updated.reflection_criteria is None
@@ -948,7 +771,7 @@ async def test_update_sub_agent_clears_reflection_criteria(fake_database):
 async def test_delete_sub_agent_refreshes_parent_count(fake_database):
     fake_database.session.edges[("a", "user_child")] = True
 
-    assert await SubAgentService.delete_sub_agent("user_child", parent_agent_id="parent") is True
+    assert await SubAgentService.delete_agent("user_child") is True
 
     assert fake_database.deleted_agents == ["user_child"]
     assert set(fake_database.session.count_refreshes) == {"a", "parent"}
@@ -959,8 +782,8 @@ async def test_delete_sub_agent_rejects_main_agent_even_when_not_marked_system(f
         update={"name": "MainAgent", "is_system_agent": False}
     )
 
-    with pytest.raises(PermissionError, match="Cannot delete system agents"):
-        await SubAgentService.delete_sub_agent("child", parent_agent_id="parent")
+    with pytest.raises(PermissionError, match="Cannot delete code-defined agents"):
+        await SubAgentService.delete_agent("child")
 
 
 async def test_update_sub_agent_rejects_invalid_llm_config(fake_database):
@@ -971,7 +794,7 @@ async def test_update_sub_agent_rejects_invalid_llm_config(fake_database):
     )
 
     with pytest.raises(ValueError, match="Unsupported llm_config.model 'null'"):
-        await SubAgentService.update_sub_agent("user_child", {"llm_config": {"model": "null"}})
+        await SubAgentService.update_agent("user_child", {"llm_config": {"model": "null"}})
 
     assert fake_database.updates == []
 
@@ -986,9 +809,9 @@ async def test_system_subagent_llm_config_requires_opt_in_but_keeps_reasoning_po
     fake_database.agents["child"] = code_owned
 
     with pytest.raises(PermissionError, match="code-owned keys cannot be edited: temperature"):
-        await SubAgentService.update_sub_agent("child", {"llm_config": {"temperature": 0.25}})
+        await SubAgentService.update_agent("child", {"llm_config": {"temperature": 0.25}})
 
-    reasoning_updated = await SubAgentService.update_sub_agent(
+    reasoning_updated = await SubAgentService.update_agent(
         "child",
         {"llm_config": {"reasoning": {"mode": "omitted"}}},
     )
@@ -997,7 +820,7 @@ async def test_system_subagent_llm_config_requires_opt_in_but_keeps_reasoning_po
 
     configurable = code_owned.model_copy(update={"tenant_configurable_llm": True})
     fake_database.agents["child"] = configurable
-    tenant_updated = await SubAgentService.update_sub_agent("child", {"llm_config": {"temperature": 0.25}})
+    tenant_updated = await SubAgentService.update_agent("child", {"llm_config": {"temperature": 0.25}})
     assert tenant_updated.llm_config["temperature"] == 0.25
 
 
@@ -1009,7 +832,7 @@ async def test_update_sub_agent_preserves_existing_model_for_partial_llm_config(
         llm_config={**DEFAULT_AGENT_LLM_CONFIG, "model": "xai/grok-4", "temperature": 0.2, "max_tokens": 8000},
     )
 
-    await SubAgentService.update_sub_agent("user_child", {"llm_config": {"temperature": 0.8}})
+    await SubAgentService.update_agent("user_child", {"llm_config": {"temperature": 0.8}})
 
     _, updates = fake_database.updates[0]
     assert updates["llm_config"]["model"] == "xai/grok-4"
@@ -1033,7 +856,7 @@ async def test_update_sub_agent_can_remove_only_response_format(fake_database):
         },
     )
 
-    await SubAgentService.update_sub_agent(
+    await SubAgentService.update_agent(
         "user_child",
         {"llm_config": {"response_format": None}},
     )
@@ -1050,7 +873,7 @@ async def test_update_sub_agent_persists_llm_config_max_tokens(fake_database):
         is_system_agent=False,
     )
 
-    await SubAgentService.update_sub_agent("user_child", {"llm_config": {"max_tokens": 4096}})
+    await SubAgentService.update_agent("user_child", {"llm_config": {"max_tokens": 4096}})
 
     _, updates = fake_database.updates[0]
     assert updates["llm_config"]["max_tokens"] == 4096
@@ -1065,67 +888,9 @@ async def test_update_sub_agent_rejects_invalid_llm_config_max_tokens(fake_datab
 
     for invalid in (0, -5, True, "lots"):
         with pytest.raises(ValueError, match="llm_config.max_tokens must be"):
-            await SubAgentService.update_sub_agent("user_child", {"llm_config": {"max_tokens": invalid}})
+            await SubAgentService.update_agent("user_child", {"llm_config": {"max_tokens": invalid}})
 
     assert fake_database.updates == []
-
-
-async def test_update_sub_agent_syncs_tool_assignment_rows(fake_database, monkeypatch):
-    kept_tool_id = fake_database.tool_ids["kept_tool"]
-    new_tool_id = fake_database.tool_ids["new_tool"]
-    fake_database.agents["user_child"] = AgentConfig(
-        id="user_child",
-        name="UserChild",
-        is_system_agent=False,
-        metadata={"label": "Old Label"},
-    )
-
-    await SubAgentService.update_sub_agent(
-        "user_child",
-        {"label": "New Label", "tool_ids": [kept_tool_id, new_tool_id]},
-    )
-
-    _, updates = fake_database.updates[0]
-    assert updates["metadata"]["label"] == "New Label"
-    assert "tool_assignments" not in updates["metadata"]
-    assert "tool_count" not in updates
-    assert fake_database.replaced_tool_assignments == [("user_child", [kept_tool_id, new_tool_id])]
-
-
-async def test_update_sub_agent_syncs_skill_and_artifact_assignment_rows(fake_database, monkeypatch):
-    old_skill_id = str(uuid.uuid4())
-    new_skill_id = str(uuid.uuid4())
-    old_artifact_id = str(uuid.uuid4())
-    new_artifact_id = str(uuid.uuid4())
-    fake_database.active_skill_ids.add(new_skill_id)
-    fake_database.active_artifact_ids.add(new_artifact_id)
-    fake_database.active_skills["user_child"] = {old_skill_id}
-    fake_database.active_artifacts["user_child"] = {old_artifact_id}
-    fake_database.agents["user_child"] = AgentConfig(
-        id="user_child",
-        name="UserChild",
-        is_system_agent=False,
-        metadata={
-            "skill_ids": [old_skill_id],
-            "artifact_ids": [old_artifact_id],
-        },
-    )
-
-    await SubAgentService.update_sub_agent(
-        "user_child",
-        {
-            "tool_ids": [],
-            "skill_ids": [new_skill_id],
-            "artifact_ids": [new_artifact_id],
-        },
-    )
-
-    assert fake_database.updates == []
-    assert fake_database.replaced_tool_assignments == [("user_child", [])]
-    assert fake_database.assigned_skills == [("user_child", new_skill_id)]
-    assert fake_database.unassigned_skills == [("user_child", old_skill_id)]
-    assert fake_database.assigned_artifacts == [("user_child", new_artifact_id)]
-    assert fake_database.unassigned_artifacts == [("user_child", old_artifact_id)]
 
 
 @pytest.mark.asyncio
@@ -1164,24 +929,6 @@ async def test_validate_guardrail_ids_rejects_new_unavailable_assignments() -> N
         )
 
 
-@pytest.mark.asyncio
-async def test_update_sub_agent_persists_exact_guardrail_selection(fake_database, monkeypatch):
-    monkeypatch.setattr(
-        subagent_service,
-        "validate_guardrail_ids",
-        AsyncMock(return_value=["guardrail-uuid"]),
-    )
-
-    await SubAgentService.update_sub_agent(
-        "user_child",
-        {"guardrail_ids": ["pii_detection"]},
-    )
-
-    assert fake_database.guardrail_assignment_selections == [
-        ("user_child", ["guardrail-uuid"]),
-    ]
-
-
 async def test_update_sub_agent_persists_dispatch_approval_in_metadata(fake_database):
     fake_database.agents["user_child"] = AgentConfig(
         id="user_child",
@@ -1190,7 +937,7 @@ async def test_update_sub_agent_persists_dispatch_approval_in_metadata(fake_data
         metadata={"color": "blue", "label": "Old Label"},
     )
 
-    await SubAgentService.update_sub_agent("user_child", {"label": "", "require_approval": True})
+    await SubAgentService.update_agent("user_child", {"label": "", "require_approval": True})
 
     _, updates = fake_database.updates[0]
     assert updates["metadata"] == {
@@ -1199,25 +946,8 @@ async def test_update_sub_agent_persists_dispatch_approval_in_metadata(fake_data
     }
 
 
-async def test_update_sub_agent_does_not_write_duplicate_metadata_when_tool_row_sync_fails(fake_database, monkeypatch):
-    kept_tool_id = fake_database.tool_ids["kept_tool"]
-    new_tool_id = fake_database.tool_ids["new_tool"]
-    fake_database.fail_assign_tool_id = new_tool_id
-    fake_database.agents["user_child"] = AgentConfig(
-        id="user_child",
-        name="UserChild",
-        is_system_agent=False,
-        metadata={"color": "blue"},
-    )
-
-    with pytest.raises(RuntimeError, match=new_tool_id):
-        await SubAgentService.update_sub_agent("user_child", {"tool_ids": [kept_tool_id, new_tool_id]})
-
-    assert fake_database.updates == []
-
-
 @pytest.mark.asyncio
-async def test_create_sub_agent_activates_initial_tool_assignment_rows(fake_database, monkeypatch):
+async def test_create_agent_activates_initial_tool_assignment_rows(fake_database, monkeypatch):
     kept_tool_id = fake_database.tool_ids["kept_tool"]
     new_tool_id = fake_database.tool_ids["new_tool"]
     invalidate_prompt_block_caches = AsyncMock()
@@ -1225,8 +955,7 @@ async def test_create_sub_agent_activates_initial_tool_assignment_rows(fake_data
         "framework.services.subagent_service.invalidate_prompt_block_caches",
         invalidate_prompt_block_caches,
     )
-    created = await SubAgentService.create_sub_agent(
-        parent_agent_id="parent",
+    created = await SubAgentService.create_agent(
         user_id="user-1",
         name="New Child",
         description="Created by the UI",
@@ -1265,13 +994,13 @@ async def test_create_sub_agent_activates_initial_tool_assignment_rows(fake_data
     )
 
 
-async def test_create_sub_agent_rejects_approval_override_for_unselected_tool(fake_database, monkeypatch):
+async def test_create_agent_rejects_approval_override_for_unselected_tool(fake_database, monkeypatch):
     kept_tool_id = fake_database.tool_ids["kept_tool"]
     new_tool_id = fake_database.tool_ids["new_tool"]
 
     with pytest.raises(InvalidToolAssignmentsError, match="Active tool assignment"):
-        await SubAgentService.create_sub_agent(
-            parent_agent_id="parent",
+        await SubAgentService.create_agent(
+            parent_ids=["parent"],
             user_id="user-1",
             name="Invalid Approval Child",
             description="Must fail before persistence.",
@@ -1285,15 +1014,15 @@ async def test_create_sub_agent_rejects_approval_override_for_unselected_tool(fa
 
 
 @pytest.mark.parametrize("tool_ids", [["not-a-uuid"], ["123E4567-E89B-12D3-A456-426614174000"]])
-async def test_create_sub_agent_rejects_noncanonical_tool_ids_without_writes(
+async def test_create_agent_rejects_noncanonical_tool_ids_without_writes(
     fake_database,
     tool_ids: list[str],
 ) -> None:
     original_agent_ids = set(fake_database.agents)
 
     with pytest.raises(InvalidToolAssignmentsError, match="canonical UUID"):
-        await SubAgentService.create_sub_agent(
-            parent_agent_id="parent",
+        await SubAgentService.create_agent(
+            parent_ids=["parent"],
             user_id="user-1",
             name="Invalid Tool Child",
             description="Must fail before persistence.",
@@ -1309,9 +1038,9 @@ async def test_create_sub_agent_rejects_noncanonical_tool_ids_without_writes(
 
 
 @pytest.mark.asyncio
-async def test_create_sub_agent_with_explicit_empty_resources_writes_exact_empty_snapshot(fake_database, monkeypatch):
-    created = await SubAgentService.create_sub_agent(
-        parent_agent_id="parent",
+async def test_create_agent_with_explicit_empty_resources_writes_exact_empty_snapshot(fake_database, monkeypatch):
+    created = await SubAgentService.create_agent(
+        parent_ids=["parent"],
         user_id="user-1",
         name="Empty Child",
         description="Created by the UI with default settings",
@@ -1333,9 +1062,9 @@ async def test_create_sub_agent_with_explicit_empty_resources_writes_exact_empty
 
 
 @pytest.mark.asyncio
-async def test_create_sub_agent_preserves_an_explicit_empty_prompt_chip_list(fake_database, monkeypatch):
-    created = await SubAgentService.create_sub_agent(
-        parent_agent_id="parent",
+async def test_create_agent_preserves_an_explicit_empty_prompt_chip_list(fake_database, monkeypatch):
+    created = await SubAgentService.create_agent(
+        parent_ids=["parent"],
         user_id="user-1",
         name="No Suggestions Child",
         description="Created without welcome suggestions",
@@ -1348,9 +1077,9 @@ async def test_create_sub_agent_preserves_an_explicit_empty_prompt_chip_list(fak
 
 
 @pytest.mark.asyncio
-async def test_create_sub_agent_defaults_reflection_model_to_inherit(fake_database, monkeypatch):
-    created = await SubAgentService.create_sub_agent(
-        parent_agent_id="parent",
+async def test_create_agent_defaults_reflection_model_to_inherit(fake_database, monkeypatch):
+    created = await SubAgentService.create_agent(
+        parent_ids=["parent"],
         user_id="user-1",
         name="Inheriting Child",
         description="Created without a pinned judge",
@@ -1363,9 +1092,9 @@ async def test_create_sub_agent_defaults_reflection_model_to_inherit(fake_databa
 
 
 @pytest.mark.asyncio
-async def test_create_sub_agent_pins_explicit_reflection_model(fake_database, monkeypatch):
-    created = await SubAgentService.create_sub_agent(
-        parent_agent_id="parent",
+async def test_create_agent_pins_explicit_reflection_model(fake_database, monkeypatch):
+    created = await SubAgentService.create_agent(
+        parent_ids=["parent"],
         user_id="user-1",
         name="Pinned Child",
         description="Created with a concrete judge",
@@ -1378,14 +1107,14 @@ async def test_create_sub_agent_pins_explicit_reflection_model(fake_database, mo
 
 
 @pytest.mark.asyncio
-async def test_create_sub_agent_assigns_selected_skills_and_artifacts(fake_database, monkeypatch):
+async def test_create_agent_assigns_selected_skills_and_artifacts(fake_database, monkeypatch):
     skill_id = str(uuid.uuid4())
     artifact_id = str(uuid.uuid4())
     fake_database.active_skill_ids.add(skill_id)
     fake_database.active_artifact_ids.add(artifact_id)
 
-    created = await SubAgentService.create_sub_agent(
-        parent_agent_id="parent",
+    created = await SubAgentService.create_agent(
+        parent_ids=["parent"],
         user_id="user-1",
         name="Resource Child",
         description="Created by the UI with selected resources",
@@ -1405,14 +1134,14 @@ async def test_create_sub_agent_assigns_selected_skills_and_artifacts(fake_datab
 
 
 @pytest.mark.asyncio
-async def test_create_sub_agent_rolls_back_when_guardrail_seeding_fails(fake_database, monkeypatch):
+async def test_create_agent_rolls_back_when_guardrail_seeding_fails(fake_database, monkeypatch):
     # Seeding runs on the same transaction as the agent insert; a failure must
     # abort the whole transaction so no unguarded agent is left persisted.
     fake_database.fail_guardrail_seed = True
 
     with pytest.raises(RuntimeError, match="simulated guardrail seeding failure"):
-        await SubAgentService.create_sub_agent(
-            parent_agent_id="parent",
+        await SubAgentService.create_agent(
+            parent_ids=["parent"],
             user_id="user-1",
             name="Rollback Child",
             description="Seeding fails, so this agent must not persist",
@@ -1426,12 +1155,12 @@ async def test_create_sub_agent_rolls_back_when_guardrail_seeding_fails(fake_dat
 
 
 @pytest.mark.asyncio
-async def test_create_sub_agent_rolls_back_when_prompt_snapshot_fails(fake_database, monkeypatch):
+async def test_create_agent_rolls_back_when_prompt_snapshot_fails(fake_database, monkeypatch):
     fake_database.fail_prompt_snapshot = True
 
     with pytest.raises(RuntimeError, match="simulated prompt snapshot failure"):
-        await SubAgentService.create_sub_agent(
-            parent_agent_id="parent",
+        await SubAgentService.create_agent(
+            parent_ids=["parent"],
             user_id="user-1",
             name="Rollback Prompt Child",
             description="Prompt snapshot failure must roll back the agent",
@@ -1442,21 +1171,9 @@ async def test_create_sub_agent_rolls_back_when_prompt_snapshot_fails(fake_datab
     assert fake_database.prompt_snapshots == []
 
 
-async def test_empty_parent_set_detaches_without_disabling_agent(fake_database):
-    assert await SubAgentService.set_parent_agent_ids("child", []) == []
-    assert fake_database.session.edges[("parent", "child")] is False
-    assert fake_database.session.count_refreshes == ["parent"]
-    assert await SubAgentService.list_parent_agent_ids("child") == []
-    with pytest.raises(LookupError):
-        await SubAgentService.require_sub_agent("a", "child")
-    agent = await SubAgentService.require_sub_agent("a", "child", allow_unassigned=True)
-    assert agent.id == "child"
-
-
 async def test_create_parentless_agent_preserves_empty_set(fake_database, monkeypatch):
     monkeypatch.setattr("framework.guardrails.seeding.seed_default_guardrails_for_agent", AsyncMock(return_value=0))
-    created = await SubAgentService.create_sub_agent(
-        parent_agent_id="parent",
+    created = await SubAgentService.create_agent(
         user_id="user-1",
         name="Standalone",
         description="No delegation parents",
@@ -1464,24 +1181,7 @@ async def test_create_parentless_agent_preserves_empty_set(fake_database, monkey
         **_EMPTY_CREATE_RESOURCES,
     )
     assert not any(child == created.id and enabled for (_, child), enabled in fake_database.session.edges.items())
-    assert await SubAgentService.list_parent_agent_ids(created.id) == []
-
-
-async def test_unassigned_admin_catalog_excludes_main_agent(fake_database, monkeypatch):
-    root = AgentConfig(id="main", name="MainAgent")
-    standalone = AgentConfig(id="standalone", name="Standalone", is_system_agent=False)
-    monkeypatch.setattr(subagent_service, "agent_model_to_config", lambda row: row)
-    execute = AsyncMock(return_value=_Result(rows=[(root,), (standalone,)]))
-    monkeypatch.setattr(fake_database.session, "execute", execute)
-    assert [agent.id for agent in await SubAgentService.list_unassigned_agents()] == ["standalone"]
-    query = str(execute.call_args.args[0])
-    assert "NOT (EXISTS" in query
-    assert "agent_subagents.is_active IS true" in query
-
-
-async def test_unassigned_access_does_not_bypass_existing_parent_scope(fake_database):
-    with pytest.raises(LookupError):
-        await SubAgentService.require_sub_agent("a", "child", allow_unassigned=True)
+    assert await SubAgentService.list_active_parent_ids_by_child([created.id]) == {}
 
 
 @pytest.mark.parametrize("implementation_kind", ["dynamic", "main", "custom"])

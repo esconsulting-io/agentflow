@@ -8,13 +8,11 @@ from alembic.operations import Operations
 import pytest
 import sqlalchemy as sa
 
-from app.endpoints import management
-from app.endpoints.shared import AgentConfigUpdate
-from framework.agents.agent import Agent
 from framework.database.connection import get_database, parse_database_url
 from framework.database.migration_models import Agent as AgentModel, AgentKnowledgeBases, KnowledgeBaseModel
 from framework.models.agent_models import AgentConfig
 from framework.models.kb_retrieval_options import KBRetrievalOptions
+from framework.services.subagent_service import SubAgentService
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -46,7 +44,7 @@ def test_preferences_migration_preserves_existing_modes_and_defaults(requires_da
         engine.dispose()
 
 
-async def test_config_patch_round_trips_without_replacing_kb_assignments(processing_tool_catalog, monkeypatch):
+async def test_agent_update_round_trips_without_replacing_kb_assignments(processing_tool_catalog, monkeypatch):
     db = await get_database()
     agent_id = str(uuid4())
     created = await db.create_agent(AgentConfig(id=agent_id, name=f"AutoKb{uuid4().hex[:8]}", is_system_agent=False))
@@ -58,12 +56,6 @@ async def test_config_patch_round_trips_without_replacing_kb_assignments(process
         session.add(AgentKnowledgeBases(agent_id=agent_id, knowledge_base_id=kb_id))
         await session.commit()
 
-    async def load_runtime(target_agent_id):
-        runtime = Agent(config=await db.get_agent(target_agent_id))
-        runtime._db_agent_id = target_agent_id
-        return runtime
-
-    monkeypatch.setattr(management, "get_agent_by_id", load_runtime)
     # Deliberately forbid assignment replacement: a settings-only PATCH must never touch tool/KB resources.
     original_replace = db.replace_agent_assignments_in_session
 
@@ -74,15 +66,13 @@ async def test_config_patch_round_trips_without_replacing_kb_assignments(process
     monkeypatch.setattr(db, "replace_agent_assignments_in_session", forbid_resource_changes)
     try:
         for mode in ("automatic", "tool_calls", "both"):
-            await management._apply_agent_config_updates(agent_id, AgentConfigUpdate(retrieval_mode=mode))
+            await SubAgentService.update_agent(agent_id, {"retrieval_mode": mode})
             preferences = KBRetrievalOptions(limit=3, neighboring_chunks_count=2, search_type="keyword")
-            response = await management._apply_agent_config_updates(
-                agent_id, AgentConfigUpdate(kb_retrieval_options=preferences)
-            )
+            response = await SubAgentService.update_agent(agent_id, {"kb_retrieval_options": preferences.model_dump()})
             persisted = await db.get_agent(agent_id)
+            assert response is not None and persisted is not None
             assert response.retrieval_mode == persisted.retrieval_mode == mode
             assert response.kb_retrieval_options == persisted.kb_retrieval_options == preferences
-            assert response.kb_ids == [str(kb_id)]
             assert await db.get_knowledge_bases(agent_id) == [str(kb_id)]
     finally:
         async with db.async_session_factory() as session:

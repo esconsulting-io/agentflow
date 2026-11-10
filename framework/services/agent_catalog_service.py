@@ -16,7 +16,6 @@ from framework.agents.access import agent_is_accessible
 from framework.agents.agent import Agent
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.display_name import resolve_agent_display_name
-from framework.agents.identity import is_main_agent
 from framework.agents.registry_errors import DATABASE_UNAVAILABLE_ERRORS, AgentRegistryUnavailable
 from framework.agents.sub_agent import SubAgent, sub_agent_tool_definition
 from framework.context.tool_context import get_auth_principal
@@ -31,9 +30,7 @@ from framework.models.prompt_chips import DEFAULT_PROMPT_CHIPS, effective_prompt
 from framework.observability.metrics import safe_increment
 from framework.personalization import DEFAULT_STYLE, DEFAULT_VERBOSITY, DEFAULT_VOICE
 from framework.security.redaction import redact_text
-from framework.services.subagent_service import SubAgentService
 from framework.services.tenant_config_service import get_agent_display_name_overrides
-from framework.utils.db_session import session_scope
 from framework.utils.icon_resolver import get_icon_metadata
 
 logger = get_logger()
@@ -157,67 +154,8 @@ async def get_active_agent_catalog_entry(agent_id: str, *, session: AsyncSession
         ) from exc
 
 
-async def get_active_sub_agent_catalog_entry(
-    parent_id: str, child_id: str, *, session: AsyncSession | None = None
-) -> AgentCatalogEntry:
-    """Admin metadata target: active assigned child (by id or name), or a parentless non-main agent."""
-    try:
-        validated_child_id = validate_exact_non_empty_string(child_id, "subagent_id", required=True)
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Sub-agent ID is required") from None
-    assert validated_child_id is not None
-    not_found = HTTPException(status_code=404, detail=f"Sub-agent '{validated_child_id}' not found")
-    try:
-        db = await get_database()
-        async with session_scope(db, session) as scoped:
-            parent = await get_active_agent_catalog_entry(parent_id, session=scoped)
-            assert parent.config.id is not None
-            child = await db.get_agent(validated_child_id, session=scoped)
-            if child is None:
-                # The runtime lookup these routes used also resolved an assigned child by its
-                # registered name. Only an id miss pays this read; an assigned child needs no
-                # further ownership check.
-                child = await db.get_active_child_agent_by_name(parent.config.id, validated_child_id, session=scoped)
-                if child is None:
-                    raise not_found
-            else:
-                if not child.is_active:
-                    raise not_found
-                parents = await SubAgentService.list_active_parent_ids_by_child([validated_child_id], session=scoped)
-                child_parents = parents.get(validated_child_id, [])
-                if parent.config.id not in child_parents and (is_main_agent(child) or child_parents):
-                    raise not_found
-        return _require_agent_access(agent_catalog_entry(child))
-    except AgentRegistryUnavailable:
-        raise
-    except (*DATABASE_UNAVAILABLE_ERRORS, ValueError) as exc:
-        # Same contract as the runtime lookup: an unreadable or invalid child is 503, not 500.
-        raise AgentRegistryUnavailable(
-            "Agent registry could not load the requested sub-agent.",
-            operation="get_sub_agent_by_id",
-            agent_id=validated_child_id,
-        ) from exc
-
-
 async def get_active_agent_config(agent_id: str, *, session: AsyncSession | None = None) -> AgentConfig:
     return (await get_active_agent_catalog_entry(agent_id, session=session)).config
-
-
-async def visible_parent_agent_ids(child_id: str, principal: Any) -> list[str]:
-    """Project parent metadata in one read without changing relationship authority."""
-    db = await get_database()
-    async with db.async_session_factory() as session:
-        rows = await session.execute(
-            text("""
-                SELECT parent.id, parent.name
-                FROM agent_subagents rel
-                JOIN agents parent ON parent.id = rel.parent_id AND parent.is_active = true
-                WHERE rel.child_id = :child_id AND rel.is_active = true
-                ORDER BY parent.id
-            """),
-            {"child_id": child_id},
-        )
-        return [id_ for id_, name in rows if agent_is_accessible(name, principal)]
 
 
 @contextmanager
@@ -266,7 +204,10 @@ def _skip_reason(exc: Exception) -> str:
 
 
 async def list_agent_catalog(registry: "DatabaseBackedRegistry") -> list[tuple[AgentCatalogEntry, dict[str, Any]]]:
-    """Two projected metadata reads on one short lease, then enrich."""
+    """Two projected metadata reads on one short lease, then enrich.
+
+    Each payload carries ``parent_ids``: the active parents the agent is assigned to as a sub-agent.
+    """
     await registry.ensure_tenant_ready()
     try:
         db = await get_database()
@@ -281,7 +222,7 @@ async def list_agent_catalog(registry: "DatabaseBackedRegistry") -> list[tuple[A
                        a.retrieval_mode, a.kb_retrieval_options, a.max_turns, a.voice, a.style, a.verbosity,
                        a.max_reflection_attempts, a.reflection_model, a.reflection_criteria,
                        a.keep_messages, a.created_by_user_id, a.sub_agent_count,
-                       a.created_at, a.updated_at, a.is_active,
+                       a.created_at, a.updated_at, a.is_active, a.available,
                        CASE WHEN json_typeof(a.additional_context) = 'object'
                             THEN '{}'::json ELSE a.additional_context END AS additional_context,
                        -- json accepts NUL and lone surrogate escapes that jsonb and the
@@ -296,7 +237,8 @@ async def list_agent_catalog(registry: "DatabaseBackedRegistry") -> list[tuple[A
                        COALESCE(k.kb_count, 0) AS kb_count,
                        COALESCE(s.skill_count, 0) AS skill_count,
                        COALESCE(c.child_names, ARRAY[]::text[]) AS child_names,
-                       COALESCE(c.malformed, false) AS child_malformed
+                       COALESCE(c.malformed, false) AS child_malformed,
+                       COALESCE(p.parent_ids, ARRAY[]::text[]) AS parent_ids
                 FROM agents a
                 LEFT JOIN (
                     SELECT at.agent_id, jsonb_agg(jsonb_build_object(
@@ -330,6 +272,12 @@ async def list_agent_catalog(registry: "DatabaseBackedRegistry") -> list[tuple[A
                     JOIN agents visible ON visible.id = rel.parent_id AND visible.is_active = true
                     WHERE rel.is_active = true GROUP BY rel.parent_id
                 ) c ON c.parent_id = a.id
+                LEFT JOIN (
+                    SELECT rel.child_id, array_agg(rel.parent_id ORDER BY rel.parent_id) AS parent_ids
+                    FROM agent_subagents rel
+                    JOIN agents parent ON parent.id = rel.parent_id AND parent.is_active = true
+                    WHERE rel.is_active = true GROUP BY rel.child_id
+                ) p ON p.child_id = a.id
                 WHERE a.is_active = true ORDER BY a.updated_at DESC
             """)
                     )
@@ -382,6 +330,7 @@ async def list_agent_catalog(registry: "DatabaseBackedRegistry") -> list[tuple[A
             created_at=row["created_at"],
             updated_at=row["updated_at"],
             is_active=row["is_active"],
+            available=row["available"],
             additional_context=row["additional_context"],
             metadata=metadata,
             label=metadata.get("label") if isinstance(metadata, dict) else None,
@@ -431,15 +380,23 @@ async def list_agent_catalog(registry: "DatabaseBackedRegistry") -> list[tuple[A
             payload = {
                 "id": cfg.id,
                 "name": cfg.name,
+                "label": cfg.label,
                 "display_name": resolve_agent_display_name(
                     name=cfg.name, decorator_label=cfg.label, tenant_override=overrides.get(cfg.name)
                 ),
                 "description": cfg.description or f"Executable: {cfg.name}",
+                "source": "system" if cfg.is_system_agent else "custom",
+                "available": cfg.available,
+                "created_by_user_id": cfg.created_by_user_id,
+                "created_at": cfg.created_at,
+                "updated_at": cfg.updated_at,
                 "icon": icon.get("icon"),
                 "icon_type": icon.get("type"),
                 "icon_url": icon.get("url"),
                 "icon_display": icon.get("display"),
+                "icon_color": cfg.icon_color,
                 "role": entry.role.value,
+                "can_be_chat_root": not AgentFactory.inherits_parent_tools(cfg.name),
                 "performance_stats": cached
                 or {
                     "name": cfg.name,
@@ -451,28 +408,24 @@ async def list_agent_catalog(registry: "DatabaseBackedRegistry") -> list[tuple[A
                     "avg_duration": 0.0,
                 },
                 "sub_agent_count": child_count,
+                "parent_ids": list(row["parent_ids"]),
                 "knowledge_base_count": row["kb_count"],
-                "capabilities": {"reflection": cfg.enable_reflection},
-                "icon_color": cfg.icon_color,
+                "tool_count": len(exposed_tool_names(tool_names)),
+                "skill_count": row["skill_count"],
+                "enable_reflection": cfg.enable_reflection,
                 "llm_config": cfg.llm_config,
                 "memory_policy": cfg.memory_policy.model_dump(),
                 "retrieval_mode": cfg.retrieval_mode,
                 "kb_retrieval_options": cfg.kb_retrieval_options.model_dump(),
-                "tool_count": len(exposed_tool_names(tool_names)),
-                "skill_count": row["skill_count"],
-                "can_be_chat_root": not AgentFactory.inherits_parent_tools(cfg.name),
-                "status": "active",
                 "prompt_chips": [chip.model_dump() for chip in effective_prompt_chips(cfg.prompt_chips)],
                 "prompt_chips_source": prompt_chip_source(cfg.prompt_chips),
                 "default_prompt_chips": [chip.model_dump() for chip in DEFAULT_PROMPT_CHIPS],
-            }
-            if entry.role == ExecutionType.SUB_AGENT:
-                # SubAgent.to_dict() keys; a registry-loaded agent has no parent.
-                payload["parent_agent_id"] = None
-                payload["tool_definition"] = sub_agent_tool_definition(
+                "tool_definition": sub_agent_tool_definition(
                     entry.implementation, name=cfg.name, description=cfg.description
                 )
-                payload["sub_agent_type"] = "sub_agent"
+                if entry.role == ExecutionType.SUB_AGENT
+                else None,
+            }
             result.append((entry, payload))
         except Exception as exc:  # noqa: BLE001 — one broken agent shouldn't 500 the whole listing
             if row["name"] == MAIN_AGENT_NAME:

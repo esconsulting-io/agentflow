@@ -7,8 +7,8 @@ from unittest.mock import AsyncMock
 import pytest
 from sqlalchemy.exc import TimeoutError as PoolTimeout
 
-from app.endpoints import subagents
-from app.endpoints.management import _build_agent_config_response
+from app.endpoints import agents
+from app.endpoints.agents import AgentSummary
 import framework.agents.database_registry as registry_module
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.agents.registry_errors import AgentRegistryUnavailable
@@ -68,6 +68,7 @@ class _CatalogDb:
                     "tool_rows": self.tool_rows,
                     "child_names": self.children.get(row.id, []),
                     "child_malformed": False,
+                    "parent_ids": [],
                     "kb_count": 0,
                     "skill_count": 0,
                 }
@@ -138,17 +139,6 @@ async def test_listing_and_config_count_the_same_visible_assignments(monkeypatch
     listed = await catalog.list_agent_catalog(DatabaseBackedRegistry())
 
     assert [(entry.name, payload["tool_count"]) for entry, payload in listed] == [("MainAgent", 1)]
-    entry = listed[0][0]
-    agent = SimpleNamespace(
-        name=entry.name,
-        description="Main agent",
-        icon="sparkles",
-        config=entry.config,
-        list_sub_agents=lambda: [],
-    )
-    config = _build_agent_config_response(agent, [], [], [], [], assignments)
-    assert config.tool_count == listed[0][1]["tool_count"]
-    assert config.tool_ids == [assignments.tool_ids[0]]
     assert assignments.tool_names == ("visible_tool", "hidden_tool")
 
 
@@ -170,13 +160,9 @@ async def test_sub_agent_listing_bootstraps_before_reading_the_parent(monkeypatc
     registry = DatabaseBackedRegistry()
     registry._defer_tenant_bootstrap(registry._tenant_key())
 
-    async def allow(_user):
-        return None
-
-    monkeypatch.setattr(subagents, "get_agent_registry", lambda: registry)
-    monkeypatch.setattr(subagents, "_require_user_or_sub_agent_control_plane_admin", allow)
+    monkeypatch.setattr(agents, "get_agent_registry", lambda: registry)
     with pytest.raises(TenantBootstrapDeferred):
-        await subagents.list_sub_agents(id=MAIN_ID, include_disabled=False, current_user=object())
+        await agents._catalog(object(), include_unavailable=False)
 
 
 class _ReadyRegistry:
@@ -265,22 +251,15 @@ async def test_sub_agent_entries_keep_the_keys_of_a_loaded_sub_agent(monkeypatch
     payloads = {entry.name: payload for entry, payload in await catalog.list_agent_catalog(_ReadyRegistry())}
 
     loaded = SubAgent(config=helper, llm_service=None).to_dict()
-    endpoint_keys = {
-        "id",
-        "tool_count",
-        "skill_count",
-        "can_be_chat_root",
-        "status",
-        "prompt_chips",
-        "prompt_chips_source",
-        "default_prompt_chips",
-    }
-    assert set(payloads["custom_helper"]) == set(loaded) | endpoint_keys
-    assert payloads["custom_helper"]["parent_agent_id"] is None
-    assert payloads["custom_helper"]["sub_agent_type"] == "sub_agent"
+    endpoint_keys = {"editable", "default_for_new_agent", "agents"}
+    for payload in payloads.values():
+        assert set(payload) - {"parent_ids"} | endpoint_keys == set(AgentSummary.model_fields)
+    assert payloads["custom_helper"]["role"] == "sub_agent"
+    assert payloads["custom_helper"]["source"] == "custom"
+    assert payloads["custom_helper"]["available"] is True
     assert payloads["custom_helper"]["tool_definition"] == loaded["tool_definition"]
     assert payloads["custom_helper"]["tool_definition"]["function"]["parameters"]["required"] == ["message"]
-    assert not {"parent_agent_id", "tool_definition", "sub_agent_type"} & set(payloads["MainAgent"])
+    assert payloads["MainAgent"]["tool_definition"] is None
 
     # The projection hands out copies; a caller mutating one must not poison the next read.
     payloads["custom_helper"]["tool_definition"]["function"]["parameters"].clear()
@@ -368,35 +347,3 @@ async def test_metadata_lease_preserves_registry_unavailable_and_returns_the_ses
     assert (raised.value.operation, raised.value.agent_id) == ("get_agent_by_id", MAIN_ID)
     assert isinstance(raised.value.__cause__, PoolTimeout)
     assert closed == [True]
-
-
-@pytest.mark.asyncio
-async def test_sub_agent_lookup_keeps_the_registry_error_contract(monkeypatch):
-    """The sub-agent prompt reads resolve their target through this lookup."""
-    db, _ = _wire_unconverged_tenant(monkeypatch)
-    child_id = "00000000-0000-0000-0000-000000000002"
-
-    async def rows(agent_id, **_kwargs):
-        if agent_id == MAIN_ID:
-            return AgentConfig(id=agent_id, name="MainAgent", is_system_agent=True)
-        return AgentConfig(
-            id=agent_id, name="custom_child", is_system_agent=False, metadata={"require_approval": "yes"}
-        )
-
-    async def assigned(child_ids, **_kwargs):
-        return {child_ids[0]: [MAIN_ID]}
-
-    monkeypatch.setattr(db, "get_agent", rows, raising=False)
-    monkeypatch.setattr(catalog.SubAgentService, "list_active_parent_ids_by_child", assigned)
-    with pytest.raises(AgentRegistryUnavailable) as raised:
-        await catalog.get_active_sub_agent_catalog_entry(MAIN_ID, child_id, session=object())
-    assert isinstance(raised.value.__cause__, ValueError)
-    assert raised.value.agent_id == child_id
-
-    async def pool_exhausted(_child_ids, **_kwargs):
-        raise PoolTimeout("QueuePool limit reached")
-
-    monkeypatch.setattr(catalog.SubAgentService, "list_active_parent_ids_by_child", pool_exhausted)
-    with pytest.raises(AgentRegistryUnavailable) as raised:
-        await catalog.get_active_sub_agent_catalog_entry(MAIN_ID, child_id, session=object())
-    assert isinstance(raised.value.__cause__, PoolTimeout)

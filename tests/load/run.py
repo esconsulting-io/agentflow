@@ -426,7 +426,7 @@ async def profile_chat(
     del openapi
     fixtures = await discover_fixtures(client, agent_name=args.agent_name, tenant=args.tenant or os.getenv("TENANT"))
     run_id = f"r{uuid.uuid4().hex[:10]}"
-    route = "POST /api/v1/agent/{id}/chat"
+    route = "POST /api/v1/agents/{agent_id}/chat"
     expected_answer = expected_reply(args.stub_tokens) if args.inference == INFERENCE_MOCKED else None
     sample = Sample(route=route)
     failing: list[dict[str, Any]] = []
@@ -438,7 +438,7 @@ async def profile_chat(
         if args.chat_model:
             body["model"] = args.chat_model
         await probe.start()
-        response = await client.post(f"/api/v1/agent/{fixtures['agent_id']}/chat", json=body, timeout=120)
+        response = await client.post(f"/api/v1/agents/{fixtures['agent_id']}/chat", json=body, timeout=120)
         await asyncio.sleep(CHAT_SETTLE_SECONDS)
         work = await probe.stop()
         outcome = turn_outcome(parse_events(response.text), expected_answer) if response.is_success else "failed"

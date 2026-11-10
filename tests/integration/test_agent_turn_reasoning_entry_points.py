@@ -108,7 +108,7 @@ async def _main_agent_id(client: httpx.AsyncClient) -> str:
 
 
 async def _set_main_reasoning(client: httpx.AsyncClient, main_id: str, reasoning: dict[str, Any] | None) -> None:
-    response = await client.patch(f"/agent/{main_id}/config", json={"llm_config": {"reasoning": reasoning}})
+    response = await client.patch(f"/agents/{main_id}", json={"llm_config": {"reasoning": reasoning}})
     assert response.status_code == 200, response.text
 
 
@@ -151,7 +151,7 @@ async def _automation_turn(client: httpx.AsyncClient, agent_id: str, message: st
     """The body ``agentflowChatNode.ts`` posts for an Agent Request node with no overrides."""
     correlation = uuid.uuid4().hex[:16]
     response = await client.post(
-        f"/agent/{agent_id}/chat",
+        f"/agents/{agent_id}/chat",
         json={
             "message": message,
             "message_id": f"journey_{correlation}",
@@ -214,18 +214,17 @@ async def test_automation_turn_sends_the_catalog_default_and_a_saved_setting_win
 
 async def test_budget_model_without_room_for_thinking_sends_no_reasoning(client, caplog) -> None:
     """Fails when the catalog default turns a small-``max_tokens`` budget-model turn into a rejected request."""
-    main_id = await _main_agent_id(client)
     response = await client.post(
-        f"/agent/{main_id}/subagents",
+        "/agents",
         json={
             "name": f"RBud{uuid.uuid4().hex[:6]}",
             "description": "Echo helper on a budget-thinking model with a small output cap.",
             "tool_ids": [],
-            "kb_ids": [],
+            "knowledge_base_ids": [],
             "skill_ids": [],
-            "artifact_ids": [],
+            "artifact_type_ids": [],
             "guardrail_ids": [],
-            "block_ids": [],
+            "prompt_block_ids": [],
             "llm_config": {"model": _BUDGET_MODEL, "temperature": 0.0, "max_tokens": 1000},
         },
     )
@@ -246,5 +245,5 @@ async def test_budget_model_without_room_for_thinking_sends_no_reasoning(client,
             for record in caplog.records
         )
     finally:
-        response = await client.delete(f"/agent/{main_id}/subagents/{agent_id}")
+        response = await client.delete(f"/agents/{agent_id}")
         assert response.status_code == 204, response.text

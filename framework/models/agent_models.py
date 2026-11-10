@@ -16,6 +16,7 @@ from config.settings import (
     DEFAULT_ENABLE_REFLECTION,
     DEFAULT_MAX_REFLECTION_ATTEMPTS,
     DEFAULT_MAX_TURNS,
+    MAIN_AGENT_NAME,
     REFLECTION_ATTEMPTS_CEILING,
     REFLECTION_CRITERIA_MAX_CHARS,
 )
@@ -28,7 +29,7 @@ from framework.llm.model_registry import (
 from framework.models.core_models import BaseAgentInfo
 from framework.models.kb_retrieval_options import KBRetrievalOptions
 from framework.models.memory_policy import MemoryPolicy
-from framework.models.prompt_chips import PROMPT_CHIP_MAX_ITEMS, PromptChip, PromptChipSource
+from framework.models.prompt_chips import PROMPT_CHIP_MAX_ITEMS, PromptChip
 from framework.personalization import (
     DEFAULT_STYLE,
     DEFAULT_VERBOSITY,
@@ -115,6 +116,9 @@ class AgentConfig(BaseAgentInfo):
     created_at: datetime | None = None
     updated_at: datetime | None = None
     is_active: bool = True
+    # Workspace availability: an unavailable agent is not chatted with, run, delegated to, or assigned as a
+    # sub-agent. MainAgent is always available.
+    available: StrictBool = True
     metadata: dict[str, Any] | None = None
 
     # Agent configuration fields
@@ -154,6 +158,12 @@ class AgentConfig(BaseAgentInfo):
 
     # Strict schema enforcement to catch invalid keys at validation time.
     model_config = ConfigDict(extra="forbid", from_attributes=True)
+
+    @model_validator(mode="after")
+    def require_main_agent_available(self) -> Self:
+        if not self.available and self.name == MAIN_AGENT_NAME:
+            raise ValueError(f"{MAIN_AGENT_NAME} is always available")
+        return self
 
     @field_validator("exclude_prompt_block_ids", mode="before")
     @classmethod
@@ -298,29 +308,3 @@ class LocationResult(BaseModel):
     detection_method: str  # "browser_geolocation" or "manual"
     formatted_address: str | None = None
     map_url: str | None = None
-
-
-class AgentInfo(BaseModel):
-    """Basic information for listing agents.
-
-    ``display_name`` is server-resolved (tenant override → decorator
-    label → humanized class name) and is the only label clients should
-    render. See :mod:`framework.agents.display_name`.
-    """
-
-    id: str
-    name: str
-    display_name: str
-    retrieval_mode: RetrievalMode = "both"
-    description: str | None = None
-    icon: str | None = None
-    icon_type: str | None = None
-    icon_url: str | None = None
-    icon_display: str | None = None
-    icon_color: str | None = None
-    tool_count: int = Field(description=AGENT_TOOL_COUNT_DESCRIPTION)
-    sub_agent_count: int = 0
-    capabilities: dict[str, bool] = Field(default_factory=dict)
-    prompt_chips: list[PromptChip]
-    prompt_chips_source: PromptChipSource
-    default_prompt_chips: list[PromptChip]

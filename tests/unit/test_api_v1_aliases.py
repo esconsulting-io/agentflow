@@ -31,7 +31,7 @@ class TestV1RoutesMounted:
             "/api/v1/settings",
             "/api/v1/knowledge-bases",
             "/api/v1/documents/viewer",
-            "/api/v1/agent/{id}/chat",
+            "/api/v1/agents/{agent_id}/chat",
         ],
     )
     def test_v1_route_registered(self, asgi_routes: set[str], v1_path: str):

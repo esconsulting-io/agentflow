@@ -50,6 +50,7 @@ from app.endpoints.shared import (
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from app.scope_headers import selected_scope_headers_present
+from framework.agents.new_agent_template import new_agent_default_artifact_type_ids
 from framework.artifacts import Artifact, get_artifact, get_event_actions, list_artifacts
 from framework.artifacts.action_metadata import resolve_artifact_action_surface
 from framework.artifacts.custom_renderer import (
@@ -58,7 +59,6 @@ from framework.artifacts.custom_renderer import (
     CustomArtifactDefinition,
 )
 from framework.artifacts.defaults import (
-    default_artifact_ids_for_new_agents,
     get_artifact_runtime_config,
     is_llm_authored_artifact_type,
 )
@@ -104,7 +104,6 @@ router = APIRouter(
 )
 
 _ARTIFACT_TYPE_ADMIN_MESSAGE = "Tenant admin permission required for artifact type changes."
-_DEFAULT_NEW_AGENT_ARTIFACT_IDS = frozenset(default_artifact_ids_for_new_agents())
 
 # Snake-case (not kebab like skills): artifact names double as XML tag names the LLM emits (<my_type>...</my_type>)
 # and as keys for the Python summarizer registry. Underscores keep both uses clean.
@@ -415,7 +414,7 @@ def _field_values(
         "source": "custom" if _is_custom(spec) else "system",
         "available": spec.available,
         "editable": _can_edit(spec, can_write=can_write),
-        "default_for_new_agent": spec.id in _DEFAULT_NEW_AGENT_ARTIFACT_IDS,
+        "default_for_new_agent": spec.id in new_agent_default_artifact_type_ids(),
         "agents": [ResourceAgentRef(id=agent.id, name=agent.name) for agent in agents],
         "created_at": spec.created_at,
         "updated_at": spec.updated_at,

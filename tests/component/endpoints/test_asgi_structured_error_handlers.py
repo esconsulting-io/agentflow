@@ -15,7 +15,7 @@ from framework.services.tenant_llm_service import TenantModelPolicyError
 pytestmark = [pytest.mark.component]
 
 
-def _request(path: str = "/api/v1/agent/MainAgent/chat") -> Request:
+def _request(path: str = "/api/v1/agents/MainAgent/chat") -> Request:
     return Request(
         {
             "type": "http",

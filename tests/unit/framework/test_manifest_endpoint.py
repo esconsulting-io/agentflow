@@ -360,7 +360,7 @@ async def test_artifacts_manifest_prefers_backend_actions_for_backend_routed_art
 def test_sub_agents_prefers_db_id_for_run_endpoint_compatibility() -> None:
     """Sub-agent IDs must be the DB UUID so the run endpoint can look them up.
 
-    The ``/agents/{id}/subagents/{subagent_id}/run`` handler calls
+    The ``/agents/{agent_id}/sub-agents/{sub_agent_id}/run`` handler calls
     ``agent.get_sub_agent(subagent_id)`` which looks up by DB agent_id
     (``_db_agent_id``), not the in-process runtime UUID. If the manifest
     surfaced the runtime UUID as ``id``, clients would call run and hit 404.
@@ -407,8 +407,8 @@ def test_sub_agents_prefers_db_id_for_run_endpoint_compatibility() -> None:
     ]
 
 
-@pytest.mark.parametrize("path", ["/agents/{name}/manifest", "/agents/by-id/{agent_id}/manifest"])
-def test_manifest_reads_bind_catalog_scope_and_admit_the_agent_chat_scope(path: str) -> None:
+def test_manifest_reads_bind_catalog_scope_and_admit_the_agent_chat_scope() -> None:
+    path = "/agents/{agent_id}/manifest"
     from app.endpoints.catalog_scope import get_catalog_inspection_principal
     from app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE
     from app.middleware.auth0_middleware import get_current_principal

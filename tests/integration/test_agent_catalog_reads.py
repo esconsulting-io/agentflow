@@ -1,12 +1,13 @@
 """Warm catalog reads must not bootstrap or hydrate runtimes as cardinality grows."""
 
 import json
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 from sqlalchemy import event, text
 
-from app.endpoints import mention_types, meta, subagents
+from app.endpoints import agents, mention_types
 from config.settings import DEFAULT_AGENT_LLM_CONFIG
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.database_registry import DatabaseBackedRegistry
@@ -19,6 +20,10 @@ from framework.models.prompt_chips import DEFAULT_PROMPT_CHIPS
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
+
+
+async def _list_agents(principal) -> list[dict]:
+    return [agent.model_dump(mode="json") for agent in await agents.list_agents(principal)]
 
 
 @pytest.fixture(autouse=True)
@@ -70,8 +75,7 @@ async def test_agent_list_is_read_only_bounded_and_observes_revocation(processin
 
     monkeypatch.setattr(tenant_bootstrap, "bootstrap_tenant", converged)
     registry = DatabaseBackedRegistry()
-    monkeypatch.setattr(meta, "get_agent_registry", lambda: registry)
-    monkeypatch.setattr(subagents, "get_agent_registry", lambda: registry)
+    monkeypatch.setattr(agents, "get_agent_registry", lambda: registry)
     principal = authenticated_principal_fixture(user_id=f"auth0|catalog-{uuid4()}", tenant_name=processing_tenant)
 
     async def forbidden_runtime(*_args, **_kwargs):
@@ -104,11 +108,11 @@ async def test_agent_list_is_read_only_bounded_and_observes_revocation(processin
             checkouts.clear()
             opens.clear()
             if not bootstraps:
-                await meta.list_agents(current_user=principal)
+                await _list_agents(principal)
                 statements.clear()
                 checkouts.clear()
                 opens.clear()
-            payload = await meta.list_agents(current_user=principal)
+            payload = await _list_agents(principal)
             assert bootstraps == [1]
             assert {agent["id"] for agent in payload} == set(agent_ids[:count])
             assert {agent["id"]: agent["retrieval_mode"] for agent in payload} == {
@@ -147,9 +151,11 @@ async def test_agent_list_is_read_only_bounded_and_observes_revocation(processin
 
             statements.clear()
             checkouts.clear()
-            children = await subagents.list_sub_agents(id=agent_ids[0], current_user=principal)
+            children = await agents._list_sub_agents(SimpleNamespace(id=agent_ids[0]), principal, False, None)
             assert {child.id for child in children} == set(agent_ids[1:count])
-            assert all(child.tool_count == 1 and child.skill_ids == [str(skill_id)] for child in children)
+            assert all(child.tool_count == 1 and child.skill_count == 1 for child in children)
+            main_ref = agents.ResourceAgentRef(id=agent_ids[0], name="MainAgent")
+            assert all(child.agents == [main_ref] for child in children)
             assert len(statements) <= 8
             assert all(statement.lstrip().upper().startswith("SELECT") for statement in statements)
             assert len(checkouts) == 1
@@ -175,7 +181,7 @@ async def test_agent_list_is_read_only_bounded_and_observes_revocation(processin
         async with db.async_session_factory() as session:
             await session.execute(text("UPDATE tools SET available = false WHERE id = :id"), {"id": tool_id})
             await session.commit()
-        assert all(agent["tool_count"] == 0 for agent in await meta.list_agents(current_user=principal))
+        assert all(agent["tool_count"] == 0 for agent in await _list_agents(principal))
 
         # User-created agents have no decorator defaults to merge. Their
         # explicit choices and framework defaults must both survive listing.
@@ -194,7 +200,7 @@ async def test_agent_list_is_read_only_bounded_and_observes_revocation(processin
                 },
             )
             await session.commit()
-        custom = next(agent for agent in await meta.list_agents(current_user=principal) if agent["id"] == agent_ids[1])
+        custom = next(agent for agent in await _list_agents(principal) if agent["id"] == agent_ids[1])
         assert custom["llm_config"]["temperature"] == 0.1
         assert custom["llm_config"]["model"] == DEFAULT_AGENT_LLM_CONFIG["model"]
         assert custom["memory_policy"]["include_agent_core"] is False
@@ -214,7 +220,7 @@ async def test_agent_list_is_read_only_bounded_and_observes_revocation(processin
         with monkeypatch.context() as patch:
             patch.setattr(agent_catalog_service, "AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED", True)
             patch.setattr(agent_catalog_service, "agent_available_for_integrations", available_child)
-            gated = await meta.list_agents(current_user=principal)
+            gated = await _list_agents(principal)
             assert next(agent for agent in gated if agent["id"] == agent_ids[0])["sub_agent_count"] == 48
 
         # Metadata validation must retain the execution boundary's fail-closed
@@ -228,12 +234,12 @@ async def test_agent_list_is_read_only_bounded_and_observes_revocation(processin
                     {"id": agent_ids[-1], "policy": json.dumps(invalid_metadata)},
                 )
                 await session.commit()
-            assert agent_ids[-1] not in {agent["id"] for agent in await meta.list_agents(current_user=principal)}
+            assert agent_ids[-1] not in {agent["id"] for agent in await _list_agents(principal)}
         async with db.async_session_factory() as session:
             await session.execute(text("UPDATE agents SET is_active = false WHERE id = :id"), {"id": agent_ids[0]})
             await session.commit()
         with pytest.raises(AgentRegistryUnavailable, match="missing or inactive"):
-            await meta.list_agents(current_user=principal)
+            await _list_agents(principal)
         assert engine.pool.checkedout() == 0
     finally:
         event.remove(engine, "before_cursor_execute", query)
@@ -270,7 +276,7 @@ async def test_agent_list_skips_only_the_agent_with_a_malformed_authority_row(pr
     monkeypatch.setattr(tenant_bootstrap, "bootstrap_tenant", converged)
     registry = DatabaseBackedRegistry()
     await registry.ensure_tenant_ready()
-    monkeypatch.setattr(meta, "get_agent_registry", lambda: registry)
+    monkeypatch.setattr(agents, "get_agent_registry", lambda: registry)
     principal = authenticated_principal_fixture(user_id=f"auth0|catalog-{uuid4()}", tenant_name=processing_tenant)
     checkouts = []
 
@@ -280,7 +286,7 @@ async def test_agent_list_skips_only_the_agent_with_a_malformed_authority_row(pr
     engine = db.engine.sync_engine
     event.listen(engine, "checkout", checkout)
     try:
-        payload = await meta.list_agents(current_user=principal)
+        payload = await _list_agents(principal)
         assert {agent["id"] for agent in payload} == {main_id, healthy_id}
         assert len(checkouts) == 1
         assert engine.pool.checkedout() == 0
@@ -324,10 +330,10 @@ async def test_agent_list_tolerates_escapes_only_the_json_type_accepts(processin
         await session.commit()
 
     registry = DatabaseBackedRegistry()
-    monkeypatch.setattr(meta, "get_agent_registry", lambda: registry)
+    monkeypatch.setattr(agents, "get_agent_registry", lambda: registry)
     principal = authenticated_principal_fixture(user_id=f"auth0|catalog-{uuid4()}", tenant_name=processing_tenant)
     try:
-        payload = {agent["id"]: agent for agent in await meta.list_agents(current_user=principal)}
+        payload = {agent["id"]: agent for agent in await _list_agents(principal)}
         assert set(payload) == {main_id, note_id, color_id, surrogate_id}
         assert payload[note_id]["display_name"] == "Note Agent"
         assert payload[color_id]["icon_color"] == "b\x00"
@@ -356,10 +362,10 @@ async def test_agent_list_reads_falsy_non_object_metadata_as_empty(processing_te
         await session.commit()
 
     registry = DatabaseBackedRegistry()
-    monkeypatch.setattr(meta, "get_agent_registry", lambda: registry)
+    monkeypatch.setattr(agents, "get_agent_registry", lambda: registry)
     principal = authenticated_principal_fixture(user_id=f"auth0|catalog-{uuid4()}", tenant_name=processing_tenant)
     try:
-        payload = await meta.list_agents(current_user=principal)
+        payload = await _list_agents(principal)
         assert {agent["id"] for agent in payload} == {main_id, *ids.values()}
     finally:
         async with db.async_session_factory() as session:
@@ -386,10 +392,10 @@ async def test_agent_list_skips_only_the_parent_of_a_child_with_malformed_metada
         await session.commit()
 
     registry = DatabaseBackedRegistry()
-    monkeypatch.setattr(meta, "get_agent_registry", lambda: registry)
+    monkeypatch.setattr(agents, "get_agent_registry", lambda: registry)
     principal = authenticated_principal_fixture(user_id=f"auth0|catalog-{uuid4()}", tenant_name=processing_tenant)
     try:
-        payload = await meta.list_agents(current_user=principal)
+        payload = await _list_agents(principal)
         assert {agent["id"] for agent in payload} == {main_id, child_id}
     finally:
         async with db.async_session_factory() as session:
@@ -421,11 +427,11 @@ async def test_agent_list_rejects_invalid_stored_config(processing_tenant, monke
         )
         await session.commit()
     registry = DatabaseBackedRegistry()
-    monkeypatch.setattr(meta, "get_agent_registry", lambda: registry)
+    monkeypatch.setattr(agents, "get_agent_registry", lambda: registry)
     principal = authenticated_principal_fixture(user_id=f"auth0|catalog-{uuid4()}", tenant_name=processing_tenant)
     try:
         with pytest.raises(ValueError):
-            await meta.list_agents(current_user=principal)
+            await _list_agents(principal)
         assert db.engine.sync_engine.pool.checkedout() == 0
     finally:
         async with db.async_session_factory() as session:
@@ -472,11 +478,11 @@ async def test_catalog_counts_follow_exposure_mcp_status_and_fresh_assignment_ch
     monkeypatch.setattr(
         extension_contribution_registry, "hidden_catalog_tool_names", lambda: frozenset({"catalog_hidden_read"})
     )
-    monkeypatch.setattr(meta, "get_agent_registry", lambda: registry)
+    monkeypatch.setattr(agents, "get_agent_registry", lambda: registry)
     registry = DatabaseBackedRegistry()
     principal = authenticated_principal_fixture(user_id=f"catalog-{uuid4()}", tenant_name=processing_tenant)
     try:
-        assert [(x["id"], x["tool_count"]) for x in await meta.list_agents(current_user=principal)] == [(main_id, 1)]
+        assert [(x["id"], x["tool_count"]) for x in await _list_agents(principal)] == [(main_id, 1)]
         async with db.async_session_factory() as session:
             await session.execute(
                 text(
@@ -486,14 +492,14 @@ async def test_catalog_counts_follow_exposure_mcp_status_and_fresh_assignment_ch
                 {"id": tool_ids[2]},
             )
             await session.commit()
-        assert [(x["id"], x["tool_count"]) for x in await meta.list_agents(current_user=principal)] == [(main_id, 2)]
+        assert [(x["id"], x["tool_count"]) for x in await _list_agents(principal)] == [(main_id, 2)]
         async with db.async_session_factory() as session:
             await session.execute(
                 text("UPDATE agent_tools SET is_active = false WHERE agent_id = :agent AND tool_id = :tool"),
                 {"agent": main_id, "tool": tool_ids[0]},
             )
             await session.commit()
-        assert [(x["id"], x["tool_count"]) for x in await meta.list_agents(current_user=principal)] == [(main_id, 1)]
+        assert [(x["id"], x["tool_count"]) for x in await _list_agents(principal)] == [(main_id, 1)]
         async with db.async_session_factory() as session:
             await session.execute(
                 text(
@@ -505,7 +511,7 @@ async def test_catalog_counts_follow_exposure_mcp_status_and_fresh_assignment_ch
             )
             await session.commit()
         with pytest.raises(AgentRegistryUnavailable, match="Required main agent"):
-            await meta.list_agents(current_user=principal)
+            await _list_agents(principal)
         assert db.engine.sync_engine.pool.checkedout() == 0
     finally:
         async with db.async_session_factory() as session:
@@ -547,12 +553,12 @@ async def test_catalog_uses_one_committed_snapshot_and_next_request_sees_updates
 
     monkeypatch.setattr(agent_catalog_service, "get_agent_display_name_overrides", commit_between_reads)
     registry = DatabaseBackedRegistry()
-    monkeypatch.setattr(meta, "get_agent_registry", lambda: registry)
+    monkeypatch.setattr(agents, "get_agent_registry", lambda: registry)
     principal = authenticated_principal_fixture(user_id=f"catalog-{uuid4()}", tenant_name=processing_tenant)
     try:
-        (before,) = await meta.list_agents(current_user=principal)
+        (before,) = await _list_agents(principal)
         assert (before["retrieval_mode"], before["display_name"]) == ("automatic", "Before snapshot")
-        (after,) = await meta.list_agents(current_user=principal)
+        (after,) = await _list_agents(principal)
         assert (after["retrieval_mode"], after["display_name"]) == ("tool_calls", "After snapshot")
         assert db.engine.sync_engine.pool.checkedout() == 0
     finally:
@@ -605,7 +611,7 @@ async def test_catalog_integration_status_is_shared_outside_the_metadata_lease(p
     monkeypatch.setenv("PERPLEXITY_API_KEY", "fixture-only-not-a-provider-key")
     monkeypatch.setattr(agent_catalog_service, "AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED", True)
     registry = DatabaseBackedRegistry()
-    monkeypatch.setattr(meta, "get_agent_registry", lambda: registry)
+    monkeypatch.setattr(agents, "get_agent_registry", lambda: registry)
     principal = authenticated_principal_fixture(user_id=f"catalog-{uuid4()}", tenant_name=processing_tenant)
     engine = db.engine.sync_engine
     statements, checkouts = [], []
@@ -625,7 +631,7 @@ async def test_catalog_integration_status_is_shared_outside_the_metadata_lease(p
     event.listen(engine, "before_cursor_execute", query)
     event.listen(engine, "checkout", checkout)
     try:
-        payload = await meta.list_agents(current_user=principal)
+        payload = await _list_agents(principal)
         assert {agent["id"] for agent in payload} == {main_id, *child_ids}
         main = next(agent for agent in payload if agent["id"] == main_id)
         assert main["sub_agent_count"] == count

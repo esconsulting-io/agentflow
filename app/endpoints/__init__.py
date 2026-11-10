@@ -12,6 +12,7 @@ from app.endpoints.admin import router as admin_router
 from app.endpoints.admin_scopes import router as admin_scopes_router, runtime_router as scopes_runtime_router
 from app.endpoints.agent_lab import router as agent_lab_router
 from app.endpoints.agent_lab_evaluations import router as agent_lab_evaluations_router
+from app.endpoints.agents import router as agents_router
 from app.endpoints.artifact_types import router as artifact_types_router
 from app.endpoints.attachments import router as attachments_router, universal_router as universal_attachments_router
 from app.endpoints.batches import router as batches_router
@@ -19,7 +20,6 @@ from app.endpoints.brand_profile import router as brand_profile_router
 from app.endpoints.budget import router as budget_router
 from app.endpoints.cancellation import router as cancellation_router
 from app.endpoints.capabilities import router as capabilities_router
-from app.endpoints.context_blocks import router as context_blocks_router
 from app.endpoints.conversation_topics import router as conversation_topics_router
 from app.endpoints.conversations import (
     agent_conversations_router,
@@ -37,7 +37,6 @@ from app.endpoints.integrations import router as integrations_router
 from app.endpoints.kb_creation_operations import router as kb_creation_operations_router
 from app.endpoints.knowledge_bases_catalog import router as knowledge_bases_catalog_router
 from app.endpoints.llm import internal_router as llm_internal_router, router as llm_router
-from app.endpoints.management import router as management_router
 from app.endpoints.manifests import router as manifests_router
 from app.endpoints.mcp_servers import oauth_callback_router as mcp_oauth_callback_router, router as mcp_servers_router
 from app.endpoints.memory import router as memory_router
@@ -53,7 +52,6 @@ from app.endpoints.skills import router as skills_router
 from app.endpoints.slack_admin import router as slack_admin_router
 from app.endpoints.slack_events import router as slack_events_router
 from app.endpoints.slack_user_links import router as slack_user_links_router
-from app.endpoints.subagents import router as subagents_router
 from app.endpoints.tenant_provisioning import router as tenant_provisioning_router
 from app.endpoints.tenant_settings import router as tenant_settings_router
 from app.endpoints.toolkits import router as toolkits_router
@@ -68,8 +66,8 @@ __all__ = [
     "admin_scopes_router",
     "scopes_runtime_router",
     "agent_lab_router",
+    "agents_router",
     "agent_lab_evaluations_router",
-    "management_router",
     "manifests_router",
     "meta_router",
     "memory_router",
@@ -96,7 +94,6 @@ __all__ = [
     "slack_admin_router",
     "slack_events_router",
     "slack_user_links_router",
-    "subagents_router",
     "tenant_provisioning_router",
     "usage_router",
     "llm_router",
@@ -108,7 +105,6 @@ __all__ = [
     "skills_router",
     "guardrails_router",
     "artifact_types_router",
-    "context_blocks_router",
     "document_viewer_router",
     "evals_router",
     "evaluation_configurations_router",

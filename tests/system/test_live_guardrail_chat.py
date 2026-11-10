@@ -53,16 +53,16 @@ async def agent(client: httpx.AsyncClient) -> AsyncIterator[tuple[str, str, list
     assert response.status_code == 200, response.text
     parent = next(row["id"] for row in response.json() if row["name"] == "MainAgent")
     response = await client.post(
-        f"/agent/{parent}/subagents",
+        "/agents",
         json={
             "name": f"LiveGuardrail{uuid.uuid4().hex[:12]}",
             "description": "Disposable real guardrail chat regression agent",
             "tool_ids": [],
-            "kb_ids": [],
+            "knowledge_base_ids": [],
             "skill_ids": [],
-            "artifact_ids": [],
+            "artifact_type_ids": [],
             "guardrail_ids": [],
-            "block_ids": [],
+            "prompt_block_ids": [],
             "llm_config": {
                 "model": os.getenv("AGENTFLOW_GUARDRAIL_LIVE_MODEL", "openai/gpt-5.4-mini"),
                 "temperature": 0,
@@ -79,7 +79,7 @@ async def agent(client: httpx.AsyncClient) -> AsyncIterator[tuple[str, str, list
         for conversation in conversations:
             response = await client.delete(f"/conversations/{conversation}")
             assert response.status_code == 200, response.text
-        response = await client.delete(f"/agent/{parent}/subagents/{agent_id}")
+        response = await client.delete(f"/agents/{agent_id}")
         assert response.status_code == 204, response.text
 
 
@@ -140,7 +140,7 @@ async def chat(
     }
     if response_format is not None:
         body["response_format"] = response_format
-    response = await client.post(f"/agent/{agent[1]}/chat", json=body)
+    response = await client.post(f"/agents/{agent[1]}/chat", json=body)
     assert response.status_code == 200, response.text
     if stream:
         assert response.headers["content-type"].startswith("text/event-stream")

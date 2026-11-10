@@ -29,7 +29,7 @@ from fastapi import APIRouter, HTTPException, Path, Security
 
 from app.endpoints.catalog_scope import get_catalog_inspection_principal
 from app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE
-from app.endpoints.shared import get_agent_by_id, get_agent_registry
+from app.endpoints.shared import get_agent_by_id
 from framework.agents.agent import Agent
 from framework.artifacts import list_artifacts
 from framework.artifacts.action_metadata import resolve_artifact_action_surface
@@ -53,15 +53,9 @@ router = APIRouter(tags=["manifests"])
 _MANIFEST_READER = Security(get_catalog_inspection_principal, scopes=[MACHINE_AGENT_CHAT_SCOPE])
 
 
-@router.get("/agents/{name}/manifest", dependencies=[_MANIFEST_READER])
-async def get_agent_manifest(name: str = Path(..., description="Agent name, e.g. MainAgent")) -> dict:
-    """Return the content catalog assigned to ``name`` via the junction tables."""
-    return await _manifest(await _resolve_agent(name))
-
-
-@router.get("/agents/by-id/{agent_id}/manifest", dependencies=[_MANIFEST_READER])
-async def get_agent_manifest_by_id(agent_id: str = Path(..., description="The agent ID")) -> dict:
-    """The same catalog, addressed by agent ID (automations store the agent's ID)."""
+@router.get("/agents/{agent_id}/manifest", dependencies=[_MANIFEST_READER])
+async def get_agent_manifest(agent_id: str = Path(..., description="The agent id")) -> dict:
+    """Return the content catalog assigned to the agent via the junction tables."""
     return await _manifest(await get_agent_by_id(agent_id))
 
 
@@ -77,14 +71,6 @@ async def _manifest(agent: Agent) -> dict:
         "tools": tools(agent),
         "sub_agents": sub_agents(agent),
     }
-
-
-async def _resolve_agent(name: str) -> Agent:
-    registry = get_agent_registry()
-    agent = await registry.get_agent_by_name(name)
-    if agent is None:
-        raise HTTPException(status_code=404, detail=f"Agent '{name}' not found")
-    return agent
 
 
 def _require_db_agent_id(agent: Agent, name: str) -> str:
@@ -229,7 +215,7 @@ def sub_agents(agent: Agent) -> list[dict]:
     """Return ``[{name, id, description}]`` for sub-agents registered on the agent.
 
     ``id`` is the sub-agent's tenant DB UUID (``_db_agent_id``) — the same
-    key the ``POST /agents/{id}/subagents/{subagent_id}/run`` endpoint
+    key the ``POST /agents/{agent_id}/sub-agents/{sub_agent_id}/run`` endpoint
     expects. Falls back to the in-process runtime UUID (``SubAgent.id``)
     only when a sub-agent was registered without a DB backing (unusual in
     production; test and script flows).

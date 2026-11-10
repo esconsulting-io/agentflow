@@ -3,27 +3,14 @@
 from pydantic import ValidationError
 import pytest
 
-from app.endpoints.shared import AgentConfigUpdate
-from app.endpoints.subagents import SubAgentCreateRequest, SubAgentUpdateRequest
+from app.endpoints.agents import AgentCreateRequest, AgentUpdateRequest
 
 
 @pytest.mark.parametrize(
     ("model", "body"),
     [
-        (AgentConfigUpdate, {}),
-        (SubAgentUpdateRequest, {}),
-        (
-            SubAgentCreateRequest,
-            {
-                "name": "Pic",
-                "description": "Generate images",
-                "tool_ids": [],
-                "kb_ids": [],
-                "skill_ids": [],
-                "artifact_ids": [],
-                "guardrail_ids": [],
-            },
-        ),
+        (AgentUpdateRequest, {}),
+        (AgentCreateRequest, {"name": "Pic", "description": "Generate images"}),
     ],
 )
 def test_agent_mutations_reject_image_model_override(model, body):

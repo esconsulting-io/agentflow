@@ -87,4 +87,4 @@ invalid the request fails.
 
 System probes stay unversioned: `/`, `/health`, `/ready`, `/docs`.
 Application routes live under `/api/v1/...`, for example
-`/api/v1/artifact-types` and `/api/v1/agent/{id}/chat`.
+`/api/v1/artifact-types` and `/api/v1/agents/{agent_id}/chat`.

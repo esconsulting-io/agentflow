@@ -1,7 +1,7 @@
 """Scoped admin conversation APIs and chat agree on one partition once activated.
 
 Reproduces the Admin sequence from live QA: ``POST /conversations`` with the
-admin bearer and selected-scope headers, then ``POST /agent/{id}/chat`` on the
+admin bearer and selected-scope headers, then ``POST /agents/{id}/chat`` on the
 returned handle. Chat looks the conversation up in the partition of the
 verified selection, so creation, listing, and reads must use the same one, and
 a sibling account must never see or continue it.
@@ -223,7 +223,7 @@ async def _chat_continues(conversation_id: str, leaf: ScopeRef) -> ConversationD
         {
             "type": "http",
             "method": "POST",
-            "path": f"/api/v1/agent/{_AGENT_ID}/chat",
+            "path": f"/api/v1/agents/{_AGENT_ID}/chat",
             "headers": [(key.lower().encode(), value.encode()) for key, value in _headers(leaf).items()],
         }
     )

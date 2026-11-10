@@ -39,7 +39,6 @@ from app.endpoints.shared import (
     get_agent_by_id,
     logger,
     prompt_block_payloads_for_principal,
-    require_sub_agent,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user, security
 from app.schemas.knowledge_bases import resolve_agent_retrieval_options
@@ -50,6 +49,7 @@ from config.settings import (
     DEFAULT_RETRIEVAL_TOP_K,
 )
 from framework.agents.agent import Agent
+from framework.agents.new_agent_template import PROSPECTIVE_AGENT_NAME, new_agent_prompt_catalog
 from framework.agents.sub_agent import SubAgent
 from framework.artifacts import list_artifacts
 from framework.context.entity_resolvers import ContextRefResolution, resolve_entities
@@ -88,7 +88,6 @@ from framework.memory.auto_recall import (
     auto_recall_conversations,
 )
 from framework.memory.recall import ArchivalRecallMatch
-from framework.models.enums import ExecutionType
 from framework.models.memory_policy import resolve_memory_policy
 from framework.prompts.agent_targets import validate_agent_execution_role
 from framework.prompts.block_registry import PromptBlockEmpty, prompt_block_registry, wrap_prompt_block
@@ -138,7 +137,6 @@ from framework.services.agent_catalog_service import (
     AgentCatalogEntry,
     agent_metadata_read_session,
     get_active_agent_catalog_entry,
-    get_active_sub_agent_catalog_entry,
 )
 from framework.services.prompt_config_service import (
     PromptConfigReadTimeout,
@@ -146,7 +144,6 @@ from framework.services.prompt_config_service import (
     get_prompt_config_service,
 )
 from framework.services.settings_service import get_settings_service
-from framework.services.subagent_service import SubAgentService
 from framework.services.tool_service import ToolService, tool_runtime_from_data
 from framework.skills import filter_skills_for_runtime, list_skills
 from framework.vision.message_formatter import is_ready_vision_file
@@ -155,14 +152,9 @@ from tools.conversations._render import format_conversation_recall_best_effort
 
 # Router with authentication required for all routes
 router = APIRouter(
-    prefix="/agent",
+    prefix="/agents",
     tags=["prompt-configuration"],
 )
-# Placeholder identity for computing a not-yet-created agent's default catalog.
-# It must never collide with a real code agent name so ``is_registered`` stays
-# False (configurable dynamic blocks default-target user-created agents) and no
-# ``agents=[...]``-scoped block resolves to it.
-_PROSPECTIVE_AGENT_NAME = "__prospective_agent__"
 _RESOURCE_CATALOG_BLOCK_NAMES = ("available_skills", "available_artifacts", "available_knowledge_bases")
 _PREVIEW_ARCHIVAL_RECALL_TIMEOUT = 5.0
 _PREVIEW_CONVERSATION_RECALL_TIMEOUT = 5.0
@@ -341,13 +333,10 @@ async def _configuration_response(
     )
 
 
-async def _load_editor_state(agent_id: str, *, parent_id: str | None = None) -> PromptEditorStateResponse:
+async def _load_editor_state(agent_id: str) -> PromptEditorStateResponse:
     db = await get_database()
     async with agent_metadata_read_session(db, agent_id=agent_id) as session:
-        if parent_id is None:
-            agent = await get_active_agent_catalog_entry(agent_id, session=session)
-        else:
-            agent = await get_active_sub_agent_catalog_entry(parent_id, agent_id, session=session)
+        agent = await get_active_agent_catalog_entry(agent_id, session=session)
         config_key = _resolve_agent_db_id(agent, agent_id)
         saved_row = await db.get_prompt_config(config_key, None, session=session)
         rows = await db.list_prompt_blocks(owner_agent_id=config_key, session=session)
@@ -640,18 +629,18 @@ async def _save_and_persist(
 # =============================================================================
 
 
-@router.get("/{id}/prompts/editor", response_model=PromptEditorStateResponse)
+@router.get("/{agent_id}/prompts/editor", response_model=PromptEditorStateResponse)
 async def get_prompt_editor_state(
-    id: str = Path(..., description="The agent ID"),
+    id: str = Path(..., alias="agent_id", description="The agent id"),
     _current_user: AuthenticatedPrincipal = Depends(_require_scoped_prompt_admin),
 ):
     """Load Prompt Builder's catalog and configuration in one consistent read."""
     return await _load_editor_state(id)
 
 
-@router.get("/{id}/prompts/blocks", response_model=PromptBlocksResponse)
+@router.get("/{agent_id}/prompts/blocks", response_model=PromptBlocksResponse)
 async def get_prompt_blocks(
-    id: str = Path(..., description="The agent ID"),
+    id: str = Path(..., alias="agent_id", description="The agent id"),
     _current_user: AuthenticatedPrincipal = Depends(_require_scoped_prompt_admin),
 ):
     """Get available prompt blocks for an agent."""
@@ -661,7 +650,7 @@ async def get_prompt_blocks(
     return _prompt_blocks_response(blocks, agent_name=agent.name)
 
 
-@router.get("/prompts/block-defaults", response_model=PromptBlocksResponse)
+@router.get("/new-agent-template/prompt-blocks", response_model=PromptBlocksResponse)
 async def get_prompt_block_defaults(
     _current_user: AuthenticatedPrincipal = Depends(_require_scoped_prompt_admin),
 ):
@@ -670,13 +659,12 @@ async def get_prompt_block_defaults(
     Lets the Prompt Builder render before a create call assigns an agent id.
     Defaults are invocation-neutral; runtime overlays own mode-specific guidance.
     """
-    blocks = await _prompt_catalog(_PROSPECTIVE_AGENT_NAME, None, role=ExecutionType.SUB_AGENT.value)
-    return _prompt_blocks_response(blocks, agent_name=_PROSPECTIVE_AGENT_NAME)
+    return _prompt_blocks_response(await new_agent_prompt_catalog(), agent_name=PROSPECTIVE_AGENT_NAME)
 
 
-@router.get("/{id}/prompts/config", response_model=PromptConfigurationResponse)
+@router.get("/{agent_id}/prompts/config", response_model=PromptConfigurationResponse)
 async def get_prompt_configuration(
-    id: str = Path(..., description="The agent ID"),
+    id: str = Path(..., alias="agent_id", description="The agent id"),
     current_user: AuthenticatedPrincipal = Depends(_require_scoped_prompt_admin),
 ):
     """Get current prompt configuration for an agent."""
@@ -685,9 +673,9 @@ async def get_prompt_configuration(
     return await _load_config(config_key, agent.name, role=_role(agent))
 
 
-@router.put("/{id}/prompts/config", response_model=PromptConfigurationResponse)
+@router.put("/{agent_id}/prompts/config", response_model=PromptConfigurationResponse)
 async def save_prompt_configuration(
-    id: str,
+    id: Annotated[str, Path(alias="agent_id", description="The agent id")],
     request: PromptConfigurationRequest,
     current_user: AuthenticatedPrincipal = Depends(_require_scoped_prompt_admin),
 ):
@@ -697,9 +685,9 @@ async def save_prompt_configuration(
     return await _save_and_persist(config_key, agent.name, request, current_user, role=_role(agent))
 
 
-@router.delete("/{id}/prompts/config", response_model=PromptConfigurationResponse)
+@router.delete("/{agent_id}/prompts/config", response_model=PromptConfigurationResponse)
 async def reset_prompt_configuration(
-    id: str = Path(..., description="The agent ID"),
+    id: str = Path(..., alias="agent_id", description="The agent id"),
     expected_revision: int = Query(ge=1),
     current_user: AuthenticatedPrincipal = Depends(_require_scoped_prompt_admin),
 ):
@@ -730,9 +718,9 @@ async def reset_prompt_configuration(
     return await _load_config(config_key, agent.name, role=_role(agent))
 
 
-@router.post("/{id}/prompts/preview")
+@router.post("/{agent_id}/prompts/preview")
 async def get_prompt_preview(
-    id: str,
+    id: Annotated[str, Path(alias="agent_id", description="The agent id")],
     request: PromptConfigurationDraft,
     _current_user: AuthenticatedPrincipal = Depends(_require_scoped_prompt_admin),
 ):
@@ -747,10 +735,10 @@ async def get_prompt_preview(
     return await _build_prompt_preview(agent.name, request, agent_id=config_key, role=_role(agent))
 
 
-@router.post("/{id}/prompts/full-preview", response_model=SystemPromptPreviewResponse)
+@router.post("/{agent_id}/prompts/full-preview", response_model=SystemPromptPreviewResponse)
 async def preview_system_prompt(
     request: SystemPromptPreviewRequest,
-    id: str = Path(..., description="The agent ID"),
+    id: str = Path(..., alias="agent_id", description="The agent id"),
     http_request: Request = None,  # type: ignore[assignment]
     current_user: AuthenticatedPrincipal = Depends(_require_scoped_prompt_admin),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
@@ -766,7 +754,7 @@ async def preview_system_prompt(
     )
 
 
-@router.post("/prompts/prospective-full-preview", response_model=SystemPromptPreviewResponse)
+@router.post("/preview", response_model=SystemPromptPreviewResponse)
 async def preview_prospective_system_prompt(
     request: ProspectiveSystemPromptPreviewRequest,
     http_request: Request = None,  # type: ignore[assignment]
@@ -1372,9 +1360,9 @@ async def _preview_system_prompt_for_agent(
         raise HTTPException(status_code=500, detail="Failed to preview system prompt") from exc
 
 
-@router.post("/{id}/prompts/validate")
+@router.post("/{agent_id}/prompts/validate")
 async def validate_prompt_config(
-    id: str,
+    id: Annotated[str, Path(alias="agent_id", description="The agent id")],
     request: PromptConfigurationDraft,
     _current_user: AuthenticatedPrincipal = Depends(_require_scoped_prompt_admin),
 ):
@@ -1392,9 +1380,9 @@ async def validate_prompt_config(
     )
 
 
-@router.get("/{id}/prompts/blocks/{block_id}")
+@router.get("/{agent_id}/prompts/blocks/{block_id}")
 async def get_prompt_block_details(
-    id: str,
+    id: Annotated[str, Path(alias="agent_id", description="The agent id")],
     block_id: str,
     _current_user: AuthenticatedPrincipal = Depends(_require_scoped_prompt_admin),
 ):
@@ -1406,177 +1394,3 @@ async def get_prompt_block_details(
     if details is None:
         raise HTTPException(status_code=404, detail=f"Block '{block_id}' not found")
     return details.model_dump(mode="json")
-
-
-# =============================================================================
-# SUB-AGENT ENDPOINTS
-# =============================================================================
-
-
-async def _require_prompt_sub_agent(parent_id: str, subagent_id: str) -> Agent:
-    """Resolve an admin prompt target without requiring a delegation assignment.
-
-    Keep runtime lookup for assigned children. The admin-only prompt routes may
-    also manage parentless agents, using the same ownership check as agent config.
-    Runtime delegation itself continues to require an active relationship.
-    """
-    parent = await get_agent_by_id(parent_id)
-    try:
-        return await require_sub_agent(parent, subagent_id)
-    except HTTPException as exc:
-        if exc.status_code != 404:
-            raise
-        try:
-            await SubAgentService.require_sub_agent(parent_id, subagent_id, allow_unassigned=True)
-        except LookupError:
-            raise exc from None
-        return await get_agent_by_id(subagent_id)
-
-
-@router.get("/{id}/subagents/{subagent_id}/prompts/editor", response_model=PromptEditorStateResponse)
-async def get_subagent_prompt_editor_state(
-    id: str,
-    subagent_id: str,
-    _current_user: AuthenticatedPrincipal = Depends(_require_scoped_prompt_admin),
-):
-    """Load a permitted sub-agent's Prompt Builder state without runtime hydration."""
-    return await _load_editor_state(subagent_id, parent_id=id)
-
-
-@router.get(
-    "/{id}/subagents/{subagent_id}/prompts/blocks",
-    response_model=PromptBlocksResponse,
-)
-async def get_subagent_prompt_blocks(
-    id: str,
-    subagent_id: str,
-    _current_user: AuthenticatedPrincipal = Depends(_require_scoped_prompt_admin),
-):
-    """Get available prompt blocks for a sub-agent."""
-    sub_agent = await get_active_sub_agent_catalog_entry(id, subagent_id)
-    config_key = _resolve_agent_db_id(sub_agent, subagent_id)
-    blocks = await _prompt_catalog(sub_agent.name, config_key, role=_role(sub_agent))
-    return _prompt_blocks_response(blocks, agent_name=sub_agent.name)
-
-
-@router.get("/{id}/subagents/{subagent_id}/prompts/blocks/{block_id}")
-async def get_subagent_prompt_block_details(
-    id: str,
-    subagent_id: str,
-    block_id: str,
-    _current_user: AuthenticatedPrincipal = Depends(_require_scoped_prompt_admin),
-):
-    """Get detailed information about a specific prompt block for a sub-agent."""
-    sub_agent = await get_active_sub_agent_catalog_entry(id, subagent_id)
-    config_key = _resolve_agent_db_id(sub_agent, subagent_id)
-    catalog = await _prompt_catalog(sub_agent.name, config_key, role=_role(sub_agent))
-    details = next((item for item in catalog if item.id == block_id), None)
-    if details is None:
-        raise HTTPException(
-            status_code=404,
-            detail=f"Block '{block_id}' not found for sub-agent '{sub_agent.name}'",
-        )
-    return details.model_dump(mode="json")
-
-
-@router.get(
-    "/{id}/subagents/{subagent_id}/prompts/config",
-    response_model=PromptConfigurationResponse,
-)
-async def get_subagent_prompt_configuration(
-    id: str,
-    subagent_id: str,
-    current_user: AuthenticatedPrincipal = Depends(_require_scoped_prompt_admin),
-):
-    """Get current prompt configuration for a sub-agent."""
-    sub_agent = await get_active_sub_agent_catalog_entry(id, subagent_id)
-    config_agent_id = _resolve_agent_db_id(sub_agent, subagent_id)
-    return await _load_config(config_agent_id, sub_agent.name, role=_role(sub_agent))
-
-
-@router.put(
-    "/{id}/subagents/{subagent_id}/prompts/config",
-    response_model=PromptConfigurationResponse,
-)
-async def save_subagent_prompt_configuration(
-    id: str,
-    subagent_id: str,
-    request: PromptConfigurationRequest,
-    current_user: AuthenticatedPrincipal = Depends(_require_scoped_prompt_admin),
-):
-    """Save prompt configuration for a sub-agent."""
-    sub_agent = await get_active_sub_agent_catalog_entry(id, subagent_id)
-    config_key = _resolve_agent_db_id(sub_agent, subagent_id)
-    return await _save_and_persist(config_key, sub_agent.name, request, current_user, role=_role(sub_agent))
-
-
-@router.delete(
-    "/{id}/subagents/{subagent_id}/prompts/config",
-    response_model=PromptConfigurationResponse,
-)
-async def reset_subagent_prompt_configuration(
-    id: str,
-    subagent_id: str,
-    expected_revision: int = Query(ge=1),
-    current_user: AuthenticatedPrincipal = Depends(_require_scoped_prompt_admin),
-):
-    """Reset sub-agent prompt configuration to defaults."""
-    sub_agent = await get_active_sub_agent_catalog_entry(id, subagent_id)
-    config_key = _resolve_agent_db_id(sub_agent, subagent_id)
-    try:
-        await _reset_config(
-            config_key,
-            sub_agent.name,
-            current_user,
-            role=_role(sub_agent),
-            expected_revision=expected_revision,
-        )
-    except PromptConfigRevisionConflict as exc:
-        raise _prompt_config_revision_conflict_response(exc, config_key) from exc
-    return await _load_config(config_key, sub_agent.name, role=_role(sub_agent))
-
-
-@router.post("/{id}/subagents/{subagent_id}/prompts/preview")
-async def get_subagent_prompt_preview(
-    id: str,
-    subagent_id: str,
-    request: PromptConfigurationDraft,
-    _current_user: AuthenticatedPrincipal = Depends(_require_scoped_prompt_admin),
-):
-    """Generate prompt preview for a sub-agent."""
-    sub_agent = await _require_prompt_sub_agent(id, subagent_id)
-    config_key = _resolve_agent_db_id(sub_agent, subagent_id)
-    set_agent_name(sub_agent.name)
-    if sub_agent_id := getattr(sub_agent, "_db_agent_id", None):
-        set_agent_id(sub_agent_id)
-    await sub_agent.bind_runtime_artifact_types(RuntimeContext())
-    set_tools(sub_agent.resolve_selected_tool_names(None))
-    return await _build_prompt_preview(
-        sub_agent.name,
-        request,
-        agent_id=config_key,
-        role=_role(sub_agent),
-    )
-
-
-@router.post(
-    "/{id}/subagents/{subagent_id}/prompts/full-preview",
-    response_model=SystemPromptPreviewResponse,
-)
-async def preview_subagent_system_prompt(
-    request: SystemPromptPreviewRequest,
-    id: str,
-    subagent_id: str,
-    http_request: Request = None,  # type: ignore[assignment]
-    current_user: AuthenticatedPrincipal = Depends(_require_scoped_prompt_admin),
-    credentials: HTTPAuthorizationCredentials | None = Depends(security),
-) -> SystemPromptPreviewResponse:
-    sub_agent = await _require_prompt_sub_agent(id, subagent_id)
-    return await _preview_system_prompt_for_agent(
-        request,
-        id=subagent_id,
-        agent=sub_agent,
-        current_user=current_user,
-        credentials=credentials,
-        http_request=http_request,
-    )

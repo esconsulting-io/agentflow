@@ -8,14 +8,14 @@ complements them rather than duplicating them.
 
 ## 1. Request lifecycle
 
-`POST /api/v1/agent/{id}/chat` is the canonical customer streaming path. Tool and
+`POST /api/v1/agents/{agent_id}/chat` is the canonical customer streaming path. Tool and
 sub-agent direct invocations
-(`POST /api/v1/agent/{id}/tools/{tool_id}/run`,
-`POST /api/v1/agent/{id}/subagents/{subagent_id}/run`) share the same spine
+(`POST /api/v1/agents/{agent_id}/tools/{tool_id}/run`,
+`POST /api/v1/agents/{agent_id}/sub-agents/{sub_agent_id}/run`) share the same spine
 without the turn loop.
 
 ```
-HTTP POST /api/v1/agent/{id}/chat      (router in app/endpoints/execution.py)
+HTTP POST /api/v1/agents/{agent_id}/chat  (router in app/endpoints/execution.py)
   |
   v
 TracingMiddleware + SelectiveGZipMiddleware + CORS   (mounted in app/asgi.py)

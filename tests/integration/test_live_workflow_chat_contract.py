@@ -612,7 +612,7 @@ async def test_follow_up_turn_access_owner_editor_tenant_viewer():
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
             response = await client.post(
-                f"/api/v1/agent/{main_agent_row.id}/chat",
+                f"/api/v1/agents/{main_agent_row.id}/chat",
                 json={
                     "message": "What changed since the kickoff summary?",
                     "conversation_id": conversation_id,

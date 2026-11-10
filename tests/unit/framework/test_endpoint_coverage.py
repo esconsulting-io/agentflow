@@ -14,6 +14,7 @@ import uuid
 from pydantic import ValidationError
 import pytest
 
+from app.endpoints.agents import AgentCreateRequest, AgentUpdateRequest
 import app.endpoints.chat_preparation as chat_preparation_endpoint
 import app.endpoints.execution as execution_endpoint
 from app.endpoints.execution import (
@@ -25,7 +26,6 @@ from app.endpoints.shared import (
     CONTEXT_REFS_MAX_ITEMS,
     REQUEST_ID_LIST_MAX_ITEMS,
     SESSION_CONTEXT_MAX_STRING_CHARS,
-    AgentConfigUpdate,
     BaseAgentRequest,
     ModelChatConfigurationChangeRequest,
     ReflectionCapabilityRequest,
@@ -33,7 +33,6 @@ from app.endpoints.shared import (
     SystemPromptPreviewRequest,
     ToolCallRequest,
 )
-from app.endpoints.subagents import SubAgentCreateRequest, SubAgentUpdateRequest
 from framework.agent_request_options import (
     AGENT_REQUEST_SELECTED_TOOLS_MAX_ITEMS,
     SELECTED_TOOLS_FIELD_DESCRIPTION,
@@ -182,7 +181,7 @@ class TestRemovedFieldsRejected:
 
     def test_agent_config_update_accepts_admin_capability_toggles(self):
         """Admin config updates can persist agent-level capability flags."""
-        request = AgentConfigUpdate(
+        request = AgentUpdateRequest(
             enable_reflection=False,
             max_reflection_attempts=2,
         )
@@ -190,7 +189,7 @@ class TestRemovedFieldsRejected:
         assert request.enable_reflection is False
         assert request.max_reflection_attempts == 2
 
-    @pytest.mark.parametrize("request_type", [AgentConfigUpdate, SubAgentUpdateRequest])
+    @pytest.mark.parametrize("request_type", [AgentUpdateRequest])
     def test_reflection_model_requires_strict_json_schema_support(self, request_type):
         request = request_type(reflection_model="openai/gpt-5.4-mini")
         assert request.reflection_model == "openai/gpt-5.4-mini"
@@ -210,7 +209,7 @@ class TestRemovedFieldsRejected:
         with pytest.raises(ValidationError):
             LLMReflectionDefaultRequest(default_reflection_model="")
 
-    @pytest.mark.parametrize("request_type", [AgentConfigUpdate, SubAgentUpdateRequest])
+    @pytest.mark.parametrize("request_type", [AgentUpdateRequest])
     def test_reflection_model_null_update_switches_to_inherit(self, request_type):
         # Explicit null is a MEANINGFUL update (switch to inherit); it must be
         # exempt from the "fields cannot be null; omit to preserve" guard.
@@ -218,7 +217,7 @@ class TestRemovedFieldsRejected:
         assert request.reflection_model is None
         assert "reflection_model" in request.model_fields_set
 
-    @pytest.mark.parametrize("request_type", [AgentConfigUpdate, SubAgentUpdateRequest])
+    @pytest.mark.parametrize("request_type", [AgentUpdateRequest])
     def test_reflection_criteria_null_update_clears_rubric(self, request_type):
         # Explicit null is a MEANINGFUL update (clear the rubric addendum),
         # symmetric with reflection_model; it must be exempt from the
@@ -227,43 +226,33 @@ class TestRemovedFieldsRejected:
         assert request.reflection_criteria is None
         assert "reflection_criteria" in request.model_fields_set
 
-    @pytest.mark.parametrize("request_type", [AgentConfigUpdate, SubAgentUpdateRequest])
+    @pytest.mark.parametrize("request_type", [AgentUpdateRequest])
     def test_reflection_criteria_empty_string_update_clears_rubric(self, request_type):
         # Empty string is also accepted and clears the criteria.
         request = request_type(reflection_criteria="")
         assert request.reflection_criteria == ""
         assert "reflection_criteria" in request.model_fields_set
 
-    @pytest.mark.parametrize("request_type", [AgentConfigUpdate, SubAgentUpdateRequest])
+    @pytest.mark.parametrize("request_type", [AgentUpdateRequest])
     def test_reflection_criteria_omitted_is_unchanged(self, request_type):
         # Omission is distinct from clearing: the field is not in the update set.
         request = request_type()
         assert "reflection_criteria" not in request.model_fields_set
 
     def test_sub_agent_create_persists_complete_reflection_configuration(self):
-        defaults = SubAgentCreateRequest(
+        defaults = AgentCreateRequest(
             name="Research helper",
             description="Handles research",
-            tool_ids=[],
-            kb_ids=[],
-            skill_ids=[],
-            artifact_ids=[],
-            guardrail_ids=[],
         )
         # Omitted reflection_model stores null (inherit the tenant/global judge).
         assert defaults.reflection_model is None
 
-        request = SubAgentCreateRequest(
+        request = AgentCreateRequest(
             name="Research helper",
             description="Handles research",
             enable_reflection=True,
             max_reflection_attempts=2,
             reflection_model="openai/gpt-5.4-mini",
-            tool_ids=[],
-            kb_ids=[],
-            skill_ids=[],
-            artifact_ids=[],
-            guardrail_ids=[],
         )
 
         assert request.enable_reflection is True
@@ -271,59 +260,29 @@ class TestRemovedFieldsRejected:
         assert request.reflection_model == "openai/gpt-5.4-mini"
 
         # Explicit null on create is accepted and means "inherit".
-        inheriting = SubAgentCreateRequest(
+        inheriting = AgentCreateRequest(
             name="Research helper",
             description="Handles research",
             reflection_model=None,
-            tool_ids=[],
-            kb_ids=[],
-            skill_ids=[],
-            artifact_ids=[],
-            guardrail_ids=[],
         )
         assert inheriting.reflection_model is None
 
         # A concrete but non-schema-capable pin is still rejected.
         with pytest.raises(ValidationError, match="must support strict JSON Schema responses"):
-            SubAgentCreateRequest(
+            AgentCreateRequest(
                 name="Research helper",
                 description="Handles research",
                 reflection_model="openrouter/poolside/laguna-s-2.1",
-                tool_ids=[],
-                kb_ids=[],
-                skill_ids=[],
-                artifact_ids=[],
-                guardrail_ids=[],
             )
-
-    def test_agent_config_update_accepts_full_tool_catalog(self):
-        tool_ids = [str(uuid.uuid4()) for _ in range(90)]
-
-        assert AgentConfigUpdate(tool_ids=tool_ids).tool_ids == tool_ids
-
-        with pytest.raises(
-            ValidationError,
-            match=f"cannot contain more than {AGENT_REQUEST_SELECTED_TOOLS_MAX_ITEMS} entries",
-        ):
-            AgentConfigUpdate(tool_ids=[str(uuid.uuid4()) for _ in range(AGENT_REQUEST_SELECTED_TOOLS_MAX_ITEMS + 1)])
-
-    @pytest.mark.parametrize("request_type", [AgentConfigUpdate, SubAgentUpdateRequest])
-    def test_agent_updates_accept_exact_guardrail_slug_selections(self, request_type):
-        request = request_type(guardrail_ids=["pii_detection", "adherence_detection"])
-
-        assert request.guardrail_ids == ["pii_detection", "adherence_detection"]
-
-        with pytest.raises(ValidationError, match="guardrail_ids.*duplicate"):
-            request_type(guardrail_ids=["pii_detection", "pii_detection"])
 
     def test_max_reflection_attempts_rejects_out_of_range_values(self):
         from config.settings import REFLECTION_ATTEMPTS_CEILING
 
         for value in (-1, REFLECTION_ATTEMPTS_CEILING + 1):
             with pytest.raises(ValidationError):
-                AgentConfigUpdate(max_reflection_attempts=value)
+                AgentUpdateRequest(max_reflection_attempts=value)
 
-    @pytest.mark.parametrize("request_type", [AgentConfigUpdate, SubAgentUpdateRequest])
+    @pytest.mark.parametrize("request_type", [AgentUpdateRequest])
     def test_reflection_criteria_accepts_bounded_text_and_rejects_over_length(self, request_type):
         from config.settings import REFLECTION_CRITERIA_MAX_CHARS
 
@@ -337,32 +296,27 @@ class TestRemovedFieldsRejected:
         from config.settings import REFLECTION_CRITERIA_MAX_CHARS
 
         with pytest.raises(ValidationError):
-            SubAgentCreateRequest(
+            AgentCreateRequest(
                 name="Research helper",
                 description="Handles research",
                 reflection_criteria="x" * (REFLECTION_CRITERIA_MAX_CHARS + 1),
-                tool_ids=[],
-                kb_ids=[],
-                skill_ids=[],
-                artifact_ids=[],
-                guardrail_ids=[],
             )
 
     def test_max_reflection_attempts_zero_passes_through(self):
         """``0`` is a valid in-range value and is preserved unchanged."""
-        request = AgentConfigUpdate(max_reflection_attempts=0)
+        request = AgentUpdateRequest(max_reflection_attempts=0)
         assert request.max_reflection_attempts == 0
 
     def test_max_reflection_attempts_in_range_passes_through(self):
         """An in-range value is preserved unchanged."""
         from config.settings import REFLECTION_ATTEMPTS_CEILING
 
-        request = AgentConfigUpdate(max_reflection_attempts=REFLECTION_ATTEMPTS_CEILING)
+        request = AgentUpdateRequest(max_reflection_attempts=REFLECTION_ATTEMPTS_CEILING)
         assert request.max_reflection_attempts == REFLECTION_ATTEMPTS_CEILING
 
     def test_max_reflection_attempts_none_passes_through(self):
         """An omitted attempts field stays ``None``."""
-        request = AgentConfigUpdate(enable_reflection=True)
+        request = AgentUpdateRequest(enable_reflection=True)
         assert request.max_reflection_attempts is None
 
     def test_chat_request_uses_agent_memory_policy_without_model_defaults(self):
@@ -956,17 +910,17 @@ class TestModelOverrideValidation:
             )
 
     def test_agent_config_llm_config_model_is_supported_model(self):
-        request = AgentConfigUpdate(llm_config={"model": "openai/gpt-5.4-mini", "temperature": 0.7})
+        request = AgentUpdateRequest(llm_config={"model": "openai/gpt-5.4-mini", "temperature": 0.7})
         assert request.llm_config == {"model": "openai/gpt-5.4-mini", "temperature": 0.7}
 
         with pytest.raises(ValueError, match="leading or trailing whitespace"):
-            AgentConfigUpdate(llm_config={"model": " openai/gpt-5.4-mini ", "temperature": 0.7})
+            AgentUpdateRequest(llm_config={"model": " openai/gpt-5.4-mini ", "temperature": 0.7})
 
         with pytest.raises(ValueError, match="Unsupported llm_config.model 'null'"):
-            AgentConfigUpdate(llm_config={"model": "null"})
+            AgentUpdateRequest(llm_config={"model": "null"})
 
         with pytest.raises(ValueError, match="llm_config.model is required"):
-            AgentConfigUpdate(llm_config={"model": None})
+            AgentUpdateRequest(llm_config={"model": None})
 
     @pytest.mark.parametrize(
         "field_name",
@@ -983,75 +937,63 @@ class TestModelOverrideValidation:
             "verbosity",
             "enable_reflection",
             "max_reflection_attempts",
-            "tool_ids",
-            "kb_ids",
-            "skill_ids",
-            "artifact_ids",
-            "tool_approval_overrides",
         ],
     )
     def test_agent_config_update_rejects_ambiguous_null_fields(self, field_name: str):
         with pytest.raises(ValidationError, match="cannot be null"):
-            AgentConfigUpdate(**{field_name: None})
+            AgentUpdateRequest(**{field_name: None})
 
     def test_agent_config_update_openapi_only_advertises_documented_null_resets(self):
-        properties = AgentConfigUpdate.model_json_schema()["properties"]
+        properties = AgentUpdateRequest.model_json_schema()["properties"]
 
-        assert "null" in {variant.get("type") for variant in properties["prompt_chips"]["anyOf"]}
-        for field_name in ("description", "llm_config", "max_turns", "tool_ids", "tool_approval_overrides"):
+        for field_name in ("prompt_chips", "reflection_model", "reflection_criteria"):
+            assert "null" in {variant.get("type") for variant in properties[field_name]["anyOf"]}
+        for field_name in ("available", "description", "llm_config", "max_turns"):
             assert "anyOf" not in properties[field_name]
 
     @pytest.mark.parametrize("field_name", ["system_prompt", "custom_instructions"])
     def test_agent_config_update_rejects_legacy_prompt_authority_fields(self, field_name: str):
         with pytest.raises(ValidationError, match=field_name):
-            AgentConfigUpdate(**{field_name: "legacy prompt"})
+            AgentUpdateRequest(**{field_name: "legacy prompt"})
 
     def test_agent_config_llm_config_max_tokens_round_trips_and_rejects_invalid(self):
-        request = AgentConfigUpdate(llm_config={"model": "openai/gpt-5.4-mini", "temperature": 0.7, "max_tokens": 2048})
+        request = AgentUpdateRequest(
+            llm_config={"model": "openai/gpt-5.4-mini", "temperature": 0.7, "max_tokens": 2048}
+        )
         assert request.llm_config == {"model": "openai/gpt-5.4-mini", "temperature": 0.7, "max_tokens": 2048}
 
         for invalid in (0, -1, True, "2048"):
             with pytest.raises(ValueError, match="llm_config.max_tokens must be"):
-                AgentConfigUpdate(llm_config={"model": "openai/gpt-5.4-mini", "max_tokens": invalid})
+                AgentUpdateRequest(llm_config={"model": "openai/gpt-5.4-mini", "max_tokens": invalid})
 
-    @pytest.mark.parametrize("request_type", [AgentConfigUpdate, SubAgentUpdateRequest])
+    @pytest.mark.parametrize("request_type", [AgentUpdateRequest])
     def test_agent_llm_config_preserves_explicit_setting_resets(self, request_type):
         request = request_type(llm_config={"reasoning_effort": None, "response_format": None})
         assert request.llm_config == {"reasoning_effort": None, "response_format": None}
 
     def test_sub_agent_llm_config_model_is_supported_model(self):
-        create_request = SubAgentCreateRequest(
+        create_request = AgentCreateRequest(
             name="Research helper",
             description="Handles research",
             llm_config={"model": "openai/gpt-5.4-mini"},
-            tool_ids=[],
-            kb_ids=[],
-            skill_ids=[],
-            artifact_ids=[],
-            guardrail_ids=[],
         )
-        update_request = SubAgentUpdateRequest(llm_config={"model": "openai/gpt-5.4-mini"})
+        update_request = AgentUpdateRequest(llm_config={"model": "openai/gpt-5.4-mini"})
 
         assert create_request.llm_config == {"model": "openai/gpt-5.4-mini"}
         assert update_request.llm_config == {"model": "openai/gpt-5.4-mini"}
 
         with pytest.raises(ValueError, match="leading or trailing whitespace"):
-            SubAgentCreateRequest(
+            AgentCreateRequest(
                 name="Research helper",
                 description="Handles research",
                 llm_config={"model": " openai/gpt-5.4-mini "},
-                tool_ids=[],
-                kb_ids=[],
-                skill_ids=[],
-                artifact_ids=[],
-                guardrail_ids=[],
             )
 
         with pytest.raises(ValueError, match="Unsupported llm_config.model 'null'"):
-            SubAgentUpdateRequest(llm_config={"model": "null"})
+            AgentUpdateRequest(llm_config={"model": "null"})
 
         with pytest.raises(ValueError, match="llm_config.model is required"):
-            SubAgentUpdateRequest(llm_config={"model": None})
+            AgentUpdateRequest(llm_config={"model": None})
 
     def test_image_detail_validation(self):
         """Valid image_detail values accepted; invalid rejected."""

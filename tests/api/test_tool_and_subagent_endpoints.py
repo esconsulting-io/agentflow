@@ -457,7 +457,7 @@ async def test_subagent_run_aggregated_events(test_registry, monkeypatch):
             "debug": True,
         }
         resp = await ac.post(
-            f"/api/v1/agent/{agent_id}/subagents/Mini/run",
+            f"/api/v1/agents/{agent_id}/sub-agents/Mini/run",
             json=payload,
             headers={"Authorization": "Bearer test-token"},
         )
@@ -576,7 +576,7 @@ async def test_subagent_run_direct_auto_memory_policy_injects_archival_memory(te
             },
         }
         resp = await ac.post(
-            f"/api/v1/agent/{agent_id}/subagents/MemoryMini/run",
+            f"/api/v1/agents/{agent_id}/sub-agents/MemoryMini/run",
             json=payload,
             headers={"Authorization": "Bearer test-token"},
         )
@@ -771,7 +771,7 @@ async def test_subagent_run_direct_enriches_context_and_uses_preloaded_history(
             "knowledge_bases": ["kb-1"],
         }
         resp = await ac.post(
-            f"/api/v1/agent/{agent_id}/subagents/MemoryMini/run",
+            f"/api/v1/agents/{agent_id}/sub-agents/MemoryMini/run",
             json=payload,
             headers={"Authorization": "Bearer test-token"},
         )
@@ -854,7 +854,7 @@ async def test_subagent_run_direct_image_attachment_overrides_text_only_model(te
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         resp = await ac.post(
-            f"/api/v1/agent/{agent_id}/subagents/MemoryMini/run",
+            f"/api/v1/agents/{agent_id}/sub-agents/MemoryMini/run",
             json={
                 "message": "What is in this chart?",
                 "conversation_id": "c_direct_image",
@@ -936,7 +936,7 @@ async def test_subagent_run_direct_accepts_regenerate_marker(test_registry, monk
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         resp = await ac.post(
-            f"/api/v1/agent/{agent_id}/subagents/Mini/run",
+            f"/api/v1/agents/{agent_id}/sub-agents/Mini/run",
             json={
                 "message": "redo that",
                 "conversation_id": "c_direct_regen",
@@ -1009,7 +1009,7 @@ async def test_subagent_run_direct_creates_conversation_and_offsets_initial_seq(
             "verbose": True,
         }
         resp = await ac.post(
-            f"/api/v1/agent/{agent_id}/subagents/SeqMini/run",
+            f"/api/v1/agents/{agent_id}/sub-agents/SeqMini/run",
             json=payload,
             headers={"Authorization": "Bearer test-token"},
         )
@@ -1111,7 +1111,7 @@ async def test_subagent_run_direct_persists_conversation_under_sub_agent_id(test
             "memory_policy": {"archival_auto_recall": True, "conversation_auto_recall": True},
         }
         resp = await ac.post(
-            f"/api/v1/agent/{agent_id}/subagents/SeqMini/run",
+            f"/api/v1/agents/{agent_id}/sub-agents/SeqMini/run",
             json=payload,
             headers={"Authorization": "Bearer test-token"},
         )
@@ -1203,7 +1203,7 @@ async def test_subagent_run_direct_existing_conversation_checks_access_and_offse
             "verbose": True,
         }
         resp = await ac.post(
-            f"/api/v1/agent/{agent_id}/subagents/SeqMini/run",
+            f"/api/v1/agents/{agent_id}/sub-agents/SeqMini/run",
             json=payload,
             headers={"Authorization": "Bearer test-token"},
         )
@@ -1269,7 +1269,7 @@ async def test_subagent_run_direct_rejects_existing_conversation_for_different_a
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         resp = await ac.post(
-            f"/api/v1/agent/{agent_id}/subagents/SeqMini/run",
+            f"/api/v1/agents/{agent_id}/sub-agents/SeqMini/run",
             json={
                 "message": "hello wrong thread",
                 "conversation_id": "c_wrong_owner",
@@ -1358,7 +1358,7 @@ async def test_subagent_run_direct_handles_conversation_create_race(test_registr
             "origin_metadata": {"surface": "day_at_a_glance"},
         }
         resp = await ac.post(
-            f"/api/v1/agent/{agent_id}/subagents/SeqMini/run",
+            f"/api/v1/agents/{agent_id}/sub-agents/SeqMini/run",
             json=payload,
             headers={"Authorization": "Bearer test-token"},
         )
@@ -1428,7 +1428,7 @@ async def test_subagent_run_direct_finalizes_conversation_run_on_cancellation(te
     with pytest.raises(asyncio.CancelledError):
         async with AsyncClient(transport=transport, base_url="http://test") as ac:
             await ac.post(
-                f"/api/v1/agent/{agent_id}/subagents/Mini/run",
+                f"/api/v1/agents/{agent_id}/sub-agents/Mini/run",
                 json={
                     "message": "cancel me",
                     "conversation_id": "c_sub_cancel",
@@ -1495,7 +1495,7 @@ async def test_subagent_run_stream_response_failure_does_not_schedule_detached_c
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         resp = await ac.post(
-            f"/api/v1/agent/{agent_id}/subagents/Mini/run",
+            f"/api/v1/agents/{agent_id}/sub-agents/Mini/run",
             json={
                 "message": "stream please",
                 "conversation_id": "c_sub_stream_fail",
@@ -1564,7 +1564,7 @@ async def test_subagent_run_stream_requires_conversation_run_before_handoff(test
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         resp = await ac.post(
-            f"/api/v1/agent/{agent_id}/subagents/Mini/run",
+            f"/api/v1/agents/{agent_id}/sub-agents/Mini/run",
             json={
                 "message": "stream please",
                 "conversation_id": "c_sub_run_required",
@@ -1620,7 +1620,7 @@ async def test_subagent_run_streaming_rejects_capacity_before_persisting(test_re
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         resp = await ac.post(
-            f"/api/v1/agent/{agent_id}/subagents/Mini/run",
+            f"/api/v1/agents/{agent_id}/sub-agents/Mini/run",
             json={
                 "message": "stream please",
                 "conversation_id": "c_sub_capacity",
@@ -1683,7 +1683,7 @@ async def test_subagent_run_direct_skips_main_reasoning_default_and_forwards_ove
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         default_resp = await ac.post(
-            f"/api/v1/agent/{agent_id}/subagents/OverrideMini/run",
+            f"/api/v1/agents/{agent_id}/sub-agents/OverrideMini/run",
             json={
                 "message": "hi",
                 "conversation_id": "c_override_default",
@@ -1714,7 +1714,7 @@ async def test_subagent_run_direct_skips_main_reasoning_default_and_forwards_ove
             "verbosity": "low",
         }
         resp = await ac.post(
-            f"/api/v1/agent/{agent_id}/subagents/OverrideMini/run",
+            f"/api/v1/agents/{agent_id}/sub-agents/OverrideMini/run",
             json=payload,
             headers={"Authorization": "Bearer test-token"},
         )
@@ -1783,7 +1783,7 @@ async def test_subagent_run_direct_persists_trace_phases_only_when_debug(
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         resp = await ac.post(
-            f"/api/v1/agent/{agent_id}/subagents/OverrideMini/run",
+            f"/api/v1/agents/{agent_id}/sub-agents/OverrideMini/run",
             json={
                 "message": "hi",
                 "conversation_id": "conv_lane_direct",
@@ -1845,7 +1845,7 @@ async def test_subagent_run_direct_does_not_branch_on_salesforce_name(test_regis
             "verbose": False,
         }
         resp = await ac.post(
-            f"/api/v1/agent/{agent_id}/subagents/RecordsAgent/run",
+            f"/api/v1/agents/{agent_id}/sub-agents/RecordsAgent/run",
             json=payload,
             headers={"Authorization": "Bearer test-token"},
         )
@@ -1910,7 +1910,7 @@ async def test_tool_run_aggregated_events_returns_events_key(
             "stream": False,
         }
         resp = await ac.post(
-            f"/api/v1/agent/{agent_id}/tools/simple_tool/run",
+            f"/api/v1/agents/{agent_id}/tools/simple_tool/run",
             json=payload,
             headers=headers,
         )
@@ -1954,7 +1954,7 @@ async def test_tool_run_rejects_tool_disabled_after_cached_lookup(test_registry,
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         resp = await ac.post(
-            f"/api/v1/agent/{agent_id}/tools/stale_tool/run",
+            f"/api/v1/agents/{agent_id}/tools/stale_tool/run",
             json={
                 "arguments": {},
                 "conversation_id": "c_tool_race",
@@ -2029,7 +2029,7 @@ async def test_tool_run_direct_rejects_runtime_scope_denial(
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         resp = await ac.post(
-            f"/api/v1/agent/{agent_id}/tools/scoped_off_tool/run",
+            f"/api/v1/agents/{agent_id}/tools/scoped_off_tool/run",
             json={"arguments": {}, "stream": False},
             headers=headers,
         )
@@ -2066,7 +2066,7 @@ async def test_tool_run_direct_rejects_signed_parent_agent_denial_before_executi
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         resp = await ac.post(
-            f"/api/v1/agent/{agent_id}/tools/scoped_tool/run",
+            f"/api/v1/agents/{agent_id}/tools/scoped_tool/run",
             json={"arguments": {}, "stream": False},
             headers={"Authorization": "Bearer test-token"},
         )
@@ -2112,7 +2112,7 @@ async def test_tool_run_direct_rejects_signed_sub_agent_owner_denial_before_exec
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         resp = await ac.post(
-            f"/api/v1/agent/{agent_id}/tools/scoped_tool/run",
+            f"/api/v1/agents/{agent_id}/tools/scoped_tool/run",
             json={"arguments": {}, "stream": False},
             headers={"Authorization": "Bearer test-token"},
         )
@@ -2158,7 +2158,7 @@ async def test_subagent_run_direct_rejects_runtime_scope_denial(test_registry, m
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         resp = await ac.post(
-            f"/api/v1/agent/{agent_id}/subagents/{sub_agent.id}/run",
+            f"/api/v1/agents/{agent_id}/sub-agents/{sub_agent.id}/run",
             json={"message": "run", "message_id": "m_scope_denial", "stream": False, "verbose": False},
             headers=headers,
         )
@@ -2167,7 +2167,9 @@ async def test_subagent_run_direct_rejects_runtime_scope_denial(test_registry, m
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("route", ["tools/scoped_tool/run", "subagents/scoped_subagent/run"])
+@pytest.mark.parametrize(
+    "route", ["agents/selected-agent/tools/scoped_tool/run", "agents/selected-agent/sub-agents/scoped_subagent/run"]
+)
 async def test_direct_runs_reject_scope_override_on_sealed_runtime_session(test_registry, monkeypatch, route):
     principal = _runtime_scoped_principal().model_copy(update={"token_use": RUNTIME_SESSION_TOKEN_USE})
 
@@ -2179,7 +2181,7 @@ async def test_direct_runs_reject_scope_override_on_sealed_runtime_session(test_
     monkeypatch.setattr(direct_run_endpoints, "get_agent_by_id", lookup)
     body = (
         {"arguments": {}, "stream": False}
-        if route.startswith("tools/")
+        if "/tools/" in route
         else {
             "message": "run",
             "message_id": "m_scope_override",
@@ -2188,7 +2190,7 @@ async def test_direct_runs_reject_scope_override_on_sealed_runtime_session(test_
     )
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         response = await client.post(
-            f"/api/v1/agent/selected-agent/{route}",
+            f"/api/v1/{route}",
             json=body,
             headers={
                 "Authorization": "Bearer test-token",
@@ -2282,7 +2284,7 @@ async def test_subagent_run_direct_applies_signed_settings_and_effective_resourc
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         resp = await ac.post(
-            f"/api/v1/agent/{agent_id}/subagents/{sub_agent.id}/run",
+            f"/api/v1/agents/{agent_id}/sub-agents/{sub_agent.id}/run",
             json={"message": "run", "message_id": "m_scoped_context", "stream": False, "verbose": False},
             headers={"Authorization": "Bearer test-token"},
         )
@@ -2342,7 +2344,7 @@ async def test_subagent_run_direct_rejects_resource_requests_that_broaden_signed
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         resp = await ac.post(
-            f"/api/v1/agent/{agent_id}/subagents/{sub_agent.id}/run",
+            f"/api/v1/agents/{agent_id}/sub-agents/{sub_agent.id}/run",
             json=payload,
             headers={"Authorization": "Bearer test-token"},
         )
@@ -2396,7 +2398,7 @@ async def test_tool_run_direct_fails_closed_when_tool_missing_from_fingerprint_s
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         resp = await ac.post(
-            f"/api/v1/agent/{agent_id}/tools/orphan_tool/run",
+            f"/api/v1/agents/{agent_id}/tools/orphan_tool/run",
             json={
                 "arguments": {},
                 "conversation_id": "c_snapshot_pin",
@@ -2433,7 +2435,7 @@ async def test_subagent_run_rejects_relationship_disabled_after_cached_lookup(te
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         resp = await ac.post(
-            f"/api/v1/agent/{agent_id}/subagents/{sub_agent.id}/run",
+            f"/api/v1/agents/{agent_id}/sub-agents/{sub_agent.id}/run",
             json={
                 "message": "run",
                 "conversation_id": "c_relationship_race",
@@ -2491,7 +2493,7 @@ async def test_tool_run_direct_persists_trace_phases_only_when_debug(
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         resp = await ac.post(
-            f"/api/v1/agent/{agent_id}/tools/lane_tool/run",
+            f"/api/v1/agents/{agent_id}/tools/lane_tool/run",
             json={
                 "arguments": {},
                 "conversation_id": "conv_lane_tool",
@@ -2517,7 +2519,7 @@ async def test_chat_rejects_new_agent_lab_origin_conversation(test_registry, mon
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         resp = await ac.post(
-            f"/api/v1/agent/{agent_id}/chat",
+            f"/api/v1/agents/{agent_id}/chat",
             json={
                 "message": "hi",
                 "message_id": "m_agent_lab_origin",
@@ -2545,7 +2547,7 @@ async def test_chat_request_lock_unavailability_reaches_registered_asgi_contract
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as ac:
             response = await ac.post(
-                f"/api/v1/agent/{agent_id}/chat",
+                f"/api/v1/agents/{agent_id}/chat",
                 json={
                     "message": "hi",
                     "message_id": "m_request_lock_unavailable",
@@ -2592,7 +2594,7 @@ async def test_chat_second_lock_unavailability_releases_stream_capacity(test_reg
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as ac:
             response = await ac.post(
-                f"/api/v1/agent/{agent_id}/chat",
+                f"/api/v1/agents/{agent_id}/chat",
                 json={
                     "message": "hi",
                     "conversation_id": "conv_second_lock_unavailable",
@@ -2659,7 +2661,7 @@ async def test_direct_subagent_prompt_config_timeout_reaches_registered_asgi_con
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as ac:
             response = await ac.post(
-                f"/api/v1/agent/{agent_id}/subagents/{sub.id}/run",
+                f"/api/v1/agents/{agent_id}/sub-agents/{sub.id}/run",
                 json={
                     "message": "hi",
                     "conversation_id": f"conv_prompt_timeout_{stream}",
@@ -2723,7 +2725,7 @@ async def test_tool_run_direct_rejects_sub_agent_entries(test_registry):
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         resp = await ac.post(
-            f"/api/v1/agent/{agent_id}/tools/Mini/run",
+            f"/api/v1/agents/{agent_id}/tools/Mini/run",
             json={"arguments": {}, "stream": False},
             headers={"Authorization": "Bearer test-token"},
         )
@@ -2731,7 +2733,7 @@ async def test_tool_run_direct_rejects_sub_agent_entries(test_registry):
     assert resp.status_code == 400
     detail = resp.json()["detail"]
     assert "is a sub-agent" in detail
-    assert f"/api/v1/agent/{agent_id}/subagents/{sub.id}/run" in detail
+    assert f"/api/v1/agents/{agent_id}/sub-agents/{sub.id}/run" in detail
 
 
 @pytest.mark.asyncio
@@ -2748,7 +2750,7 @@ async def test_tool_run_direct_enforces_user_auth_policy(test_registry):
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         resp = await ac.post(
-            f"/api/v1/agent/{agent_id}/tools/user_auth_tool/run",
+            f"/api/v1/agents/{agent_id}/tools/user_auth_tool/run",
             json={"arguments": {}, "stream": False},
         )
 
@@ -2779,7 +2781,7 @@ async def test_tool_run_generates_ids_when_omitted(test_registry, monkeypatch):
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         resp = await ac.post(
-            f"/api/v1/agent/{agent_id}/tools/generated_id_tool/run",
+            f"/api/v1/agents/{agent_id}/tools/generated_id_tool/run",
             json={"arguments": {}, "stream": False},
             headers={"Authorization": "Bearer test-token"},
         )
@@ -2806,7 +2808,7 @@ async def test_tool_run_direct_rejects_blocking_false(test_registry, monkeypatch
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         resp = await ac.post(
-            f"/api/v1/agent/{agent_id}/tools/direct_blocking_tool/run",
+            f"/api/v1/agents/{agent_id}/tools/direct_blocking_tool/run",
             json={"arguments": {"blocking": False}, "stream": False},
             headers={"Authorization": "Bearer test-token"},
         )
@@ -2835,7 +2837,7 @@ async def test_tool_run_duplicate_idempotency_returns_409(test_registry, monkeyp
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         resp = await ac.post(
-            f"/api/v1/agent/{agent_id}/tools/dedup_tool/run",
+            f"/api/v1/agents/{agent_id}/tools/dedup_tool/run",
             json={"arguments": {}, "stream": False, "idempotency_key": "idem-1"},
             headers={"Authorization": "Bearer test-token"},
         )
@@ -2868,7 +2870,7 @@ async def test_tool_run_streaming_rejects_capacity_before_durable_state(test_reg
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         resp = await ac.post(
-            f"/api/v1/agent/{agent_id}/tools/stream_capacity_tool/run",
+            f"/api/v1/agents/{agent_id}/tools/stream_capacity_tool/run",
             json={
                 "arguments": {},
                 "conversation_id": "c_tool_capacity",
@@ -2909,7 +2911,7 @@ async def test_tool_run_stream_requires_conversation_run_before_handoff(test_reg
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         resp = await ac.post(
-            f"/api/v1/agent/{agent_id}/tools/stream_run_required_tool/run",
+            f"/api/v1/agents/{agent_id}/tools/stream_run_required_tool/run",
             json={
                 "arguments": {},
                 "conversation_id": "c_tool_run_required",
@@ -2980,7 +2982,7 @@ async def test_tool_run_direct_honors_agent_approval_override(test_registry, mon
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         resp = await ac.post(
-            f"/api/v1/agent/{agent_id}/tools/gated_tool/run",
+            f"/api/v1/agents/{agent_id}/tools/gated_tool/run",
             json={"arguments": {}, "stream": False},
             headers={"Authorization": "Bearer test-token"},
         )
@@ -3048,7 +3050,7 @@ async def test_tool_run_direct_blocks_tool_disabled_during_approval_wait(test_re
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         resp = await ac.post(
-            f"/api/v1/agent/{agent_id}/tools/gated_tool/run",
+            f"/api/v1/agents/{agent_id}/tools/gated_tool/run",
             json={"arguments": {}, "stream": False},
             headers={"Authorization": "Bearer test-token"},
         )
@@ -3095,7 +3097,7 @@ async def test_tool_run_stream_releases_sse_slot_once(test_registry, monkeypatch
         AsyncClient(transport=transport, base_url="http://test") as ac,
         ac.stream(
             "POST",
-            f"/api/v1/agent/{agent_id}/tools/streaming_tool/run",
+            f"/api/v1/agents/{agent_id}/tools/streaming_tool/run",
             json={"arguments": {}, "stream": True},
             headers={"Authorization": "Bearer test-token"},
         ) as resp,
@@ -3136,7 +3138,7 @@ async def test_tool_run_stream_response_failure_does_not_schedule_detached_consu
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         resp = await ac.post(
-            f"/api/v1/agent/{agent_id}/tools/streaming_response_fail_tool/run",
+            f"/api/v1/agents/{agent_id}/tools/streaming_response_fail_tool/run",
             json={
                 "arguments": {},
                 "conversation_id": "c_tool_stream_fail",
@@ -3190,7 +3192,7 @@ async def test_tool_run_http_exception_finalizes_with_controlled_error_copy(test
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         resp = await ac.post(
-            f"/api/v1/agent/{agent_id}/tools/http_error_tool/run",
+            f"/api/v1/agents/{agent_id}/tools/http_error_tool/run",
             json={"arguments": {}, "conversation_id": "c_tool_http_fail", "stream": False},
             headers={"Authorization": "Bearer test-token"},
         )
@@ -3237,7 +3239,7 @@ async def test_tool_run_sets_sub_agent_context_for_sub_agent_tool(test_registry,
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         resp = await ac.post(
-            f"/api/v1/agent/{agent_id}/tools/sub_agent_tool/run",
+            f"/api/v1/agents/{agent_id}/tools/sub_agent_tool/run",
             json={
                 "arguments": {},
                 "conversation_id": "c-sub-tool",
@@ -3269,7 +3271,7 @@ async def test_tool_run_idempotency_key_rejects_duplicate_in_flight(test_registr
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         resp = await ac.post(
-            f"/api/v1/agent/{agent_id}/tools/simple_tool/run",
+            f"/api/v1/agents/{agent_id}/tools/simple_tool/run",
             json={
                 "arguments": {"x": 7},
                 "conversation_id": "c2",
@@ -3315,7 +3317,7 @@ async def test_tool_run_idempotency_key_releases_after_non_stream_completion(tes
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         resp = await ac.post(
-            f"/api/v1/agent/{agent_id}/tools/simple_tool/run",
+            f"/api/v1/agents/{agent_id}/tools/simple_tool/run",
             json={
                 "arguments": {"x": 7},
                 "conversation_id": "c2",
@@ -3400,7 +3402,7 @@ async def test_tool_run_direct_honors_sub_agent_approval_override_by_tool_id(tes
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         resp = await ac.post(
-            f"/api/v1/agent/{agent_id}/tools/{sub_tool.id}/run",
+            f"/api/v1/agents/{agent_id}/tools/{sub_tool.id}/run",
             json={"arguments": {}, "stream": False},
             headers={"Authorization": "Bearer test-token"},
         )
@@ -3540,7 +3542,7 @@ async def test_chat_handles_conversation_create_race(test_registry, monkeypatch)
             "origin_metadata": {"surface": "day_at_a_glance"},
         }
         resp = await ac.post(
-            f"/api/v1/agent/{agent_id}/chat",
+            f"/api/v1/agents/{agent_id}/chat",
             json=payload,
             headers={"Authorization": "Bearer test-token"},
         )
@@ -3646,7 +3648,7 @@ async def test_chat_continues_when_history_rebuild_integrity_fails(test_registry
             "verbose": False,
         }
         resp = await ac.post(
-            f"/api/v1/agent/{agent_id}/chat",
+            f"/api/v1/agents/{agent_id}/chat",
             json=payload,
             headers={"Authorization": "Bearer test-token"},
         )
@@ -3769,7 +3771,7 @@ async def test_chat_uses_canonical_db_history_for_agent_context(test_registry, m
             "verbose": False,
         }
         resp = await ac.post(
-            f"/api/v1/agent/{agent_id}/chat",
+            f"/api/v1/agents/{agent_id}/chat",
             json=payload,
             headers={"Authorization": "Bearer test-token"},
         )
@@ -3894,7 +3896,7 @@ async def test_chat_uses_canonical_history_verbatim_for_structured_content(test_
             "verbose": False,
         }
         resp = await ac.post(
-            f"/api/v1/agent/{agent_id}/chat",
+            f"/api/v1/agents/{agent_id}/chat",
             json=payload,
             headers={"Authorization": "Bearer test-token"},
         )
@@ -3926,7 +3928,7 @@ async def test_chat_rejects_removed_conversation_history_field(test_registry):
             "verbose": False,
         }
         resp = await ac.post(
-            f"/api/v1/agent/{agent_id}/chat",
+            f"/api/v1/agents/{agent_id}/chat",
             json=payload,
             headers={"Authorization": "Bearer test-token"},
         )
@@ -3952,7 +3954,7 @@ async def test_subagent_run_rejects_removed_reset_conversation_history_field(tes
             "verbose": False,
         }
         resp = await ac.post(
-            f"/api/v1/agent/{agent_id}/subagents/Mini/run",
+            f"/api/v1/agents/{agent_id}/sub-agents/Mini/run",
             json=payload,
             headers={"Authorization": "Bearer test-token"},
         )
@@ -4090,7 +4092,7 @@ async def test_chat_non_stream_includes_background_task_handles(test_registry, m
             "verbose": False,
         }
         resp = await ac.post(
-            f"/api/v1/agent/{agent_id}/chat",
+            f"/api/v1/agents/{agent_id}/chat",
             json=payload,
             headers={"Authorization": "Bearer test-token"},
         )
@@ -4128,7 +4130,7 @@ async def test_direct_tool_http_rejects_installation_policy_before_side_effect(t
         register_tool_runtime_policy("test.http", disabled_tools={"restricted_tool"})
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             response = await client.post(
-                f"/api/v1/agent/{agent_id}/tools/restricted_tool/run",
+                f"/api/v1/agents/{agent_id}/tools/restricted_tool/run",
                 json={"arguments": {}, "conversation_id": "c-policy", "message_id": "m-policy", "stream": stream},
                 headers={"Authorization": "Bearer test-token"},
             )
@@ -4154,7 +4156,7 @@ async def test_direct_subagent_retry_flag_refuses_before_any_admission(test_regi
     monkeypatch.setattr(direct_run_endpoints, "_prepare_agent_chat_run", prepare)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         response = await client.post(
-            "/api/v1/agent/parent/subagents/child/run",
+            "/api/v1/agents/parent/sub-agents/child/run",
             headers={"Authorization": "Bearer test-token"},
             json={
                 "message": "Retry",

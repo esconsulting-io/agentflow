@@ -702,6 +702,7 @@ def _patch_direct_subagent_lock_dependencies(
         role = ExecutionType.SUB_AGENT
         _db_agent_id = "sub-agent-db-id"
         config = SimpleNamespace(
+            available=True,
             memory_policy=MemoryPolicy(),
             retrieval_mode="both",
             kb_retrieval_options=KBRetrievalOptions(),
@@ -1491,6 +1492,7 @@ async def test_direct_subagent_binds_catalog_scopes_before_dynamic_blocks(monkey
         role = ExecutionType.SUB_AGENT
         _db_agent_id = "sub-agent-db-id"
         config = SimpleNamespace(
+            available=True,
             memory_policy=MemoryPolicy(),
             retrieval_mode="both",
             kb_retrieval_options=KBRetrievalOptions(),
@@ -3064,7 +3066,12 @@ async def test_chat_keeps_sub_agent_prompt_block_work_off_the_response_path(monk
     fake_agent = _FakeAgent()
     fake_agent.config.retrieval_mode = "tool_calls"
     fake_agent._db_agent_id = "root-agent-db-id"
-    child_agent = SimpleNamespace(name="ChildAgent", role=ExecutionType.SUB_AGENT, _db_agent_id="child-agent-db-id")
+    child_agent = SimpleNamespace(
+        name="ChildAgent",
+        role=ExecutionType.SUB_AGENT,
+        config=SimpleNamespace(available=True),
+        _db_agent_id="child-agent-db-id",
+    )
     fake_agent.list_sub_agent_ids = Mock(return_value=["child-agent"])  # type: ignore[attr-defined]
     fake_agent.get_sub_agent = AsyncMock(return_value=child_agent)  # type: ignore[attr-defined]
     _patch_common_chat_dependencies(monkeypatch, exec_mod, fake_agent=fake_agent)
@@ -5521,6 +5528,7 @@ async def test_direct_subagent_second_turn_with_different_message_id_gets_turn_i
         role = ExecutionType.SUB_AGENT
         _db_agent_id = "sub-agent-db-id"
         config = SimpleNamespace(
+            available=True,
             memory_policy=MemoryPolicy(),
             retrieval_mode="both",
             kb_retrieval_options=KBRetrievalOptions(),
@@ -5592,6 +5600,7 @@ async def test_direct_subagent_concurrent_conversation_turn_lock_rejects_second_
         role = ExecutionType.SUB_AGENT
         _db_agent_id = "sub-agent-db-id"
         config = SimpleNamespace(
+            available=True,
             memory_policy=MemoryPolicy(),
             retrieval_mode="both",
             kb_retrieval_options=KBRetrievalOptions(),
@@ -5686,6 +5695,7 @@ def _patch_direct_subagent_execution_deps(
         role = ExecutionType.SUB_AGENT
         _db_agent_id = "sub-agent-db-id"
         config = SimpleNamespace(
+            available=True,
             memory_policy=MemoryPolicy(),
             retrieval_mode="both",
             kb_retrieval_options=KBRetrievalOptions(),

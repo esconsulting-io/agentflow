@@ -29,7 +29,7 @@ app/endpoints/
   questions.py           # Question endpoints
   settings.py            # Settings endpoints
   subagents.py           # Sub-agent management
-  meta.py                # /api/v1/agents (list), /api/v1/agents/stats, /api/v1/models
+  meta.py                # /api/v1/features, /api/v1/models
   activity.py            # Activity tracking
   artifacts.py           # Artifact streaming
   batches.py             # Batch job endpoints
@@ -49,7 +49,6 @@ app/endpoints/
   artifact_action_routes.py # Specialized artifact action routes (automation, podcast_episode)
   _artifact_automation.py   # Private helper for /artifacts/{id}/automation endpoints
   _artifact_podcast_episode.py # Private helper for /artifacts/{id}/podcast-episode endpoints
-  context_blocks.py      # Runtime context block introspection, build, and preload
   internal_scheduled_tasks.py # Machine-only scheduled agent task execution
   vapi_webhook.py        # VAPI voice AI webhook
   knowledge_base_scope.py # Agent-scoped KB request validation
@@ -142,18 +141,18 @@ Sub-resource content stays nested and typed: `/skills/{skill_id}/files/{file_pat
 
 ## URL Patterns
 
-Every customer-facing route lives under **`/api/v1`**. Legacy prefixes (`/agent/*`, `/api/<name>/*`, etc.) were removed in W2.9 (PR #342) along with the unversioned `/agents`, `/agents/stats`, `/models` endpoints (moved under `/api/v1/*` via `meta_router`).
+Every customer-facing route lives under **`/api/v1`**.
 
 **Customer-facing (`/api/v1/*`):**
-- **Agents**: `/api/v1/agents` (list), `/api/v1/agents/stats`, `/api/v1/agent/{agent_id}/*` (management, per-agent execution)
+- **Agents**: `/api/v1/agents` (every agent, root and sub-agent), `/api/v1/agents/{agent_id}`,
+  `/api/v1/agents/new-agent-template`, `/api/v1/agents/{agent_id}/sub-agents[/{sub_agent_id}]`
 - **Models**: `/api/v1/models`
-- **Execution**: `/api/v1/agent/{agent_id}/chat`
-- **Tools**: `/api/v1/agent/{agent_id}/tools/{tool_id}/run`
-- **Sub-agents**: `/api/v1/agent/{agent_id}/subagents/{subagent_id}/*`
+- **Execution**: `/api/v1/agents/{agent_id}/chat`
+- **Direct runs**: `/api/v1/agents/{agent_id}/tools/{tool_id}/run`, `/api/v1/agents/{agent_id}/sub-agents/{sub_agent_id}/run`
 - **Document viewer**: `/api/v1/documents/viewer`
-- **Prompts**: `/api/v1/agent/{agent_id}/prompts/*`, `/api/v1/prompt-blocks/*`
-- **Capabilities**: `/api/v1/agent/{agent_id}/capability/*`
-- **Manifest**: `/api/v1/agents/{name}/manifest`
+- **Prompts**: `/api/v1/agents/{agent_id}/prompts/*`, `/api/v1/prompt-blocks/*`
+- **Capabilities**: `/api/v1/agents/{agent_id}/reflect`
+- **Manifest**: `/api/v1/agents/{agent_id}/manifest`
 - **Skills**: `/api/v1/skills`, `/api/v1/skills/{skill_id}`,
   `/api/v1/skills/{skill_id}/files/{file_path}`, `/api/v1/skills/preview`, `/api/v1/agents/{agent_id}/skills[/{skill_id}]`
 - **Artifact types**: `/api/v1/artifact-types`, `/api/v1/artifact-types/{artifact_type_id}`,

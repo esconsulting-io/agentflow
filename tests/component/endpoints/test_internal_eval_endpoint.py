@@ -149,7 +149,7 @@ def test_environment_header_is_ignored_outside_internal_eval_route(monkeypatch):
     monkeypatch.setattr(execution, "_chat_with_agent_impl", chat_mock)
 
     response = client.post(
-        "/agent/agent-123/chat",
+        "/agents/agent-123/chat",
         headers={"X-AgentFlow-Eval-Environment": "demo"},
         json={"message": "normal turn", "message_id": "msg-normal", "stream": False},
     )

@@ -112,7 +112,7 @@ class CampaignStandIn:
                 del self.conversations[(tenant, identifier)]
                 return JSONResponse({"success": True, "conversation_id": identifier})
             return JSONResponse(found)
-        if path == f"/api/v1/agent/agent-{tenant}/chat":
+        if path == f"/api/v1/agents/agent-{tenant}/chat":
             body = await request.json()
             found = self.conversations.get((tenant, body["conversation_id"]))
             if found is None or found["owner_user_id"] != user:

@@ -3,7 +3,8 @@
 from pydantic import ValidationError
 import pytest
 
-from app.endpoints.shared import AgentConfigUpdate, BaseAgentRequest
+from app.endpoints.agents import AgentUpdateRequest
+from app.endpoints.shared import BaseAgentRequest
 from framework.execution.runtime_context import RuntimeContext
 from framework.knowledge.retrieval_mode import resolve_retrieval_mode, validate_retrieval_tool_access
 
@@ -23,7 +24,7 @@ def test_request_rejects_invalid_modes(value):
     with pytest.raises(ValidationError):
         BaseAgentRequest(message="hello", message_id="message-1", retrieval_mode=value)
     with pytest.raises(ValidationError):
-        AgentConfigUpdate(retrieval_mode=value)
+        AgentUpdateRequest(retrieval_mode=value)
 
 
 def test_tool_only_never_overrides_an_explicit_tool_disable():

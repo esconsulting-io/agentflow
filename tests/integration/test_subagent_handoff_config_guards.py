@@ -16,19 +16,13 @@ management config route:
 
 from __future__ import annotations
 
-from types import SimpleNamespace
-from unittest.mock import AsyncMock
 from uuid import uuid4
 
-from fastapi import HTTPException
 import pytest
 from sqlalchemy import text
 
-from app.endpoints import management
-from app.endpoints.shared import AgentConfigUpdate
 from config.settings import DEFAULT_AGENT_LLM_CONFIG
 from framework.agents import identity as agent_identity
-from framework.agents.agent import Agent as RuntimeAgent
 from framework.database.connection import get_database
 from framework.database.migration_models import Agent, ArtifactModel, SkillModel, ToolModel
 from framework.extensions import register_catalog_exposure_policy
@@ -88,15 +82,15 @@ async def test_tenant_model_opt_in_allows_full_subagent_llm_update_and_default_r
             )
             await session.commit()
 
-        updated = await SubAgentService.update_sub_agent(opted_in_id, {"llm_config": {"temperature": 0.25}})
+        updated = await SubAgentService.update_agent(opted_in_id, {"llm_config": {"temperature": 0.25}})
         assert updated is not None
         assert updated.tenant_configurable_llm is True
         assert updated.llm_config["temperature"] == 0.25
 
         with pytest.raises(PermissionError, match="code-owned keys cannot be edited: temperature"):
-            await SubAgentService.update_sub_agent(opted_out_id, {"llm_config": {"temperature": 0.25}})
+            await SubAgentService.update_agent(opted_out_id, {"llm_config": {"temperature": 0.25}})
 
-        reasoning_update = await SubAgentService.update_sub_agent(
+        reasoning_update = await SubAgentService.update_agent(
             opted_out_id,
             {"llm_config": {"reasoning": {"mode": "omitted"}}},
         )
@@ -129,7 +123,7 @@ async def test_system_subagent_memory_policy_round_trip_preserves_code_managed_c
             kb_options = KBRetrievalOptions(
                 limit=3, neighboring_chunks_count=2, query_count=2, search_type="keyword", enable_query_rewrite=True
             )
-            await SubAgentService.update_sub_agent(
+            await SubAgentService.update_agent(
                 agent_id,
                 {
                     "memory_policy": policy.model_dump(),
@@ -146,8 +140,8 @@ async def test_system_subagent_memory_policy_round_trip_preserves_code_managed_c
             assert saved.retrieval_mode == ("both" if enabled else "tool_calls")
             assert saved.description == description
 
-        with pytest.raises(PermissionError, match="Cannot edit system agent configuration"):
-            await SubAgentService.update_sub_agent(
+        with pytest.raises(PermissionError, match="Cannot edit code-defined agent fields"):
+            await SubAgentService.update_agent(
                 agent_id,
                 {"memory_policy": MemoryPolicy(conversation_auto_recall=True).model_dump(), "description": "Override"},
             )
@@ -230,178 +224,6 @@ async def _active_tool_ids(db, agent_id: str) -> list[str]:
     return list(rows.scalars())
 
 
-async def test_disabled_skill_and_artifact_round_trip_through_subagent_update(processing_tool_catalog) -> None:
-    db = await get_database()
-    suffix = uuid4().hex[:12]
-    parent_id = f"handoff-parent-{suffix}"
-    child_id = f"handoff-child-{suffix}"
-    skill_id, artifact_id = await _catalog_skill_and_artifact(db, suffix)
-
-    try:
-        async with db.async_session_factory() as session:
-            session.add_all(
-                [
-                    Agent(
-                        id=parent_id,
-                        name=f"HandoffParent{suffix}",
-                        description="Parent for handoff round-trip",
-                        is_system_agent=False,
-                        is_active=True,
-                    ),
-                    Agent(
-                        id=child_id,
-                        name=f"HandoffChild{suffix}",
-                        description="Child hydrated with a skill and an artifact",
-                        is_system_agent=False,
-                        is_active=True,
-                    ),
-                ]
-            )
-            await session.flush()
-            await session.execute(
-                text("INSERT INTO agent_subagents (parent_id, child_id, is_active) VALUES (:p, :c, true)"),
-                {"p": parent_id, "c": child_id},
-            )
-            await session.commit()
-
-        # Hydrate the sub-agent with a skill and an artifact while both are available.
-        await db.update_agent_configuration(child_id, {}, skill_ids=[skill_id], artifact_ids=[artifact_id])
-
-        # Admin disables the catalog rows while they remain assigned.
-        await _set_catalog_available(db, skill_id=skill_id, artifact_id=artifact_id, available=False)
-
-        # The SPA re-submits the exact hydrated snapshot; the round-trip must succeed.
-        await SubAgentService.update_sub_agent(
-            agent_id=child_id,
-            updates={"skill_ids": [skill_id], "artifact_ids": [artifact_id]},
-            parent_agent_id=parent_id,
-        )
-
-        assert await db.get_skills(child_id) == [skill_id]
-        assert await db.get_artifacts(child_id) == [artifact_id]
-
-        # A genuinely nonexistent id still fails loudly.
-        with pytest.raises(ValueError, match="not found or inactive"):
-            await SubAgentService.update_sub_agent(
-                agent_id=child_id,
-                updates={"skill_ids": [str(uuid4())]},
-                parent_agent_id=parent_id,
-            )
-    finally:
-        await _delete_agents(db, [parent_id, child_id])
-        await _delete_catalog(db, skill_id=skill_id, artifact_id=artifact_id)
-
-
-async def test_visible_only_resource_updates_preserve_hidden_assignments_and_reject_new_ones(
-    processing_tool_catalog,
-) -> None:
-    db = await get_database()
-    suffix = uuid4().hex[:12]
-    agent_id = f"catalog-policy-agent-{suffix}"
-    other_agent_id = f"catalog-policy-other-{suffix}"
-    visible_tool_id = uuid4()
-    hidden_tool_id = uuid4()
-    visible_artifact_id = uuid4()
-    hidden_artifact_id = uuid4()
-    visible_tool_name = f"visible_tool_{suffix}"
-    hidden_tool_name = f"hidden_tool_{suffix}"
-    visible_artifact_name = f"visible_artifact_{suffix}"
-    hidden_artifact_name = f"hidden_artifact_{suffix}"
-    policy_snapshot = extension_contribution_registry.snapshot()
-
-    try:
-        async with db.async_session_factory() as session:
-            session.add_all(
-                [
-                    Agent(id=agent_id, name=f"CatalogPolicyAgent{suffix}", is_system_agent=False, is_active=True),
-                    Agent(
-                        id=other_agent_id,
-                        name=f"CatalogPolicyOther{suffix}",
-                        is_system_agent=False,
-                        is_active=True,
-                    ),
-                    ToolModel(
-                        id=visible_tool_id,
-                        name=visible_tool_name,
-                        description="Visible tool",
-                        source="custom",
-                    ),
-                    ToolModel(
-                        id=hidden_tool_id,
-                        name=hidden_tool_name,
-                        description="Hidden tool",
-                        source="custom",
-                    ),
-                    ArtifactModel(
-                        id=visible_artifact_id,
-                        name=visible_artifact_name,
-                        description="Visible artifact",
-                        label="Visible artifact",
-                        available=True,
-                        is_active=True,
-                    ),
-                    ArtifactModel(
-                        id=hidden_artifact_id,
-                        name=hidden_artifact_name,
-                        description="Hidden artifact",
-                        label="Hidden artifact",
-                        available=True,
-                        is_active=True,
-                    ),
-                ]
-            )
-            await session.commit()
-
-        await db.update_agent_configuration(
-            agent_id,
-            {},
-            tool_ids=[str(visible_tool_id), str(hidden_tool_id)],
-            artifact_ids=[str(visible_artifact_id), str(hidden_artifact_id)],
-        )
-        register_catalog_exposure_policy(
-            "test.catalog",
-            hidden_tools={hidden_tool_name},
-            hidden_artifacts={hidden_artifact_name},
-        )
-
-        await SubAgentService.update_sub_agent(
-            agent_id=agent_id,
-            updates={
-                "tool_ids": [str(visible_tool_id)],
-                "artifact_ids": [str(visible_artifact_id)],
-            },
-        )
-        assert set(await _active_tool_ids(db, agent_id)) >= {str(visible_tool_id), str(hidden_tool_id)}
-        assert set(await db.get_artifacts(agent_id)) == {str(visible_artifact_id), str(hidden_artifact_id)}
-
-        with pytest.raises(InvalidToolAssignmentsError, match="not found or inactive"):
-            await validate_tool_ids(db, [str(hidden_tool_id)], agent_id=other_agent_id)
-        with pytest.raises(ValueError, match="not found, inactive, or unavailable"):
-            await validate_artifact_ids(db, [str(hidden_artifact_id)], agent_id=other_agent_id)
-
-        await SubAgentService.update_sub_agent(
-            agent_id=agent_id,
-            updates={"tool_ids": [], "artifact_ids": []},
-        )
-        active_tool_ids = await _active_tool_ids(db, agent_id)
-        assert str(hidden_tool_id) in active_tool_ids
-        assert str(visible_tool_id) not in active_tool_ids
-        assert await db.get_artifacts(agent_id) == [str(hidden_artifact_id)]
-    finally:
-        extension_contribution_registry.restore(policy_snapshot)
-        await _delete_agents(db, [agent_id, other_agent_id])
-        async with db.async_session_factory() as session:
-            await session.execute(
-                text("DELETE FROM tools WHERE id = ANY(CAST(:ids AS uuid[]))"),
-                {"ids": [str(visible_tool_id), str(hidden_tool_id)]},
-            )
-            await session.execute(
-                text("DELETE FROM artifacts WHERE id = ANY(CAST(:ids AS uuid[]))"),
-                {"ids": [str(visible_artifact_id), str(hidden_artifact_id)]},
-            )
-            await session.commit()
-
-
 async def test_inactive_hidden_tool_assignment_cannot_be_reactivated() -> None:
     db = await get_database()
     suffix = uuid4().hex[:12]
@@ -446,13 +268,8 @@ async def test_inactive_hidden_tool_assignment_cannot_be_reactivated() -> None:
             await session.commit()
 
 
-async def test_disabled_catalog_ids_validate_for_management_config_route() -> None:
-    """The management config route shares the sub-agent write validators.
-
-    A disabled-but-active catalog row must pass validation (so a hydrate->save
-    round-trip through ``PATCH /agent/{id}/config`` succeeds), while a missing
-    id is rejected with the same loud error the sub-agents route raises.
-    """
+async def test_disabled_catalog_ids_validate_as_assignments() -> None:
+    """An unavailable but active skill still validates, an unavailable artifact does not, a missing id fails loudly."""
     db = await get_database()
     suffix = uuid4().hex[:12]
     skill_id, artifact_id = await _catalog_skill_and_artifact(db, suffix)
@@ -470,76 +287,7 @@ async def test_disabled_catalog_ids_validate_for_management_config_route() -> No
         await _delete_catalog(db, skill_id=skill_id, artifact_id=artifact_id)
 
 
-async def test_management_config_round_trip_persists_disabled_assignments(
-    monkeypatch: pytest.MonkeyPatch, processing_tool_catalog
-) -> None:
-    """Full management route: guard + validators + persistence for a regular agent.
-
-    The response-assembly tail (runtime agent registry + response model) is
-    unrelated to the fixes and requires a bootstrapped registry, so it is
-    stubbed; the guard, the shared validators, and the DB write all run for real.
-    """
-    db = await get_database()
-    suffix = uuid4().hex[:12]
-    agent_id = f"handoff-mgmt-{suffix}"
-    skill_id, artifact_id = await _catalog_skill_and_artifact(db, suffix)
-
-    async def _fake_load(_db, _agent_id):
-        return [], [skill_id], [artifact_id], [], SimpleNamespace(tool_ids=(), tool_count=0)
-
-    async def _fake_get_agent_by_id(_agent_id):
-        return SimpleNamespace(name=f"HandoffMgmt{suffix}")
-
-    async def _fake_invalidate(*_args, **_kwargs):
-        return None
-
-    monkeypatch.setattr(management, "get_agent_by_id", _fake_get_agent_by_id)
-    monkeypatch.setattr(management, "_invalidate_runtime_caches", _fake_invalidate)
-    monkeypatch.setattr(management, "_load_agent_resource_assignments", _fake_load)
-    monkeypatch.setattr(management, "_resolve_agent_db_id", lambda _agent, fallback: fallback)
-    monkeypatch.setattr(management, "_build_agent_config_response", lambda *_args, **_kwargs: SimpleNamespace())
-
-    try:
-        async with db.async_session_factory() as session:
-            session.add(
-                Agent(
-                    id=agent_id,
-                    name=f"HandoffMgmt{suffix}",
-                    description="Regular agent editable through management route",
-                    is_system_agent=False,
-                    is_active=True,
-                )
-            )
-            await session.commit()
-
-        await db.update_agent_configuration(
-            agent_id,
-            {},
-            skill_ids=[skill_id],
-            artifact_ids=[artifact_id],
-        )
-        await _set_catalog_available(db, skill_id=skill_id, artifact_id=artifact_id, available=False)
-
-        await management._apply_agent_config_updates(
-            agent_id,
-            AgentConfigUpdate(skill_ids=[skill_id], artifact_ids=[artifact_id]),
-        )
-
-        assert await db.get_skills(agent_id) == [skill_id]
-        assert await db.get_artifacts(agent_id) == [artifact_id]
-
-        with pytest.raises(HTTPException) as exc_info:
-            await management._apply_agent_config_updates(
-                agent_id,
-                AgentConfigUpdate(skill_ids=[str(uuid4())]),
-            )
-        assert exc_info.value.status_code == 422
-    finally:
-        await _delete_agents(db, [agent_id])
-        await _delete_catalog(db, skill_id=skill_id, artifact_id=artifact_id)
-
-
-async def test_management_config_rejects_system_subagent() -> None:
+async def test_agent_update_rejects_system_subagent_description() -> None:
     db = await get_database()
     suffix = uuid4().hex[:12]
     system_agent_id = f"handoff-system-{suffix}"
@@ -557,43 +305,33 @@ async def test_management_config_rejects_system_subagent() -> None:
             )
             await session.commit()
 
-        with pytest.raises(HTTPException) as exc_info:
-            await management._apply_agent_config_updates(
-                system_agent_id,
-                AgentConfigUpdate(description="attempted system edit"),
-            )
-        assert exc_info.value.status_code == 403
+        with pytest.raises(PermissionError, match="Cannot edit code-defined agent fields: description"):
+            await SubAgentService.update_agent(system_agent_id, {"description": "attempted system edit"})
     finally:
         await _delete_agents(db, [system_agent_id])
 
 
-async def test_main_agent_configuration_is_editable_but_parent_assignments_are_protected(monkeypatch) -> None:
-    """Own the root-agent identity and prove both persisted edits and forbidden reparenting."""
+async def test_main_agent_configuration_is_editable_but_always_available(monkeypatch) -> None:
+    """Own the root-agent identity and prove persisted edits and the always-available rule."""
     db = await get_database()
     agent_id = str(uuid4())
     agent_name = f"HandoffMain{uuid4().hex}"
     monkeypatch.setattr(agent_identity, "MAIN_AGENT_NAME", agent_name)
 
-    async def load_runtime_agent(identifier):
-        config = await db.get_agent(identifier)
-        assert config is not None
-        return RuntimeAgent(config=config)
-
-    monkeypatch.setattr(management, "get_agent_by_id", load_runtime_agent)
-    monkeypatch.setattr(management, "_invalidate_runtime_caches", AsyncMock())
     try:
         async with db.async_session_factory() as session:
             session.add(Agent(id=agent_id, name=agent_name, description="Original", is_system_agent=True))
             await session.commit()
 
-        response = await management._apply_agent_config_updates(agent_id, AgentConfigUpdate(description="Updated"))
+        response = await SubAgentService.update_agent(agent_id, {"description": "Updated"})
         saved = await db.get_agent(agent_id)
-        assert saved is not None
+        assert saved is not None and response is not None
         assert response.description == saved.description == "Updated"
 
-        with pytest.raises(PermissionError, match="Cannot change MainAgent parent assignments"):
-            await SubAgentService.update_sub_agent(agent_id, {"parent_ids": [str(uuid4())]})
-        assert await SubAgentService.list_parent_agent_ids(agent_id) == []
+        with pytest.raises(ValueError, match="always available"):
+            await SubAgentService.update_agent(agent_id, {"available": False})
+        saved = await db.get_agent(agent_id)
+        assert saved is not None and saved.available is True
     finally:
         await _delete_agents(db, [agent_id])
 
@@ -621,12 +359,10 @@ async def test_non_main_system_subagent_can_change_parents() -> None:
             )
             await session.commit()
 
-        await SubAgentService.update_sub_agent(
-            agent_id=child_id,
-            updates={"parent_ids": [parent_b_id]},
-        )
+        await SubAgentService.assign_sub_agent(parent_b_id, child_id)
+        await SubAgentService.unassign_sub_agent(parent_a_id, child_id)
 
-        assert await SubAgentService.list_parent_agent_ids(child_id) == [parent_b_id]
+        assert await SubAgentService.list_active_parent_ids_by_child([child_id]) == {child_id: [parent_b_id]}
     finally:
         await _delete_agents(db, [child_id, parent_a_id, parent_b_id])
 
@@ -715,8 +451,7 @@ async def test_evaluated_agent_clone_preserves_behavior_without_mutating_source_
             )
             await session.commit()
         with pytest.raises(ValueError, match="assigned resources changed"):
-            await SubAgentService.create_sub_agent(
-                parent_agent_id=parent_id,
+            await SubAgentService.create_agent(
                 parent_ids=[],
                 user_id="clone-test",
                 name=stale_name,
@@ -743,8 +478,7 @@ async def test_evaluated_agent_clone_preserves_behavior_without_mutating_source_
                 {"id": parent_id, "tool": str(tool_id)},
             )
             await session.commit()
-        created = await SubAgentService.create_sub_agent(
-            parent_agent_id=parent_id,
+        created = await SubAgentService.create_agent(
             parent_ids=[],
             user_id="clone-test",
             name=f"CloneAdopted{suffix}",

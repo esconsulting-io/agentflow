@@ -90,7 +90,7 @@ async def _chat(
         body: dict[str, Any] = {"message": message, "message_id": f"e2e_msg_{uuid.uuid4().hex[:12]}", "stream": True}
         if conversation_id is not None:
             body["conversation_id"] = conversation_id
-        async with client.stream("POST", f"/api/v1/agent/{agent_id}/chat", json=body, headers=_headers()) as response:
+        async with client.stream("POST", f"/api/v1/agents/{agent_id}/chat", json=body, headers=_headers()) as response:
             assert response.status_code == 200, (await response.aread()).decode()[:500]
             async for line in response.aiter_lines():
                 if not line.startswith("data: "):

@@ -59,7 +59,7 @@ class Conversation:
             body["conversation_id"] = self.conversation_id
         answer: str | None = None
         async with self.client.stream(
-            "POST", f"{_BASE_URL}/api/v1/agent/{self.agent_id}/chat", json=body, headers=_headers()
+            "POST", f"{_BASE_URL}/api/v1/agents/{self.agent_id}/chat", json=body, headers=_headers()
         ) as response:
             assert response.status_code == 200, (await response.aread()).decode()[:500]
             async for line in response.aiter_lines():

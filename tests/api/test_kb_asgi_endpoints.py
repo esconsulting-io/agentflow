@@ -1147,7 +1147,7 @@ async def test_agent_chat_rejects_unknown_retrieval_options_at_request_boundary(
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as ac:
             response = await ac.post(
-                "/api/v1/agent/test-agent/chat",
+                "/api/v1/agents/test-agent/chat",
                 json={
                     "message": "Need context",
                     "conversation_id": "conv-validation",
@@ -1178,7 +1178,7 @@ async def test_agent_chat_returns_403_when_requested_kbs_are_not_assigned(
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as ac:
             response = await ac.post(
-                "/api/v1/agent/test-agent/chat",
+                "/api/v1/agents/test-agent/chat",
                 json={
                     "message": "Need denied context",
                     "conversation_id": "conv-denied-kb",
@@ -1219,7 +1219,7 @@ async def test_agent_chat_returns_403_when_any_requested_kb_is_not_assigned(
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as ac:
             response = await ac.post(
-                "/api/v1/agent/test-agent/chat",
+                "/api/v1/agents/test-agent/chat",
                 json={
                     "message": "Need selected context",
                     "conversation_id": "conv-mixed-kb",

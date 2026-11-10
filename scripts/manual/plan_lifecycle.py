@@ -2,7 +2,7 @@
 
 This replaces two dead suites (``test_planning_workflow.py`` and
 ``test_plan_update_scenario.py``) that POSTed routes which no longer exist and
-so 404'd unconditionally: they hit ``/agent/{id}/chat`` (missing the ``/api/v1``
+so 404'd unconditionally: they hit ``/agents/{id}/chat`` (missing the ``/api/v1``
 mount), ``/agent/{id}/tools/planning/run`` (never a route), invented ad-hoc
 ``conversation_id``s where ``/chat`` now requires a pre-created conversation, and
 hardcoded a MainAgent UUID.
@@ -11,7 +11,7 @@ Everything here goes through the shipping surface:
 
 - resolve MainAgent's id from ``GET /api/v1/agents`` (no hardcoded UUID),
 - create a conversation via ``POST /api/v1/conversations``,
-- chat via ``POST /api/v1/agent/{id}/chat`` with ``stream=false, verbose=true``,
+- chat via ``POST /api/v1/agents/{id}/chat`` with ``stream=false, verbose=true``,
 - edit a plan via ``PATCH /api/v1/artifacts/{id}/content``,
 - read the plan back via ``GET /api/v1/artifacts/conversation/{id}``.
 
@@ -89,7 +89,7 @@ def _create_conversation(agent_id: str, title: str) -> str:
 
 def _chat(agent_id: str, conversation_id: str, message: str) -> list[dict[str, Any]]:
     body = _post(
-        f"/api/v1/agent/{agent_id}/chat",
+        f"/api/v1/agents/{agent_id}/chat",
         {
             "message": message,
             "conversation_id": conversation_id,

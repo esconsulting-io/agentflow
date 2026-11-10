@@ -177,7 +177,7 @@ class CampaignAPI:
     def warm_turn(self, resource: dict) -> None:
         with self.client(resource["tenant"], resource["actor"]) as client:
             response = client.post(
-                f"/api/v1/agent/{resource['agent_id']}/chat",
+                f"/api/v1/agents/{resource['agent_id']}/chat",
                 json={
                     "conversation_id": resource["conversation_id"],
                     "message_id": f"msg_{uuid.uuid4().hex}",

@@ -338,11 +338,11 @@ async def _direct_tool_persisting_stream(
             await record_completion(result=None, error_info=None, status="completed")
 
 
-@router.post("/{id}/tools/{tool_id}/run", name="run_tool")
+@router.post("/agents/{agent_id}/tools/{tool_id}/run", name="run_tool")
 async def run_tool_directly(
     request: ToolCallRequest,
     http_request: Request = None,  # type: ignore[assignment]
-    id: str = Path(..., description="The agent ID"),
+    agent_id: str = Path(..., description="The agent ID"),
     tool_id: str = Path(..., description="The tool ID or name"),
     idempotency_key_header: str | None = Header(None, alias="Idempotency-Key"),
     current_user: AuthenticatedPrincipal = Security(
@@ -369,14 +369,14 @@ async def run_tool_directly(
             credentials=credentials,
         )
 
-        agent = await get_agent_by_id(id)
+        agent = await get_agent_by_id(agent_id)
         resource_decisions = runtime_resource_decisions(current_user)
         if not executable_is_enabled_by_runtime_decisions(
             resource_decisions,
             executable=agent,
             resource_name=agent.name,
         ):
-            raise HTTPException(status_code=404, detail=f"Agent with ID '{id}' not found")
+            raise HTTPException(status_code=404, detail=f"Agent with ID '{agent_id}' not found")
         tool_owner = agent
         if tool_owner._db_agent_id:
             set_agent_id(tool_owner._db_agent_id)
@@ -429,7 +429,7 @@ async def run_tool_directly(
                 status_code=400,
                 detail=(
                     f"'{tool.name}' is a sub-agent. Use "
-                    f"/api/v1/agent/{id}/subagents/{tool.id}/run for direct sub-agent execution."
+                    f"/api/v1/agents/{agent_id}/sub-agents/{tool.id}/run for direct sub-agent execution."
                 ),
             )
         if not executable_is_enabled_by_runtime_decisions(
@@ -458,7 +458,7 @@ async def run_tool_directly(
             )
         except (TypeError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        agent_scope_id = _resolve_agent_db_id(agent, id)
+        agent_scope_id = _resolve_agent_db_id(agent, agent_id)
         # Unconditional so a sub-agent owner without ``_db_agent_id``
         # clears the parent's value set above instead of letting it
         # leak into the tool's execution context. Same applies to the
@@ -466,7 +466,7 @@ async def run_tool_directly(
         # would still attribute LLM calls to the parent.
         set_agent_id(tool_owner._db_agent_id)
         set_agent_name(tool_owner.name)
-        tool_owner_db_id = _resolve_agent_db_id(tool_owner, id)
+        tool_owner_db_id = _resolve_agent_db_id(tool_owner, agent_id)
         allowed_kb_ids = await resolve_requested_agent_knowledge_base_scope(
             agent_db_id=tool_owner_db_id,
             agent_name=tool_owner.name,
@@ -488,7 +488,7 @@ async def run_tool_directly(
         # (random ``message_id``) skip the lock — there's nothing meaningful
         # to dedup against.
         lock_id = idempotency_key
-        lock_conversation_key = f"direct_tool:{id}:{tool_id}"
+        lock_conversation_key = f"direct_tool:{agent_id}:{tool_id}"
         lifecycle = await _acquire_request_lock_and_slot(
             current_user=current_user,
             stream=request.stream,
@@ -529,7 +529,7 @@ async def run_tool_directly(
                 },
             )
             if request.conversation_id is None and idempotency_key:
-                origin_id = f"{id}:{tool_id}:{idempotency_key}"
+                origin_id = f"{agent_id}:{tool_id}:{idempotency_key}"
             conversation = (
                 await _resolve_or_create_conversation(
                     requested_conversation_id=request.conversation_id,
@@ -691,12 +691,12 @@ async def run_tool_directly(
         raise HTTPException(status_code=500, detail="Internal error") from e
 
 
-@router.post("/{id}/subagents/{subagent_id}/run", name="run_sub_agent")
+@router.post("/agents/{agent_id}/sub-agents/{sub_agent_id}/run", name="run_sub_agent")
 async def run_sub_agent_directly(
     request: SubAgentCallRequest,
     http_request: Request = None,  # type: ignore[assignment]
-    id: str = Path(..., description="The agent ID"),
-    subagent_id: str = Path(..., description="The sub-agent ID"),
+    id: str = Path(..., alias="agent_id", description="The parent agent id"),
+    subagent_id: str = Path(..., alias="sub_agent_id", description="The sub-agent id"),
     current_user: AuthenticatedPrincipal = Security(
         get_current_principal,
         scopes=[MACHINE_AGENT_CHAT_SCOPE],
@@ -728,6 +728,8 @@ async def run_sub_agent_directly(
             raise HTTPException(status_code=403, detail=str(exc)) from exc
         parent_agent_db_id = _resolve_agent_db_id(agent, id)
         sub_agent = await require_sub_agent(agent, subagent_id)
+        if not sub_agent.config.available:
+            raise HTTPException(status_code=409, detail=f"Agent '{sub_agent.name}' is not available in this workspace.")
         if not resource_is_enabled_by_runtime_decisions(
             runtime_resource_decisions(current_user),
             resource_type="sub_agent",

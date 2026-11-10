@@ -144,7 +144,7 @@ async def _chat(message: str, *, conversation_id: str | None = None) -> ChatTurn
             body["conversation_id"] = conversation_id
         root_call_id: str | None = None
         async with client.stream(
-            "POST", f"{_BASE_URL}/api/v1/agent/{agent_id}/chat", json=body, headers=_headers()
+            "POST", f"{_BASE_URL}/api/v1/agents/{agent_id}/chat", json=body, headers=_headers()
         ) as response:
             assert response.status_code == 200, (await response.aread()).decode()[:500]
             async for line in response.aiter_lines():

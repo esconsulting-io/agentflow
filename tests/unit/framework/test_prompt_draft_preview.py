@@ -60,16 +60,17 @@ def preview_db(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         bind_runtime_artifact_types=AsyncMock(return_value=frozenset()),
         resolve_selected_tool_names=Mock(return_value=set()),
     )
-    monkeypatch.setattr(endpoints, "get_agent_by_id", AsyncMock(return_value=agent))
     subagent = SimpleNamespace(**{**vars(agent), "role": ExecutionType.SUB_AGENT})
-    monkeypatch.setattr(endpoints, "_require_prompt_sub_agent", AsyncMock(return_value=subagent))
+
+    async def load_agent(agent_id: str):
+        return subagent if agent_id == "subagent-1" else agent
+
+    monkeypatch.setattr(endpoints, "get_agent_by_id", load_agent)
     return db
 
 
 async def _preview(subagent: bool, draft: PromptConfigurationDraft) -> dict:
-    if subagent:
-        return await endpoints.get_subagent_prompt_preview("parent-1", "agent-1", draft)
-    return await endpoints.get_prompt_preview("agent-1", draft)
+    return await endpoints.get_prompt_preview("subagent-1" if subagent else "agent-1", draft)
 
 
 @pytest.mark.parametrize("subagent", [False, True])

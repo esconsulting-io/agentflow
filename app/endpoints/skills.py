@@ -36,6 +36,7 @@ from app.endpoints.shared import (
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from app.scope_headers import selected_scope_headers_present
 from framework.agents.access import can_access_admin_agents
+from framework.agents.new_agent_template import new_agent_default_skill_ids
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
 from framework.database.connection import get_database
 from framework.database.errors import AgentsNotFoundError
@@ -52,7 +53,6 @@ from framework.skills import (
     Skill,
     SkillFileEntry,
     SkillFileNotFoundError,
-    default_skill_ids_for_new_agents,
     get_skill_by_id,
     list_skill_file_entries,
     list_skills,
@@ -335,7 +335,7 @@ async def _load_summaries(
         )
         file_entries_by_skill = await list_skill_file_entries(db, skill_ids, session=session) if include_files else None
     can_edit_custom_skills = await _can_edit_custom_skills(current_user, skills)
-    default_skill_ids = frozenset(default_skill_ids_for_new_agents())
+    default_skill_ids = new_agent_default_skill_ids()
     summaries: list[SkillSummary] = []
     for skill in skills:
         values = _summary_values(
@@ -376,7 +376,7 @@ def _skill_detail_response(
             agents=visible_agents,
             current_user=current_user,
             can_edit_custom_skills=can_edit_custom_skills,
-            default_skill_ids=frozenset(default_skill_ids_for_new_agents()),
+            default_skill_ids=new_agent_default_skill_ids(),
         ),
         body=skill.require_body(),
         frontmatter=skill.require_frontmatter(),
@@ -692,7 +692,7 @@ async def _assign_skill(agent: AgentRef, skill_id: UUID, current_user: Authentic
             agents=agents_by_skill[skill.id],
             current_user=current_user,
             can_edit_custom_skills=True,
-            default_skill_ids=frozenset(default_skill_ids_for_new_agents()),
+            default_skill_ids=new_agent_default_skill_ids(),
         )
     )
 

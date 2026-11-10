@@ -53,8 +53,7 @@ async def test_create_sub_agent_persists_exact_artifact_selection() -> None:
         )
 
         for label, artifact_ids, expected in cases:
-            created = await SubAgentService.create_sub_agent(
-                parent_agent_id=parent_id,
+            created = await SubAgentService.create_agent(
                 user_id="artifact-assignment-integration-test",
                 name=f"Artifact {label} {uuid.uuid4().hex}",
                 description="temporary integration-test sub-agent",
@@ -63,6 +62,7 @@ async def test_create_sub_agent_persists_exact_artifact_selection() -> None:
                 skill_ids=[],
                 artifact_ids=artifact_ids,
                 guardrail_ids=[],
+                parent_ids=[parent_id],
             )
             created_ids.append(created.id)
             assert set(await db.get_artifacts(created.id)) == expected
