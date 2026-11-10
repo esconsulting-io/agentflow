@@ -6,10 +6,10 @@ from uuid import UUID, uuid4
 import pytest
 from sqlalchemy import text
 
+from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.database.base import MemoryContentConflict
 from framework.database.connection import get_database
 from framework.memory import memory_service
-from framework.memory.embedding import MEMORY_EMBEDDING_MODEL
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixtures("processing_tenant")]
 
@@ -28,7 +28,7 @@ async def test_correction_rejects_a_racing_writer_and_preserves_embedding_and_pr
             "archival",
             "Original fact",
             content_embedding=original_vector,
-            content_embedding_model=MEMORY_EMBEDDING_MODEL,
+            content_embedding_model=DEFAULT_EMBEDDING_MODEL,
             source_conversation_id="conv_evidence",
             valid_until=expiry,
         )
@@ -36,7 +36,7 @@ async def test_correction_rejects_a_racing_writer_and_preserves_embedding_and_pr
     embedded = []
 
     async def embed(contents, *, model):
-        assert model == MEMORY_EMBEDDING_MODEL
+        assert model == DEFAULT_EMBEDDING_MODEL
         embedded.extend(contents)
         if contents == ["Candidate during race"]:
             await db.update_memory(
@@ -50,7 +50,7 @@ async def test_correction_rejects_a_racing_writer_and_preserves_embedding_and_pr
         return [new_vector for _ in contents]
 
     async def resolve_model():
-        return MEMORY_EMBEDDING_MODEL
+        return DEFAULT_EMBEDDING_MODEL
 
     monkeypatch.setattr(memory_service, "embed_memory_contents", embed)
     monkeypatch.setattr(memory_service, "resolve_memory_embedding_model", resolve_model)

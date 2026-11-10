@@ -11,10 +11,10 @@ from uuid import UUID, uuid4
 import pytest
 from sqlalchemy import text
 
+from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.database.base import MemoryMutationData
 from framework.database.connection import parse_database_url
 from framework.database.postgresql import PostgreSQLDatabase
-from framework.memory.embedding import MEMORY_EMBEDDING_MODEL
 from scripts import backfill_memory_embeddings
 
 pytestmark = [
@@ -109,7 +109,7 @@ async def test_backfill_executes_real_sql_and_counts_only_committed_updates(
         case,
         "already current",
         embedding=_vector(2),
-        embedding_model=MEMORY_EMBEDDING_MODEL,
+        embedding_model=DEFAULT_EMBEDDING_MODEL,
     )
     stale_id = await _insert_memory(
         case,
@@ -181,11 +181,11 @@ async def test_backfill_executes_real_sql_and_counts_only_committed_updates(
             )
         ).all()
     by_id = {row[0]: row[1:] for row in rows}
-    assert by_id[missing_id][1:] == (True, MEMORY_EMBEDDING_MODEL)
-    assert by_id[second_missing_id][1:] == (True, MEMORY_EMBEDDING_MODEL)
-    assert by_id[wrong_id][1:] == (True, MEMORY_EMBEDDING_MODEL)
-    assert by_id[correct_id][1:] == (True, MEMORY_EMBEDDING_MODEL)
-    assert by_id[stale_id] == ("stale after embedding", True, MEMORY_EMBEDDING_MODEL)
+    assert by_id[missing_id][1:] == (True, DEFAULT_EMBEDDING_MODEL)
+    assert by_id[second_missing_id][1:] == (True, DEFAULT_EMBEDDING_MODEL)
+    assert by_id[wrong_id][1:] == (True, DEFAULT_EMBEDDING_MODEL)
+    assert by_id[correct_id][1:] == (True, DEFAULT_EMBEDDING_MODEL)
+    assert by_id[stale_id] == ("stale after embedding", True, DEFAULT_EMBEDDING_MODEL)
     assert by_id[deleted_during_id][1:] == (False, None)
     assert by_id[core_during_id][1:] == (False, None)
     assert by_id[core_id][1:] == (False, None)
@@ -223,7 +223,7 @@ async def test_new_labelled_writes_coexist_with_unlabelled_legacy_rows(
         "archival",
         "unlabelled legacy row",
         content_embedding=[1.0] + [0.0] * 1535,
-        content_embedding_model=MEMORY_EMBEDDING_MODEL,
+        content_embedding_model=DEFAULT_EMBEDDING_MODEL,
     )
     assert result.outcome == "created"
     created = result.memory
@@ -243,7 +243,7 @@ async def test_new_labelled_writes_coexist_with_unlabelled_legacy_rows(
             )
         }
     assert rows[str(pending_id)] is None
-    assert rows[str(created.id)] == MEMORY_EMBEDDING_MODEL
+    assert rows[str(created.id)] == DEFAULT_EMBEDDING_MODEL
 
 
 async def test_batch_and_update_writes_continue_while_backfill_is_pending(
@@ -255,7 +255,7 @@ async def test_batch_and_update_writes_continue_while_backfill_is_pending(
         case,
         "existing labelled row",
         embedding=_vector(1),
-        embedding_model=MEMORY_EMBEDDING_MODEL,
+        embedding_model=DEFAULT_EMBEDDING_MODEL,
     )
 
     [created] = await case.database.apply_memory_operations(
@@ -266,7 +266,7 @@ async def test_batch_and_update_writes_continue_while_backfill_is_pending(
                 kind="archival",
                 content="new archival row",
                 content_embedding=[1.0] + [0.0] * 1535,
-                content_embedding_model=MEMORY_EMBEDDING_MODEL,
+                content_embedding_model=DEFAULT_EMBEDDING_MODEL,
             )
         ],
     )
@@ -275,7 +275,7 @@ async def test_batch_and_update_writes_continue_while_backfill_is_pending(
         str(target_id),
         content="updated labelled row",
         content_embedding=[0.0, 1.0] + [0.0] * 1534,
-        content_embedding_model=MEMORY_EMBEDDING_MODEL,
+        content_embedding_model=DEFAULT_EMBEDDING_MODEL,
     )
     assert updated is not None
 
@@ -293,8 +293,8 @@ async def test_batch_and_update_writes_continue_while_backfill_is_pending(
             )
         }
     assert rows[str(pending_id)] == ("unlabelled legacy row", None)
-    assert rows[str(created.id)] == ("new archival row", MEMORY_EMBEDDING_MODEL)
-    assert rows[str(target_id)] == ("updated labelled row", MEMORY_EMBEDDING_MODEL)
+    assert rows[str(created.id)] == ("new archival row", DEFAULT_EMBEDDING_MODEL)
+    assert rows[str(target_id)] == ("updated labelled row", DEFAULT_EMBEDDING_MODEL)
 
 
 async def test_archival_storage_guards_require_exact_embedding_provenance(
@@ -305,7 +305,7 @@ async def test_archival_storage_guards_require_exact_embedding_provenance(
         case,
         "labelled target",
         embedding=_vector(0),
-        embedding_model=MEMORY_EMBEDDING_MODEL,
+        embedding_model=DEFAULT_EMBEDDING_MODEL,
     )
 
     with pytest.raises(ValueError, match="must carry embedding provenance"):
@@ -348,7 +348,7 @@ async def test_storage_guards_reject_partial_or_mixed_embedding_identity(
 
     for embedding, model in (
         (vector, None),
-        (None, MEMORY_EMBEDDING_MODEL),
+        (None, DEFAULT_EMBEDDING_MODEL),
     ):
         with pytest.raises(ValueError, match="written or cleared together"):
             await case.database.create_memory(
@@ -391,7 +391,7 @@ async def test_storage_guards_reject_partial_or_mixed_embedding_identity(
                     kind="archival",
                     content="first model",
                     content_embedding=vector,
-                    content_embedding_model=MEMORY_EMBEDDING_MODEL,
+                    content_embedding_model=DEFAULT_EMBEDDING_MODEL,
                 ),
                 MemoryMutationData(
                     action="add",

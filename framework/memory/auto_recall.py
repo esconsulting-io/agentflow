@@ -35,8 +35,18 @@ async def _run_optional_recall(
     except (asyncio.CancelledError, OperationCancelled):
         raise
     except TimeoutError:
-        timeout_label = f"{timeout_sec:.1f}" if timeout_sec is not None else "unknown"
-        logger.warning(f"{scope.title()} memory recall timed out after {timeout_label}s (non-fatal): {label}")
+        logger.warning(
+            f"{scope.title()} memory recall timed out (non-fatal): {label}",
+            event="memory_recall_timeout",
+            data={
+                "user_id": user_id,
+                "agent_id": agent_id,
+                "scope": scope,
+                "query_len": query_len,
+                "timeout_sec": timeout_sec,
+                "label": label,
+            },
+        )
     except Exception as exc:  # noqa: BLE001 - optional recall must not fail the run
         logger.warning(
             "memory recall failed (non-fatal)",

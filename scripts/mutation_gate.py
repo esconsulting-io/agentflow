@@ -505,8 +505,8 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "M29-sleep-time-event-admission",
         "framework/memory/sleep_time.py",
-        "    if not sleep_time_enabled(tenant_id):\n        return\n    # Increment",
-        "    # Increment",
+        "    if not sleep_time_enabled(tenant_id):\n        return\n    fresh_authenticated_activity = ",
+        "    fresh_authenticated_activity = ",
         "Paused or pricing-blocked tenants continue enqueueing maintenance on every event.",
         (
             "tests/unit/framework/test_memory_sleep_time.py::"
@@ -549,8 +549,8 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "M34-durable-claim-single-owner",
         "framework/memory/maintenance_progress.py",
-        "AND p.claim_token IS NULL AND c.next_conversation_part_seq",
-        "AND c.next_conversation_part_seq",
+        '    "AND p.claim_token IS NULL "\n',
+        "",
         "Competing or restarted workers repeat a paid maintenance operation.",
         (
             "tests/integration/test_maintenance_progress.py::test_duplicate_claims_and_stale_completion_preserve_independent_cursors",
@@ -572,8 +572,10 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "M36-independent-wiki-progress",
         "framework/memory/sleep_time.py",
-        "claim_maintenance(conversation_id, user_id, operation)",
-        'claim_maintenance(conversation_id, user_id, "memory")',
+        "                conversation_id,\n                user_id,\n                operation,\n"
+        "                allow_fresh_owner_activity=fresh_authenticated_activity,",
+        '                conversation_id,\n                user_id,\n                "memory",\n'
+        "                allow_fresh_owner_activity=fresh_authenticated_activity,",
         "Memory failure suppresses or replays independent Wiki work.",
         ("tests/integration/test_maintenance_progress.py::test_recovery_does_not_repay_wiki_when_memory_failed",),
         requires_database=True,
@@ -593,18 +595,19 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "M38-historical-enrollment-boundary",
         "framework/memory/maintenance_progress.py",
-        "AND c.created_at >= e.eligible_since",
-        "",
+        "MIN(part.seq) FILTER (WHERE part.started_at >= e.eligible_since) - 1,",
+        "MIN(part.seq) - 1,",
         "Migration silently enrolls historical conversations for paid replay.",
         (
-            "tests/integration/test_maintenance_progress.py::test_historical_and_wrong_owner_conversations_are_not_silently_enrolled",
+            "tests/integration/test_maintenance_progress.py::"
+            "test_pre_epoch_history_enrolls_at_the_boundary_without_replaying_it",
         ),
         requires_database=True,
     ),
     Mutation(
         "M39-streaming-progress-boundary",
         "framework/memory/sleep_time.py",
-        '        if getattr(part, "status", None) == "streaming":\n            break\n',
+        '        if part.status == "streaming":\n            break\n',
         "",
         "A streaming part and later content are retired before review.",
         ("tests/unit/framework/test_memory_sleep_time.py::test_streaming_content_is_not_checkpointed_or_skipped_over",),
@@ -703,19 +706,16 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "M49-maintenance-dispatch-flag-threading",
         "framework/memory/sleep_time.py",
-        "    archival_candidates, _ = await _select_archival_candidates(\n"
+        "    user_archival, agent_archival = await _select_archival_candidates(\n"
         "        user_id,\n"
         "        conversation_text,\n"
-        "        agent_id=None,\n"
-        "        on_provider_dispatch=on_provider_dispatch,\n"
-        "        partition=partition,\n"
-        "    )\n",
-        "    archival_candidates, _ = await _select_archival_candidates(\n"
+        "        agent_id=agent_id,\n"
+        "        on_provider_dispatch=on_provider_dispatch,\n",
+        "    user_archival, agent_archival = await _select_archival_candidates(\n"
         "        user_id,\n"
         "        conversation_text,\n"
-        "        agent_id=None,\n"
-        "        partition=partition,\n"
-        "    )\n",
+        "        agent_id=agent_id,\n"
+        "        on_provider_dispatch=lambda: None,\n",
         "The paid archival embedding no longer arms the dispatch flag, so a later failure or cancellation "
         "releases a claim whose provider call was already charged and a retry pays for it twice.",
         (
@@ -728,7 +728,12 @@ MUTATIONS: tuple[Mutation, ...] = (
         "framework/memory/sleep_time.py",
         "                claim = await prepare_maintenance(claim, reviewed_parts=review_parts)\n"
         '                if operation == "memory":\n',
-        "                await _select_archival_candidates(user_id, conversation_text, agent_id=None)\n"
+        "                await _select_archival_candidates(\n"
+        "                    user_id,\n"
+        "                    conversation_text,\n"
+        "                    agent_id=None,\n"
+        "                    on_provider_dispatch=mark_provider_dispatch_started,\n"
+        "                )\n"
         "                claim = await prepare_maintenance(claim, reviewed_parts=review_parts)\n"
         '                if operation == "memory":\n',
         "A paid embedding dispatches before the review digest is frozen, so a NULL digest under a live claim "

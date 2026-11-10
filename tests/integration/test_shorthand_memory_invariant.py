@@ -192,11 +192,11 @@ async def test_maintainer_drops_only_the_conflicting_operation(user_id: str, mon
     await sleep_time._run_sleep_time_creation(
         conversation_id=RealTestDataFactory.create_unique_id("conv"),
         user_id=user_id,
-        processed_seq=1,
         outcome=lambda name, **fields: outcomes.append((name, fields)),
         prompt="review",
         current_memories=[],
         active_agent_id=None,
+        on_provider_dispatch=lambda: None,
         partition=MemoryScopePartition(None),
     )
 

@@ -3,9 +3,9 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.database.base import MemoryCreateResult, MemoryData
 from framework.memory import memory_service
-from framework.memory.embedding import MEMORY_EMBEDDING_MODEL
 from framework.memory.memory_service import MemoryOperation
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
@@ -190,7 +190,7 @@ async def test_create_archival_memory_stamps_source_and_stores_valid_until_as_ut
         "archival",
         "launch",
         content_embedding=[0.1, 0.2],
-        content_embedding_model=MEMORY_EMBEDDING_MODEL,
+        content_embedding_model=DEFAULT_EMBEDDING_MODEL,
         source_conversation_id="conv-source",
         valid_until=datetime(2026, 8, 1, 16),
     )
@@ -377,7 +377,7 @@ async def test_list_memories_validates_scope():
 
 
 async def test_format_memory_contents_adds_bullets_for_prompt_only():
-    rendered = memory_service.format_memory_contents(
+    rendered, _included = memory_service.format_memory_contents_with_rows(
         [
             _make_memory("prefers concise replies"),
             _make_memory("- already bulleted"),
@@ -387,7 +387,7 @@ async def test_format_memory_contents_adds_bullets_for_prompt_only():
 
 
 async def test_format_memory_contents_respects_prompt_budget():
-    rendered = memory_service.format_memory_contents(
+    rendered, _included = memory_service.format_memory_contents_with_rows(
         [
             _make_memory("12345"),
             _make_memory("67890"),
@@ -400,7 +400,7 @@ async def test_format_memory_contents_respects_prompt_budget():
 
 
 async def test_format_memory_contents_includes_rows_that_exactly_fit_budget():
-    rendered = memory_service.format_memory_contents(
+    rendered, _included = memory_service.format_memory_contents_with_rows(
         [_make_memory("12345"), _make_memory("67890")],
         max_chars=15,
     )
@@ -409,7 +409,7 @@ async def test_format_memory_contents_includes_rows_that_exactly_fit_budget():
 
 
 async def test_format_memory_contents_omits_oversized_row_without_partial_content():
-    rendered = memory_service.format_memory_contents(
+    rendered, _included = memory_service.format_memory_contents_with_rows(
         [_make_memory("x" * 100), _make_memory("ok", memory_id=TEST_OTHER_MEMORY_ID)],
         max_chars=8,
     )

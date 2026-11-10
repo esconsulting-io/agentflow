@@ -5,7 +5,7 @@ from typing import Any
 
 import pytest
 
-from framework.memory.embedding import MEMORY_EMBEDDING_MODEL
+from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.memory.recall import (
     ARCHIVAL_RECALL_SQL,
     ARCHIVAL_SCOPE_CANDIDATES_SQL,
@@ -195,7 +195,7 @@ async def test_recall_archival_memories_runs_both_branches_with_embedding():
         limit=10,
         min_score=0.25,
         query_embedding=[0.1, 0.2, 0.3],
-        query_embedding_model=MEMORY_EMBEDDING_MODEL,
+        query_embedding_model=DEFAULT_EMBEDDING_MODEL,
     )
 
     executed = [(str(statement), params) for statement, params in session.calls]
@@ -205,7 +205,7 @@ async def test_recall_archival_memories_runs_both_branches_with_embedding():
     vector_params = [params for sql, params in executed if "content_embedding <=>" in sql][0]
     # Embedding is bound as a pgvector text literal for the CAST(... AS vector).
     assert vector_params["query_embedding"] == "[0.1,0.2,0.3]"
-    assert vector_params["embedding_model"] == MEMORY_EMBEDDING_MODEL
+    assert vector_params["embedding_model"] == DEFAULT_EMBEDDING_MODEL
 
 
 @pytest.mark.asyncio
@@ -231,7 +231,7 @@ async def test_recall_archival_memories_degrades_to_keyword_when_vector_branch_f
         limit=10,
         min_score=0.25,
         query_embedding=[0.1, 0.2],
-        query_embedding_model=MEMORY_EMBEDDING_MODEL,
+        query_embedding_model=DEFAULT_EMBEDDING_MODEL,
     )
 
     assert result == ArchivalRecall(matches=[], search="keyword_only")

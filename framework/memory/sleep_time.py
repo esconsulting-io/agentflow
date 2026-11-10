@@ -3,7 +3,6 @@
 import asyncio
 from collections import OrderedDict
 from collections.abc import Callable
-import contextlib
 from datetime import datetime
 import json
 import logging
@@ -20,6 +19,7 @@ from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
     SYSTEM_EVENT_PART_TYPES,
     TRACE_PHASE_PART_TYPES,
+    ConversationPartData,
     MemoryData,
     ShorthandMemoryError,
 )
@@ -30,6 +30,7 @@ from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.embedding import validate_memory_embedding_pricing
 from framework.memory.maintenance_progress import (
+    MAX_MAINTENANCE_REVIEW_PARTS,
     MaintenanceClaim,
     abandon_maintenance_safely,
     claim_maintenance,
@@ -40,13 +41,23 @@ from framework.memory.maintenance_progress import (
     prepare_maintenance,
     record_maintenance_application,
 )
-from framework.memory.memory_service import MAX_MEMORY_OPERATIONS, MemoryOperation, MemoryScopePartition, Scope
+from framework.memory.memory_service import (
+    MAX_MEMORY_OPERATIONS,
+    MemoryOperation,
+    MemoryScopePartition,
+    Scope,
+    validate_memory_expiry,
+)
 from framework.observability.metrics import safe_increment
 from framework.observability.usage_context import agent_usage_attribution, main_agent_usage_attribution
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.datetime_utils import iso_or_none
+from framework.wiki.sleep_time_curator import run_sleep_time_wiki_curation
 
 logger = get_logger()
+
+# Records one named maintenance outcome: ``outcome(name, level=..., scope_tag=..., **fields)``.
+MaintenanceOutcome = Callable[..., None]
 
 _FILTERED_PART_TYPES = frozenset(
     {
@@ -132,9 +143,6 @@ ARCHIVAL_CANDIDATE_LIMIT = 40
 # conversations are still collected by the scheduler below.
 SLEEP_TIME_TRANSCRIPT_TOKEN_BUDGET = 100_000
 _TRANSCRIPT_OMISSION_MARKER = "\n...[middle omitted to fit sleep-time token budget]...\n"
-# Bound one background read so a very long conversation cannot monopolize the
-# worker. A completed review schedules the next slice when more rows remain.
-SLEEP_TIME_PART_FETCH_LIMIT = 1_000
 # The default text-embedding-3-small provider accepts 8,191 input tokens. Keep
 # the retrieval query below that hard provider limit; this is separate from the
 # larger transcript window reviewed by the sleep-time LLM.
@@ -410,19 +418,6 @@ async def _consume_memory_suppression(conversation_id: str) -> bool:
         return local_suppressed
     try:
         remote = await redis.getdel(f"{_REDIS_SUPPRESSION_PREFIX}{conversation_id}")
-    except AttributeError:
-        key = f"{_REDIS_SUPPRESSION_PREFIX}{conversation_id}"
-        remote = await redis.get(key)
-        if remote is not None:
-            try:
-                await redis.delete(key)
-            except _REDIS_TRANSIENT_ERRORS as e:
-                logger.warning(
-                    f"sleep_time suppression Redis delete failed; remote suppression may replay: {e}",
-                    event="memory.sleep_time.suppression_delete_failed",
-                    data={"conversation_id": conversation_id, "error": str(e)},
-                )
-                safe_increment("memory.sleep_time.suppression_delete_failed")
     except _REDIS_TRANSIENT_ERRORS as e:
         logger.debug(f"sleep_time suppression read via Redis failed, using local fallback: {e}")
         remote = None
@@ -465,22 +460,9 @@ async def _read_generation(conversation_id: str) -> int:
 
 
 async def _resolve_agent_label(db: Any, agent_id: str) -> str:
-    """Look up an agent's human-readable name. Falls back to the id on failure.
-
-    The label is only used to format the prompt — a missing or stale name
-    must never block sleep-time. Any DB layer error (network blip,
-    SQLAlchemy error, missing row) degrades to ``agent_id`` so the LLM
-    still gets *some* anchor for the routing rules.
-    """
-    try:
-        agent_data = await db.get_agent(agent_id)
-    except Exception as e:  # noqa: BLE001 — label is best-effort; any failure degrades to agent_id
-        logger.debug(f"sleep_time agent label lookup failed for {agent_id}: {e}")
-        return agent_id
-    if agent_data is None:
-        return agent_id
-    name = getattr(agent_data, "name", None)
-    return name if isinstance(name, str) and name else agent_id
+    """Return the agent's name for the review prompt, or its id when no agent row matches."""
+    agent = await db.get_agent(agent_id)
+    return agent.name if agent is not None else agent_id
 
 
 def _scope_tag(updated_user: bool, updated_agent: bool) -> str | None:
@@ -497,8 +479,8 @@ def _scope_tag(updated_user: bool, updated_agent: bool) -> str | None:
 async def _memory_enabled(user_id: str) -> bool:
     from framework.services.settings_service import SettingsService
 
-    settings = await SettingsService().get_settings(user_id)
-    return settings["capabilities"]["memoryEnabled"]
+    user_settings = await SettingsService().get_settings(user_id)
+    return user_settings["capabilities"]["memoryEnabled"]
 
 
 def schedule_memory_creation(
@@ -627,7 +609,7 @@ def schedule_memory_creation(
                 parts = await db.get_conversation_parts(
                     conversation_id,
                     parent_call_id=None,
-                    limit=SLEEP_TIME_PART_FETCH_LIMIT,
+                    limit=MAX_MAINTENANCE_REVIEW_PARTS,
                     min_seq=claim.after_seq if claim.after_seq >= 0 else None,
                 )
                 # Parts appended after the claim belong to the next run.
@@ -636,7 +618,7 @@ def schedule_memory_creation(
                     await finish_maintenance(claim, completed_seq=None, outcome="no_parts")
                     continue
                 review_parts, processed_seq = _select_review_parts(parts)
-                has_more |= len(parts) == SLEEP_TIME_PART_FETCH_LIMIT or processed_seq != parts[-1].seq
+                has_more |= len(parts) == MAX_MAINTENANCE_REVIEW_PARTS or processed_seq != parts[-1].seq
                 substantive_count = sum(_format_part_line(part) is not None for part in review_parts)
                 canonical_review_parts = await expand_visible_citation_parts(review_parts, surface="sleep_time")
                 conversation_text = _format_parts(canonical_review_parts)
@@ -670,32 +652,20 @@ def schedule_memory_creation(
                             record("skipped_disabled")
                         elif await _consume_memory_suppression(conversation_id):
                             record("skipped_suppressed")
-                        elif agent_id:
-                            await _create_with_agent_scope(
+                        else:
+                            await _review_memory(
                                 conversation_id=conversation_id,
                                 user_id=user_id,
                                 agent_id=agent_id,
                                 db=db,
                                 conversation_text=conversation_text,
-                                processed_seq=processed_seq,
-                                outcome=record,
-                                on_provider_dispatch=mark_provider_dispatch_started,
-                                maintenance_claim=claim,
-                                partition=MemoryScopePartition(claim.scope_partition_key),
-                            )
-                        else:
-                            await _create_user_only(
-                                conversation_id=conversation_id,
-                                user_id=user_id,
-                                conversation_text=conversation_text,
-                                processed_seq=processed_seq,
                                 outcome=record,
                                 on_provider_dispatch=mark_provider_dispatch_started,
                                 maintenance_claim=claim,
                                 partition=MemoryScopePartition(claim.scope_partition_key),
                             )
                 else:
-                    await _run_wiki_curation(
+                    await run_sleep_time_wiki_curation(
                         conversation_id=conversation_id,
                         user_id=user_id,
                         conversation_text=conversation_text,
@@ -784,60 +754,45 @@ async def _run_sleep_time_creation(
     *,
     conversation_id: str,
     user_id: str,
-    processed_seq: int | None,
-    outcome: Any,
+    outcome: MaintenanceOutcome,
     prompt: str,
     current_memories: list[MemoryData],
     active_agent_id: str | None,
-    on_provider_dispatch: Callable[[], None] | None = None,
+    on_provider_dispatch: Callable[[], None],
     maintenance_claim: MaintenanceClaim | None = None,
     partition: MemoryScopePartition,
 ) -> None:
-    """Call the LLM and apply row-level memory operations."""
+    """Call the LLM and apply row-level memory operations.
+
+    The caller binds usage attribution (the active agent, or MainAgent for user-scope-only reviews).
+    ``on_provider_dispatch`` must be idempotent: the provider may report dispatch, and it is reported again once the
+    call returns.
+    """
     from framework.memory.memory_service import apply_memory_operations
     from framework.services.service_registry import ServiceRegistry
 
     llm_service = ServiceRegistry.get("llm_service")
-    # The agent-scope path passes a real ``active_agent_id``; the user-scope path
-    # passes ``None`` because ``_create`` has already cleared the agent
-    # contextvars, so ``LLMUsageContext(agent_id=None)`` would record the row as
-    # "Unattributed". User-scope memory creation is MainAgent's work, so bind it
-    # to the MainAgent bar; the agent-scope path keeps its id-based attribution.
-    attribution = main_agent_usage_attribution() if active_agent_id is None else contextlib.nullcontext()
-    dispatch_reported = False
-
-    def report_provider_dispatch() -> None:
-        nonlocal dispatch_reported
-        if dispatch_reported:
-            return
-        dispatch_reported = True
-        if on_provider_dispatch is not None:
-            on_provider_dispatch()
-
-    with attribution:
-        response = await llm_service.create_chat_completion(
-            messages=[{"role": "user", "content": prompt}],
-            model=DEFAULT_TOOL_LLM_MODEL,
-            temperature=0.0,
-            stream=False,
-            # Pin background reasoning explicitly: this helper must never inherit a
-            # chat-path reasoning default, whose change would silently move its
-            # cost and latency budget.
-            reasoning=background_reasoning_for_model(DEFAULT_TOOL_LLM_MODEL),
-            max_tokens=3000,
-            response_format=_build_memory_operation_schema(current_memories, active_agent_id=active_agent_id),
-            tenant_id=get_tenant_id(),
-            context=maintenance_usage_context(agent_id=active_agent_id),
-            _on_provider_dispatch=report_provider_dispatch,
-        )
-        report_provider_dispatch()
+    response = await llm_service.create_chat_completion(
+        messages=[{"role": "user", "content": prompt}],
+        model=DEFAULT_TOOL_LLM_MODEL,
+        temperature=0.0,
+        stream=False,
+        # Pin background reasoning explicitly: this helper must never inherit a
+        # chat-path reasoning default, whose change would silently move its
+        # cost and latency budget.
+        reasoning=background_reasoning_for_model(DEFAULT_TOOL_LLM_MODEL),
+        max_tokens=3000,
+        response_format=_build_memory_operation_schema(current_memories, active_agent_id=active_agent_id),
+        tenant_id=get_tenant_id(),
+        context=maintenance_usage_context(agent_id=active_agent_id),
+        _on_provider_dispatch=on_provider_dispatch,
+    )
+    on_provider_dispatch()
 
     raw_content = response.choices[0].message.content
     if not raw_content:
         outcome("skipped_empty_response")
         return
-    if processed_seq is None:
-        raise RuntimeError("sleep-time review has no processed conversation sequence")
     try:
         payload = json.loads(raw_content)
     except json.JSONDecodeError as exc:
@@ -966,14 +921,7 @@ def _parse_memory_operations(
         raw_valid_until = raw_operation["valid_until"]
         valid_until: datetime | None = None
         if raw_valid_until is not None:
-            if not isinstance(raw_valid_until, str):
-                raise ValueError(f"operation {index} valid_until must be an ISO 8601 string or null")
-            try:
-                valid_until = datetime.fromisoformat(raw_valid_until)
-            except ValueError as exc:
-                raise ValueError(f"operation {index} valid_until must be ISO 8601") from exc
-            if valid_until.tzinfo is None or valid_until.utcoffset() is None:
-                raise ValueError(f"operation {index} valid_until must include a timezone")
+            valid_until = validate_memory_expiry(raw_valid_until, field_name=f"operation {index} valid_until")
         if scope == "agent":
             if active_agent_id is None:
                 raise ValueError(f"operation {index} cannot use agent scope without an active agent")
@@ -1002,35 +950,12 @@ def _parse_memory_operations(
     return operations
 
 
-async def _run_wiki_curation(
-    *,
-    conversation_id: str,
-    user_id: str,
-    conversation_text: str,
-    scope_partition_key: str | None,
-    outcome: Any,
-    on_provider_dispatch: Callable[[], None] | None = None,
-    maintenance_claim: MaintenanceClaim | None = None,
-) -> None:
-    from framework.wiki.sleep_time_curator import run_sleep_time_wiki_curation
-
-    await run_sleep_time_wiki_curation(
-        conversation_id=conversation_id,
-        user_id=user_id,
-        conversation_text=conversation_text,
-        scope_partition_key=scope_partition_key,
-        outcome=outcome,
-        on_provider_dispatch=on_provider_dispatch,
-        maintenance_claim=maintenance_claim,
-    )
-
-
 async def _select_archival_candidates(
     user_id: str,
     conversation_text: str,
     *,
     agent_id: str | None,
-    on_provider_dispatch: Callable[[], None] | None = None,
+    on_provider_dispatch: Callable[[], None],
     partition: MemoryScopePartition | None = None,
 ) -> tuple[list[MemoryData], list[MemoryData]]:
     """Embed the conversation slice once and pick its nearest archival rows per scope.
@@ -1050,19 +975,10 @@ async def _select_archival_candidates(
     embedding_query = _truncate_transcript_line(slice_text, ARCHIVAL_QUERY_TOKEN_BUDGET)
     if not embedding_query:
         return [], []
-    dispatch_reported = False
-
-    def report_provider_dispatch() -> None:
-        nonlocal dispatch_reported
-        if dispatch_reported:
-            return
-        dispatch_reported = True
-        if on_provider_dispatch is not None:
-            on_provider_dispatch()
 
     embedding_model = await resolve_memory_embedding_model()
     embedding = await embed_memory_query(
-        embedding_query, model=embedding_model, on_provider_dispatch=report_provider_dispatch
+        embedding_query, model=embedding_model, on_provider_dispatch=on_provider_dispatch
     )
     user_candidates = await select_archival_candidates(
         user_id,
@@ -1086,71 +1002,35 @@ async def _select_archival_candidates(
     return user_candidates, agent_candidates
 
 
-async def _create_user_only(
+async def _review_memory(
     *,
     conversation_id: str,
     user_id: str,
-    conversation_text: str,
-    processed_seq: int | None,
-    outcome: Any,
-    on_provider_dispatch: Callable[[], None] | None = None,
-    maintenance_claim: MaintenanceClaim | None = None,
-    partition: MemoryScopePartition,
-) -> None:
-    """User-scope-only sleep-time path (no agent_id captured)."""
-    from framework.memory.memory_service import list_core_memories
-
-    core_memories = await list_core_memories(user_id, scope="user", partition=partition)
-    archival_candidates, _ = await _select_archival_candidates(
-        user_id,
-        conversation_text,
-        agent_id=None,
-        on_provider_dispatch=on_provider_dispatch,
-        partition=partition,
-    )
-    current_memories = [*core_memories, *archival_candidates]
-    prompt = _CREATION_PROMPT.format(
-        current_memories=_format_current_memories(current_memories),
-        conversation=conversation_text,
-        max_operations=MAX_MEMORY_OPERATIONS,
-        contradiction_policy=_CONTRADICTION_POLICY,
-        shorthand_policy=_SHORTHAND_POLICY,
-    )
-    await _run_sleep_time_creation(
-        conversation_id=conversation_id,
-        user_id=user_id,
-        processed_seq=processed_seq,
-        outcome=outcome,
-        prompt=prompt,
-        current_memories=current_memories,
-        active_agent_id=None,
-        on_provider_dispatch=on_provider_dispatch,
-        maintenance_claim=maintenance_claim,
-        partition=partition,
-    )
-
-
-async def _create_with_agent_scope(
-    *,
-    conversation_id: str,
-    user_id: str,
-    agent_id: str,
+    agent_id: str | None,
     db: Any,
     conversation_text: str,
-    processed_seq: int | None,
-    outcome: Any,
-    on_provider_dispatch: Callable[[], None] | None = None,
-    maintenance_claim: MaintenanceClaim | None = None,
+    outcome: MaintenanceOutcome,
+    on_provider_dispatch: Callable[[], None],
+    maintenance_claim: MaintenanceClaim,
     partition: MemoryScopePartition,
 ) -> None:
-    """Agent-aware sleep-time path: routes facts across user + agent scopes."""
+    """Review one conversation slice against the user's memories, and the active agent's when one is captured.
+
+    Without an agent only user scope is reviewed. With one, the prompt routes facts across user and agent scope.
+    """
     from framework.memory.memory_service import list_core_memories
 
-    agent_label, user_core, agent_core = await asyncio.gather(
-        _resolve_agent_label(db, agent_id),
-        list_core_memories(user_id, scope="user", partition=partition),
-        list_core_memories(user_id, scope="agent", agent_id=agent_id, partition=partition),
-    )
+    if agent_id is None:
+        user_core = await list_core_memories(user_id, scope="user", partition=partition)
+        agent_core: list[MemoryData] = []
+        prompt_template, agent_fields = _CREATION_PROMPT, {}
+    else:
+        agent_label, user_core, agent_core = await asyncio.gather(
+            _resolve_agent_label(db, agent_id),
+            list_core_memories(user_id, scope="user", partition=partition),
+            list_core_memories(user_id, scope="agent", agent_id=agent_id, partition=partition),
+        )
+        prompt_template, agent_fields = _CREATION_PROMPT_WITH_AGENT, {"agent_label": agent_label, "agent_id": agent_id}
     user_archival, agent_archival = await _select_archival_candidates(
         user_id,
         conversation_text,
@@ -1160,19 +1040,17 @@ async def _create_with_agent_scope(
     )
 
     current_memories = [*user_core, *user_archival, *agent_core, *agent_archival]
-    prompt = _CREATION_PROMPT_WITH_AGENT.format(
-        agent_label=agent_label,
-        agent_id=agent_id,
+    prompt = prompt_template.format(
         current_memories=_format_current_memories(current_memories),
         conversation=conversation_text,
         max_operations=MAX_MEMORY_OPERATIONS,
         contradiction_policy=_CONTRADICTION_POLICY,
         shorthand_policy=_SHORTHAND_POLICY,
+        **agent_fields,
     )
     await _run_sleep_time_creation(
         conversation_id=conversation_id,
         user_id=user_id,
-        processed_seq=processed_seq,
         outcome=outcome,
         prompt=prompt,
         current_memories=current_memories,
@@ -1214,29 +1092,22 @@ def _truncate_transcript_line(text: str, token_budget: int) -> str:
     return best
 
 
-def _format_part_line(part: Any) -> str | None:
-    if (
-        part.part_type in _FILTERED_PART_TYPES
-        or getattr(part, "status", None) in _FILTERED_PART_STATUSES
-        or not part.content
-    ):
+def _format_part_line(part: ConversationPartData) -> str | None:
+    if part.part_type in _FILTERED_PART_TYPES or part.status in _FILTERED_PART_STATUSES or not part.content:
         return None
     display_type = "agent" if part.part_type == AGENT_TEXT_PART_TYPE else part.part_type
-    started_at = getattr(part, "started_at", None) or getattr(part, "created_at", None)
-    if isinstance(started_at, datetime):
-        started_at = started_at.isoformat()
-    label = f"{display_type} [{started_at}]" if isinstance(started_at, str) and started_at else display_type
+    label = f"{display_type} [{part.started_at.isoformat()}]" if part.started_at is not None else display_type
     return f"{label}: {part.content}"
 
 
-def _select_review_parts(parts: list[Any]) -> tuple[list[Any], int | None]:
+def _select_review_parts(parts: list[ConversationPartData]) -> tuple[list[ConversationPartData], int | None]:
     """Keep the oldest unprocessed prefix that fits one review window."""
-    selected: list[Any] = []
+    selected: list[ConversationPartData] = []
     remaining_tokens = SLEEP_TIME_TRANSCRIPT_TOKEN_BUDGET
     newline_tokens = _count_transcript_tokens("\n")
     has_line = False
     for part in parts:
-        if getattr(part, "status", None) == "streaming":
+        if part.status == "streaming":
             break
         line = _format_part_line(part)
         if line is None:
@@ -1259,13 +1130,14 @@ def _select_review_parts(parts: list[Any]) -> tuple[list[Any], int | None]:
     return selected, max((part.seq for part in selected), default=None)
 
 
-def _format_parts(parts: list[Any]) -> str:
+def _format_parts(parts: list[ConversationPartData]) -> str:
     lines = [line for part in parts if (line := _format_part_line(part)) is not None]
 
     selected: list[str] = []
     remaining_tokens = SLEEP_TIME_TRANSCRIPT_TOKEN_BUDGET
+    newline_tokens = _count_transcript_tokens("\n")
     for line in lines:
-        separator_tokens = _count_transcript_tokens("\n") if selected else 0
+        separator_tokens = newline_tokens if selected else 0
         available_tokens = remaining_tokens - separator_tokens
         if available_tokens <= 0:
             break

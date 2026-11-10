@@ -13,8 +13,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, replace
 import hashlib
 import json
-import logging
-from typing import Any, Literal, get_args
+from typing import TYPE_CHECKING, Any, Literal, get_args
 from uuid import UUID, uuid4
 
 from sqlalchemy import text
@@ -22,6 +21,8 @@ from sqlalchemy import text
 from config import settings
 from framework.database.connection import get_async_session
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot, capture_current_runtime_scope_snapshot
+from framework.logging.enhanced_logger import get_logger
+from framework.observability.metrics import safe_gauge, safe_increment
 from framework.utils.async_tasks import await_cancellation_safe
 from framework.utils.background_retry import (
     BACKOFF_SECONDS_SQL as _BACKOFF_SECONDS_SQL,
@@ -30,19 +31,27 @@ from framework.utils.background_retry import (
     NO_PROGRESS_BACKOFF_CAP_SECONDS,
 )
 
+if TYPE_CHECKING:
+    from framework.observability.usage_context import LLMUsageContext
+
 Operation = Literal["memory", "wiki"]
-logger = logging.getLogger(__name__)
+logger = get_logger()
 OPERATIONS: frozenset[str] = frozenset(get_args(Operation))
+
+# One review covers at most this many source rows: the sleep-time fetch, the frozen review interval and the
+# completion re-read all use this bound.
+MAX_MAINTENANCE_REVIEW_PARTS = 1000
 
 # Bounded no-progress policy. A repeatedly failing operation must back off and
 # then stop rather than pay for the same failure on every conversation event.
-# ES-290's circuit only covers the one deterministic missing-embedding-price
-# case; these bounds are generic and apply to any recurring failure.
+# The sleep-time missing-pricing tenant block covers only the deterministic
+# missing-embedding-price case; these bounds are generic and apply to any
+# recurring failure.
 
 # Outcomes that deliberately decline to advance the cursor without anything
 # having failed. They neither reset nor advance the failure streak. Every other
-# outcome — including one a later change adds — counts as a failure, so an
-# unrecognized recurring failure backs off instead of spinning.
+# outcome counts as a failure, so an unrecognized recurring failure backs off
+# instead of spinning.
 #
 # Cancellation belongs here. A graceful drain cancels in-flight maintenance on
 # every rollout, and charging that to the failure budget would suspend healthy
@@ -155,19 +164,16 @@ _CLAIMABLE_WORK = (
 )
 
 
-def scoped_maintenance_enabled() -> bool:
-    """Admit scoped work only after operators activate session-atomic partitioning."""
-    return settings.RUNTIME_SCOPE_PARTITIONING_ENABLED
-
-
 def _claimable_params() -> dict[str, Any]:
+    # Scoped work is admitted only after operators activate session-atomic partitioning.
     return {
         "max_streak": MAX_NO_PROGRESS_STREAK,
-        "scoped_maintenance_enabled": scoped_maintenance_enabled(),
+        "scoped_maintenance_enabled": settings.RUNTIME_SCOPE_PARTITIONING_ENABLED,
     }
 
 
-def maintenance_usage_context(*, agent_id: str | None = None):
+def maintenance_usage_context(*, agent_id: str | None = None) -> LLMUsageContext:
+    """Usage context for a maintenance provider call, keyed to the current claim's conversation and token."""
     from framework.observability.usage_context import LLMUsageContext
 
     claim = current_maintenance_claim.get()
@@ -340,7 +346,8 @@ async def claim_maintenance(
             except (asyncio.CancelledError, Exception) as cleanup_error:  # noqa: BLE001 — preserve original failure
                 logger.warning(
                     "Failed to release an interrupted maintenance claim",
-                    extra={
+                    event="sleep_time.maintenance_claim_release_failed",
+                    data={
                         "conversation_id": claim.conversation_id,
                         "operation": claim.operation,
                         "claim_token": str(claim.token),
@@ -365,8 +372,8 @@ def review_fingerprint(parts: list[Any]) -> str:
 
 async def prepare_maintenance(claim: MaintenanceClaim, *, reviewed_parts: list[Any]) -> MaintenanceClaim:
     """Freeze the exact reviewed interval before provider dispatch."""
-    if not reviewed_parts or len(reviewed_parts) > 1000:
-        raise ValueError("A maintenance review requires 1 through 1000 source rows")
+    if not reviewed_parts or len(reviewed_parts) > MAX_MAINTENANCE_REVIEW_PARTS:
+        raise ValueError(f"A maintenance review requires 1 through {MAX_MAINTENANCE_REVIEW_PARTS} source rows")
     seq = reviewed_parts[-1].seq
     if not claim.after_seq < seq <= claim.through_seq:
         raise ValueError("Review must stay within the claimed sequence interval")
@@ -491,9 +498,14 @@ async def finish_maintenance(claim: MaintenanceClaim, *, completed_seq: int | No
                 FROM conversation_parts
                 WHERE conversation_id = :id AND parent_call_id IS NULL AND replaced_at IS NULL
                   AND seq > :after_seq AND seq <= :through_seq
-                ORDER BY seq LIMIT 1000
+                ORDER BY seq LIMIT :limit
             """),
-                {"id": claim.conversation_id, "after_seq": claim.after_seq, "through_seq": completed_seq},
+                {
+                    "id": claim.conversation_id,
+                    "after_seq": claim.after_seq,
+                    "through_seq": completed_seq,
+                    "limit": MAX_MAINTENANCE_REVIEW_PARTS,
+                },
             )
             if review_fingerprint([dict(row) for row in source.mappings()]) != claim.review_digest:
                 return False
@@ -535,57 +547,8 @@ async def finish_maintenance(claim: MaintenanceClaim, *, completed_seq: int | No
     return completed
 
 
-async def record_maintenance_application(claim: MaintenanceClaim, *, outcome: str) -> bool:
-    """Retain proof that this claim's effect or validated no-op returned.
-
-    This marker is deliberately separate from cursor completion. If the owner
-    dies after an effect commits, reconciliation may advance only when this
-    token- and digest-fenced record committed first. A missing marker never
-    authorizes redispatch or completion.
-    """
-    if claim.review_digest is None:
-        raise ValueError("Application evidence requires the frozen reviewed interval")
-    if outcome not in APPLICATION_OUTCOMES[claim.operation]:
-        raise ValueError(f"Unsupported {claim.operation} application outcome: {outcome!r}")
-    async with get_async_session() as session:
-        result = await session.execute(
-            text("""
-                WITH live_conversation AS (
-                    SELECT id FROM conversations
-                    WHERE id = :conversation AND owner_user_id = :user AND is_active
-                      AND scope_partition_key IS NOT DISTINCT FROM :scope_partition
-                    FOR SHARE
-                )
-                UPDATE conversation_maintenance_progress p
-                SET application_outcome = :outcome
-                FROM live_conversation c
-                WHERE p.conversation_id = :conversation AND p.operation = :operation
-                  AND c.id = p.conversation_id
-                  AND p.claim_token = :token AND p.completed_seq = :after_seq
-                  AND p.claimed_through_seq = :through_seq AND p.review_digest = :digest
-                  AND p.claim_scope_partition_key IS NOT DISTINCT FROM :scope_partition
-                  AND (p.application_outcome IS NULL OR p.application_outcome = :outcome)
-                RETURNING p.claim_token
-            """),
-            {
-                "conversation": claim.conversation_id,
-                "operation": claim.operation,
-                "token": claim.token,
-                "after_seq": claim.after_seq,
-                "through_seq": claim.through_seq,
-                "digest": claim.review_digest,
-                "outcome": outcome,
-                "scope_partition": claim.scope_partition_key,
-                "user": claim.user_id,
-            },
-        )
-        recorded = result.scalar_one_or_none() is not None
-        await session.commit()
-    return recorded
-
-
-async def record_maintenance_application_in_session(session: Any, claim: MaintenanceClaim, *, outcome: str) -> None:
-    """Atomically retain application proof in the caller's effect transaction."""
+async def _execute_application_record(session: Any, claim: MaintenanceClaim, *, outcome: str) -> bool:
+    """Write the token- and digest-fenced application marker in ``session``; return whether the fence held."""
     if claim.review_digest is None:
         raise ValueError("Application evidence requires the frozen reviewed interval")
     if outcome not in APPLICATION_OUTCOMES[claim.operation]:
@@ -621,24 +584,43 @@ async def record_maintenance_application_in_session(session: Any, claim: Mainten
             "user": claim.user_id,
         },
     )
-    if result.scalar_one_or_none() is None:
+    return result.scalar_one_or_none() is not None
+
+
+async def record_maintenance_application(claim: MaintenanceClaim, *, outcome: str) -> bool:
+    """Retain proof that this claim's effect or validated no-op returned.
+
+    This marker is deliberately separate from cursor completion. If the owner
+    dies after an effect commits, reconciliation may advance only when this
+    token- and digest-fenced record committed first. A missing marker never
+    authorizes redispatch or completion.
+    """
+    async with get_async_session() as session:
+        recorded = await _execute_application_record(session, claim, outcome=outcome)
+        await session.commit()
+    return recorded
+
+
+async def record_maintenance_application_in_session(session: Any, claim: MaintenanceClaim, *, outcome: str) -> None:
+    """Atomically retain application proof in the caller's effect transaction."""
+    if not await _execute_application_record(session, claim, outcome=outcome):
         raise RuntimeError("Maintenance application lost its claim fence")
 
 
 # --------------------------------------------------------------------------
-# ES-293: evidence-based reconciliation of interrupted claims
+# Evidence-based reconciliation of interrupted claims
 #
-# A claim parked by ES-291 is resolved only from recorded facts, never from a
-# guessed lease expiry.
+# A parked claim is resolved only from recorded facts, never from a guessed
+# lease expiry.
 #
-# ES-291's successor tracks provider dispatch for real: ``schedule_memory_creation``
-# holds a ``provider_dispatch_started`` flag fed by the litellm and embedder
-# callbacks, and ``abandon_maintenance`` releases the exact token whenever a
-# known failure or a cancellation arrives while that flag is still false —
-# including after the review digest was frozen. That flag is authoritative and
-# deliberately not durable: it lives in the running coroutine and dies with it.
-# Reconciliation therefore cannot read it, and must decide from what the
-# progress row and the attempt lifecycle actually retain.
+# ``schedule_memory_creation`` tracks provider dispatch in a
+# ``provider_dispatch_started`` flag fed by the litellm and embedder callbacks,
+# and ``abandon_maintenance`` releases the exact token whenever a known failure
+# or a cancellation arrives while that flag is still false — including after
+# the review digest was frozen. That flag is authoritative and deliberately not
+# durable: it lives in the running coroutine and dies with it. Reconciliation
+# therefore cannot read it, and must decide from what the progress row and the
+# attempt lifecycle actually retain.
 #
 # Durable state supports exactly two actions:
 #
@@ -647,11 +629,11 @@ async def record_maintenance_application_in_session(session: Any, claim: Mainten
 #    claim token over a NULL digest therefore still proves that *that token* has
 #    not dispatched — ``abandon_maintenance`` clears token and digest in one
 #    statement, so a release cannot leave a live token behind a NULL digest.
-#    What changed is the population, not the proof: every non-crash route out of
-#    this state now releases in-process and eagerly. What survives to be parked
-#    is the residue — a process killed between the claim commit and the freeze
-#    commit, or one whose own abandonment could not reach the database. That
-#    residue is otherwise permanent, because there is no lease expiry.
+#    Every non-crash route out of this state releases in-process and eagerly.
+#    What survives to be parked is the residue — a process killed between the
+#    claim commit and the freeze commit, or one whose own abandonment could not
+#    reach the database. That residue is otherwise permanent, because there is
+#    no lease expiry.
 #
 # 2. ``application_outcome`` is written only after a memory/Wiki effect or a
 #    validated no-op returns, fenced by the claim token and frozen digest. It
@@ -673,7 +655,7 @@ async def record_maintenance_application_in_session(session: Any, claim: Mainten
 # uncorrelatable and are reported, not guessed at.
 #
 # No wall clock is consulted for any decision. Correctness against a still-live
-# owner comes from the same token fence ES-291 already uses: every write below
+# owner comes from the same token fence the in-process paths use: every write below
 # re-checks the exact token, and the release also re-checks that the digest is
 # still NULL, so a freeze that commits between read and write wins the race and
 # the release becomes a no-op.
@@ -1020,9 +1002,11 @@ async def reconcile_maintenance_claims(
     completed = rejected = 0
     completable = dispositions["complete_applied"]
     for claim in completable[:completion_limit]:
+        if claim.application_outcome is None:
+            raise RuntimeError("A complete_applied disposition requires a recorded application outcome")
         try:
             done = await finish_maintenance(
-                claim.to_claim(), completed_seq=claim.claimed_through_seq, outcome=claim.application_outcome or ""
+                claim.to_claim(), completed_seq=claim.claimed_through_seq, outcome=claim.application_outcome
             )
         except ValueError:
             # The row cannot form a completable claim (for example the
@@ -1063,10 +1047,7 @@ async def reconcile_maintenance_claims(
 
 def _emit_reconciliation_observability(tenant_id: str, report: MaintenanceReconciliation) -> None:
     """Make an unresolvable claim visible instead of silently parked forever."""
-    from framework.logging.enhanced_logger import get_logger
-    from framework.observability.metrics import safe_gauge, safe_increment
-
-    tenant_tag = [f"tenant:{tenant_id}"] if tenant_id else []
+    tenant_tag = [f"tenant:{tenant_id}"]
     for disposition, count in (
         ("released_undispatched", report.released_undispatched),
         ("completed_applied", report.completed_applied),
@@ -1082,7 +1063,6 @@ def _emit_reconciliation_observability(tenant_id: str, report: MaintenanceReconc
     safe_gauge("sleep_time_maintenance.stuck_claims", len(report.stuck), tags=tenant_tag)
     safe_gauge("sleep_time_maintenance.suspended_operations", report.suspended_operations, tags=tenant_tag)
 
-    logger = get_logger()
     for claim in report.stuck:
         safe_increment(
             "sleep_time_maintenance_stuck_claim",

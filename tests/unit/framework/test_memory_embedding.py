@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.memory import embedding
 
 pytestmark = pytest.mark.unit
@@ -90,7 +91,7 @@ async def test_memory_preflight_uses_materialized_embedding_card_without_paid_di
     monkeypatch.setattr(
         embedding,
         "resolve_memory_embedding_model",
-        AsyncMock(return_value=embedding.MEMORY_EMBEDDING_MODEL),
+        AsyncMock(return_value=DEFAULT_EMBEDDING_MODEL),
         raising=False,
     )
     monkeypatch.setattr(litellm_service, "_code_catalog_rate_card", lookup)

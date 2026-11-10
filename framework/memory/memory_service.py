@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 from datetime import datetime
-from typing import TYPE_CHECKING, Annotated, Literal
+from typing import TYPE_CHECKING, Annotated, Literal, get_args
 from uuid import UUID
 
 from pydantic import AwareDatetime, BeforeValidator, Field
@@ -35,21 +35,24 @@ if TYPE_CHECKING:
 MemoryKind = Literal["core", "archival"]
 Scope = Literal["user", "agent"]
 
-MEMORY_KINDS: frozenset[str] = frozenset({"core", "archival"})
-MEMORY_SCOPES: frozenset[str] = frozenset({"user", "agent"})
+MEMORY_KINDS: frozenset[str] = frozenset(get_args(MemoryKind))
+MEMORY_SCOPES: frozenset[str] = frozenset(get_args(Scope))
 MEMORY_CONTENT_LIMITS: dict[MemoryKind, int] = {"core": 4000, "archival": 4000}
 MAX_MEMORY_CONTENT_CHARS = max(MEMORY_CONTENT_LIMITS.values())
 MAX_MEMORY_QUERY_CHARS = 500
 MAX_MEMORY_OPERATIONS = 20
 
 
+def validate_memory_expiry(value: str, *, field_name: str = "valid_until") -> datetime:
+    """Parse an archival memory expiry: an exact ISO 8601 timestamp with a timezone offset or ``Z``."""
+    try:
+        return require_iso_datetime_tz(value, field_name=field_name, tool_name="memory")
+    except ToolError as exc:
+        raise ValueError(exc.message) from exc
+
+
 def _validate_expiry_input(value: object) -> object:
-    if isinstance(value, str):
-        try:
-            return require_iso_datetime_tz(value, field_name="valid_until", tool_name="memory")
-        except ToolError as exc:
-            raise ValueError(exc.message) from exc
-    return value
+    return validate_memory_expiry(value) if isinstance(value, str) else value
 
 
 # An archival memory's expiry: a timezone-qualified instant (a date in the content never expires a memory).
@@ -58,11 +61,6 @@ MemoryExpiry = Annotated[
     BeforeValidator(_validate_expiry_input),
     Field(description="Expiry for an archival memory: ISO 8601 timestamp with timezone, or null."),
 ]
-
-
-def _runtime_partition_kwargs() -> dict[str, str | None]:
-    partition = current_personal_scope_partition()
-    return {"scope_partition_key": partition} if partition is not None else {}
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,9 +76,11 @@ class MemoryScopePartition:
 
 
 def _resolved_partition_kwargs(partition: MemoryScopePartition | None) -> dict[str, str | None]:
-    if partition is None:
-        return _runtime_partition_kwargs()
-    return {"scope_partition_key": partition.scope_partition_key}
+    """Database partition kwargs: the explicit partition, else the request's personal partition (omitted when none)."""
+    if partition is not None:
+        return {"scope_partition_key": partition.scope_partition_key}
+    runtime_partition = current_personal_scope_partition()
+    return {"scope_partition_key": runtime_partition} if runtime_partition is not None else {}
 
 
 @dataclass(kw_only=True)
@@ -181,10 +181,6 @@ def _validate_memory_id(memory_id: str) -> str:
     return str(parsed)
 
 
-def _invalidate_memory_prompt_cache(user_id: str) -> None:
-    invalidate_user_prompt_block_cache(user_id=user_id)
-
-
 async def _embed_archival_content(content: str, kind: MemoryKind) -> tuple[list[float] | None, str | None]:
     """Embed archival content synchronously; ``core`` rows are never searched.
 
@@ -229,7 +225,7 @@ async def create_memory(
         valid_until=stored_valid_until,
         **_resolved_partition_kwargs(partition),
     )
-    _invalidate_memory_prompt_cache(user_id)
+    invalidate_user_prompt_block_cache(user_id=user_id)
     return result
 
 
@@ -251,31 +247,26 @@ async def update_memory(
     checked_kind = _validate_kind(kind) if kind is not None else None
     if content is None and checked_kind is None and not set_valid_until:
         raise ValueError("at least one of content, kind, or valid_until is required")
-    stored_valid_until = as_utc_naive(valid_until) if valid_until is not None else None
-    db = await get_database()
     if expected_updated_at is not None and expected_updated_at.tzinfo is not None:
         raise ValueError("expected_updated_at must be the exact timezone-naive saved version")
-    needs_existing = content is None or checked_kind is None or expected_updated_at is not None or enforce_agent_scope
+    stored_valid_until = as_utc_naive(valid_until) if valid_until is not None else None
+    db = await get_database()
     partition_kwargs = _resolved_partition_kwargs(partition)
-    existing = await db.get_memory(user_id, checked_memory_id, **partition_kwargs) if needs_existing else None
-    if needs_existing and existing is None:
-        return None
-    if existing is not None:
+    if content is not None and checked_kind is not None and expected_updated_at is None and not enforce_agent_scope:
+        # A full replacement with no version or ownership fence never reads the row first.
+        final_content, final_kind = content, checked_kind
+    else:
+        existing = await db.get_memory(user_id, checked_memory_id, **partition_kwargs)
+        if existing is None:
+            return None
         if enforce_agent_scope and existing.scope == "agent" and existing.agent_id != requesting_agent_id:
             return None
         if expected_updated_at is not None and existing.updated_at != expected_updated_at:
             raise MemoryContentConflict("Memory changed. Recall it again before retrying.")
-    if content is not None:
-        content_kind = checked_kind
-        if content_kind is None:
-            if existing is None:
-                return None
-            content_kind = _validate_kind(existing.kind)
-        _validate_content(content, content_kind)
-    elif checked_kind is not None and existing is not None:
-        _validate_content(existing.content, checked_kind)
-    final_content = content if content is not None else existing.content  # type: ignore[union-attr]
-    final_kind = checked_kind if checked_kind is not None else _validate_kind(existing.kind)  # type: ignore[union-attr]
+        final_content = content if content is not None else existing.content
+        final_kind = checked_kind if checked_kind is not None else _validate_kind(existing.kind)
+    if content is not None or checked_kind is not None:
+        _validate_content(final_content, final_kind)
     if final_kind == "core" and stored_valid_until is not None:
         raise ValueError("valid_until is only supported for archival memory")
     if final_kind == "core":
@@ -301,7 +292,7 @@ async def update_memory(
         **partition_kwargs,
     )
     if result is not None:
-        _invalidate_memory_prompt_cache(user_id)
+        invalidate_user_prompt_block_cache(user_id=user_id)
     return result
 
 
@@ -324,7 +315,7 @@ async def delete_memory(
         **_resolved_partition_kwargs(partition),
     )
     if deleted is not None:
-        _invalidate_memory_prompt_cache(user_id)
+        invalidate_user_prompt_block_cache(user_id=user_id)
     return deleted
 
 
@@ -334,6 +325,7 @@ async def get_memory(
     *,
     partition: MemoryScopePartition | None = None,
 ) -> MemoryData | None:
+    """Return one active memory row, or None when no active row matches."""
     checked_memory_id = _validate_memory_id(memory_id)
     db = await get_database()
     return await db.get_memory(user_id, checked_memory_id, **_resolved_partition_kwargs(partition))
@@ -407,6 +399,7 @@ async def list_core_memories(
     agent_id: str | None = None,
     partition: MemoryScopePartition | None = None,
 ) -> list[MemoryData]:
+    """List active core memories in one scope."""
     return await list_memories(user_id, scope=scope, agent_id=agent_id, kind="core", partition=partition)
 
 
@@ -465,12 +458,6 @@ def format_memory_contents_with_rows(
     return "\n".join(lines), included
 
 
-def format_memory_contents(memories: list[MemoryData], *, max_chars: int | None = None) -> str:
-    """Render memory rows as a compact prompt list."""
-    rendered, _included = format_memory_contents_with_rows(memories, max_chars=max_chars)
-    return rendered
-
-
 async def apply_memory_operations(
     user_id: str,
     operations: list[MemoryOperation],
@@ -486,17 +473,12 @@ async def apply_memory_operations(
         return []
 
     touched_ids: set[str] = set()
-    canonical_ids: list[str | None] = []
     for operation in operations:
-        checked_operation_id: str | None = None
-        if operation.action in {"update", "delete"}:
-            assert operation.id is not None
-            checked_memory_id = operation.id
-            checked_operation_id = checked_memory_id
-            if checked_memory_id in touched_ids:
-                raise ValueError(f"duplicate memory operation for id {checked_memory_id}")
-            touched_ids.add(checked_memory_id)
-        canonical_ids.append(checked_operation_id)
+        if operation.id is None:
+            continue
+        if operation.id in touched_ids:
+            raise ValueError(f"duplicate memory operation for id {operation.id}")
+        touched_ids.add(operation.id)
 
     db = await get_database()
     partition_kwargs = _resolved_partition_kwargs(partition)
@@ -505,47 +487,36 @@ async def apply_memory_operations(
 
     # Validate every target against the single bulk-loaded snapshot and collect
     # final archival content for the one embedding-provider batch below.
+    expiries: list[tuple[datetime | None, bool]] = []
     archival_indices: list[int] = []
     archival_contents: list[str] = []
     for index, operation in enumerate(operations):
-        final_content: str | None = None
-        final_kind: MemoryKind | None = None
+        valid_until, set_valid_until = operation.valid_until, operation.set_valid_until
         if operation.action == "add":
+            assert operation.content is not None and operation.kind is not None
             final_content, final_kind = operation.content, operation.kind
-        elif operation.action == "update":
+        else:
             assert operation.id is not None
-            checked_memory_id = operation.id
-            checked_kind = operation.kind
-            existing = existing_by_id.get(checked_memory_id)
+            existing = existing_by_id.get(operation.id)
             if existing is None:
-                raise ValueError(f"memory operation target not found: {checked_memory_id}")
+                raise ValueError(f"memory operation target not found: {operation.id}")
             if existing.scope != operation.scope or existing.agent_id != operation.agent_id:
-                raise ValueError(f"memory operation scope does not match existing row {checked_memory_id}")
-            if operation.content is not None and checked_kind is not None:
-                _validate_content(operation.content, checked_kind)
-            elif operation.content is not None:
-                _validate_content(operation.content, _validate_kind(existing.kind))
-            elif checked_kind is not None:
-                _validate_content(existing.content, checked_kind)
+                raise ValueError(f"memory operation scope does not match existing row {operation.id}")
             final_content = operation.content if operation.content is not None else existing.content
-            final_kind = checked_kind if checked_kind is not None else _validate_kind(existing.kind)
-            if final_kind == "core" and operation.valid_until is not None:
-                raise ValueError("valid_until is only supported for archival memory")
+            final_kind = operation.kind if operation.kind is not None else _validate_kind(existing.kind)
+        if operation.action == "update":
+            if operation.content is not None or operation.kind is not None:
+                _validate_content(final_content, final_kind)
             if final_kind == "core":
-                operation.valid_until = None
-                operation.set_valid_until = True
-        elif operation.action == "delete":
-            assert operation.id is not None
-            checked_memory_id = operation.id
-            existing = existing_by_id.get(checked_memory_id)
-            if existing is None:
-                raise ValueError(f"memory operation target not found: {checked_memory_id}")
-            if existing.scope != operation.scope or existing.agent_id != operation.agent_id:
-                raise ValueError(f"memory operation scope does not match existing row {checked_memory_id}")
-        if final_kind == "archival" and (
-            operation.action == "add" or operation.content is not None or operation.kind is not None
+                if valid_until is not None:
+                    raise ValueError("valid_until is only supported for archival memory")
+                set_valid_until = True
+        expiries.append((valid_until, set_valid_until))
+        if (
+            operation.action != "delete"
+            and final_kind == "archival"
+            and (operation.action == "add" or operation.content is not None or operation.kind is not None)
         ):
-            assert final_content is not None
             archival_indices.append(index)
             archival_contents.append(final_content)
 
@@ -556,30 +527,29 @@ async def apply_memory_operations(
         vectors = await embed_memory_contents(archival_contents, model=embedding_model)
         embeddings_by_index = dict(zip(archival_indices, vectors, strict=True))
 
-    mutations: list[MemoryMutationData] = []
-    for index, (operation, canonical_id) in enumerate(zip(operations, canonical_ids, strict=True)):
-        mutations.append(
-            MemoryMutationData(
-                action=operation.action,
-                id=canonical_id,
-                scope=operation.scope,
-                agent_id=operation.agent_id,
-                kind=operation.kind,
-                content=operation.content,
-                source_conversation_id=(source_conversation_id if operation.action in {"add", "update"} else None),
-                valid_until=operation.valid_until,
-                set_valid_until=operation.set_valid_until,
-                content_embedding=embeddings_by_index.get(index),
-                content_embedding_model=(embedding_model if index in embeddings_by_index else None),
-            )
+    mutations = [
+        MemoryMutationData(
+            action=operation.action,
+            id=operation.id,
+            scope=operation.scope,
+            agent_id=operation.agent_id,
+            kind=operation.kind,
+            content=operation.content,
+            source_conversation_id=(source_conversation_id if operation.action in {"add", "update"} else None),
+            valid_until=valid_until,
+            set_valid_until=set_valid_until,
+            content_embedding=embeddings_by_index.get(index),
+            content_embedding_model=(embedding_model if index in embeddings_by_index else None),
         )
+        for index, (operation, (valid_until, set_valid_until)) in enumerate(zip(operations, expiries, strict=True))
+    ]
     operation_results = await db.apply_memory_operations(
         user_id,
         mutations,
         maintenance_claim=maintenance_claim,
         **partition_kwargs,
     )
-    _invalidate_memory_prompt_cache(user_id)
+    invalidate_user_prompt_block_cache(user_id=user_id)
     return operation_results
 
 

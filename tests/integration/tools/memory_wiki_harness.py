@@ -21,10 +21,11 @@ from typing import Any
 import httpx
 import sqlalchemy as sa
 
+from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.context.tool_context import clear_context
 from framework.database.connection import get_database, tenant_context
 from framework.execution.runtime_context import RuntimeContext
-from framework.memory.embedding import MEMORY_EMBEDDING_DIM, MEMORY_EMBEDDING_MODEL
+from framework.memory.embedding import MEMORY_EMBEDDING_DIM
 from framework.models.approval_models import ApprovalDecisionOutcome, ApprovalStatus
 from framework.models.executable import Event, EventType
 from framework.models.memory_policy import MemoryPolicy
@@ -198,7 +199,7 @@ class Tenant:
                 "content": content,
                 "partition": partition,
                 "embedding": embedding,
-                "model": MEMORY_EMBEDDING_MODEL if embedding is not None else None,
+                "model": DEFAULT_EMBEDDING_MODEL if embedding is not None else None,
                 "updated_at": updated_at,
             },
         )

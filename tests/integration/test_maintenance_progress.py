@@ -189,7 +189,7 @@ async def test_scoped_claim_retains_and_fences_the_exact_partition(conversation,
     assert await progress.claim_maintenance(identity, user, "wiki") is None
     assert await _rows(db, identity) == []
 
-    monkeypatch.setattr(progress, "scoped_maintenance_enabled", lambda: True)
+    monkeypatch.setattr(progress.settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", True)
     claim = await progress.claim_maintenance(identity, user, "wiki")
     assert claim is not None
     assert claim.scope_partition_key == downtown
@@ -720,7 +720,7 @@ def _runtime(monkeypatch, captured):
         kwargs["outcome"]("wiki_unchanged")
 
     wiki_call = AsyncMock(side_effect=wiki)
-    monkeypatch.setattr(sleep_time, "_run_wiki_curation", wiki_call)
+    monkeypatch.setattr(sleep_time, "run_sleep_time_wiki_curation", wiki_call)
     return wiki_call
 
 
@@ -874,7 +874,7 @@ async def test_recovery_does_not_repay_wiki_when_memory_failed(conversation, pro
         raise RuntimeError("memory write outcome uncertain")
 
     memory = AsyncMock(side_effect=uncertain_memory)
-    monkeypatch.setattr(sleep_time, "_create_user_only", memory)
+    monkeypatch.setattr(sleep_time, "_review_memory", memory)
     for _ in range(4):
         sleep_time._schedule_counter.clear()
         sleep_time.schedule_memory_creation(identity, user, processing_tenant)
@@ -1161,7 +1161,7 @@ async def test_post_provider_disabled_outcome_retains_claim(conversation, proces
         kwargs["on_provider_dispatch"]()
         kwargs["outcome"]("skipped_disabled")
 
-    monkeypatch.setattr(sleep_time, "_create_user_only", disabled_after_dispatch)
+    monkeypatch.setattr(sleep_time, "_review_memory", disabled_after_dispatch)
     sleep_time.schedule_memory_creation(identity, user, processing_tenant)
     await captured.pop()
     memory = (await _rows(db, identity))[0]
@@ -1178,7 +1178,7 @@ async def test_claimable_check_failure_preserves_one_conservative_wakeup(convers
     async def unchanged(**kwargs):
         kwargs["outcome"]("unchanged")
 
-    monkeypatch.setattr(sleep_time, "_create_user_only", unchanged)
+    monkeypatch.setattr(sleep_time, "_review_memory", unchanged)
     monkeypatch.setattr(sleep_time, "has_claimable_maintenance", AsyncMock(side_effect=RuntimeError("db unavailable")))
     sleep_time.schedule_memory_creation(identity, user, processing_tenant)
     await captured.pop()
@@ -1193,7 +1193,7 @@ async def test_wiki_missing_pricing_reaches_outer_circuit_and_releases_no_dispat
 
     db, identity, user = conversation
     captured = []
-    real_wiki = sleep_time._run_wiki_curation
+    real_wiki = sleep_time.run_sleep_time_wiki_curation
     _runtime(monkeypatch, captured)
 
     async def unchanged_memory(**kwargs):
@@ -1202,8 +1202,8 @@ async def test_wiki_missing_pricing_reaches_outer_circuit_and_releases_no_dispat
     async def missing_pricing(**_kwargs):
         raise ModelPricingMissingError("missing/wiki-model")
 
-    monkeypatch.setattr(sleep_time, "_create_user_only", unchanged_memory)
-    monkeypatch.setattr(sleep_time, "_run_wiki_curation", real_wiki)
+    monkeypatch.setattr(sleep_time, "_review_memory", unchanged_memory)
+    monkeypatch.setattr(sleep_time, "run_sleep_time_wiki_curation", real_wiki)
     monkeypatch.setattr(
         "framework.services.service_registry.ServiceRegistry.get",
         lambda *_args: SimpleNamespace(create_chat_completion=missing_pricing),
@@ -1233,7 +1233,7 @@ async def test_new_turn_wakeup_survives_an_in_flight_claim(conversation, process
             await release_first.wait()
         kwargs["outcome"]("unchanged")
 
-    monkeypatch.setattr(sleep_time, "_create_user_only", memory)
+    monkeypatch.setattr(sleep_time, "_review_memory", memory)
     real_claim = sleep_time.claim_maintenance
 
     async def memory_claim_only(conversation_id, user_id, operation, *, allow_fresh_owner_activity=False):

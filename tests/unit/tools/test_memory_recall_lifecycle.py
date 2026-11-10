@@ -7,9 +7,9 @@ from unittest.mock import AsyncMock
 import pytest
 from sqlalchemy.exc import SQLAlchemyError
 
+from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.exceptions import ToolError
 from framework.memory import memory_service
-from framework.memory.embedding import MEMORY_EMBEDDING_MODEL
 from framework.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.principals import canonical_test_user_id
 from tools.memory import memory_tools
@@ -48,7 +48,7 @@ async def test_recall_stops_its_embedding_before_returning_a_failure(
     )
     monkeypatch.setattr(memory_service, "get_database", AsyncMock(return_value=database))
     monkeypatch.setattr(
-        memory_service, "resolve_memory_embedding_model", AsyncMock(return_value=MEMORY_EMBEDDING_MODEL)
+        memory_service, "resolve_memory_embedding_model", AsyncMock(return_value=DEFAULT_EMBEDDING_MODEL)
     )
     monkeypatch.setattr(memory_service, "embed_memory_query", held_embedding)
     monkeypatch.setattr(

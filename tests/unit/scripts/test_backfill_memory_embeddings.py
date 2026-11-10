@@ -10,8 +10,8 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.context.tool_context import get_auth_principal, get_tenant_id
-from framework.memory.embedding import MEMORY_EMBEDDING_MODEL
 from scripts import backfill_memory_embeddings
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast, pytest.mark.asyncio]
@@ -138,7 +138,7 @@ async def test_backfill_dry_run_counts_all_pending_rows_without_embedding_or_wri
     count_sql, count_params = session.calls[0]
     assert "SELECT count(*)" in count_sql
     assert "content_embedding IS NULL OR content_embedding_model IS DISTINCT FROM :embedding_model" in count_sql
-    assert count_params == {"embedding_model": MEMORY_EMBEDDING_MODEL, "owner_user_id": None}
+    assert count_params == {"embedding_model": DEFAULT_EMBEDDING_MODEL, "owner_user_id": None}
     embed.assert_not_awaited()
     session.commit.assert_not_awaited()
     assert capsys.readouterr().out.splitlines() == [

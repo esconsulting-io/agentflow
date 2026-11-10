@@ -374,7 +374,7 @@ async def test_wiki_effect_rolls_back_when_conversation_moves_partitions(convers
         )
         await session.commit()
 
-    monkeypatch.setattr(progress, "scoped_maintenance_enabled", lambda: True)
+    monkeypatch.setattr(progress.settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", True)
     claim = await progress.claim_maintenance(identity, user, "wiki")
     assert claim is not None
     frozen = await _freeze(db, claim)

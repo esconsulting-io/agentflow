@@ -23,10 +23,11 @@ import pytest
 import sqlalchemy as sa
 
 from config import settings as config
+from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.budget.funder_runtime import close_funder_runtime, runtime_authority, start_funder_runtime
 from framework.database.base import CORE_MEMORY_PROMPT_MAX_CHARS
 from framework.database.connection import get_database, tenant_context
-from framework.memory.embedding import MEMORY_EMBEDDING_DIM, MEMORY_EMBEDDING_MODEL
+from framework.memory.embedding import MEMORY_EMBEDDING_DIM
 from framework.services.settings_service import SettingsPatch, SettingsService
 from tests.integration.tools.memory_wiki_harness import (
     UUID_PATTERN,
@@ -152,13 +153,13 @@ async def test_archival_save_stores_the_pinned_model_embedding(tenant: Tenant) -
     memory_id = _saved_id(result, "Memory saved.")
     [row] = await _rows(tenant)
     assert (row["id"], row["kind"], row["content"]) == (memory_id, "archival", content)
-    assert row["content_embedding_model"] == MEMORY_EMBEDDING_MODEL
+    assert row["content_embedding_model"] == DEFAULT_EMBEDDING_MODEL
     assert row["embedding_dims"] == MEMORY_EMBEDDING_DIM
     stored = json.loads(row["embedding"])
     expected = DeterministicEmbeddingProvider.vector(content, MEMORY_EMBEDDING_DIM)
     assert max(abs(a - b) for a, b in zip(stored, expected, strict=True)) < 1e-6
     [request] = tenant.provider.requests
-    assert request["model"] == MEMORY_EMBEDDING_MODEL.split("/", 1)[-1]
+    assert request["model"] == DEFAULT_EMBEDDING_MODEL.split("/", 1)[-1]
     assert (request["input"], request["dimensions"]) == ([content], MEMORY_EMBEDDING_DIM)
 
 

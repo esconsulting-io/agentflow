@@ -14,7 +14,7 @@ all" view skips the semantic branch and uses the keyword branch's deterministic
 scope-then-recency ordering alone.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, Literal
 
@@ -267,24 +267,10 @@ LIMIT :limit
 """
 
 
-# Strict single-scope filter for sleep-time candidate selection (which adds an
-# expiry check below). ``agent_id`` is NULL for user scope and matched exactly
-# for agent scope.
-_ARCHIVAL_SINGLE_SCOPE_FILTER = """\
-    owner_user_id = :user_id
-  AND scope_partition_key IS NOT DISTINCT FROM CAST(:scope_partition_key AS TEXT)
-  AND kind = 'archival'
-  AND deleted_at IS NULL
-  AND content_embedding IS NOT NULL
-  AND content_embedding_model = :embedding_model
-  AND scope = :scope
-  AND agent_id IS NOT DISTINCT FROM CAST(:agent_id AS TEXT)"""
-
-
-# Sleep-time consolidation candidate selection (G6). Returns the archival rows in
-# one scope nearest the conversation slice's embedding, projecting the full
-# ``MemoryData`` shape so the caller renders them exactly like a listed row.
-ARCHIVAL_SCOPE_CANDIDATES_SQL = f"""
+# Sleep-time consolidation candidate selection. Returns the active archival rows in exactly one scope (``agent_id``
+# is NULL for user scope and matched exactly for agent scope) nearest the conversation slice's embedding, projecting
+# the full ``MemoryData`` shape so the caller renders them exactly like a listed row.
+ARCHIVAL_SCOPE_CANDIDATES_SQL = """
 SELECT
     id::text AS id,
     owner_user_id,
@@ -300,7 +286,14 @@ SELECT
     updated_at,
     deleted_at
 FROM memories
-WHERE {_ARCHIVAL_SINGLE_SCOPE_FILTER}
+WHERE owner_user_id = :user_id
+  AND scope_partition_key IS NOT DISTINCT FROM CAST(:scope_partition_key AS TEXT)
+  AND kind = 'archival'
+  AND deleted_at IS NULL
+  AND content_embedding IS NOT NULL
+  AND content_embedding_model = :embedding_model
+  AND scope = :scope
+  AND agent_id IS NOT DISTINCT FROM CAST(:agent_id AS TEXT)
   AND (valid_until IS NULL OR valid_until > (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'))
 ORDER BY content_embedding <=> CAST(:query_embedding AS vector), id
 LIMIT :limit
@@ -335,20 +328,4 @@ def fuse_archival_matches(
 
     fused = ReciprocalRankFusion().fuse(_wrap(semantic_matches), _wrap(keyword_matches))
 
-    fused_matches: list[ArchivalRecallMatch] = []
-    for document, rrf_score in fused[:limit]:
-        base = matches_by_id[document.id]
-        fused_matches.append(
-            ArchivalRecallMatch(
-                id=base.id,
-                scope=base.scope,
-                agent_id=base.agent_id,
-                kind=base.kind,
-                content=base.content,
-                score=float(rrf_score),
-                updated_at=base.updated_at,
-                source_conversation_id=base.source_conversation_id,
-                valid_until=base.valid_until,
-            )
-        )
-    return fused_matches
+    return [replace(matches_by_id[document.id], score=float(rrf_score)) for document, rrf_score in fused[:limit]]
