@@ -5,7 +5,12 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from framework.context.entity_resolvers import build_unresolved_ref, entity_resolver
+from framework.context.entity_resolvers import (
+    EntityResolverResult,
+    UnresolvedContextRef,
+    build_unresolved_ref,
+    entity_resolver,
+)
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.mentions.catalog import get_mention_type
@@ -18,52 +23,45 @@ logger = get_logger()
 DYNAMIC_MENTION_RESOLVER_MAX_CONCURRENCY = 10
 
 
-def _exact_ref_string(value: Any) -> str:
+def _mention_type_key(ref: dict[str, Any]) -> str | None:
+    """Return the ref's mention type id or key, or ``None`` when ``metadata.mention_type_id`` is malformed.
+
+    ``metadata.mention_type_id`` routes the ref when present; otherwise ``ref_type`` names the type.
+    """
+    metadata = ref.get("metadata")
+    if not isinstance(metadata, dict) or "mention_type_id" not in metadata:
+        return ref["ref_type"]
+    value = metadata["mention_type_id"]
     if isinstance(value, str) and value and value == value.strip():
         return value
-    return ""
+    return None
 
 
 @entity_resolver("dynamic")
-async def resolve_dynamic_mention_entities(refs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+async def resolve_dynamic_mention_entities(refs: list[dict[str, Any]]) -> EntityResolverResult:
+    """Hydrate refs to tenant-configured mention types; system and unavailable types resolve to nothing."""
     db = await get_database()
     sem = asyncio.Semaphore(DYNAMIC_MENTION_RESOLVER_MAX_CONCURRENCY)
 
-    def _definition_key(ref: dict[str, Any]) -> str:
-        metadata = ref.get("metadata")
-        if isinstance(metadata, dict) and "mention_type_id" in metadata:
-            return _exact_ref_string(metadata["mention_type_id"])
-        return _exact_ref_string(ref.get("ref_type"))
-
     definitions: dict[str, MentionDefinition | None] = {}
-    valid_refs = [ref for ref in refs if isinstance(ref, dict)]
-    for definition_key in {_definition_key(ref) for ref in valid_refs}:
-        if definition_key:
-            definitions[definition_key] = await get_mention_type(db, definition_key)
+    for key in {_mention_type_key(ref) for ref in refs}:
+        if key is not None:
+            definitions[key] = await get_mention_type(db, key)
 
     async def _resolve_one(ref: dict[str, Any]) -> MentionContext | None:
-        definition_key = _definition_key(ref)
-        if not definition_key:
-            return None
-        definition = definitions.get(definition_key)
+        key = _mention_type_key(ref)
+        definition = None if key is None else definitions[key]
         if definition is None or definition.is_system or not definition.available:
             return None
-        ref_id = _exact_ref_string(ref.get("ref_id"))
-        if not ref_id:
-            return None
         async with sem:
-            return await hydrate_mention_context(
-                definition,
-                ref_id=ref_id,
-                ref=ref,
-            )
+            return await hydrate_mention_context(definition, ref_id=ref["ref_id"], ref=ref)
 
-    results = await asyncio.gather(*(_resolve_one(ref) for ref in valid_refs), return_exceptions=True)
-    resolved: list[dict[str, Any]] = []
-    for ref, result in zip(valid_refs, results, strict=True):
-        if isinstance(result, dict):
-            resolved.append(result)
-        elif isinstance(result, Exception):
+    results = await asyncio.gather(*(_resolve_one(ref) for ref in refs), return_exceptions=True)
+    resolved: list[dict[str, Any] | UnresolvedContextRef] = []
+    for ref, result in zip(refs, results, strict=True):
+        if isinstance(result, BaseException):
+            if not isinstance(result, Exception):
+                raise result
             # A provider failure is reported as such, never as a missing entity.
             safe_error = redact_text(str(result))
             logger.warning(
@@ -72,4 +70,6 @@ async def resolve_dynamic_mention_entities(refs: list[dict[str, Any]]) -> list[d
                 data={"system": "dynamic", "mention_type": ref["ref_type"], "error": safe_error},
             )
             resolved.append(build_unresolved_ref(ref))
+        elif result is not None:
+            resolved.append(dict(result))
     return resolved

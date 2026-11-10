@@ -54,6 +54,10 @@ from framework.artifacts.markers import artifact_marker_ids
 from framework.artifacts.summarizers import artifact_title
 from framework.attachments.policy import MAX_ATTACHMENT_FILE_COUNT, validate_attachment_file_id
 from framework.citations.egress import expand_visible_citation_parts
+from framework.context.resolvers.agentflow_output import (
+    ARTIFACT_REF_TYPE as AGENTFLOW_ARTIFACT_REF_TYPE,
+    parse_agentflow_artifact_ref,
+)
 from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
     CONVERSATION_GRANT_ACCESS_ORDER,
@@ -380,6 +384,8 @@ def _validate_context_refs(v: list[dict[str, Any]] | None) -> list[dict[str, Any
             "ref_type": _validate_context_ref_string(ref["ref_type"], "ref_type"),
             "ref_id": _validate_context_ref_string(ref["ref_id"], "ref_id"),
         }
+        if (validated_ref["ref_system"], validated_ref["ref_type"]) == ("agentflow", AGENTFLOW_ARTIFACT_REF_TYPE):
+            parse_agentflow_artifact_ref(validated_ref["ref_id"])
 
         metadata = _validate_json_object(ref.get("metadata"), f"context_refs[{index}].metadata", 4_000) or {}
         for key in ("relationship", "label"):

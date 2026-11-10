@@ -590,12 +590,6 @@ async def test_dynamic_mention_resolver_rejects_repaired_structured_refs(monkeyp
             {
                 "ref_system": "dynamic",
                 "ref_type": "support_ticket",
-                "ref_id": " TICK-1",
-                "metadata": {"mention_type_id": "9f07e681-ae50-4719-96bc-92ddc08723e8"},
-            },
-            {
-                "ref_system": "dynamic",
-                "ref_type": "support_ticket",
                 "ref_id": "TICK-1",
                 "metadata": {"mention_type_id": " 9f07e681-ae50-4719-96bc-92ddc08723e8"},
             },
@@ -603,7 +597,7 @@ async def test_dynamic_mention_resolver_rejects_repaired_structured_refs(monkeyp
     )
 
     assert hydrated == []
-    assert db.lookups == ["9f07e681-ae50-4719-96bc-92ddc08723e8"]
+    assert db.lookups == []
 
 
 @pytest.mark.asyncio

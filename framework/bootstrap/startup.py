@@ -493,7 +493,7 @@ class Application:
                     f"{mention_discovery.failed_modules}"
                 )
 
-            # Discover context blocks and entity resolvers.
+            # Discover entity resolvers.
             from framework.context.discovery import import_context_modules
 
             ctx_discovery = import_context_modules()

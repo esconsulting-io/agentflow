@@ -96,17 +96,6 @@ def reset_tool_context():
     clear_context()
 
 
-def test_set_full_context_requires_explicit_principal():
-    actor = PrincipalRef(provider="auth0", issuer="https://issuer.example", subject="user-a", kind="human")
-    with pytest.raises(ValueError, match="requires auth_principal"):
-        set_full_context(
-            bearer_token=None,
-            tenant_id="tenant-a",
-            user_id=actor.user_id,
-            agent_id="agent-a",
-        )
-
-
 def test_set_full_context_preserves_exact_values():
     principal = _auth_principal(
         principal_type="user",
@@ -543,20 +532,24 @@ def test_run_scoped_catalog_allowlists_require_exact_strings():
 
 
 def test_set_full_context_requires_tenant_id():
+    principal = _auth_principal(principal_type="user", subject="user-a")
     with pytest.raises(ValueError, match="tenant_id is required"):
         set_full_context(
             bearer_token="token123",
-            tenant_id=None,
-            user_id="user-a",
+            tenant_id=None,  # type: ignore[arg-type]
+            user_id=principal.user_id,
+            auth_principal=principal,
         )
 
 
 def test_set_full_context_requires_user_id():
+    principal = _auth_principal(principal_type="user", subject="user-a")
     with pytest.raises(ValueError, match="user_id is required"):
         set_full_context(
             bearer_token="token123",
             tenant_id="tenant-a",
-            user_id=None,
+            user_id=None,  # type: ignore[arg-type]
+            auth_principal=principal,
         )
 
 

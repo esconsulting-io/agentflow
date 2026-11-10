@@ -1,10 +1,7 @@
-"""
-Context module discovery — entity resolvers only.
+"""Entity resolver module discovery.
 
-Prompt blocks moved to the top-level ``prompts/`` directory and are now
-loaded by ``framework.prompts.discovery.discover_prompts``. This module
-still scans ``framework/context/resolvers/`` to trigger
-``@entity_resolver`` decorators for ``@mention`` dereferencing.
+Imports ``framework/context/resolvers/`` and every entity-resolver root from base content, bundled content packs and
+extensions, so their ``@entity_resolver`` decorators register.
 """
 
 from __future__ import annotations
@@ -16,6 +13,12 @@ import importlib.util
 from pathlib import Path
 import pkgutil
 import sys
+
+from framework.content_paths import (
+    base_entity_resolver_roots,
+    bundled_content_pack_entity_resolver_roots,
+    extension_entity_resolver_roots,
+)
 
 
 @dataclass(slots=True)
@@ -41,9 +44,6 @@ def _scan_package(package_name: str, result: ContextDiscoveryResult) -> None:
         package = importlib.import_module(package_name)
     except Exception as exc:  # noqa: BLE001 - import-time failures can be arbitrary
         result.failed_modules[package_name] = _error_message(exc)
-        return
-
-    if not hasattr(package, "__path__"):
         return
 
     for _, name, _ in pkgutil.iter_modules(package.__path__):
@@ -98,12 +98,6 @@ def import_context_modules() -> ContextDiscoveryResult:
     """Discover and import all entity resolver modules."""
     result = ContextDiscoveryResult()
     _scan_package("framework.context.resolvers", result)
-    from framework.content_paths import (
-        base_entity_resolver_roots,
-        bundled_content_pack_entity_resolver_roots,
-        extension_entity_resolver_roots,
-    )
-
     for root in [
         *base_entity_resolver_roots(),
         *bundled_content_pack_entity_resolver_roots(),

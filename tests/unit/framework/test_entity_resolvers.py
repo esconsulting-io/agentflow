@@ -166,7 +166,7 @@ async def test_unavailable_builtin_mentions_are_not_resolved():
 
 @pytest.mark.asyncio
 async def test_ref_a_resolver_does_not_claim_is_reported_as_not_found():
-    """PR-1 made deleted entities resolve to nothing; the model must be told which."""
+    """A deleted entity resolves to nothing; the model must be told which ref it was."""
 
     @entity_resolvers.entity_resolver("slack")
     async def resolve(refs):
@@ -190,7 +190,7 @@ async def test_ref_a_resolver_does_not_claim_is_reported_as_not_found():
 
 @pytest.mark.asyncio
 async def test_system_without_a_resolver_is_reported_not_dropped():
-    """Knowledge-base mentions have no resolver today — that gap must be visible."""
+    """A system with no registered resolver is reported, not dropped."""
     resolved = await entity_resolvers.resolve_entities(
         [{"ref_system": "knowledge_base", "ref_type": "knowledge_base", "ref_id": "kb-1"}],
         db=_AvailabilityDb(),

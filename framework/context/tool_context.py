@@ -1,19 +1,20 @@
-"""
-Tool Execution Context Management
+"""Request-scoped execution context.
 
-Provides context variables for passing bearer tokens and tenant information
-through the execution stack to tools that need user authentication.
-
-Uses Python's contextvars for thread-safe, async-safe context propagation.
+ContextVars carry the authenticated principal, tenant, agent, conversation, client capabilities and run-scoped
+resource allowlists (knowledge bases, skills, artifacts, tool approval policies) through the execution stack, so
+tools and services read them without threading parameters. This module also builds the principals that background
+work runs as.
 """
+
+from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from threading import RLock
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, get_args
 
-from framework.budget.context import BudgetContext
+from framework.budget.context import BudgetContext, BudgetSubject
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.identity.principal import (
     AuthenticatedPrincipal,
@@ -26,9 +27,14 @@ from framework.models.approval_models import ApprovalConfig
 from framework.models.enums import NON_INTERACTIVE_ORIGIN_TYPES
 
 if TYPE_CHECKING:
+    from framework.execution.runtime_context import RuntimeContext
+    from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
     from framework.services.runtime_resource_catalog import RuntimeResourceCatalog
 
 logger = get_logger()
+
+ToolApprovalPolicy = Literal["always", "never"]
+_TOOL_APPROVAL_POLICIES: frozenset[str] = frozenset(get_args(ToolApprovalPolicy))
 
 # Context vars for request-scoped data (thread-safe and async-safe)
 current_bearer_token: ContextVar[str | None] = ContextVar("current_bearer_token", default=None)
@@ -44,22 +50,18 @@ current_is_tenant_admin: ContextVar[bool] = ContextVar("current_is_tenant_admin"
 current_request_cache: ContextVar[dict[str, Any] | None] = ContextVar("current_request_cache", default=None)
 current_personalization: ContextVar[dict[str, Any] | None] = ContextVar("current_personalization", default=None)
 current_memory_policy: ContextVar[dict[str, Any] | None] = ContextVar("current_memory_policy", default=None)
-current_tools: ContextVar[frozenset[str] | None] = ContextVar(
-    "current_tools",
-    default=None,
-)
-current_runtime_resources: "ContextVar[RuntimeResourceCatalog | None]" = ContextVar(
-    "current_runtime_resources",
-    default=None,
+current_tools: ContextVar[frozenset[str] | None] = ContextVar("current_tools", default=None)
+current_runtime_resources: ContextVar[RuntimeResourceCatalog | None] = ContextVar(
+    "current_runtime_resources", default=None
 )
 current_interactive_client: ContextVar[bool] = ContextVar("current_interactive_client", default=False)
 _REQUEST_CACHE_UPDATE_LOCK = RLock()
 
 
-def _validate_optional_context_value(value: str | None, field_name: str) -> str | None:
-    """Validate optional context string values without repairing them."""
+def _validate_required_context_value(value: object, field_name: str) -> str:
+    """Validate a required context string without repairing it."""
     if value is None:
-        return None
+        raise ValueError(f"{field_name} is required")
     if not isinstance(value, str):
         raise ValueError(f"{field_name} must be a string when provided")
     if not value:
@@ -69,14 +71,15 @@ def _validate_optional_context_value(value: str | None, field_name: str) -> str 
     return value
 
 
-def _validate_required_context_value(value: str | None, field_name: str) -> str:
-    """Validate required context values and reject missing/blank entries."""
-    if value is None:
-        raise ValueError(f"{field_name} is required")
-    validated = _validate_optional_context_value(value, field_name)
-    if validated is None:
-        raise ValueError(f"{field_name} is required")
-    return validated
+def _validate_optional_context_value(value: object, field_name: str) -> str | None:
+    """Validate an optional context string; ``None`` means unset."""
+    return None if value is None else _validate_required_context_value(value, field_name)
+
+
+def _validate_context_bool(value: object, field_name: str) -> bool:
+    if not isinstance(value, bool):
+        raise ValueError(f"{field_name} must be a boolean")
+    return value
 
 
 def _validate_context_string_list(values: Any, field_name: str) -> list[str]:
@@ -95,12 +98,7 @@ def _validate_context_string_set(values: Any, field_name: str) -> frozenset[str]
 
 
 def set_bearer_token(token: str | None) -> None:
-    """
-    Set bearer token for current execution context.
-
-    Args:
-        token: Auth0 access token to use for tool authentication
-    """
+    """Set the caller's access token, which tools forward to authenticated APIs."""
     current_bearer_token.set(_validate_optional_context_value(token, "bearer_token"))
 
 
@@ -134,9 +132,7 @@ def get_auth_principal() -> AuthenticatedPrincipal | None:
 
 def set_interactive_client(interactive_client: bool) -> None:
     """Set whether the current caller can answer in-turn interaction prompts."""
-    if not isinstance(interactive_client, bool):
-        raise ValueError("interactive_client must be a boolean")
-    current_interactive_client.set(interactive_client)
+    current_interactive_client.set(_validate_context_bool(interactive_client, "interactive_client"))
 
 
 def is_interactive_client() -> bool:
@@ -179,40 +175,13 @@ def resolve_interactive_client(
     return principal_type is not None
 
 
-def get_runtime_scoped_context() -> dict[str, Any]:
-    """Return plugin runtime scope/config metadata attached to the current request."""
-    principal = current_auth_principal.get()
-    if principal is None:
-        return {}
-    if isinstance(principal.runtime_context, dict) and principal.runtime_context:
-        return dict(principal.runtime_context)
-    runtime_claim = principal.token_claims.get("runtime") if isinstance(principal.token_claims, dict) else None
-    return dict(runtime_claim) if isinstance(runtime_claim, dict) else {}
-
-
 def set_tenant_context(tenant_id: str) -> None:
-    """
-    Set the tenant ID for the current execution context.
-
-    Args:
-        tenant_id: Tenant UUID
-    """
+    """Set the tenant name for the current execution context."""
     current_tenant_id.set(_validate_required_context_value(tenant_id, "tenant_id"))
 
 
 def get_tenant_context() -> tuple[str | None, str | None]:
-    """
-    Get tenant and user IDs from current execution context.
-
-    Returns:
-        Tuple of (tenant_id, user_id) - either or both may be None
-
-    Usage in tools:
-        from framework.context.tool_context import get_tenant_context
-
-        tenant_id, user_id = get_tenant_context()
-        # Use for tenant-scoped operations
-    """
+    """Return ``(tenant_id, user_id)`` from the current execution context; either may be ``None``."""
     return (current_tenant_id.get(), get_user_id())
 
 
@@ -237,7 +206,7 @@ def get_effective_user_subject() -> str | None:
 
 def set_is_tenant_admin(is_tenant_admin: bool) -> None:
     """Set whether the current principal has tenant-admin read privileges."""
-    current_is_tenant_admin.set(bool(is_tenant_admin))
+    current_is_tenant_admin.set(_validate_context_bool(is_tenant_admin, "is_tenant_admin"))
 
 
 def get_is_tenant_admin() -> bool:
@@ -246,41 +215,20 @@ def get_is_tenant_admin() -> bool:
 
 
 def set_agent_id(agent_id: str | None) -> None:
-    """
-    Set agent ID for current execution context.
-
-    Args:
-        agent_id: Agent UUID for KB access filtering
-    """
+    """Set the executing agent's id, which scopes agent-assigned resources such as knowledge bases."""
     current_agent_id.set(_validate_optional_context_value(agent_id, "agent_id"))
 
 
 def get_agent_id() -> str | None:
-    """
-    Get agent ID from current execution context.
-
-    Returns:
-        Agent ID if set, None otherwise
-
-    Usage in tools:
-        from framework.context.tool_context import get_agent_id
-
-        agent_id = get_agent_id()
-        if agent_id:
-            # Use for agent-scoped KB filtering
-            available_kbs = await get_knowledge_bases(agent_id)
-    """
+    """Return the executing agent's id, or ``None`` outside an agent run."""
     return current_agent_id.get()
 
 
 def set_agent_name(agent_name: str | None) -> None:
-    """Set the human-readable agent name for the current execution context.
+    """Set the executing agent's name (for example ``MainAgent``).
 
-    Mirrors ``set_agent_id`` but stores the agent's display name (e.g.
-    ``MainAgent``, ``RecordsTable``, ``SnowflakeAgent``) so the LLM-usage
-    recorder can attribute cost rows to a specific sub-agent. The contextvar
-    is set every time an Agent's ``run`` enters its turn loop and restored
-    on sub-agent return.
+    The LLM-usage recorder reads it to attribute cost rows to a specific agent or sub-agent. An agent's ``run``
+    sets it when it enters its turn loop, and a sub-agent's return restores the parent's value.
     """
     current_agent_name.set(_validate_optional_context_value(agent_name, "agent_name"))
 
@@ -329,125 +277,117 @@ _REQUEST_CACHE_KNOWLEDGE_BASE_SCOPE_KEY = "knowledge_base_scope_authority"
 _REQUEST_CACHE_SKILLS_KEY = "scoped_skills"
 _REQUEST_CACHE_ARTIFACTS_KEY = "scoped_artifacts"
 _REQUEST_CACHE_TOOL_APPROVAL_POLICIES_KEY = "tool_approval_policies"
-REQUEST_CONTEXT_TOOL_APPROVAL_POLICIES_KEY = "tool_approval_policies"
-REQUEST_CONTEXT_KNOWLEDGE_BASES_KEY = "knowledge_bases"
-REQUEST_CONTEXT_KNOWLEDGE_BASE_SCOPE_KEY = "knowledge_base_scope"
-REQUEST_CONTEXT_SKILLS_KEY = "skills"
-REQUEST_CONTEXT_ARTIFACTS_KEY = "artifacts"
-REQUEST_CONTEXT_INTERACTIVE_CLIENT_KEY = "interactive_client"
-_TOOL_APPROVAL_POLICY_KEYS = frozenset(("always", "never"))
-
-
-def _request_cache_snapshot() -> dict[str, Any]:
-    return dict(current_request_cache.get() or {})
+_REQUEST_CACHE_GOAL_MODE_ACTIVE_KEY = "goal_mode_active"
 
 
 def _set_request_cache_value(key: str, value: Any) -> None:
     with _REQUEST_CACHE_UPDATE_LOCK:
-        cache = _request_cache_snapshot()
+        cache = dict(current_request_cache.get() or {})
         cache[key] = value
         current_request_cache.set(cache)
 
 
-def set_knowledge_bases(knowledge_base_ids: list[str]) -> None:
-    """Set run-scoped knowledge_base allowlist (resource ids).
+def _clear_request_cache_value(key: str) -> None:
+    with _REQUEST_CACHE_UPDATE_LOCK:
+        cache = current_request_cache.get()
+        if cache is not None:
+            next_cache = dict(cache)
+            next_cache.pop(key, None)
+            current_request_cache.set(next_cache)
 
-    The ``available_knowledge_bases`` prompt block + the retrieval tool both
-    intersect these with the agent's assignments. Allowlist semantics — the
-    override can never grant a KB the agent isn't entitled to.
+
+def _set_request_cache_id_list(key: str, ids: list[str] | None, field_name: str) -> None:
+    if ids is None:
+        _clear_request_cache_value(key)
+    else:
+        _set_request_cache_value(key, _validate_context_string_list(ids, field_name))
+
+
+def _get_request_cache_id_list(key: str) -> list[str] | None:
+    cache = current_request_cache.get()
+    if cache is None or key not in cache:
+        return None
+    return list(cache[key])
+
+
+def set_knowledge_bases(knowledge_base_ids: list[str] | None) -> None:
+    """Set the run-scoped knowledge base allowlist (resource ids); ``None`` removes it.
+
+    The ``available_knowledge_bases`` prompt block and the retrieval tool both intersect these with the agent's
+    assignments, so the allowlist can never grant a knowledge base the agent is not entitled to.
     """
-    _set_request_cache_value(
-        _REQUEST_CACHE_KNOWLEDGE_BASES_KEY,
-        _validate_context_string_list(knowledge_base_ids, "knowledge_base_ids"),
-    )
+    _set_request_cache_id_list(_REQUEST_CACHE_KNOWLEDGE_BASES_KEY, knowledge_base_ids, "knowledge_base_ids")
 
 
 def get_knowledge_bases() -> list[str] | None:
-    cache = current_request_cache.get()
-    if cache is None:
-        return None
-    ids = cache.get(_REQUEST_CACHE_KNOWLEDGE_BASES_KEY)
-    return list(ids) if isinstance(ids, list) else None
+    """Return the run-scoped knowledge base allowlist, or ``None`` when the run has none."""
+    return _get_request_cache_id_list(_REQUEST_CACHE_KNOWLEDGE_BASES_KEY)
 
 
-def set_knowledge_base_scope(projection: object | None) -> None:
-    """Bind the verified KB ownership/binding authority for this execution."""
+def set_knowledge_base_scope(projection: KnowledgeBaseScopeProjection | None) -> None:
+    """Bind the verified KB ownership/binding authority for this execution; ``None`` removes it."""
+    from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
+
     if projection is None:
         _clear_request_cache_value(_REQUEST_CACHE_KNOWLEDGE_BASE_SCOPE_KEY)
         return
-    from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
-
-    validated = (
-        projection
-        if isinstance(projection, KnowledgeBaseScopeProjection)
-        else KnowledgeBaseScopeProjection.from_payload(projection)
-    )
-    _set_request_cache_value(_REQUEST_CACHE_KNOWLEDGE_BASE_SCOPE_KEY, validated)
+    if not isinstance(projection, KnowledgeBaseScopeProjection):
+        raise ValueError("knowledge_base_scope must be a KnowledgeBaseScopeProjection")
+    _set_request_cache_value(_REQUEST_CACHE_KNOWLEDGE_BASE_SCOPE_KEY, projection)
 
 
-def get_knowledge_base_scope():
-    """Return the explicit KB authority projection, or ``None`` in compatibility mode."""
-    from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
+def get_knowledge_base_scope() -> KnowledgeBaseScopeProjection | None:
+    """Return the bound KB authority projection.
 
-    cache = current_request_cache.get()
-    projection = cache.get(_REQUEST_CACHE_KNOWLEDGE_BASE_SCOPE_KEY) if cache is not None else None
-    return projection if isinstance(projection, KnowledgeBaseScopeProjection) else None
-
-
-def set_skills(skill_ids: list[str]) -> None:
-    """Set run-scoped skill allowlist (resource ids).
-
-    The ``available_skills`` prompt block intersects these with the agent's
-    assigned skills. Allowlist semantics — never grants beyond entitlement.
+    ``None`` means the execution has no saved projection, and KB reads fall back to the principal's own
+    runtime scope (``framework.knowledge.scope_policy``).
     """
-    _set_request_cache_value(_REQUEST_CACHE_SKILLS_KEY, _validate_context_string_list(skill_ids, "skill_ids"))
+    cache = current_request_cache.get()
+    return None if cache is None else cache.get(_REQUEST_CACHE_KNOWLEDGE_BASE_SCOPE_KEY)
+
+
+def set_skills(skill_ids: list[str] | None) -> None:
+    """Set the run-scoped skill allowlist (resource ids); ``None`` removes it.
+
+    The ``available_skills`` prompt block intersects these with the agent's assigned skills, so the allowlist
+    never grants beyond entitlement.
+    """
+    _set_request_cache_id_list(_REQUEST_CACHE_SKILLS_KEY, skill_ids, "skill_ids")
 
 
 def get_skills() -> list[str] | None:
-    cache = current_request_cache.get()
-    if cache is None:
-        return None
-    ids = cache.get(_REQUEST_CACHE_SKILLS_KEY)
-    return list(ids) if isinstance(ids, list) else None
+    """Return the run-scoped skill allowlist, or ``None`` when the run has none."""
+    return _get_request_cache_id_list(_REQUEST_CACHE_SKILLS_KEY)
 
 
-def set_artifacts(artifact_ids: list[str]) -> None:
-    """Set run-scoped artifact allowlist (resource ids).
+def set_artifacts(artifact_ids: list[str] | None) -> None:
+    """Set the run-scoped artifact allowlist (resource ids); ``None`` removes it.
 
-    The ``available_artifacts`` prompt block intersects these with the agent's
-    assigned artifacts. Allowlist semantics — never grants beyond entitlement.
+    The ``available_artifacts`` prompt block intersects these with the agent's assigned artifacts, so the
+    allowlist never grants beyond entitlement.
     """
-    _set_request_cache_value(
-        _REQUEST_CACHE_ARTIFACTS_KEY,
-        _validate_context_string_list(artifact_ids, "artifact_ids"),
-    )
+    _set_request_cache_id_list(_REQUEST_CACHE_ARTIFACTS_KEY, artifact_ids, "artifact_ids")
 
 
 def get_artifacts() -> list[str] | None:
-    cache = current_request_cache.get()
-    if cache is None:
-        return None
-    ids = cache.get(_REQUEST_CACHE_ARTIFACTS_KEY)
-    return list(ids) if isinstance(ids, list) else None
+    """Return the run-scoped artifact allowlist, or ``None`` when the run has none."""
+    return _get_request_cache_id_list(_REQUEST_CACHE_ARTIFACTS_KEY)
 
 
-def _tool_approval_policy_names(policy: dict[str, Any], key: Literal["always", "never"]) -> list[str]:
+def _tool_approval_policy_names(policy: dict[str, Any], key: ToolApprovalPolicy) -> list[str]:
     if key not in policy:
         return []
-    values = policy[key]
-    if values is None:
-        raise ValueError(f"tool_approval_policies.{key} must be a list")
-    tool_names = _validate_context_string_list(values, f"tool_approval_policies.{key}")
+    tool_names = _validate_context_string_list(policy[key], f"tool_approval_policies.{key}")
     if not tool_names:
         raise ValueError(f"tool_approval_policies.{key} cannot be empty")
     return tool_names
 
 
 def set_tool_approval_policies(policy: str | dict[str, Any] | None) -> None:
-    """Set run-scoped tool approval policy overrides.
+    """Set run-scoped tool approval policy overrides; ``None`` removes them.
 
-    Accepted internal shape mirrors the request contract after endpoint
-    validation has resolved tool ids/names to runtime tool names:
+    The accepted shape is the request contract after endpoint validation has resolved tool ids/names to runtime
+    tool names:
     - "always" / "never" for every enabled tool.
     - {"always": [...], "never": [...]} for per-tool overrides.
     """
@@ -456,7 +396,7 @@ def set_tool_approval_policies(policy: str | dict[str, Any] | None) -> None:
         return
 
     if isinstance(policy, str):
-        if policy not in {"always", "never"}:
+        if policy not in _TOOL_APPROVAL_POLICIES:
             raise ValueError("tool approval policy must be 'always' or 'never'")
         _set_request_cache_value(_REQUEST_CACHE_TOOL_APPROVAL_POLICIES_KEY, policy)
         return
@@ -464,7 +404,7 @@ def set_tool_approval_policies(policy: str | dict[str, Any] | None) -> None:
     if not isinstance(policy, dict):
         raise ValueError("tool approval policy must be a string, object, or None")
 
-    unsupported_keys = sorted(repr(key) for key in policy if key not in _TOOL_APPROVAL_POLICY_KEYS)
+    unsupported_keys = sorted(repr(key) for key in policy if key not in _TOOL_APPROVAL_POLICIES)
     if unsupported_keys:
         raise ValueError(f"tool approval policy has unsupported keys: {', '.join(unsupported_keys)}")
 
@@ -484,89 +424,52 @@ def set_tool_approval_policies(policy: str | dict[str, Any] | None) -> None:
     _set_request_cache_value(_REQUEST_CACHE_TOOL_APPROVAL_POLICIES_KEY, context_policy)
 
 
-def bind_tool_approval_policies_from_request_context(request_context: Any) -> None:
-    """Restore serialized approval policy overrides carried by background jobs."""
-    if hasattr(request_context, REQUEST_CONTEXT_TOOL_APPROVAL_POLICIES_KEY):
-        set_tool_approval_policies(getattr(request_context, REQUEST_CONTEXT_TOOL_APPROVAL_POLICIES_KEY))
+def bind_tool_approval_policies_from_request_context(request_context: RuntimeContext | None) -> None:
+    """Bind the run's approval policy overrides, including those a background job carried."""
+    if request_context is None:
         return
-    if not isinstance(request_context, dict):
-        return
-    if REQUEST_CONTEXT_TOOL_APPROVAL_POLICIES_KEY not in request_context:
-        return
-    set_tool_approval_policies(request_context.get(REQUEST_CONTEXT_TOOL_APPROVAL_POLICIES_KEY))
+    set_tool_approval_policies(request_context.tool_approval_policies)
 
 
-def bind_client_capabilities_from_request_context(request_context: Any) -> None:
-    """Restore caller capability flags carried by the run context."""
+def bind_client_capabilities_from_request_context(request_context: RuntimeContext | None) -> None:
+    """Bind whether the run's caller can answer in-turn prompts."""
     if request_context is None:
         return
     principal = current_auth_principal.get()
-    interactive_client = _request_context_value(request_context, REQUEST_CONTEXT_INTERACTIVE_CLIENT_KEY)
-    automated = _request_context_value(request_context, "automated") is True
-    origin_type = _request_context_value(request_context, "origin_type")
+    if principal is None:
+        principal_type = None
+    elif principal.token_use == "internal_proxy":
+        principal_type = "internal_proxy"
+    else:
+        principal_type = principal.principal_type
     set_interactive_client(
         resolve_interactive_client(
-            principal_type=(
-                "internal_proxy"
-                if principal is not None and principal.token_use == "internal_proxy"
-                else (principal.principal_type if principal is not None else None)
-            ),
-            automated=automated,
-            origin_type=origin_type,
-            requested_interactive=bool(interactive_client) if interactive_client is not None else None,
+            principal_type=principal_type,
+            automated=request_context.automated,
+            origin_type=request_context.origin_type,
+            requested_interactive=request_context.interactive_client,
         )
     )
-
-
-def _request_context_value(request_context: Any, key: str) -> Any:
-    if hasattr(request_context, key):
-        return getattr(request_context, key)
-    if isinstance(request_context, dict):
-        return request_context.get(key)
-    return None
-
-
-def _clear_request_cache_value(key: str) -> None:
-    with _REQUEST_CACHE_UPDATE_LOCK:
-        cache = current_request_cache.get()
-        if cache is not None:
-            next_cache = dict(cache)
-            next_cache.pop(key, None)
-            current_request_cache.set(next_cache)
 
 
 def is_goal_mode_active() -> bool:
     """Return the goal scope bound by the executing agent, never catalog state."""
     cache = current_request_cache.get()
-    return cache is not None and cache.get("goal_mode_active") is True
+    return cache is not None and cache.get(_REQUEST_CACHE_GOAL_MODE_ACTIVE_KEY) is True
 
 
-def bind_resource_scopes_from_request_context(request_context: Any) -> None:
-    """Restore serialized resource allowlists carried by background jobs."""
+def bind_resource_scopes_from_request_context(request_context: RuntimeContext | None) -> None:
+    """Bind the run's goal mode and resource allowlists, including those a background job carried."""
     if request_context is None:
         return
-
-    _set_request_cache_value("goal_mode_active", _request_context_value(request_context, "goal_mode_active") is True)
-    knowledge_bases = _request_context_value(request_context, REQUEST_CONTEXT_KNOWLEDGE_BASES_KEY)
-    if knowledge_bases is not None:
-        set_knowledge_bases(knowledge_bases)
-    else:
-        _clear_request_cache_value(_REQUEST_CACHE_KNOWLEDGE_BASES_KEY)
-    knowledge_base_scope = _request_context_value(request_context, REQUEST_CONTEXT_KNOWLEDGE_BASE_SCOPE_KEY)
-    set_knowledge_base_scope(knowledge_base_scope)
-    skills = _request_context_value(request_context, REQUEST_CONTEXT_SKILLS_KEY)
-    if skills is not None:
-        set_skills(skills)
-    else:
-        _clear_request_cache_value(_REQUEST_CACHE_SKILLS_KEY)
-    artifacts = _request_context_value(request_context, REQUEST_CONTEXT_ARTIFACTS_KEY)
-    if artifacts is not None:
-        set_artifacts(artifacts)
-    else:
-        _clear_request_cache_value(_REQUEST_CACHE_ARTIFACTS_KEY)
+    _set_request_cache_value(_REQUEST_CACHE_GOAL_MODE_ACTIVE_KEY, request_context.goal_mode_active)
+    set_knowledge_bases(request_context.knowledge_bases)
+    set_knowledge_base_scope(request_context.knowledge_base_scope)
+    set_skills(request_context.skills)
+    set_artifacts(request_context.artifacts)
 
 
-def get_tool_approval_policy(tool_name: str) -> str | None:
+def get_tool_approval_policy(tool_name: str) -> ToolApprovalPolicy | None:
     """Return the run-scoped approval policy for ``tool_name`` if one exists."""
     validated_tool_name = _validate_required_context_value(tool_name, "tool_name")
 
@@ -574,8 +477,8 @@ def get_tool_approval_policy(tool_name: str) -> str | None:
     if cache is None:
         return None
     policy = cache.get(_REQUEST_CACHE_TOOL_APPROVAL_POLICIES_KEY)
-    if isinstance(policy, str):
-        return policy if policy in {"always", "never"} else None
+    if policy == "always" or policy == "never":
+        return policy
     if not isinstance(policy, dict):
         return None
     never = policy.get("never")
@@ -591,7 +494,7 @@ def apply_tool_approval_policy(
     tool_name: str,
     approval_config: ApprovalConfig | None,
     *,
-    policy: str | None,
+    policy: ToolApprovalPolicy | None,
     declared_approval_config: ApprovalConfig | None,
 ) -> ApprovalConfig | None:
     """Apply a run approval policy to a tool's default/agent config.
@@ -601,7 +504,7 @@ def apply_tool_approval_policy(
     ``declared_approval_config`` is the executable's own declared contract. When it sets
     ``policy_overridable=False``, a run policy of ``never`` leaves ``approval_config`` in force.
     """
-    if policy not in {None, "always", "never"}:
+    if policy is not None and policy not in _TOOL_APPROVAL_POLICIES:
         raise ValueError("Tool approval policy must be 'always', 'never', or None")
     if policy == "never":
         if declared_approval_config is not None and not declared_approval_config.policy_overridable:
@@ -649,12 +552,12 @@ def get_tools() -> frozenset[str] | None:
     return current_tools.get()
 
 
-def set_runtime_resources(resources: "RuntimeResourceCatalog | None") -> None:
+def set_runtime_resources(resources: RuntimeResourceCatalog | None) -> None:
     """Bind this run's dependency-graph composition of skills, artifacts and unavailable producers."""
     current_runtime_resources.set(resources)
 
 
-def get_runtime_resources() -> "RuntimeResourceCatalog | None":
+def get_runtime_resources() -> RuntimeResourceCatalog | None:
     """Return this run's bound resource composition, if resolved."""
     return current_runtime_resources.get()
 
@@ -679,7 +582,7 @@ def _clear_request_scoped_state() -> None:
 
 
 def clear_context() -> None:
-    """Clear all context variables (useful for testing)."""
+    """Reset every context variable, including the DB-routing tenant and the tenant service tier."""
     from framework.database.connection import set_current_tenant
     from framework.llm.service_tier import clear_tenant_service_tier
 
@@ -694,17 +597,7 @@ def clear_context() -> None:
     clear_tenant_service_tier()
 
 
-def _validate_auth_principal_context(
-    auth_principal: AuthenticatedPrincipal, tenant_id: str, user_id: str
-) -> AuthenticatedPrincipal:
-    if auth_principal.tenant_name != tenant_id:
-        raise ValueError("auth_principal.tenant_name must match tenant_id")
-    if auth_principal.user_id != user_id:
-        raise ValueError("auth_principal.user_id must match user_id")
-    return auth_principal
-
-
-def _background_budget_context(tenant_name: str, *, actor_identity: PrincipalRef):
+def _background_budget_context(tenant_name: str, *, actor_identity: PrincipalRef) -> BudgetContext:
     """Tenant-only fallback for internal work with no originating budget snapshot.
 
     Work that cannot preserve its originating runtime budget is charged to the
@@ -715,7 +608,6 @@ def _background_budget_context(tenant_name: str, *, actor_identity: PrincipalRef
     computed rather than resolved so that building a principal stays
     synchronous - it is a public seam that org extensions call.
     """
-    from framework.budget.context import BudgetSubject
     from framework.budget.providers import tenant_budget_context
 
     context = tenant_budget_context(tenant_name)
@@ -838,38 +730,31 @@ def service_principal_context(
 
 def set_full_context(
     bearer_token: str | None,
-    tenant_id: str | None,
-    user_id: str | None,
+    tenant_id: str,
+    user_id: str,
     agent_id: str | None = None,
     is_tenant_admin: bool = False,
-    auth_principal: AuthenticatedPrincipal | None = None,
+    *,
+    auth_principal: AuthenticatedPrincipal,
 ) -> None:
-    """
-    Set all context variables at once (convenience method).
+    """Bind a request root's identity and reset every request-scoped value.
 
-    Args:
-        bearer_token: Auth0 access token
-        tenant_id: Tenant UUID
-        user_id: User UUID
-        agent_id: Agent UUID (optional, for KB access filtering)
-        is_tenant_admin: Whether the principal may read tenant-wide private KBs
-        auth_principal: Optional richer principal metadata for auth-aware tools
+    ``tenant_id`` and ``user_id`` must match ``auth_principal``. ``is_tenant_admin`` says whether the principal may
+    read tenant-wide private knowledge bases.
     """
     validated_tenant_id = _validate_required_context_value(tenant_id, "tenant_id")
     validated_user_id = _validate_required_context_value(user_id, "user_id")
     validated_agent_id = _validate_optional_context_value(agent_id, "agent_id")
-    if auth_principal is None:
-        raise ValueError("set_full_context requires auth_principal")
-    effective_principal = _validate_auth_principal_context(
-        auth_principal,
-        tenant_id=validated_tenant_id,
-        user_id=validated_user_id,
-    )
+    validated_is_tenant_admin = _validate_context_bool(is_tenant_admin, "is_tenant_admin")
+    if auth_principal.tenant_name != validated_tenant_id:
+        raise ValueError("auth_principal.tenant_name must match tenant_id")
+    if auth_principal.user_id != validated_user_id:
+        raise ValueError("auth_principal.user_id must match user_id")
 
     set_bearer_token(bearer_token)
-    set_auth_principal(effective_principal)
+    set_auth_principal(auth_principal)
     current_tenant_id.set(validated_tenant_id)
     current_agent_id.set(validated_agent_id)
-    current_is_tenant_admin.set(bool(is_tenant_admin))
+    current_is_tenant_admin.set(validated_is_tenant_admin)
     current_interactive_client.set(False)
     _clear_request_scoped_state()

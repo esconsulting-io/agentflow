@@ -2,10 +2,22 @@ from datetime import datetime, timezone
 
 import pytest
 
+from framework.context.entity_resolvers import build_unresolved_ref
 from framework.context.resolvers import agentflow_output
 from framework.database.base import ArtifactData
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.fixture(autouse=True)
+def _reader_can_read_every_conversation(monkeypatch):
+    """Conversation access is proven against a real database in the integration suite."""
+
+    async def verify_conversation_access(_conversation_id, _user_id):
+        return True
+
+    monkeypatch.setattr(agentflow_output, "get_user_id", lambda: "user-a")
+    monkeypatch.setattr(agentflow_output, "verify_conversation_access", verify_conversation_access)
 
 
 def _artifact(artifact_id: str, conversation_id: str, artifact_type: str, content: dict) -> ArtifactData:
@@ -174,24 +186,6 @@ async def test_agentflow_artifact_label_overrides_title(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_agentflow_artifact_without_conversation_prefix_skips_check(monkeypatch):
-    report = _artifact("art_bare", "conv-9", "report", {"title": "T", "content": "body"})
-
-    async def fake_get_artifact(artifact_id):
-        assert artifact_id == "art_bare"
-        return report
-
-    monkeypatch.setattr(agentflow_output.ArtifactService, "get_artifact", staticmethod(fake_get_artifact))
-
-    result = await agentflow_output.resolve_agentflow_output_entities(
-        [{"ref_system": "agentflow", "ref_type": "agentflow_artifact", "ref_id": "art_bare"}]
-    )
-
-    assert len(result) == 1
-    assert result[0]["id"] == "art_bare"
-
-
-@pytest.mark.asyncio
 async def test_agentflow_artifact_conversation_mismatch_is_skipped(monkeypatch):
     report = _artifact("art_report1", "conv-OTHER", "report", {"title": "T", "content": "body"})
 
@@ -270,4 +264,7 @@ async def test_one_bad_ref_does_not_kill_batch(monkeypatch):
         ]
     )
 
-    assert [entity["id"] for entity in result] == ["art_good"]
+    assert result[0] == build_unresolved_ref(
+        {"ref_system": "agentflow", "ref_type": "agentflow_artifact", "ref_id": "conv-1::art_bad"}
+    )
+    assert [entity["id"] for entity in result[1:]] == ["art_good"]
