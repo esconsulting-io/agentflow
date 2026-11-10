@@ -30,6 +30,7 @@ from framework.services.slack_app_provisioning_service import (
     SlackProvisioningNotConfiguredError,
 )
 from framework.services.slack_integration_service import SlackIntegrationService
+from framework.services.tenant_config_service import set_agent_display_name_override
 from framework.utils.datetime_utils import utc_now_aware
 from framework.utils.encryption import get_encryption_service
 
@@ -39,7 +40,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 async def create_bot():
     agent_id, bot_id = str(uuid.uuid4()), uuid.uuid4()
     async with get_async_session() as session:
-        session.add(Agent(id=agent_id, name="Analyst agent"))
+        session.add(Agent(id=agent_id, name="AnalystAgent", extra_metadata={"label": "Analyst"}))
         await session.flush()
         session.add(
             SlackBot(
@@ -130,7 +131,7 @@ async def test_refresh_persists_before_create_and_configuration_resumes_same_app
         if method == "apps.manifest.validate":
             assert len(body["manifest"]["features"]["slash_commands"]) == 2
             assert body["manifest"]["display_information"]["name"] == "Research assistant"
-            assert body["manifest"]["features"]["bot_user"]["display_name"] == "Analyst agent"
+            assert body["manifest"]["features"]["bot_user"]["display_name"] == "Analyst Agent"
             assert body["manifest"]["oauth_config"]["scopes"] == {
                 "bot": ["commands", "chat:write"],
                 "user": ["users:read.email", "users:read"],
@@ -455,7 +456,7 @@ async def test_mention_provisioning_uses_saved_credentials_then_applies_changed_
         body = dict(parse_qsl(request.content.decode(), strict_parsing=True))
         assert isinstance(body["manifest"], str)
         manifest = json.loads(body["manifest"])
-        assert manifest["features"]["bot_user"]["display_name"] == "Analyst agent"
+        assert manifest["features"]["bot_user"]["display_name"] == "Analyst Agent"
         if method == "apps.manifest.create":
             assert "slash_commands" not in manifest["features"]
             assert "event_subscriptions" not in manifest["settings"]
@@ -604,7 +605,9 @@ async def test_bot_appearance_updates_owned_app_and_retains_confirmed_state(owne
         return httpx.Response(200, json={"ok": True})
 
     service = SlackAppProvisioningService(transport=httpx.MockTransport(slack))
-    assert (await service.get_bot_appearance(tenant_id=owned_tenant, bot_id=bot_id)).display_name == "Analyst agent"
+    assert (await service.get_bot_appearance(tenant_id=owned_tenant, bot_id=bot_id)).display_name == "Analyst Agent"
+    await set_agent_display_name_override("AnalystAgent", "Tenant Research", updated_by="admin")
+    assert (await service.get_bot_appearance(tenant_id=owned_tenant, bot_id=bot_id)).display_name == "Tenant Research"
     # Save a draft override without Slack authorization; creation will consume it.
     await service.set_bot_display_name(
         tenant_id=owned_tenant, bot_id=bot_id, user_id="admin", display_name="Pic Studio"

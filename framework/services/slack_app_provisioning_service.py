@@ -22,12 +22,14 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.settings import settings
+from framework.agents.display_name import resolve_agent_display_name
 from framework.database._sqlstate import sqlstate
 from framework.database.connection import get_database, tenant_context
 from framework.database.migration_models import Agent, SlackBot, SlackInstallation, TenantIntegrationModel
 from framework.security.fingerprints import credential_fingerprint
 from framework.services.slack_integration_service import _normalize_scopes, _resolve_oauth_redirect_uri
 from framework.services.slack_user_link_service import slack_user_link_redirect_uris
+from framework.services.tenant_config_service import get_agent_display_name_overrides
 from framework.services.tenant_external_api_key_service import get_tenant_external_api_key_service
 from framework.slack.provisioning_models import PROVISIONING_KEY, SlackBotUsername, SlackProvisioningStatus
 from framework.utils.datetime_utils import utc_now_aware
@@ -145,7 +147,13 @@ class SlackAppProvisioningService:
     async def _appearance(self, session, bot) -> SlackBotAppearance:
         name = bot.credentials_metadata.get("bot_display_name")
         if name is None:
-            name = await session.scalar(sa.select(Agent.name).where(Agent.id == bot.agent_id))
+            agent = (await session.execute(sa.select(Agent).where(Agent.id == bot.agent_id))).scalar_one()
+            overrides = await get_agent_display_name_overrides(session=session)
+            name = resolve_agent_display_name(
+                name=agent.name,
+                decorator_label=agent.extra_metadata.get("label") if isinstance(agent.extra_metadata, dict) else None,
+                tenant_override=overrides.get(agent.name),
+            )
         if not isinstance(name, str) or not name:
             raise ValueError("The agent must have a name before configuring its Slack appearance.")
         return SlackBotAppearance(display_name=name, image_data_url=bot.credentials_metadata.get("icon_preview"))
