@@ -5,6 +5,7 @@ from __future__ import annotations
 _HEAD = '<!doctype html><html><head><meta charset="utf-8"><style>body{font-family:sans-serif}</style></head>'
 _MOTION_FRAME = '<main data-motion-canvas><section class="motion-frame" data-duration="3">Frame</section></main>'
 _EXTERNAL = "https://attacker.example"
+_INPUT_VIOLATION = '<input> elements require type="checkbox" or type="radio".'
 
 
 def _probe(body: str, *, head: str = _HEAD) -> str:
@@ -156,6 +157,28 @@ _REJECTED: dict[str, tuple[str, str]] = {
         f'{_HEAD}<body background="{_EXTERNAL}/bg.png"><h1>Probe</h1></body></html>',
         "External or active URL is not supported in background.",
     ),
+    # Script-free controls: only checkbox and radio inputs; nothing that accepts text, files, or submits.
+    "input_text": (_probe('<input type="text" placeholder="Email">'), _INPUT_VIOLATION),
+    "input_password": (_probe('<input type="password" placeholder="Password">'), _INPUT_VIOLATION),
+    "input_missing_type": (_probe("<input placeholder=Password>"), _INPUT_VIOLATION),
+    "input_hidden": (_probe('<input type="hidden" value="x">'), _INPUT_VIOLATION),
+    "input_submit": (_probe('<input type="submit" value="Sign in">'), _INPUT_VIOLATION),
+    "input_image": (_probe('<input type="image" src="#a">'), _INPUT_VIOLATION),
+    "input_file": (_probe('<input type="file">'), _INPUT_VIOLATION),
+    "input_padded_type": (_probe('<input type=" checkbox">'), _INPUT_VIOLATION),
+    "svg_namespace_input_is_not_a_checkbox_bypass": (
+        _probe('<svg><foreignObject><input type="password"></foreignObject></svg>'),
+        _INPUT_VIOLATION,
+    ),
+    "checkbox_formaction_external": (
+        _probe(f'<input type="checkbox" formaction="{_EXTERNAL}/steal">'),
+        "External or active URL is not supported in formaction.",
+    ),
+    "textarea": (_probe("<textarea>Password</textarea>"), "Unsupported HTML tag <textarea>."),
+    "form_around_controls": (
+        _probe('<form><input type="checkbox" name="a"><select name="b"><option>x</option></select></form>'),
+        "Unsupported HTML tag <form>.",
+    ),
     "svg_style_mxss": (
         _probe("<svg><style>&lt;/style&gt;&lt;img src=x onerror=alert(1)&gt;</style></svg>"),
         "Style blocks may not contain '<'.",
@@ -165,3 +188,26 @@ _REJECTED: dict[str, tuple[str, str]] = {
 
 def _motion(html: str) -> str:
     return html.replace("</body>", f"{_MOTION_FRAME}</body>", 1)
+
+
+# Script-free interactive controls the validator accepts unchanged in meaning.
+_ACCEPTED_CONTROLS: dict[str, str] = {
+    "css_radio_tabs": _probe(
+        '<div class="tabs"><input type="radio" name="tab" id="t1" checked><label for="t1">Q1</label>'
+        '<input type="radio" name="tab" id="t2"><label for="t2">Q2</label>'
+        '<section class="p1">Q1 numbers</section><section class="p2">Q2 numbers</section></div>',
+        head=_HEAD.replace(
+            "<style>body{font-family:sans-serif}",
+            "<style>body{font-family:sans-serif}.p2{display:none}"
+            ".tabs:has(#t2:checked) .p1{display:none}.tabs:has(#t2:checked) .p2{display:block}",
+        ),
+    ),
+    "checkbox_toggle": _probe(
+        '<label><input type="checkbox" id="details-toggle"> Show detail</label><div class="detail">Detail</div>'
+    ),
+    "select_filter": _probe(
+        '<label for="region">Region</label><select id="region"><optgroup label="Americas">'
+        '<option value="na" selected>North America</option><option value="sa">South America</option>'
+        "</optgroup></select>"
+    ),
+}

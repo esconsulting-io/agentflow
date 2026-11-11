@@ -1,24 +1,26 @@
 """Validation and canonicalization for sandboxed HTML artifacts.
 
-The frontend iframe sandbox and its injected CSP are the main isolation
-boundary. These checks keep agent-authored HTML inside the subset we intend to
-support for general-purpose HTML canvases and timed motion canvases.
+The renderer's iframe sandbox and Content-Security-Policy are the main
+isolation boundary; the renderer emits its CSP before any canvas byte. These
+checks keep agent-authored HTML inside the subset we intend to support for
+general-purpose HTML canvases and timed motion canvases, so content that the
+policy would block is rejected instead of silently failing to load.
 
 Validation runs on the tree a browser builds, not on the raw string: the
 document is parsed with html5lib (a WHATWG-conformant HTML parser), validated,
 and re-serialized by a conservative namespace-aware serializer. The canonical
-serialization is what callers must store. It drops comments, escapes every
-``<`` outside HTML ``<style>`` raw text, and always emits an explicit
-``<head>`` as the first ``<head`` match, so the renderer's CSP injection cannot
-be displaced and the stored markup cannot re-tokenize into elements that were
-never validated.
+serialization is what callers must store. It drops comments and escapes every
+``<`` outside HTML ``<style>`` raw text, and it must be a fixed point of
+parse + serialize, so the stored markup cannot re-tokenize into elements that
+were never validated.
 
 Size is bounded before parsing; nesting and per-element attribute counts are
 bounded during parsing, before html5lib's depth and duplicate-name work grows.
 
-``HTML_SANDBOX_CONTRACT`` and ``MOTION_HTML_CONTRACT`` are the model-facing
-statements of these rules, rendered from this module's limits and rule sets.
-Prompts, tool parameter descriptions, and tool errors use them.
+``HTML_SANDBOX_CONTRACT``, ``HTML_CANVAS_CAPABILITIES`` and
+``MOTION_HTML_CONTRACT`` are the model-facing statements of these rules,
+rendered from this module's limits and rule sets. Artifact specs, prompts, tool
+parameter descriptions, and tool errors use them.
 """
 
 from __future__ import annotations
@@ -61,7 +63,6 @@ _BANNED_TAGS = {
     "frame",
     "frameset",
     "iframe",
-    "input",
     "noembed",
     "noframes",
     "noscript",
@@ -69,7 +70,6 @@ _BANNED_TAGS = {
     "plaintext",
     "portal",
     "script",
-    "select",
     "textarea",
     "xmp",
 }
@@ -116,14 +116,13 @@ _REJECTED_ATTRS = {"imagesrcset", "srcdoc", "srcset"}
 _SAFE_DATA_PREFIXES = ("data:image/", "data:video/", "data:audio/", "data:font/")
 _SVG_DATA_PREFIX = "data:image/svg+xml"
 _MAX_EMBEDDED_SVG_DEPTH = 2
+_ALLOWED_INPUT_TYPES = ("checkbox", "radio")
 _GOOGLE_FONTS_STYLESHEET_HOST = "fonts.googleapis.com"
 _GOOGLE_FONTS_PRECONNECT_HOSTS = {"fonts.googleapis.com", "fonts.gstatic.com"}
 _UNSTABLE_DOCUMENT = "HTML could not be normalized to a stable document; simplify the markup."
 
 _TAG_NAME_RE = re.compile(r"[A-Za-z][A-Za-z0-9-]*")
 _ATTR_NAME_RE = re.compile(r"[A-Za-z_:][-A-Za-z0-9_:.]*")
-_HEAD_START_TAG_RE = re.compile(r"<head[^>]*>", re.IGNORECASE)
-_CANONICAL_PREFIX_RE = re.compile(r"<!DOCTYPE html><html(?: [^<>]*)?>")
 _CSS_ESCAPE_RE = re.compile(r"\\(?:([0-9a-fA-F]{1,6})(?:\r\n|[ \t\r\n\f])?|(\r\n|[\r\n\f])|(.))", re.DOTALL)
 _CSS_URL_FUNCTION_RE = re.compile(r"url\(", re.IGNORECASE)
 _CSS_IMPORT_RE = re.compile(r"@import\b", re.IGNORECASE)
@@ -131,10 +130,12 @@ _CSS_IMAGE_SET_RE = re.compile(r"image-set", re.IGNORECASE)
 _CSS_SRC_FUNCTION_RE = re.compile(r"(?<![\w-])src\(", re.IGNORECASE)
 
 _SAFE_DATA_URLS = ", ".join(_SAFE_DATA_PREFIXES)
+_INPUT_TYPES = " or ".join(f'type="{input_type}"' for input_type in _ALLOWED_INPUT_TYPES)
 HTML_SANDBOX_CONTRACT = (
     f"HTML must be one self-contained document of at most {MAX_HTML_BYTES // 1024}KB, nested at most "
     f"{MAX_HTML_DEPTH} elements deep, with at most {MAX_HTML_ATTRIBUTES} attributes per element, using only HTML, "
     f"SVG, and MathML elements. Forbidden tags: {', '.join(f'<{tag}>' for tag in sorted(_BANNED_TAGS))}. "
+    f"<input> elements require {_INPUT_TYPES}. "
     "Forbidden attributes: inline event handlers (on*), meta http-equiv, "
     f"{', '.join(sorted(_REJECTED_ATTRS))}. URL attributes such as href and src accept only #fragment references, "
     f"except that src and poster also accept {_SAFE_DATA_URLS} URLs and SVG <image> href accepts data:image/ URLs; "
@@ -143,6 +144,12 @@ HTML_SANDBOX_CONTRACT = (
     f"{' or '.join(f'https://{host}' for host in sorted(_GOOGLE_FONTS_PRECONNECT_HOSTS))}. CSS in style blocks and "
     "attributes may not use @import, image-set(), or src(); its url() values accept only #fragment, blob:, or "
     f"{_SAFE_DATA_URLS} URLs; style blocks may not contain '<'. Embedded SVG data URLs follow the same rules."
+)
+HTML_CANVAS_CAPABILITIES = (
+    "Interactive state comes only from native HTML and CSS: <details>, checkbox and radio <input> elements, "
+    "<select>, and <label for> combined with :checked and :has() selectors make working tabs, toggles, and "
+    "show/hide filters over content already in the document. Scripts, forms, text inputs, and event handlers "
+    "are not available, so controls cannot recompute data, submit, or fetch anything."
 )
 MOTION_HTML_CONTRACT = (
     "Motion HTML must include exactly one element with data-motion-canvas containing one or more .motion-frame "
@@ -231,7 +238,6 @@ def validate_html_canvas_document(
     _validate_tree(reparsed, svg_depth=0)
     if _serialize_document(reparsed) != canonical:
         raise HtmlValidationError(_UNSTABLE_DOCUMENT)
-    _require_canonical_head(canonical)
 
     if not require_motion:
         try:
@@ -290,6 +296,8 @@ def _validate_tree(root: ET.Element, *, svg_depth: int) -> None:
             _validate_meta_tag(element)
         if tag_name == "link":
             _validate_link_tag(element)
+        if namespace == _HTML_NS and tag_name == "input":
+            _validate_input_tag(element)
 
         for key, raw_value in element.attrib.items():
             attr_name = _attribute_name(key)
@@ -385,6 +393,12 @@ def _validate_embedded_svg(value: str, *, svg_depth: int) -> None:
 def _validate_meta_tag(element: ET.Element) -> None:
     if element.get("http-equiv", "").strip():
         raise HtmlValidationError("meta http-equiv is not supported in HTML canvas artifacts.")
+
+
+def _validate_input_tag(element: ET.Element) -> None:
+    """Allow only stateful toggles; every other input type accepts text, files, or submits."""
+    if element.get("type") not in _ALLOWED_INPUT_TYPES:
+        raise HtmlValidationError(f"<input> elements require {_INPUT_TYPES}.")
 
 
 def _validate_link_tag(element: ET.Element) -> None:
@@ -497,17 +511,6 @@ def _serialize_children(element: ET.Element, parts: list[str]) -> None:
         if isinstance(child.tag, str):
             _serialize_element(child, parts)
         parts.append(_escape_text(child.tail or ""))
-
-
-def _require_canonical_head(canonical: str) -> None:
-    """The renderer injects its CSP after the first ``<head...>`` match, so that match must be the real head."""
-    match = _HEAD_START_TAG_RE.search(canonical)
-    if (
-        match is None
-        or not _CANONICAL_PREFIX_RE.fullmatch(canonical[: match.start()])
-        or not match.group(0).startswith(("<head>", "<head "))
-    ):
-        raise HtmlValidationError(_UNSTABLE_DOCUMENT)
 
 
 def _validate_motion_contract(root: ET.Element, canonical: str) -> HtmlValidationResult:

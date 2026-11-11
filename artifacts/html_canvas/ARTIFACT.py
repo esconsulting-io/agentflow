@@ -5,13 +5,13 @@ from pydantic import BaseModel, Field
 from artifacts.html_canvas.progress import HTML_CANVAS_PROGRESS_UPDATES
 from framework.artifacts import StateAction, artifact
 from framework.artifacts.html_charts import HTML_CHART_GUIDANCE
-from framework.artifacts.html_safety import HTML_SANDBOX_CONTRACT
+from framework.artifacts.html_safety import HTML_CANVAS_CAPABILITIES, HTML_SANDBOX_CONTRACT
 from framework.artifacts.preview import html_outline
 
 
 class HtmlCanvasContent(BaseModel):
     title: str = Field(default="HTML Canvas", description="Short display title for the HTML canvas.")
-    html: str = Field(description="Complete self-contained HTML document with inline CSS/SVG and no scripts.")
+    html: str = Field(description="Complete self-contained HTML document that follows the sandbox contract.")
     source_summary: str | None = Field(default=None, description="Optional summary of the content or data source.")
 
 
@@ -19,10 +19,11 @@ HTML_CANVAS_SPEC = f"""**HTML Canvas:**
 A self-contained HTML visual rendered inline in the chat. This is an artifact
 type, not the JavaScript HTML Canvas API. Numeric charts use native chart slots.
 
-Use for HTML/CSS/SVG presentation and native disclosure. If a requested interaction
-needs anything the sandbox contract below forbids, explain the unsupported behavior
-before offering a static alternative; never present decorative labels as working
-filters or scenario controls.
+Use for HTML/CSS/SVG presentation and native interaction.
+{HTML_CANVAS_CAPABILITIES}
+If a requested interaction needs anything the sandbox contract below forbids, explain
+the unsupported behavior before offering a static alternative; never present
+decorative labels as working filters or scenario controls.
 
 Emit the complete document in the required `html` field, alongside an optional
 `title` and `source_summary`. Do not substitute `content`, `body`, or `code`
@@ -65,7 +66,11 @@ To revise: add `id="art_xxx"` attribute.
     progress_updates=HTML_CANVAS_PROGRESS_UPDATES,
     export_formats=("html",),
     default_export_format="html",
-    description="A self-contained visual HTML document rendered inline in a restricted sandbox. Supports HTML/CSS/SVG presentation and native disclosure, but no scripts, inputs, forms, or event handlers. Filters, sliders, and data-changing interactions require supported application components; do not simulate them with decorative controls. Load the spec for the tag structure.",
+    description=(
+        "A self-contained visual HTML document rendered inline in a restricted sandbox. "
+        f"{HTML_CANVAS_CAPABILITIES} Data-changing interactions require supported application components; "
+        "do not simulate them with decorative controls. Load the spec for the tag structure."
+    ),
     spec=HTML_CANVAS_SPEC,
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:

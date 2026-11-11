@@ -19,6 +19,7 @@ import framework.artifacts
 from framework.artifacts import ProgressPhrase
 from framework.artifacts.html_charts import HTML_CHART_GUIDANCE
 from framework.artifacts.html_safety import (
+    HTML_CANVAS_CAPABILITIES,
     HTML_SANDBOX_CONTRACT,
     MAX_MOTION_DURATION_SECONDS,
     MOTION_HTML_CONTRACT,
@@ -218,8 +219,8 @@ Host contract (takes precedence over general design guidance):
 - Wide tables or diagrams may use a local scrollable region when necessary; keep surrounding text readable.
 - Use accessible contrast and semantic HTML.
 - Preserve supplied facts exactly; do not invent causes, trends, or health thresholds.
-- This canvas cannot run scripts or use inputs/forms. Do not imitate unavailable filters,
-  sliders, or data-changing controls with decorative labels; clearly describe any static alternative.
+- {HTML_CANVAS_CAPABILITIES} Do not imitate unavailable sliders or data-changing
+  controls with decorative labels; clearly describe any static alternative.
 
 Native chart contract:
 {HTML_CHART_GUIDANCE}
@@ -535,7 +536,7 @@ async def _create_canvas_artifact(
     description=(
         "Create a durable sandboxed HTML artifact and return its ID. "
         "Use for polished raw HTML visuals that do not need timed playback."
-        " Scripts, inputs, forms, and event handlers are prohibited; do not use it for filters or scenario sliders."
+        f" {HTML_CANVAS_CAPABILITIES} Do not use it for data-changing filters or scenario sliders."
         " This creates a new HTML document; it cannot instantiate a saved artifact type or A2MDX renderer. "
         "For a saved type, load its artifact spec and emit its runtime data using its exact catalog tag."
     ),
