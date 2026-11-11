@@ -25,6 +25,7 @@ revision = "0035_conversation_source_id_backfill"
 down_revision = "0034_conversation_origin_columns"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

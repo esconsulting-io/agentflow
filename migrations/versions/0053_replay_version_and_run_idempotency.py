@@ -12,6 +12,7 @@ revision = "0053_replay_version_and_run_idempotency"
 down_revision = "0052_batch_job_scale_indexes"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

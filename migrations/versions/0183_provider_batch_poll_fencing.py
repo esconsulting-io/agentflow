@@ -11,6 +11,7 @@ revision = "0183_provider_batch_poll_fencing"
 down_revision = "0182_move_about_user_into_current_user"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

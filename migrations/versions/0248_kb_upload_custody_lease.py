@@ -16,6 +16,7 @@ revision = "0248_kb_upload_custody_lease"
 down_revision = "0247_merge_kb_topic_heads"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 _STATUS_CONSTRAINT = "ck_kb_creation_resource_status"
 _STATUS_WITH_UPLOAD = "status IN ('intended','uploading','present','cleanup_pending','deleted','absent','failed')"

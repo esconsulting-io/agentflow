@@ -14,6 +14,7 @@ revision = "0043_restore_agent_retrieval_capability"
 down_revision = "0042_repair_kb_enrichment_completed_at"
 branch_labels = None
 depends_on = None
+backward_compatible = True
 
 
 def upgrade() -> None:

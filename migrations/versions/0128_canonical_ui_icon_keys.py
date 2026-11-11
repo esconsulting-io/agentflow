@@ -16,6 +16,7 @@ revision = "0128_canonical_ui_icon_keys"
 down_revision = "0127_merge_agent_tool_and_skill_heads"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 _ICON_RENAMES = {
     "bell-alert": "bell_alert",

@@ -17,6 +17,7 @@ revision = "0038_merge_0036_heads"
 down_revision = ("0036_memory_blocks_subject_type_check", "0037_kb_timestamps_timezone_aware")
 branch_labels = None
 depends_on = None
+backward_compatible = True
 
 
 def upgrade() -> None:

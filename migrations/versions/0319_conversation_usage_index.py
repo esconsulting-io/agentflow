@@ -7,6 +7,7 @@ revision = "0319_conversation_usage_index"
 down_revision = "0318_conversation_citation_handles"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 _INDEX = "llm_usage_events_conversation_contract_idx"
 

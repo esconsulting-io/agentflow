@@ -12,6 +12,7 @@ revision = "0079_retire_jedi_council_artifact"
 down_revision = "0078_backfill_invalid_gpt55_mini_models"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 _OLD_TYPE = "jedi_council_debate"
 _NEW_TYPE = "model_council"

@@ -25,6 +25,7 @@ revision = "0198_backfill_budget_period_partitions"
 down_revision = "0197_opaque_runtime_session_generations"
 branch_labels = None
 depends_on = None
+backward_compatible = True
 
 
 def upgrade() -> None:

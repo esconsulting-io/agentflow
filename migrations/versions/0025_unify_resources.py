@@ -27,6 +27,7 @@ revision = "0025_unify_resources"
 down_revision = "0024_add_skills_and_artifact_types"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

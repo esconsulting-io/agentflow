@@ -7,6 +7,7 @@ revision = "0063_rename_streaming_status_column"
 down_revision = "0062_rename_target_conversation_messages_to_keep_messages"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

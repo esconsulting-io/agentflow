@@ -23,6 +23,7 @@ revision = "0057_brand_profile_richer_schema"
 down_revision = "0056_simplify_brand_profile"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 _NEW_JSONB_COLUMNS = (

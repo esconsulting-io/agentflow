@@ -6,6 +6,7 @@ revision = "0253_historical_exclusions"
 down_revision = "0252_historical_exposure_holds"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

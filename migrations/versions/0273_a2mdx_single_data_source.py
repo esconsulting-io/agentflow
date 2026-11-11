@@ -20,6 +20,7 @@ revision = "0273_a2mdx_single_data_source"
 down_revision = "0272_budget_warning_deliveries"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 # Frozen pre-cutover directive grammar; migrations must not import runtime parsers.
 _DIRECTIVE_RE = re.compile(r"^@([A-Za-z][A-Za-z0-9_-]*)([^\n]*)$", re.MULTILINE)

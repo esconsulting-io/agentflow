@@ -24,6 +24,7 @@ revision = "0056_simplify_brand_profile"
 down_revision = "0055_add_brand_profile_and_tenant_assets"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 _DROPPED_COLUMNS = (

@@ -10,6 +10,7 @@ revision = "0313_slack_bots"
 down_revision = "0309_delegated_children_index"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 DEFAULT_BOT_ID = str(uuid.uuid5(uuid.NAMESPACE_URL, "agentflow:slack:default"))
 _BOT_TABLES = ("slack_installations", "slack_oauth_states", "slack_event_receipts", "slack_thread_bindings")

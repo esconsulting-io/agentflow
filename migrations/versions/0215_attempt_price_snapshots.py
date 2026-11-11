@@ -13,6 +13,7 @@ revision = "0215_attempt_price_snapshots"
 down_revision = "0214_budget_change_audit"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 _CHARGE_CONSTRAINT = """

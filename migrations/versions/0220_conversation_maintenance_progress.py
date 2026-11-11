@@ -6,6 +6,7 @@ revision = "0220_maintenance_progress"
 down_revision = "0219_usage_attempt_link"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

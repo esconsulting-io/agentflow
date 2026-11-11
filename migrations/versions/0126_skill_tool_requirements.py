@@ -12,6 +12,7 @@ revision = "0126_skill_tool_requirements"
 down_revision = "0125_drop_user_tool_settings"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

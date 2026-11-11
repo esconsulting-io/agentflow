@@ -20,6 +20,7 @@ revision = "0065_conversation_source_dedup_index"
 down_revision = "0064_memory_fts_columns"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

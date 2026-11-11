@@ -13,6 +13,7 @@ revision = "0164_conversation_total_cost"
 down_revision = "0163_agent_owned_chat_defaults"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

@@ -12,6 +12,7 @@ revision = "0005_conversation_next_seq"
 down_revision = "0004_batch_job_timestamptz"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

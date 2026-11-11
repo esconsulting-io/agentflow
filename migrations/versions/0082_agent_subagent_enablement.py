@@ -13,6 +13,7 @@ revision = "0082_agent_subagent_enablement"
 down_revision = "0081_merge_0080_heads"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

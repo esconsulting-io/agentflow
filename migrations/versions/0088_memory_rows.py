@@ -15,6 +15,7 @@ revision = "0088_memory_rows"
 down_revision = "0087_merge_0086_heads"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

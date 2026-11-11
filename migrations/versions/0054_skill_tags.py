@@ -16,6 +16,7 @@ revision = "0054_skill_tags"
 down_revision = "0053_replay_version_and_run_idempotency"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

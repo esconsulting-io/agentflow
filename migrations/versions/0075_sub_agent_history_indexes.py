@@ -12,6 +12,7 @@ revision = "0075_sub_agent_history_indexes"
 down_revision = "0074_slack_agent_integrations"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

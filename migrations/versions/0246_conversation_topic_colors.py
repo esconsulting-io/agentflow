@@ -7,6 +7,7 @@ revision = "0246_conversation_topic_colors"
 down_revision = "0245_conversation_topics"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

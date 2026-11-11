@@ -14,6 +14,7 @@ revision = "0137_kb_creation_operations"
 down_revision = "0136_mention_type_availability"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

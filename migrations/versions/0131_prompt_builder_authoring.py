@@ -15,6 +15,7 @@ revision = "0131_prompt_builder_authoring"
 down_revision = "0130_canonical_tool_source"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 # The ordered composition keeps the first occurrence of a name that appears in

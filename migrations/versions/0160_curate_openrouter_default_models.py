@@ -17,6 +17,7 @@ revision = "0160_curate_openrouter_default_models"
 down_revision = "0159_prompt_injection_guardrail"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 _NON_OPENROUTER_DEFAULTS = (

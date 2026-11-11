@@ -14,6 +14,7 @@ revision = "0192a_conversation_scope_indexes"
 down_revision = "0192_conversation_scope_partition"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 _FINAL_ORIGIN_INDEX = "ix_conversations_owner_origin_origin_id"
 _SCOPED_STAGING_INDEX = "ix_conversations_owner_origin_origin_id_scoped"

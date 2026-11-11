@@ -7,6 +7,7 @@ revision = "0326_slack_workspace_access"
 down_revision = "0325_tool_owned_image_model"
 branch_labels = None
 depends_on = None
+backward_compatible = True
 
 
 def upgrade() -> None:

@@ -12,6 +12,7 @@ revision = "0004_batch_job_timestamptz"
 down_revision = "0003_restore_batch_job_tables"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

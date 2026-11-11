@@ -13,6 +13,7 @@ revision = "0124_typed_usage_outbox"
 down_revision = "0123_scheduled_wakeup_principal_identity"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

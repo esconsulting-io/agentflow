@@ -11,6 +11,7 @@ revision = "0211_exact_provider_cost_precision"
 down_revision = "0210_snapshot_capture_reason"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 _EXACT_COST_TYPE = sa.Numeric()
 _PROVIDER_BATCH_INDEX = "uq_batch_jobs_provider_batch_identity"

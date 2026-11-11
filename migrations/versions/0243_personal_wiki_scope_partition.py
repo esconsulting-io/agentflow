@@ -23,6 +23,7 @@ revision = "0243_personal_wiki_scope_partition"
 down_revision = "0242_memory_embedding_provenance"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 UNPARTITIONED_WIKI_SCOPE_PARTITION_KEY = "wiki:unpartitioned:v1"
 UPGRADE_INDEX_NAME = "ux_wiki_pages_owner_partition_path_0243"

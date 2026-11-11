@@ -16,6 +16,7 @@ revision = "0231_legacy_attempt_cutoff"
 down_revision = "0230_archive_legacy_usage"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

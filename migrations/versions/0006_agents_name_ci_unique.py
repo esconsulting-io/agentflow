@@ -12,6 +12,7 @@ revision = "0006_agents_name_ci_unique"
 down_revision = "0005_conversation_next_seq"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

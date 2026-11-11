@@ -16,6 +16,7 @@ revision = "0229_user_admission_policy"
 down_revision = "0228_drop_maintenance_workload_budget"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

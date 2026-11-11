@@ -10,6 +10,7 @@ revision = "0272_budget_warning_deliveries"
 down_revision = "0271_slack_user_self_linking"
 branch_labels = None
 depends_on = None
+backward_compatible = True
 
 
 def upgrade() -> None:

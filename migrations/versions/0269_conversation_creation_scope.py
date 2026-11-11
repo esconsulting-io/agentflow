@@ -12,6 +12,7 @@ revision = "0269_conversation_creation_scope"
 down_revision = "0268_conversation_cursor_indexes"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

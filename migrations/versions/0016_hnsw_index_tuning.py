@@ -22,6 +22,7 @@ revision = "0016_hnsw_index_tuning"
 down_revision = "0015_system_context_part_type"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

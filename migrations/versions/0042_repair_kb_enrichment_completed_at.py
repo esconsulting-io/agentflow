@@ -21,6 +21,7 @@ revision = "0042_repair_kb_enrichment_completed_at"
 down_revision = "0041_user_budget_config"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

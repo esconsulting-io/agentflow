@@ -15,6 +15,7 @@ revision = "0079_usage_cost_controls_hardening"
 down_revision = "0078_backfill_invalid_gpt55_mini_models"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def _column_exists(table_name: str, column_name: str) -> bool:

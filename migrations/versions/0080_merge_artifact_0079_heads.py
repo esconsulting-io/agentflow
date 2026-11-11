@@ -9,6 +9,7 @@ revision = "0080_merge_artifact_0079_heads"
 down_revision = "0079_retire_jedi_council_artifact"
 branch_labels = None
 depends_on = None
+backward_compatible = True
 
 
 def upgrade() -> None:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 import hashlib
@@ -10,8 +11,9 @@ import re
 
 from alembic import command
 from alembic.config import Config
-from alembic.script import ScriptDirectory
+from alembic.script import Script, ScriptDirectory
 from alembic.script.revision import ResolutionError
+from alembic.util import CommandError
 
 from framework.extensions.loader import ExtensionLoadError, discover_extensions
 
@@ -194,6 +196,60 @@ def build_migration_plan(module_names: tuple[str, ...] | list[str] | None = None
     return _build_migration_plan(tuple(module_names))
 
 
+@dataclass(frozen=True, slots=True)
+class PendingRevision:
+    """One revision an upgrade to the target head would apply, with its declared compatibility."""
+
+    revision: str
+    backward_compatible: bool
+
+
+def revision_backward_compatible(script: Script) -> bool:
+    """Return the revision's module-level ``backward_compatible`` declaration.
+
+    True means the previous release's code keeps working against the upgraded schema, so the
+    migration may run while that code still serves traffic.
+    """
+    declared = getattr(script.module, "backward_compatible", None)
+    if not isinstance(declared, bool):
+        raise ExtensionMigrationError(
+            f"Migration {script.revision!r} must declare module-level backward_compatible = True or False; "
+            f"found {declared!r}"
+        )
+    return declared
+
+
+@lru_cache(maxsize=16)
+def _target_script_directory(target: MigrationTarget) -> ScriptDirectory:
+    if target.is_core:
+        return ScriptDirectory.from_config(_core_config())
+    if target.versions_root is None:
+        raise ExtensionMigrationError(f"Extension migration target {target.target_id!r} is incomplete")
+    return _extension_script_directory(target.versions_root)
+
+
+def pending_revisions(target: MigrationTarget, recorded_revisions: Sequence[str]) -> tuple[PendingRevision, ...]:
+    """List the revisions ``alembic upgrade head`` applies from the recorded version rows, in upgrade order.
+
+    An empty ``recorded_revisions`` means the lineage has never been applied. A recorded revision this
+    image does not know raises, because the upgrade itself would fail.
+    """
+    script = _target_script_directory(target)
+    try:
+        # Alembic's upgrade planner: the exact steps ``command.upgrade(config, "head")`` runs.
+        steps = script._upgrade_revs(target.head, tuple(recorded_revisions))
+    except CommandError as exc:
+        raise ExtensionMigrationError(
+            f"Migration target {target.target_id!r} cannot plan an upgrade from {list(recorded_revisions)}: {exc}"
+        ) from exc
+    return tuple(
+        PendingRevision(
+            revision=step.revision.revision, backward_compatible=revision_backward_compatible(step.revision)
+        )
+        for step in steps
+    )
+
+
 def alembic_config_for_target(target: MigrationTarget, *, database_url: str) -> Config:
     """Create the core-owned Alembic config for one migration target."""
     config = _core_config() if target.is_core else _extension_config(target)
@@ -219,8 +275,11 @@ __all__ = [
     "ExtensionMigrationError",
     "MigrationPlan",
     "MigrationTarget",
+    "PendingRevision",
     "alembic_config_for_target",
     "build_migration_plan",
     "extension_migration_schema",
+    "pending_revisions",
+    "revision_backward_compatible",
     "run_migration_plan",
 ]

@@ -15,6 +15,7 @@ revision = "0110_prompt_guardrails"
 down_revision = "0109_merge_scoped_storage_heads"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

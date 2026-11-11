@@ -7,6 +7,7 @@ revision = "0059_agent_voice_style_defaults"
 down_revision = "0058_brand_profile_web_enrichment"
 branch_labels = None
 depends_on = None
+backward_compatible = True
 
 
 def upgrade() -> None:

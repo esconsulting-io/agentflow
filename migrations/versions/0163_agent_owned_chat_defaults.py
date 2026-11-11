@@ -15,6 +15,7 @@ revision = "0163_agent_owned_chat_defaults"
 down_revision = "0162_retire_chat_model_deny_list"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 _DEFAULT_MEMORY_POLICY = (
     '{"archival_auto_recall": false, "conversation_auto_recall": false, '

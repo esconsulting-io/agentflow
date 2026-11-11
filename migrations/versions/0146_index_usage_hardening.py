@@ -11,6 +11,7 @@ revision = "0146_index_usage_hardening"
 down_revision = "0145_knowledge_base_availability"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 _REDUNDANT_INDEX_REPLACEMENTS = (

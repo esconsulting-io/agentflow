@@ -13,6 +13,7 @@ revision = "0089_skill_artifact_enablement"
 down_revision = "0088_memory_rows"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

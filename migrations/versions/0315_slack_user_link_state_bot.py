@@ -8,6 +8,7 @@ revision = "0315_slack_user_link_state_bot"
 down_revision = "0314_image_model_settings"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

@@ -8,6 +8,7 @@ revision = "0259_skill_frontmatter_merge"
 down_revision = ("0254_skill_frontmatter", "0258_funder_enrollment_requests")
 branch_labels = None
 depends_on = None
+backward_compatible = True
 
 
 def upgrade() -> None:

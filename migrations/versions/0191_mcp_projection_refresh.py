@@ -9,6 +9,7 @@ revision = "0191_mcp_projection_refresh"
 down_revision = "0189_mcp_user_tool_access"
 branch_labels = None
 depends_on = None
+backward_compatible = True
 
 
 def upgrade() -> None:

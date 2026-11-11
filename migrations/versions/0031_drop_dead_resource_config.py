@@ -22,6 +22,7 @@ revision = "0031_drop_dead_resource_config"
 down_revision = "0030_tenant_config"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 _TABLES = ("agent_skills", "agent_artifacts", "agent_knowledge_bases")

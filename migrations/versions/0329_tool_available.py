@@ -13,6 +13,7 @@ revision = "0329_tool_available"
 down_revision = "0328_mention_type_available"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

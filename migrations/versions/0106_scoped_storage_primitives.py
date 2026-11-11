@@ -15,6 +15,7 @@ revision = "0106_scoped_storage_primitives"
 down_revision = "0105_repair_goal_foundation_schema"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

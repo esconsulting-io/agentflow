@@ -21,6 +21,7 @@ revision = "0184_llm_snapshot_history_scope"
 down_revision = "0183_remove_legacy_user_memory_snapshot_metadata"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

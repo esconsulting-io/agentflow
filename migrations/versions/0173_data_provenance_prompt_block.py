@@ -16,6 +16,7 @@ revision = "0173_data_provenance_prompt_block"
 down_revision = "0172_agent_reflection_model"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 _OLD_NAME = "context_model"
 _NEW_NAME = "data_provenance"

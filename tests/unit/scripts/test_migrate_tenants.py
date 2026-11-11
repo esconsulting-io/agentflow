@@ -5,6 +5,7 @@ from contextlib import contextmanager
 import importlib.util
 from pathlib import Path
 from threading import Barrier, Event, Lock
+import time
 
 import pytest
 import yaml
@@ -310,15 +311,42 @@ def test_run_all_tenant_migrations_bounds_parallel_work_and_preserves_result_ord
     assert failed == ["tenant-b"]
 
 
-def test_run_all_tenant_migrations_does_not_start_later_batch_after_runner_exception() -> None:
+def test_run_all_tenant_migrations_starts_the_next_tenant_without_waiting_for_the_slowest() -> None:
+    release_slow = Event()
+    fast_finished: list[str] = []
+
+    def _runner(tenant: str) -> bool:
+        if tenant == "slow":
+            assert release_slow.wait(timeout=5)
+            return True
+        fast_finished.append(tenant)
+        if len(fast_finished) == 3:
+            release_slow.set()
+        return True
+
+    succeeded, failed = migrate_tenants.run_all_tenant_migrations(
+        ["slow", "fast-1", "fast-2", "fast-3"], runner=_runner
+    )
+
+    assert fast_finished == ["fast-1", "fast-2", "fast-3"]
+    assert succeeded == ["slow", "fast-1", "fast-2", "fast-3"]
+    assert failed == []
+
+
+def test_run_all_tenant_migrations_starts_no_tenant_after_runner_exception() -> None:
     started: list[str] = []
     started_lock = Lock()
+    tenant_b_started = Event()
 
     def _runner(tenant: str) -> bool:
         with started_lock:
             started.append(tenant)
-        if tenant == "tenant-b":
+        if tenant == "tenant-a":
+            assert tenant_b_started.wait(timeout=5)
             raise RuntimeError("migration process could not start")
+        tenant_b_started.set()
+        # Stay busy until tenant-a has raised, so only its stop flag keeps tenant-c from starting.
+        time.sleep(0.5)
         return True
 
     with pytest.raises(RuntimeError, match="migration process could not start"):

@@ -13,6 +13,7 @@ revision = "0047_system_event_part_type"
 down_revision = "0046_prompt_blocks"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 _SYSTEM_EVENT_PART_TYPE_CHECK = (

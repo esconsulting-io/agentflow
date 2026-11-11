@@ -13,6 +13,7 @@ revision = "0136_mention_type_availability"
 down_revision = "0135_drop_legacy_prompt_authority"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

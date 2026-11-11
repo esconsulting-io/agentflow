@@ -13,6 +13,7 @@ revision = "0033_assistant_message_stream_states"
 down_revision = "0032_conversation_part_feedback"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 _OLD_STATUS_CHECK = "status IS NULL OR status IN ('queued', 'running', 'completed', 'failed', 'cancelled')"

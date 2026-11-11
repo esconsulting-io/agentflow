@@ -28,6 +28,7 @@ revision = "0279_retire_conversation_link_tool"
 down_revision = "0278_retire_workspace_file_tools"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 _RETIRED_TOOL_NAME = "get_current_conversation_link"
 _BLOCK_ID = "current_conversation"

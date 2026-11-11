@@ -21,6 +21,7 @@ revision = "0270_dataset_source_lookup"
 down_revision = "0269_skill_artifact_requirements"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 _INDEX = "idx_cp_cached_result_lookup"
 

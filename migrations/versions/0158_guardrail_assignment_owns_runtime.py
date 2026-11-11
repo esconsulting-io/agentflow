@@ -15,6 +15,7 @@ revision = "0158_guardrail_assignment_owns_runtime"
 down_revision = "0157_drop_conversation_marker_severity"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

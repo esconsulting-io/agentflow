@@ -11,6 +11,7 @@ revision = "0145_knowledge_base_availability"
 down_revision = "0144_constrain_mention_triggers"
 branch_labels = None
 depends_on = None
+backward_compatible = True
 
 
 def upgrade() -> None:

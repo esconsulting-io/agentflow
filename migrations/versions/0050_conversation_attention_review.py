@@ -15,6 +15,7 @@ revision = "0050_conversation_attention_review"
 down_revision = "0049_remove_enable_retrieval_user_setting"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 _OLD_MARKER_KIND_CHECK = (
     "kind IN ("

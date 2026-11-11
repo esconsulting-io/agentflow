@@ -13,6 +13,7 @@ revision = "0022_add_agent_artifacts"
 down_revision = "0021_add_agent_skills"
 branch_labels = None
 depends_on = None
+backward_compatible = True
 
 
 def upgrade() -> None:

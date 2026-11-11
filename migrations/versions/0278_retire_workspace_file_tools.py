@@ -34,6 +34,7 @@ revision = "0278_retire_workspace_file_tools"
 down_revision = "0277_reuse_inactive_catalog_names"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 _SUCCESSORS = (("read_file", "read_attachment"), ("list_directory", "search_attachments"))
 _KB_CATALOG_BLOCK = "available_knowledge_bases"

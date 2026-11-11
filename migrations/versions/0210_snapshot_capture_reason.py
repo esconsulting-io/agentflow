@@ -30,6 +30,7 @@ revision = "0210_snapshot_capture_reason"
 down_revision = "0209_remove_max_conversation_messages"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

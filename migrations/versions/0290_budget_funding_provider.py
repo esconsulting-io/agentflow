@@ -13,6 +13,7 @@ revision = "0290_budget_funding_provider"
 down_revision = "0285_nonblocking_questions"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

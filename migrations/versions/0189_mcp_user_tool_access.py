@@ -10,6 +10,7 @@ revision = "0189_mcp_user_tool_access"
 down_revision = "0188_mcp_auth_method_ownership"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

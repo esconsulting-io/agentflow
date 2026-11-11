@@ -12,6 +12,7 @@ revision = "0078_backfill_invalid_gpt55_mini_models"
 down_revision = "0077_conversation_schema_cleanup"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 _INVALID_MODEL = "openai/gpt-5.5-mini"
 _REPLACEMENT_MODEL = "openai/gpt-5.4-mini"

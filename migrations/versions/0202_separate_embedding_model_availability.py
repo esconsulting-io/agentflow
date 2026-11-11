@@ -15,6 +15,7 @@ revision = "0202_separate_embedding_model_availability"
 down_revision = "0201_merge_agent_top_p_and_lab_session_heads"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

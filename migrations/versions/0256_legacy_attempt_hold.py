@@ -10,6 +10,7 @@ revision = "0256_legacy_attempt_hold"
 down_revision = "0255_kb_source_replacement"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

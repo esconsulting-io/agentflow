@@ -14,6 +14,7 @@ revision = "0179_reflection_config"
 down_revision = "0178_neutralize_llm_key_source"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 # The concrete platform default 0172 pinned onto every row. Restored on downgrade
 # so the NOT NULL constraint can be re-applied without orphaning inheriting rows.

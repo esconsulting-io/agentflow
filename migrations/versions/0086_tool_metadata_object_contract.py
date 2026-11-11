@@ -15,6 +15,7 @@ revision = "0086_tool_metadata_object_contract"
 down_revision = "0085_tenant_llm_model_availability"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 _JSONB_OBJECT_DEFAULT = sa.text("'{}'::jsonb")
 _TOOLS_EXTRA_METADATA_OBJECT_CHECK = "check_tools_extra_metadata_object"

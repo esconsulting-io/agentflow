@@ -12,6 +12,7 @@ revision = "0250_conversation_root_turn_leases"
 down_revision = "0249_canonicalize_kb_resource_bindings"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

@@ -13,6 +13,7 @@ revision = "0182_llm_monthly_spend"
 down_revision = "0181_merge_artifact_mdx_head"
 branch_labels = None
 depends_on = None
+backward_compatible = True
 
 
 def upgrade() -> None:

@@ -18,6 +18,7 @@ revision = "0196_budget_ledger_indexes"
 down_revision = "0195_provider_extensible_budgets"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

@@ -33,6 +33,7 @@ revision = "0034_conversation_origin_columns"
 down_revision = "0033_assistant_message_stream_states"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

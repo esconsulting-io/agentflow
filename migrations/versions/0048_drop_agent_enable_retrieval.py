@@ -14,6 +14,7 @@ revision = "0048_drop_agent_enable_retrieval"
 down_revision = "0047_system_event_part_type"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

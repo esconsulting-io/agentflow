@@ -15,6 +15,7 @@ revision = "0155_generalized_guardrails"
 down_revision = "0154_hide_unpublished_website_sources"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 _MAXIMUM_RESPONSE_LENGTH_ID = "cb0360d4-db30-5dd6-acc0-8c5979513ae5"
 

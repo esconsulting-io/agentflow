@@ -12,6 +12,7 @@ revision = "0046_legacy_gpt52_settings"
 down_revision = "0045_batch_job_idempotency_index"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def _replace_model_setting(path: str, replacement: str) -> None:

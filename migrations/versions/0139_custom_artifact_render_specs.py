@@ -13,6 +13,7 @@ revision = "0139_custom_artifact_render_specs"
 down_revision = "0138_artifact_availability_assignment_authority"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

@@ -15,6 +15,7 @@ revision = "0104_goals_foundation"
 down_revision = "0104_agent_lab_origin_types"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 GOAL_RUN_STATUSES = "'in_progress', 'waiting', 'blocked', 'paused', 'completed', 'cancelled'"

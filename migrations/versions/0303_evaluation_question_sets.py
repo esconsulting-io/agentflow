@@ -17,6 +17,7 @@ revision = "0303_evaluation_question_sets"
 down_revision = "0302_evaluation_runs"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 # --- step: 0247_evaluation_question_sets ---

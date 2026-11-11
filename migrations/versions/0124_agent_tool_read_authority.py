@@ -12,6 +12,7 @@ revision = "0124_agent_tool_read_authority"
 down_revision = "0123_agent_tool_assignment_authority"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

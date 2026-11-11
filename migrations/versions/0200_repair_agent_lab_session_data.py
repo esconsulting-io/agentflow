@@ -12,6 +12,7 @@ revision = "0200_repair_agent_lab_session_data"
 down_revision = "0199_retire_budget_capture_fence"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

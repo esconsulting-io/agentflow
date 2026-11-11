@@ -12,6 +12,7 @@ revision = "0018_kb_documents_uploaded_by"
 down_revision = "0017_add_memory_blocks"
 branch_labels = None
 depends_on = None
+backward_compatible = True
 
 
 def upgrade() -> None:

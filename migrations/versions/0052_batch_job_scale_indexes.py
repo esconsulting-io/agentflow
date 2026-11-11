@@ -12,6 +12,7 @@ revision = "0052_batch_job_scale_indexes"
 down_revision = "0051_merge_gpt52_prompt_heads"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

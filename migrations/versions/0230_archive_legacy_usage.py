@@ -13,6 +13,7 @@ revision = "0230_archive_legacy_usage"
 down_revision = "0229_user_admission_policy"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

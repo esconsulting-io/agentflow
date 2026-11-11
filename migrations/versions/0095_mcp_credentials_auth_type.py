@@ -14,6 +14,7 @@ revision = "0095_mcp_credentials_auth_type"
 down_revision = "0094_skill_ownership_and_bigint_part_seq"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

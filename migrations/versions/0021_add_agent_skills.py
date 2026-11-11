@@ -13,6 +13,7 @@ revision = "0021_add_agent_skills"
 down_revision = "0020_injection_lookup_idx"
 branch_labels = None
 depends_on = None
+backward_compatible = True
 
 
 def upgrade() -> None:

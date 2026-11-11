@@ -18,6 +18,7 @@ revision = "0244_maintenance_claim_scope_partition"
 down_revision = "0243_personal_wiki_scope_partition"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

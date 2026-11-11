@@ -4,6 +4,14 @@ from alembic.config import Config
 from alembic.script import ScriptDirectory
 import pytest
 
+from framework.extensions.migrations import (
+    ExtensionMigrationError,
+    PendingRevision,
+    build_migration_plan,
+    pending_revisions,
+    revision_backward_compatible,
+)
+
 _ARTIFACT_REVIEW_REVISION = "0146_backfill_artifact_review_markers"
 _DATABASE_TELEMETRY_REVISION = "0148_database_query_telemetry"
 _ARTIFACT_REVIEW_MERGE_REVISION = "0149_merge_artifact_review_heads"
@@ -52,6 +60,27 @@ def _ancestors(script: ScriptDirectory, revision_id: str) -> set[str]:
 
 def test_alembic_has_single_head() -> None:
     assert len(_script_directory().get_heads()) == 1
+
+
+def test_every_revision_declares_backward_compatibility() -> None:
+    """Deploys migrate while the previous release serves only when every pending revision declares True."""
+    undeclared = []
+    for revision in _script_directory().walk_revisions():
+        try:
+            revision_backward_compatible(revision)
+        except ExtensionMigrationError as exc:
+            undeclared.append(str(exc))
+    assert undeclared == []
+
+
+def test_core_pending_revisions_carry_each_declaration() -> None:
+    core = build_migration_plan([]).targets[0]
+
+    pending = pending_revisions(core, ["0334_teams_thread_indexes"])
+
+    assert pending[0] == PendingRevision(revision="0335_prompt_block_available", backward_compatible=False)
+    assert pending[-1].revision == core.head
+    assert pending_revisions(core, [core.head]) == ()
 
 
 @pytest.mark.parametrize(

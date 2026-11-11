@@ -22,6 +22,7 @@ revision = "0195_provider_extensible_budgets"
 down_revision = "0194_managed_wiki_pages"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 _DEFAULT_POLICY_ID = "default"
 _DEFAULT_POLICY_VERSION = 1

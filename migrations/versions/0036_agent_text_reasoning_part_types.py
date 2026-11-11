@@ -13,6 +13,7 @@ revision = "0036_agent_text_reasoning_part_types"
 down_revision = "0035_conversation_source_id_backfill"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 _NEW_PART_TYPE_CHECK = (

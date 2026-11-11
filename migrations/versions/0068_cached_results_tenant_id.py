@@ -25,6 +25,7 @@ revision = "0068_cached_results_tenant_id"
 down_revision = "0067_mention_types"
 branch_labels = None
 depends_on = None
+backward_compatible = True
 
 
 def upgrade() -> None:

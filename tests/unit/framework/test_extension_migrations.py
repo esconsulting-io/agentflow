@@ -13,23 +13,32 @@ from framework.extensions.migrations import (
     ExtensionMigrationError,
     MigrationPlan,
     MigrationTarget,
+    PendingRevision,
     _build_migration_plan,
     alembic_config_for_target,
     build_migration_plan,
     extension_migration_schema,
+    pending_revisions,
     run_migration_plan,
 )
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
-def _write_revision(versions_root: Path, revision: str, *, down_revision: str | None = None) -> None:
+def _write_revision(
+    versions_root: Path,
+    revision: str,
+    *,
+    down_revision: str | None = None,
+    compatibility_declaration: str = "backward_compatible = True\n",
+) -> None:
     versions_root.mkdir(parents=True, exist_ok=True)
     (versions_root / f"{revision}.py").write_text(
         f'revision = "{revision}"\n'
         f"down_revision = {down_revision!r}\n"
         "branch_labels = None\n"
-        "depends_on = None\n\n"
+        "depends_on = None\n"
+        f"{compatibility_declaration}\n"
         "def upgrade():\n"
         "    pass\n\n"
         "def downgrade():\n"
@@ -109,6 +118,63 @@ def test_migration_plan_rejects_multi_head_and_wrong_revision_prefix(tmp_path: P
             build_migration_plan(["migration_wrong"])
     finally:
         sys.modules.pop("migration_wrong", None)
+
+
+def _single_extension_target(module_name: str, extension_id: str, versions_root: Path) -> MigrationTarget:
+    _install_descriptor(module_name, extension_id, versions_root)
+    try:
+        return build_migration_plan([module_name]).targets[1]
+    finally:
+        sys.modules.pop(module_name, None)
+
+
+def test_pending_revisions_follow_upgrade_order_with_declared_compatibility(tmp_path: Path) -> None:
+    root = tmp_path / "lineage"
+    _write_revision(root, "lineage_0001")
+    _write_revision(root, "lineage_0002", down_revision="lineage_0001")
+    _write_revision(
+        root,
+        "lineage_0003",
+        down_revision="lineage_0002",
+        compatibility_declaration="backward_compatible = False\n",
+    )
+    target = _single_extension_target("migration_lineage", "lineage", root)
+
+    assert pending_revisions(target, ["lineage_0001"]) == (
+        PendingRevision(revision="lineage_0002", backward_compatible=True),
+        PendingRevision(revision="lineage_0003", backward_compatible=False),
+    )
+    assert [pending.revision for pending in pending_revisions(target, [])] == [
+        "lineage_0001",
+        "lineage_0002",
+        "lineage_0003",
+    ]
+    assert pending_revisions(target, ["lineage_0003"]) == ()
+
+
+@pytest.mark.parametrize(
+    ("declaration", "found"),
+    [("", "None"), ("backward_compatible = 1\n", "1"), ("backward_compatible = None\n", "None")],
+)
+def test_pending_revisions_reject_a_revision_without_a_boolean_declaration(
+    tmp_path: Path, declaration: str, found: str
+) -> None:
+    root = tmp_path / "undeclared"
+    _write_revision(root, "undeclared_0001")
+    _write_revision(root, "undeclared_0002", down_revision="undeclared_0001", compatibility_declaration=declaration)
+    target = _single_extension_target("migration_undeclared", "undeclared", root)
+
+    with pytest.raises(ExtensionMigrationError, match=f"'undeclared_0002' must declare .*found {found}"):
+        pending_revisions(target, ["undeclared_0001"])
+
+
+def test_pending_revisions_reject_a_recorded_revision_the_image_does_not_know(tmp_path: Path) -> None:
+    root = tmp_path / "ahead"
+    _write_revision(root, "ahead_0001")
+    target = _single_extension_target("migration_ahead", "ahead", root)
+
+    with pytest.raises(ExtensionMigrationError, match="cannot plan an upgrade from \\['ahead_0002'\\]"):
+        pending_revisions(target, ["ahead_0002"])
 
 
 def test_migration_plan_rejects_shared_versions_root(tmp_path: Path) -> None:

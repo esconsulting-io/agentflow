@@ -13,6 +13,7 @@ revision = "0134_collapse_artifact_canvas_display_mode"
 down_revision = "0133_require_kb_source_object_keys"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 CONSTRAINT_NAME = "check_artifacts_display_mode"
 

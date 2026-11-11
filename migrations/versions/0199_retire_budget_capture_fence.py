@@ -37,6 +37,7 @@ revision = "0199_retire_budget_capture_fence"
 down_revision = "0198_backfill_budget_period_partitions"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 RETIRED_JOB_TYPES = (
     "budget_period_partitions",

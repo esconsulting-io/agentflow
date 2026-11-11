@@ -20,6 +20,7 @@ revision = "0154_artifacts_mdx_definition"
 down_revision = "0153_memory_source_and_valid_until"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

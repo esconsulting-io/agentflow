@@ -21,6 +21,7 @@ revision = "0115_usage_metrics_indexes"
 down_revision = "0114_agent_lab_trace_phase_payloads"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 _USAGE_INDEX_STATEMENTS: tuple[str, ...] = (

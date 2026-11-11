@@ -12,6 +12,7 @@ revision = "0146_agent_prompt_chips"
 down_revision = "0145_knowledge_base_availability"
 branch_labels = None
 depends_on = None
+backward_compatible = True
 
 
 def upgrade() -> None:

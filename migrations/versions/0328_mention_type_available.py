@@ -6,6 +6,7 @@ revision = "0328_mention_type_available"
 down_revision = "0327_skill_guardrail_available"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

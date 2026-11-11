@@ -13,6 +13,7 @@ revision = "0017_add_memory_blocks"
 down_revision = "0016_hnsw_index_tuning"
 branch_labels = None
 depends_on = None
+backward_compatible = True
 
 
 def upgrade() -> None:

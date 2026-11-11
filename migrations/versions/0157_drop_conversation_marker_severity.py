@@ -14,6 +14,7 @@ revision = "0157_drop_conversation_marker_severity"
 down_revision = "0156_default_approvals_never_expire"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

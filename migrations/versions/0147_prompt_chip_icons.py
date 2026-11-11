@@ -10,6 +10,7 @@ revision = "0147_prompt_chip_icons"
 down_revision = "0146_agent_prompt_chips"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

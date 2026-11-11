@@ -13,6 +13,7 @@ revision = "0300_agent_lab_candidate_response_contract"
 down_revision = "0291_funder_hold_expiry"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 _RENAME_LEGACY_KEY_IN_ARRAY = """

@@ -22,6 +22,7 @@ revision = "0026_kb_embedding_dim_column"
 down_revision = "0025_unify_resources"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

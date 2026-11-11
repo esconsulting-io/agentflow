@@ -22,6 +22,7 @@ revision = "0040_conversation_runs_markers"
 down_revision = "0039_merge_reasoning_with_dev_heads"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

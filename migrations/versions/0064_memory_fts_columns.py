@@ -19,6 +19,7 @@ revision = "0064_memory_fts_columns"
 down_revision = "0063_rename_streaming_status_column"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

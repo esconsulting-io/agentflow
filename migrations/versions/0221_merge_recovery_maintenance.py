@@ -8,6 +8,7 @@ revision = "0221_merge_recovery_maintenance"
 down_revision = ("0220_maintenance_progress", "0220_funder_recovery")
 branch_labels = None
 depends_on = None
+backward_compatible = True
 
 
 def upgrade() -> None:

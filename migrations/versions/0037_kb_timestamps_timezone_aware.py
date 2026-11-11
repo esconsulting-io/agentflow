@@ -24,6 +24,7 @@ revision = "0037_kb_timestamps_timezone_aware"
 down_revision = "0036_kb_enrichment_completed_at"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

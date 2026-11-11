@@ -10,6 +10,7 @@ revision = "0254_skill_frontmatter"
 down_revision = "0253_historical_exclusions"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

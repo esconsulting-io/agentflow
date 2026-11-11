@@ -26,6 +26,7 @@ revision = "0135_drop_legacy_prompt_authority"
 down_revision = "0134_collapse_artifact_canvas_display_mode"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def _guard_no_unmaterialized_legacy_content() -> None:

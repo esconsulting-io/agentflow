@@ -20,6 +20,7 @@ revision = "0280_wiki_page_versions"
 down_revision = "0279_retire_conversation_link_tool"
 branch_labels = None
 depends_on = None
+backward_compatible = True
 
 
 def upgrade() -> None:

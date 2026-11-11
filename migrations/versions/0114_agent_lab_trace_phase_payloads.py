@@ -12,6 +12,7 @@ revision = "0114_agent_lab_trace_phase_payloads"
 down_revision = "0113_migrate_chat_latest_to_gpt55"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

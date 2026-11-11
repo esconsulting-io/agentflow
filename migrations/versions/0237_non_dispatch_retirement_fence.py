@@ -10,6 +10,7 @@ revision = "0237_non_dispatch_retirement"
 down_revision = "0236_rejected_admission_usage"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

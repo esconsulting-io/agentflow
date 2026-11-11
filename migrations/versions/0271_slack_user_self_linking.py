@@ -20,6 +20,7 @@ revision = "0271_slack_user_self_linking"
 down_revision = "0270_dataset_source_lookup"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 _FORWARD_MAP_ENV = "AGENTFLOW_SLACK_USER_LINK_PRINCIPAL_MAP_JSON"
 _ROLLBACK_ISSUER_ENV = "AGENTFLOW_SLACK_USER_LINK_ROLLBACK_AUTH0_ISSUER"

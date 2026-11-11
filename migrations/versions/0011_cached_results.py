@@ -15,6 +15,7 @@ revision = "0011_cached_results"
 down_revision = "0010_exec_request_response"
 branch_labels = None
 depends_on = None
+backward_compatible = True
 
 
 def upgrade() -> None:

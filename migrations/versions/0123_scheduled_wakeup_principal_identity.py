@@ -25,6 +25,7 @@ revision = "0123_scheduled_wakeup_principal_identity"
 down_revision = "0122_merge_goal_execution_heads"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 _MAPPING_ENV = "AGENTFLOW_PRINCIPAL_MIGRATION_MAP_JSON"
 _DEFAULT_PROVIDER_ENV = "AGENTFLOW_LEGACY_PRINCIPAL_PROVIDER"

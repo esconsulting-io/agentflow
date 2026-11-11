@@ -18,6 +18,7 @@ revision = "0174_retire_legacy_prompt_blocks"
 down_revision = "0173_data_provenance_prompt_block"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 _LEGACY_SYSTEM_PROMPT = "legacy_system_prompt"
 _LEGACY_CUSTOM_INSTRUCTIONS = "legacy_custom_instructions"

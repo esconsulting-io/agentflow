@@ -6,6 +6,7 @@ revision = "0238_funder_first_use_barrier"
 down_revision = "0237_non_dispatch_retirement"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

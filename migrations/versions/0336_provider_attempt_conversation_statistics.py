@@ -15,6 +15,7 @@ revision = "0336_provider_attempt_conversation_statistics"
 down_revision = "0335_prompt_block_available"
 branch_labels = None
 depends_on = None
+backward_compatible = True
 
 
 def upgrade() -> None:

@@ -8,6 +8,7 @@ revision = "0257_kb_historical_exposure_merge"
 down_revision = ("0256_legacy_attempt_hold", "0253_historical_exclusions")
 branch_labels = None
 depends_on = None
+backward_compatible = True
 
 
 def upgrade() -> None:

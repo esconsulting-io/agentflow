@@ -89,6 +89,49 @@ created them; do not collapse, stamp, or update those rows manually. If the
 single marker is any other unknown revision, stop and inspect the database
 history instead of modifying `alembic_version`.
 
+## Backward compatibility and expand/contract
+
+Every revision declares a module-level `backward_compatible` boolean, and
+`tests/unit/framework/test_alembic_revision_graph.py` fails for any revision that
+does not. New revisions start at `None` from the template, so the author must
+choose.
+
+`backward_compatible = True` promises that the previous release's code keeps
+working against the upgraded schema. The dev-next deploy reads the flag of every
+revision pending for every tenant (`framework.extensions.migrations.pending_revisions`)
+and, when all of them are `True`, migrates while the previous release keeps
+serving and then rolls the new release in. Any pending `False` revision keeps
+the maintenance hold: services stop, every tenant migrates, then the new release
+starts.
+
+Declare `True` only for expand changes:
+
+- `CREATE TABLE`, new indexes that are not unique.
+- New columns that are nullable or carry a server default.
+- Data backfills that old code neither reads differently nor writes over.
+
+Declare `False` for contract or tightening changes:
+
+- Renaming or dropping a table, column, index the code names, or constraint.
+- Changing a column type or JSON shape the previous code reads or writes.
+- `NOT NULL` without a server default, new unique, check, or foreign-key
+  constraints the previous code could violate.
+- Rewriting or deleting rows the previous code depends on.
+
+Ship a rename or drop as expand/contract across releases so each release stays
+`True`:
+
+1. Expand: add the new column or table (`True`) and release code that writes
+   both shapes and reads the new one, backfilling old rows.
+2. Contract: in a later release, once the expand release is deployed and no
+   longer maps, reads, or writes the old column or table, drop it. Because the
+   previous release no longer touches the dropped object, the contract revision
+   declares `True`. Shipping it in the same release that stops using the object
+   makes it `False`.
+
+When unsure, declare `False`: the cost is minutes of maintenance downtime, while
+a wrong `True` breaks the serving release mid-deploy.
+
 ## Reviewing a migration
 
 Before merging a migration PR:

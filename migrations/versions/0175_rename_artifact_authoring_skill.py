@@ -13,6 +13,7 @@ revision = "0175_rename_artifact_authoring_skill"
 down_revision = "0174_retire_legacy_prompt_blocks"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 _OLD_ID = "e5fdc222-d218-574d-b1dc-d30a77aa1f76"
 _NEW_ID = "7281b1fb-d40a-5990-aee2-5cf01f08e24b"

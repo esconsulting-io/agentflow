@@ -21,6 +21,7 @@ revision = "0147_normalize_tenant_schema_signatures"
 down_revision = ("0146_index_usage_hardening", "0146_agent_prompt_chips")
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 _PRESERVE_RECENT_TURNS = ("agents", "preserve_recent_turns")
 _CONVERSATION_MARKER_EXPIRES_AT = ("conversation_markers", "expires_at")

@@ -14,6 +14,7 @@ revision = "0204_allow_pending_reflection_part_status"
 down_revision = "0203_collapse_legacy_agent_lab_lane_origin"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 _STATUS_CHECK = (

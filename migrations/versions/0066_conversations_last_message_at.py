@@ -33,6 +33,7 @@ revision = "0066_conversations_last_message_at"
 down_revision = "0065_conversation_source_dedup_index"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 _BACKFILL_SQL = """

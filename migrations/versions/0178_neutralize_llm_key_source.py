@@ -14,6 +14,7 @@ revision = "0178_neutralize_llm_key_source"
 down_revision = "0177_custom_api_integrations"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 _TABLE = "llm_configurations"
 _CONSTRAINT = "check_llm_key_source"

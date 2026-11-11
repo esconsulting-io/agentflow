@@ -75,6 +75,7 @@ revision = "0208_tenant_month_spend_counter"
 down_revision = "0206_repair_retired_prompt_assignments"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

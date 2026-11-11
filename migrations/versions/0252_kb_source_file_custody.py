@@ -16,6 +16,7 @@ revision = "0252_kb_source_file_custody"
 down_revision = "0251_tenant_chat_settings"
 branch_labels = None
 depends_on = None
+backward_compatible = True
 
 
 def upgrade() -> None:

@@ -21,6 +21,7 @@ revision = "0036_kb_enrichment_completed_at"
 down_revision = "0035_conversation_source_id_backfill"
 branch_labels = None
 depends_on = None
+backward_compatible = True
 
 
 def upgrade() -> None:

@@ -12,6 +12,7 @@ revision = "0113_migrate_chat_latest_to_gpt55"
 down_revision = "0112_llm_request_snapshots"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 _INVALID_MODEL = "openai/chat-latest"
 _REPLACEMENT_MODEL = "openai/gpt-5.5"

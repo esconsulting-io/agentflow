@@ -14,6 +14,7 @@ revision = "0274_agent_run_conversation_origin"
 down_revision = "0273_a2mdx_single_data_source"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 _AGENT_CHAT_ORIGIN_TYPE = "agent_chat"

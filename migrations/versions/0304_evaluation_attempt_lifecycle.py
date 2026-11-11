@@ -17,6 +17,7 @@ revision = "0304_evaluation_attempt_lifecycle"
 down_revision = "0303_evaluation_question_sets"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 # --- step: 0251_evaluation_async_attempt_states ---

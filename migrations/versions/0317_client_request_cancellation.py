@@ -8,6 +8,7 @@ revision = "0317_client_request_cancellation"
 down_revision = "0316_child_artifact_drafts"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

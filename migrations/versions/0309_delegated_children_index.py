@@ -14,6 +14,7 @@ revision = "0309_delegated_children_index"
 down_revision = "0308_pending_root_wake_indexes"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 _INDEX_NAME = "idx_batch_jobs_delegated_children"
 _INDEX_DEFINITION = (

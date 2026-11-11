@@ -12,6 +12,7 @@ revision = "0044_byo_llm_policy"
 down_revision = "0043_restore_agent_retrieval_capability"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

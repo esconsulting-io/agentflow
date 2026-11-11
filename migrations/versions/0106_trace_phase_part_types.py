@@ -14,6 +14,7 @@ revision = "0106_trace_phase_part_types"
 down_revision = "0105_repair_goal_foundation_schema"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 _PART_TYPE_CHECK = (

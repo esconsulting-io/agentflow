@@ -13,6 +13,7 @@ revision = "0165_goal_turn_contract"
 down_revision = "0164_conversation_total_cost"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

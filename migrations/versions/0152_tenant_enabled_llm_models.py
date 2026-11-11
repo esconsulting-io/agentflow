@@ -17,6 +17,7 @@ revision = "0152_tenant_enabled_llm_models"
 down_revision = "0151_remove_retired_user_settings"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 # Immutable cutover snapshot. These are the AgentFlow chat models that were

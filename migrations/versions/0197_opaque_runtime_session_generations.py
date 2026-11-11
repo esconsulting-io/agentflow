@@ -15,6 +15,7 @@ revision = "0197_opaque_runtime_session_generations"
 down_revision = "0196_budget_ledger_indexes"
 branch_labels = None
 depends_on = None
+backward_compatible = True
 
 
 def upgrade() -> None:

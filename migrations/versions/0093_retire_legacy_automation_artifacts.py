@@ -18,6 +18,7 @@ revision = "0093_retire_legacy_automation_artifacts"
 down_revision = "0092_assign_artifacts_to_main_agent"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 _LEGACY_AUTOMATION_ARTIFACTS = ("draft_agent_automation", "draft_scheduled_task")
 

@@ -14,6 +14,7 @@ revision = "0024_add_skills_and_artifact_types"
 down_revision = "0023_drop_enable_retrieval"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

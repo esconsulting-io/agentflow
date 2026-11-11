@@ -24,6 +24,7 @@ revision = "0101_execution_metrics_survive_conversation_delete"
 down_revision = "0100_tenant_integrations"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 _FK_LOOKUP = sa.text(

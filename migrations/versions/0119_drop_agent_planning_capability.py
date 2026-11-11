@@ -14,6 +14,7 @@ revision = "0119_drop_agent_planning_capability"
 down_revision = "0116_mention_manifest_display_contract"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

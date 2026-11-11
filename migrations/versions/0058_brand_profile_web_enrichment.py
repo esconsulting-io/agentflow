@@ -13,6 +13,7 @@ revision = "0058_brand_profile_web_enrichment"
 down_revision = "0057_brand_profile_richer_schema"
 branch_labels = None
 depends_on = None
+backward_compatible = True
 
 
 def upgrade() -> None:

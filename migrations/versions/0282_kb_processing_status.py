@@ -11,6 +11,7 @@ revision = "0282_kb_processing_status"
 down_revision = "0281_agent_kb_retrieval_options"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def _status(expression: str) -> str:

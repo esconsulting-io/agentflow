@@ -14,6 +14,7 @@ revision = "0096_latency_indexes"
 down_revision = "0095_mcp_credentials_auth_type"
 branch_labels = None
 depends_on = None
+backward_compatible = True
 
 
 def upgrade() -> None:

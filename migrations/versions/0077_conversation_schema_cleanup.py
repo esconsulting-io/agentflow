@@ -15,6 +15,7 @@ revision = "0077_conversation_schema_cleanup"
 down_revision = "0076_agent_verbosity_defaults"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 _JSONB_OBJECT_DEFAULT = sa.text("'{}'::jsonb")

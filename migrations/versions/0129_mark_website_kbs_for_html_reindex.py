@@ -14,6 +14,7 @@ revision = "0129_mark_website_kbs_for_html_reindex"
 down_revision = "0128_canonical_ui_icon_keys"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

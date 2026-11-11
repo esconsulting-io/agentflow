@@ -13,6 +13,7 @@ revision = "0036_memory_blocks_subject_type_check"
 down_revision = "0035_conversation_source_id_backfill"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

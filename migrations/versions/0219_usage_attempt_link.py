@@ -12,6 +12,7 @@ revision = "0219_usage_attempt_link"
 down_revision = "0218_durable_attempt_evidence"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

@@ -13,6 +13,7 @@ revision = "0322_repair_legacy_evaluation_conversation_access"
 down_revision = "0321_maintenance_runtime_scope_snapshot"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 _EXPERIMENT_ORIGIN_TYPE = "experiment"
 # Existing owner shares move into the API-managed share lifecycle.

@@ -11,6 +11,7 @@ revision = "0148_database_query_telemetry"
 down_revision = "0147_normalize_tenant_schema_signatures"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

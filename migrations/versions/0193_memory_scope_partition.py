@@ -14,6 +14,7 @@ revision = "0193_memory_scope_partition"
 down_revision = "0192a_conversation_scope_indexes"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

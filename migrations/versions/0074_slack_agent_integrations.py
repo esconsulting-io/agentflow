@@ -15,6 +15,7 @@ revision = "0074_slack_agent_integrations"
 down_revision = "0073_add_wiki_pages"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 _ORIGIN_TYPES_WITH_SLACK = (

@@ -14,6 +14,7 @@ revision = "0132_prompt_authority_imports"
 down_revision = "0131_prompt_builder_authoring"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

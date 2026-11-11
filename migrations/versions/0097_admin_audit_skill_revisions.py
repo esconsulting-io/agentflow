@@ -15,6 +15,7 @@ revision = "0097_admin_audit_skill_revisions"
 down_revision = "0096_latency_indexes"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def _assert_prompt_block_downgrade_safe() -> None:

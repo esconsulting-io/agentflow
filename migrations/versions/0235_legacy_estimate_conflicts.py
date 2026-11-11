@@ -14,6 +14,7 @@ revision = "0235_legacy_estimate_conflicts"
 down_revision = "0232_budget_lookup_indexes"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

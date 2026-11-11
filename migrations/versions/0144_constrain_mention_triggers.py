@@ -11,6 +11,7 @@ revision = "0144_constrain_mention_triggers"
 down_revision = "0143_drop_skill_required_any_tools"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 CONSTRAINT_NAME = "check_mention_types_trigger_allowed"
 ALLOWED_TRIGGER_EXPRESSION = "trigger IN ('@', '#', '/')"

@@ -20,6 +20,7 @@ revision = "0275_conversation_scoped_execution_part_ids"
 down_revision = "0274_agent_run_conversation_origin"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 # Must stay byte-for-byte equal to build_execution_part_id.
 _SCOPED_ID_SQL = "'xp_' || left(encode(sha256(convert_to(conversation_id || E'\\n' || call_id, 'UTF8')), 'hex'), 32)"

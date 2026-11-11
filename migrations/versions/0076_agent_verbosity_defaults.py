@@ -12,6 +12,7 @@ revision = "0076_agent_verbosity_defaults"
 down_revision = "0075_sub_agent_history_indexes"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

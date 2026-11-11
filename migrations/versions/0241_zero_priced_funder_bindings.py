@@ -11,6 +11,7 @@ revision = "0241_zero_priced_bindings"
 down_revision = "0240_optional_installation"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

@@ -10,6 +10,7 @@ revision = "0252_historical_exposure_holds"
 down_revision = "0251_tenant_chat_settings"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

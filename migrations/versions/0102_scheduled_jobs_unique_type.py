@@ -18,6 +18,7 @@ revision = "0102_scheduled_jobs_unique_type"
 down_revision = "0101_execution_metrics_survive_conversation_delete"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 # Prior bootstrap races could insert more than one row per (tenant_id, job_type)
 # before the unique constraint existed. De-duplicate first — keeping the oldest

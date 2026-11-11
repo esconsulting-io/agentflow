@@ -14,6 +14,7 @@ revision = "0172_email_html_compatibility_guardrail"
 down_revision = "0171_neutral_agent_prompt_defaults"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 _GUARDRAIL_ID = "670bdf2e-fb1f-5c5c-a0dc-0abdfeeab62d"
 _GUARDRAIL_SLUG = "email_html_compatibility"

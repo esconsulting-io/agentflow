@@ -21,6 +21,7 @@ revision = "0108_memory_archival_embedding"
 down_revision = "0107_openrouter_llm_provider_constraint"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 _EMBEDDING_DIM = 1536
 

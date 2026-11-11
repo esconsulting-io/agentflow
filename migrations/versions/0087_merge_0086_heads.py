@@ -15,6 +15,7 @@ down_revision: str | tuple[str, str] = (
 )
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
+backward_compatible = True
 
 
 def upgrade() -> None:

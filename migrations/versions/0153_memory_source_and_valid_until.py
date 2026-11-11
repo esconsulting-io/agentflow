@@ -14,6 +14,7 @@ revision = "0153_memory_source_and_valid_until"
 down_revision = "0152_tenant_enabled_llm_models"
 branch_labels = None
 depends_on = None
+backward_compatible = True
 
 
 def upgrade() -> None:

@@ -14,6 +14,7 @@ revision = "0253_kb_empty_index_management"
 down_revision = "0252_kb_source_file_custody"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

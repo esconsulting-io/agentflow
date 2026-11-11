@@ -12,6 +12,7 @@ revision = "0071_prompt_config_static_dynamic_split"
 down_revision = "0070_tenant_agent_display_names"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 _CONFIGURABLE_DYNAMIC_BLOCK_IDS = (
     "available_artifacts",

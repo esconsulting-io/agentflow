@@ -33,6 +33,7 @@ revision = "0213_byo_pricing_authorization"
 down_revision = "0212_execution_charges"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 _CHECK_NAME = "ck_llm_configurations_pricing_authorization"
 

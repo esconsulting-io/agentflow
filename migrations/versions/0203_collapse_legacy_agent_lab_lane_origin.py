@@ -13,6 +13,7 @@ revision = "0203_collapse_legacy_agent_lab_lane_origin"
 down_revision = "0202_separate_embedding_model_availability"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 _AGENT_LAB_LANE_ORIGIN_TYPE = "agent_lab_lane"

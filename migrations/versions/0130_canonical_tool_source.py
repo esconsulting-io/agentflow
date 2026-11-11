@@ -12,6 +12,7 @@ revision = "0130_canonical_tool_source"
 down_revision = "0129_mark_website_kbs_for_html_reindex"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 _SOURCE_CHECK = "source IN ('system', 'mcp_server', 'toolkit', 'custom')"
 

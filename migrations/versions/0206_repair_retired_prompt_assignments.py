@@ -15,6 +15,7 @@ revision = "0206_repair_retired_prompt_assignments"
 down_revision = "0205_rename_agent_lab_targets_to_candidates"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 # These legacy CRM block identifiers were removed from both the framework and
 # the Syncly extension before tenant snapshots were repaired. They are not

@@ -12,6 +12,7 @@ revision = "0269_skill_artifact_requirements"
 down_revision = "0268_restore_main_authoring"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

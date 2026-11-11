@@ -8,6 +8,7 @@ revision = "0321_maintenance_runtime_scope_snapshot"
 down_revision = "0320_main_conversation_merge"
 branch_labels = None
 depends_on = None
+backward_compatible = True
 
 
 def upgrade() -> None:

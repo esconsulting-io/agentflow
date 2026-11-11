@@ -21,6 +21,7 @@ revision = "0276_drop_delisted_openrouter_nemotron"
 down_revision = "0275_conversation_scoped_execution_part_ids"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 _DELISTED_MODEL_ID = "openrouter/nvidia/nemotron-3-nano-30b-a3b:free"
 _NON_OPENROUTER_DEFAULTS = (

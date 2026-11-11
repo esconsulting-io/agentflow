@@ -17,6 +17,7 @@ revision = "0002_kb_embedding_dimension"
 down_revision = "0001_baseline_schema"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

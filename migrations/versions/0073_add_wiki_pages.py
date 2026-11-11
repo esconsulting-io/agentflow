@@ -12,6 +12,7 @@ revision = "0073_add_wiki_pages"
 down_revision = "0072_merge_conversation_prompt_heads"
 branch_labels = None
 depends_on = None
+backward_compatible = True
 
 
 def upgrade() -> None:

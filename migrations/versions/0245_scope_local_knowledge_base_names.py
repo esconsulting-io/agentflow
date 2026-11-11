@@ -14,6 +14,7 @@ revision = "0245_scope_local_knowledge_base_names"
 down_revision = "0244_maintenance_claim_scope_partition"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 _SCOPED_NAME_INDEXES = (
     "uq_knowledge_bases_scoped_name",

@@ -12,6 +12,7 @@ revision = "0291_funder_hold_expiry"
 down_revision = "0290_budget_funding_provider"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 _OUTCOMES = """
     (kind = 'settle' AND transition_phase IS NOT NULL AND transition_phase = 'settled'

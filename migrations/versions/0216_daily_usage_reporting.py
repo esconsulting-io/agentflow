@@ -10,6 +10,7 @@ revision = "0216_daily_usage_reporting"
 down_revision = "0215_attempt_price_snapshots"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

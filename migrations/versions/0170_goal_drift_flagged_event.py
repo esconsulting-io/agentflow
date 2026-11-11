@@ -13,6 +13,7 @@ revision = "0170_goal_drift_flagged_event"
 down_revision = "0169_batch_job_claim_fencing"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 GOAL_EVENT_TYPES_WITH_DRIFT = (
     "'created', "

@@ -8,6 +8,7 @@ revision = "0333_teams_thread_origin"
 down_revision = "0332_tenant_default_model"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 _PREVIOUS_TYPES = (
     "user_chat",

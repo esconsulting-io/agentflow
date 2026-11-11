@@ -6,6 +6,7 @@ revision = "0260_prompt_block_owner_scope"
 down_revision = "0259_skill_frontmatter_merge"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

@@ -14,6 +14,7 @@ revision = "0123_agent_tool_assignment_authority"
 down_revision = "0122_merge_goal_execution_heads"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 logger = logging.getLogger("alembic.runtime.migration")
 
 

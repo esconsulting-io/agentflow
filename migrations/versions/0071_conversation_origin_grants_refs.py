@@ -15,6 +15,7 @@ revision = "0071_conversation_origin_grants_refs"
 down_revision = "0070_tenant_agent_display_names"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 _ORIGIN_TYPES = (

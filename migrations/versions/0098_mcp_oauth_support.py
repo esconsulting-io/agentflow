@@ -15,6 +15,7 @@ revision = "0098_mcp_oauth_support"
 down_revision = "0097_admin_audit_skill_revisions"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

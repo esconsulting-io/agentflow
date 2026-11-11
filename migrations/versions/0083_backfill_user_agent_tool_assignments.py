@@ -13,6 +13,7 @@ revision = "0083_backfill_user_agent_tool_assignments"
 down_revision = "0082_agent_subagent_enablement"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

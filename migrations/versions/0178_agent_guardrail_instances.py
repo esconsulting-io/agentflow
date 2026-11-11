@@ -15,6 +15,7 @@ revision = "0178_agent_guardrail_instances"
 down_revision = "0177_custom_api_integrations"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

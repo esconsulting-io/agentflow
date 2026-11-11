@@ -17,6 +17,7 @@ revision = "0091_retire_legacy_model_panel_artifacts"
 down_revision = "0090_merge_0089_heads"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 _LEGACY_ARTIFACT_TYPES = (
     {

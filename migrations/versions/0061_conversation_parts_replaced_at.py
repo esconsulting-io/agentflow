@@ -7,6 +7,7 @@ revision = "0061_conversation_parts_replaced_at"
 down_revision = "0060_retire_snowflake_query_result_artifact"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

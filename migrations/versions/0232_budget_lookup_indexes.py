@@ -6,6 +6,7 @@ revision = "0232_budget_lookup_indexes"
 down_revision = "0231_legacy_attempt_cutoff"
 branch_labels = None
 depends_on = None
+backward_compatible = True
 
 
 def upgrade() -> None:

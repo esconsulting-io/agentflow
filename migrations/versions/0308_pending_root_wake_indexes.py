@@ -14,6 +14,7 @@ revision = "0308_pending_root_wake_indexes"
 down_revision = "0307_evaluation_lab_configurations"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 _INDEXES = {
     "idx_batch_jobs_pending_root_wake": (

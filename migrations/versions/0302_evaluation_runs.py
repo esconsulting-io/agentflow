@@ -17,6 +17,7 @@ revision = "0302_evaluation_runs"
 down_revision = "0301_experiment_origin"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 # --- step: 0242_evaluation_run_matrix ---

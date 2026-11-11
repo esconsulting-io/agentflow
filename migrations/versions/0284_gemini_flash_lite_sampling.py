@@ -7,6 +7,7 @@ revision = "0284_gemini_flash_lite_sampling"
 down_revision = "0283_retire_error_handling_prompt_block"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

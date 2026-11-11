@@ -14,6 +14,7 @@ revision = "0223_maintenance_workload_budget"
 down_revision = "0223_merge_recovery_reconciliation"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 _WORKLOAD_INDEX = "llm_usage_events_named_workload_month_idx"
 _WORKLOAD_INDEX_KEYS = ("tenant_name", "agent_name", "created_at")

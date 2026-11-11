@@ -23,6 +23,7 @@ revision = "0209_remove_max_conversation_messages"
 down_revision = "0208_tenant_month_spend_counter"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

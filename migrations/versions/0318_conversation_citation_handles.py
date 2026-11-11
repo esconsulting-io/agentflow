@@ -20,6 +20,7 @@ revision = "0318_conversation_citation_handles"
 down_revision = "0317_client_request_cancellation"
 branch_labels = None
 depends_on = None
+backward_compatible = True
 
 
 def upgrade() -> None:

@@ -13,6 +13,7 @@ revision = "0188_mcp_auth_method_ownership"
 down_revision = "0187_retire_atscale_demo_artifact"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

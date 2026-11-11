@@ -14,6 +14,7 @@ revision = "0111_goal_continuation_wait_hardening"
 down_revision = "0110_prompt_guardrails"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 GOAL_EVENT_TYPES_WITH_REOPEN_AND_CRITERIA = (
     "'created', "

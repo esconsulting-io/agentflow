@@ -26,6 +26,7 @@ revision = "0001_baseline_schema"
 down_revision = None
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

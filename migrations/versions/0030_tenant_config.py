@@ -33,6 +33,7 @@ revision = "0030_tenant_config"
 down_revision = "0029_llm_usage_events"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 # Fixed id for the singleton row. Every tenant DB has exactly one row, and

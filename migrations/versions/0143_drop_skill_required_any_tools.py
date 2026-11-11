@@ -20,6 +20,7 @@ revision = "0143_drop_skill_required_any_tools"
 down_revision = "0142_migrate_custom_artifact_contract"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

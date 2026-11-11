@@ -12,6 +12,7 @@ revision = "0251_tenant_chat_settings"
 down_revision = "0250_conversation_root_turn_leases"
 branch_labels = None
 depends_on = None
+backward_compatible = True
 
 
 def upgrade() -> None:

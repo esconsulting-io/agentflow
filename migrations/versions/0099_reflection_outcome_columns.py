@@ -20,6 +20,7 @@ revision = "0099_reflection_outcome_columns"
 down_revision = "0098_mcp_oauth_support"
 branch_labels = None
 depends_on = None
+backward_compatible = True
 
 
 def upgrade() -> None:

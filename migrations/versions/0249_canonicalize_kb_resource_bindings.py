@@ -13,6 +13,7 @@ revision = "0249_canonicalize_kb_resource_bindings"
 down_revision = "0248_kb_upload_custody_lease"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 _KB_BINDING = "replace(lower(binding.resource_type), '-', '_') = 'knowledge_base'"
 _RESOLVED_KB_ID = """

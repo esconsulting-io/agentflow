@@ -16,6 +16,7 @@ revision = "0182_move_about_user_into_current_user"
 down_revision = "0181_merge_artifact_mdx_head"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 _ABOUT_USER = "about_user"
 

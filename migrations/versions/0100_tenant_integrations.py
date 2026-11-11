@@ -26,6 +26,7 @@ revision = "0100_tenant_integrations"
 down_revision = "0099_reflection_outcome_columns"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 # The 11 canonical underlying key ids that map onto integrations.

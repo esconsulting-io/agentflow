@@ -8,6 +8,7 @@ revision = "0265_catalog_owner_scope"
 down_revision = "0263_agent_retrieval_mode"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 _TABLES = (("skills", "skill"), ("artifacts", "artifact_type"))
 _OWNER_CHECK = """

@@ -13,6 +13,7 @@ revision = "0205_rename_agent_lab_targets_to_candidates"
 down_revision = "0204_allow_pending_reflection_part_status"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def _assert_upgrade_shape() -> None:

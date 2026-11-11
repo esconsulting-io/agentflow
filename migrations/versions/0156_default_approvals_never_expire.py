@@ -13,6 +13,7 @@ revision = "0156_default_approvals_never_expire"
 down_revision = "0155_generalized_guardrails"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

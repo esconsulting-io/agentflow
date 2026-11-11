@@ -9,6 +9,7 @@ revision = "0236_rejected_admission_usage"
 down_revision = "0235_legacy_estimate_conflicts"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

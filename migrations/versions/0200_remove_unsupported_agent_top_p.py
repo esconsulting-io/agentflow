@@ -14,6 +14,7 @@ revision = "0200_remove_unsupported_agent_top_p"
 down_revision = "0199_retire_budget_capture_fence"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 _UNSUPPORTED_TOP_P_MODELS = (
     "openai/gpt-5.5",

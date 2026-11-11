@@ -6,6 +6,7 @@ revision = "0262_agent_default_turns_25"
 down_revision = "0261_perf_catalog_merge"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

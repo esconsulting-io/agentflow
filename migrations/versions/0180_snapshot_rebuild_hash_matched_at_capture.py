@@ -27,6 +27,7 @@ revision = "0180_snapshot_rebuild_hash_matched_at_capture"
 down_revision = "0179_reflection_config"
 branch_labels = None
 depends_on = None
+backward_compatible = True
 
 
 def upgrade() -> None:

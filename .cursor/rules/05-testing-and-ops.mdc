@@ -298,6 +298,13 @@ scripts/migrate_all_databases.sh
 4. Always review auto-generated migrations
 5. Test both upgrade and downgrade paths locally
 
+### Migration Backward Compatibility
+Every revision declares module-level `backward_compatible = True | False` (enforced by
+`tests/unit/framework/test_alembic_revision_graph.py`). `True` means the previous release's code still works on the
+upgraded schema, so dev-next migrates while that release serves and rolls the new one in without downtime; any pending
+`False` revision keeps the maintenance hold. Ship renames, drops, type changes, and new constraints as expand/contract:
+add + dual-write in one release, remove in a later one. Full rules: `migrations/README.md`.
+
 ### Drift Repair Migrations
 Schema-repair migrations may use idempotent `IF NOT EXISTS` DDL and an intentionally inert downgrade when reversing would drop a column that legitimately exists in correctly migrated databases. `0042_repair_kb_enrichment_completed_at.py` is the current example: it only ensures `knowledge_bases.enrichment_completed_at` exists after drifted stamps.
 

@@ -11,6 +11,7 @@ revision = "0081_merge_0080_heads"
 down_revision = "0080_drop_byo_default_models"
 branch_labels = None
 depends_on = None
+backward_compatible = True
 
 
 def upgrade() -> None:

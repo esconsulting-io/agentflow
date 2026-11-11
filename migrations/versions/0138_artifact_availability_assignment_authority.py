@@ -12,6 +12,7 @@ revision = "0138_artifact_availability_assignment_authority"
 down_revision = "0137_kb_creation_operations"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

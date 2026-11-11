@@ -7,6 +7,7 @@ revision = "0062_rename_target_conversation_messages_to_keep_messages"
 down_revision = "0061_conversation_parts_replaced_at"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

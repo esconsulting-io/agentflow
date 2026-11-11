@@ -11,6 +11,7 @@ revision = "0270_principal_display_profiles"
 down_revision = "0269_conversation_creation_scope"
 branch_labels = None
 depends_on = None
+backward_compatible = True
 
 
 def upgrade() -> None:

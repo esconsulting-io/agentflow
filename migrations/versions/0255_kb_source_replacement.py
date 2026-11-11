@@ -12,6 +12,7 @@ revision = "0255_kb_source_replacement"
 down_revision = "0254_kb_database_icon"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

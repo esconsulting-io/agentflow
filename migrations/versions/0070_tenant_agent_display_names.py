@@ -24,6 +24,7 @@ revision = "0070_tenant_agent_display_names"
 down_revision = "0069_normalize_cp_error_info"
 branch_labels = None
 depends_on = None
+backward_compatible = True
 
 
 def upgrade() -> None:

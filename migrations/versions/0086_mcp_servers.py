@@ -15,6 +15,7 @@ revision = "0086_mcp_servers"
 down_revision = "0085_tenant_llm_model_availability"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

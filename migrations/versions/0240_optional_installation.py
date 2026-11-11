@@ -12,6 +12,7 @@ revision = "0240_optional_installation"
 down_revision = "0239_merge_first_use_api"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def charge_constraint() -> str:

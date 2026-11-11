@@ -12,6 +12,7 @@ revision = "0045_batch_job_idempotency_index"
 down_revision = "0044_byo_llm_policy"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

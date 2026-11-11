@@ -11,6 +11,7 @@ revision = "0327_skill_guardrail_available"
 down_revision = "0326_slack_workspace_access"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

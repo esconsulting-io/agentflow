@@ -36,6 +36,7 @@ revision = "0112_llm_request_snapshots"
 down_revision = "0111_goal_continuation_wait_hardening"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

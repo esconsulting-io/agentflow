@@ -13,6 +13,7 @@ revision = "0151_remove_retired_user_settings"
 down_revision = "0150_merge_prompt_chip_icon_heads"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

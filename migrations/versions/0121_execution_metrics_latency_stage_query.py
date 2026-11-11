@@ -14,6 +14,7 @@ revision = "0121_execution_metrics_latency_stage_query"
 down_revision = "0120_split_history_replay_versions"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

@@ -25,6 +25,7 @@ revision = "0222_maintenance_claim_reconciliation"
 down_revision = "0221_merge_recovery_maintenance"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 _ATTEMPT_CALL_INDEX = "provider_attempt_transitions_call_id_idx"
 

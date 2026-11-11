@@ -10,6 +10,7 @@ revision = "0146_backfill_artifact_review_markers"
 down_revision = "0145_knowledge_base_availability"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 _MARKER_PREFIX = "cm_needs_review_backfill_"
 

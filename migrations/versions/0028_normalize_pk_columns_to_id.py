@@ -42,6 +42,7 @@ revision = "0028_normalize_pk_columns_to_id"
 down_revision = "0027_persistence_outbox"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 # ``(table, old_pk_column)``. ``new_pk_column`` is always ``id``.

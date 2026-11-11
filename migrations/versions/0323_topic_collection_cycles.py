@@ -6,6 +6,7 @@ revision = "0323_topic_collection_cycles"
 down_revision = "0322_repair_legacy_evaluation_conversation_access"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

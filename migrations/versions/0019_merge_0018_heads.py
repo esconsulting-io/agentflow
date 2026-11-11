@@ -9,6 +9,7 @@ revision = "0019_merge_0018_heads"
 down_revision = ("0018_kb_documents_uploaded_by", "0018_prompt_configs")
 branch_labels = None
 depends_on = None
+backward_compatible = True
 
 
 def upgrade() -> None:

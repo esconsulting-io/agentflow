@@ -12,6 +12,7 @@ revision = "0120_split_history_replay_versions"
 down_revision = "0119_drop_agent_planning_capability"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

@@ -18,7 +18,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-from threading import Lock
+from threading import Event, Lock
 
 from dotenv import load_dotenv
 
@@ -179,11 +179,22 @@ def run_all_tenant_migrations(
     # Tenant databases are isolated, but they share the same PostgreSQL server.
     # Limit concurrency to reduce wall time without opening one migration
     # connection per tenant at once.
+    # Each worker starts the next tenant as soon as its previous one finishes. A runner exception
+    # (not a failed migration) stops tenants that have not started yet and propagates.
+    runner_raised = Event()
+
+    def run_unless_stopped(tenant: str) -> bool | None:
+        if runner_raised.is_set():
+            return None
+        try:
+            return run_tenant(tenant)
+        except BaseException:
+            runner_raised.set()
+            raise
+
     with ThreadPoolExecutor(max_workers=min(MAX_PARALLEL_TENANT_MIGRATIONS, len(tenants))) as executor:
-        for offset in range(0, len(tenants), MAX_PARALLEL_TENANT_MIGRATIONS):
-            batch = tenants[offset : offset + MAX_PARALLEL_TENANT_MIGRATIONS]
-            for tenant, success in zip(batch, executor.map(run_tenant, batch), strict=True):
-                (succeeded if success else failed).append(tenant)
+        for tenant, success in zip(tenants, executor.map(run_unless_stopped, tenants), strict=True):
+            (succeeded if success else failed).append(tenant)
 
     return succeeded, failed
 

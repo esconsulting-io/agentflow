@@ -12,6 +12,7 @@ revision = "0067_mention_types"
 down_revision = "0066_conversations_last_message_at"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

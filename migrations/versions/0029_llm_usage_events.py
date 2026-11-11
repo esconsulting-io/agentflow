@@ -36,6 +36,7 @@ revision = "0029_llm_usage_events"
 down_revision = "0028_normalize_pk_columns_to_id"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

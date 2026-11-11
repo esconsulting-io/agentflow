@@ -11,6 +11,7 @@ revision = "0225_funder_ledger_cutover"
 down_revision = "0224_funder_policy_changes"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

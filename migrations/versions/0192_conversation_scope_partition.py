@@ -18,6 +18,7 @@ revision = "0192_conversation_scope_partition"
 down_revision = "0191_mcp_projection_refresh"
 branch_labels = None
 depends_on = None
+backward_compatible = True
 
 
 def upgrade() -> None:

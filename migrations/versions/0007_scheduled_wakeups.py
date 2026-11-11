@@ -12,6 +12,7 @@ revision = "0007_scheduled_wakeups"
 down_revision = "0006_agents_name_ci_unique"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

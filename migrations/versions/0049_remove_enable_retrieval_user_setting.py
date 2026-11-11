@@ -14,6 +14,7 @@ revision = "0049_remove_enable_retrieval_user_setting"
 down_revision = "0048_drop_agent_enable_retrieval"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

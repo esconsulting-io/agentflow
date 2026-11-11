@@ -24,6 +24,7 @@ revision = "0027_persistence_outbox"
 down_revision = "0026_kb_embedding_dim_column"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

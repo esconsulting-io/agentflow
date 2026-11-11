@@ -15,6 +15,7 @@ revision = "0194_managed_wiki_pages"
 down_revision = "0193a_memory_scope_index"
 branch_labels = None
 depends_on = None
+backward_compatible = True
 
 
 def upgrade() -> None:

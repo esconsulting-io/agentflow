@@ -11,6 +11,7 @@ revision = "0169_batch_job_claim_fencing"
 down_revision = "0168_merge_guardrail_and_scheduled_wakeup_heads"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

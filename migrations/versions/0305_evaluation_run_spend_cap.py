@@ -16,6 +16,7 @@ revision = "0305_evaluation_run_spend_cap"
 down_revision = "0304_evaluation_attempt_lifecycle"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 # --- step: 0258_evaluation_run_spend_cap ---

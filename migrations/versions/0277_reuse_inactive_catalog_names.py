@@ -12,6 +12,7 @@ revision = "0277_reuse_inactive_catalog_names"
 down_revision = "0276_drop_delisted_openrouter_nemotron"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

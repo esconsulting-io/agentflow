@@ -14,6 +14,8 @@ revision = ${repr(up_revision)}
 down_revision = ${repr(down_revision)}
 branch_labels = ${repr(branch_labels)}
 depends_on = ${repr(depends_on)}
+# True only for expand-only changes the previous release's code tolerates; see migrations/README.md.
+backward_compatible = None
 
 
 def upgrade() -> None:

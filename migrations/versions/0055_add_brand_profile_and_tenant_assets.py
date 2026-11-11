@@ -30,6 +30,7 @@ revision = "0055_add_brand_profile_and_tenant_assets"
 down_revision = "0054_skill_tags"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 # Fixed id for the brand_profile singleton row. Seeded once and hardcoded so

@@ -9,6 +9,7 @@ revision = "0104_agent_lab_origin_types"
 down_revision = "0103_clear_mainagent_system_prompt_override"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 _ORIGIN_TYPES_WITH_AGENT_LAB = (

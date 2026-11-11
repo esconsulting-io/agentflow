@@ -17,6 +17,7 @@ revision = "0307_evaluation_lab_configurations"
 down_revision = "0306_evaluation_judges"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 # --- step: 0268_evaluation_scenario_metadata ---

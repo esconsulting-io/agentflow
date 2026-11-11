@@ -7,6 +7,7 @@ revision = "0332_tenant_default_model"
 down_revision = "0331_agent_available"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 _PREVIOUS_AGENT_LLM_CONFIG_DEFAULT = (
     '{"model": "openai/gpt-5.4", "temperature": 1.0, "max_tokens": 16384, '

@@ -13,6 +13,7 @@ revision = "0015_system_context_part_type"
 down_revision = "0014_scheduled_jobs"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

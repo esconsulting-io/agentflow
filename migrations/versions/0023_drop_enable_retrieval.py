@@ -12,6 +12,7 @@ revision = "0023_drop_enable_retrieval"
 down_revision = "0022_add_agent_artifacts"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

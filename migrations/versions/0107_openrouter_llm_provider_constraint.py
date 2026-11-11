@@ -14,6 +14,7 @@ revision = "0107_openrouter_llm_provider_constraint"
 down_revision = "0106_trace_phase_part_types"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 _NEW_PROVIDER_CHECK = "provider IN ('openai', 'anthropic', 'google', 'xai', 'bedrock', 'openrouter')"
 _OLD_PROVIDER_CHECK = "provider IN ('openai', 'anthropic', 'google', 'xai')"

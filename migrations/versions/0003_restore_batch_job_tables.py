@@ -12,6 +12,7 @@ revision = "0003_restore_batch_job_tables"
 down_revision = "0002_kb_embedding_dimension"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

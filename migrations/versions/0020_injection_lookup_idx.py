@@ -27,6 +27,7 @@ revision = "0020_injection_lookup_idx"
 down_revision = "0019_merge_0018_heads"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

@@ -12,6 +12,7 @@ revision = "0162_retire_chat_model_deny_list"
 down_revision = "0161_add_agentflow_helper_models"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

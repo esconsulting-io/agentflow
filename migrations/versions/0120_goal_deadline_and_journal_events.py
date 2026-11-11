@@ -14,6 +14,7 @@ revision = "0120_goal_deadline_and_journal_events"
 down_revision = "0119_drop_agent_planning_capability"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 GOAL_EVENT_TYPES_WITH_JOURNAL = (
     "'created', "

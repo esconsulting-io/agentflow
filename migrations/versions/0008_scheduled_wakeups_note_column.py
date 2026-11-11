@@ -12,6 +12,7 @@ revision = "0008_sched_wakeup_note"
 down_revision = "0007_scheduled_wakeups"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

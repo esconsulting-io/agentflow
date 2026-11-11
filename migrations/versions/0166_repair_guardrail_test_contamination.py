@@ -13,6 +13,7 @@ revision = "0166_repair_guardrail_test_contamination"
 down_revision = "0165_goal_turn_contract"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 _TEST_WRITER = "guardrail-settings-integration-test"
 _TEST_POLICY = "Flag secrets and confidential identifiers."

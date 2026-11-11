@@ -13,6 +13,7 @@ revision = "0301_experiment_origin"
 down_revision = "0300_agent_lab_candidate_response_contract"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 _EXPERIMENT_ORIGIN_TYPE = "experiment"

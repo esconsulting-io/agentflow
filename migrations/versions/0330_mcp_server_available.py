@@ -7,6 +7,7 @@ revision = "0330_mcp_server_available"
 down_revision = "0329_tool_available"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

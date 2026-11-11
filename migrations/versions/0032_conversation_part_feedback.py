@@ -12,6 +12,7 @@ revision = "0032_conversation_part_feedback"
 down_revision = "0031_drop_dead_resource_config"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

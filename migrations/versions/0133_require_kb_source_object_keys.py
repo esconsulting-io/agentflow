@@ -13,6 +13,7 @@ revision = "0133_require_kb_source_object_keys"
 down_revision = "0132_prompt_authority_imports"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 CONSTRAINT_NAME = "ck_kb_documents_source_object_key"
 

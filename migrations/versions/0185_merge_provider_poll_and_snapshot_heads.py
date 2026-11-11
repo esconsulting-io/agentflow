@@ -10,6 +10,7 @@ revision = "0185_merge_provider_poll_and_snapshot_heads"
 down_revision = ("0183_provider_batch_poll_fencing", "0184_llm_snapshot_history_scope")
 branch_labels = None
 depends_on = None
+backward_compatible = True
 
 
 def upgrade() -> None:

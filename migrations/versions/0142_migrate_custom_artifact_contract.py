@@ -11,6 +11,7 @@ revision = "0142_migrate_custom_artifact_contract"
 down_revision = "0141_merge_custom_artifact_guardrails_heads"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

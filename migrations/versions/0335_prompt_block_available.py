@@ -9,6 +9,7 @@ revision = "0335_prompt_block_available"
 down_revision = "0334_teams_thread_indexes"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def _rename_previous_key(old: str, new: str) -> None:

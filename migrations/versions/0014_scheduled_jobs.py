@@ -13,6 +13,7 @@ revision = "0014_scheduled_jobs"
 down_revision = "0013_cached_results_ttl"
 branch_labels = None
 depends_on = None
+backward_compatible = True
 
 
 def upgrade() -> None:

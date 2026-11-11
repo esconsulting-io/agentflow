@@ -13,6 +13,7 @@ revision = "0103_clear_mainagent_system_prompt_override"
 down_revision = "0102_scheduled_jobs_unique_type"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 logger = logging.getLogger("alembic.runtime.migration")
 
 

@@ -17,6 +17,7 @@ revision = "0012_embedding_1536"
 down_revision = "0011_cached_results"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

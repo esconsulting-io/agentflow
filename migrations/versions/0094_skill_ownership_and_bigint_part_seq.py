@@ -14,6 +14,7 @@ revision = "0094_skill_ownership_and_bigint_part_seq"
 down_revision = "0093_retire_legacy_automation_artifacts"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

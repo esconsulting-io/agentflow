@@ -14,6 +14,7 @@ revision = "0041_user_budget_config"
 down_revision = "0040_conversation_runs_markers"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

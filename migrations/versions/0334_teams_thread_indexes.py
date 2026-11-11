@@ -7,6 +7,7 @@ revision = "0334_teams_thread_indexes"
 down_revision = "0333_teams_thread_origin"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

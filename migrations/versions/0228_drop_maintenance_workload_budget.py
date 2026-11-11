@@ -14,6 +14,7 @@ revision = "0228_drop_maintenance_workload_budget"
 down_revision = "0224_scoped_knowledge_base_ownership"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 _WORKLOAD_INDEX = "llm_usage_events_named_workload_month_idx"
 _BUDGET_CONSTRAINT = "tenant_config_maintenance_budget_check"

@@ -8,6 +8,7 @@ revision = "0239_merge_first_use_api"
 down_revision = ("0238_funder_first_use_barrier", "0238_custom_api_auth_probes")
 branch_labels = None
 depends_on = None
+backward_compatible = True
 
 
 def upgrade() -> None:

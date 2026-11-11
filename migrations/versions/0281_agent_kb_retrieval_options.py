@@ -12,6 +12,7 @@ revision = "0281_agent_kb_retrieval_options"
 down_revision = "0280_wiki_page_versions"
 branch_labels = None
 depends_on = None
+backward_compatible = True
 
 
 def upgrade() -> None:

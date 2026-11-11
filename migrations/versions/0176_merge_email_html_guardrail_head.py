@@ -10,6 +10,7 @@ revision = "0176_merge_email_html_guardrail_head"
 down_revision = ("0175_rename_artifact_authoring_skill", "0172_email_html_compatibility_guardrail")
 branch_labels = None
 depends_on = None
+backward_compatible = True
 
 
 def upgrade() -> None:

@@ -13,6 +13,7 @@ revision = "0187_retire_atscale_demo_artifact"
 down_revision = "0186_merge_guardrail_and_snapshot_heads"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 _ARTIFACT_ID = "720f7f0c-7f8e-529a-88b2-74654fa25deb"
 _ARTIFACT_NAME = "atscale_cube_overview"

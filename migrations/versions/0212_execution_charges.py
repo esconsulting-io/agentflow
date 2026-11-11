@@ -40,6 +40,7 @@ revision = "0212_execution_charges"
 down_revision = "0211_exact_provider_cost_precision"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 _COLUMNS = (
     sa.Column("accounting_contract_version", sa.SmallInteger(), nullable=True),

@@ -23,6 +23,7 @@ revision = "0092_assign_artifacts_to_main_agent"
 down_revision = "0091_retire_legacy_model_panel_artifacts"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 _SPECIALIST_ARTIFACT_ASSIGNMENTS = {
     "EmailsAgent": ("draft_email",),

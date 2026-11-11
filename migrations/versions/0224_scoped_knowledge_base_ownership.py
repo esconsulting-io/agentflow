@@ -17,6 +17,7 @@ revision = "0224_scoped_knowledge_base_ownership"
 down_revision = "0227_funder_recovery_role"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 _KB_OWNER_INDEX = "idx_knowledge_bases_owner_scope"
 _OPERATION_OWNER_INDEX = "idx_kb_creation_operations_owner_scope_feed"

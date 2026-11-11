@@ -17,6 +17,7 @@ revision = "0306_evaluation_judges"
 down_revision = "0305_evaluation_run_spend_cap"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 # --- step: 0260_evaluation_candidate_reasoning_identity ---

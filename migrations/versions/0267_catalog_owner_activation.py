@@ -8,6 +8,7 @@ revision = "0267_catalog_owner_activation"
 down_revision = "0265_catalog_owner_scope"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

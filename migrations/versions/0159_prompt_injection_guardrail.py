@@ -14,6 +14,7 @@ revision = "0159_prompt_injection_guardrail"
 down_revision = "0158_guardrail_assignment_owns_runtime"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 _GUARDRAIL_ID = "4916abcc-7e30-53c5-8208-1d2e9d891346"
 _GUARDRAIL_SLUG = "prompt_injection_detection"

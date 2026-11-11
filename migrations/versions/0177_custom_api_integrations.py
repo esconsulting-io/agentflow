@@ -15,6 +15,7 @@ revision = "0177_custom_api_integrations"
 down_revision = "0176_merge_email_html_guardrail_head"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

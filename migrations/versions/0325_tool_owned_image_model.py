@@ -11,6 +11,7 @@ revision = "0325_tool_owned_image_model"
 down_revision = "0324_skill_required_skills"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

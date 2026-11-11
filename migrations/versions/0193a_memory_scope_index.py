@@ -14,6 +14,7 @@ revision = "0193a_memory_scope_index"
 down_revision = "0193_memory_scope_partition"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 _INDEX_NAME = "idx_memories_owner_partition_kind"
 

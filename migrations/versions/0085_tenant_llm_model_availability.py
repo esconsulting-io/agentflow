@@ -14,6 +14,7 @@ revision = "0085_tenant_llm_model_availability"
 down_revision = "0084_agent_system_flag"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

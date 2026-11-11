@@ -14,6 +14,7 @@ revision = "0105_repair_goal_foundation_schema"
 down_revision = "0104_goals_foundation"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 GOAL_RUN_STATUSES = "'in_progress', 'waiting', 'blocked', 'paused', 'completed', 'cancelled'"

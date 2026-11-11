@@ -23,6 +23,7 @@ revision = "0242_memory_embedding_provenance"
 down_revision = "0241_zero_priced_bindings"
 branch_labels = None
 depends_on = None
+backward_compatible = True
 
 
 def upgrade() -> None:

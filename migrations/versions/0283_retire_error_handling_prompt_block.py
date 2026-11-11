@@ -14,6 +14,7 @@ revision = "0283_retire_error_handling_prompt_block"
 down_revision = "0282_kb_processing_status"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 # The framework error_handling block was folded into execution_protocol and its
 # registration removed. Agent-owned rows with this name are framework snapshots

@@ -19,6 +19,7 @@ revision = "0171_neutral_agent_prompt_defaults"
 down_revision = "0170_goal_drift_flagged_event"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 # Exact discovery-body + persisted-runtime tuples from each distinct version
 # reachable from origin/main. Commit prefixes make the allowlist auditable;

@@ -13,6 +13,7 @@ revision = "0018_prompt_configs"
 down_revision = "0017_add_memory_blocks"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

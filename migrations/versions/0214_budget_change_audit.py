@@ -14,6 +14,7 @@ revision = "0214_budget_change_audit"
 down_revision = "0213_byo_pricing_authorization"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

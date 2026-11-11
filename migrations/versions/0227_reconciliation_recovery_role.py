@@ -6,6 +6,7 @@ revision = "0227_funder_recovery_role"
 down_revision = "0226_merge_chat_maintenance"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 
 def upgrade() -> None:

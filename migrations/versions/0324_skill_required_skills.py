@@ -17,6 +17,7 @@ revision = "0324_skill_required_skills"
 down_revision = "0323_topic_collection_cycles"
 branch_labels = None
 depends_on = None
+backward_compatible = False
 
 # Mirrors framework.skills.validation: SKILL_NAME_PATTERN, MAX_SKILL_NAME_LENGTH, MAX_REQUIRED_SKILLS_PER_SKILL.
 # Postgres does not order AND operands, so the array-type check is a CASE branch of its own: the array
