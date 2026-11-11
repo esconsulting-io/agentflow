@@ -37,6 +37,7 @@ from framework.services.execution_contract import (
     TERMINAL_OUTCOME_APPROVAL_TIMEOUT,
 )
 from framework.slack.identity import slack_bot_identity
+from framework.teams.identity import teams_bot_identity
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 
@@ -70,7 +71,7 @@ class _FakeMetricSession:
     async def execute(self, _statement: sa.TextClause, params: dict[str, object]) -> _FakeMetricRows:
         name = (
             "bot_profiles"
-            if "bot_ids" in params
+            if "slack_ids" in params and "teams_ids" in params
             else "profiles"
             if "ids" in params
             else str(params.get("name", "blocked"))
@@ -490,13 +491,19 @@ async def test_usage_metrics_enriches_principals_within_checkout_budget(monkeypa
     db = _FakeMetricDb()
     bot_id = uuid.UUID("ec1a40e7-fef3-4c5f-88ef-a83bfbcda646")
     bot_principal = slack_bot_identity("tenant", bot_id).user_id
+    teams_id = uuid.UUID("ec1a40e7-fef3-4c5f-88ef-a83bfbcda647")
+    teams_principal = teams_bot_identity("tenant", teams_id).user_id
     human_principal = canonical_test_user_id("report-owner")
     db.payloads["usage_by_user"] = [
         defaultdict(int, user_id=human_principal, principal_type="human", requests=2),
         defaultdict(int, user_id=bot_principal, principal_type="service", requests=3),
+        defaultdict(int, user_id=teams_principal, principal_type="service", requests=4),
         defaultdict(int, user_id="ordinary-service", principal_type="service", requests=1),
     ]
-    db.payloads["bot_profiles"] = [{"id": bot_id, "name": "Alec"}]
+    db.payloads["bot_profiles"] = [
+        {"id": bot_id, "name": "Alec", "transport": "slack"},
+        {"id": teams_id, "name": "Pic", "transport": "teams"},
+    ]
     monkeypatch.setattr(usage_endpoint, "sessions_are_admission_leases", lambda _db: True)
     app = _metric_http_app(monkeypatch, db)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -507,6 +514,9 @@ async def test_usage_metrics_enriches_principals_within_checkout_budget(monkeypa
     assert rows[bot_principal]["requests"] == 3
     assert rows[bot_principal]["principal"]["display_name"] == "Alec"
     assert rows[bot_principal]["principal"]["kind"] == "service"
+    assert rows[teams_principal]["requests"] == 4
+    assert rows[teams_principal]["principal"]["display_name"] == "Pic (Teams bot)"
+    assert rows[teams_principal]["principal"]["kind"] == "service"
     assert rows[human_principal]["requests"] == 2
     assert rows["ordinary-service"]["requests"] == 1
     assert rows["ordinary-service"]["principal"]["kind"] == "unknown"
