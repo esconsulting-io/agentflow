@@ -15,6 +15,7 @@ import io
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
+import html5lib
 from openpyxl import load_workbook
 import pytest
 
@@ -26,6 +27,32 @@ from framework.tools.runtime_context import build_tool_runtime_context
 from tools.attachments import save_as_file as save_as_file_module
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+
+_STATIC_CANVAS_CSP = (
+    "default-src 'none'; base-uri 'none'; object-src 'none'; frame-src about:; form-action 'none'; "
+    "style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com data:; "
+    "script-src 'none'; img-src data: blob:; media-src data: blob:; connect-src 'none'"
+)
+_SCRIPTED_CANVAS_CSP = _STATIC_CANVAS_CSP.replace("script-src 'none'", "script-src 'unsafe-inline'")
+_MAGAZINE_CSP = (
+    "default-src 'none'; base-uri 'none'; object-src 'none'; frame-src about:; form-action 'none'; "
+    "style-src 'unsafe-inline' https:; font-src https: data:; script-src 'unsafe-inline'; img-src data: blob: https:; "
+    "media-src data: blob:; connect-src 'none'"
+)
+
+
+def _assert_sandboxed_export(exported: bytes, *, html: str, csp: str, sandbox: str) -> None:
+    """The exported file renders ``html`` only inside a CSP-bound sandboxed child frame."""
+    document = exported.decode("utf-8")
+    meta = f'<meta http-equiv="Content-Security-Policy" content="{csp}">'
+    assert document.startswith(f"<!doctype html><html><head>{meta}")
+    tree = html5lib.parse(document, namespaceHTMLElements=False)
+    frames = tree.findall(".//iframe")
+    assert len(frames) == 1
+    assert frames[0].get("sandbox") == sandbox
+    assert frames[0].get("srcdoc") == f"<!doctype html><html><head>{meta}{html}"
+    assert html not in document
+    assert tree.find(".//body").text in (None, "")
 
 
 # ----- in-memory S3 / DB doubles ----------------------------------------------
@@ -326,14 +353,14 @@ async def test_magazine_html_round_trip(
     assert result["content_type"] == "text/html"
 
     fetched = await ingestion_module.fetch_attachment_bytes(result["file_id"], tenant="tenant-a")
-    assert fetched == html.encode("utf-8")
+    _assert_sandboxed_export(fetched, html=html, csp=_MAGAZINE_CSP, sandbox="allow-scripts")
 
 
 @pytest.mark.parametrize(
-    ("artifact_type", "title", "expected_source"),
+    ("artifact_type", "title", "expected_source", "csp", "sandbox"),
     [
-        ("html_canvas", "Renewal Snapshot", "html_canvas_html"),
-        ("motion_html_canvas", "Motion Brief", "motion_html_canvas_html"),
+        ("html_canvas", "Renewal Snapshot", "html_canvas_html", _STATIC_CANVAS_CSP, ""),
+        ("motion_html_canvas", "Motion Brief", "motion_html_canvas_html", _SCRIPTED_CANVAS_CSP, "allow-scripts"),
     ],
 )
 async def test_html_canvas_artifacts_round_trip(
@@ -342,6 +369,8 @@ async def test_html_canvas_artifacts_round_trip(
     artifact_type: str,
     title: str,
     expected_source: str,
+    csp: str,
+    sandbox: str,
 ) -> None:
     _patch_tool_context(monkeypatch)
     html = "<!DOCTYPE html><html><body>Canvas</body></html>"
@@ -357,7 +386,7 @@ async def test_html_canvas_artifacts_round_trip(
     assert result["content_type"] == "text/html"
 
     fetched = await ingestion_module.fetch_attachment_bytes(result["file_id"], tenant="tenant-a")
-    assert fetched == html.encode("utf-8")
+    _assert_sandboxed_export(fetched, html=html, csp=csp, sandbox=sandbox)
 
     _s3, db = memory_attachments
     assert db.rows[result["file_id"]].metadata["source"] == expected_source
@@ -923,7 +952,9 @@ async def test_materialize_artifact_attachment_magazine_round_trip(
 
     assert result["name"] == "Auto-Magazine.html"
     assert result["content_type"] == "text/html"
-    assert result["size"] == len(html.encode("utf-8"))
+    fetched = await ingestion_module.fetch_attachment_bytes(result["file_id"], tenant="tenant-a")
+    assert result["size"] == len(fetched)
+    _assert_sandboxed_export(fetched, html=html, csp=_MAGAZINE_CSP, sandbox="allow-scripts")
 
     _s3, db = memory_attachments
     assert db.rows[result["file_id"]].metadata["source"] == "magazine_html"

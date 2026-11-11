@@ -27,6 +27,7 @@ from framework.artifacts.attachment_formats import (
     exportable_artifact_types,
 )
 from framework.artifacts.defaults import get_artifact_default
+from framework.artifacts.html_sandbox_document import EXPORT_SANDBOX_POLICIES, HtmlSandboxPolicy, build_sandboxed_html
 from framework.attachments import get_attachment_metadata, ingest_bytes
 from framework.context.tool_context import get_agent_id, get_tenant_id
 from framework.decorators import tool
@@ -391,7 +392,9 @@ async def _build_from_artifact(
             except ValueError as exc:
                 raise ToolError(str(exc), tool_name=_TOOL_NAME, is_retryable=False) from exc
             content = {**content, "html": html}
-        bytes_, name, ctype = _build_html_artifact(content, fallback_title=_fallback_title(artifact_type))
+        bytes_, name, ctype = _build_html_artifact(
+            content, fallback_title=_fallback_title(artifact_type), policy=EXPORT_SANDBOX_POLICIES[artifact_type]
+        )
     elif artifact_type in {"records_table", "warehouse_query_result"}:
         bytes_, name, ctype = await asyncio.to_thread(
             _build_query_result,
@@ -475,13 +478,16 @@ def _report_content(content: dict[str, Any]) -> tuple[str, str]:
     return title, markdown_text
 
 
-def _build_html_artifact(content: dict[str, Any], *, fallback_title: str) -> tuple[bytes, str, str]:
+def _build_html_artifact(
+    content: dict[str, Any], *, fallback_title: str, policy: HtmlSandboxPolicy
+) -> tuple[bytes, str, str]:
+    """Materialize an HTML artifact as a standalone file that keeps the chat renderer's sandbox."""
     html = content.get("html")
     if not isinstance(html, str) or not html.strip():
         raise ToolError(f"{fallback_title} artifact has no html to materialize.", tool_name=_TOOL_NAME)
 
     title = _clean_title(content.get("title"), fallback_title)
-    return html.encode("utf-8"), f"{_slugify(title)}.html", _HTML_CONTENT_TYPE
+    return build_sandboxed_html(html, policy).encode("utf-8"), f"{_slugify(title)}.html", _HTML_CONTENT_TYPE
 
 
 def _build_query_result(data: dict[str, Any], fmt: str, *, fallback_title: str) -> tuple[bytes, str, str]:
