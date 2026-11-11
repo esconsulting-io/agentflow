@@ -39,17 +39,16 @@ class AttemptFundingEvidence(BaseModel):
     def _validate_charged_principal(self) -> "AttemptFundingEvidence":
         if self.context is None or self.context.charged_principal_id is None:
             return self
-        from framework.budget.principals import is_slack_bot_principal
+        from framework.budget.principals import is_chat_bot_principal
         from framework.identity.principal import parse_canonical_principal_id
 
         charged = parse_canonical_principal_id(self.context.charged_principal_id)
         if (
-            not is_slack_bot_principal(charged.user_id)
-            or charged.issuer != f"agentflow://slack-bots/{self.tenant_id}"
+            not is_chat_bot_principal(charged.user_id, tenant_id=self.tenant_id)
             or charged.user_id != self.user_id
             or self.principal_type != "service"
         ):
-            raise ValueError("Charged Slack bot identity does not match captured tenant funding")
+            raise ValueError("Charged chat bot identity does not match captured tenant funding")
         return self
 
     def attribute(self, event: LlmUsageOutboxPayload) -> LlmUsageOutboxPayload:

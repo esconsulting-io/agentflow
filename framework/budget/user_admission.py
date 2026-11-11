@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from framework.billing.attempt_funding import AttemptFundingEvidence
 from framework.budget.funder_authority import AuthorityUnavailable
 from framework.budget.policy_store import ActiveBudgetPolicy, get_active_budget_policy_in_session
-from framework.budget.principals import has_individual_budget, is_slack_bot_principal
+from framework.budget.principals import has_individual_budget, is_chat_bot_principal
 
 
 async def lock_user_policy_in_session(session: AsyncSession, *, funding: AttemptFundingEvidence) -> None:
@@ -40,7 +40,7 @@ async def user_caps_in_session(
     session: AsyncSession, *, policy: ActiveBudgetPolicy, user_ids: Sequence[str]
 ) -> dict[str, Decimal | None]:
     """The exact policy/default/override resolution shared by admission and diagnostics."""
-    bot_ids = {user_id for user_id in user_ids if is_slack_bot_principal(user_id)}
+    bot_ids = {user_id for user_id in user_ids if is_chat_bot_principal(user_id)}
     if not policy.document.user_budget_enabled and not bot_ids:
         return dict.fromkeys(user_ids)
     rows = (

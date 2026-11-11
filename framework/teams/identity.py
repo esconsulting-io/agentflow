@@ -1,11 +1,13 @@
 """Resolve the signed-in user's verified email when an access token omits it."""
 
 from urllib.parse import urlsplit
+from uuid import UUID
 
 from fastapi import HTTPException
 import httpx
 
-from framework.identity.principal import AuthenticatedPrincipal
+from framework.budget.principals import TEAMS_BOT_PROVIDER
+from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef
 
 
 async def current_user_email(principal: AuthenticatedPrincipal, bearer: str | None) -> str:
@@ -44,3 +46,21 @@ async def current_user_email(principal: AuthenticatedPrincipal, bearer: str | No
     ):
         raise HTTPException(409, "Your identity provider did not return a matching verified email.")
     return profile["email"]
+
+
+def teams_bot_identity(tenant_id: str, bot_id: UUID) -> PrincipalRef:
+    return PrincipalRef(
+        provider=TEAMS_BOT_PROVIDER,
+        issuer=f"agentflow://teams-bots/{tenant_id}",
+        subject=str(bot_id),
+        kind="service",
+    )
+
+
+def teams_member_identity(tenant_id: UUID, member_id: UUID) -> PrincipalRef:
+    return PrincipalRef(
+        provider="teams",
+        issuer=f"https://login.microsoftonline.com/{tenant_id}",
+        subject=str(member_id),
+        kind="human",
+    )

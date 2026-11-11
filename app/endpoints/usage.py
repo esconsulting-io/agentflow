@@ -74,7 +74,7 @@ from config.settings import (
 from framework.billing.scoped_usage_metrics import scope_usage_metrics_queries
 from framework.billing.usage_rows import USAGE_ROWS_CTE as _USAGE_ROWS_CTE
 from framework.budget.policy_store import BudgetPolicyNotProvisionedError, get_active_budget_policy_in_session
-from framework.budget.principals import has_individual_budget, is_slack_bot_principal
+from framework.budget.principals import has_individual_budget, is_chat_bot_principal
 from framework.budget.providers import tenant_budget_context
 from framework.budget.user_admission import user_caps_in_session
 from framework.database import DatabaseInterface
@@ -93,7 +93,8 @@ from framework.services.execution_contract import (
 )
 from framework.services.tenant_config_service import get_tenant_monthly_cap
 from framework.services.user_budget_service import list_user_monthly_budgets
-from framework.slack.identity import slack_bot_identity
+from framework.slack.identity import SLACK_BOT_PROVIDER, slack_bot_identity
+from framework.teams.identity import teams_bot_identity
 
 logger = get_logger()
 
@@ -395,7 +396,7 @@ def _user_budget_lookup_id(user_id: str | None) -> str | None:
     return user_id
 
 
-async def _load_slack_bot_displays(
+async def _load_chat_bot_displays(
     session: Any,
     *,
     tenant: str,
@@ -403,23 +404,33 @@ async def _load_slack_bot_displays(
     include_roster: bool = False,
 ) -> dict[str, PrincipalDisplay]:
     """Read bot names once; only unrestricted tenant reports may include unused bots."""
-    bot_ids = [parse_canonical_principal_id(id_).subject for id_ in principal_ids if is_slack_bot_principal(id_)]
-    if not include_roster and not bot_ids:
+    slack_ids = []
+    teams_ids = []
+    for principal_id in principal_ids:
+        if is_chat_bot_principal(principal_id, tenant_id=tenant):
+            identity = parse_canonical_principal_id(principal_id)
+            (slack_ids if identity.provider == SLACK_BOT_PROVIDER else teams_ids).append(identity.subject)
+    if not include_roster and not (slack_ids or teams_ids):
         return {}
     rows = await session.execute(
         sa.text(
-            "SELECT id, name FROM slack_bots "
-            "WHERE (:include_roster AND is_active) OR id = ANY(CAST(:bot_ids AS uuid[])) ORDER BY id"
+            "SELECT id, name, 'slack' AS transport FROM slack_bots "
+            "WHERE (:include_roster AND is_active) OR id = ANY(CAST(:slack_ids AS uuid[])) "
+            "UNION ALL "
+            "SELECT id, name, 'teams' AS transport FROM teams_bots "
+            "WHERE (:include_roster AND enabled) OR id = ANY(CAST(:teams_ids AS uuid[])) "
+            "ORDER BY transport, id"
         ),
-        {"include_roster": include_roster, "bot_ids": bot_ids},
+        {"include_roster": include_roster, "slack_ids": slack_ids, "teams_ids": teams_ids},
     )
     displays = {}
     for row in rows.mappings():
-        principal_id = slack_bot_identity(tenant, uuid.UUID(str(row["id"]))).user_id
+        identity_for = slack_bot_identity if row["transport"] == "slack" else teams_bot_identity
+        principal_id = identity_for(tenant, uuid.UUID(str(row["id"]))).user_id
         displays[principal_id] = PrincipalDisplay(
             principal_id=principal_id,
             kind="service",
-            display_name=row["name"],
+            display_name=f"{row['name']} (Teams bot)" if row["transport"] == "teams" else row["name"],
             profile_status="known",
         )
     return displays
@@ -598,7 +609,7 @@ class UsageEnforcementQuery(BaseModel):
         from framework.budget.diagnostics import diagnostic_user_kind
 
         if any(not has_individual_budget(diagnostic_user_kind(value), value) for value in values):
-            raise ValueError("Admission diagnostics require human or Slack bot identities")
+            raise ValueError("Admission diagnostics require human or chat bot identities")
         return values
 
 
@@ -1701,7 +1712,7 @@ async def _admission_diagnostics_response(
     state, fence = page.funder, page.funder.fence
     can_update_user = "user" in _enabled_guardrails(current_user)
     async with _usage_metric_query_gate(db), db.async_session_factory() as session:
-        bot_displays = await _load_slack_bot_displays(
+        bot_displays = await _load_chat_bot_displays(
             session, tenant=current_user.tenant_name, principal_ids=[row.user_id for row in page.principals]
         )
     return UsageEnforcementDiagnosticsResponse(
@@ -1728,10 +1739,10 @@ async def _admission_diagnostics_response(
         principals=[
             UsageIndividualDiagnostic(
                 principal_id=row.user_id,
-                principal_kind="service" if is_slack_bot_principal(row.user_id) else "human",
+                principal_kind="service" if is_chat_bot_principal(row.user_id) else "human",
                 principal=bot_displays.get(row.user_id),
                 limit_enabled=row.cap is not None,
-                can_update=can_update_user or is_slack_bot_principal(row.user_id),
+                can_update=can_update_user or is_chat_bot_principal(row.user_id),
                 settled_usd=row.settled,
                 reserved_usd=row.reserved,
                 authorized_usd=row.settled + row.reserved,
@@ -2042,14 +2053,14 @@ async def get_usage_summary(
         if user_id:
             user_ids_set.add(user_id)
     async with _usage_metric_query_gate(db), db.async_session_factory() as session:
-        bot_displays = await _load_slack_bot_displays(
+        bot_displays = await _load_chat_bot_displays(
             session,
             tenant=tenant,
             principal_ids=sorted(user_ids_set),
             include_roster=entitlement.mode == "all",
         )
         bot_budget_ids = sorted(
-            user_id for user_id in user_ids_set | bot_displays.keys() if is_slack_bot_principal(user_id)
+            user_id for user_id in user_ids_set | bot_displays.keys() if is_chat_bot_principal(user_id)
         )
         bot_caps = {}
         if bot_budget_ids:
@@ -3167,7 +3178,7 @@ async def get_usage_metrics(
                 principal_ids=principal_ids,
                 partition_keys=None if entitlement.mode == "all" else entitlement.conversation_scope_partition_keys,
             )
-            profiles.update(await _load_slack_bot_displays(profile_session, tenant=tenant, principal_ids=principal_ids))
+            profiles.update(await _load_chat_bot_displays(profile_session, tenant=tenant, principal_ids=principal_ids))
     for item in by_user:
         item.principal = profiles.get(item.user_id) if item.user_id is not None else None
 

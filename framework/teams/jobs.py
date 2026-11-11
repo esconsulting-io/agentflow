@@ -23,6 +23,7 @@ from framework.security.redaction import redact_text
 from framework.teams.client import TeamsConnector
 from framework.teams.conversations import resolve_teams_conversation, teams_origin_id
 from framework.teams.events import normalize_teams_channel_message
+from framework.teams.identity import teams_bot_identity, teams_member_identity
 from framework.teams.service import get_bot, resolve_linked_user
 
 
@@ -161,20 +162,31 @@ async def _run(*, request: TeamsTurnJob, tenant_id: str, job_id: str) -> None:
         raise ValueError("Teams job thread identity does not match its activity")
     connector = TeamsConnector(bot, activity["serviceUrl"])
     member = await connector.member(activity["conversation"]["id"], activity["from"]["id"])
-    if UUID(member["aadObjectId"]) != message.sender_id:
+    if member.get("aadObjectId") != str(message.sender_id):
         raise ValueError("Teams member identity does not match the activity sender")
     email = member.get("email") or member.get("userPrincipalName")
-    if not isinstance(email, str) or not email:
-        raise ValueError("Teams member does not have a verified email address")
-    principal_id = await resolve_linked_user(bot_id=bot.id, microsoft_user_id=message.sender_id, verified_email=email)
+    principal_id = None
+    if isinstance(email, str) and email:
+        principal_id = await resolve_linked_user(
+            bot_id=bot.id, microsoft_user_id=message.sender_id, verified_email=email
+        )
     if principal_id is None:
-        if message.mentions_bot:
-            await connector.send(
-                activity["conversation"]["id"],
-                message.root_message_id,
-                "Connect your Teams account in this agent’s Integrations tab, then try again.",
-            )
-        return
+        if member.get("tenantId") != str(bot.microsoft_tenant_id) or member.get("userRole") not in (
+            "user",
+            "member",
+            "owner",
+            "admin",
+        ):
+            if message.mentions_bot:
+                await connector.send(
+                    activity["conversation"]["id"],
+                    message.root_message_id,
+                    "Unlinked access is available to verified members of this Microsoft tenant.",
+                )
+            return
+        principal_id = teams_member_identity(bot.microsoft_tenant_id, message.sender_id).user_id
+        # A Teams profile does not authorize any personal Syncly integration.
+        email = None
     conversation = await resolve_teams_conversation(
         message,
         owner_user_id=principal_id,
@@ -189,6 +201,7 @@ async def _run(*, request: TeamsTurnJob, tenant_id: str, job_id: str) -> None:
         tenant_id=tenant_id,
         principal_id=principal_id,
         email=email,
+        charged_principal_id=teams_bot_identity(tenant_id, bot.id).user_id,
         agent_id=conversation.agent_id,
         conversation_id=conversation.id,
         message_id=f"teams_{job_id}",

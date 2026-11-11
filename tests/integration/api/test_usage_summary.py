@@ -1833,13 +1833,14 @@ async def test_by_user_reports_user_and_tenant_caps_separately(authed_client):
     from framework.budget.policy import BudgetPolicyDocument
     from framework.budget.policy_store import ensure_budget_policy_in_session
     from framework.budget.providers import tenant_budget_context
-    from framework.database.migration_models import SlackBot
+    from framework.database.migration_models import SlackBot, TeamsBot
     from framework.services.tenant_config_service import set_tenant_monthly_budget
     from framework.services.user_budget_service import set_user_monthly_budget
     from framework.slack.identity import slack_bot_identity
+    from framework.teams.identity import teams_bot_identity
 
     bot_id, unused_bot_id = uuid.uuid4(), uuid.uuid4()
-    bot_principal = slack_bot_identity(TENANT, bot_id).user_id
+    bot_principal = teams_bot_identity(TENANT, bot_id).user_id
     unused_bot_principal = slack_bot_identity(TENANT, unused_bot_id).user_id
     agent_id = f"usage-bot-agent-{uuid.uuid4().hex}"
     policy_id = f"slack-usage-{uuid.uuid4().hex}"
@@ -1869,7 +1870,14 @@ async def test_by_user_reports_user_and_tenant_caps_separately(authed_client):
             )
             session.add_all(
                 [
-                    SlackBot(id=bot_id, agent_id=agent_id, name="Alec"),
+                    TeamsBot(
+                        id=bot_id,
+                        agent_id=agent_id,
+                        name="Pic",
+                        microsoft_tenant_id=uuid.uuid4(),
+                        client_id=uuid.uuid4(),
+                        encrypted_client_secret="unused-test-value",
+                    ),
                     SlackBot(id=unused_bot_id, agent_id=agent_id, name="Idle bot"),
                 ]
             )
@@ -1889,7 +1897,7 @@ async def test_by_user_reports_user_and_tenant_caps_separately(authed_client):
         rows = {row["user_id"]: row for row in _json_with_exact_money(r)["by_user"]}
         alice = rows[canonical_test_user_id("auth0|alice")]
         bot = rows[bot_principal]
-        assert bot["principal"]["display_name"] == "Alec"
+        assert bot["principal"]["display_name"] == "Pic (Teams bot)"
         assert bot["principal_type"] == "service"
         assert bot["requests"] == 1
         assert bot["cost_usd"] == Decimal("0.75")
@@ -1912,7 +1920,8 @@ async def test_by_user_reports_user_and_tenant_caps_separately(authed_client):
     finally:
         await set_tenant_monthly_budget(None, updated_by=canonical_test_user_id("auth0|admin"))
         async with db.async_session_factory() as session:
-            await session.execute(sa.delete(SlackBot).where(SlackBot.id.in_([bot_id, unused_bot_id])))
+            await session.execute(sa.delete(TeamsBot).where(TeamsBot.id == bot_id))
+            await session.execute(sa.delete(SlackBot).where(SlackBot.id == unused_bot_id))
             await session.execute(sa.text("DELETE FROM user_budget_config WHERE user_id = :id"), {"id": bot_principal})
             await session.execute(sa.text("DELETE FROM agents WHERE id = :id"), {"id": agent_id})
             await session.execute(sa.text("DELETE FROM budget_policy_active WHERE policy_id = :id"), {"id": policy_id})

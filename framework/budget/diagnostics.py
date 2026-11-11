@@ -15,7 +15,7 @@ from framework.budget.funder_authority import AuthorityUnavailable, FunderState
 from framework.budget.funder_delivery import SessionFactory, bounded_session, require_tenant
 from framework.budget.funder_runtime import load_runtime_fence, runtime_authority
 from framework.budget.policy_store import get_active_budget_policy_in_session
-from framework.budget.principals import SLACK_BOT_PRINCIPAL_SQL_PATTERN, has_individual_budget
+from framework.budget.principals import BOT_PRINCIPAL_SQL_PATTERNS, has_individual_budget
 from framework.budget.user_admission import user_caps_in_session
 from framework.budget.user_redis import UserCounter, UserRedisCounter
 from framework.identity.principal import PrincipalKind, parse_canonical_principal_id
@@ -51,11 +51,11 @@ _ROSTER = """
           AND coalesce(budget_period_start, date_trunc('month',created_at AT TIME ZONE 'UTC')::date)=:period
           AND (evidence #>> '{dispatch_evidence,funding,principal_type}'='human'
                OR (evidence #>> '{dispatch_evidence,funding,principal_type}'='service'
-                   AND evidence #>> '{dispatch_evidence,funding,user_id}' LIKE :bot_pattern))
+                   AND evidence #>> '{dispatch_evidence,funding,user_id}' LIKE ANY(CAST(:bot_patterns AS text[]))))
         UNION
         SELECT user_id FROM llm_usage_events
         WHERE tenant_name=:tenant AND user_id IS NOT NULL AND (principal_type='human' OR principal_type IS NULL
-               OR (principal_type='service' AND user_id LIKE :bot_pattern))
+               OR (principal_type='service' AND user_id LIKE ANY(CAST(:bot_patterns AS text[]))))
           AND coalesce(budget_period_start,date_trunc('month',created_at AT TIME ZONE 'UTC')::date)=:period
         UNION
         SELECT user_id FROM user_budget_config
@@ -128,7 +128,7 @@ async def read_admission_diagnostics(
                     "period": fence.period_start,
                     "after": after,
                     "limit": limit + 1,
-                    "bot_pattern": SLACK_BOT_PRINCIPAL_SQL_PATTERN,
+                    "bot_patterns": BOT_PRINCIPAL_SQL_PATTERNS,
                 },
             )
             try:

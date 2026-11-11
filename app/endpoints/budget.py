@@ -310,14 +310,10 @@ def _enabled_guardrails(current_user: AuthenticatedPrincipal) -> set[str]:
 
 
 def _require_user_budget_capability(current_user: AuthenticatedPrincipal, user_ids: list[str] | None = None) -> None:
-    from framework.budget.principals import is_slack_bot_principal
-    from framework.identity.principal import parse_canonical_principal_id
+    from framework.budget.principals import is_chat_bot_principal
 
-    if user_ids and all(is_slack_bot_principal(user_id) for user_id in user_ids):
-        if any(
-            parse_canonical_principal_id(user_id).issuer != f"agentflow://slack-bots/{current_user.tenant_name}"
-            for user_id in user_ids
-        ):
+    if user_ids and all(is_chat_bot_principal(user_id) for user_id in user_ids):
+        if any(not is_chat_bot_principal(user_id, tenant_id=current_user.tenant_name) for user_id in user_ids):
             raise HTTPException(status_code=400, detail="Bot budgets must belong to this tenant.")
         return
     if "user" not in _enabled_guardrails(current_user):

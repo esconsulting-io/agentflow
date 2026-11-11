@@ -315,13 +315,16 @@ async def test_user_cap_lowered_during_workspace_reserve_blocks_dispatch(monkeyp
             assert await session.scalar(sa.text("SELECT phase FROM provider_attempt_evidence")) == "rejected"
 
 
-async def test_slack_bot_limit_survives_settlement_and_rebuild_with_human_caps_disabled(monkeypatch):
+@pytest.mark.parametrize("provider", ["slack", "teams"])
+async def test_chat_bot_limit_survives_settlement_and_rebuild_with_human_caps_disabled(monkeypatch, provider):
     from framework.slack.identity import slack_bot_identity
+    from framework.teams.identity import teams_bot_identity
     from tests.integration.test_durable_attempt_evidence import record
 
     async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
-        bot_id = slack_bot_identity("es268-disposable", uuid.uuid4()).user_id
-        other_bot_id = slack_bot_identity("es268-disposable", uuid.uuid4()).user_id
+        make_identity = slack_bot_identity if provider == "slack" else teams_bot_identity
+        bot_id = make_identity("es268-disposable", uuid.uuid4()).user_id
+        other_bot_id = make_identity("es268-disposable", uuid.uuid4()).user_id
         async with sessions() as session:
             await session.execute(
                 sa.insert(UserBudgetConfig).values(

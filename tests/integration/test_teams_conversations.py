@@ -55,7 +55,8 @@ async def test_unmentioned_reply_uses_the_same_owned_conversation(processing_ten
     assert [(row.id, row.origin_type) for row in listed.conversations] == [(conversation.id, "teams_thread")]
 
 
-async def test_durable_teams_reply_keeps_history_and_deduplicates_delivery(funded_agent_runtime, monkeypatch):
+@pytest.mark.parametrize("linked", [True, False], ids=["linked", "unlinked"])
+async def test_durable_teams_reply_keeps_history_and_deduplicates_delivery(funded_agent_runtime, monkeypatch, linked):
     import secrets
 
     import sqlalchemy as sa
@@ -63,6 +64,7 @@ async def test_durable_teams_reply_keeps_history_and_deduplicates_delivery(funde
     from framework.agents.database_registry import DatabaseBackedRegistry
     from framework.agents.shared_registry import set_agent_registry
     from framework.database.migration_models import BatchJob, TeamsBot
+    from framework.teams.identity import teams_bot_identity, teams_member_identity
     from framework.teams.jobs import TeamsTurnJob, process_teams_turn_job, queue_teams_turn
     from framework.teams.models import TeamsBotSettings
     from framework.teams.service import enroll_current_user, save_bot
@@ -83,7 +85,9 @@ async def test_durable_teams_reply_keeps_history_and_deduplicates_delivery(funde
             client_secret="disposable-test-secret",
         )
     )
-    await enroll_current_user(bot_id=bot_id, principal_id=state.owner, email="teams-owner@example.test")
+    if linked:
+        await enroll_current_user(bot_id=bot_id, principal_id=state.owner, email="teams-owner@example.test")
+    sender_principal = state.owner if linked else teams_member_identity(tenant_id, sender_id).user_id
     delivered = []
 
     class Connector:
@@ -91,7 +95,12 @@ async def test_durable_teams_reply_keeps_history_and_deduplicates_delivery(funde
             pass
 
         async def member(self, _conversation_id, _user_id):
-            return {"aadObjectId": str(sender_id), "email": "teams-owner@example.test"}
+            return {
+                "aadObjectId": str(sender_id),
+                "tenantId": str(tenant_id),
+                "userRole": "user",
+                "email": "teams-owner@example.test",
+            }
 
         async def send(self, conversation_id, root_message_id, text):
             delivered.append((conversation_id, root_message_id, text))
@@ -160,7 +169,7 @@ async def test_durable_teams_reply_keeps_history_and_deduplicates_delivery(funde
             (activity["conversation"]["id"], "100", "You asked me to remember the teal otter."),
         ]
         assert state.provider_calls[1]["previous_response_id"] == state.provider_response_ids[0]
-        principal = authenticated_principal_fixture(user_id=state.owner, tenant_name=state.tenant)
+        principal = authenticated_principal_fixture(user_id=sender_principal, tenant_name=state.tenant)
         listed = await list_all_conversations(
             **endpoint_kwargs(list_all_conversations, current_user=principal, origin_type="teams_thread")
         )
@@ -177,6 +186,15 @@ async def test_durable_teams_reply_keeps_history_and_deduplicates_delivery(funde
             ("agent_text", "You asked me to remember the teal otter."),
         ]
         async with (await get_database()).async_session_factory() as session:
+            usage = (
+                await session.execute(
+                    sa.text(
+                        "SELECT DISTINCT user_id, principal_type FROM llm_usage_events WHERE conversation_id = :id"
+                    ),
+                    {"id": chat.id},
+                )
+            ).all()
+            assert usage == [(teams_bot_identity(state.tenant, bot_id).user_id, "service")]
             statuses = (
                 await session.execute(
                     sa.select(BatchJob.id, BatchJob.status).where(BatchJob.id.in_([first_id, reply_id]))

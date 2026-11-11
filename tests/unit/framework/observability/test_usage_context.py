@@ -102,7 +102,8 @@ async def test_child_task_inherits_parent_snapshot_but_edits_are_local() -> None
         current_auth_principal.reset(token)
 
 
-def test_captured_bot_payer_survives_queue_reload_and_cannot_cross_tenants():
+@pytest.mark.parametrize("provider", ["slack", "teams"])
+def test_captured_bot_payer_survives_queue_reload_and_cannot_cross_tenants(provider):
     from datetime import datetime, timezone
     from uuid import uuid4
 
@@ -111,9 +112,11 @@ def test_captured_bot_payer_survives_queue_reload_and_cannot_cross_tenants():
     from framework.budget.providers import tenant_budget_context
     from framework.execution.runtime_budget_snapshot import require_runtime_budget_context
     from framework.slack.identity import slack_bot_identity
+    from framework.teams.identity import teams_bot_identity
 
-    bot = slack_bot_identity("tenant-a", uuid4()).user_id
-    other_bot = slack_bot_identity("tenant-a", uuid4()).user_id
+    make_identity = slack_bot_identity if provider == "slack" else teams_bot_identity
+    bot = make_identity("tenant-a", uuid4()).user_id
+    other_bot = make_identity("tenant-a", uuid4()).user_id
     context = tenant_budget_context("tenant-a").model_copy(update={"charged_principal_id": bot})
     restored = require_runtime_budget_context(
         {"budget_context": context.model_dump(mode="json", by_alias=True)}, owner="Slack job"
@@ -134,7 +137,7 @@ def test_captured_bot_payer_survives_queue_reload_and_cannot_cross_tenants():
         }
         assert AttemptFundingEvidence(**evidence).user_id == bot
         for changes in ({"tenant_id": "tenant-b"}, {"user_id": other_bot}, {"principal_type": "human"}):
-            with pytest.raises(ValueError, match="Charged Slack bot identity"):
+            with pytest.raises(ValueError, match="Charged chat bot identity"):
                 AttemptFundingEvidence(**(evidence | changes))
     finally:
         current_auth_principal.reset(token)
