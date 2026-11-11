@@ -1,10 +1,18 @@
-"""View-only operations owned by the existing geographic map component."""
+"""View-only operations of the geographic map component."""
 
 from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, RootModel, model_validator
 
 from framework.artifacts.inspection import INSPECT_OPERATION, InspectArtifact, VisualControls
+from framework.artifacts.map_content import (
+    CustomMapBoundary,
+    LayeredMapContent,
+    MapBoundary,
+    RegionMapLayer,
+    validate_map_number,
+)
+from framework.artifacts.map_geography import is_ancestor, parent_key, region, region_key
 
 
 class SetMapView(BaseModel):
@@ -49,14 +57,6 @@ class SelectMapPoint(BaseModel):
     point_id: Annotated[str, Field(strict=True, min_length=1, max_length=200)]
 
 
-MAP_OPERATIONS = {
-    INSPECT_OPERATION: InspectArtifact,
-    "map.set_view": SetMapView,
-    "map.fit_locations": FitMapLocations,
-    "map.select_point": SelectMapPoint,
-}
-
-
 class MapObserved(BaseModel):
     model_config = ConfigDict(extra="forbid")
     lat: Annotated[float, Field(strict=True, ge=-90, le=90, allow_inf_nan=False)]
@@ -90,8 +90,6 @@ class MapNumericFilter(BaseModel):
 
     @model_validator(mode="after")
     def ordered(self) -> Self:
-        from framework.artifacts.map_content import validate_map_number
-
         validate_map_number(self.min)
         validate_map_number(self.max)
         if self.min is not None and self.max is not None and self.min > self.max:
@@ -144,10 +142,16 @@ class SetLayeredMapState(BaseModel):
 
 
 class MapViewState(RootModel[MapObserved | LayeredMapObserved]):
-    """Explicit versioned state, preserving existing A2MDX map observations."""
+    """Observed map state: an A2MDX marker map observation or a versioned layered map observation."""
 
 
-MAP_OPERATIONS["map.set_state"] = SetLayeredMapState
+MAP_OPERATIONS = {
+    INSPECT_OPERATION: InspectArtifact,
+    "map.set_view": SetMapView,
+    "map.fit_locations": FitMapLocations,
+    "map.select_point": SelectMapPoint,
+    "map.set_state": SetLayeredMapState,
+}
 
 
 class MapControls:
@@ -193,11 +197,7 @@ def _map_text(value: JsonValue) -> str:
 
 
 def _validate_layered_state(state: dict, content: dict) -> None:
-    from framework.artifacts.map_content import CustomMapBoundary, LayeredMapContent, MapBoundary, RegionMapLayer
-
     saved = LayeredMapContent.model_validate(content)
-    from framework.artifacts.map_geography import boundary_regions
-
     layers = {layer.id: layer for layer in saved.layers}
     if (
         len(state["visible_layer_ids"]) != len(set(state["visible_layer_ids"]))
@@ -224,15 +224,7 @@ def _validate_layered_state(state: dict, content: dict) -> None:
         if isinstance(layer, RegionMapLayer):
             boundary = layer.boundary
             if isinstance(boundary, MapBoundary):
-                parent = boundary.parent
-                feature_ids = set(
-                    boundary_regions(
-                        boundary.dataset_id,
-                        boundary.version,
-                        boundary.level,
-                        (parent.dataset_id, parent.version, parent.id) if parent is not None else None,
-                    )
-                )
+                feature_ids = set(boundary.scope_regions())
             elif isinstance(boundary, CustomMapBoundary):
                 feature_ids = {_map_text(row[boundary.feature_id_key]) for row in saved.datasets[boundary.dataset].rows}
         if (
@@ -257,8 +249,6 @@ def _validate_layered_state(state: dict, content: dict) -> None:
             }
             if len(item["values"]) != len(set(item["values"])) or not set(item["values"]) <= categories:
                 raise ValueError("Filter contains unknown category values")
-    from framework.artifacts.map_geography import is_ancestor, parent_key, region, region_key
-
     previous = None
     for step in state["drilldown"]:
         current = region(step["dataset_id"], step["version"], step["region_id"])
@@ -270,14 +260,7 @@ def _validate_layered_state(state: dict, content: dict) -> None:
         for layer in saved.layers:
             if not isinstance(layer, RegionMapLayer) or not isinstance(layer.boundary, MapBoundary):
                 continue
-            boundary = layer.boundary
-            parent = boundary.parent
-            for entry in boundary_regions(
-                boundary.dataset_id,
-                boundary.version,
-                boundary.level,
-                (parent.dataset_id, parent.version, parent.id) if parent is not None else None,
-            ).values():
+            for entry in layer.boundary.scope_regions().values():
                 if region_key(entry) == region_key(previous) or is_ancestor(region_key(previous), entry):
                     related = True
                     break

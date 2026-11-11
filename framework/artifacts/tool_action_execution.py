@@ -14,7 +14,7 @@ from framework.artifacts.action_specs import ArtifactToolActionConfig
 from framework.artifacts.json_contract import canonical_json_hash, json_values_equal
 from framework.artifacts.specs import get_artifact_tool_action_config
 from framework.context.tool_context import get_knowledge_base_scope
-from framework.database.base import ArtifactData
+from framework.database.base import ArtifactData, ConversationMarkerData
 from framework.exceptions import ToolError
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.executable import USER_INTERACTION_EVENT_TYPES, EventMetadata, EventType
@@ -23,7 +23,8 @@ from framework.security.redaction import redact_text
 from framework.services.artifact_service import ArtifactService
 from framework.services.tool_service import ToolService
 from framework.tools.auth import require_tool_runtime_policy
-from framework.tools.runtime_context import build_tool_runtime_context
+from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
+from framework.tools.tool import Tool
 from framework.utils.kwargs_utils import build_call_id
 
 _MIN_LEASE_TIMEOUT_MARGIN_SECONDS = 60
@@ -137,6 +138,40 @@ def _claimed_action_lifecycle_state(config: ArtifactToolActionConfig) -> dict[st
     return state
 
 
+def _claimed_expected_state(config: ArtifactToolActionConfig) -> dict[str, Any]:
+    """The lifecycle state a live claim holds: in progress, not completed, discarded or of unknown outcome."""
+    expected_state: dict[str, Any] = {
+        config.completed_state: None,
+        config.in_progress_state: True,
+        config.outcome_unknown_state: None,
+    }
+    if config.discarded_state is not None:
+        expected_state[config.discarded_state] = None
+    return expected_state
+
+
+def _validate_result_state(config: ArtifactToolActionConfig, result_state: dict[str, Any]) -> None:
+    reserved_keys = sorted(config.managed_state_keys.intersection(result_state))
+    if reserved_keys:
+        raise ArtifactToolActionConfigurationError(
+            "Artifact action result_state cannot overwrite framework-managed keys: " + ", ".join(reserved_keys)
+        )
+
+
+def _recorded_completion(
+    artifact: ArtifactData,
+    action_events: list[dict[str, Any]],
+    review_marker: ConversationMarkerData | None,
+) -> ArtifactToolActionCompletion:
+    return ArtifactToolActionCompletion(
+        artifact=artifact,
+        action_events=tuple(action_events),
+        resolved_review_marker_id=(
+            review_marker.id if review_marker is not None and review_marker.state == "resolved" else None
+        ),
+    )
+
+
 async def claim_artifact_tool_action(
     artifact: ArtifactData,
     *,
@@ -146,7 +181,7 @@ async def claim_artifact_tool_action(
     """Atomically claim an exact reviewed snapshot for one tool-backed action."""
     if not json_values_equal(artifact.content, expected_content):
         raise ArtifactToolActionContentChangedError("The artifact changed. Review the latest version before acting.")
-    state = artifact.state if isinstance(artifact.state, dict) else {}
+    state = artifact.state
     if state.get(config.completed_state) is True:
         return ArtifactToolActionClaim(artifact=artifact, already_completed=True)
     _raise_for_terminal_action_state(state, config)
@@ -178,7 +213,7 @@ async def claim_artifact_tool_action(
             raise ArtifactToolActionContentChangedError(
                 "The artifact changed. Review the latest version before acting."
             )
-        latest_state = stale_artifact.state if isinstance(stale_artifact.state, dict) else {}
+        latest_state = stale_artifact.state
         if latest_state.get(config.completed_state) is True:
             return ArtifactToolActionClaim(artifact=stale_artifact, already_completed=True)
         _raise_for_terminal_action_state(latest_state, config)
@@ -200,7 +235,7 @@ async def claim_artifact_tool_action(
     if not json_values_equal(claimed_artifact.content, expected_content):
         raise ArtifactToolActionContentChangedError("The artifact changed. Review the latest version before acting.")
 
-    latest_state = claimed_artifact.state if isinstance(claimed_artifact.state, dict) else {}
+    latest_state = claimed_artifact.state
     if latest_state.get(config.completed_state) is True:
         return ArtifactToolActionClaim(artifact=claimed_artifact, already_completed=True)
     _raise_for_terminal_action_state(latest_state, config)
@@ -239,13 +274,7 @@ async def renew_artifact_tool_action_lease(
     config: ArtifactToolActionConfig,
 ) -> ArtifactData:
     """Renew the durable lease immediately before one declared tool invocation."""
-    expected_state: dict[str, Any] = {
-        config.completed_state: None,
-        config.in_progress_state: True,
-        config.outcome_unknown_state: None,
-    }
-    if config.discarded_state is not None:
-        expected_state[config.discarded_state] = None
+    expected_state = _claimed_expected_state(config)
     updated, _previous, matched = await ArtifactService.update_artifact_state_if_matches(
         artifact.id,
         {config.in_progress_at_state: datetime.now(timezone.utc).isoformat()},
@@ -270,18 +299,8 @@ async def mark_artifact_tool_action_outcome_unknown(
     """Freeze retries when a mutation may have committed without a confirmed response."""
     if result_state is None:
         result_state = {}
-    reserved_keys = sorted(config.managed_state_keys.intersection(result_state))
-    if reserved_keys:
-        raise ArtifactToolActionConfigurationError(
-            "Artifact action result_state cannot overwrite framework-managed keys: " + ", ".join(reserved_keys)
-        )
-    expected_state: dict[str, Any] = {
-        config.completed_state: None,
-        config.in_progress_state: True,
-        config.outcome_unknown_state: None,
-    }
-    if config.discarded_state is not None:
-        expected_state[config.discarded_state] = None
+    _validate_result_state(config, result_state)
+    expected_state = _claimed_expected_state(config)
     updated, _previous, matched = await ArtifactService.update_artifact_state_if_matches(
         artifact_id,
         {
@@ -299,7 +318,7 @@ async def mark_artifact_tool_action_outcome_unknown(
         raise ArtifactToolActionError(f"Artifact {artifact_id} not found")
     if matched:
         return updated
-    latest_state = updated.state if isinstance(updated.state, dict) else {}
+    latest_state = updated.state
     if latest_state.get(config.completed_state) is True or latest_state.get(config.outcome_unknown_state) is True:
         return updated
     raise ArtifactToolActionConflictError(
@@ -316,11 +335,7 @@ async def complete_artifact_tool_action(
     result_state: dict[str, Any],
 ) -> ArtifactToolActionCompletion:
     """Persist the terminal action state only for the exact claimed snapshot."""
-    reserved_keys = sorted(config.managed_state_keys.intersection(result_state))
-    if reserved_keys:
-        raise ArtifactToolActionConfigurationError(
-            "Artifact action result_state cannot overwrite framework-managed keys: " + ", ".join(reserved_keys)
-        )
+    _validate_result_state(config, result_state)
     state = {
         config.completed_state: True,
         config.completed_at_state: datetime.now(timezone.utc).isoformat(),
@@ -330,13 +345,7 @@ async def complete_artifact_tool_action(
         config.approval_source_state: ARTIFACT_REVIEW_APPROVAL_SOURCE,
         **result_state,
     }
-    expected_state: dict[str, Any] = {
-        config.completed_state: None,
-        config.in_progress_state: True,
-        config.outcome_unknown_state: None,
-    }
-    if config.discarded_state is not None:
-        expected_state[config.discarded_state] = None
+    expected_state = _claimed_expected_state(config)
     (
         updated,
         _previous,
@@ -353,13 +362,7 @@ async def complete_artifact_tool_action(
         raise ArtifactToolActionError(f"Artifact {artifact_id} not found")
     if not matched:
         raise ArtifactToolActionConflictError("The artifact lifecycle changed before completion could be recorded.")
-    return ArtifactToolActionCompletion(
-        artifact=updated,
-        action_events=tuple(action_events),
-        resolved_review_marker_id=(
-            review_marker.id if review_marker is not None and review_marker.state == "resolved" else None
-        ),
-    )
+    return _recorded_completion(updated, action_events, review_marker)
 
 
 async def discard_artifact_tool_action(
@@ -377,7 +380,7 @@ async def discard_artifact_tool_action(
         raise ArtifactToolActionContentChangedError(
             "The artifact changed. Review the latest version before discarding."
         )
-    state = artifact.state if isinstance(artifact.state, dict) else {}
+    state = artifact.state
     if state.get(config.discarded_state) is True:
         return ArtifactToolActionCompletion(artifact=artifact, action_events=())
     if state.get(config.completed_state) is True:
@@ -407,13 +410,7 @@ async def discard_artifact_tool_action(
     if updated is None:
         raise ArtifactToolActionError(f"Artifact {artifact.id} not found")
     if matched:
-        return ArtifactToolActionCompletion(
-            artifact=updated,
-            action_events=tuple(action_events),
-            resolved_review_marker_id=(
-                review_marker.id if review_marker is not None and review_marker.state == "resolved" else None
-            ),
-        )
+        return _recorded_completion(updated, action_events, review_marker)
     if not json_values_equal(updated.content, expected_content):
         raise ArtifactToolActionContentChangedError(
             "The artifact changed. Review the latest version before discarding."
@@ -518,10 +515,25 @@ async def execute_artifact_tool(
         },
     )
 
+    return await _run_artifact_tool(
+        tool, tool_name=tool_name, arguments=validated_arguments, runtime=runtime, metadata=metadata, call_id=call_id
+    )
+
+
+async def _run_artifact_tool(
+    tool: Tool,
+    *,
+    tool_name: str,
+    arguments: dict[str, Any],
+    runtime: ToolRuntimeContext,
+    metadata: EventMetadata,
+    call_id: str,
+) -> Any:
+    """Drive one prepared tool run to its terminal event and return its result, or raise the tool's error."""
     try:
         async with aclosing(
             tool.run(
-                input=validated_arguments,
+                input=arguments,
                 stream=False,
                 runtime=runtime,
                 metadata=metadata,
@@ -537,29 +549,7 @@ async def execute_artifact_tool(
                 if event.call_id != call_id:
                     continue
                 if event.type == EventType.ERROR:
-                    if not isinstance(event.content, dict):
-                        raise ArtifactToolExecutionError(
-                            "Tool execution returned a non-object error event.",
-                            error_type="INVALID_RESULT",
-                        )
-                    message = event.content.get("error_message")
-                    error_type = event.content.get("error_type")
-                    if (
-                        not isinstance(message, str)
-                        or not message
-                        or message.strip() != message
-                        or not isinstance(error_type, str)
-                        or not error_type
-                        or error_type.strip() != error_type
-                    ):
-                        raise ArtifactToolExecutionError(
-                            "Tool execution returned an invalid error event contract.",
-                            error_type="INVALID_RESULT",
-                        )
-                    raise ArtifactToolExecutionError(
-                        redact_text(message, max_chars=500),
-                        error_type=error_type,
-                    )
+                    raise _artifact_tool_error_event(event.content)
                 if event.type == EventType.END:
                     if not isinstance(event.content, dict) or "result" not in event.content:
                         raise ArtifactToolExecutionError(
@@ -582,6 +572,30 @@ async def execute_artifact_tool(
         ) from exc
 
     raise ArtifactToolExecutionError("Tool execution ended without a terminal event.", error_type="INVALID_RESULT")
+
+
+def _artifact_tool_error_event(content: Any) -> ArtifactToolExecutionError:
+    """The execution error an ERROR event reports, or an INVALID_RESULT error when the event breaks its contract."""
+    if not isinstance(content, dict):
+        return ArtifactToolExecutionError(
+            "Tool execution returned a non-object error event.",
+            error_type="INVALID_RESULT",
+        )
+    message = content.get("error_message")
+    error_type = content.get("error_type")
+    if (
+        not isinstance(message, str)
+        or not message
+        or message.strip() != message
+        or not isinstance(error_type, str)
+        or not error_type
+        or error_type.strip() != error_type
+    ):
+        return ArtifactToolExecutionError(
+            "Tool execution returned an invalid error event contract.",
+            error_type="INVALID_RESULT",
+        )
+    return ArtifactToolExecutionError(redact_text(message, max_chars=500), error_type=error_type)
 
 
 __all__ = [

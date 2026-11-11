@@ -119,6 +119,16 @@ def validate_report_chart(spec: dict[str, Any]) -> None:
         raise ReportChartError(str(exc)) from exc
 
 
+def _chart_block_object(token: Token, number: int) -> dict[str, Any]:
+    try:
+        spec = json.loads(token.content)
+    except json.JSONDecodeError as exc:
+        raise ReportChartError(f"Chart {number}: must be one JSON object ({exc.msg})") from exc
+    if not isinstance(spec, dict):
+        raise ReportChartError(f"Chart {number}: must be one JSON object")
+    return spec
+
+
 def _saved_block_key(spec: dict[str, Any]) -> str:
     """A block's identity across saves: its spec without the stamps the browser renderer writes back."""
     return json.dumps({key: value for key, value in spec.items() if key not in _RENDERER_KEYS}, sort_keys=True)
@@ -138,12 +148,7 @@ def validate_report_charts(markdown: str, *, saved_markdown: str | None) -> None
     for number, token in enumerate(chart_fences(markdown), start=1):
         if token.content in saved_bodies:
             continue
-        try:
-            spec = json.loads(token.content)
-        except json.JSONDecodeError as exc:
-            raise ReportChartError(f"Chart {number}: must be one JSON object ({exc.msg})") from exc
-        if not isinstance(spec, dict):
-            raise ReportChartError(f"Chart {number}: must be one JSON object")
+        spec = _chart_block_object(token, number)
         if _is_shared_spec(spec) and _saved_block_key(spec) not in saved:
             try:
                 validate_report_chart(spec)
@@ -338,9 +343,7 @@ async def _snapshot(conversation_id: str, spec: dict[str, Any], datasets: dict[s
             raise ReportChartError(
                 f"{exc}. Author small inline rows instead, or describe the result in prose."
             ) from exc
-        except DatasetSourceMismatchError as exc:
-            raise ArtifactDataRecoveryRequired(str(exc)) from exc
-        except DatasetUnavailableError as exc:
+        except (DatasetSourceMismatchError, DatasetUnavailableError) as exc:
             raise ArtifactDataRecoveryRequired(str(exc)) from exc
         if resolved is None:
             raise ReportChartError(
@@ -413,8 +416,9 @@ def _digest(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:12]
 
 
-def _rows_stub(spec: dict[str, Any], rows: list[Any], *, chart_index: int) -> str:
+def _rows_stub(spec: dict[str, Any], *, chart_index: int) -> str:
     """Identify each saved chart occurrence, including identical blocks with their own renderer stamps."""
+    rows = spec["rows"]
     digest = _digest(
         {
             "chart_index": chart_index,
@@ -433,7 +437,7 @@ def elide_chart_rows(markdown: str) -> str:
     elided = {
         index: {
             **{key: value for key, value in spec.items() if key not in _RENDERER_KEYS},
-            "rows": _rows_stub(spec, spec["rows"], chart_index=index),
+            "rows": _rows_stub(spec, chart_index=index),
         }
         for index, spec in specs.items()
         if isinstance(spec.get("rows"), list)
@@ -448,9 +452,9 @@ def restore_chart_rows(saved_markdown: str, edited_markdown: str) -> str:
     and re-snapshots). Inline rows the agent writes as a list are kept as authored. Renderer stamps belong to
     the browser: the saved ones return with their block, and any the agent writes are ignored.
     """
-    _saved_fences, saved_specs = _object_fences(saved_markdown)
+    _, saved_specs = _object_fences(saved_markdown)
     saved_by_stub = {
-        _rows_stub(spec, spec["rows"], chart_index=index): (
+        _rows_stub(spec, chart_index=index): (
             spec["rows"],
             {key: value for key, value in spec.items() if key in _RENDERER_KEYS},
             {key: value for key, value in spec.items() if key == "source"},
@@ -526,12 +530,7 @@ async def prepare_report_charts(conversation_id: str, markdown: str, *, previous
     datasets: dict[str, ResolvedDataset] = {}
     for index, token in enumerate(fences):
         number = index + 1
-        try:
-            spec = json.loads(token.content)
-        except json.JSONDecodeError as exc:
-            raise ReportChartError(f"Chart {number}: must be one JSON object ({exc.msg})") from exc
-        if not isinstance(spec, dict):
-            raise ReportChartError(f"Chart {number}: must be one JSON object")
+        spec = _chart_block_object(token, number)
         if "rows" in spec and "ref" not in spec:
             continue
         if not _is_shared_spec(spec):

@@ -15,6 +15,9 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool, field_
 
 from framework.artifacts.a2mdx_bindings import iter_bindings, match_binding
 from framework.artifacts.a2mdx_components import (
+    BUTTON_VARIANTS,
+    GAPS,
+    TONES,
     FormInput,
     form_input_definition,
     resolve_component_value,
@@ -31,7 +34,7 @@ from framework.artifacts.state_models import ArtifactStreamStatus
 
 CUSTOM_ARTIFACT_AUTHORING_CONTEXT_KEY = "custom_artifact_authoring"
 CUSTOM_ARTIFACT_DRAFT_TYPE = "draft_artifact_renderer"
-CUSTOM_ARTIFACT_DEFAULT_CATALOG = "basic"
+_CATALOG_ID = "basic"
 CUSTOM_ARTIFACT_MDX_MAX_BYTES = 65_536
 CUSTOM_ARTIFACT_DATA_MAX_BYTES = 65_536
 CUSTOM_ARTIFACT_TITLE_GUIDANCE = (
@@ -57,6 +60,7 @@ _TAG_RE = re.compile(r"<\s*+(/?)\s*+([A-Za-z][A-Za-z0-9]*+)\b((?:[^<>]*[^<>\s/])
 _ATTR_RE = re.compile(r"(?<![A-Za-z0-9_:-])([A-Za-z_][A-Za-z0-9_:-]*+)\s*+=\s*+([\"'])(.*?)\2", re.DOTALL)
 _WHOLE_INTERPOLATION_RE = re.compile(r"\{\{\s*/([^}/\s]+)\s*\}\}")
 _KNOWN_COMPONENTS = frozenset(COMPONENT_CONTRACT)
+_CONTAINER_COMPONENTS = frozenset({"Tabs", "Tab", "Steps", "Step", "Filter", "Form"})
 _LEAF_COMPONENTS = frozenset(
     {
         "Audio",
@@ -75,11 +79,11 @@ _LEAF_COMPONENTS = frozenset(
 )
 _CATALOG_ATTRIBUTE_ENUMS: dict[tuple[str, str], tuple[str, ...]] = {
     ("Text", "variant"): ("h1", "h2", "h3", "caption", "body", "eyebrow", "monospace"),
-    ("Text", "tone"): ("neutral", "positive", "warning", "critical", "info"),
-    ("Column", "gap"): ("none", "xs", "sm", "md", "lg"),
+    ("Text", "tone"): TONES,
+    ("Column", "gap"): GAPS,
     ("Row", "align"): ("start", "center", "end"),
     ("Row", "justify"): ("start", "center", "end", "between"),
-    ("Button", "variant"): ("primary", "secondary", "ghost"),
+    ("Button", "variant"): BUTTON_VARIANTS,
 }
 _CATALOG_ATTRIBUTE_ENUMS.update(
     {
@@ -123,7 +127,7 @@ class CustomArtifactForm:
             item.validate_value(values[item.id], submitting=True)
 
 
-def _reject_surrounding_whitespace(value: str) -> str:
+def reject_surrounding_whitespace(value: str) -> str:
     if value != value.strip():
         raise ValueError("must not include leading or trailing whitespace")
     return value
@@ -171,7 +175,7 @@ def _parse_a2mdx_blocks(source: str) -> _MdxBlocks:
     if _SURFACE_ID_RE.fullmatch(surface_id) is None:
         raise ValueError("A2MDX surface id is invalid")
     catalog_id = next((value for value in surface_match.groups()[1:] if value is not None), None)
-    if catalog_id is not None and catalog_id != CUSTOM_ARTIFACT_DEFAULT_CATALOG:
+    if catalog_id is not None and catalog_id != _CATALOG_ID:
         raise ValueError("A2MDX supports only catalog=basic")
 
     blocks: dict[str, str] = {}
@@ -196,6 +200,19 @@ def _parse_a2mdx_blocks(source: str) -> _MdxBlocks:
     return _MdxBlocks(surface_id, root, forms, enum_bound_keys, data, tree)
 
 
+def _rejects_children(component: str, attributes: dict[str, str]) -> bool:
+    """Leaf components, copy buttons and call buttons render no child components or text."""
+    return component in _LEAF_COMPONENTS or (
+        component == "Button" and (attributes.get("action") == "copy" or "call" in attributes)
+    )
+
+
+def _bound_key(value: str) -> str | None:
+    """The data key of a whole ``{{/key}}`` binding, or ``None`` when the value is not one binding."""
+    binding = match_binding(value)
+    return binding[1].strip()[1:] if binding is not None else None
+
+
 def _decode_entities(value: str) -> str:
     return re.sub(r"&(?:#\d+|#x[\da-fA-F]+|amp|apos|gt|lt|quot);", lambda match: html.unescape(match.group()), value)
 
@@ -212,10 +229,6 @@ def _merged_data(document: _MdxBlocks, content: dict[str, JsonValue]) -> dict[st
             )
         pending.extend(node.children)
     return {**document.data, **content}
-
-
-def extract_mdx_data_block(source: str) -> dict[str, JsonValue]:
-    return dict(_parse_a2mdx_blocks(source).data)
 
 
 def _parse_attributes(raw: str) -> dict[str, str]:
@@ -253,16 +266,9 @@ def _validate_component_tree(root: str) -> tuple[dict[str, _FormNodes], dict[str
         text = raw_text.strip()
         if node_stack:
             node_stack[-1].text += raw_text
-        if (
-            text
-            and stack
-            and (
-                stack[-1][0] in _LEAF_COMPONENTS
-                or (stack[-1][0] == "Button" and (stack[-1][1].get("action") == "copy" or "call" in stack[-1][1]))
-            )
-        ):
+        if text and stack and _rejects_children(stack[-1][0], stack[-1][1]):
             raise ValueError(f"{stack[-1][0]} cannot contain child components or text")
-        if text and (not stack or stack[-1][0] in {"Tabs", "Tab", "Steps", "Step", "Filter", "Form", "Map"}):
+        if text and (not stack or stack[-1][0] in _CONTAINER_COMPONENTS | {"Map"}):
             raise ValueError("A2MDX text must be inside a content component")
         cursor = match.end()
         closing, component, raw_attributes, self_closing = match.groups()
@@ -275,7 +281,7 @@ def _validate_component_tree(root: str) -> tuple[dict[str, _FormNodes], dict[str
                 raise ValueError(f"A2MDX closing tag '</{component}>' does not match the open component")
             name, attributes, children = stack.pop()
             node_stack.pop()
-            if name in {"Tabs", "Tab", "Steps", "Step", "Filter", "Form"} and not children:
+            if name in _CONTAINER_COMPONENTS and not children:
                 raise ValueError(f"{name} requires child components")
             if name == "Form" and not forms[attributes["id"]].inputs:
                 raise ValueError("Form requires at least one Input")
@@ -301,9 +307,7 @@ def _validate_component_tree(root: str) -> tuple[dict[str, _FormNodes], dict[str
                 raise ValueError(f"A2MDX data key '{key}' is bound to attributes with no common allowed values")
             enum_bound_keys[key] = shared_values
         parent = stack[-1][0] if stack else None
-        if parent in _LEAF_COMPONENTS or (
-            parent == "Button" and (stack[-1][1].get("action") == "copy" or "call" in stack[-1][1])
-        ):
+        if parent is not None and _rejects_children(parent, stack[-1][1]):
             raise ValueError(f"{parent} cannot contain child components or text")
         if component == "Map" and any(item[0] == "Map" for item in stack):
             raise ValueError("Map cannot be nested inside another Map")
@@ -345,7 +349,7 @@ def _validate_component_tree(root: str) -> tuple[dict[str, _FormNodes], dict[str
             stack.append((component, attributes, []))
             if len(stack) > _MAX_COMPONENT_DEPTH:
                 raise ValueError(f"A2MDX cannot nest components deeper than {_MAX_COMPONENT_DEPTH} levels")
-        elif component in {"Tabs", "Tab", "Steps", "Step", "Filter", "Form"}:
+        elif component in _CONTAINER_COMPONENTS:
             raise ValueError(f"{component} requires child components")
 
     if stack:
@@ -362,32 +366,6 @@ def _lookup_data_path(data: dict[str, JsonValue], path: str) -> JsonValue | obje
     if not path.startswith("/") or len(path) == 1:
         return _MISSING
     return data.get(path[1:], _MISSING)
-
-
-def validate_custom_artifact_mdx_definition(
-    source: str,
-    example_data: dict[str, JsonValue],
-    *,
-    catalog_id: str = CUSTOM_ARTIFACT_DEFAULT_CATALOG,
-) -> None:
-    if catalog_id != CUSTOM_ARTIFACT_DEFAULT_CATALOG:
-        raise ValueError("A2MDX supports only catalog_id='basic'")
-    if _json_size(example_data) > CUSTOM_ARTIFACT_DATA_MAX_BYTES:
-        raise ValueError(f"example_data cannot exceed {CUSTOM_ARTIFACT_DATA_MAX_BYTES} bytes")
-    document = _parse_a2mdx_blocks(source)
-    data = _merged_data(document, example_data)
-    for match in _TAG_RE.finditer(document.root):
-        if match[1] or match[2] != "Map" or match[4]:
-            continue
-        closing = next(tag for tag in _TAG_RE.finditer(document.root, match.end()) if tag[1] and tag[2] == "Map")
-        if document.root[match.end() : closing.start()].strip():
-            attributes = _parse_attributes(match[3])
-            if "artifact_id" in attributes:
-                raise ValueError("Referenced maps own their details; Map.artifact_id cannot have children")
-            binding = match_binding(attributes["markers"])
-            if binding and not example_data.get(binding[1].strip()[1:]):
-                raise ValueError("Map detail layout requires at least one representative example marker")
-    _validate_component_values(document, data, content=example_data)
 
 
 _ComponentPaths = dict[str, tuple[str | int, ...]]
@@ -432,10 +410,9 @@ def _component_contexts(
                 continue
             if "artifact_id" in attributes:
                 raise ValueError("Referenced maps cannot have detail children")
-            binding = match_binding(attributes["markers"])
-            if binding is None or binding[1].strip()[1:] not in content:
+            key = _bound_key(attributes["markers"])
+            if key is None or key not in content:
                 raise ValueError("Map with details must bind markers from example_data and runtime content")
-            key = binding[1].strip()[1:]
             markers = cast(list[dict[str, JsonValue]], content[key])
             rendered = contexts[0][3]
             contexts = []
@@ -456,15 +433,13 @@ def _validate_component_values(
         validate_component_values(component, attributes, scope)
         if component == "Button" and "call" in attributes:
             for attribute in ("input", "result"):
-                binding = match_binding(attributes[attribute])
-                if binding is None or binding[1].strip()[1:] not in paths:
+                if _bound_key(attributes[attribute]) not in paths:
                     raise ValueError(f"Button.{attribute} must bind data from example_data and runtime content")
         if component in {"Audio", "Video", "Image", "Document", "File"}:
             for attribute in ("file", "captions"):
                 if attribute not in attributes:
                     continue
-                binding = match_binding(attributes[attribute])
-                if binding is None or binding[1].strip()[1:] not in paths:
+                if _bound_key(attributes[attribute]) not in paths:
                     raise ValueError(f"{component}.{attribute} must bind data from example_data and runtime content")
 
 
@@ -494,9 +469,8 @@ def a2mdx_asset_references(source: str, content: dict[str, JsonValue]) -> list[A
         for attribute in ("file", "captions"):
             if attribute not in attributes:
                 continue
-            binding = match_binding(attributes[attribute])
-            assert binding is not None  # Component validation owns the binding contract.
-            key = binding[1].strip()[1:]
+            key = _bound_key(attributes[attribute])
+            assert key is not None  # Component validation owns the binding contract.
             if attribute == "file":
                 value = cast(dict[str, str], scope[key])
                 references.append(
@@ -527,9 +501,7 @@ def a2mdx_map_artifact_references(source: str, content: dict[str, JsonValue]) ->
     ):
         if component != "Map" or "artifact_id" not in attributes:
             continue
-        binding = match_binding(attributes["artifact_id"])
-        assert binding is not None
-        if binding[1].strip()[1:] not in paths:
+        if _bound_key(attributes["artifact_id"]) not in paths:
             raise ValueError("Map.artifact_id must reference saved runtime payload data")
         references.add(cast(str, resolve_component_value(attributes["artifact_id"], scope)))
     return references
@@ -548,7 +520,7 @@ def custom_artifact_maps(
             cast(
                 list[dict[str, JsonValue]],
                 (
-                    _lookup_data_path(scope, attributes["markers"][2:-2].strip())
+                    resolve_component_value(attributes["markers"], scope)
                     if match_binding(attributes["markers"])
                     else json.loads(attributes["markers"])
                 ),
@@ -589,9 +561,9 @@ def custom_artifact_component(
             resolved = {name: resolve_component_value(value, scope) for name, value in attributes.items()}
             bindings = {}
             for name, value in attributes.items():
-                binding = match_binding(value)
-                if binding and binding[1].strip()[1:] in paths:
-                    bindings[name] = paths[binding[1].strip()[1:]]
+                key = _bound_key(value)
+                if key in paths:
+                    bindings[name] = paths[key]
             return resolved, bindings
     raise ValueError("This artifact does not declare the component in the selected context")
 
@@ -655,7 +627,7 @@ class CustomArtifactAuthoringContext(BaseModel):
     @field_validator("label", "description")
     @classmethod
     def reject_surrounding_whitespace(cls, value: str) -> str:
-        return _reject_surrounding_whitespace(value)
+        return reject_surrounding_whitespace(value)
 
 
 class CustomArtifactDefinition(BaseModel):
@@ -669,15 +641,23 @@ class CustomArtifactDefinition(BaseModel):
         component_keys = {key for keys in component_data_contracts(self.mdx.source).values() for key in keys}
         for key, value in self.example_data.items():
             _validate_json_value(value, path=f"example_data.{key}", example_arrays=key not in component_keys)
-        validate_custom_artifact_mdx_definition(
-            self.mdx.source,
-            self.example_data,
-            catalog_id=self.mdx.catalog_id,
-        )
+        if _json_size(self.example_data) > CUSTOM_ARTIFACT_DATA_MAX_BYTES:
+            raise ValueError(f"example_data cannot exceed {CUSTOM_ARTIFACT_DATA_MAX_BYTES} bytes")
+        document = _parse_a2mdx_blocks(self.mdx.source)
+        data = _merged_data(document, self.example_data)
+        for match in _TAG_RE.finditer(document.root):
+            if match[1] or match[2] != "Map" or match[4]:
+                continue
+            closing = next(tag for tag in _TAG_RE.finditer(document.root, match.end()) if tag[1] and tag[2] == "Map")
+            if document.root[match.end() : closing.start()].strip():
+                attributes = _parse_attributes(match[3])
+                if "artifact_id" in attributes:
+                    raise ValueError("Referenced maps own their details; Map.artifact_id cannot have children")
+                key = _bound_key(attributes["markers"])
+                if key is not None and not self.example_data.get(key):
+                    raise ValueError("Map detail layout requires at least one representative example marker")
+        _validate_component_values(document, data, content=self.example_data)
         return self
-
-
-CustomArtifactDraftContent = CustomArtifactDefinition
 
 
 class CustomArtifactDraftState(BaseModel):
@@ -739,7 +719,7 @@ def validate_custom_artifact_runtime_data(
     *,
     mdx_source: str | None = None,
 ) -> None:
-    """Validate declared data; Explicit component schemas own their declared row shapes."""
+    """Validate data against example_data; explicit component schemas own their declared row shapes."""
     if "title" not in example_data and "title" in content:
         title = content["title"]
         if not isinstance(title, str) or not title.strip():
@@ -799,19 +779,15 @@ __all__ = [
     "A2mdxAssetReference",
     "CUSTOM_ARTIFACT_AUTHORING_CONTEXT_KEY",
     "CUSTOM_ARTIFACT_DATA_MAX_BYTES",
-    "CUSTOM_ARTIFACT_DEFAULT_CATALOG",
     "CUSTOM_ARTIFACT_DRAFT_TYPE",
     "CUSTOM_ARTIFACT_MDX_MAX_BYTES",
     "CUSTOM_ARTIFACT_TITLE_GUIDANCE",
     "CustomArtifactAuthoringContext",
-    "CustomArtifactDraftContent",
     "CustomArtifactDefinition",
     "CustomArtifactDraftState",
     "CustomArtifactMdxDocument",
     "enum_bound_data_keys",
-    "extract_mdx_data_block",
     "is_generated_custom_artifact_type",
-    "validate_custom_artifact_mdx_definition",
     "validate_custom_artifact_runtime_data",
     "component_data_contracts",
     "a2mdx_asset_references",

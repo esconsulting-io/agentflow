@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 from typing import Any, Never
 
-from framework.artifacts.a2mdx_bindings import iter_bindings, match_binding, replace_bindings
+from framework.artifacts.a2mdx_bindings import match_binding, replace_bindings
 
 COMPONENT_CONTRACT: dict[str, dict[str, Any]] = json.loads(
     Path(__file__).with_name("a2mdx_component_contract.json").read_text()
@@ -173,17 +173,7 @@ def validate_tree_structure(root: A2MdxNode) -> None:
     visit(root, bindings_rendered=True)
 
 
-def required_paths(root: A2MdxNode) -> set[str]:
-    paths = set()
-    for node in walk_nodes(root):
-        for raw in [node.text, *node.attributes.values()]:
-            paths.update(match.group(1).strip() for match in iter_bindings(raw))
-        if COMPONENT_CONTRACT[node.name].get("binding"):
-            paths.add(node.attributes["bind"])
-    return paths
-
-
-def validate_node_data(node: A2MdxNode, data: dict, *, bindings_rendered: bool = True) -> bool:
+def validate_node_data(node: A2MdxNode, data: dict, *, bindings_rendered: bool) -> bool:
     """Validate one node in its actual renderer data scope; return child binding visibility."""
     attributes = resolve_node_attributes(node, data)
     kind = COMPONENT_CONTRACT[node.name].get("binding")
@@ -204,15 +194,6 @@ def validate_node_data(node: A2MdxNode, data: dict, *, bindings_rendered: bool =
         ):
             _fail(node, "binding must match an available option.")
     return bindings_rendered and _renders_children(node, attributes)
-
-
-def validate_tree_data(root: A2MdxNode, data: dict) -> None:
-    def visit(node: A2MdxNode, *, bindings_rendered: bool) -> None:
-        child_bindings_rendered = validate_node_data(node, data, bindings_rendered=bindings_rendered)
-        for child in node.children:
-            visit(child, bindings_rendered=child_bindings_rendered)
-
-    visit(root, bindings_rendered=True)
 
 
 def _renders_children(node: A2MdxNode, attributes: dict[str, Any]) -> bool:

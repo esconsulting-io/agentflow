@@ -9,7 +9,6 @@ from framework.artifacts import normalize_artifact_content
 from framework.artifacts.custom_renderer import (
     CustomArtifactAuthoringContext,
     CustomArtifactDefinition,
-    CustomArtifactDraftContent,
     enum_bound_data_keys,
     validate_custom_artifact_component_data,
     validate_custom_artifact_runtime_data,
@@ -844,7 +843,7 @@ def test_draft_content_contract_rejects_legacy_renderer_shape() -> None:
     }
 
     with pytest.raises(ValidationError):
-        CustomArtifactDraftContent.model_validate(content)
+        CustomArtifactDefinition.model_validate(content)
     with pytest.raises(ValueError):
         normalize_artifact_content("draft_artifact_renderer", content)
 

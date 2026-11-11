@@ -3,7 +3,7 @@
 from datetime import date
 import math
 import sys
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import Field, RootModel, field_validator, model_validator
 
@@ -32,6 +32,16 @@ class MapBoundary(VisualModel):
     level: Literal["continent", "country", "admin1", "state", "county"]
     parent: GeographyReference | None = None
 
+    def scope_regions(self) -> dict[str, dict[str, Any]]:
+        """Every registered region this boundary declares, keyed by region id."""
+        parent = self.parent
+        return boundary_regions(
+            self.dataset_id,
+            self.version,
+            self.level,
+            (parent.dataset_id, parent.version, parent.id) if parent is not None else None,
+        )
+
 
 class CustomMapBoundary(VisualModel):
     kind: Literal["custom"]
@@ -58,9 +68,6 @@ class MapColor(VisualModel):
 
     @model_validator(mode="after")
     def validate_scale(self) -> "MapColor":
-        for value in self.domain or []:
-            validate_map_number(value)
-        validate_map_number(self.midpoint)
         if self.domain is not None and self.domain[0] > self.domain[1]:
             raise ValueError("color domain must be ascending")
         if self.midpoint is not None:
@@ -244,123 +251,129 @@ class LayeredMapContent(VisualModel):
                 raise ValueError(f"layer {layer.id!r} has invalid source_ids")
             if layer.frame_key is not None and not frame_ids:
                 raise ValueError("frame_key requires declared frames")
-            custom_ids: set[str] | None = None
-            registered_ids: set[str] | None = None
-            if isinstance(layer, RegionMapLayer) and isinstance(layer.boundary, MapBoundary):
-                boundary = layer.boundary
-                parent = boundary.parent
-                registered_ids = set(
-                    boundary_regions(
-                        boundary.dataset_id,
-                        boundary.version,
-                        boundary.level,
-                        (parent.dataset_id, parent.version, parent.id) if parent is not None else None,
-                    )
-                )
-                if not registered_ids:
-                    raise ValueError("Declared boundary scope contains no supported regions")
-            if isinstance(layer, RegionMapLayer) and isinstance(layer.boundary, CustomMapBoundary):
-                boundary = layer.boundary
-                if boundary.dataset not in self.datasets:
-                    raise ValueError("custom boundary references an unknown dataset")
-                geometry_dataset = self.datasets[boundary.dataset]
-                if geometry_dataset.source is None:
-                    raise ValueError("custom boundaries require an authorized dataset ref, not authored rows")
-                if not {boundary.feature_id_key, boundary.geometry_key} <= {
-                    column.name for column in geometry_dataset.columns
-                }:
-                    raise ValueError("custom boundary maps undeclared dataset columns")
-                custom_ids = set()
-                for feature in geometry_dataset.rows:
-                    feature_id = feature.get(boundary.feature_id_key)
-                    if not isinstance(feature_id, str) or not feature_id or feature_id in custom_ids:
-                        raise ValueError("custom geometry needs unique exact feature ids")
-                    custom_ids.add(feature_id)
-                    _validate_geometry(feature.get(boundary.geometry_key))
-            filter_keys = [item.key for item in layer.filters]
-            if len(filter_keys) != len(set(filter_keys)):
-                raise ValueError("duplicate layer filter key")
-            mapped_keys = set(filter_keys)
-            for field in (
-                "frame_key",
-                "region_key",
-                "id_key",
-                "label_key",
-                "lat_key",
-                "lng_key",
-                "path_key",
-                "value_key",
-                "category_key",
-                "description_key",
-                "weight_key",
-            ):
-                key = getattr(layer, field, None)
-                if key is not None:
-                    mapped_keys.add(key)
-            columns = {column.name for column in self.datasets[layer.dataset].columns}
-            if self.datasets[layer.dataset].rows and not mapped_keys <= columns:
-                raise ValueError(f"layer {layer.id!r} maps undeclared dataset columns")
-            seen: set[tuple[str | None, str]] = set()
-            for row in self.datasets[layer.dataset].rows:
-                frame = None
-                if layer.frame_key is not None:
-                    frame = row.get(layer.frame_key)
-                    if not isinstance(frame, str) or frame not in frame_ids:
-                        raise ValueError(f"layer {layer.id!r} has an unknown or missing frame")
-                identity_key = layer.region_key if isinstance(layer, RegionMapLayer) else layer.id_key
-                identity = row.get(identity_key)
-                if not isinstance(identity, str) or not identity:
-                    raise ValueError(f"layer {layer.id!r} requires an exact string feature id")
-                if (frame, identity) in seen:
-                    raise ValueError(f"layer {layer.id!r} has duplicate feature ids within a frame")
-                seen.add((frame, identity))
-                if custom_ids is not None and identity not in custom_ids:
-                    raise ValueError("region id is absent from the supplied custom boundary snapshot")
-                if registered_ids is not None and identity not in registered_ids:
-                    raise ValueError("region ID does not match the declared boundary level/parent scope")
-                for filter_spec in layer.filters:
-                    if filter_spec.kind == "numeric":
-                        _numeric_cell(row, filter_spec.key)
-                    elif filter_spec.key not in row or (
-                        row[filter_spec.key] is not None and not isinstance(row[filter_spec.key], str)
-                    ):
-                        raise ValueError("categorical filters require string values or explicit null")
-                if isinstance(layer, (PointMapLayer, LineMapLayer)) and (
-                    not isinstance(row.get(layer.label_key), str) or not row[layer.label_key]
-                ):
-                    raise ValueError(f"layer {layer.id!r} requires a feature label")
-                if isinstance(layer, (PointMapLayer, DensityMapLayer)):
-                    Coordinates.model_validate({"lat": row.get(layer.lat_key), "lng": row.get(layer.lng_key)})
-                if isinstance(layer, LineMapLayer):
-                    path = row.get(layer.path_key)
-                    if not isinstance(path, list) or len(path) < 2:
-                        raise ValueError("line path must contain at least two supplied coordinates")
-                    for position in path:
-                        Coordinates.model_validate(position)
-                if isinstance(layer, ValuedMapLayer):
-                    if layer.value_key is not None:
-                        value = _numeric_cell(row, layer.value_key)
-                        if (
-                            value is not None
-                            and value < 0
-                            and (
-                                isinstance(layer, PointMapLayer)
-                                and layer.size_by_value
-                                or isinstance(layer, LineMapLayer)
-                                and layer.width_by_value
-                            )
-                        ):
-                            raise ValueError("size and width mappings cannot be negative")
-                    if layer.category_key is not None and (
-                        layer.category_key not in row
-                        or (row[layer.category_key] is not None and not isinstance(row[layer.category_key], str))
-                    ):
-                        raise ValueError("category must be a string or explicit null")
-                if isinstance(layer, DensityMapLayer):
-                    weight = _numeric_cell(row, layer.weight_key)
-                    if weight is not None and weight < 0:
-                        raise ValueError("density weight cannot be negative")
+            registered_ids, custom_ids = self._layer_feature_scope(layer)
+            self._validate_layer_rows(layer, frame_ids, registered_ids, custom_ids)
         return self
+
+    def _layer_feature_scope(self, layer: Layer) -> tuple[set[str] | None, set[str] | None]:
+        """The region ids a region layer may use: (registered boundary scope, custom geometry ids)."""
+        custom_ids: set[str] | None = None
+        registered_ids: set[str] | None = None
+        if isinstance(layer, RegionMapLayer) and isinstance(layer.boundary, MapBoundary):
+            boundary = layer.boundary
+            registered_ids = set(boundary.scope_regions())
+            if not registered_ids:
+                raise ValueError("Declared boundary scope contains no supported regions")
+        if isinstance(layer, RegionMapLayer) and isinstance(layer.boundary, CustomMapBoundary):
+            boundary = layer.boundary
+            if boundary.dataset not in self.datasets:
+                raise ValueError("custom boundary references an unknown dataset")
+            geometry_dataset = self.datasets[boundary.dataset]
+            if geometry_dataset.source is None:
+                raise ValueError("custom boundaries require an authorized dataset ref, not authored rows")
+            if not {boundary.feature_id_key, boundary.geometry_key} <= {
+                column.name for column in geometry_dataset.columns
+            }:
+                raise ValueError("custom boundary maps undeclared dataset columns")
+            custom_ids = set()
+            for feature in geometry_dataset.rows:
+                feature_id = feature.get(boundary.feature_id_key)
+                if not isinstance(feature_id, str) or not feature_id or feature_id in custom_ids:
+                    raise ValueError("custom geometry needs unique exact feature ids")
+                custom_ids.add(feature_id)
+                _validate_geometry(feature.get(boundary.geometry_key))
+        return registered_ids, custom_ids
+
+    def _validate_layer_rows(
+        self,
+        layer: Layer,
+        frame_ids: set[str],
+        registered_ids: set[str] | None,
+        custom_ids: set[str] | None,
+    ) -> None:
+        filter_keys = [item.key for item in layer.filters]
+        if len(filter_keys) != len(set(filter_keys)):
+            raise ValueError("duplicate layer filter key")
+        mapped_keys = set(filter_keys)
+        for field in (
+            "frame_key",
+            "region_key",
+            "id_key",
+            "label_key",
+            "lat_key",
+            "lng_key",
+            "path_key",
+            "value_key",
+            "category_key",
+            "description_key",
+            "weight_key",
+        ):
+            key = getattr(layer, field, None)
+            if key is not None:
+                mapped_keys.add(key)
+        columns = {column.name for column in self.datasets[layer.dataset].columns}
+        if self.datasets[layer.dataset].rows and not mapped_keys <= columns:
+            raise ValueError(f"layer {layer.id!r} maps undeclared dataset columns")
+        seen: set[tuple[str | None, str]] = set()
+        for row in self.datasets[layer.dataset].rows:
+            frame = None
+            if layer.frame_key is not None:
+                frame = row.get(layer.frame_key)
+                if not isinstance(frame, str) or frame not in frame_ids:
+                    raise ValueError(f"layer {layer.id!r} has an unknown or missing frame")
+            identity_key = layer.region_key if isinstance(layer, RegionMapLayer) else layer.id_key
+            identity = row.get(identity_key)
+            if not isinstance(identity, str) or not identity:
+                raise ValueError(f"layer {layer.id!r} requires an exact string feature id")
+            if (frame, identity) in seen:
+                raise ValueError(f"layer {layer.id!r} has duplicate feature ids within a frame")
+            seen.add((frame, identity))
+            if custom_ids is not None and identity not in custom_ids:
+                raise ValueError("region id is absent from the supplied custom boundary snapshot")
+            if registered_ids is not None and identity not in registered_ids:
+                raise ValueError("region ID does not match the declared boundary level/parent scope")
+            for filter_spec in layer.filters:
+                if filter_spec.kind == "numeric":
+                    _numeric_cell(row, filter_spec.key)
+                elif filter_spec.key not in row or (
+                    row[filter_spec.key] is not None and not isinstance(row[filter_spec.key], str)
+                ):
+                    raise ValueError("categorical filters require string values or explicit null")
+            if isinstance(layer, (PointMapLayer, LineMapLayer)) and (
+                not isinstance(row.get(layer.label_key), str) or not row[layer.label_key]
+            ):
+                raise ValueError(f"layer {layer.id!r} requires a feature label")
+            if isinstance(layer, (PointMapLayer, DensityMapLayer)):
+                Coordinates.model_validate({"lat": row.get(layer.lat_key), "lng": row.get(layer.lng_key)})
+            if isinstance(layer, LineMapLayer):
+                path = row.get(layer.path_key)
+                if not isinstance(path, list) or len(path) < 2:
+                    raise ValueError("line path must contain at least two supplied coordinates")
+                for position in path:
+                    Coordinates.model_validate(position)
+            if isinstance(layer, ValuedMapLayer):
+                if layer.value_key is not None:
+                    value = _numeric_cell(row, layer.value_key)
+                    if (
+                        value is not None
+                        and value < 0
+                        and (
+                            isinstance(layer, PointMapLayer)
+                            and layer.size_by_value
+                            or isinstance(layer, LineMapLayer)
+                            and layer.width_by_value
+                        )
+                    ):
+                        raise ValueError("size and width mappings cannot be negative")
+                if layer.category_key is not None and (
+                    layer.category_key not in row
+                    or (row[layer.category_key] is not None and not isinstance(row[layer.category_key], str))
+                ):
+                    raise ValueError("category must be a string or explicit null")
+            if isinstance(layer, DensityMapLayer):
+                weight = _numeric_cell(row, layer.weight_key)
+                if weight is not None and weight < 0:
+                    raise ValueError("density weight cannot be negative")
 
 
 def _validate_geometry(value: object) -> None:

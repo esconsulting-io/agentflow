@@ -9,23 +9,18 @@ import math
 import re
 from typing import Annotated, Literal
 
-from babel.core import get_global
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool, StrictInt, field_validator, model_validator
+
+from framework.artifacts.custom_renderer import reject_surrounding_whitespace
+from framework.tools.datasets import ISO_4217_CODES
 
 _FIELD_KEY_PATTERN = r"^[a-z_][a-z0-9_]*$"
 _OPTION_VALUE_PATTERN = r"^[a-z0-9]+(?:_[a-z0-9]+)*$"
 _ISO_DATE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-_ISO_4217_CURRENCIES = frozenset(get_global("all_currencies"))
 
 LegacyCustomArtifactTone = Literal["neutral", "positive", "warning", "critical", "info"]
 LegacyCustomArtifactDateStyle = Literal["short", "medium", "long"]
 LegacyCustomArtifactDecimalPlaces = Annotated[StrictInt, Field(ge=0, le=4)]
-
-
-def _reject_surrounding_whitespace(value: str) -> str:
-    if value != value.strip():
-        raise ValueError("must not include leading or trailing whitespace")
-    return value
 
 
 class LegacyCustomArtifactFieldBase(BaseModel):
@@ -34,7 +29,7 @@ class LegacyCustomArtifactFieldBase(BaseModel):
     key: str = Field(min_length=1, max_length=64, pattern=_FIELD_KEY_PATTERN)
     label: str = Field(min_length=1, max_length=100, pattern=r"\S")
 
-    _clean_label = field_validator("label")(_reject_surrounding_whitespace)
+    _clean_label = field_validator("label")(reject_surrounding_whitespace)
 
 
 class LegacyCustomArtifactTextField(LegacyCustomArtifactFieldBase):
@@ -54,7 +49,7 @@ class LegacyCustomArtifactCurrencyField(LegacyCustomArtifactFieldBase):
     @field_validator("currency")
     @classmethod
     def validate_currency(cls, value: str) -> str:
-        if value not in _ISO_4217_CURRENCIES:
+        if value not in ISO_4217_CODES:
             raise ValueError("must be a recognized ISO 4217 currency code")
         return value
 
@@ -75,7 +70,7 @@ class LegacyCustomArtifactChoiceOption(BaseModel):
     value: str = Field(min_length=1, max_length=64, pattern=_OPTION_VALUE_PATTERN)
     label: str = Field(min_length=1, max_length=100, pattern=r"\S")
 
-    _clean_label = field_validator("label")(_reject_surrounding_whitespace)
+    _clean_label = field_validator("label")(reject_surrounding_whitespace)
 
 
 class LegacyCustomArtifactStatusOption(LegacyCustomArtifactChoiceOption):
@@ -105,7 +100,7 @@ class LegacyCustomArtifactSelectField(LegacyCustomArtifactFieldBase):
     @field_validator("helper_text")
     @classmethod
     def reject_helper_whitespace(cls, value: str | None) -> str | None:
-        return _reject_surrounding_whitespace(value) if value is not None else None
+        return reject_surrounding_whitespace(value) if value is not None else None
 
     @model_validator(mode="after")
     def validate_unique_options(self) -> LegacyCustomArtifactSelectField:
@@ -143,12 +138,12 @@ class LegacyCustomArtifactSection(BaseModel):
     @field_validator("title")
     @classmethod
     def reject_title_whitespace(cls, value: str) -> str:
-        return _reject_surrounding_whitespace(value)
+        return reject_surrounding_whitespace(value)
 
     @field_validator("description")
     @classmethod
     def reject_description_whitespace(cls, value: str | None) -> str | None:
-        return _reject_surrounding_whitespace(value) if value is not None else None
+        return reject_surrounding_whitespace(value) if value is not None else None
 
 
 class LegacyCustomArtifactRenderSpec(BaseModel):

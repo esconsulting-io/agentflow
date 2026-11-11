@@ -5,7 +5,7 @@ from typing import Any
 from framework.artifacts import StateAction, artifact
 from framework.artifacts.custom_renderer import (
     CUSTOM_ARTIFACT_DRAFT_TYPE,
-    CustomArtifactDraftContent,
+    CustomArtifactDefinition,
     CustomArtifactDraftState,
 )
 
@@ -16,7 +16,7 @@ from framework.artifacts.custom_renderer import (
     label="Custom artifact draft",
     icon="ui-card",
     description="A reviewable MDX custom artifact definition created from Settings before the artifact is saved.",
-    content_schema=CustomArtifactDraftContent,
+    content_schema=CustomArtifactDefinition,
     state_schema=CustomArtifactDraftState,
     actions={
         "saved": StateAction(timestamp_key="saved_at"),

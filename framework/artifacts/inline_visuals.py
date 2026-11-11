@@ -5,10 +5,12 @@ from __future__ import annotations
 import json
 import sys
 from typing import Annotated, ClassVar, Literal, Self
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictFloat, StrictInt, field_validator, model_validator
 
 from framework.artifacts.data_views import validate_view_spec
+from framework.artifacts.defaults import get_artifact_default
 from framework.artifacts.timeline_icons import TimelineIcon
 from framework.tools.datasets import DatasetColumn
 
@@ -50,8 +52,7 @@ class VisualDataset(VisualModel):
 
 
 class DatasetViewContent(VisualModel):
-    # The presentation vocabulary is validated by the existing per-view owner;
-    # these extras stay typed JSON, rather than introducing a second spec mapping.
+    # validate_view_spec owns the presentation vocabulary; the extra fields carry it as typed JSON.
     model_config = ConfigDict(extra="allow", strict=True, allow_inf_nan=False)
     __pydantic_extra__: dict[str, JsonValue] = Field(init=False)
     view: ClassVar[str]
@@ -261,8 +262,6 @@ class YouTubeVideoContent(VisualModel):
     @model_validator(mode="after")
     def safe_thumbnail(self) -> Self:
         if self.thumbnail is not None:
-            from urllib.parse import urlsplit
-
             url = urlsplit(self.thumbnail)
             if url.scheme != "https" or not url.hostname or url.username or url.password:
                 raise ValueError("thumbnail must be an HTTPS thumbnail URL without credentials")
@@ -271,8 +270,6 @@ class YouTubeVideoContent(VisualModel):
 
 def summarize_visual(kind: str, content: dict[str, object]) -> dict[str, object]:
     """Keep replay context compact; full values remain on the saved artifact."""
-    from framework.artifacts.defaults import get_artifact_default
-
     default = get_artifact_default(kind)
     if default is None:
         raise RuntimeError(f"Inline visual artifact {kind!r} is not registered")

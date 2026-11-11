@@ -12,22 +12,18 @@ from __future__ import annotations
 import html
 import json
 import re
-from typing import Literal
 
 from pydantic import JsonValue
 
 from framework.artifacts.a2mdx_components import (
     CHART_ROW_LIMIT,
-    COMPONENT_ATTRIBUTES as _A2MDX_ATTRIBUTES,
+    COMPONENT_ATTRIBUTES,
     validate_component_values,
     validate_table_view,
 )
 from framework.artifacts.forecast_views import FORECAST_COLUMN, GROUP_COLUMN, forecast_view_issue
 from framework.tools.datasets import DatasetColumn, parse_dataset
 
-DataViewKind = Literal[
-    "line_chart", "bar_chart", "donut_chart", "scatter_chart", "heatmap_chart", "bubble_chart", "table", "metric"
-]
 VIEW_COMPONENTS: dict[str, str] = {
     "line_chart": "LineChart",
     "bar_chart": "BarChart",
@@ -38,15 +34,15 @@ VIEW_COMPONENTS: dict[str, str] = {
     "table": "Table",
     "metric": "Metric",
 }
-BOOLEAN_SPEC_KEYS = frozenset({"stacked", "horizontal", "show_values", "sortable", "searchable"})
-JSON_SPEC_KEYS = frozenset({"series", "columns", "bands", "annotations"})
+_BOOLEAN_SPEC_KEYS = frozenset({"stacked", "horizontal", "show_values", "sortable", "searchable"})
+_JSON_SPEC_KEYS = frozenset({"series", "columns", "bands", "annotations"})
 # Data-source and identity attributes never belong in the presentation spec.
-RESERVED_SPEC_KEYS = frozenset({"ref", "rows", "data", "title", "id"})
+_RESERVED_SPEC_KEYS = frozenset({"ref", "rows", "data", "title", "id"})
 _CHARTS = frozenset(VIEW_COMPONENTS) - {"table", "metric"}
 # Series sharing one value axis must be comparable: when one series' largest magnitude exceeds another's
 # by more than this factor, the smaller one renders as a flat line at zero (revenue in dollars beside order
 # counts). 50x keeps genuinely related measures together while catching unit mismatches.
-SERIES_MAGNITUDE_RATIO_LIMIT = 50
+_SERIES_MAGNITUDE_RATIO_LIMIT = 50
 _SHARED_AXIS_CHARTS = frozenset({"line_chart", "bar_chart", "scatter_chart", "bubble_chart"})
 # Charts whose shared renderers draw null series values as gaps; donut, heatmap and metric reject nulls.
 _NULL_GAP_CHARTS = frozenset({"line_chart", "bar_chart", "scatter_chart", "bubble_chart"})
@@ -79,11 +75,11 @@ def validate_rows_spec(
     )
 
 
-def view_attribute_names(view: str) -> frozenset[str]:
+def _view_attribute_names(view: str) -> frozenset[str]:
     """Presentation attributes a ref-bound view accepts, besides ``ref`` and ``title``."""
     if view == "donut_chart":
         return frozenset({"label_key", "series", "value_format", "currency"})
-    allowed = _A2MDX_ATTRIBUTES[VIEW_COMPONENTS[view]] - {"id", "rows", "title"}
+    allowed = COMPONENT_ATTRIBUTES[VIEW_COMPONENTS[view]] - {"id", "rows", "title"}
     return allowed - {"value"} if view == "metric" else allowed
 
 
@@ -117,7 +113,7 @@ def parse_view_attributes(view: str, attribute_text: str) -> tuple[str | None, d
     if "rows" in attributes or "data" in attributes:
         raise ValueError(
             "Remove rows/data: a tag with ref takes every row from the dataset. Use exactly one data source. "
-            f"Valid attributes for <{view}> are ref, title, {', '.join(sorted(view_attribute_names(view)))}."
+            f"Valid attributes for <{view}> are ref, title, {', '.join(sorted(_view_attribute_names(view)))}."
         )
     return _typed_spec(attributes)
 
@@ -127,12 +123,12 @@ def _typed_spec(attributes: dict[str, str]) -> tuple[str | None, dict[str, JsonV
     title = attributes.pop("title", None)
     spec: dict[str, JsonValue] = {}
     for name, value in attributes.items():
-        if name in JSON_SPEC_KEYS:
+        if name in _JSON_SPEC_KEYS:
             try:
                 spec[name] = json.loads(value)
             except json.JSONDecodeError as exc:
                 raise ValueError(f"{name} must be a complete JSON array: {exc.msg}") from exc
-        elif name in BOOLEAN_SPEC_KEYS:
+        elif name in _BOOLEAN_SPEC_KEYS:
             if value not in {"true", "false"}:
                 raise ValueError(f"{name} must be true or false")
             spec[name] = value == "true"
@@ -142,11 +138,11 @@ def _typed_spec(attributes: dict[str, str]) -> tuple[str | None, dict[str, JsonV
 
 
 def _attribute(key: str, value: JsonValue) -> str:
-    if key in JSON_SPEC_KEYS:
+    if key in _JSON_SPEC_KEYS:
         if not isinstance(value, list):
             raise ValueError(f"{key} must be a JSON array")
         return json.dumps(value)
-    if key in BOOLEAN_SPEC_KEYS:
+    if key in _BOOLEAN_SPEC_KEYS:
         if not isinstance(value, bool):
             raise ValueError(f"{key} must be true or false")
         return "true" if value else "false"
@@ -169,7 +165,7 @@ def _field_references(spec: dict[str, JsonValue]) -> list[str]:
     return [reference for reference in references if isinstance(reference, str)]
 
 
-def _require_comparable_series(view: str, series: list[JsonValue], rows: list[dict[str, JsonValue]]) -> None:
+def _validate_comparable_series(view: str, series: list[JsonValue], rows: list[dict[str, JsonValue]]) -> None:
     peaks: dict[str, float] = {}
     for item in series:
         if not isinstance(item, dict) or not isinstance(item.get("key"), str):
@@ -186,10 +182,10 @@ def _require_comparable_series(view: str, series: list[JsonValue], rows: list[di
         return
     largest = max(peaks, key=peaks.__getitem__)
     smallest = min(peaks, key=peaks.__getitem__)
-    if peaks[largest] > SERIES_MAGNITUDE_RATIO_LIMIT * peaks[smallest]:
+    if peaks[largest] > _SERIES_MAGNITUDE_RATIO_LIMIT * peaks[smallest]:
         raise ValueError(
             f"<{view}> series {largest!r} (up to {peaks[largest]:g}) and {smallest!r} (up to {peaks[smallest]:g}) "
-            f"differ by more than {SERIES_MAGNITUDE_RATIO_LIMIT}x, so {smallest!r} would be a flat line on the shared "
+            f"differ by more than {_SERIES_MAGNITUDE_RATIO_LIMIT}x, so {smallest!r} would be a flat line on the shared "
             "axis. Use one unit or scale per chart: draw them as separate charts."
         )
 
@@ -206,13 +202,13 @@ def validate_view_spec(
 ) -> None:
     """Validate a view spec against its dataset with the A2MDX component contracts.
 
-    A ref-bound line chart has no row ceiling beyond the result-cache size cap, because its renderer
-    downsamples long series; every other chart, and any inline rows, keeps ``CHART_ROW_LIMIT``.
+    A ref-bound line chart without bands has no row ceiling beyond the result-cache size cap, because its
+    renderer downsamples long series; every other chart, and any inline rows, keeps ``CHART_ROW_LIMIT``.
     """
     dataset = parse_dataset(
         {"rows": rows, "columns": [column.model_dump() for column in columns]}, items_key="rows", columns_key="columns"
     )
-    reserved = RESERVED_SPEC_KEYS & spec.keys()
+    reserved = _RESERVED_SPEC_KEYS & spec.keys()
     if reserved:
         raise ValueError(f"A ref-bound view takes its data only from ref; remove: {', '.join(sorted(reserved))}")
     if view in _CHARTS and "format" in spec:
@@ -231,7 +227,7 @@ def validate_view_spec(
         )
         if issue is not None:
             raise ValueError(issue)
-    valid = view_attribute_names(view)
+    valid = _view_attribute_names(view)
     unknown = sorted(spec.keys() - valid)
     if unknown:
         raise ValueError(
@@ -249,7 +245,8 @@ def validate_view_spec(
     series_spec = spec.get("series")
     series_items = series_spec if isinstance(series_spec, list) else []
     numeric_fields = [item["key"] for item in series_items if isinstance(item, dict) and "key" in item]
-    numeric_fields += [spec[key] for key in ("size_key",) if key in spec]
+    if "size_key" in spec:
+        numeric_fields.append(spec["size_key"])
     if view == "metric" and "field" in spec:
         numeric_fields.append(spec["field"])
     for key in numeric_fields:
@@ -284,21 +281,17 @@ def validate_view_spec(
         {**attributes, "rows": "{{/rows}}"},
         {"rows": rows},
         null_series_gaps=view in _NULL_GAP_CHARTS,
-        row_limit=None if bound_by_ref and view == "line_chart" and "bands" not in spec else CHART_ROW_LIMIT,
+        row_limit=None if bound_by_ref and view == "line_chart" else CHART_ROW_LIMIT,
     )
     # After the component contracts, so every compared series value is already a finite number.
     if view in _SHARED_AXIS_CHARTS:
-        _require_comparable_series(view, series_items, rows)
+        _validate_comparable_series(view, series_items, rows)
 
 
 __all__ = [
-    "BOOLEAN_SPEC_KEYS",
-    "DataViewKind",
-    "JSON_SPEC_KEYS",
     "VIEW_COMPONENTS",
     "parse_view_attributes",
     "validate_inline_view",
     "validate_rows_spec",
-    "view_attribute_names",
     "validate_view_spec",
 ]

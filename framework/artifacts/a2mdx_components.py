@@ -15,12 +15,16 @@ from pydantic import JsonValue
 from framework.artifacts.a2mdx_bindings import match_binding, replace_bindings
 from framework.artifacts.a2mdx_contract import COMPONENT_CONTRACT
 from framework.artifacts.a2mdx_diagram import DiagramGraph
+from framework.artifacts.markers import ARTIFACT_ID_PATTERN
 from framework.artifacts.timeline_icons import TIMELINE_ICON_KEYS
 from framework.attachments.policy import validate_attachment_file_id
 from framework.tools.datasets import ISO_4217_CODES
 
 MAP_COUNTRY_IDS = frozenset(json.loads(Path(__file__).with_name("map_country_ids.json").read_text()))
 _FORMATS = {"text", "number", "currency", "percent"}
+TONES = ("neutral", "positive", "warning", "critical", "info")
+BUTTON_VARIANTS = ("primary", "secondary", "ghost")
+GAPS = ("none", "xs", "sm", "md", "lg")
 # Row ceiling for model-authored rows and every chart except a ref-bound line chart, whose renderer
 # downsamples long series itself; those are bounded only by the result-cache size cap.
 CHART_ROW_LIMIT = 2000
@@ -157,6 +161,13 @@ def _array(value: JsonValue, name: str, *, data_binding: bool = False) -> list[J
     return value
 
 
+def _bound_array(attributes: dict[str, str], key: str, data: dict[str, JsonValue], name: str) -> list[JsonValue]:
+    """Resolve an array attribute; a whole data binding must resolve to an array, a literal must be JSON."""
+    return _array(
+        resolve_component_value(attributes[key], data), name, data_binding=match_binding(attributes[key]) is not None
+    )
+
+
 def _number(value: JsonValue, name: str) -> int | float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"{name} must be a finite number")
@@ -167,6 +178,19 @@ def _number(value: JsonValue, name: str) -> int | float:
     if not finite:
         raise ValueError(f"{name} must be a finite number")
     return value
+
+
+def _is_step_aligned(offset: float, step: float) -> bool:
+    steps = offset / step
+    return math.isfinite(steps) and math.isclose(steps, round(steps), rel_tol=0, abs_tol=1e-9)
+
+
+def _validate_slider_range(name: str, minimum: float, maximum: float, step: float) -> None:
+    span = maximum - minimum
+    if not math.isfinite(span) or span <= 0 or not 0 < step <= span:
+        raise ValueError(f"{name} range requires min < max and 0 < step <= max - min")
+    if minimum + step == minimum or maximum - step == maximum:
+        raise ValueError(f"{name}.step is too small for the range's numeric precision")
 
 
 def _string(value: JsonValue, name: str) -> str:
@@ -206,10 +230,10 @@ class FormInput:
                 raise ValueError(f"{name} is below its minimum")
             if self.maximum is not None and number > self.maximum:
                 raise ValueError(f"{name} is above its maximum")
-            if self.step is not None:
-                steps = (number - (self.minimum if self.minimum is not None else 0)) / self.step
-                if not math.isfinite(steps) or not math.isclose(steps, round(steps), rel_tol=0, abs_tol=1e-9):
-                    raise ValueError(f"{name} must align to its step")
+            if self.step is not None and not _is_step_aligned(
+                number - (self.minimum if self.minimum is not None else 0), self.step
+            ):
+                raise ValueError(f"{name} must align to its step")
             return
         if not isinstance(value, str):
             raise ValueError(f"{name} must be a string")
@@ -352,13 +376,10 @@ def _validate_table_flags(attributes: dict[str, str]) -> None:
 
 
 def _validate_table(attributes: dict[str, str], data: dict[str, JsonValue]) -> None:
+    _validate_table_flags(attributes)
     if "{{" in attributes.get("row_key", "id"):
         raise ValueError("Table row_key must be literal presentation metadata")
-    columns = _array(
-        resolve_component_value(attributes["columns"], data),
-        "Table.columns",
-        data_binding=match_binding(attributes["columns"]) is not None,
-    )
+    columns = _bound_array(attributes, "columns", data, "Table.columns")
     contracts = _table_column_contracts(columns)
     rows = _array(resolve_component_value(attributes["rows"], data), "Table.rows")
     if len(rows) > CHART_ROW_LIMIT:
@@ -410,17 +431,13 @@ def _numeric_attribute(raw: str, data: dict[str, JsonValue], name: str) -> float
 
 
 def _tone(value: JsonValue, name: str) -> None:
-    if _string(value, f"{name}.tone") not in {"neutral", "positive", "warning", "critical", "info"}:
+    if _string(value, f"{name}.tone") not in TONES:
         raise ValueError(f"{name}.tone must be neutral, positive, warning, critical, or info")
 
 
 def _validate_timeline(attributes: dict[str, str], data: dict[str, JsonValue]) -> None:
     _string(resolve_component_value(attributes["label"], data), "Timeline.label")
-    rows = _array(
-        resolve_component_value(attributes["rows"], data),
-        "Timeline.rows",
-        data_binding=match_binding(attributes["rows"]) is not None,
-    )
+    rows = _bound_array(attributes, "rows", data, "Timeline.rows")
     if len(rows) > 100:
         raise ValueError("Timeline.rows cannot contain more than 100 rows")
     ids: set[str] = set()
@@ -445,8 +462,6 @@ def _validate_timeline(attributes: dict[str, str], data: dict[str, JsonValue]) -
 
 
 def _validate_map(attributes: dict[str, str], data: dict[str, JsonValue]) -> None:
-    from framework.artifacts.markers import ARTIFACT_ID_PATTERN
-
     if "artifact_id" in attributes:
         if set(attributes) - {"id", "artifact_id"}:
             raise ValueError("Map.artifact_id is disjoint from inline map presentation/data attributes")
@@ -466,11 +481,7 @@ def _validate_map(attributes: dict[str, str], data: dict[str, JsonValue]) -> Non
             raise ValueError("Map.region_label requires regions")
         _string(resolve_component_value(attributes["region_label"], data), "Map.region_label")
     if "regions" in attributes:
-        regions = _array(
-            resolve_component_value(attributes["regions"], data),
-            "Map.regions",
-            data_binding=match_binding(attributes["regions"]) is not None,
-        )
+        regions = _bound_array(attributes, "regions", data, "Map.regions")
         if len(regions) > len(MAP_COUNTRY_IDS):
             raise ValueError("Map.regions exceeds supported country coverage")
         countries: set[str] = set()
@@ -485,11 +496,7 @@ def _validate_map(attributes: dict[str, str], data: dict[str, JsonValue]) -> Non
             countries.add(country)
             if region["value"] is not None:
                 _number(region["value"], "Map region value")
-    markers = _array(
-        resolve_component_value(attributes["markers"], data),
-        "Map.markers",
-        data_binding=match_binding(attributes["markers"]) is not None,
-    )
+    markers = _bound_array(attributes, "markers", data, "Map.markers")
     if len(markers) > 200:
         raise ValueError("Map.markers cannot contain more than 200 locations")
     if "color_by" in attributes and attributes["color_by"] not in {"category", "value"}:
@@ -541,11 +548,7 @@ def _validate_calendar(attributes: dict[str, str], data: dict[str, JsonValue]) -
         raise ValueError("Calendar.view must be month, week, day, or agenda")
     if "date" in attributes:
         _calendar_date(resolve_component_value(attributes["date"], data))
-    rows = _array(
-        resolve_component_value(attributes["rows"], data),
-        "Calendar.rows",
-        data_binding=match_binding(attributes["rows"]) is not None,
-    )
+    rows = _bound_array(attributes, "rows", data, "Calendar.rows")
     if len(rows) > 200:
         raise ValueError("Calendar.rows cannot contain more than 200 events")
     identities: set[str] = set()
@@ -614,11 +617,7 @@ def _validate_kanban(attributes: dict[str, str], data: dict[str, JsonValue]) -> 
         if identity in column_ids:
             raise ValueError("Kanban column identities must be unique")
         column_ids.add(identity)
-    rows = _array(
-        resolve_component_value(attributes["rows"], data),
-        "Kanban.rows",
-        data_binding=match_binding(attributes["rows"]) is not None,
-    )
+    rows = _bound_array(attributes, "rows", data, "Kanban.rows")
     if len(rows) > 200:
         raise ValueError("Kanban.rows cannot contain more than 200 cards")
     ids: set[str] = set()
@@ -683,13 +682,8 @@ def _validate_filter(attributes: dict[str, str], data: dict[str, JsonValue]) -> 
         minimum, maximum, step = (
             _numeric_attribute(attributes[key], data, f"Filter.{key}") for key in ("min", "max", "step")
         )
-        span = maximum - minimum
-        if not math.isfinite(span) or span <= 0 or not 0 < step <= span:
-            raise ValueError("Filter range requires min < max and 0 < step <= max - min")
-        if minimum + step == minimum or maximum - step == maximum:
-            raise ValueError("Filter.step is too small for the range's numeric precision")
-        steps = span / step
-        if not math.isfinite(steps) or not math.isclose(steps, round(steps), rel_tol=0, abs_tol=1e-9):
+        _validate_slider_range("Filter", minimum, maximum, step)
+        if not _is_step_aligned(maximum - minimum, step):
             raise ValueError("Filter.max must align to step from min")
     elif {"min", "max", "step"} & attributes.keys():
         raise ValueError("Filter range attributes require kind=minimum")
@@ -923,22 +917,10 @@ def _validate_annotations(
                     )
 
 
-def _validate_chart_series(
-    name: str,
-    attributes: dict[str, str],
-    data: dict[str, JsonValue],
-    *,
-    null_series_gaps: bool,
-    row_limit: int | None,
-) -> None:
-    if "{{" in attributes["series"] or "{{" in attributes.get("label_key", "label"):
-        raise ValueError(f"{name} series and label_key must be literal presentation metadata")
-    series = _array(attributes["series"], f"{name}.series")
-    if not 1 <= len(series) <= 8:
-        raise ValueError(f"{name}.series must contain between 1 and 8 series")
+def _chart_series_keys(name: str, series: list[JsonValue], label_key: str) -> tuple[set[str], dict[str, str]]:
+    """Validate the literal ``series`` entries; return their value keys and each declared line role."""
     keys: set[str] = set()
     labels: set[str] = set()
-    label_key = _string(attributes.get("label_key", "label"), f"{name}.label_key")
     roles: dict[str, str] = {}
     for item in series:
         allowed_keys = {"key", "label", "role", "dash_length"} if name == "LineChart" else {"key", "label"}
@@ -964,6 +946,24 @@ def _validate_chart_series(
             raise ValueError(f"{name} series keys and labels must be unique and separate from label_key")
         keys.add(key)
         labels.add(label)
+    return keys, roles
+
+
+def _validate_chart_series(
+    name: str,
+    attributes: dict[str, str],
+    data: dict[str, JsonValue],
+    *,
+    null_series_gaps: bool,
+    row_limit: int | None,
+) -> None:
+    if "{{" in attributes["series"] or "{{" in attributes.get("label_key", "label"):
+        raise ValueError(f"{name} series and label_key must be literal presentation metadata")
+    series = _array(attributes["series"], f"{name}.series")
+    if not 1 <= len(series) <= 8:
+        raise ValueError(f"{name}.series must contain between 1 and 8 series")
+    label_key = _string(attributes.get("label_key", "label"), f"{name}.label_key")
+    keys, roles = _chart_series_keys(name, series, label_key)
     numeric_x = name in {"ScatterChart", "BubbleChart"}
     _validate_value_format(name, attributes)
     for axis in ("x", "y"):
@@ -1110,32 +1110,9 @@ def _validate_link_href(value: JsonValue, name: str) -> None:
         raise ValueError(f"{name}.href must be HTTPS or a same-origin absolute path")
 
 
-def validate_component_values(
-    name: str,
-    attributes: dict[str, str],
-    data: dict[str, JsonValue],
-    *,
-    null_series_gaps: bool = False,
-    row_limit: int | None = CHART_ROW_LIMIT,
-) -> None:
-    """Reject invalid bindings before a definition or runtime instance is persisted.
-
-    ``null_series_gaps`` accepts null series values as gaps on line, bar, scatter and bubble charts,
-    whose shared renderers draw them as gaps. Heatmaps, donuts and metric aggregates never accept nulls.
-    ``row_limit`` is the chart row ceiling; only a ref-bound line chart lifts it (``None``).
-    """
-    allowed = _ATTRIBUTES.get(name)
-    if name == "Button":
-        allowed = _ATTRIBUTES[name] | COMPONENT_CONTRACT[name]["attributes"].keys()
-    if allowed is None:
-        return
-    rows = attributes.get("rows")
-    if rows is not None and match_binding(rows) and not isinstance(resolve_component_value(rows, data), list):
-        raise ValueError(f"{name}.rows binding must resolve to an array")
-    unknown = set(attributes) - allowed
-    if unknown:
-        raise ValueError(f"{name} has unsupported attributes: {', '.join(sorted(unknown))}")
-    required = {
+_REQUIRED_ATTRIBUTES: dict[str, frozenset[str]] = {
+    name: frozenset(required)
+    for name, required in {
         "Audio": {"label", "file"},
         "Video": {"label", "file"},
         "Document": {"label", "file"},
@@ -1164,9 +1141,112 @@ def validate_component_values(
         "Kanban": {"label", "columns", "rows"},
         "Calendar": {"label", "rows"},
         "Diagram": {"label", "graph"},
-        "Map": set() if "artifact_id" in attributes else {"markers"},
-    }.get(name, set())
-    missing = required - attributes.keys()
+    }.items()
+}
+
+
+def _required_attributes(name: str, attributes: dict[str, str]) -> frozenset[str]:
+    if name == "Map":
+        return frozenset() if "artifact_id" in attributes else frozenset({"markers"})
+    return _REQUIRED_ATTRIBUTES.get(name, frozenset())
+
+
+def _validate_button(attributes: dict[str, str], data: dict[str, JsonValue]) -> None:
+    if "label" in attributes:
+        _string(resolve_component_value(attributes["label"], data), "Button.label")
+    if attributes.get("variant", "secondary") not in BUTTON_VARIANTS:
+        raise ValueError("Button.variant must be primary, secondary, or ghost")
+    if "href" in attributes:
+        if {"call", "action", "value", "submit"} & attributes.keys():
+            raise ValueError("Button.href cannot combine with action, submit, call or value")
+        _validate_link_href(resolve_component_value(attributes["href"], data), "Button")
+    if "call" in attributes:
+        if {"action", "value", "href", "submit"} & attributes.keys():
+            raise ValueError("Button.call cannot be combined with action or value")
+        _string(resolve_component_value(attributes.get("label", ""), data), "Button.label")
+        if not re.fullmatch(r"/[A-Za-z][A-Za-z0-9/_-]*/\{artifact_id\}(?:/[A-Za-z0-9_-]+)*", attributes["call"]):
+            raise ValueError("Button.call must be a relative API path containing {artifact_id}")
+        if not match_binding(attributes.get("input", "")) or not isinstance(
+            resolve_component_value(attributes["input"], data), dict
+        ):
+            raise ValueError("Button.input must bind an object")
+        if not match_binding(attributes.get("result", "")):
+            raise ValueError("Button.result must bind artifact data")
+    elif "action" in attributes:
+        action = _string(resolve_component_value(attributes["action"], data), "Button.action")
+        if action == "copy":
+            if "submit" in attributes:
+                raise ValueError("Button copy cannot submit a host action")
+            if "label" not in attributes:
+                raise ValueError("Button.label is required for action=copy")
+            if "value" not in attributes or not isinstance(resolve_component_value(attributes["value"], data), str):
+                raise ValueError("Button.value must be a string")
+        elif "value" in attributes:
+            raise ValueError("Button.value requires action=copy")
+    elif "value" in attributes:
+        raise ValueError("Button.value requires action=copy")
+    if "call" not in attributes and any(key in attributes for key in ("input", "result")):
+        raise ValueError("Button.input and result require call")
+
+
+def _validate_image(attributes: dict[str, str], data: dict[str, JsonValue]) -> None:
+    if ("src" in attributes) == ("file" in attributes):
+        raise ValueError("Image requires exactly one of src or file")
+    if "file" in attributes:
+        _validate_attachment_binding("Image", attributes["file"], data)
+        if "alt" not in attributes:
+            raise ValueError("Image.file requires alt text; use an empty string only for decorative images")
+    else:
+        _string(resolve_component_value(attributes["src"], data), "Image.src")
+    if "alt" in attributes and not isinstance(resolve_component_value(attributes["alt"], data), str):
+        raise ValueError("Image.alt must be a string")
+    fit = resolve_component_value(attributes.get("fit", "contain"), data)
+    if not isinstance(fit, str) or fit not in {"contain", "cover"}:
+        raise ValueError("Image.fit must be contain or cover")
+
+
+def _validate_threshold(attributes: dict[str, str], data: dict[str, JsonValue]) -> None:
+    _string(resolve_component_value(attributes["label"], data), "Threshold.label")
+    _numeric_rows(resolve_component_value(attributes["rows"], data), "Threshold")
+    format_name = _format(attributes.get("format", "number"), attributes.get("currency"), "Threshold")
+    if format_name == "text":
+        raise ValueError("Threshold.format must be number, currency, or percent")
+    minimum, maximum, step, initial = (
+        _numeric_attribute(attributes[key], data, f"Threshold.{key}") for key in ("min", "max", "step", "initial")
+    )
+    _validate_slider_range("Threshold", minimum, maximum, step)
+    if not minimum <= initial <= maximum:
+        raise ValueError("Threshold.initial must be within the range")
+    if not all(_is_step_aligned(value - minimum, step) for value in (maximum, initial)):
+        raise ValueError("Threshold.max and initial must align to step from min")
+
+
+def validate_component_values(
+    name: str,
+    attributes: dict[str, str],
+    data: dict[str, JsonValue],
+    *,
+    null_series_gaps: bool = False,
+    row_limit: int | None = CHART_ROW_LIMIT,
+) -> None:
+    """Reject invalid bindings before a definition or runtime instance is persisted.
+
+    ``null_series_gaps`` accepts null series values as gaps on line, bar, scatter and bubble charts,
+    whose shared renderers draw them as gaps. Heatmaps, donuts and metric aggregates never accept nulls.
+    ``row_limit`` is the chart row ceiling; only a ref-bound line chart lifts it (``None``).
+    """
+    allowed = _ATTRIBUTES.get(name)
+    if name == "Button":
+        allowed = _ATTRIBUTES[name] | COMPONENT_CONTRACT[name]["attributes"].keys()
+    if allowed is None:
+        return
+    rows = attributes.get("rows")
+    if rows is not None and match_binding(rows) and not isinstance(resolve_component_value(rows, data), list):
+        raise ValueError(f"{name}.rows binding must resolve to an array")
+    unknown = set(attributes) - allowed
+    if unknown:
+        raise ValueError(f"{name} has unsupported attributes: {', '.join(sorted(unknown))}")
+    missing = _required_attributes(name, attributes) - attributes.keys()
     if missing:
         raise ValueError(f"{name} requires attributes: {', '.join(sorted(missing))}")
     if name in {"Audio", "Video", "Document", "File"}:
@@ -1177,59 +1257,13 @@ def validate_component_values(
                 raise ValueError("Video.captions must bind an array from example_data")
             _validate_video_captions(resolve_component_value(attributes["captions"], data))
     elif name == "Button":
-        if "label" in attributes:
-            _string(resolve_component_value(attributes["label"], data), "Button.label")
-        if attributes.get("variant", "secondary") not in {"primary", "secondary", "ghost"}:
-            raise ValueError("Button.variant must be primary, secondary, or ghost")
-        if "href" in attributes:
-            if {"call", "action", "value", "submit"} & attributes.keys():
-                raise ValueError("Button.href cannot combine with action, submit, call or value")
-            _validate_link_href(resolve_component_value(attributes["href"], data), "Button")
-        if "call" in attributes:
-            if {"action", "value", "href", "submit"} & attributes.keys():
-                raise ValueError("Button.call cannot be combined with action or value")
-            _string(resolve_component_value(attributes.get("label", ""), data), "Button.label")
-            if not re.fullmatch(r"/[A-Za-z][A-Za-z0-9/_-]*/\{artifact_id\}(?:/[A-Za-z0-9_-]+)*", attributes["call"]):
-                raise ValueError("Button.call must be a relative API path containing {artifact_id}")
-            if not match_binding(attributes.get("input", "")) or not isinstance(
-                resolve_component_value(attributes["input"], data), dict
-            ):
-                raise ValueError("Button.input must bind an object")
-            if not match_binding(attributes.get("result", "")):
-                raise ValueError("Button.result must bind artifact data")
-        elif "action" in attributes:
-            action = _string(resolve_component_value(attributes["action"], data), "Button.action")
-            if action == "copy":
-                if "submit" in attributes:
-                    raise ValueError("Button copy cannot submit a host action")
-                if "label" not in attributes:
-                    raise ValueError("Button.label is required for action=copy")
-                if "value" not in attributes or not isinstance(resolve_component_value(attributes["value"], data), str):
-                    raise ValueError("Button.value must be a string")
-            elif "value" in attributes:
-                raise ValueError("Button.value requires action=copy")
-        elif "value" in attributes:
-            raise ValueError("Button.value requires action=copy")
-        if "call" not in attributes and any(key in attributes for key in ("input", "result")):
-            raise ValueError("Button.input and result require call")
+        _validate_button(attributes, data)
     elif name == "Image":
-        if ("src" in attributes) == ("file" in attributes):
-            raise ValueError("Image requires exactly one of src or file")
-        if "file" in attributes:
-            _validate_attachment_binding(name, attributes["file"], data)
-            if "alt" not in attributes:
-                raise ValueError("Image.file requires alt text; use an empty string only for decorative images")
-        else:
-            _string(resolve_component_value(attributes["src"], data), "Image.src")
-        if "alt" in attributes and not isinstance(resolve_component_value(attributes["alt"], data), str):
-            raise ValueError("Image.alt must be a string")
-        fit = resolve_component_value(attributes.get("fit", "contain"), data)
-        if not isinstance(fit, str) or fit not in {"contain", "cover"}:
-            raise ValueError("Image.fit must be contain or cover")
+        _validate_image(attributes, data)
     elif name == "Grid":
         if attributes.get("columns", "2") not in {"1", "2", "3", "4"}:
             raise ValueError("Grid.columns must be 1, 2, 3, or 4")
-        if attributes.get("gap", "md") not in {"none", "xs", "sm", "md", "lg"}:
+        if attributes.get("gap", "md") not in GAPS:
             raise ValueError("Grid.gap must be none, xs, sm, md, or lg")
     elif name == "Metric":
         _string(resolve_component_value(attributes["label"], data), "Metric.label")
@@ -1254,7 +1288,6 @@ def validate_component_values(
     elif name == "Input":
         form_input_definition(attributes, data)
     elif name == "Table":
-        _validate_table_flags(attributes)
         _validate_table(attributes, data)
     elif name == "Link":
         _string(resolve_component_value(attributes["label"], data), "Link.label")
@@ -1308,22 +1341,4 @@ def validate_component_values(
             if any(value < 0 for value in values) or not values or not 0 < sum(values) < math.inf:
                 raise ValueError("DonutChart requires nonnegative values and a positive finite total")
     elif name == "Threshold":
-        _string(resolve_component_value(attributes["label"], data), "Threshold.label")
-        _numeric_rows(resolve_component_value(attributes["rows"], data), name)
-        format_name = _format(attributes.get("format", "number"), attributes.get("currency"), name)
-        if format_name == "text":
-            raise ValueError("Threshold.format must be number, currency, or percent")
-        minimum, maximum, step, initial = (
-            _numeric_attribute(attributes[key], data, f"Threshold.{key}") for key in ("min", "max", "step", "initial")
-        )
-        span = maximum - minimum
-        if not math.isfinite(span) or span <= 0 or step <= 0 or step > span:
-            raise ValueError("Threshold range requires min < max and 0 < step <= max - min")
-        if minimum + step == minimum or maximum - step == maximum:
-            raise ValueError("Threshold.step is too small for the range's numeric precision")
-        if not minimum <= initial <= maximum:
-            raise ValueError("Threshold.initial must be within the range")
-        for value in (maximum, initial):
-            steps = (value - minimum) / step
-            if not math.isfinite(steps) or not math.isclose(steps, round(steps), rel_tol=0, abs_tol=1e-9):
-                raise ValueError("Threshold.max and initial must align to step from min")
+        _validate_threshold(attributes, data)
