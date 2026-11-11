@@ -13,7 +13,7 @@ from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.shared import AgentRuntimeOverrides, BaseAgentRequest
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
-from framework.database.base import AGENT_TEXT_PART_TYPE
+from framework.database.base import AGENT_TEXT_PART_TYPE, is_user_visible_part
 from framework.database.connection import get_database
 from framework.evals.datasets import EvaluationQuestionInput
 from framework.llm.model_registry import ReasoningConfig, configured_llm_reasoning
@@ -159,8 +159,19 @@ async def improve_evaluation_in_lab(
     if not assistants:
         raise HTTPException(409, "The original assistant response is unavailable")
     assistant = assistants[-1]
-    users = [p for p in parts if p.part_type == "user" and p.seq < assistant.seq]
-    if not users:
+    user = next(
+        (
+            part
+            for part in reversed(parts)
+            if part.part_type == "user"
+            and part.seq < assistant.seq
+            and is_user_visible_part(
+                part.part_type, parent_call_id=part.parent_call_id, extra_metadata=part.extra_metadata
+            )
+        ),
+        None,
+    )
+    if user is None:
         raise HTTPException(409, "The original user message is unavailable")
     judge = max(attempt.judge_attempts, key=lambda j: j.attempt_number, default=None)
     if judge is None or not judge.conversation_id:
@@ -213,7 +224,7 @@ async def improve_evaluation_in_lab(
             seed=lab.AgentLabSeedRequest(
                 source_conversation_id=attempt.conversation_id,
                 source_assistant_part_id=assistant.id,
-                source_user_part_id=users[-1].id,
+                source_user_part_id=user.id,
                 source_agent_id=attempt.agent_id,
             ),
         ),

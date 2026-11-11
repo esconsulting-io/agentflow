@@ -19,7 +19,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from framework.database.connection import parse_database_url
-from framework.database.migration_models import AgentTools, PromptBlock, PromptConfig
+from framework.database.migration_models import AgentTools, PromptConfig
 from framework.database.tenant_provisioning import TenantProvisioner
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.regression]
@@ -128,15 +128,24 @@ def _seed(session: Session) -> dict[str, uuid.UUID]:
     }
     for agent_id, (source, block_ids) in compositions.items():
         session.add(PromptConfig(agent_id=agent_id, block_ids=block_ids, configuration_source=source, revision=3))
-    for name, block_type, message, tags in (
-        ("execution_protocol", "static", "system", []),
-        ("turn_reminder", "static", "user", ["reminder"]),
-    ):
-        session.add(
-            PromptBlock(
-                name=name, owner_agent_id="lanes", block_type=block_type, message=message, tags=tags, body="body"
+    prompt_blocks = sa.Table("prompt_blocks", sa.MetaData(), autoload_with=session.connection())
+    session.execute(
+        prompt_blocks.insert(),
+        [
+            {
+                "name": name,
+                "owner_agent_id": "lanes",
+                "block_type": "static",
+                "message": message,
+                "tags": tags,
+                "body": "body",
+            }
+            for name, message, tags in (
+                ("execution_protocol", "system", []),
+                ("turn_reminder", "user", ["reminder"]),
             )
-        )
+        ],
+    )
     return tools
 
 

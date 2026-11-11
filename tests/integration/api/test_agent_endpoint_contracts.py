@@ -172,7 +172,7 @@ async def test_new_agent_template_is_what_create_applies_to_omitted_lists(client
 
 async def test_create_uses_explicit_lists_exactly(client: AsyncClient) -> None:
     _act_as(_admin())
-    created = await _create(client, **dict.fromkeys(_TEMPLATE_FIELDS - {"prompt_block_ids"}, []))
+    created = await _create(client, **dict.fromkeys(_TEMPLATE_FIELDS - {"prompt_block_ids", "resolved_llm_config"}, []))
     assert created["agents"] == []
     for segment in ("skills", "artifact-types", "knowledge-bases", "guardrails"):
         assigned = await client.get(f"/api/v1/agents/{created['id']}/{segment}")

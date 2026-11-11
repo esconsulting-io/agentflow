@@ -46,6 +46,103 @@ def source() -> EvaluationLabSource:
     )
 
 
+async def test_improve_in_lab_preserves_the_visible_prompt_and_answer(monkeypatch):
+    from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
+    from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+
+    snapshot = source()
+    attempt = SimpleNamespace(
+        id=snapshot.attempt_id,
+        status="completed",
+        conversation_id="candidate-conversation",
+        model_id=snapshot.runtime_overrides["model"],
+        reasoning=snapshot.runtime_overrides["reasoning"],
+        agent_id="source-agent",
+        request_overrides={},
+        judge_attempts=[
+            SimpleNamespace(
+                attempt_number=1,
+                conversation_id="judge-conversation",
+                model_id=snapshot.judge_model_id,
+                reasoning=snapshot.judge_reasoning,
+                verdict=snapshot.verdict,
+            )
+        ],
+    )
+    question = SimpleNamespace(
+        id=snapshot.question_id,
+        turns=snapshot.turns,
+        scenario_id=None,
+        eval_environment=snapshot.eval_environment,
+        tool_mocks=snapshot.tool_mocks,
+        candidate_attempts=[attempt],
+    )
+    parts = [
+        ConversationPartData(
+            id="visible-prompt",
+            conversation_id=attempt.conversation_id,
+            part_type="user",
+            seq=1,
+            content="Find the source",
+        ),
+        ConversationPartData(
+            id="internal-prompt",
+            conversation_id=attempt.conversation_id,
+            part_type="user",
+            seq=2,
+            content="Internal follow-up",
+            extra_metadata={"ui_hidden": True},
+        ),
+        ConversationPartData(
+            id="delegated-prompt",
+            conversation_id=attempt.conversation_id,
+            part_type="user",
+            seq=3,
+            content="Delegated work",
+            parent_call_id="child-call",
+        ),
+        ConversationPartData(
+            id="original-answer",
+            conversation_id=attempt.conversation_id,
+            part_type=AGENT_TEXT_PART_TYPE,
+            seq=4,
+            content="The original response",
+            status="completed",
+        ),
+    ]
+    monkeypatch.setattr(improvements, "require_tenant_admin_principal", AsyncMock())
+    monkeypatch.setattr(
+        improvements.evals,
+        "require_tenant_evaluation_run",
+        AsyncMock(return_value=SimpleNamespace(id=snapshot.run_id, questions=[question])),
+    )
+    monkeypatch.setattr(improvements.ConversationService, "get_conversation_parts", AsyncMock(return_value=parts))
+    monkeypatch.setattr(improvements, "_snapshot_parameters", AsyncMock(return_value={"max_tokens": 4096}))
+    monkeypatch.setattr(improvements, "configuration_fingerprint", AsyncMock(return_value="a" * 64))
+    session = SimpleNamespace(id="lab-session")
+    create = AsyncMock(return_value=session)
+    monkeypatch.setattr(improvements.lab, "create_agent_lab_session", create)
+    monkeypatch.setattr(
+        improvements.lab, "_require_agent_lab_session", AsyncMock(return_value=SimpleNamespace(metadata={}))
+    )
+    monkeypatch.setattr(improvements.lab, "_agent_lab_payload", lambda _: {"source_seed": {}})
+    monkeypatch.setattr(improvements.lab, "_stored_candidates", lambda _: [])
+    monkeypatch.setattr(improvements.ConversationService, "update_conversation", AsyncMock())
+    monkeypatch.setattr(improvements.lab, "_session_message_parts_for_mutation", AsyncMock(return_value=[object()]))
+    monkeypatch.setattr(improvements.lab, "_stored_message_responses", lambda _: [])
+    monkeypatch.setattr(improvements.lab, "_replace_seeded_message_responses", AsyncMock())
+    monkeypatch.setattr(improvements.lab, "get_agent_lab_session", AsyncMock(return_value=session))
+
+    principal = authenticated_principal_fixture(user_id=canonical_test_user_id("lab-owner"), tenant_name="lab-tenant")
+    result = await improvements.improve_evaluation_in_lab(snapshot.run_id, attempt.id, principal)
+
+    assert result.id == "lab-session"
+    seed = create.await_args.kwargs["request"].seed
+    assert seed.source_conversation_id == attempt.conversation_id
+    assert seed.source_user_part_id == "visible-prompt"
+    assert seed.source_assistant_part_id == "original-answer"
+
+
 def response() -> SimpleNamespace:
     return SimpleNamespace(
         runtime_overrides=AgentRuntimeOverrides(reasoning=ReasoningConfig(mode="effort", effort="medium")),
