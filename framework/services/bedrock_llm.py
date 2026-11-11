@@ -27,6 +27,14 @@ _BEDROCK_MODEL_DISCOVERY_CACHE_MAX = 500
 BEDROCK_MODEL_DISCOVERY_DEADLINE_SECONDS = 5.0
 _BEDROCK_FOUNDATION_ACCESS_CONCURRENCY = 8
 _BEDROCK_FOUNDATION_ACCESS_TARGET_MAX = 256
+# GetFoundationModelAvailability errors that definitively answer "this exact
+# model is not available to these credentials in this region": denied access,
+# a model ID the region does not know (404), or a model ID the API rejects
+# (``modelId`` is the operation's only input). Throttling, 5xx and every other
+# error stay failures so a transient outage is never cached as unavailability.
+_BEDROCK_TARGET_UNAVAILABLE_ERROR_CODES = frozenset(
+    {"AccessDeniedException", "UnauthorizedException", "ResourceNotFoundException", "ValidationException"}
+)
 
 BEDROCK_PROVIDER_ID = "bedrock"
 BEDROCK_AUTH_MODE_API_KEY = "api_key"
@@ -699,7 +707,7 @@ class BedrockModelDiscovery:
         try:
             response = get_availability(modelId=model_id)
         except ClientError as exc:
-            if exc.response.get("Error", {}).get("Code") in {"AccessDeniedException", "UnauthorizedException"}:
+            if exc.response.get("Error", {}).get("Code") in _BEDROCK_TARGET_UNAVAILABLE_ERROR_CODES:
                 return False
             raise ValueError(f"Bedrock model availability check failed for {model_id!r}.") from exc
         except BotoCoreError as exc:

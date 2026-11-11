@@ -15,7 +15,19 @@ SONNET = "bedrock/us.anthropic.claude-sonnet-4-6"
 HAIKU = "bedrock/us.anthropic.claude-haiku-4-5-20251001-v1:0"
 
 
-@pytest.mark.parametrize("error_code", ["AccessDeniedException", "ThrottlingException"])
+_UNAVAILABLE_TARGET_ERROR_CODES = {"AccessDeniedException", "ResourceNotFoundException", "ValidationException"}
+
+
+@pytest.mark.parametrize(
+    "error_code",
+    [
+        "AccessDeniedException",
+        "ResourceNotFoundException",
+        "ValidationException",
+        "ThrottlingException",
+        "InternalServerException",
+    ],
+)
 def test_titan_discovery_preserves_other_models_when_foundation_access_is_denied(error_code):
     from framework.services.bedrock_llm import BedrockCredentialPayload, BedrockModelDiscovery
 
@@ -39,14 +51,14 @@ def test_titan_discovery_preserves_other_models_when_foundation_access_is_denied
     with patch("framework.services.bedrock_llm.boto3.client", return_value=client):
         discovery = BedrockModelDiscovery()
         credentials = BedrockCredentialPayload(auth_mode="aws", aws_region="us-west-2")
-        if error_code == "AccessDeniedException":
+        if error_code in _UNAVAILABLE_TARGET_ERROR_CODES:
             assert [
                 model.id for model in discovery._discover_bedrock_model_targets_sync(credentials, [chat, titan])
             ] == [chat]
         else:
             with pytest.raises(ValueError, match="Bedrock model availability"):
                 discovery._discover_bedrock_model_targets_sync(credentials, [chat, titan])
-    if error_code == "AccessDeniedException":
+    if error_code in _UNAVAILABLE_TARGET_ERROR_CODES:
         assert {call.kwargs["modelId"] for call in client.get_foundation_model_availability.call_args_list} == {
             chat.removeprefix("bedrock/"),
             titan.removeprefix("bedrock/"),
@@ -185,6 +197,66 @@ async def test_discovery_failure_does_not_cache_denial_and_can_retry() -> None:
         recovered = await discovery.discover_evidence("tenant:v1", credentials, target_model_ids=[HAIKU])
         assert [model.id for model in recovered.models] == [HAIKU]
         assert remote.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_unknown_foundation_target_is_cached_as_unavailable_without_repeat_aws_calls(monkeypatch) -> None:
+    import boto3
+    from botocore.stub import Stubber
+
+    from framework.services.bedrock_llm import BedrockCredentialPayload, BedrockModelDiscovery
+
+    available = "bedrock/anthropic.claude-sonnet-4-20250514-v1:0"
+    unknown_in_region = "bedrock/anthropic.claude-3-7-sonnet-20250219-v1:0"
+    client = boto3.client(
+        "bedrock",
+        region_name="us-west-2",
+        aws_access_key_id="AKIATESTSTUB",
+        aws_secret_access_key="test-secret",
+    )
+    stubber = Stubber(client)
+    stubber.add_client_error(
+        "get_foundation_model_availability",
+        service_error_code="ResourceNotFoundException",
+        http_status_code=404,
+        expected_params={"modelId": unknown_in_region.removeprefix("bedrock/")},
+    )
+    stubber.add_response(
+        "get_foundation_model_availability",
+        {
+            "modelId": available.removeprefix("bedrock/"),
+            "agreementAvailability": {"status": "AVAILABLE"},
+            "authorizationStatus": "AUTHORIZED",
+            "entitlementAvailability": "AVAILABLE",
+            "regionAvailability": "AVAILABLE",
+        },
+        expected_params={"modelId": available.removeprefix("bedrock/")},
+    )
+    clients_created = 0
+
+    def create_client(*_args, **_kwargs):
+        nonlocal clients_created
+        clients_created += 1
+        return client
+
+    monkeypatch.setattr("framework.services.bedrock_llm.boto3.client", create_client)
+    discovery = BedrockModelDiscovery()
+    credentials = BedrockCredentialPayload(
+        auth_mode="aws_credentials",
+        aws_region="us-west-2",
+        aws_access_key_id="AKIATESTSTUB",
+        aws_secret_access_key="test-secret",
+    )
+    targets = [unknown_in_region, available]
+
+    with stubber:
+        first = await discovery.discover_evidence("tenant:v1", credentials, target_model_ids=targets)
+        stubber.assert_no_pending_responses()
+        second = await discovery.discover_evidence("tenant:v1", credentials, target_model_ids=targets)
+
+    assert [model.id for model in first.models] == [available]
+    assert second == first
+    assert clients_created == 1
 
 
 @pytest.mark.asyncio
