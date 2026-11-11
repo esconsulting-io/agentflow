@@ -93,7 +93,14 @@ async def test_inaccessible_or_unloadable_inspection_is_explicit_and_never_sent_
     if reason in {"empty-pixels", "unready-image"}:
         content = {"metadata": metadata, "vision_image": {}}
         if reason == "unready-image":
-            metadata["processing_status"] = "unavailable"
+            metadata.update(
+                file_id="file-unready",
+                original_name="map.png",
+                processing_status="unavailable",
+                processing_error="Image is too large for vision processing.",
+                content_preview_truncated=False,
+            )
+            content["content"] = {"text": "", "structured": None, "summary": metadata["processing_error"]}
             content["vision_image"] = {"url": "data:image/png;base64,aW1hZ2U="}
     load = AsyncMock(return_value=content)
     if reason == "read-failure":

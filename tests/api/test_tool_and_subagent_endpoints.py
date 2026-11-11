@@ -23,7 +23,7 @@ from framework.agents.agent import Agent
 from framework.agents.message_seq import SEQ_KEY
 from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor
-from framework.context.entity_resolvers import ContextRefResolution
+from framework.context.entity_resolvers import ContextRefResolution, ResolvedMention
 from framework.database.base import ConversationData, ConversationPartData
 from framework.execution import request_preparation as request_preparation_module
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
@@ -696,18 +696,17 @@ async def test_subagent_run_direct_enriches_context_and_uses_preloaded_history(
                 "file_id": TEST_ATTACHMENT_ID,
                 "original_name": "brief.txt",
                 "file_type": "text/plain",
+                "processing_status": "ready",
+                "processing_error": None,
+                "content_preview_truncated": False,
             },
-            "content": {"text": "Attachment body"},
+            "content": {"text": "Attachment body", "summary": ""},
         }
     ]
     entity_payload = [
-        {
-            "system": "crm",
-            "type": "account",
-            "id": "acct-1",
-            "name": "Acme",
-            "content": "CRM context body",
-        }
+        ResolvedMention(
+            system="crm", type="account", ref_id="acct-1", id="acct-1", name="Acme", content="CRM context body"
+        )
     ]
     kb_payload = {
         "total_results": 1,
@@ -845,8 +844,11 @@ async def test_subagent_run_direct_image_attachment_overrides_text_only_model(te
                 "original_name": "chart.png",
                 "file_type": ".PNG",
                 "url": "https://example.com/chart.png",
+                "processing_status": "ready",
+                "processing_error": None,
+                "content_preview_truncated": False,
             },
-            "content": {"text": "Chart OCR fallback"},
+            "content": {"text": "Chart OCR fallback", "summary": ""},
         }
     ]
 

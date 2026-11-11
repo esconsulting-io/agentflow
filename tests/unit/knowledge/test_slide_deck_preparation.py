@@ -16,6 +16,7 @@ import pymupdf
 import pytest
 
 from framework.attachments import ingestion
+from framework.execution.attachments import attached_document
 from framework.knowledge.chunking import ChunkingOverrides
 from framework.knowledge.source_files import SourceFileInput
 from framework.knowledge.sources import slide_deck
@@ -214,12 +215,15 @@ async def test_cached_ocr_preview_marks_prompt_partial_without_mutating_stored_m
         "original_name": "source.pptx",
         "content_hash": cold_deck.checksum,
         "content_preview_truncated": False,
+        "processing_error": None,
     }
     result = await ingestion.get_attachment_content(file_id, tenant="review", metadata=metadata)
     assert result["metadata"]["content_preview_truncated"] is True
     assert metadata["content_preview_truncated"] is False
     assert "LATE EVIDENCE" not in result["content"]["text"]
-    context = build_llm_input_with_context_tags(message="What did the slide show?", file_contents=[result])
+    context = build_llm_input_with_context_tags(
+        message="What did the slide show?", attachments=[attached_document(result)]
+    )
     assert 'status="partial"' in context.llm_input
     assert "Use read_attachment with this UUID" in context.llm_input
 

@@ -127,7 +127,17 @@ async def test_slack_entity_resolution_preserves_global_25_ref_cap():
     @entity_resolvers.entity_resolver("slack")
     async def resolve_slack(refs: list[dict]):
         received.append(refs)
-        return refs
+        return [
+            {
+                "system": "slack",
+                "type": "channel",
+                "ref_id": ref["ref_id"],
+                "id": ref["ref_id"],
+                "name": "",
+                "content": "",
+            }
+            for ref in refs
+        ]
 
     refs = [
         {"ref_system": "slack", "ref_type": "channel", "ref_id": f"C{index:03d}"}
@@ -138,10 +148,10 @@ async def test_slack_entity_resolution_preserves_global_25_ref_cap():
 
     expected_ids = [f"C{index:03d}" for index in range(entity_resolvers.MAX_CONTEXT_REFS)]
     assert [ref["ref_id"] for ref in received[0]] == expected_ids
-    assert [entity["ref_id"] for entity in resolved.entities] == expected_ids
+    assert [entity.ref_id for entity in resolved.entities] == expected_ids
     # The refs past the cap are reported, not dropped in silence.
-    capped = [entry for entry in resolved.unavailable if entry["reason"] == "cap"]
-    assert [entry["id"] for entry in capped] == [
+    capped = [entry for entry in resolved.unavailable if entry.reason == "cap"]
+    assert [entry.id for entry in capped] == [
         f"C{index:03d}" for index in range(entity_resolvers.MAX_CONTEXT_REFS, entity_resolvers.MAX_CONTEXT_REFS + 5)
     ]
 
@@ -184,8 +194,29 @@ async def test_ref_a_resolver_does_not_claim_is_reported_as_not_found():
         db=_AvailabilityDb(),
     )
 
-    assert [entity["id"] for entity in resolved.entities] == ["C-live"]
-    assert resolved.unavailable == [{"system": "slack", "type": "channel", "id": "C-deleted", "reason": "not_found"}]
+    assert [entity.id for entity in resolved.entities] == ["C-live"]
+    assert resolved.unavailable == [
+        entity_resolvers.UnavailableContextRef(system="slack", type="channel", id="C-deleted", reason="not_found")
+    ]
+
+
+@pytest.mark.asyncio
+async def test_malformed_resolver_entity_reports_the_system_refs_as_errors():
+    """A resolver entity missing a rendered field is a resolver failure, never a partially rendered mention."""
+
+    @entity_resolvers.entity_resolver("slack")
+    async def resolve(refs):
+        return [{"system": "slack", "type": "channel", "ref_id": ref["ref_id"], "id": ref["ref_id"]} for ref in refs]
+
+    resolved = await entity_resolvers.resolve_entities(
+        [{"ref_system": "slack", "ref_type": "channel", "ref_id": "C-1"}],
+        db=_AvailabilityDb(),
+    )
+
+    assert resolved.entities == []
+    assert resolved.unavailable == [
+        entity_resolvers.UnavailableContextRef(system="slack", type="channel", id="C-1", reason="error")
+    ]
 
 
 @pytest.mark.asyncio
@@ -198,7 +229,9 @@ async def test_system_without_a_resolver_is_reported_not_dropped():
 
     assert resolved.entities == []
     assert resolved.unavailable == [
-        {"system": "knowledge_base", "type": "knowledge_base", "id": "kb-1", "reason": "unsupported"}
+        entity_resolvers.UnavailableContextRef(
+            system="knowledge_base", type="knowledge_base", id="kb-1", reason="unsupported"
+        )
     ]
 
 
@@ -217,8 +250,8 @@ async def test_resolver_failure_reports_every_ref_it_was_given():
     )
 
     assert resolved.entities == []
-    assert [entry["reason"] for entry in resolved.unavailable] == ["error", "error"]
-    assert {entry["id"] for entry in resolved.unavailable} == {"a1", "c1"}
+    assert [entry.reason for entry in resolved.unavailable] == ["error", "error"]
+    assert {entry.id for entry in resolved.unavailable} == {"a1", "c1"}
 
 
 @pytest.mark.asyncio
@@ -229,4 +262,4 @@ async def test_unavailable_mention_is_reported_rather_than_skipped_silently():
     )
 
     assert resolved.entities == []
-    assert [entry["reason"] for entry in resolved.unavailable] == ["unavailable"]
+    assert [entry.reason for entry in resolved.unavailable] == ["unavailable"]

@@ -33,7 +33,12 @@ from config.settings import (
 )
 from framework.agents.conversation_memory import MemoryCheckpoint, is_memory_checkpoint_compatible
 from framework.agents.message_seq import message_seq
-from framework.context.entity_resolvers import resolve_entities
+from framework.context.entity_resolvers import (
+    ResolvedMention,
+    UnavailableContextRef,
+    UnavailableReason,
+    resolve_entities,
+)
 from framework.context.tool_context import (
     ensure_request_cache,
     get_knowledge_base_scope,
@@ -56,7 +61,7 @@ from framework.database.base import (
 from framework.database.connection import get_database
 from framework.evals.context import eval_environment_prompt_catalog_scope
 from framework.evals.reference import eval_environment_now, eval_environment_timezone
-from framework.execution.attachments import build_user_content
+from framework.execution.attachments import attached_document, build_user_content
 from framework.execution.request_preparation import _build_request_context, _fetch_user_profile, _load_prompt_configs
 from framework.execution.runtime_context import RuntimeContext
 from framework.goals.metadata import GOAL_METADATA_ACTIVE_ID_KEY, GOAL_METADATA_ACTIVE_STATUS_KEY
@@ -772,8 +777,8 @@ class ContextLoadingWarning(NamedTuple):
 
 
 class ContextResolutionOutcome(NamedTuple):
-    entities: list[dict[str, Any]]
-    unavailable: list[dict[str, str]]
+    entities: list[ResolvedMention]
+    unavailable: list[UnavailableContextRef]
     warnings: list[ContextLoadingWarning]
 
 
@@ -782,20 +787,13 @@ class KnowledgeSearchOutcome(NamedTuple):
     warnings: list[ContextLoadingWarning]
 
 
-def _all_context_refs_unavailable(context_refs: list[dict[str, Any]] | None, reason: str) -> list[dict[str, str]]:
+def _all_context_refs_unavailable(
+    context_refs: list[dict[str, Any]] | None, reason: UnavailableReason
+) -> list[UnavailableContextRef]:
     """Mark every attached ref unavailable when resolution fails wholesale."""
-    if not isinstance(context_refs, list):
+    if context_refs is None:
         return []
-    return [
-        {
-            "system": str(ref.get("ref_system") or ""),
-            "type": str(ref.get("ref_type") or ""),
-            "id": str(ref.get("ref_id") or ""),
-            "reason": reason,
-        }
-        for ref in context_refs
-        if isinstance(ref, dict)
-    ]
+    return [UnavailableContextRef.for_ref(ref, reason) for ref in context_refs]
 
 
 async def _resolve_context_refs(
@@ -920,8 +918,8 @@ def _prepare_enriched_llm_input(
     message: str | None = None,
     kb_results: dict[str, Any] | None,
     file_contents: list[dict[str, Any]],
-    all_entities: list[dict[str, Any]],
-    unavailable: list[dict[str, str]],
+    all_entities: list[ResolvedMention],
+    unavailable: list[UnavailableContextRef],
 ) -> tuple[str, dict[str, Any] | None, bool]:
     """Build context-tagged text; ``request.model`` already accepts images (``_use_vision_model_for_images``)."""
     has_images = any(is_ready_vision_file(content) for content in file_contents)
@@ -938,7 +936,7 @@ def _prepare_enriched_llm_input(
                 if request.retrieval_options is not None
                 else 5
             ),
-            file_contents=file_contents,
+            attachments=[attached_document(content) for content in file_contents],
             entities=all_entities,
             unavailable=unavailable,
         )

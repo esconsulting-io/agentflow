@@ -539,7 +539,7 @@ def _format_search_results(
         formatted.append(
             {
                 "kb_id": kb_id,
-                "kb_name": kb_name or "",
+                "kb_name": kb_name,
                 "kb_source_type": matching_kb.source_type,
                 "chunk": chunk,
                 "score": float(score),

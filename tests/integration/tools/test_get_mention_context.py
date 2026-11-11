@@ -510,11 +510,11 @@ async def test_core_mention_batches_bound_catalog_metadata_and_grant_reads(seede
                 finally:
                     sa.event.remove(db.engine.sync_engine, "before_cursor_execute", capture)
                 assert result.unavailable == []
-                assert {entity["ref_id"] for entity in result.entities} == {ref["ref_id"] for ref in refs}
+                assert {entity.ref_id for entity in result.entities} == {ref["ref_id"] for ref in refs}
                 assert all(
-                    entity["searchable_by_you"] is False
+                    "searchable_by_you: false" in entity.content
                     for entity in result.entities
-                    if entity["system"] == "knowledge_base"
+                    if entity.system == "knowledge_base"
                 )
                 # One more read than the PR counted: main's runtime KB-scope projection for the hydrated ids.
                 assert len(statements) == 6, statements

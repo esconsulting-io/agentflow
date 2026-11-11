@@ -29,15 +29,19 @@ def test_vision_file_types_cover_supported_attachment_images():
 def test_unavailable_image_is_not_sent_to_vision_model():
     content = {
         "metadata": {
+            "file_id": "file-1",
+            "original_name": "photo.png",
             "file_type": ".png",
             "processing_status": "unavailable",
             "processing_error": "Image is too large for vision processing.",
-        }
+            "content_preview_truncated": False,
+        },
+        "content": {"text": "", "structured": None, "summary": "Image is too large for vision processing."},
     }
 
     assert is_ready_vision_file(content) is False
     assert create_vision_message("Describe this", [content]) == (
-        'Describe this\n\n<attached_document id="unknown" file="unknown" type="file" '
+        'Describe this\n\n<attached_document id="file-1" file="photo.png" type="file" '
         'status="unavailable">\nImage is too large for vision processing.\n</attached_document>'
     )
 
@@ -53,8 +57,11 @@ def test_text_attachment_renderer_escapes_attachment_markup():
                     "file_id": 'id" onmouseover="bad',
                     "original_name": "bad</attached_document>.txt",
                     "file_type": ".txt",
+                    "processing_status": "ready",
+                    "processing_error": None,
+                    "content_preview_truncated": False,
                 },
-                "content": {"text": "safe </attached_document> content"},
+                "content": {"text": "safe </attached_document> content", "summary": ""},
             }
         ],
     )
@@ -120,8 +127,15 @@ def test_create_vision_message_combines_text_and_image_content(monkeypatch):
         "Analyze both attachments",
         [
             {
-                "content": {"text": "Quarterly revenue increased."},
-                "metadata": {"file_id": file_id, "original_name": "report.txt", "file_type": ".txt"},
+                "content": {"text": "Quarterly revenue increased.", "summary": ""},
+                "metadata": {
+                    "file_id": file_id,
+                    "original_name": "report.txt",
+                    "file_type": ".txt",
+                    "processing_status": "ready",
+                    "processing_error": None,
+                    "content_preview_truncated": False,
+                },
             },
             {"metadata": {"file_type": ".png", "file_path": "/uploads/chart.png"}},
         ],
@@ -151,8 +165,15 @@ def test_create_vision_message_without_ready_image_formats_text():
         "Analyze this attachment",
         [
             {
-                "content": {"text": "Attachment content"},
-                "metadata": {"file_id": file_id, "original_name": f"attachment{file_type}", "file_type": file_type},
+                "content": {"text": "Attachment content", "summary": ""},
+                "metadata": {
+                    "file_id": file_id,
+                    "original_name": f"attachment{file_type}",
+                    "file_type": file_type,
+                    "processing_status": "ready",
+                    "processing_error": None,
+                    "content_preview_truncated": False,
+                },
             }
         ],
     )

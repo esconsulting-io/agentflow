@@ -181,7 +181,7 @@ async def get_mention_context(mention_type: MentionTypeKey, mention_id: MentionI
             )
 
         [unavailable] = resolution.unavailable
-        reason = unavailable["reason"]
+        reason = unavailable.reason
         message, error_type, retryable = _UNRESOLVED_REASONS[reason]
         raise _mention_error(
             message.format(label=definition.label.lower(), key=definition.key, id=mention_id),

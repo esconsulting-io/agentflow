@@ -1,9 +1,10 @@
 """Entity resolver registry and context-ref resolution.
 
 Each resolver handles one ``ref_system`` (for example ``"knowledge_base"`` or an extension's ``"crm"``) and
-returns entity context dicts for injection into the user turn via ``build_llm_input_with_context_tags``. A resolver
-returns ``build_unresolved_ref(ref, reason=...)`` for a ref it recognises but cannot load (its source failed, or
-the ref's type is unavailable in this workspace), so the ref is not reported as a missing entity.
+returns entity context dicts, which ``resolve_entities`` reads into ``ResolvedMention`` records for
+``build_llm_input_with_context_tags``. A resolver returns ``build_unresolved_ref(ref, reason=...)`` for a ref it
+recognises but cannot load (its source failed, or the ref's type is unavailable in this workspace), so the ref is not
+reported as a missing entity.
 
 Usage:
     from framework.context.entity_resolvers import entity_resolver
@@ -16,7 +17,7 @@ Usage:
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Coroutine, Sequence
+from collections.abc import Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass
 import inspect
 import json
@@ -48,6 +49,49 @@ class UnresolvedContextRef:
     reason: UnresolvedContextRefReason
 
 
+@dataclass(frozen=True, slots=True)
+class ResolvedMention:
+    """One resolved context ref as the user turn renders it.
+
+    ``ref_id`` is the requested ref this entity claims; ``id`` is the entity's canonical id.
+    """
+
+    system: str
+    type: str
+    ref_id: str
+    id: str
+    name: str
+    content: str
+
+    @classmethod
+    def from_resolver_entity(cls, entity: Mapping[str, Any]) -> ResolvedMention:
+        """Read the exact fields a resolver returns; extra resolver keys are ignored."""
+        values = {}
+        for field_name in ("system", "type", "ref_id", "id", "name", "content"):
+            value = entity[field_name]
+            if not isinstance(value, str):
+                raise ValueError(f"resolved entity field {field_name!r} must be a string")
+            values[field_name] = value
+        return cls(**values)
+
+
+UnavailableReason = Literal["cap", "unavailable", "unsupported", "timeout", "error", "not_found", "budget"]
+
+
+@dataclass(frozen=True, slots=True)
+class UnavailableContextRef:
+    """A context ref the turn could not load or fit, reported to the model by identity."""
+
+    system: str
+    type: str
+    id: str
+    reason: UnavailableReason
+
+    @classmethod
+    def for_ref(cls, ref: Mapping[str, Any], reason: UnavailableReason) -> UnavailableContextRef:
+        return cls(system=ref["ref_system"], type=ref["ref_type"], id=ref["ref_id"], reason=reason)
+
+
 EntityResolverResult = Sequence[dict[str, Any] | UnresolvedContextRef]
 EntityResolverFn = Callable[[list[dict[str, Any]]], Coroutine[Any, Any, EntityResolverResult]]
 
@@ -58,12 +102,11 @@ _resolvers: dict[str, EntityResolverFn] = {}
 class ContextRefResolution:
     """Outcome of resolving a turn's context refs.
 
-    ``unavailable`` entries carry ``{system, type, id, reason}`` and exist so the
-    prompt can state what it could not load rather than omitting it silently.
+    ``unavailable`` exists so the prompt can state what it could not load rather than omitting it silently.
     """
 
-    entities: list[dict[str, Any]]
-    unavailable: list[dict[str, str]]
+    entities: list[ResolvedMention]
+    unavailable: list[UnavailableContextRef]
 
 
 def register_entity_resolver(system: str, resolver: EntityResolverFn) -> None:
@@ -120,10 +163,6 @@ def build_unresolved_ref(ref: dict[str, Any], *, reason: UnresolvedContextRefRea
     return UnresolvedContextRef(_context_ref_identity(ref), reason)
 
 
-def _unavailable(ref: dict[str, Any], reason: str) -> dict[str, str]:
-    return {"system": ref["ref_system"], "type": ref["ref_type"], "id": ref["ref_id"], "reason": reason}
-
-
 async def resolve_entities(refs: list[dict[str, Any]], *, db: Any) -> ContextRefResolution:
     """Group refs by system and run matching resolvers in parallel.
 
@@ -147,14 +186,14 @@ async def resolve_entities(refs: list[dict[str, Any]], *, db: Any) -> ContextRef
     }
 
     by_system: dict[str, list[dict[str, Any]]] = {}
-    unavailable: list[dict[str, str]] = []
+    unavailable: list[UnavailableContextRef] = []
     seen: set[ContextRefIdentity] = set()
     for ref in refs:
         if len(seen) >= MAX_CONTEXT_REFS:
-            unavailable.append(_unavailable(ref, "cap"))
+            unavailable.append(UnavailableContextRef.for_ref(ref, "cap"))
             continue
         if (ref["ref_system"], ref["ref_type"]) in unavailable_ref_types:
-            unavailable.append(_unavailable(ref, "unavailable"))
+            unavailable.append(UnavailableContextRef.for_ref(ref, "unavailable"))
             continue
         identity = _context_ref_identity(ref)
         if identity in seen:
@@ -171,13 +210,13 @@ async def resolve_entities(refs: list[dict[str, Any]], *, db: Any) -> ContextRef
                 event="entity_resolver.unavailable",
                 data={"system": system, "reason": "unsupported", "ref_count": len(system_refs)},
             )
-            unavailable.extend(_unavailable(ref, "unsupported") for ref in system_refs)
+            unavailable.extend(UnavailableContextRef.for_ref(ref, "unsupported") for ref in system_refs)
         else:
             tasks[system] = asyncio.wait_for(resolver(system_refs), timeout=RESOLVER_TIMEOUT_SEC)
 
     results = await asyncio.gather(*tasks.values(), return_exceptions=True)
 
-    entities: list[dict[str, Any]] = []
+    entities: list[ResolvedMention] = []
     for system, result in zip(tasks, results, strict=True):
         system_refs = by_system[system]
         if isinstance(result, TimeoutError):
@@ -186,7 +225,7 @@ async def resolve_entities(refs: list[dict[str, Any]], *, db: Any) -> ContextRef
                 event="entity_resolver.unavailable",
                 data={"system": system, "reason": "timeout", "ref_count": len(system_refs)},
             )
-            unavailable.extend(_unavailable(ref, "timeout") for ref in system_refs)
+            unavailable.extend(UnavailableContextRef.for_ref(ref, "timeout") for ref in system_refs)
             continue
         if isinstance(result, BaseException):
             if not isinstance(result, Exception):
@@ -197,19 +236,32 @@ async def resolve_entities(refs: list[dict[str, Any]], *, db: Any) -> ContextRef
                 event="entity_resolver.unavailable",
                 data={"system": system, "reason": "error", "ref_count": len(system_refs), "error": safe_error},
             )
-            unavailable.extend(_unavailable(ref, "error") for ref in system_refs)
+            unavailable.extend(UnavailableContextRef.for_ref(ref, "error") for ref in system_refs)
             continue
         failed = {item.identity: item.reason for item in result if isinstance(item, UnresolvedContextRef)}
-        resolved = [item for item in result if not isinstance(item, UnresolvedContextRef)]
+        try:
+            resolved = [
+                ResolvedMention.from_resolver_entity(item)
+                for item in result
+                if not isinstance(item, UnresolvedContextRef)
+            ]
+        except (KeyError, ValueError) as exc:
+            logger.warning(
+                f"{system} entity resolver returned a malformed entity: {exc}",
+                event="entity_resolver.unavailable",
+                data={"system": system, "reason": "malformed", "ref_count": len(system_refs)},
+            )
+            unavailable.extend(UnavailableContextRef.for_ref(ref, "error") for ref in system_refs)
+            continue
         entities.extend(resolved)
         # A resolver claims a ref by echoing its ref_id. Anything unclaimed no
         # longer exists or is not visible, which the model needs to be told.
-        claimed = {entity.get("ref_id") for entity in resolved}
+        claimed = {entity.ref_id for entity in resolved}
         for ref in system_refs:
             identity = _context_ref_identity(ref)
             if identity in failed:
-                unavailable.append(_unavailable(ref, failed[identity]))
+                unavailable.append(UnavailableContextRef.for_ref(ref, failed[identity]))
             elif ref["ref_id"] not in claimed:
-                unavailable.append(_unavailable(ref, "not_found"))
+                unavailable.append(UnavailableContextRef.for_ref(ref, "not_found"))
 
     return ContextRefResolution(entities, unavailable)

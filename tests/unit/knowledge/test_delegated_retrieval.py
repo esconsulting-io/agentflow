@@ -46,7 +46,14 @@ async def test_delegated_automatic_search_injects_only_authorized_knowledge(monk
     )
     search = AsyncMock(
         return_value={
-            "results": [{"kb_id": "allowed", "chunk": {"content": "Refunds require notice.", "chunk_index": 0}}]
+            "results": [
+                {
+                    "kb_id": "allowed",
+                    "kb_name": "Policies",
+                    "chunk": {"content": "Refunds require notice.", "chunk_index": 0},
+                }
+            ],
+            "total_results": 1,
         }
     )
     monkeypatch.setattr(retrieval, "_resolve_searchable_knowledge_bases", lookup)

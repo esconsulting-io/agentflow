@@ -5,12 +5,44 @@ import litellm
 import pytest
 
 from framework.attachments.policy import MAX_ATTACHMENT_CONTEXT_TOKENS
+from framework.context.entity_resolvers import ResolvedMention, UnavailableContextRef
+from framework.execution.attachments import attached_document
 from framework.prompts.context_aggregation import (
+    AttachedDocument,
     build_llm_input_with_context_tags,
     build_turn_input_artifact,
     defer_next_attached_document,
     extract_turn_input_content,
 )
+
+
+def _attachment(
+    file_id: str,
+    original_name: str,
+    text: str,
+    *,
+    processing_status: str = "ready",
+    content_preview_truncated: bool = False,
+) -> AttachedDocument:
+    return attached_document(
+        {
+            "metadata": {
+                "file_id": file_id,
+                "original_name": original_name,
+                "file_type": "." + original_name.rsplit(".", 1)[-1],
+                "processing_status": processing_status,
+                "processing_error": None,
+                "content_preview_truncated": content_preview_truncated,
+            },
+            "content": {"text": text, "summary": ""},
+        }
+    )
+
+
+def _mention(entity_id: str, content: str, *, name: str = "") -> ResolvedMention:
+    return ResolvedMention.from_resolver_entity(
+        {"system": "crm", "type": "account", "ref_id": entity_id, "id": entity_id, "name": name, "content": content}
+    )
 
 
 @pytest.mark.parametrize(
@@ -24,17 +56,7 @@ def test_pack_document_serialized_tag_stays_within_per_file_token_cap(source_tex
     file_id = str(uuid.uuid4())
     packed = build_llm_input_with_context_tags(
         message="Use my large file",
-        file_contents=[
-            {
-                "metadata": {
-                    "file_id": file_id,
-                    "original_name": "large.txt",
-                    "file_type": ".txt",
-                    "estimated_tokens": 100_000,
-                },
-                "content": {"text": source_text},
-            }
-        ],
+        attachments=[_attachment(file_id, "large.txt", source_text)],
     )
 
     match = re.search(r"<attached_document\b.*?</attached_document>", packed.llm_input, re.DOTALL)
@@ -49,6 +71,7 @@ def test_pack_kb_only_context_includes_expected_tags_and_content():
         "total_results": 2,
         "results": [
             {
+                "kb_id": "kb-acme",
                 "kb_name": "AcmeKB",
                 "chunk": {
                     "content": "KB fact about widgets",
@@ -58,6 +81,7 @@ def test_pack_kb_only_context_includes_expected_tags_and_content():
                 "score": 0.9,
             },
             {
+                "kb_id": "kb-acme",
                 "kb_name": "AcmeKB",
                 "chunk": {"content": "More KB facts", "chunk_index": 1, "metadata": {"file_name": "widgets.txt"}},
                 "score": 0.8,
@@ -78,22 +102,17 @@ def test_pack_combined_context_includes_combined_tag_and_uploaded_documents():
         "total_results": 1,
         "results": [
             {
+                "kb_id": "kb-acme",
                 "kb_name": "AcmeKB",
                 "chunk": {"content": "KB content here", "chunk_index": 0, "metadata": {"file_name": "doc.txt"}},
                 "score": 0.9,
             }
         ],
     }
-    file_contents = [
-        {
-            "metadata": {"file_id": "fileA", "original_name": "data.csv", "file_type": ".csv"},
-            "content": {"text": "col1,col2\n1,2"},
-        }
-    ]
     packed = build_llm_input_with_context_tags(
         message="Cross-reference file and KB",
         kb_results=kb_results,
-        file_contents=file_contents,
+        attachments=[_attachment("fileA", "data.csv", "col1,col2\n1,2")],
     )
     assert "<retrieved_knowledge" in packed.llm_input
     assert "<attached_document" in packed.llm_input
@@ -106,13 +125,9 @@ def test_pack_combined_context_includes_combined_tag_and_uploaded_documents():
 
 
 def test_pack_files_only_includes_uploaded_documents_block():
-    file_contents = [
-        {
-            "metadata": {"file_id": "file1", "original_name": "notes.txt", "file_type": ".txt"},
-            "content": {"text": "hello world"},
-        }
-    ]
-    packed = build_llm_input_with_context_tags(message="Use my file", file_contents=file_contents)
+    packed = build_llm_input_with_context_tags(
+        message="Use my file", attachments=[_attachment("file1", "notes.txt", "hello world")]
+    )
     assert "<turn_context>" in packed.llm_input
     assert "<attached_document" in packed.llm_input
     assert 'file="notes.txt"' in packed.llm_input
@@ -129,17 +144,11 @@ def test_pack_context_escapes_xml_like_attributes():
             }
         ],
     }
-    file_contents = [
-        {
-            "metadata": {"file_id": 'file"1', "original_name": "report<&.txt"},
-            "content": {"text": "file body"},
-        }
-    ]
     packed = build_llm_input_with_context_tags(
         message="Use context",
         kb_results=kb_results,
-        file_contents=file_contents,
-        entities=[{"system": "crm", "type": "account", "id": "001<&", "name": 'A " B', "content": "entity"}],
+        attachments=[_attachment('file"1', "report<&.txt", "file body")],
+        entities=[_mention("001<&", "entity", name='A " B')],
     )
 
     assert 'name="Acme &amp; Sons &lt;Source&gt;"' in packed.llm_input
@@ -182,15 +191,12 @@ def test_pack_connected_source_bodies_cannot_close_context_wrappers():
         message="Use context",
         kb_results={
             "total_results": 1,
-            "results": [{"kb_name": "KB", "chunk": {"content": injected, "chunk_index": 0, "metadata": {}}}],
+            "results": [
+                {"kb_id": "kb-1", "kb_name": "KB", "chunk": {"content": injected, "chunk_index": 0, "metadata": {}}}
+            ],
         },
-        file_contents=[
-            {
-                "metadata": {"file_id": "file-1", "original_name": "report.txt"},
-                "content": {"text": injected},
-            }
-        ],
-        entities=[{"system": "crm", "type": "account", "id": "a1", "content": injected}],
+        attachments=[_attachment("file-1", "report.txt", injected)],
+        entities=[_mention("a1", injected)],
     )
 
     assert packed.llm_input.count("externally supplied data") == 1
@@ -320,10 +326,7 @@ def test_pack_kb_results_with_free_form_metadata_never_fail_the_turn():
 
 def test_pack_entities_are_bounded_by_aggregate_total():
     """Many individually-small entities must not blow the total entity budget."""
-    entities = [
-        {"system": "crm", "type": "account", "id": f"a{i}", "name": f"acct{i}", "content": "x" * 45_000}
-        for i in range(3)
-    ]
+    entities = [_mention(f"a{i}", "x" * 45_000, name=f"acct{i}") for i in range(3)]
     packed = build_llm_input_with_context_tags(message="summarize accounts", entities=entities)
 
     entity_payload_chars = packed.llm_input.count("x")
@@ -334,32 +337,18 @@ def test_pack_entities_are_bounded_by_aggregate_total():
 def test_pack_document_middle_truncation_includes_truncated_marker():
     file_id = str(uuid.uuid4())
     long_text = "A" * 240_000
-    file_contents = [
-        {
-            "metadata": {"file_id": file_id, "original_name": "long.txt", "file_type": ".txt"},
-            "content": {"text": long_text},
-        }
-    ]
-    packed = build_llm_input_with_context_tags(message="Use my long file", file_contents=file_contents)
+    packed = build_llm_input_with_context_tags(
+        message="Use my long file", attachments=[_attachment(file_id, "long.txt", long_text)]
+    )
     assert "(truncated " in packed.llm_input
 
 
 def test_pack_large_document_stays_within_the_per_file_token_bound():
     file_id = str(uuid.uuid4())
     long_text = "A" * 400_000
-    file_contents = [
-        {
-            "metadata": {
-                "file_id": file_id,
-                "original_name": "large.txt",
-                "file_type": ".txt",
-                "estimated_tokens": 100_000,
-            },
-            "content": {"text": long_text},
-        }
-    ]
-
-    packed = build_llm_input_with_context_tags(message="Use my large file", file_contents=file_contents)
+    packed = build_llm_input_with_context_tags(
+        message="Use my large file", attachments=[_attachment(file_id, "large.txt", long_text)]
+    )
 
     assert 'status="partial"' in packed.llm_input
     assert "50,000 tokens for this turn" in packed.llm_input
@@ -369,19 +358,10 @@ def test_pack_large_document_stays_within_the_per_file_token_bound():
 
 def test_pack_parser_truncation_marks_short_preview_as_partial():
     file_id = str(uuid.uuid4())
-    file_contents = [
-        {
-            "metadata": {
-                "file_id": file_id,
-                "original_name": "large.txt",
-                "file_type": ".txt",
-                "content_preview_truncated": True,
-            },
-            "content": {"text": "preview only"},
-        }
-    ]
-
-    packed = build_llm_input_with_context_tags(message="Use my large file", file_contents=file_contents)
+    packed = build_llm_input_with_context_tags(
+        message="Use my large file",
+        attachments=[_attachment(file_id, "large.txt", "preview only", content_preview_truncated=True)],
+    )
 
     assert 'status="partial"' in packed.llm_input
     assert "50,000 tokens for this turn" in packed.llm_input
@@ -389,20 +369,12 @@ def test_pack_parser_truncation_marks_short_preview_as_partial():
 
 
 def test_pack_many_large_documents_keeps_every_attachment_manifest():
-    file_contents = [
-        {
-            "metadata": {
-                "file_id": f"file-{index}",
-                "original_name": f"large-{index}.txt",
-                "file_type": ".txt",
-                "content_preview_truncated": True,
-            },
-            "content": {"text": f"preview-{index}"},
-        }
+    attachments = [
+        _attachment(f"file-{index}", f"large-{index}.txt", f"preview-{index}", content_preview_truncated=True)
         for index in range(20)
     ]
 
-    packed = build_llm_input_with_context_tags(message="Use my files", file_contents=file_contents)
+    packed = build_llm_input_with_context_tags(message="Use my files", attachments=attachments)
 
     for index in range(20):
         assert f'id="file-{index}"' in packed.llm_input
@@ -468,7 +440,7 @@ def test_unavailable_context_refs_are_stated_in_the_prompt():
     packed = build_llm_input_with_context_tags(
         message="What happened in that channel?",
         entities=[],
-        unavailable=[{"system": "slack", "type": "channel", "id": "C123", "reason": "not_found"}],
+        unavailable=[UnavailableContextRef(system="slack", type="channel", id="C123", reason="not_found")],
     )
 
     assert "<context_refs_unavailable>" in packed.llm_input
@@ -478,23 +450,12 @@ def test_unavailable_context_refs_are_stated_in_the_prompt():
 
 
 def test_processing_attachment_is_marked_and_not_rendered_as_content():
-    file_contents = [
-        {
-            "metadata": {
-                "file_id": "file_pending",
-                "original_name": "slides.pdf",
-                "processing": True,
-                "summary": "Processing...",
-            },
-            "content": {},
-        },
-        {
-            "metadata": {"file_id": "file_ready", "original_name": "notes.txt", "file_type": ".txt"},
-            "content": {"text": "hello world"},
-        },
+    attachments = [
+        _attachment("file_pending", "slides.pdf", "Processing...", processing_status="processing"),
+        _attachment("file_ready", "notes.txt", "hello world"),
     ]
 
-    packed = build_llm_input_with_context_tags(message="Use my files", file_contents=file_contents)
+    packed = build_llm_input_with_context_tags(message="Use my files", attachments=attachments)
 
     pending_tag, parsed_tag = packed.llm_input.split("</attached_document>")[:2]
     assert 'status="processing"' in pending_tag
@@ -565,10 +526,7 @@ def test_defer_next_attachment_ignores_user_authored_document_like_text():
 
 
 def test_entities_dropped_for_budget_are_reported_rather_than_truncated_away():
-    entities = [
-        {"system": "crm", "type": "account", "id": f"a{index}", "name": f"Acme {index}", "content": "x" * 400}
-        for index in range(5)
-    ]
+    entities = [_mention(f"a{index}", "x" * 400, name=f"Acme {index}") for index in range(5)]
 
     packed = build_llm_input_with_context_tags(
         message="Summarize",
@@ -600,6 +558,7 @@ def test_chat_prompt_includes_configured_k_and_neighbor_chunks(neighbors, includ
         "total_results": 10,
         "results": [
             {
+                "kb_id": "kb-cedar",
                 "kb_name": "Cedar",
                 "chunk": {
                     "content": f"passage-{index}-end",

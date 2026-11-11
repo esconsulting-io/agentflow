@@ -54,8 +54,8 @@ async def test_only_a_conversation_reader_resolves_agentflow_output_refs(bootstr
     ]
 
     owner = await _resolve_as(bootstrapped_tenant, _OWNER, refs)
-    assert [entity["id"] for entity in owner.entities] == [artifact.id, artifact.id]
-    assert all("Confidential pipeline body" in entity["content"] for entity in owner.entities)
+    assert [entity.id for entity in owner.entities] == [artifact.id, artifact.id]
+    assert all("Confidential pipeline body" in entity.content for entity in owner.entities)
     assert owner.unavailable == []
 
     other = await _resolve_as(bootstrapped_tenant, _OTHER, refs)
@@ -72,9 +72,9 @@ async def test_only_a_conversation_reader_resolves_agentflow_output_refs(bootstr
         ],
     )
     assert other.entities == []
-    assert [entry["reason"] for entry in other.unavailable] == ["not_found", "not_found"]
+    assert [entry.reason for entry in other.unavailable] == ["not_found", "not_found"]
     assert missing.entities == []
-    assert [entry["reason"] for entry in missing.unavailable] == ["not_found", "not_found"]
+    assert [entry.reason for entry in missing.unavailable] == ["not_found", "not_found"]
 
 
 def test_bare_agentflow_artifact_id_is_rejected_at_the_request_boundary() -> None:

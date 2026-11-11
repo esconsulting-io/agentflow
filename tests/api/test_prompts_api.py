@@ -24,6 +24,7 @@ from config.settings import MAIN_AGENT_NAME
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.artifacts import Artifact
+from framework.context.entity_resolvers import ResolvedMention, UnavailableContextRef
 from framework.execution.runtime_context import RuntimeContext
 from framework.extensions import RequestUserProfile
 from framework.knowledge_bases import KnowledgeBase
@@ -38,6 +39,7 @@ from framework.prompts.configuration import (
     validate_prompt_block_ids,
     validate_prompt_custom_instructions,
 )
+from framework.prompts.context_aggregation import AttachedDocument
 from framework.prompts.runtime_blocks import RuntimePromptBlockGroups, compose_user_content_with_runtime_context
 from framework.services.prompt_config_service import PromptConfigReadTimeout, PromptConfigRevisionConflict
 from framework.services.runtime_resource_catalog import RuntimeResourceCatalog
@@ -525,10 +527,14 @@ def prompt_api_harness(monkeypatch):
         return [
             {
                 "metadata": {
-                    "file_type": "txt",
-                    "file_name": f"{file_id}.txt",
+                    "file_id": file_id,
+                    "original_name": f"{file_id}.txt",
+                    "file_type": ".txt",
+                    "processing_status": "ready",
+                    "processing_error": None,
+                    "content_preview_truncated": False,
                 },
-                "content": f"attachment:{file_id}",
+                "content": {"text": f"attachment:{file_id}", "summary": ""},
             }
             for file_id in attachment_ids
         ]
@@ -596,16 +602,16 @@ def prompt_api_harness(monkeypatch):
     def _build_llm_input_with_context_tags(
         message: str,
         kb_results: dict[str, Any] | None,
-        file_contents: list[dict[str, Any]],
-        entities: list[dict[str, Any]] | None = None,
-        unavailable: list[dict[str, str]] | None = None,
+        attachments: list[AttachedDocument],
+        entities: list[ResolvedMention] | None = None,
+        unavailable: list[UnavailableContextRef] | None = None,
         **_kwargs: Any,
     ) -> SimpleNamespace:
         captures["context_calls"].append(
             {
                 "message": message,
                 "kb_results": kb_results,
-                "file_contents": file_contents,
+                "attachments": attachments,
                 "entities": entities,
                 "unavailable": unavailable,
             }
@@ -613,7 +619,7 @@ def prompt_api_harness(monkeypatch):
         kb_count = kb_results["total_results"] if kb_results else 0
         entity_count = len(entities or [])
         return SimpleNamespace(
-            llm_input=f"{message} [kb={kb_count}] [files={len(file_contents)}] [entities={entity_count}]"
+            llm_input=f"{message} [kb={kb_count}] [files={len(attachments)}] [entities={entity_count}]"
         )
 
     def _build_request_context(
@@ -1681,10 +1687,14 @@ async def test_full_prompt_preview_image_attachment_overrides_text_only_model(pr
         return [
             {
                 "metadata": {
+                    "file_id": attachment_ids[0],
+                    "original_name": f"{attachment_ids[0]}.png",
                     "file_type": ".PNG",
-                    "file_name": f"{attachment_ids[0]}.png",
+                    "processing_status": "ready",
+                    "processing_error": None,
+                    "content_preview_truncated": False,
                 },
-                "content": "image-bytes",
+                "content": {"text": "image-bytes", "summary": ""},
             }
         ]
 

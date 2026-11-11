@@ -22,6 +22,7 @@ from typing import Any
 import litellm
 
 from framework.attachments.policy import MAX_ATTACHMENT_CONTEXT_TOKENS
+from framework.context.entity_resolvers import ResolvedMention, UnavailableContextRef
 from framework.knowledge.kb_search_model_view import build_kb_chunk_model_view
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.system_context import (
@@ -49,10 +50,6 @@ class AggregatedInput:
 TURN_INPUT_ENRICHMENT_KEY = "turn_input"
 TURN_INPUT_KIND_TEXT = "text"
 TURN_INPUT_KIND_PARTS = "parts"
-
-
-def _safe_str(value: Any) -> str:
-    return "" if value is None else str(value)
 
 
 def build_turn_input_artifact(content: str | list[dict[str, Any]]) -> dict[str, Any]:
@@ -190,23 +187,22 @@ def _strip_attachment_payloads(content: str | list[dict[str, Any]]) -> str | lis
         stripped_parts = updated
 
 
-def _get_attachment_text(file_info: dict[str, Any]) -> tuple[str, int | None]:
-    metadata = file_info.get("metadata", {}) or {}
-    content = file_info.get("content", {}) or {}
+@dataclass(frozen=True, slots=True)
+class AttachedDocument:
+    """One uploaded attachment as the ``<attached_document>`` block renders it.
 
-    structured = content.get("structured") if isinstance(content, dict) else None
-    page_count = None
-    if isinstance(structured, dict):
-        pc = structured.get("page_count")
-        if isinstance(pc, int):
-            page_count = pc
+    ``text`` is the extracted text, or the parser's summary when it extracted none. ``processing_error``
+    is set only when the attachment is not ready.
+    """
 
-    text = _safe_str(content.get("text"))
-    if text:
-        return text, page_count
-
-    # Fallback to summary if parser didn't produce text.
-    return _safe_str(content.get("summary") or metadata.get("summary") or ""), page_count
+    file_id: str
+    filename: str
+    file_type: str
+    status: str
+    processing_error: str | None
+    text: str
+    page_count: int | None
+    preview_truncated: bool
 
 
 MAX_DOCUMENT_CHARS = 200_000
@@ -215,41 +211,33 @@ DOCUMENT_TAIL_CHARS = 100_000
 
 
 def render_attached_document(
-    file_info: dict[str, Any],
+    document: AttachedDocument,
     *,
     max_chars: int = MAX_DOCUMENT_CHARS,
     head_chars: int = DOCUMENT_HEAD_CHARS,
     tail_chars: int = DOCUMENT_TAIL_CHARS,
 ) -> str:
     """Render one uploaded attachment as the ``<attached_document>`` block every attachment path shares."""
-    metadata = file_info.get("metadata", {}) or {}
-    filename = _safe_str(metadata.get("original_name") or "unknown")
-    file_id = _safe_str(metadata.get("file_id") or "unknown")
-
-    processing_status = metadata.get("processing_status") or (
-        "processing" if metadata.get("processing", False) else "ready"
-    )
-    if processing_status != "ready":
+    file_id = document.file_id
+    filename = document.filename
+    if document.status != "ready":
         # A still-processing attachment has no extracted content; a marker plus
         # a recovery sentence keeps the placeholder from reading as the body.
-        status = _safe_str(processing_status or "processing")
-        body = _safe_str(
-            metadata.get("processing_error")
-            or (
-                PROCESSING_ATTACHMENT_BODY
-                if status == "processing"
-                else "Content is unavailable; use read_attachment with this attachment UUID."
-            )
-        )
+        if document.processing_error is not None:
+            body = document.processing_error
+        elif document.status == "processing":
+            body = PROCESSING_ATTACHMENT_BODY
+        else:
+            body = "Content is unavailable; use read_attachment with this attachment UUID."
         return named_context_block(
             "attached_document",
             body,
-            attrs={"id": file_id, "file": filename, "type": "file", "status": status},
+            attrs={"id": file_id, "file": filename, "type": "file", "status": document.status},
         )
 
-    text, page_count = _get_attachment_text(file_info)
-    text = escape_context_body(text)
-    source_was_truncated = bool(metadata.get("content_preview_truncated", False))
+    text = escape_context_body(document.text)
+    page_count = document.page_count
+    source_was_truncated = document.preview_truncated
 
     def render(candidate_max_chars: int) -> tuple[str, bool]:
         truncated = source_was_truncated or candidate_max_chars < len(text)
@@ -308,7 +296,7 @@ def render_attached_document(
 
 
 def _group_kb_results(
-    kb_results: dict[str, Any],
+    kb_results: dict[str, Any] | None,
     *,
     max_results_per_kb: int,
     snippet_chars: int,
@@ -317,18 +305,18 @@ def _group_kb_results(
     Return:
       (kb_tag_blocks, total_results, included_results, kb_ids_in_order)
     """
-    results = (kb_results or {}).get("results") or []
-    total = int((kb_results or {}).get("total_results") or 0)
+    if kb_results is None:
+        return [], 0, 0, []
+    results = kb_results["results"]
+    total = kb_results["total_results"]
 
     # Preserve first-seen order of KBs as they appear in results.
     kb_order: list[tuple[str, str]] = []  # (kb_id, kb_name)
     per_kb: dict[tuple[str, str], list[dict[str, Any]]] = {}
 
     for r in results:
-        if not isinstance(r, dict):
-            continue
-        kb_id = _safe_str(r.get("kb_id") or "")
-        kb_name = _safe_str(r.get("kb_name") or "Unknown")
+        kb_id = r["kb_id"]
+        kb_name = r["kb_name"]
         key = (kb_id, kb_name)
         if key not in per_kb:
             per_kb[key] = []
@@ -401,7 +389,7 @@ BUDGET_DROPPED_REASON_GUIDANCE = (
 )
 
 
-def _format_unavailable_tag(unavailable: list[dict[str, str]]) -> str | None:
+def _format_unavailable_tag(unavailable: list[UnavailableContextRef]) -> str | None:
     """Render refs the runtime could not load or fit so the model knows what is missing.
 
     Budget-dropped refs resolved fine and stay fetchable, so they get recovery
@@ -411,18 +399,15 @@ def _format_unavailable_tag(unavailable: list[dict[str, str]]) -> str | None:
         return None
     lines: list[str] = []
     for guidance, entries in (
-        (UNAVAILABLE_REASON_GUIDANCE, [e for e in unavailable if e.get("reason") != "budget"]),
-        (BUDGET_DROPPED_REASON_GUIDANCE, [e for e in unavailable if e.get("reason") == "budget"]),
+        (UNAVAILABLE_REASON_GUIDANCE, [e for e in unavailable if e.reason != "budget"]),
+        (BUDGET_DROPPED_REASON_GUIDANCE, [e for e in unavailable if e.reason == "budget"]),
     ):
         if not entries:
             continue
         lines.append(f"<!-- {guidance} -->")
         for entry in entries:
-            attrs = " ".join(
-                f'{key}="{xml_attr(_safe_str(entry.get(key) or ""))}"'
-                for key in ("system", "type", "id", "reason")
-                if entry.get(key)
-            )
+            values = {"system": entry.system, "type": entry.type, "id": entry.id, "reason": entry.reason}
+            attrs = " ".join(f'{key}="{xml_attr(value)}"' for key, value in values.items() if value)
             lines.append(f"<context_ref {attrs} />")
     return named_context_block("context_refs_unavailable", "\n".join(lines))
 
@@ -433,18 +418,13 @@ ENTITY_HEAD_CHARS = 10_000
 ENTITY_TAIL_CHARS = 10_000
 
 
-def _resolved_mention_attrs(entity: dict[str, Any]) -> dict[str, str | None]:
-    return {
-        "system": _safe_str(entity.get("system") or "crm"),
-        "type": _safe_str(entity.get("type") or "") or None,
-        "id": _safe_str(entity.get("id") or "") or None,
-        "name": _safe_str(entity.get("name") or "") or None,
-    }
+def _resolved_mention_attrs(entity: ResolvedMention) -> dict[str, str | None]:
+    return {"system": entity.system, "type": entity.type, "id": entity.id, "name": entity.name}
 
 
-def _resolved_mention_content(entity: dict[str, Any], *, max_chars: int, head_chars: int, tail_chars: int) -> str:
+def _resolved_mention_content(entity: ResolvedMention, *, max_chars: int, head_chars: int, tail_chars: int) -> str:
     return _middle_truncate(
-        escape_context_body(_safe_str(entity.get("content") or "")),
+        escape_context_body(entity.content),
         max_chars=max_chars,
         head_chars=head_chars,
         tail_chars=tail_chars,
@@ -452,7 +432,7 @@ def _resolved_mention_content(entity: dict[str, Any], *, max_chars: int, head_ch
 
 
 def render_resolved_mention(
-    entity: dict[str, Any],
+    entity: ResolvedMention,
     *,
     max_chars: int = MAX_ENTITY_CHARS,
     head_chars: int = ENTITY_HEAD_CHARS,
@@ -467,20 +447,18 @@ def render_resolved_mention(
 
 
 def _format_entity_tags(
-    entities: list[dict[str, Any]],
+    entities: list[ResolvedMention],
     *,
     max_chars: int,
     head_chars: int,
     tail_chars: int,
     max_total_chars: int,
-) -> tuple[list[str], list[dict[str, str]]]:
+) -> tuple[list[str], list[UnavailableContextRef]]:
     """Render entity blocks. Returns the tags plus any entity dropped for budget."""
     tags: list[str] = []
-    dropped: list[dict[str, str]] = []
+    dropped: list[UnavailableContextRef] = []
     remaining_total = max_total_chars if max_total_chars > 0 else None
     for index, ent in enumerate(entities):
-        if not isinstance(ent, dict):
-            continue
         content = _resolved_mention_content(ent, max_chars=max_chars, head_chars=head_chars, tail_chars=tail_chars)
         attrs = _resolved_mention_attrs(ent)
         prefix = named_context_block("resolved_mention", "", attrs=attrs).split("\n", 1)[0] + "\n"
@@ -490,14 +468,8 @@ def _format_entity_tags(
             if content_budget <= 0:
                 # Out of budget. Report the remainder instead of dropping it silently.
                 dropped.extend(
-                    {
-                        "system": _safe_str(rest.get("system") or ""),
-                        "type": _safe_str(rest.get("type") or ""),
-                        "id": _safe_str(rest.get("id") or ""),
-                        "reason": "budget",
-                    }
+                    UnavailableContextRef(system=rest.system, type=rest.type, id=rest.id, reason="budget")
                     for rest in entities[index:]
-                    if isinstance(rest, dict)
                 )
                 break
             if len(content) > content_budget:
@@ -518,9 +490,9 @@ def build_llm_input_with_context_tags(
     *,
     message: str,
     kb_results: dict[str, Any] | None = None,
-    file_contents: list[dict[str, Any]] | None = None,
-    entities: list[dict[str, Any]] | None = None,
-    unavailable: list[dict[str, str]] | None = None,
+    attachments: list[AttachedDocument] | None = None,
+    entities: list[ResolvedMention] | None = None,
+    unavailable: list[UnavailableContextRef] | None = None,
     max_kb_results_per_kb: int = 5,
     kb_snippet_chars: int = 800,
     max_document_chars: int = MAX_DOCUMENT_CHARS,
@@ -531,8 +503,7 @@ def build_llm_input_with_context_tags(
     entity_head_chars: int = ENTITY_HEAD_CHARS,
     entity_tail_chars: int = ENTITY_TAIL_CHARS,
 ) -> AggregatedInput:
-    file_contents = file_contents or []
-    kb_results = kb_results or {}
+    attachments = attachments or []
     entities = entities or []
 
     entity_tags, budget_dropped = _format_entity_tags(
@@ -552,13 +523,12 @@ def build_llm_input_with_context_tags(
 
     doc_tags = [
         render_attached_document(
-            fi,
+            document,
             max_chars=max_document_chars,
             head_chars=document_head_chars,
             tail_chars=document_tail_chars,
         )
-        for fi in file_contents
-        if isinstance(fi, dict)
+        for document in attachments
     ]
 
     # Deterministic ordering inside turn_context: mentions -> unavailable -> KB -> documents.
@@ -578,32 +548,20 @@ def build_llm_input_with_context_tags(
     # This allows the LLM to receive the enriched input while the UI shows only
     # the original user message; on history reconstruction the two are recomposed.
     enrichment: dict[str, Any] = {}
-    if kb_results and kb_total > 0:
+    if kb_total > 0:
         enrichment["kb_results"] = {
             "kb_ids": [kid for kid in kb_ids if kid],
             "total": kb_total,
             "included": kb_included,
         }
-    if file_contents:
+    if attachments:
         enrichment["attachments"] = [
-            {
-                "file_id": (fi.get("metadata", {}) or {}).get("file_id"),
-                "filename": (fi.get("metadata", {}) or {}).get("original_name"),
-                "file_type": (fi.get("metadata", {}) or {}).get("file_type"),
-            }
-            for fi in file_contents
-            if isinstance(fi, dict)
+            {"file_id": document.file_id, "filename": document.filename, "file_type": document.file_type}
+            for document in attachments
         ]
     if entities:
         enrichment["entities"] = [
-            {
-                "system": _safe_str(e.get("system") or "crm"),
-                "type": _safe_str(e.get("type") or ""),
-                "id": _safe_str(e.get("id") or ""),
-                "name": _safe_str(e.get("name") or ""),
-            }
-            for e in entities
-            if isinstance(e, dict)
+            {"system": entity.system, "type": entity.type, "id": entity.id, "name": entity.name} for entity in entities
         ]
 
     return AggregatedInput(
@@ -611,7 +569,7 @@ def build_llm_input_with_context_tags(
         kb_ids=[kid for kid in kb_ids if kid],
         kb_results_total=kb_total,
         kb_results_included=kb_included,
-        file_count=len(file_contents),
+        file_count=len(attachments),
         entity_count=len(entity_tags),
         enrichment_data=enrichment if enrichment else None,
     )
@@ -619,6 +577,7 @@ def build_llm_input_with_context_tags(
 
 __all__ = [
     "AggregatedInput",
+    "AttachedDocument",
     "TURN_INPUT_ENRICHMENT_KEY",
     "build_llm_input_with_context_tags",
     "build_turn_input_artifact",

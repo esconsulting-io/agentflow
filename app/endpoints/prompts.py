@@ -71,7 +71,7 @@ from framework.context.tool_context import (
 )
 from framework.database.base import ConversationRecallMatch, PromptConfigData
 from framework.database.connection import get_database
-from framework.execution.attachments import build_user_content
+from framework.execution.attachments import attached_document, build_user_content
 from framework.execution.request_preparation import (
     _build_request_context,
     _extract_personalization,
@@ -896,7 +896,7 @@ async def _preview_system_prompt_for_agent(
                 message=llm_input,
                 kb_results=kb_results,
                 max_kb_results_per_kb=agent.config.kb_retrieval_options.context_chunk_limit,
-                file_contents=file_contents,
+                attachments=[attached_document(content) for content in file_contents],
                 entities=all_entities,
                 unavailable=context_resolution.unavailable,
             )
