@@ -16,7 +16,6 @@ from app.middleware.auth0_middleware import get_current_principal
 from framework.agents import shared_registry
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.batch.job_store import get_status, parse_metadata_dict
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.budget.context import BudgetSubject
 from framework.budget.providers import tenant_budget_context
 from framework.database.connection import get_database, set_current_tenant
@@ -66,14 +65,22 @@ async def test_run_judge_dispatches_every_judge_attempt_and_rerun_and_is_reporte
     judge reruns and candidate reruns alike), when an omitted judge does not send the judge agent's configured model
     and reasoning, or when the run, runs list, report or preflight do not expose the judge the run uses."""
     register_runtime_catalog_modules()
+    registry = DatabaseBackedRegistry(cache_enabled=False)
+    monkeypatch.setattr(shared_registry, "_agent_registry", registry)
+    await registry.ensure_tenant_ready()
     db = await get_database()
-    await bootstrap_tenant(db)
+    judge_agent = await db.get_agent_by_name("EvaluationJudgeAgent")
+    assert judge_agent is not None
+    original_judge_config = dict(judge_agent.llm_config)
+    await db.update_agent(
+        judge_agent.id,
+        {"llm_config": {"model": "openai/gpt-5.4-mini", "reasoning": {"mode": "effort", "effort": "low"}}},
+    )
     agent = await db.get_agent_by_name("MainAgent")
     assert agent is not None
     monkeypatch.setattr(evals_endpoint, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
     llm = _JudgeWireLLM()
     ServiceRegistry.register("llm_service", llm)
-    monkeypatch.setattr(shared_registry, "_agent_registry", DatabaseBackedRegistry(cache_enabled=False))
 
     tenant = os.environ["TENANT"]
     user_id = canonical_test_user_id(f"eval-judge-{uuid4().hex}")
@@ -231,3 +238,4 @@ async def test_run_judge_dispatches_every_judge_attempt_and_rerun_and_is_reporte
             await session.execute(text("DELETE FROM batch_jobs WHERE created_by_user_id = :owner"), owner)
             await session.execute(text("DELETE FROM evaluation_runs WHERE owner_user_id = :owner"), owner)
             await session.execute(text("DELETE FROM evaluation_question_sets WHERE owner_user_id = :owner"), owner)
+        await db.update_agent(judge_agent.id, {"llm_config": original_judge_config})

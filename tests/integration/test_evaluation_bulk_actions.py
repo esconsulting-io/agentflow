@@ -18,7 +18,6 @@ from app.middleware.auth0_middleware import get_current_principal
 from framework.agents import shared_registry
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.batch.job_store import get_status, parse_metadata_dict
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.connection import get_current_tenant, get_database, tenant_context
 from framework.llm import litellm_service as llm
 from framework.llm.model_registry import ReasoningConfig
@@ -169,14 +168,22 @@ async def evaluation_harness(funded_processing_tenant, monkeypatch, provider: _S
     monkeypatch.setattr(config, "REDIS_URL", _CONFIGURED_REDIS_URL)
     await redis_pool.close_shared_redis()
     register_runtime_catalog_modules()
+    registry = DatabaseBackedRegistry(cache_enabled=False)
+    monkeypatch.setattr(shared_registry, "_agent_registry", registry)
+    await registry.ensure_tenant_ready()
     database = await get_database()
-    await bootstrap_tenant(database)
+    judge = await database.get_agent_by_name("EvaluationJudgeAgent")
+    assert judge is not None
+    original_judge_config = dict(judge.llm_config)
+    await database.update_agent(
+        judge.id,
+        {"llm_config": {"model": "openai/gpt-5.4-mini", "reasoning": {"mode": "effort", "effort": "low"}}},
+    )
     agent = await database.get_agent_by_name("MainAgent")
     assert agent is not None
     monkeypatch.setattr(evals_endpoint, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
     monkeypatch.setattr(config, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
     monkeypatch.setattr(llm.litellm, "token_counter", lambda **_: 1000)
-    monkeypatch.setattr(shared_registry, "_agent_registry", DatabaseBackedRegistry(cache_enabled=False))
     ServiceRegistry.register("llm_service", provider)
     principal = authenticated_principal_fixture(
         user_id=canonical_test_user_id(f"eval-bulk-{uuid4().hex}"), tenant_name=tenant, runtime_budget_context=context
@@ -194,6 +201,7 @@ async def evaluation_harness(funded_processing_tenant, monkeypatch, provider: _S
             await session.execute(text("DELETE FROM batch_jobs WHERE created_by_user_id = :owner"), owner)
             await session.execute(text("DELETE FROM evaluation_runs WHERE owner_user_id = :owner"), owner)
             await session.execute(text("DELETE FROM evaluation_question_sets WHERE owner_user_id = :owner"), owner)
+        await database.update_agent(judge.id, {"llm_config": original_judge_config})
 
 
 @pytest.fixture

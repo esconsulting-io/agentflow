@@ -840,6 +840,10 @@ async def test_wiki_curator_model_input_cannot_load_another_users_same_path(conv
     )
     monkeypatch.setattr("framework.services.service_registry.ServiceRegistry.get", lambda *_args: llm)
     monkeypatch.setattr("framework.wiki.sleep_time_curator.get_tenant_id", lambda: "isolation-test")
+    monkeypatch.setattr(
+        "framework.services.tenant_llm_service.resolve_task_model",
+        AsyncMock(return_value=SimpleNamespace(model="openai/gpt-4.1-mini")),
+    )
 
     try:
         await run_sleep_time_wiki_curation(

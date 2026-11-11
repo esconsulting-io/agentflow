@@ -60,6 +60,7 @@ def main_agent():
     agent = Agent(
         name="TestMainAgent",
         description="Test main agent for sub-agent JSON streaming",
+        llm_config={"model": "openai/gpt-5.4-mini"},
     )
     return agent
 
@@ -73,6 +74,7 @@ def mock_salesforce_sub_agent(mock_salesforce_response):
             super().__init__(
                 name="MockRecordsAgent",
                 description="Mock Salesforce agent for testing JSON streaming",
+                llm_config={"model": "openai/gpt-5.4-mini"},
             )
 
         async def _do(self, _input: str, context: ExecutionContext, **_kwargs):
@@ -122,6 +124,7 @@ class TestSubAgentJSONStreaming:
 
         # Create execution context
         context = ExecutionContext(
+            active_model="openai/gpt-5.4-mini",
             call_id=build_call_id("test"),
             parent_call_id=None,
             root_call_id=None,
@@ -182,6 +185,7 @@ class TestSubAgentJSONStreaming:
         main_agent.register_sub_agent(mock_salesforce_sub_agent)
 
         context = ExecutionContext(
+            active_model="openai/gpt-5.4-mini",
             call_id=build_call_id("soql_test"),
             parent_call_id=None,
             root_call_id=None,
@@ -227,6 +231,7 @@ class TestSubAgentJSONStreaming:
         main_agent.register_sub_agent(mock_salesforce_sub_agent)
 
         context = ExecutionContext(
+            active_model="openai/gpt-5.4-mini",
             call_id=build_call_id("mixed_test"),
             parent_call_id=None,
             root_call_id=None,
@@ -265,7 +270,11 @@ class TestSubAgentJSONStreaming:
 
         class TextOnlySubAgent(SubAgent):
             def __init__(self):
-                super().__init__(name="TextOnlyAgent", description="Text only sub-agent")
+                super().__init__(
+                    name="TextOnlyAgent",
+                    description="Text only sub-agent",
+                    llm_config={"model": "openai/gpt-5.4-mini"},
+                )
 
             async def _do(self, _input: str, context: ExecutionContext, **_kwargs):
                 yield Event.delta(
@@ -280,6 +289,7 @@ class TestSubAgentJSONStreaming:
         main_agent.register_sub_agent(text_agent)
 
         context = ExecutionContext(
+            active_model="openai/gpt-5.4-mini",
             call_id=build_call_id("compat_test"),
             parent_call_id=None,
             root_call_id=None,
@@ -322,12 +332,13 @@ class TestSubAgentJSONStreaming:
                 "type": "function",
                 "function": {
                     "name": "MockRecordsAgent",
-                    "arguments": json.dumps({"message": "Get first account"}),
+                    "arguments": json.dumps({"message": "Get first account", "blocking": True}),
                 },
             }
         ]
 
         context = ExecutionContext(
+            active_model="openai/gpt-5.4-mini",
             call_id=build_call_id("tool_test"),
             parent_call_id=None,
             root_call_id=None,

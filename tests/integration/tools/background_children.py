@@ -59,7 +59,7 @@ from framework.services.root_agent_follow_up_service import trigger_agent_follow
 from framework.services.tenant_llm_service import get_tenant_llm_service
 from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
 from framework.utils.async_tasks import drain_background_tasks
-from framework.workers.batch_worker import BatchJobWorker
+from framework.workers.batch_worker import BatchJobWorker, batch_worker_poll_interval_seconds
 from tests.fixtures.principals import set_full_context_fixture
 
 MODEL = "anthropic/claude-haiku-4-5-20251001"
@@ -650,7 +650,13 @@ async def _background_children_tenant(
                 monkeypatch.setenv("ANTHROPIC_API_BASE", f"http://127.0.0.1:{port}")
                 worker = BatchJobWorker(tenant=tenant)
                 workers.append(worker)
-                worker_tasks.append(asyncio.create_task(worker.run()))
+
+                async def poll_worker() -> None:
+                    while True:
+                        await worker.poll()
+                        await asyncio.sleep(batch_worker_poll_interval_seconds())
+
+                worker_tasks.append(asyncio.create_task(poll_worker()))
                 conversation = await ConversationService.create_conversation(
                     owner_user_id=principal.user_id,
                     title="Orchestration",

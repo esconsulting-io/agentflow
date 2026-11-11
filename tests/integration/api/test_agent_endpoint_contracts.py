@@ -29,6 +29,7 @@ from tests.fixtures.principals import authenticated_principal_fixture, canonical
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 _TEMPLATE_FIELDS = {
+    "resolved_llm_config",
     "tool_ids",
     "skill_ids",
     "artifact_type_ids",

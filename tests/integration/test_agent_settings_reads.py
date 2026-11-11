@@ -181,8 +181,8 @@ async def test_settings_reads_are_independent_of_execution_graph(settings_rows, 
             assert engine.pool.checkedout() == 0
             return result
 
-        # The agent row on its own lease, then the catalog projection on one more.
-        info = await measure(lambda: agents.get_agent(ids[0], user), 6, 2)
+        # Agent admission, catalog projection and the tenant model policy use bounded short leases.
+        info = await measure(lambda: agents.get_agent(ids[0], user), 6, 3)
         assert info.id == ids[0] and info.name == f"SettingsRead{ids[0][:8]}0"
         assert info.tool_count == 0 and info.sub_agent_count == size - 1
         assert info.retrieval_mode == "tool_calls"

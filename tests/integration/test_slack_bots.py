@@ -667,7 +667,10 @@ async def test_durable_slash_jobs_use_each_bound_agent_and_linked_human(processi
         assert tuple(status) == ("completed", actor)
         assert calls[-1] == (agent_id, actor, f"request {index}", str(service.bot_id))
         assert clients[f"xoxb-command-{index}"].chat_postMessage.await_count == 2
-        clients[f"xoxb-command-{index}"].chat_delete.assert_awaited_once_with(channel="CCOMMAND", ts="progress-ts")
+        root = clients[f"xoxb-command-{index}"].chat_postMessage.await_args_list[0].kwargs
+        assert root["text"] == f"<@UREQUESTER> started /command{index}"
+        assert clients[f"xoxb-command-{index}"].chat_postMessage.await_args_list[1].kwargs["thread_ts"] == "progress-ts"
+        clients[f"xoxb-command-{index}"].chat_delete.assert_not_awaited()
     assert len(calls) == 2
 
     # An expired execution lease must not replay an agent with potentially paid or external actions.

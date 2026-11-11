@@ -283,7 +283,7 @@ async def test_system_bootstrap_defaults_retain_runtime_fallback(model_access_da
         )
     agent = await db.get_agent(agent_id)
     assert agent.llm_config["model"] == SELECTED
-    resolved = await service._resolve_policy_model("owned-test", agent.llm_config["model"], allow_fallback=True)
+    resolved = await service.resolve_model("owned-test", agent.llm_config["model"], allow_fallback=True)
     assert resolved.model == RETAINED
     # An admin's explicit edit on that same system agent still cannot select a
     # different unavailable model; this is a bootstrap-only default contract.

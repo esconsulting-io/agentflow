@@ -142,7 +142,13 @@ def _ask_call(*, wait_for_answer: bool) -> SimpleNamespace:
 
 
 def _agent(llm: MockLLMService) -> Agent:
-    agent = Agent(name="MainAgent", llm_service=llm, enable_reflection=False, max_turns=4)
+    agent = Agent(
+        name="MainAgent",
+        llm_service=llm,
+        llm_config={"model": "openai/gpt-5.4-mini"},
+        enable_reflection=False,
+        max_turns=4,
+    )
     agent.register_tool(ask_question_module.ask_question.get())
     return agent
 
