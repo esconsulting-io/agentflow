@@ -1,5 +1,6 @@
 """Eval settings must survive recommendation comparison, and promotion needs matching validation."""
 
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -56,7 +57,7 @@ async def test_improve_in_lab_preserves_the_visible_prompt_and_answer(monkeypatc
         status="completed",
         conversation_id="candidate-conversation",
         model_id=snapshot.runtime_overrides["model"],
-        reasoning=snapshot.runtime_overrides["reasoning"],
+        reasoning=ReasoningConfig.model_validate(snapshot.runtime_overrides["reasoning"]),
         agent_id="source-agent",
         request_overrides={},
         judge_attempts=[
@@ -127,7 +128,13 @@ async def test_improve_in_lab_preserves_the_visible_prompt_and_answer(monkeypatc
     )
     monkeypatch.setattr(improvements.lab, "_agent_lab_payload", lambda _: {"source_seed": {}})
     monkeypatch.setattr(improvements.lab, "_stored_candidates", lambda _: [])
-    monkeypatch.setattr(improvements.ConversationService, "update_conversation", AsyncMock())
+
+    async def persist_metadata(_session_id, *, metadata):
+        # The PostgreSQL metadata merge serializes this payload with json.dumps.
+        stored = json.loads(json.dumps(metadata))[improvements.lab.AGENT_LAB_METADATA_KEY]
+        assert stored["source_seed"]["source_runtime_defaults"]["reasoning"] == snapshot.runtime_overrides["reasoning"]
+
+    monkeypatch.setattr(improvements.ConversationService, "update_conversation", persist_metadata)
     monkeypatch.setattr(improvements.lab, "_session_message_parts_for_mutation", AsyncMock(return_value=[object()]))
     monkeypatch.setattr(improvements.lab, "_stored_message_responses", lambda _: [])
     monkeypatch.setattr(improvements.lab, "_replace_seeded_message_responses", AsyncMock())

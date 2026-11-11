@@ -186,6 +186,8 @@ async def improve_evaluation_in_lab(
         "model": attempt.model_id,
         "reasoning": attempt.reasoning,
     }
+    runtime_overrides = AgentRuntimeOverrides.model_validate(runtime)
+    runtime_payload = runtime_overrides.model_dump(mode="json", exclude_unset=True)
     judge_parameters = await _snapshot_parameters(judge.conversation_id)
     fingerprint = await configuration_fingerprint(attempt.agent_id, current_user.user_id)
     saved_configuration = getattr(run, "agent_configuration", None)
@@ -211,7 +213,7 @@ async def improve_evaluation_in_lab(
         judge_model_id=judge.model_id,
         judge_reasoning=judge.reasoning,
         judge_max_tokens=judge_parameters["max_tokens"],
-        runtime_overrides=runtime,
+        runtime_overrides=runtime_payload,
         request_overrides=attempt.request_overrides or {},
         verdict=judge.verdict,
         source_config_fingerprint=fingerprint,
@@ -233,10 +235,8 @@ async def improve_evaluation_in_lab(
     conversation = await lab._require_agent_lab_session(session.id, current_user.user_id, access_level="editor")
     payload = lab._agent_lab_payload(conversation)
     candidates = lab._stored_candidates(conversation)
-    candidates = [
-        c.model_copy(update={"runtime_overrides": AgentRuntimeOverrides.model_validate(runtime)}) for c in candidates
-    ]
-    seed = {**payload["source_seed"], "source_runtime_defaults": runtime}
+    candidates = [candidate.model_copy(update={"runtime_overrides": runtime_overrides}) for candidate in candidates]
+    seed = {**payload["source_seed"], "source_runtime_defaults": runtime_payload}
     await ConversationService.update_conversation(
         session.id,
         metadata={
@@ -253,14 +253,7 @@ async def improve_evaluation_in_lab(
     responses = lab._stored_message_responses(message_parts[0])
     await lab._replace_seeded_message_responses(
         message_parts,
-        [
-            r.model_copy(
-                update={
-                    "runtime_overrides": AgentRuntimeOverrides.model_validate(runtime),
-                }
-            )
-            for r in responses
-        ],
+        [response.model_copy(update={"runtime_overrides": runtime_overrides}) for response in responses],
     )
     return await lab.get_agent_lab_session(session_id=session.id, current_user=current_user)
 
