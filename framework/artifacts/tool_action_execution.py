@@ -83,15 +83,20 @@ class ArtifactToolActionCompletion:
     resolved_review_marker_id: str | None = None
 
 
-def _lease_is_stale(timestamp: Any, *, lease_timeout_seconds: int) -> bool:
-    if not isinstance(timestamp, str) or not timestamp:
-        return True
+def _lease_is_stale(timestamp: Any, *, field_name: str, lease_timeout_seconds: int) -> bool:
+    """Whether an in-progress claim outlived its lease.
+
+    Only this module writes the lease timestamp, always as a timezone-aware ISO 8601 string, so any other value
+    is corrupt state and raises instead of being read as an expired lease.
+    """
+    if not isinstance(timestamp, str):
+        raise ArtifactToolActionError(f"Artifact action lease {field_name} is not an ISO 8601 timestamp.")
     try:
         parsed = datetime.fromisoformat(timestamp)
-    except ValueError:
-        return True
-    if parsed.tzinfo is None or parsed.utcoffset() is None:
-        return True
+    except ValueError as exc:
+        raise ArtifactToolActionError(f"Artifact action lease {field_name} is not an ISO 8601 timestamp.") from exc
+    if parsed.utcoffset() is None:
+        raise ArtifactToolActionError(f"Artifact action lease {field_name} has no timezone.")
     return (datetime.now(timezone.utc) - parsed).total_seconds() >= lease_timeout_seconds
 
 
@@ -190,6 +195,7 @@ async def claim_artifact_tool_action(
     if state.get(config.in_progress_state) is True:
         if not _lease_is_stale(
             state.get(config.in_progress_at_state),
+            field_name=config.in_progress_at_state,
             lease_timeout_seconds=config.lease_timeout_seconds,
         ):
             raise ArtifactToolActionConflictError("This artifact action is already in progress.")

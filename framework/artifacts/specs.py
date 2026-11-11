@@ -235,7 +235,6 @@ def artifact(
     llm_authored: bool = True,
     export_formats: Sequence[ArtifactExportFormat] = (),
     default_export_format: ArtifactExportFormat | None = None,
-    new_agent_order: int | None = None,
     required_tools: Sequence[str] = (),
     required_skills: Sequence[str] = (),
     cache_ref_normalizer: ArtifactCacheRefNormalizer | None = None,
@@ -312,8 +311,7 @@ def artifact(
     backend-produced artifacts out of model-authored catalogs.
 
     ``export_formats`` and ``default_export_format`` declare the formats the
-    core attachment materializer supports for this artifact. ``new_agent_order``
-    opts the type into the ordered default selection for newly created agents.
+    core attachment materializer supports for this artifact.
     ``cache_ref_normalizer`` optionally converts a cached tool result into the
     artifact's canonical content shape before a ``ref=\"cr_...\"`` tag is expanded.
     It must be synchronous and perform no I/O.
@@ -402,10 +400,6 @@ def artifact(
     if not isinstance(llm_authored, bool):
         raise TypeError(f"@artifact(name={name!r}) llm_authored must be bool.")
     validated_export_formats = _validate_export_formats(name, export_formats, default_export_format)
-    if new_agent_order is not None and (
-        isinstance(new_agent_order, bool) or not isinstance(new_agent_order, int) or new_agent_order < 0
-    ):
-        raise ValueError(f"@artifact(name={name!r}) new_agent_order must be a non-negative integer.")
     if cache_ref_normalizer is not None and not callable(cache_ref_normalizer):
         raise TypeError(f"@artifact(name={name!r}) cache_ref_normalizer must be callable.")
     if cache_ref_normalizer is not None and inspect.iscoroutinefunction(cache_ref_normalizer):
@@ -491,7 +485,6 @@ def artifact(
                 llm_authored=llm_authored,
                 export_formats=validated_export_formats,
                 default_export_format=default_export_format,
-                new_agent_order=new_agent_order,
                 required_tools=validated_required_tools,
                 required_skills=validated_required_skills,
                 cache_ref_normalizer=cache_ref_normalizer,

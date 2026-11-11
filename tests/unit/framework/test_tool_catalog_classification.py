@@ -4,7 +4,6 @@ from framework.knowledge.kb_capabilities import KB_CAPABILITY_TOOL_NAMES
 from framework.tools.catalog import (
     ARTIFACT_LOADER_TOOL_NAME,
     MCP_RESOURCE_TOOL_NAMES,
-    NEW_AGENT_DEFAULT_TOOL_NAMES,
     RESOURCE_REQUIRED_TOOL_LABELS,
     SKILL_LOADER_TOOL_NAME,
     TOOL_SOURCE_VALUES,
@@ -65,19 +64,6 @@ def test_extension_defaults_join_bundled_defaults_without_mutating_them() -> Non
         extension_contribution_registry.restore(snapshot)
 
 
-def test_extension_tool_recommendations_join_core_catalog_without_mutating_it() -> None:
-    from framework.extensions.contributions import extension_contribution_registry
-
-    snapshot = extension_contribution_registry.snapshot()
-    try:
-        extension_contribution_registry.register_new_agent_tool_recommendations(["customer_lookup"])
-
-        assert is_default_for_new_agent("customer_lookup") is True
-        assert "customer_lookup" not in NEW_AGENT_DEFAULT_TOOL_NAMES
-    finally:
-        extension_contribution_registry.restore(snapshot)
-
-
 def test_extension_defaults_are_validated_after_agents_and_tools_are_composed() -> None:
     from framework.extensions.contributions import ExtensionContributionError, ExtensionContributionRegistry
 
@@ -96,13 +82,3 @@ def test_extension_defaults_are_validated_after_agents_and_tools_are_composed() 
             registered_agent_names={"DemoAgent"},
             registered_tool_names={"known_tool", "missing_tool"},
         )
-
-
-def test_extension_tool_recommendations_are_validated_after_tools_are_composed() -> None:
-    from framework.extensions.contributions import ExtensionContributionError, ExtensionContributionRegistry
-
-    registry = ExtensionContributionRegistry()
-    registry.register_new_agent_tool_recommendations(["known_tool", "missing_tool"])
-
-    with pytest.raises(ExtensionContributionError, match="unregistered tools.*missing_tool"):
-        registry.validate_new_agent_tool_recommendations(registered_tool_names={"known_tool"})

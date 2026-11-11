@@ -13,11 +13,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool, field_validator, model_validator
 
-from framework.artifacts.a2mdx_bindings import iter_bindings, match_binding
+from framework.artifacts.a2mdx_bindings import MISSING, iter_bindings, lookup_data_path, match_binding
 from framework.artifacts.a2mdx_components import (
-    BUTTON_VARIANTS,
-    GAPS,
-    TONES,
     FormInput,
     form_input_definition,
     resolve_component_value,
@@ -60,42 +57,27 @@ _TAG_RE = re.compile(r"<\s*+(/?)\s*+([A-Za-z][A-Za-z0-9]*+)\b((?:[^<>]*[^<>\s/])
 _ATTR_RE = re.compile(r"(?<![A-Za-z0-9_:-])([A-Za-z_][A-Za-z0-9_:-]*+)\s*+=\s*+([\"'])(.*?)\2", re.DOTALL)
 _WHOLE_INTERPOLATION_RE = re.compile(r"\{\{\s*/([^}/\s]+)\s*\}\}")
 _KNOWN_COMPONENTS = frozenset(COMPONENT_CONTRACT)
-_CONTAINER_COMPONENTS = frozenset({"Tabs", "Tab", "Steps", "Step", "Filter", "Form"})
+_CONTAINER_COMPONENTS = frozenset(
+    name for name, spec in COMPONENT_CONTRACT.items() if spec.get("catalog", {}).get("children") == "required"
+)
 _LEAF_COMPONENTS = frozenset(
-    {
-        "Audio",
-        "Calendar",
-        "Diagram",
-        "Document",
-        "File",
-        "Image",
-        "Input",
-        "Kanban",
-        "Progress",
-        "Status",
-        "Timeline",
-        "Video",
-    }
+    name for name, spec in COMPONENT_CONTRACT.items() if spec.get("catalog", {}).get("children") == "none"
 )
 _CATALOG_ATTRIBUTE_ENUMS: dict[tuple[str, str], tuple[str, ...]] = {
-    ("Text", "variant"): ("h1", "h2", "h3", "caption", "body", "eyebrow", "monospace"),
-    ("Text", "tone"): TONES,
-    ("Column", "gap"): GAPS,
-    ("Row", "align"): ("start", "center", "end"),
-    ("Row", "justify"): ("start", "center", "end", "between"),
-    ("Button", "variant"): BUTTON_VARIANTS,
-}
-_CATALOG_ATTRIBUTE_ENUMS.update(
-    {
+    **{
+        (component, attribute): tuple(values)
+        for component, spec in COMPONENT_CONTRACT.items()
+        for attribute, values in spec.get("catalog", {}).get("enums", {}).items()
+    },
+    **{
         (component, attribute): tuple(kind[5:].split(","))
         for component, spec in COMPONENT_CONTRACT.items()
         for attribute, kind in spec.get("attributes", {}).items()
         if kind.startswith("enum:")
-    }
-)
+    },
+}
 _MAX_COMPONENTS = 128
 _MAX_COMPONENT_DEPTH = 32
-_MISSING = object()
 
 
 @dataclass(slots=True)
@@ -362,12 +344,6 @@ def _validate_component_tree(root: str) -> tuple[dict[str, _FormNodes], dict[str
     return forms, enum_bound_keys, roots[0]
 
 
-def _lookup_data_path(data: dict[str, JsonValue], path: str) -> JsonValue | object:
-    if not path.startswith("/") or len(path) == 1:
-        return _MISSING
-    return data.get(path[1:], _MISSING)
-
-
 _ComponentPaths = dict[str, tuple[str | int, ...]]
 _ComponentScope = tuple[dict[str, JsonValue], _ComponentPaths, tuple[str | int, ...], bool]
 
@@ -385,7 +361,7 @@ def _component_contexts(
         text = _decode_entities(root[cursor : match.start()])
         for scope, _paths, _scope_path, _rendered in contexts:
             for binding in iter_bindings(text):
-                if _lookup_data_path(scope, binding[1].strip()) is _MISSING:
+                if lookup_data_path(scope, binding[1].strip()) is MISSING:
                     raise ValueError(f"A2MDX interpolation paths are missing example data: {binding[1].strip()}")
         cursor = match.end()
         closing, component, raw_attributes, self_closing = match.groups()
@@ -717,19 +693,18 @@ def validate_custom_artifact_runtime_data(
     example_data: dict[str, JsonValue],
     content: dict[str, JsonValue],
     *,
-    mdx_source: str | None = None,
+    mdx_source: str,
 ) -> None:
-    """Validate data against example_data; explicit component schemas own their declared row shapes."""
+    """Validate data against example_data and the source's components; explicit component schemas own their
+    declared row shapes."""
     if "title" not in example_data and "title" in content:
         title = content["title"]
         if not isinstance(title, str) or not title.strip():
             raise ValueError("artifact data.title must be a non-empty string")
         content = {key: value for key, value in content.items() if key != "title"}
-    contracts = component_data_contracts(mdx_source) if mdx_source is not None else {}
-    component_keys = {key for keys in contracts.values() for key in keys}
+    component_keys = {key for keys in component_data_contracts(mdx_source).values() for key in keys}
     _validate_runtime_value(example_data, content, path="data", component_keys=component_keys)
-    if mdx_source is not None:
-        validate_custom_artifact_component_data(mdx_source, content)
+    validate_custom_artifact_component_data(mdx_source, content)
 
 
 def _validate_runtime_value(

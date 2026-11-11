@@ -15,7 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.settings import MAIN_AGENT_NAME
-from framework.artifacts.defaults import default_artifact_ids_for_new_agents
+from framework.artifacts.defaults import load_artifact_defaults
 from framework.database.migration_models import Agent as AgentModel, ArtifactModel, SkillModel, ToolModel
 from framework.extensions.catalog_exposure import is_artifact_exposed_in_catalog, is_tool_exposed_in_catalog
 from framework.guardrails.definitions import load_guardrail_definitions
@@ -34,6 +34,16 @@ PROSPECTIVE_AGENT_NAME = "__prospective_agent__"
 # New agents start with no knowledge bases; each is assigned deliberately.
 NEW_AGENT_DEFAULT_KNOWLEDGE_BASE_IDS: frozenset[str] = frozenset()
 
+# Artifact types a new agent receives, in creation-UI order. ``automation`` and ``draft_slack_message`` are
+# extension types; a type that is not registered in this installation is not part of the template.
+NEW_AGENT_DEFAULT_ARTIFACT_TYPES: tuple[str, ...] = (
+    "automation",
+    "draft_slack_message",
+    "html_canvas",
+    "report",
+    "spreadsheet",
+)
+
 
 @dataclass(frozen=True, slots=True)
 class NewAgentTemplate:
@@ -51,6 +61,12 @@ class NewAgentTemplate:
 
 def new_agent_default_skill_ids() -> frozenset[str]:
     return frozenset(default_skill_ids_for_new_agents())
+
+
+def default_artifact_ids_for_new_agents() -> list[str]:
+    """The registered new-agent artifact types' ids, in ``NEW_AGENT_DEFAULT_ARTIFACT_TYPES`` order."""
+    registered = {default.name: default.id for default in load_artifact_defaults()}
+    return [registered[name] for name in NEW_AGENT_DEFAULT_ARTIFACT_TYPES if name in registered]
 
 
 def new_agent_default_artifact_type_ids() -> frozenset[str]:

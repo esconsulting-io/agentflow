@@ -29,6 +29,7 @@ import sys
 from typing import Any, Literal, get_args
 import uuid
 
+import config.settings as config_settings
 from framework.content_paths import base_artifact_roots, extension_artifact_roots
 from framework.logging.enhanced_logger import get_logger
 
@@ -143,7 +144,6 @@ class ArtifactDefault:
     llm_authored: bool = True
     export_formats: frozenset[ArtifactExportFormat] = field(default_factory=frozenset)
     default_export_format: ArtifactExportFormat | None = None
-    new_agent_order: int | None = None
     required_tools: tuple[str, ...] = ()
     required_skills: tuple[str, ...] = ()
     # Synchronous, artifact-owned transform from a cached tool result into the
@@ -220,11 +220,7 @@ def _artifact_discovery_roots() -> tuple[tuple[Path, str], ...]:
     )
 
 
-def load_artifact_defaults(
-    root: Path | None = None,
-    *,
-    strict: bool = False,
-) -> list[ArtifactDefault]:
+def load_artifact_defaults(root: Path | None = None) -> list[ArtifactDefault]:
     """Return all artifact defaults available to the running process.
 
     When ``root`` is provided, scan only that directory — used by tests and
@@ -236,14 +232,14 @@ def load_artifact_defaults(
     a name wins: base content can replace a framework generic artifact, while
     extensions can only add new artifacts.
 
-    ``strict=True`` raises on invalid entries (for non-prod startup); the
-    default logs and skips so a single broken file can't take down the
-    tenant bootstrap.
+    With ``AGENTFLOW_STRICT_DISCOVERY`` on, an invalid entry raises; with it off, the entry is logged and
+    skipped so a single broken file can't take down the tenant bootstrap.
     """
     global _DISCOVERED_ROOTS
 
     from framework.extensions.contributions import extension_contribution_registry
 
+    strict = config_settings.AGENTFLOW_STRICT_DISCOVERY
     if root is not None:
         _scan_artifact_root(root, strict=strict)
         return list(_DEFAULTS.values())
@@ -260,19 +256,6 @@ def load_artifact_defaults(
         else default
         for default in _DEFAULTS.values()
     ]
-
-
-def default_artifact_ids_for_new_agents() -> list[str]:
-    """Return the ordered artifact selection shown when creating an agent."""
-    ordered = sorted(
-        (default for default in load_artifact_defaults() if default.new_agent_order is not None),
-        key=lambda default: default.new_agent_order or 0,
-    )
-    orders = [default.new_agent_order for default in ordered]
-    if len(orders) != len(set(orders)):
-        duplicates = sorted(order for order in set(orders) if orders.count(order) > 1)
-        raise RuntimeError(f"Duplicate artifact new_agent_order values: {duplicates}")
-    return [default.id for default in ordered]
 
 
 def get_artifact_defaults() -> tuple[ArtifactDefault, ...]:
@@ -419,7 +402,6 @@ __all__ = [
     "artifact_id_for",
     "artifact_server_managed_content_keys",
     "artifact_server_managed_state_keys",
-    "default_artifact_ids_for_new_agents",
     "get_artifact_default",
     "get_artifact_runtime_config",
     "is_llm_authored_artifact_type",

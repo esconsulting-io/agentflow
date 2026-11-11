@@ -2,8 +2,18 @@
 
 from collections.abc import Callable, Iterator
 import re
+from typing import Any
 
 _WHOLE_BINDING = re.compile(r"\{\{([^}]++)\}\}")
+# Returned by ``lookup_data_path`` for a path that names no data key.
+MISSING = object()
+
+
+def lookup_data_path(data: dict[str, Any], path: str) -> Any:
+    """The value at a ``/key`` data path, or ``MISSING``. ``/`` names no key."""
+    if not path.startswith("/") or len(path) == 1:
+        return MISSING
+    return data.get(path[1:], MISSING)
 
 
 def match_binding(value: str) -> re.Match[str] | None:

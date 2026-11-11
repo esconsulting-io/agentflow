@@ -39,7 +39,6 @@ async def test_owner_preparation_recomputes_read_only_fields_and_rejects_native_
         replace(
             defaults.get_artifact_default("report"),
             name=kind,
-            new_agent_order=None,
             llm_authored=llm_authored,
             supports_streaming=False,
             content_preparer=prepare,

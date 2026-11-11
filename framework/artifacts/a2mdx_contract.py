@@ -1,4 +1,12 @@
-"""Component contracts shared by A2MDX definition and runtime validation."""
+"""Component contracts shared by A2MDX definition and runtime validation.
+
+``a2mdx_component_contract.json`` is the single component contract, shipped byte-identical to the SPA. Each entry
+declares the SPA renderer contract (``component``, ``attributes`` kinds, ``required``, ``children``, ``text``,
+``binding``). A ``legacy`` basic-catalog component may also declare ``catalog``, the definition rules that only the
+backend enforces: its accepted ``attributes`` (added to any renderer ``attributes``), ``required`` attributes,
+attribute ``enums`` used to constrain bound data keys, and ``children`` (``none`` for components that take no child
+components or text, ``required`` for containers that need at least one child component).
+"""
 
 from __future__ import annotations
 
@@ -9,13 +17,12 @@ from pathlib import Path
 import re
 from typing import Any, Never
 
-from framework.artifacts.a2mdx_bindings import match_binding, replace_bindings
+from framework.artifacts.a2mdx_bindings import MISSING, lookup_data_path, match_binding, replace_bindings
 
 COMPONENT_CONTRACT: dict[str, dict[str, Any]] = json.loads(
     Path(__file__).with_name("a2mdx_component_contract.json").read_text()
 )
 _BINDING = re.compile(r"^/[^/\s]+$")
-_MISSING = object()
 
 
 @dataclass
@@ -30,13 +37,9 @@ def _fail(node: A2MdxNode, message: str) -> Never:
     raise ValueError(f"A2MDX component '{node.attributes['id']}': {message}")
 
 
-def _lookup(data: dict, path: str) -> Any:
-    return data.get(path[1:], _MISSING) if path.startswith("/") else _MISSING
-
-
 def _text(raw: str, data: dict) -> str:
     def replace(match: re.Match) -> str:
-        value = _lookup(data, match.group(1).strip())
+        value = lookup_data_path(data, match.group(1).strip())
         if isinstance(value, bool):
             return "true" if value else "false"
         return str(value) if isinstance(value, (str, int, float)) else ""
@@ -77,9 +80,9 @@ def _decode(node: A2MdxNode, name: str, kind: str, raw: str, data: dict, *, stru
     full = match_binding(raw)
     interpolated = full is not None or "{{" in raw
     if structure_only and interpolated:
-        return _MISSING
-    value = _lookup(data, full.group(1).strip()) if full else _text(raw, data)
-    if value is _MISSING:
+        return MISSING
+    value = lookup_data_path(data, full.group(1).strip()) if full else _text(raw, data)
+    if value is MISSING:
         _fail(node, f"missing {name} data.")
     if kind == "boolean":
         if not interpolated and value in ("true", "false"):
@@ -181,8 +184,8 @@ def validate_node_data(node: A2MdxNode, data: dict, *, bindings_rendered: bool) 
         if not bindings_rendered:
             _fail(node, "binding cannot be inside a component that does not render children.")
         path = attributes["bind"]
-        value = _lookup(data, path)
-        if value is _MISSING:
+        value = lookup_data_path(data, path)
+        if value is MISSING:
             _fail(node, f"missing binding {path}.")
         expected = str if kind == "string" else bool
         if type(value) is not expected:

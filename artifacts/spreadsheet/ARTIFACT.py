@@ -24,7 +24,6 @@ from framework.spreadsheets.models import SpreadsheetContent
     content_preparer=prepare_spreadsheet,
     export_formats=("xlsx", "csv"),
     default_export_format="xlsx",
-    new_agent_order=130,
     description="Create and edit spreadsheets for XLSX or CSV files. Supports multiple sheets and calculated Excel-style formulas. Use read_artifact/update_artifact to revise the same saved workbook; export XLSX or a worksheet as CSV with save_as_file.",
     agent=["MainAgent"],
 )

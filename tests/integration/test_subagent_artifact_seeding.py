@@ -8,10 +8,8 @@ import uuid
 import pytest
 from sqlalchemy import text
 
-from framework.artifacts.defaults import (
-    artifact_id_for,
-    default_artifact_ids_for_new_agents,
-)
+from framework.agents.new_agent_template import default_artifact_ids_for_new_agents
+from framework.artifacts.defaults import artifact_id_for
 from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.services.subagent_service import SubAgentService
 

@@ -22,6 +22,7 @@ from app.middleware.auth0_middleware import get_current_principal, get_current_u
 from config.settings import MAIN_AGENT_NAME
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.agents.shared_registry import set_agent_registry
+from framework.artifacts.defaults import artifact_id_for
 from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.execution.scoped_runtime import executable_is_enabled_by_runtime_decisions
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -139,6 +140,8 @@ async def test_new_agent_template_is_what_create_applies_to_omitted_lists(client
     assert set(template) == _TEMPLATE_FIELDS
     assert template["parent_ids"] == [main_id]
     assert template["knowledge_base_ids"] == []
+    # Core alone registers no extension artifact types, so the template keeps its core types in template order.
+    assert template["artifact_type_ids"] == [artifact_id_for(name) for name in ("html_canvas", "report", "spreadsheet")]
 
     created = await _create(client)
     assert [parent["id"] for parent in created["agents"]] == [main_id]
@@ -160,6 +163,10 @@ async def test_new_agent_template_is_what_create_applies_to_omitted_lists(client
     catalog = await client.get("/api/v1/skills")
     assert {skill["id"] for skill in catalog.json() if skill["default_for_new_agent"] and skill["available"]} == set(
         template["skill_ids"]
+    )
+    artifact_catalog = await client.get("/api/v1/artifact-types")
+    assert {row["id"] for row in artifact_catalog.json() if row["default_for_new_agent"]} == set(
+        template["artifact_type_ids"]
     )
 
 

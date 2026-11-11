@@ -38,7 +38,6 @@ from framework.extensions import (
     register_extension_platform_model_policy,
     register_extension_scheduled_job,
     register_extension_streaming_tags,
-    register_new_agent_tool_recommendations,
     register_resource_policy,
     register_shared_integration_provider,
     register_workflow_event_provider,
@@ -626,8 +625,7 @@ def register():
         register_agent_tool_defaults,
         register_extension_api_router,
         register_extension_readiness_check,
-        register_new_agent_tool_recommendations,
-        register_integration_manifest,
+            register_integration_manifest,
         register_integration_probe,
         register_request_user_profile_provider,
     )
@@ -641,7 +639,6 @@ def register():
     register_request_user_profile_provider(load_request_user_profile)
     AgentFactory.register_implementation("CustomerAgent", CustomerAgent)
     register_agent_tool_defaults("CustomerAgent", {"customer_lookup"})
-    register_new_agent_tool_recommendations(["customer_lookup"])
     register_extension_api_router("customer.api", api_router, mount=ExtensionApiRouterMount.API_V1)
     register_integration_probe("customer_system", probe)
     register_integration_manifest(
@@ -697,7 +694,6 @@ extension = AgentFlowExtension(id="customer", version="1.2.3", register=register
         assert extension_contribution_registry.agent_tool_defaults() == {
             "CustomerAgent": frozenset({"customer_lookup"})
         }
-        assert extension_contribution_registry.new_agent_tool_recommendations() == ("customer_lookup",)
         assert extension_contribution_registry.api_routers()[0].router_id == "customer.api"
         assert AgentFactory.is_registered("CustomerAgent")
         assert tool_registry.get_tool("customer_lookup") is not None
@@ -838,7 +834,7 @@ def test_extension_default_registration_is_idempotent():
     assert extension_contribution_registry.agent_tool_defaults() == {"CustomerAgent": frozenset({"customer_lookup"})}
 
 
-def test_extension_api_router_and_tool_recommendations_are_idempotent():
+def test_extension_api_router_registration_is_idempotent():
     from fastapi import APIRouter
 
     router = APIRouter()
@@ -846,14 +842,8 @@ def test_extension_api_router_and_tool_recommendations_are_idempotent():
 
     register_extension_api_router("customer.v1", router, mount=ExtensionApiRouterMount.API_V1)
     register_extension_api_router("customer.v1", router, mount=ExtensionApiRouterMount.API_V1)
-    register_new_agent_tool_recommendations(["customer_lookup", "customer_update"])
-    register_new_agent_tool_recommendations(["customer_lookup"])
 
     assert extension_contribution_registry.api_routers()[0].router is router
-    assert extension_contribution_registry.new_agent_tool_recommendations() == (
-        "customer_lookup",
-        "customer_update",
-    )
 
 
 @pytest.mark.asyncio
@@ -1316,12 +1306,6 @@ def test_extension_api_router_rejects_implicit_or_malformed_registration() -> No
         register_extension_api_router("customer.api", router, mount="api_v1")  # type: ignore[arg-type]
     with pytest.raises(ExtensionContributionError, match="fastapi.APIRouter"):
         register_extension_api_router("customer.api", object(), mount=ExtensionApiRouterMount.API_V1)  # type: ignore[arg-type]
-
-
-@pytest.mark.parametrize("tool_names", [[], ["Bad Tool"], ["duplicate", "duplicate"]])
-def test_extension_new_agent_tool_recommendations_reject_invalid_values(tool_names: list[str]):
-    with pytest.raises(ExtensionContributionError):
-        register_new_agent_tool_recommendations(tool_names)
 
 
 def test_extension_agent_artifact_defaults_are_typed_and_idempotent():

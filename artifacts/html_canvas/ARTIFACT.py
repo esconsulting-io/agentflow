@@ -33,7 +33,6 @@ class HtmlCanvasContent(BaseModel):
     progress_updates=HTML_CANVAS_PROGRESS_UPDATES,
     export_formats=("html",),
     default_export_format="html",
-    new_agent_order=70,
     description="A self-contained visual HTML document rendered inline in a restricted sandbox. Supports HTML/CSS/SVG presentation and native disclosure, but no scripts, inputs, forms, or event handlers. Filters, sliders, and data-changing interactions require supported application components; do not simulate them with decorative controls. Load the spec for the tag structure.",
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:

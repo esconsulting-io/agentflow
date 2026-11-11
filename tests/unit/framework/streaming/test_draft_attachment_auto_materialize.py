@@ -106,31 +106,28 @@ async def test_structured_attachment_xml_reaches_canonical_content_validation(
     assert normalized["attachments"][0]["name"] == "brief.pdf"
 
 
+@pytest.mark.parametrize("artifact_type", ["draft_email", "draft_slack_message", "draft_meeting_invite"])
 @pytest.mark.parametrize(
-    ("artifact_type", "content"),
+    "attachments",
     [
-        (
-            "draft_email",
-            {"to": "a@example.com", "subject": "Hi", "body": "Hello", "attachments": "missing.pdf"},
-        ),
-        (
-            "draft_slack_message",
-            {"channel": "C123", "text": "Hello", "attachments": "missing.pdf"},
-        ),
+        "missing.pdf",
+        "brief.pdf, notes.pdf",
+        "",
+        '{"file_id": "file-1", "name": "brief.pdf"}',
+        {"file_id": "file-1", "name": "brief.pdf"},
+        ["brief.pdf"],
+        '["brief.pdf"]',
     ],
+    ids=["filename", "filename-list", "empty-text", "json-object", "object", "filename-entry", "json-filename-entry"],
 )
-async def test_unresolved_filename_fallback_remains_a_valid_draft_attachment(
+async def test_only_a_structured_attachment_list_is_accepted(
     preparer: AuthoredArtifactContent,
     _patch_search_attachments: None,
     artifact_type: str,
-    content: dict[str, Any],
+    attachments: Any,
 ) -> None:
-    enriched = await preparer.prepare(artifact_type, content)
-
-    normalized = normalize_artifact_content(artifact_type, enriched)
-
-    assert normalized["attachments"][0]["file_id"] is None
-    assert normalized["attachments"][0]["name"] == "missing.pdf"
+    with pytest.raises(AuthoredArtifactValidationError, match="attachments must be a JSON array of attachment objects"):
+        await preparer.prepare(artifact_type, {"attachments": attachments})
 
 
 @pytest.mark.parametrize(

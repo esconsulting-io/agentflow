@@ -22,7 +22,7 @@ async def test_private_archived_collision_is_reported_without_catalog_writes():
     try:
         created = await provisioner.create_database(tenant)
         assert created
-        defaults = load_artifact_defaults(strict=True)
+        defaults = load_artifact_defaults()
         selected = {default.name: default for default in defaults}
         line = selected["line_chart"]
         metric = selected["metric"]

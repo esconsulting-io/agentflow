@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 
 from pydantic import JsonValue
 
-from framework.artifacts.a2mdx_bindings import match_binding, replace_bindings
+from framework.artifacts.a2mdx_bindings import MISSING, lookup_data_path, match_binding, replace_bindings
 from framework.artifacts.a2mdx_contract import COMPONENT_CONTRACT
 from framework.artifacts.a2mdx_diagram import DiagramGraph
 from framework.artifacts.markers import ARTIFACT_ID_PATTERN
@@ -22,9 +22,9 @@ from framework.tools.datasets import ISO_4217_CODES
 
 MAP_COUNTRY_IDS = frozenset(json.loads(Path(__file__).with_name("map_country_ids.json").read_text()))
 _FORMATS = {"text", "number", "currency", "percent"}
-TONES = ("neutral", "positive", "warning", "critical", "info")
-BUTTON_VARIANTS = ("primary", "secondary", "ghost")
-GAPS = ("none", "xs", "sm", "md", "lg")
+TONES: tuple[str, ...] = tuple(COMPONENT_CONTRACT["Text"]["catalog"]["enums"]["tone"])
+BUTTON_VARIANTS: tuple[str, ...] = tuple(COMPONENT_CONTRACT["Button"]["catalog"]["enums"]["variant"])
+GAPS: tuple[str, ...] = tuple(COMPONENT_CONTRACT["Column"]["catalog"]["enums"]["gap"])
 # Row ceiling for model-authored rows and every chart except a ref-bound line chart, whose renderer
 # downsamples long series itself; those are bounded only by the result-cache size cap.
 CHART_ROW_LIMIT = 2000
@@ -34,113 +34,21 @@ class ViewRowLimitExceeded(ValueError):
     """The shared renderer cannot display this many chart rows."""
 
 
-_ATTRIBUTES: dict[str, set[str]] = {
-    "Audio": {"id", "label", "file"},
-    "Video": {"id", "label", "file", "captions"},
-    "Document": {"id", "label", "file"},
-    "File": {"id", "label", "file"},
-    "Button": {"id", "label", "variant", "action", "value", "call", "input", "result"},
-    "Image": {"id", "src", "file", "alt", "fit"},
-    "Grid": {"id", "columns", "gap"},
-    "Metric": {"id", "label", "value", "format", "currency", "tone", "rows", "aggregate", "field"},
-    "Filter": {"id", "label", "rows", "field", "kind", "min", "max", "step"},
-    "Form": {"id", "title", "submit_label"},
-    "Input": {"id", "type", "label", "initial", "required", "options", "min", "max", "step", "max_length"},
-    "Table": {"id", "columns", "rows", "row_key", "caption", "sortable", "searchable"},
-    "Link": {"id", "label", "href"},
-    "Accordion": {"id", "title", "open"},
-    "BarChart": {
-        "id",
-        "title",
-        "rows",
-        "series",
-        "label_key",
-        "stacked",
-        "group_key",
-        "horizontal",
-        "value_format",
-        "currency",
-        "annotations",
-    },
-    "LineChart": {
-        "id",
-        "title",
-        "rows",
-        "series",
-        "label_key",
-        "group_key",
-        "value_format",
-        "currency",
-        "bands",
-        "annotations",
-    },
-    "ScatterChart": {
-        "id",
-        "title",
-        "rows",
-        "series",
-        "label_key",
-        "group_key",
-        "x_scale",
-        "y_scale",
-        "x_label",
-        "y_label",
-        "value_format",
-        "currency",
-    },
-    "BubbleChart": {
-        "id",
-        "title",
-        "rows",
-        "series",
-        "label_key",
-        "size_key",
-        "group_key",
-        "x_scale",
-        "y_scale",
-        "x_label",
-        "y_label",
-        "value_format",
-        "currency",
-    },
-    "HeatmapChart": {"id", "title", "rows", "series", "label_key", "show_values", "value_format", "currency"},
-    "DonutChart": {"id", "title", "rows", "value_format", "currency"},
-    "Threshold": {"id", "label", "rows", "min", "max", "step", "initial", "format", "currency"},
-    "Tabs": {"id", "label", "initial"},
-    "Tab": {"id", "title"},
-    "Steps": {"id", "label", "initial"},
-    "Step": {"id", "title"},
-    "Status": {"id", "label", "tone"},
-    "Progress": {"id", "label", "value", "tone"},
-    "Timeline": {"id", "label", "rows"},
-    "Kanban": {"id", "label", "columns", "rows"},
-    "Calendar": {"id", "label", "rows", "view", "date"},
-    "Diagram": {"id", "label", "graph", "direction"},
-    "Map": {
-        "artifact_id",
-        "id",
-        "title",
-        "markers",
-        "basemap",
-        "color_by",
-        "size_by",
-        "regions",
-        "region_label",
-        "value_label",
-        "category_label",
-    },
+# Accepted attributes of each basic-catalog component whose contract declares an attribute allowlist.
+COMPONENT_ATTRIBUTES: dict[str, frozenset[str]] = {
+    name: frozenset(spec["catalog"]["attributes"]) | spec.get("attributes", {}).keys()
+    for name, spec in COMPONENT_CONTRACT.items()
+    if "attributes" in spec.get("catalog", {})
 }
-
-# Public read-only view of each component's accepted attributes.
-COMPONENT_ATTRIBUTES: dict[str, frozenset[str]] = {name: frozenset(names) for name, names in _ATTRIBUTES.items()}
 
 
 def resolve_component_value(value: str, data: dict[str, JsonValue]) -> JsonValue:
     def lookup(match: re.Match[str]) -> JsonValue:
         path = match[1].strip()
-        if not path.startswith("/") or path[1:] not in data:
+        value = lookup_data_path(data, path)
+        if value is MISSING:
             raise ValueError(f"A2MDX interpolation path is missing data: {path}")
-        return data[path[1:]]
+        return value
 
     whole = match_binding(value)
     if whole:
@@ -309,13 +217,22 @@ def form_input_definition(attributes: dict[str, str], data: dict[str, JsonValue]
     return field
 
 
+def _validate_currency(name: str, format_attribute: str, format_name: str, currency: JsonValue) -> None:
+    """A currency format takes exactly one ISO 4217 code; every other format takes no currency."""
+    if format_name != "currency":
+        if currency is not None:
+            raise ValueError(f'{name}.currency is only allowed with {format_attribute}="currency"')
+        return
+    if currency is None:
+        raise ValueError(f'{name} {format_attribute}="currency" requires currency, an ISO 4217 code such as USD')
+    if not isinstance(currency, str) or currency not in ISO_4217_CODES:
+        raise ValueError(f"{name}.currency {currency!r} is not an ISO 4217 currency code (for example USD, EUR, JPY)")
+
+
 def _format(format_name: JsonValue, currency: JsonValue, name: str) -> str:
     if not isinstance(format_name, str) or format_name not in _FORMATS:
         raise ValueError(f"{name} format must be text, number, currency, or percent")
-    if format_name == "currency" and (not isinstance(currency, str) or re.fullmatch(r"[A-Z]{3}", currency) is None):
-        raise ValueError(f"{name} currency format requires a three-letter uppercase currency code")
-    if format_name != "currency" and currency is not None:
-        raise ValueError(f"{name} currency is only supported with currency format")
+    _validate_currency(name, "format", format_name, currency)
     return format_name
 
 
@@ -395,7 +312,7 @@ def validate_table_view(attributes: dict[str, str], rows: list[JsonValue]) -> No
     model-authored rows does not apply. ``columns`` defaults to every dataset
     column and ``row_key`` is optional because datasets carry no synthetic ids.
     """
-    unknown = set(attributes) - (_ATTRIBUTES["Table"] - {"id", "rows"})
+    unknown = set(attributes) - (COMPONENT_ATTRIBUTES["Table"] - {"id", "rows"})
     if unknown:
         raise ValueError(f"Table has unsupported attributes: {', '.join(sorted(unknown))}")
     _validate_table_flags(attributes)
@@ -715,16 +632,7 @@ def _validate_value_format(name: str, attributes: dict[str, str]) -> None:
     value_format = attributes.get("value_format", "number")
     if value_format not in {"number", "percent", "currency"}:
         raise ValueError(f"{name}.value_format must be number, percent, or currency")
-    currency = attributes.get("currency")
-    if value_format == "currency":
-        if currency is None:
-            raise ValueError(f'{name} value_format="currency" requires currency, an ISO 4217 code such as USD')
-        if currency not in ISO_4217_CODES:
-            raise ValueError(
-                f"{name}.currency {currency!r} is not an ISO 4217 currency code (for example USD, EUR, JPY)"
-            )
-    elif currency is not None:
-        raise ValueError(f'{name}.currency is only allowed with value_format="currency"')
+    _validate_currency(name, "value_format", value_format, attributes.get("currency"))
 
 
 _BAND_LEVEL = re.compile(r"(\d{1,2}(?:\.\d+)?)\s*%")
@@ -1111,37 +1019,9 @@ def _validate_link_href(value: JsonValue, name: str) -> None:
 
 
 _REQUIRED_ATTRIBUTES: dict[str, frozenset[str]] = {
-    name: frozenset(required)
-    for name, required in {
-        "Audio": {"label", "file"},
-        "Video": {"label", "file"},
-        "Document": {"label", "file"},
-        "File": {"label", "file"},
-        "Metric": {"label"},
-        "Filter": {"label", "rows", "field", "kind"},
-        "Form": {"title"},
-        "Input": {"type", "label"},
-        "Table": {"columns", "rows"},
-        "Link": {"label", "href"},
-        "Accordion": {"title"},
-        "BarChart": {"rows"},
-        "LineChart": {"rows"},
-        "ScatterChart": {"rows", "series"},
-        "BubbleChart": {"rows", "series", "size_key"},
-        "HeatmapChart": {"rows", "series"},
-        "DonutChart": {"rows"},
-        "Threshold": {"label", "rows", "min", "max", "step", "initial"},
-        "Tabs": {"label"},
-        "Tab": {"title"},
-        "Steps": {"label"},
-        "Step": {"title"},
-        "Status": {"label"},
-        "Progress": {"label", "value"},
-        "Timeline": {"label", "rows"},
-        "Kanban": {"label", "columns", "rows"},
-        "Calendar": {"label", "rows"},
-        "Diagram": {"label", "graph"},
-    }.items()
+    name: frozenset(spec["catalog"]["required"])
+    for name, spec in COMPONENT_CONTRACT.items()
+    if "required" in spec.get("catalog", {})
 }
 
 
@@ -1235,9 +1115,7 @@ def validate_component_values(
     whose shared renderers draw them as gaps. Heatmaps, donuts and metric aggregates never accept nulls.
     ``row_limit`` is the chart row ceiling; only a ref-bound line chart lifts it (``None``).
     """
-    allowed = _ATTRIBUTES.get(name)
-    if name == "Button":
-        allowed = _ATTRIBUTES[name] | COMPONENT_CONTRACT[name]["attributes"].keys()
+    allowed = COMPONENT_ATTRIBUTES.get(name)
     if allowed is None:
         return
     rows = attributes.get("rows")

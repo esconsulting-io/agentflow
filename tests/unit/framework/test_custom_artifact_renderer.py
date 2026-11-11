@@ -411,8 +411,7 @@ def test_native_chart_definition_and_runtime_enforce_structured_bounded_rows(com
     )
     assert definition.example_data == example
     runtime = {"rows": [{"label": "October, 2026", "value": 72}, {"label": "November, 2026", "value": 81}]}
-    validate_custom_artifact_runtime_data(definition.example_data, runtime)
-    validate_custom_artifact_component_data(source, runtime)
+    validate_custom_artifact_runtime_data(definition.example_data, runtime, mdx_source=source)
     with pytest.raises(ValueError, match="finite number"):
         validate_custom_artifact_component_data(source, {"rows": [{"label": "November, 2026", "value": "81"}]})
     bounded = {"rows": [{"label": str(index), "value": 1} for index in range(2000)]}
@@ -460,8 +459,7 @@ def test_dashboard_definition_and_runtime_values_share_component_contracts() -> 
         {"mdx": {"source": source, "catalog_id": "basic"}, "example_data": example}
     )
     runtime = {**example, "accounts": example["accounts"] + [{"id": "two", "name": "Atlas", "adoption": 0.72}]}
-    validate_custom_artifact_runtime_data(definition.example_data, runtime)
-    validate_custom_artifact_component_data(source, runtime)
+    validate_custom_artifact_runtime_data(definition.example_data, runtime, mdx_source=source)
     # Same-shaped values can still violate the component's identity or URL contract.
     for data, message in (
         ({**runtime, "accounts": example["accounts"] * 2}, "identities must be unique"),
@@ -476,7 +474,18 @@ def test_dashboard_definition_and_runtime_values_share_component_contracts() -> 
     ("component", "message"),
     [
         ('<Grid id="root" columns="5" />', "Grid.columns"),
-        ('<Metric id="root" label="Revenue" value="42" format="currency" />', "currency code"),
+        ('<Metric id="root" label="Revenue" value="42" format="currency" />', "requires currency"),
+        ('<Metric id="root" label="Revenue" value="42" format="currency" currency="BTC" />', "ISO 4217"),
+        ('<Metric id="root" label="Revenue" value="42" format="number" currency="USD" />', "only allowed with"),
+        (
+            '<Table id="root" columns=\'[{"key":"v","label":"V","format":"currency","currency":"RMB"}]\' rows="[]" />',
+            "ISO 4217",
+        ),
+        (
+            '<Threshold id="root" label="Budget" rows="[]" min="0" max="10" step="1" initial="5" '
+            'format="currency" currency="ABC" />',
+            "ISO 4217",
+        ),
         ('<Accordion id="root" title="Notes" open="yes" />', "Accordion.open"),
         (
             '<Table id="root" columns=\'[{"key":"name","label":"Account"}]\' rows="[]" searchable="yes" />',
@@ -782,7 +791,7 @@ def test_later_example_rows_can_have_empty_nested_arrays_with_a_declared_item_sh
         {"mdx": {"source": _source(), "catalog_id": "basic"}, "example_data": example}
     )
     assert definition.example_data == example
-    validate_custom_artifact_runtime_data(example, {"health": "ready", "items": [{"tags": []}]})
+    validate_custom_artifact_runtime_data(example, {"health": "ready", "items": [{"tags": []}]}, mdx_source=_source())
 
 
 def test_definition_rejects_constant_keys_shadowing_runtime_payload() -> None:
@@ -800,11 +809,12 @@ def test_runtime_data_requires_exact_recursive_shape_and_types() -> None:
     validate_custom_artifact_runtime_data(
         example,
         {"health": "at-risk", "score": 2.5, "tags": ["priority"], "metadata": {"active": False}},
+        mdx_source=_source(),
     )
     with pytest.raises(ValueError, match="unknown: extra"):
-        validate_custom_artifact_runtime_data(example, {**example, "extra": "no"})
+        validate_custom_artifact_runtime_data(example, {**example, "extra": "no"}, mdx_source=_source())
     with pytest.raises(ValueError, match="score must be a finite number"):
-        validate_custom_artifact_runtime_data(example, {**example, "score": True})
+        validate_custom_artifact_runtime_data(example, {**example, "score": True}, mdx_source=_source())
 
 
 def test_legacy_runtime_validation_remains_available() -> None:
@@ -1324,3 +1334,20 @@ def test_core_tag_runtime_validation_rejects_a_loading_container_hiding_bound_co
     validate_custom_artifact_runtime_data(example, example, mdx_source=source)
     with pytest.raises(ValueError, match="binding.*render"):
         validate_custom_artifact_runtime_data(example, {**example, "loading": True}, mdx_source=source)
+
+
+@pytest.mark.parametrize(
+    ("component", "message"),
+    [
+        ('<Link id="root" label="{{/}}" href="https://example.com" />', "missing data: /"),
+        ('<Text id="root">{{/}}</Text>', "missing example data: /"),
+    ],
+)
+def test_root_data_path_names_no_key(component: str, message: str) -> None:
+    with pytest.raises(ValidationError, match=message):
+        CustomArtifactDefinition.model_validate(
+            {
+                "mdx": {"source": f"@surface root-path catalog=basic\n@root\n{component}", "catalog_id": "basic"},
+                "example_data": {"": "Source"},
+            }
+        )

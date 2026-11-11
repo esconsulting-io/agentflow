@@ -79,7 +79,7 @@ async def _async_main(args: argparse.Namespace) -> int:
         if not selected:
             raise ValueError("No business tenant databases selected")
         load_configured_extensions(raise_on_failure=True)
-        defaults = load_artifact_defaults(strict=True)
+        defaults = load_artifact_defaults()
         if not defaults:
             raise ValueError("No code artifact defaults discovered")
         reports = await audit_catalogs(selected, defaults)

@@ -22,6 +22,8 @@ _SCORECARD_SOURCE = (
     "</Card>"
 )
 
+_STATIC_SOURCE = '@surface form catalog=basic\n@root\n<Text id="root">Form</Text>'
+
 # A creation contract must fit the smallest supported tool-result budget in full.
 _SMALLEST_MODEL_TOOL_RESULT_CHARS = 8_000
 
@@ -29,15 +31,15 @@ _SMALLEST_MODEL_TOOL_RESULT_CHARS = 8_000
 def test_existing_form_schema_accepts_instance_title_but_rejects_other_extra_fields() -> None:
     example = {"member_name": "Alex Riviera", "reason": "Vacation"}
     content = {**example, "title": "Alex Riviera Membership Freeze Form"}
-    validate_custom_artifact_runtime_data(example, content)
+    validate_custom_artifact_runtime_data(example, content, mdx_source=_STATIC_SOURCE)
     with pytest.raises(ValueError, match="unknown: unexpected"):
-        validate_custom_artifact_runtime_data(example, {**content, "unexpected": "value"})
+        validate_custom_artifact_runtime_data(example, {**content, "unexpected": "value"}, mdx_source=_STATIC_SOURCE)
     with pytest.raises(ValueError, match="title"):
-        validate_custom_artifact_runtime_data(example, {**example, "title": 42})
-    validate_custom_artifact_runtime_data(example, example)
-    validate_custom_artifact_runtime_data({"title": 42}, {"title": 43})
+        validate_custom_artifact_runtime_data(example, {**example, "title": 42}, mdx_source=_STATIC_SOURCE)
+    validate_custom_artifact_runtime_data(example, example, mdx_source=_STATIC_SOURCE)
+    validate_custom_artifact_runtime_data({"title": 42}, {"title": 43}, mdx_source=_STATIC_SOURCE)
     with pytest.raises(ValueError, match="finite number"):
-        validate_custom_artifact_runtime_data({"title": 42}, {"title": "A different type"})
+        validate_custom_artifact_runtime_data({"title": 42}, {"title": "A different type"}, mdx_source=_STATIC_SOURCE)
 
 
 def test_teaching_prompt_contains_a_parseable_runtime_envelope() -> None:

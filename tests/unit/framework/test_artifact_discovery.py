@@ -36,6 +36,16 @@ def _spy_on_logger_warnings(monkeypatch, module) -> list[str]:
 
 
 @pytest.fixture
+def strict_discovery(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("config.settings.AGENTFLOW_STRICT_DISCOVERY", True)
+
+
+@pytest.fixture
+def lenient_discovery(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("config.settings.AGENTFLOW_STRICT_DISCOVERY", False)
+
+
+@pytest.fixture
 def isolated_registries():
     """Snapshot the module-level artifact registries and restore after the test.
 
@@ -561,7 +571,9 @@ def summarize(content):
         load_artifact_defaults(root=tmp_path)
         assert "should_not_register" not in _SUMMARIZERS
 
-    def test_missing_artifact_py_is_silent_in_default_mode(self, isolated_registries, tmp_path: Path, monkeypatch):
+    def test_missing_artifact_py_is_silent_in_default_mode(
+        self, isolated_registries, lenient_discovery, tmp_path: Path, monkeypatch
+    ):
         # Empty <type>/ folders are benign (e.g. scaffolded before the
         # ARTIFACT.py is written). Default mode must not spam warnings.
         from framework.artifacts import defaults
@@ -572,15 +584,17 @@ def summarize(content):
         defaults.load_artifact_defaults(root=tmp_path)
         assert warnings == []
 
-    def test_strict_raises_on_missing_artifact_py(self, isolated_registries, tmp_path: Path):
+    def test_strict_raises_on_missing_artifact_py(self, isolated_registries, strict_discovery, tmp_path: Path):
         (tmp_path / "no_py_file").mkdir()
 
         from framework.artifacts.defaults import load_artifact_defaults
 
         with pytest.raises(ValueError, match="Missing ARTIFACT.py"):
-            load_artifact_defaults(root=tmp_path, strict=True)
+            load_artifact_defaults(root=tmp_path)
 
-    def test_import_failure_logs_warning_default(self, isolated_registries, tmp_path: Path, monkeypatch):
+    def test_import_failure_logs_warning_default(
+        self, isolated_registries, lenient_discovery, tmp_path: Path, monkeypatch
+    ):
         from framework.artifacts import defaults
 
         _write_artifact_py(tmp_path / "broken", "raise RuntimeError('boom')")
@@ -589,13 +603,13 @@ def summarize(content):
         defaults.load_artifact_defaults(root=tmp_path)
         assert any("Skipping invalid artifact" in m for m in warnings)
 
-    def test_import_failure_raises_in_strict(self, isolated_registries, tmp_path: Path):
+    def test_import_failure_raises_in_strict(self, isolated_registries, strict_discovery, tmp_path: Path):
         _write_artifact_py(tmp_path / "broken", "raise RuntimeError('boom')")
 
         from framework.artifacts.defaults import load_artifact_defaults
 
         with pytest.raises(RuntimeError, match="boom"):
-            load_artifact_defaults(root=tmp_path, strict=True)
+            load_artifact_defaults(root=tmp_path)
 
     def test_rescan_is_idempotent(self, isolated_registries, tmp_path: Path, monkeypatch):
         _write_artifact_py(
@@ -625,7 +639,9 @@ def summarize(content):
         assert "idempotent" in _DEFAULTS
         assert not any("idempotent" in message and "shadows" in message for message in warnings)
 
-    def test_folder_name_must_match_name_kwarg(self, isolated_registries, tmp_path: Path, monkeypatch):
+    def test_folder_name_must_match_name_kwarg(
+        self, isolated_registries, lenient_discovery, tmp_path: Path, monkeypatch
+    ):
         # Common bug: dev copies _template/, renames the folder, forgets to
         # update @artifact(name=...). The decorator registers under the
         # template's placeholder name while the folder says something else.
@@ -649,7 +665,7 @@ def summarize(content):
         defaults.load_artifact_defaults(root=tmp_path)
         assert any("renamed_folder" in m for m in warnings), warnings
 
-    def test_folder_name_mismatch_raises_in_strict(self, isolated_registries, tmp_path: Path):
+    def test_folder_name_mismatch_raises_in_strict(self, isolated_registries, strict_discovery, tmp_path: Path):
         from framework.artifacts.defaults import load_artifact_defaults
 
         _write_artifact_py(
@@ -666,7 +682,7 @@ def summarize(content):
         )
 
         with pytest.raises(ValueError, match="renamed_folder"):
-            load_artifact_defaults(root=tmp_path, strict=True)
+            load_artifact_defaults(root=tmp_path)
 
     def test_nonexistent_root_returns_list_without_raising(self, isolated_registries, tmp_path: Path):
         from framework.artifacts.defaults import load_artifact_defaults
@@ -919,7 +935,7 @@ def summarize(content):
 def test_core_draft_email_artifact_is_owned_by_main_agent(isolated_registries):
     from framework.artifacts.defaults import _DEFAULTS, _default_artifacts_root, load_artifact_defaults
 
-    load_artifact_defaults(root=_default_artifacts_root(), strict=True)
+    load_artifact_defaults(root=_default_artifacts_root())
 
     assert _DEFAULTS["draft_email"].default_agents == ["MainAgent"]
 
@@ -983,10 +999,12 @@ def summarize(content, _type):
     # Explicit startup/author discovery must still validate files added to an existing root.
     _write_artifact_py(extension_root / "invalid_discovery_fixture", "raise ValueError('invalid artifact definition')")
     with pytest.raises(ValueError, match="invalid artifact definition"):
-        defaults.load_artifact_defaults(strict=True)
+        defaults.load_artifact_defaults()
 
 
-def test_lazy_lookup_retries_an_artifact_whose_import_was_skipped(isolated_registries, monkeypatch, tmp_path):
+def test_lazy_lookup_retries_an_artifact_whose_import_was_skipped(
+    isolated_registries, lenient_discovery, monkeypatch, tmp_path
+):
     """A non-strict scan that skipped a failing import is not remembered as complete (finding 1721-1)."""
     from framework.artifacts import defaults
 

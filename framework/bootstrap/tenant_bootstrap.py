@@ -664,7 +664,6 @@ async def _sync_resource_catalog(db: Any) -> tuple[int, int]:
     """
     _assert_tenant_scoped_database(db)
 
-    from config.settings import AGENTFLOW_STRICT_DISCOVERY
     from framework.artifacts.defaults import load_artifact_defaults
     from framework.database.connection import get_current_tenant
     from framework.extensions.contributions import extension_contribution_registry
@@ -672,7 +671,7 @@ async def _sync_resource_catalog(db: Any) -> tuple[int, int]:
     from framework.skills.defaults import load_skill_defaults
 
     skill_defaults = load_skill_defaults()
-    artifact_defaults = load_artifact_defaults(strict=AGENTFLOW_STRICT_DISCOVERY)
+    artifact_defaults = load_artifact_defaults()
 
     # Render any templated skills against the tenant's brand_profile and
     # tenant_config brand-asset URLs before upsert. Static skills pass

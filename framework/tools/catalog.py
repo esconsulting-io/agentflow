@@ -2,7 +2,6 @@
 
 from typing import Literal, cast
 
-from framework.extensions.contributions import extension_contribution_registry
 from framework.knowledge.kb_capabilities import KB_CAPABILITY_TOOL_NAMES
 from tools.goals import GOAL_STATE_TOOL_NAMES
 
@@ -30,6 +29,7 @@ MCP_RESOURCE_TOOL_NAMES = ("list_mcp_resources", "read_mcp_resource")
 # preselect these tools and submit the user's exact final choice. Tools that a
 # capability requires (baseline, sub-agent, parent, KB, skill and artifact
 # loaders) are derived from the dependency graph instead of preselected here.
+# ``search_users`` is an extension tool; a name with no registered tool selects nothing.
 NEW_AGENT_DEFAULT_TOOL_NAMES = frozenset(
     {
         "ask_question",
@@ -46,6 +46,7 @@ NEW_AGENT_DEFAULT_TOOL_NAMES = frozenset(
         "save_memory",
         "search_current_conversation",
         "search_past_conversations",
+        "search_users",
         "search_web",
         "update_artifact",
         "write_wiki",
@@ -99,10 +100,7 @@ def validate_tool_source(value: object) -> ToolSource:
 
 
 def is_default_for_new_agent(tool_name: str) -> bool:
-    return (
-        tool_name in NEW_AGENT_DEFAULT_TOOL_NAMES
-        or tool_name in extension_contribution_registry.new_agent_tool_recommendations()
-    )
+    return tool_name in NEW_AGENT_DEFAULT_TOOL_NAMES
 
 
 def required_for_resource_labels(tool_name: str) -> tuple[str, ...]:

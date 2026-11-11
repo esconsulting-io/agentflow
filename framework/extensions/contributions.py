@@ -133,7 +133,6 @@ class ExtensionContributionSnapshot:
     agent_relationship_defaults: Mapping[str, frozenset[str]]
     agent_relationship_exclusions: Mapping[str, frozenset[str]]
     api_routers: Mapping[str, ExtensionApiRouterContribution]
-    new_agent_tool_recommendations: tuple[str, ...]
     new_agent_skill_defaults: tuple[str, ...]
     readiness_checks: Mapping[str, ExtensionReadinessCheck]
     client_overrides: Mapping[str, BaseClientSingleton]
@@ -155,7 +154,6 @@ class ExtensionContributionRegistry:
         self._agent_relationship_defaults: dict[str, frozenset[str]] = {}
         self._agent_relationship_exclusions: dict[str, frozenset[str]] = {}
         self._api_routers: dict[str, ExtensionApiRouterContribution] = {}
-        self._new_agent_tool_recommendations: list[str] = []
         self._new_agent_skill_defaults: list[str] = []
         self._readiness_checks: dict[str, ExtensionReadinessCheck] = {}
         self._client_overrides: dict[str, BaseClientSingleton] = {}
@@ -554,24 +552,6 @@ class ExtensionContributionRegistry:
                 raise ExtensionContributionError(f"extension API router {router_id!r} is already registered")
             self._api_routers[router_id] = contribution
 
-    def register_new_agent_tool_recommendations(self, tool_names: Iterable[str]) -> None:
-        additions = tuple(tool_names)
-        if not additions:
-            raise ExtensionContributionError("tool_names must not be empty")
-        invalid_names = sorted(
-            repr(name) for name in additions if not isinstance(name, str) or not _TOOL_NAME_RE.fullmatch(name)
-        )
-        if invalid_names:
-            raise ExtensionContributionError(
-                f"tool_names must contain lowercase snake_case tool names: {invalid_names}"
-            )
-        if len(set(additions)) != len(additions):
-            raise ExtensionContributionError("tool_names must not contain duplicates")
-        with self._lock:
-            for tool_name in additions:
-                if tool_name not in self._new_agent_tool_recommendations:
-                    self._new_agent_tool_recommendations.append(tool_name)
-
     def register_new_agent_skill_defaults(self, skill_names: Iterable[str]) -> None:
         additions = tuple(skill_names)
         if not additions:
@@ -812,10 +792,6 @@ class ExtensionContributionRegistry:
         with self._lock:
             return tuple(self._api_routers[router_id] for router_id in sorted(self._api_routers))
 
-    def new_agent_tool_recommendations(self) -> tuple[str, ...]:
-        with self._lock:
-            return tuple(self._new_agent_tool_recommendations)
-
     def new_agent_skill_defaults(self) -> tuple[str, ...]:
         with self._lock:
             return tuple(self._new_agent_skill_defaults)
@@ -911,16 +887,6 @@ class ExtensionContributionRegistry:
                 f"Extension agent relationship additions contradict exclusions: {conflicts}"
             )
 
-    def validate_new_agent_tool_recommendations(self, *, registered_tool_names: Collection[str]) -> None:
-        registered = frozenset(registered_tool_names)
-        with self._lock:
-            recommendations = tuple(self._new_agent_tool_recommendations)
-        unknown_tools = sorted(set(recommendations) - registered)
-        if unknown_tools:
-            raise ExtensionContributionError(
-                f"Extension new-agent tool recommendations reference unregistered tools: {unknown_tools}"
-            )
-
     def validate_agent_artifact_defaults(
         self,
         *,
@@ -965,7 +931,6 @@ class ExtensionContributionRegistry:
                 agent_relationship_defaults=dict(self._agent_relationship_defaults),
                 agent_relationship_exclusions=dict(self._agent_relationship_exclusions),
                 api_routers=dict(self._api_routers),
-                new_agent_tool_recommendations=tuple(self._new_agent_tool_recommendations),
                 new_agent_skill_defaults=tuple(self._new_agent_skill_defaults),
                 readiness_checks=dict(self._readiness_checks),
                 client_overrides=dict(self._client_overrides),
@@ -990,8 +955,6 @@ class ExtensionContributionRegistry:
             self._agent_relationship_exclusions.update(snapshot.agent_relationship_exclusions)
             self._api_routers.clear()
             self._api_routers.update(snapshot.api_routers)
-            self._new_agent_tool_recommendations.clear()
-            self._new_agent_tool_recommendations.extend(snapshot.new_agent_tool_recommendations)
             self._new_agent_skill_defaults.clear()
             self._new_agent_skill_defaults.extend(snapshot.new_agent_skill_defaults)
             self._readiness_checks.clear()
@@ -1083,11 +1046,6 @@ def register_extension_api_router(
 ) -> None:
     """Register an extension router under the explicit API v1 or fixed-path namespace."""
     extension_contribution_registry.register_api_router(router_id, router, mount=mount)
-
-
-def register_new_agent_tool_recommendations(tool_names: Iterable[str]) -> None:
-    """Recommend extension tools in new-agent creation UIs without assigning them."""
-    extension_contribution_registry.register_new_agent_tool_recommendations(tool_names)
 
 
 def register_new_agent_skill_defaults(skill_names: Iterable[str]) -> None:
@@ -1192,5 +1150,4 @@ __all__ = [
     "register_extension_shutdown_hook",
     "register_extension_streaming_tags",
     "register_new_agent_skill_defaults",
-    "register_new_agent_tool_recommendations",
 ]

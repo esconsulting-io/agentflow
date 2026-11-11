@@ -99,7 +99,6 @@ def normalize_cached_result(result):
         ),
     },
     server_managed_state_keys=("delivery_id",),
-    new_agent_order=200,
     cache_ref_sources=("get_followup_candidates",),
     cache_ref_normalizer=normalize_cached_result,
     auto_open="on_complete",
@@ -119,7 +118,7 @@ def summarize(content):
 Three facets, one declaration:
 - **Decorator kwargs** — type metadata (label, icon, actions, status labels, display mode)
 - **Streaming hints** — `stream_progress` emits declared `ProgressPhrase` statuses while generation runs, and `stream_result` controls partial result persistence.
-- **Runtime policy** — backend action route metadata, server-managed fields, declared `content_attributes`, LLM authorship, export formats, and ordered new-agent defaults live beside the artifact they govern. Only declared XML attributes become artifact content; other tag attributes remain transport metadata. Invalid or duplicate declarations fail discovery.
+- **Runtime policy** — backend action route metadata, server-managed fields, declared `content_attributes`, LLM authorship and export formats live beside the artifact they govern. New-agent artifact defaults live only in the core template (`framework/agents/new_agent_template.py`). Only declared XML attributes become artifact content; other tag attributes remain transport metadata. Invalid or duplicate declarations fail discovery.
 - **Cached-result sources** — `cache_ref_sources` names the cached tools whose results `<artifact_type ref="cr_..." />` may expand; a cache id from any other tool is fed back to the agent.
 - **Cached-result shape** — `cache_ref_normalizer` is an optional synchronous, no-I/O transform from cached tool output to canonical artifact content before `<artifact_type ref="cr_..." />` expansion.
 - **Teaching prompt** — use a sibling `PROMPT.md` for longer instructions, or the summarizer docstring for short guidance. The `available_artifacts` catalog block renders these for the selected artifact types.
@@ -504,7 +503,6 @@ from framework.extensions import (
     register_extension_scheduled_job,
     register_extension_shutdown_hook,
     register_new_agent_skill_defaults,
-    register_new_agent_tool_recommendations,
     register_integration_manifest,
     register_integration_manifest_bindings,
     register_integration_probe,
@@ -557,7 +555,6 @@ def register() -> None:
     register_workflow_event_provider(CustomerWorkflowEventProvider())
     register_agent_tool_defaults("CustomerAgent", {"customer_lookup"})
     register_agent_relationship_defaults("CustomerAgent", {"DefaultSubAgent"})
-    register_new_agent_tool_recommendations(["customer_lookup"])
     register_agent_artifact_defaults("CustomerAgent", {"warehouse_query_result"})
     register_new_agent_skill_defaults(["customer-playbook"])
     register_catalog_exposure_policy(
@@ -647,7 +644,7 @@ Supported extension capabilities are:
 | Shared integration actions and grants | `register_shared_integration_provider(...)` in `register()` |
 | Native integration provisioning | `register_native_integration_provisioner(...)` in `framework.extensions` |
 | Shared client singleton ownership | `register_extension_client(...)` in `framework.extensions` |
-| Default agent-tool and agent-relationship assignments, new-agent tool/skill selections, and readiness | contribution helpers in `framework.extensions` |
+| Default agent-tool and agent-relationship assignments, new-agent skill selections, and readiness | contribution helpers in `framework.extensions` |
 | Client catalog exposure | `register_catalog_exposure_policy(...)` with exact tool and artifact names |
 | Trusted HTTP endpoints | `register_extension_api_router(...)` with an explicit `API_V1` or `FIXED_PATH` mount |
 | Scheduled jobs | `register_extension_scheduled_job(...)` with an exact cron, timezone, and async handler |
@@ -878,10 +875,10 @@ empty/non-HTTP routers plus duplicate or parameter-name-equivalent method/path
 contracts before mounting any extension route. The OpenAPI cache is invalidated
 after mounting so extension schemas appear in the served contract.
 
-Recommended tools affect only the preselected catalog shown by new-agent
-creation UIs. They do not assign a tool or change its source/eligibility, and
-startup rejects recommendations for tools the composed runtime did not
-register.
+New-agent tool and artifact selections come only from the core template
+(`NEW_AGENT_DEFAULT_TOOL_NAMES` in `framework/tools/catalog.py` and
+`NEW_AGENT_DEFAULT_ARTIFACT_TYPES` in `framework/agents/new_agent_template.py`);
+extensions do not contribute them.
 
 Catalog exposure policy is process-wide and additive across configured
 extensions. `register_catalog_exposure_policy(policy_id=..., hidden_tools=...,
@@ -962,7 +959,7 @@ router hooks.
 At startup, AgentFlow registers built-in agents, validates all configured
 descriptors, calls each extension's registration callback once, validates the
 combined agent and provider registries, discovers tools and content, validates
-combined default assignments, tool recommendations, and integration probes,
+combined default assignments and integration probes,
 and then runs the existing tenant convergence. Lifespan startup mounts the
 already-validated extension routers before serving. Duplicate agent, tool,
 provider, integration, probe, router, or readiness identifiers fail startup.

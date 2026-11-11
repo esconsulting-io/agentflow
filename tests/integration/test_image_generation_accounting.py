@@ -119,7 +119,7 @@ async def test_any_agent_can_generate_a_normal_image_artifact_and_attachment(pro
     from tools.internal import generate_image as image_tool
 
     db = await get_database()
-    defaults = [item for item in load_artifact_defaults(strict=True) if item.name == "generated_image"]
+    defaults = [item for item in load_artifact_defaults() if item.name == "generated_image"]
     assert len(defaults) == 1
     await sync_resource_defaults(db, [], defaults, {})
     agent_id, conversation_id = str(uuid.uuid4()), str(uuid.uuid4())

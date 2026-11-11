@@ -1,11 +1,37 @@
 {
   "Column": {
     "legacy": true,
-    "children": "any"
+    "children": "any",
+    "catalog": {
+      "enums": {
+        "gap": [
+          "none",
+          "xs",
+          "sm",
+          "md",
+          "lg"
+        ]
+      }
+    }
   },
   "Row": {
     "legacy": true,
-    "children": "any"
+    "children": "any",
+    "catalog": {
+      "enums": {
+        "align": [
+          "start",
+          "center",
+          "end"
+        ],
+        "justify": [
+          "start",
+          "center",
+          "end",
+          "between"
+        ]
+      }
+    }
   },
   "Card": {
     "legacy": true,
@@ -13,7 +39,27 @@
   },
   "Text": {
     "legacy": true,
-    "children": "none"
+    "children": "none",
+    "catalog": {
+      "enums": {
+        "variant": [
+          "h1",
+          "h2",
+          "h3",
+          "caption",
+          "body",
+          "eyebrow",
+          "monospace"
+        ],
+        "tone": [
+          "neutral",
+          "positive",
+          "warning",
+          "critical",
+          "info"
+        ]
+      }
+    }
   },
   "Markdown": {
     "legacy": true,
@@ -25,7 +71,17 @@
   },
   "Image": {
     "legacy": true,
-    "children": "none"
+    "children": "none",
+    "catalog": {
+      "attributes": [
+        "alt",
+        "file",
+        "fit",
+        "id",
+        "src"
+      ],
+      "children": "none"
+    }
   },
   "Button": {
     "legacy": true,
@@ -36,7 +92,26 @@
       "label": "string",
       "action": "string"
     },
-    "children": "any"
+    "children": "any",
+    "catalog": {
+      "attributes": [
+        "action",
+        "call",
+        "id",
+        "input",
+        "label",
+        "result",
+        "value",
+        "variant"
+      ],
+      "enums": {
+        "variant": [
+          "primary",
+          "secondary",
+          "ghost"
+        ]
+      }
+    }
   },
   "List": {
     "legacy": true,
@@ -44,7 +119,25 @@
   },
   "BarChart": {
     "legacy": true,
-    "children": "none"
+    "children": "none",
+    "catalog": {
+      "attributes": [
+        "annotations",
+        "currency",
+        "group_key",
+        "horizontal",
+        "id",
+        "label_key",
+        "rows",
+        "series",
+        "stacked",
+        "title",
+        "value_format"
+      ],
+      "required": [
+        "rows"
+      ]
+    }
   },
   "Ticket": {
     "legacy": true,
@@ -52,7 +145,22 @@
   },
   "Map": {
     "legacy": true,
-    "children": "any"
+    "children": "any",
+    "catalog": {
+      "attributes": [
+        "artifact_id",
+        "basemap",
+        "category_label",
+        "color_by",
+        "id",
+        "markers",
+        "region_label",
+        "regions",
+        "size_by",
+        "title",
+        "value_label"
+      ]
+    }
   },
   "MetricTile": {
     "legacy": true,
@@ -68,7 +176,22 @@
   },
   "Table": {
     "legacy": true,
-    "children": "none"
+    "children": "none",
+    "catalog": {
+      "attributes": [
+        "caption",
+        "columns",
+        "id",
+        "row_key",
+        "rows",
+        "searchable",
+        "sortable"
+      ],
+      "required": [
+        "columns",
+        "rows"
+      ]
+    }
   },
   "Slot": {
     "legacy": true,
@@ -303,110 +426,479 @@
   },
   "Accordion": {
     "legacy": true,
-    "children": "any"
+    "children": "any",
+    "catalog": {
+      "attributes": [
+        "id",
+        "open",
+        "title"
+      ],
+      "required": [
+        "title"
+      ]
+    }
   },
   "Audio": {
     "legacy": true,
-    "children": "none"
+    "children": "none",
+    "catalog": {
+      "attributes": [
+        "file",
+        "id",
+        "label"
+      ],
+      "required": [
+        "file",
+        "label"
+      ],
+      "children": "none"
+    }
   },
   "BubbleChart": {
     "legacy": true,
-    "children": "none"
+    "children": "none",
+    "catalog": {
+      "attributes": [
+        "currency",
+        "group_key",
+        "id",
+        "label_key",
+        "rows",
+        "series",
+        "size_key",
+        "title",
+        "value_format",
+        "x_label",
+        "x_scale",
+        "y_label",
+        "y_scale"
+      ],
+      "required": [
+        "rows",
+        "series",
+        "size_key"
+      ]
+    }
   },
   "Calendar": {
     "legacy": true,
-    "children": "none"
+    "children": "none",
+    "catalog": {
+      "attributes": [
+        "date",
+        "id",
+        "label",
+        "rows",
+        "view"
+      ],
+      "required": [
+        "label",
+        "rows"
+      ],
+      "children": "none"
+    }
   },
   "Diagram": {
     "legacy": true,
-    "children": "none"
+    "children": "none",
+    "catalog": {
+      "attributes": [
+        "direction",
+        "graph",
+        "id",
+        "label"
+      ],
+      "required": [
+        "graph",
+        "label"
+      ],
+      "children": "none"
+    }
   },
   "Document": {
     "legacy": true,
-    "children": "none"
+    "children": "none",
+    "catalog": {
+      "attributes": [
+        "file",
+        "id",
+        "label"
+      ],
+      "required": [
+        "file",
+        "label"
+      ],
+      "children": "none"
+    }
   },
   "DonutChart": {
     "legacy": true,
-    "children": "none"
+    "children": "none",
+    "catalog": {
+      "attributes": [
+        "currency",
+        "id",
+        "rows",
+        "title",
+        "value_format"
+      ],
+      "required": [
+        "rows"
+      ]
+    }
   },
   "File": {
     "legacy": true,
-    "children": "none"
+    "children": "none",
+    "catalog": {
+      "attributes": [
+        "file",
+        "id",
+        "label"
+      ],
+      "required": [
+        "file",
+        "label"
+      ],
+      "children": "none"
+    }
   },
   "Filter": {
     "legacy": true,
-    "children": "any"
+    "children": "any",
+    "catalog": {
+      "attributes": [
+        "field",
+        "id",
+        "kind",
+        "label",
+        "max",
+        "min",
+        "rows",
+        "step"
+      ],
+      "required": [
+        "field",
+        "kind",
+        "label",
+        "rows"
+      ],
+      "children": "required"
+    }
   },
   "Form": {
     "legacy": true,
-    "children": "any"
+    "children": "any",
+    "catalog": {
+      "attributes": [
+        "id",
+        "submit_label",
+        "title"
+      ],
+      "required": [
+        "title"
+      ],
+      "children": "required"
+    }
   },
   "Grid": {
     "legacy": true,
-    "children": "any"
+    "children": "any",
+    "catalog": {
+      "attributes": [
+        "columns",
+        "gap",
+        "id"
+      ]
+    }
   },
   "HeatmapChart": {
     "legacy": true,
-    "children": "none"
+    "children": "none",
+    "catalog": {
+      "attributes": [
+        "currency",
+        "id",
+        "label_key",
+        "rows",
+        "series",
+        "show_values",
+        "title",
+        "value_format"
+      ],
+      "required": [
+        "rows",
+        "series"
+      ]
+    }
   },
   "Input": {
     "legacy": true,
-    "children": "none"
+    "children": "none",
+    "catalog": {
+      "attributes": [
+        "id",
+        "initial",
+        "label",
+        "max",
+        "max_length",
+        "min",
+        "options",
+        "required",
+        "step",
+        "type"
+      ],
+      "required": [
+        "label",
+        "type"
+      ],
+      "children": "none"
+    }
   },
   "Kanban": {
     "legacy": true,
-    "children": "none"
+    "children": "none",
+    "catalog": {
+      "attributes": [
+        "columns",
+        "id",
+        "label",
+        "rows"
+      ],
+      "required": [
+        "columns",
+        "label",
+        "rows"
+      ],
+      "children": "none"
+    }
   },
   "LineChart": {
     "legacy": true,
-    "children": "none"
+    "children": "none",
+    "catalog": {
+      "attributes": [
+        "annotations",
+        "bands",
+        "currency",
+        "group_key",
+        "id",
+        "label_key",
+        "rows",
+        "series",
+        "title",
+        "value_format"
+      ],
+      "required": [
+        "rows"
+      ]
+    }
   },
   "Link": {
     "legacy": true,
-    "children": "none"
+    "children": "none",
+    "catalog": {
+      "attributes": [
+        "href",
+        "id",
+        "label"
+      ],
+      "required": [
+        "href",
+        "label"
+      ]
+    }
   },
   "Metric": {
     "legacy": true,
-    "children": "none"
+    "children": "none",
+    "catalog": {
+      "attributes": [
+        "aggregate",
+        "currency",
+        "field",
+        "format",
+        "id",
+        "label",
+        "rows",
+        "tone",
+        "value"
+      ],
+      "required": [
+        "label"
+      ]
+    }
   },
   "Progress": {
     "legacy": true,
-    "children": "none"
+    "children": "none",
+    "catalog": {
+      "attributes": [
+        "id",
+        "label",
+        "tone",
+        "value"
+      ],
+      "required": [
+        "label",
+        "value"
+      ],
+      "children": "none"
+    }
   },
   "ScatterChart": {
     "legacy": true,
-    "children": "none"
+    "children": "none",
+    "catalog": {
+      "attributes": [
+        "currency",
+        "group_key",
+        "id",
+        "label_key",
+        "rows",
+        "series",
+        "title",
+        "value_format",
+        "x_label",
+        "x_scale",
+        "y_label",
+        "y_scale"
+      ],
+      "required": [
+        "rows",
+        "series"
+      ]
+    }
   },
   "Status": {
     "legacy": true,
-    "children": "none"
+    "children": "none",
+    "catalog": {
+      "attributes": [
+        "id",
+        "label",
+        "tone"
+      ],
+      "required": [
+        "label"
+      ],
+      "children": "none"
+    }
   },
   "Step": {
     "legacy": true,
-    "children": "any"
+    "children": "any",
+    "catalog": {
+      "attributes": [
+        "id",
+        "title"
+      ],
+      "required": [
+        "title"
+      ],
+      "children": "required"
+    }
   },
   "Steps": {
     "legacy": true,
-    "children": "any"
+    "children": "any",
+    "catalog": {
+      "attributes": [
+        "id",
+        "initial",
+        "label"
+      ],
+      "required": [
+        "label"
+      ],
+      "children": "required"
+    }
   },
   "Tab": {
     "legacy": true,
-    "children": "any"
+    "children": "any",
+    "catalog": {
+      "attributes": [
+        "id",
+        "title"
+      ],
+      "required": [
+        "title"
+      ],
+      "children": "required"
+    }
   },
   "Tabs": {
     "legacy": true,
-    "children": "any"
+    "children": "any",
+    "catalog": {
+      "attributes": [
+        "id",
+        "initial",
+        "label"
+      ],
+      "required": [
+        "label"
+      ],
+      "children": "required"
+    }
   },
   "Threshold": {
     "legacy": true,
-    "children": "any"
+    "children": "any",
+    "catalog": {
+      "attributes": [
+        "currency",
+        "format",
+        "id",
+        "initial",
+        "label",
+        "max",
+        "min",
+        "rows",
+        "step"
+      ],
+      "required": [
+        "initial",
+        "label",
+        "max",
+        "min",
+        "rows",
+        "step"
+      ]
+    }
   },
   "Timeline": {
     "legacy": true,
-    "children": "none"
+    "children": "none",
+    "catalog": {
+      "attributes": [
+        "id",
+        "label",
+        "rows"
+      ],
+      "required": [
+        "label",
+        "rows"
+      ],
+      "children": "none"
+    }
   },
   "Video": {
     "legacy": true,
-    "children": "none"
+    "children": "none",
+    "catalog": {
+      "attributes": [
+        "captions",
+        "file",
+        "id",
+        "label"
+      ],
+      "required": [
+        "file",
+        "label"
+      ],
+      "children": "none"
+    }
   }
 }

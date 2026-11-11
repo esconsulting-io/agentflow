@@ -37,6 +37,13 @@ def coalesce_draft_email_content(content: dict[str, Any]) -> dict[str, Any]:
     return coalesced
 
 
+def _attachments_shape_error(carrier_type: str) -> str:
+    return (
+        f"{carrier_type} attachments must be a JSON array of attachment objects, "
+        'for example [{"file_id": "...", "name": "..."}] or [{"art_id": "art_..."}]'
+    )
+
+
 def _validate_dataset_ref(cache_id: Any) -> str:
     if not isinstance(cache_id, str) or not cache_id.startswith("cr_") or cache_id != cache_id.strip():
         raise AuthoredArtifactValidationError("ref must be an exact cr_ dataset identifier")
@@ -253,37 +260,32 @@ class AuthoredArtifactContent:
         return {**content, "datasets": snapshots, "geography_snapshot": geography}
 
     async def _enrich_attachments(self, name: str, content: dict[str, Any]) -> dict[str, Any]:
-        """Normalize, auto-materialize ``art_id``, and enrich ``attachments`` for any
+        """Validate, auto-materialize ``art_id``, and enrich ``attachments`` for any
         draft artifact that carries an ``attachments`` field
         (``draft_email``, ``draft_slack_message``, ``draft_meeting_invite``).
 
         Three responsibilities:
-          1. Decode structured JSON text or coerce comma-separated filenames into a list.
+          1. Accept only a list of attachment objects, or its JSON text from an XML element; anything else
+             raises.
           2. Auto-materialize ``{art_id: "art_..."}`` entries into ``{file_id, ...}``
              so the LLM can attach self-generated artifacts without first calling
              ``save_as_file``.
-          3. Splice in ``size``/``type`` from prior conversation uploads so the
-             frontend can render attachment chips with size + extension.
+          3. Splice in ``file_id``, ``size`` and ``type`` from the conversation upload with the attachment's
+             name, for fields the attachment does not carry, so the frontend can render attachment chips with
+             size + extension.
         """
         attachments = content.get("attachments")
-        if not attachments:
+        if attachments is None:
             return content
-
-        # XML text fields preserve nested JSON as strings. Decode the documented
-        # structured attachment form before falling back to filename shorthand.
         if isinstance(attachments, str):
             try:
-                parsed_attachments = json.loads(attachments)
-            except json.JSONDecodeError:
-                parsed_attachments = None
-            attachments = (
-                parsed_attachments
-                if isinstance(parsed_attachments, list)
-                else [a.strip() for a in attachments.split(",") if a.strip()]
-            )
-
-        if not isinstance(attachments, list):
-            return content
+                attachments = json.loads(attachments)
+            except json.JSONDecodeError as exc:
+                raise AuthoredArtifactValidationError(_attachments_shape_error(name)) from exc
+        if not isinstance(attachments, list) or not all(isinstance(att, dict) for att in attachments):
+            raise AuthoredArtifactValidationError(_attachments_shape_error(name))
+        if not attachments:
+            return {**content, "attachments": attachments}
 
         if len(attachments) > MAX_ARTIFACT_ATTACHMENTS:
             raise AuthoredArtifactValidationError(
@@ -297,49 +299,27 @@ class AuthoredArtifactContent:
                 conversation_id=self.conversation_id,
                 limit=100,
             )
-        conv_attachments = self._conversation_attachments
-        # Create lookup by filename for size and type
-        metadata_lookup = {
-            att["original_name"]: {
-                "file_id": att.get("file_id"),
-                "size": att.get("file_size", 0),
-                "type": att.get("file_type", ""),
-            }
-            for att in conv_attachments  # type: ignore[misc]
-        }
+        uploads = {upload["original_name"]: upload for upload in self._conversation_attachments}
 
-        # Enrich attachments with metadata
         enriched = []
         for att in attachments:
-            if isinstance(att, str):
-                # Convert string to object with metadata lookup
-                meta = metadata_lookup.get(att, {})
-                enriched.append(
-                    {
-                        "file_id": meta.get("file_id"),
-                        "name": att,
-                        "size": meta.get("size", 0),
-                        "type": meta.get("type", ""),
-                    }
-                )
-            elif isinstance(att, dict):
-                # Already an object, ensure it has size and type
-                if "name" in att:
-                    meta = metadata_lookup.get(att["name"], {})
-                    if "file_id" not in att:
-                        att["file_id"] = meta.get("file_id")
-                    if "size" not in att:
-                        att["size"] = meta.get("size", 0)
-                    if "type" not in att:
-                        att["type"] = meta.get("type", "")
-                enriched.append(att)
-            else:
-                enriched.append(att)
+            upload = uploads.get(att.get("name"))
+            if upload is not None:
+                att = {
+                    **{
+                        key: upload[source]
+                        for key, source in (("file_id", "file_id"), ("size", "file_size"), ("type", "file_type"))
+                        if upload.get(source) is not None
+                    },
+                    **att,
+                }
+            enriched.append(att)
 
-        content["attachments"] = enriched
-        return content
+        return {**content, "attachments": enriched}
 
-    async def _auto_materialize_art_id_attachments(self, attachments: list[Any], carrier_type: str) -> list[Any]:
+    async def _auto_materialize_art_id_attachments(
+        self, attachments: list[dict[str, Any]], carrier_type: str
+    ) -> list[dict[str, Any]]:
         """Resolve ``{art_id: "art_..."}`` attachment entries into real attachments.
 
         The agent is allowed to emit ``<{carrier_type} attachments=[{art_id: "art_xxx"}]>``
@@ -356,11 +336,8 @@ class AuthoredArtifactContent:
         from tools.attachments.save_as_file import materialize_artifact_attachment
 
         tenant_id, _ = get_tenant_context()
-        resolved: list[Any] = []
+        resolved: list[dict[str, Any]] = []
         for att in attachments:
-            if not isinstance(att, dict):
-                resolved.append(att)
-                continue
             if att.get("file_id"):
                 canonical = dict(att)
                 canonical.pop("art_id", None)

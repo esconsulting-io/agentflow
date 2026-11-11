@@ -164,7 +164,7 @@ async def dispatch(agent, conversation_id, user_id, name, arguments, request_con
 
 
 async def test_new_agent_defaults_include_html_canvas_report_and_spreadsheet_with_dependencies(custom_agent):
-    from framework.artifacts.defaults import default_artifact_ids_for_new_agents
+    from framework.agents.new_agent_template import default_artifact_ids_for_new_agents
     from framework.services.runtime_resource_catalog import runtime_resource_catalog
     from framework.services.tool_service import ToolService
     from framework.skills.defaults import default_skill_ids_for_new_agents
