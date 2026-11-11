@@ -98,7 +98,7 @@ async def resolve_core_mention_entities(refs: list[dict[str, Any]]) -> EntityRes
         if (ref["ref_system"], ref["ref_type"]) in definitions:
             routed.append(ref)
         else:
-            unrouted.append(build_unresolved_ref(ref))
+            unrouted.append(build_unresolved_ref(ref, reason="error"))
     if not routed:
         return unrouted
     system = routed[0]["ref_system"]
@@ -129,7 +129,7 @@ async def resolve_core_mention_entities(refs: list[dict[str, Any]]) -> EntityRes
             event="mention_provider.hydrate_failed",
             data={"system": system, "error": safe_error},
         )
-        return [*unrouted, *(build_unresolved_ref(ref) for ref in routed)]
+        return [*unrouted, *(build_unresolved_ref(ref, reason="error") for ref in routed)]
 
     resolved: list[dict[str, Any] | UnresolvedContextRef] = [*unrouted]
     for ref in routed:
@@ -137,7 +137,7 @@ async def resolve_core_mention_entities(refs: list[dict[str, Any]]) -> EntityRes
         if item is None:
             continue
         if ref["ref_id"] in failed_ids:
-            resolved.append(build_unresolved_ref(ref))
+            resolved.append(build_unresolved_ref(ref, reason="error"))
         elif isinstance(provider, KnowledgeBaseMentionProvider):
             resolved.append(_knowledge_base_entity(ref, item, searchable=item.id in searchable_ids))
         else:

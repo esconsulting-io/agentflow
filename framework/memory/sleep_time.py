@@ -101,11 +101,23 @@ def _block_missing_pricing(tenant_id: str, error: ModelPricingMissingError) -> N
         )
 
 
+# Cross-worker coordination state (debounce generation, suppression flags) lives in Redis. When Redis is not
+# configured or a Redis call fails, each process falls back to its own in-memory state: debounce generations and
+# suppression flags are then per-process, so another worker can run a review this process debounced or suppressed.
+# Every Redis failure emits a ``sleep_time.redis_unavailable`` warning naming the operation.
 _REDIS_GEN_KEY_PREFIX = "agentflow_sleep_gen:"
 _REDIS_GEN_TTL_SEC = 300
 _REDIS_SUPPRESSION_PREFIX = "agentflow_sleep_suppressed:"
 _REDIS_SUPPRESSION_TTL_SEC = 3600
 _REDIS_TRANSIENT_ERRORS = (redis.exceptions.RedisError, OSError)
+
+
+def _log_redis_unavailable(operation: str, conversation_id: str, error: Exception) -> None:
+    logger.warning(
+        f"Sleep-time Redis {operation} failed; using process-local state",
+        event="sleep_time.redis_unavailable",
+        data={"operation": operation, "conversation_id": conversation_id, "error": str(error)},
+    )
 
 
 async def _get_redis() -> Any | None:
@@ -420,7 +432,7 @@ async def _consume_memory_suppression(conversation_id: str) -> bool:
     try:
         remote = await redis.getdel(f"{_REDIS_SUPPRESSION_PREFIX}{conversation_id}")
     except _REDIS_TRANSIENT_ERRORS as e:
-        logger.debug(f"sleep_time suppression read via Redis failed, using local fallback: {e}")
+        _log_redis_unavailable("suppression_read", conversation_id, e)
         remote = None
     return local_suppressed or remote is not None
 
@@ -443,7 +455,7 @@ async def _sync_generation_to_redis(conversation_id: str, local_gen: int) -> int
             _lru_touch(_schedule_counter, conversation_id, gen)
             return gen
         except _REDIS_TRANSIENT_ERRORS as e:
-            logger.debug(f"sleep_time generation bump via Redis failed, using local fallback: {e}")
+            _log_redis_unavailable("generation_bump", conversation_id, e)
     return local_gen
 
 
@@ -456,7 +468,7 @@ async def _read_generation(conversation_id: str) -> int:
             if val is not None:
                 return int(val)
         except _REDIS_TRANSIENT_ERRORS as e:
-            logger.debug(f"sleep_time generation read via Redis failed, using local fallback: {e}")
+            _log_redis_unavailable("generation_read", conversation_id, e)
     return _schedule_counter.get(conversation_id, 0)
 
 
@@ -559,8 +571,6 @@ def schedule_memory_creation(
 
         set_full_context(
             bearer_token=None,
-            tenant_id=tenant_id,
-            user_id=user_id,
             auth_principal=build_internal_proxy_principal(
                 tenant_id=tenant_id,
                 user_id=user_id,

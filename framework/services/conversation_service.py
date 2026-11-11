@@ -53,6 +53,7 @@ from framework.database.base import (
 from framework.database.connection import get_current_tenant, get_database
 from framework.execution.runtime_partition import current_runtime_creation_scope, current_runtime_scope_partition
 from framework.goals.metadata import validate_goal_metadata_update
+from framework.guardrails.constants import GuardrailEvaluationStatus
 from framework.identity.principal import parse_canonical_principal_id
 from framework.llm.utils import RESPONSE_CHAINING_PROVIDERS
 from framework.logging.enhanced_logger import get_logger
@@ -1262,7 +1263,7 @@ class ConversationService:
     async def update_guardrail_evaluation_if_status(
         run_id: str,
         *,
-        expected_status: str | None,
+        expected_status: GuardrailEvaluationStatus | None,
         evaluation_updates: dict[str, Any],
     ) -> ConversationRunData | None:
         """Atomically merge a guardrail transition when its durable status matches."""

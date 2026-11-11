@@ -325,3 +325,49 @@ async def test_claim_due_job_does_not_duplicate_an_existing_execution(
         assert execution_count == 1
     finally:
         await _delete_jobs(db, job_id)
+
+
+@pytest.mark.asyncio
+async def test_each_lane_reaps_only_its_own_stale_executions(processing_tenant: str) -> None:
+    """Fails when a lane marks another lane's stale execution failed (for example funder reaping general work)."""
+    db = await get_database()
+    job_types = ("sleep_time_memory_recovery", "funder_settlement_delivery")
+    ids = {name: uuid4() for name in job_types}
+    due = datetime.now(timezone.utc) + timedelta(hours=1)
+    keys = {name: f"stale-lane:{uuid4()}:{name}" for name in job_types}
+    try:
+        for name, job_id in ids.items():
+            await _insert_job(db, job_id=job_id, tenant_id=processing_tenant, job_type=name, scheduled_run_at=due)
+        async with db.async_session_factory() as session:
+            for name, job_id in ids.items():
+                await session.execute(
+                    sa.text("""
+                    INSERT INTO scheduled_job_executions(id, job_id, tenant_id, execution_key, status, started_at)
+                    VALUES (:id, :job_id, :tenant, :key, 'running', now() - interval '2 hours')
+                """),
+                    {"id": uuid4(), "job_id": job_id, "tenant": processing_tenant, "key": keys[name]},
+                )
+            await session.commit()
+
+        async def statuses() -> dict[str, str]:
+            async with db.async_session_factory() as session:
+                rows = await session.execute(
+                    sa.text(
+                        "SELECT execution_key, status FROM scheduled_job_executions "
+                        "WHERE execution_key = ANY(CAST(:keys AS text[]))"
+                    ),
+                    {"keys": list(keys.values())},
+                )
+                return {key.rsplit(":", 1)[1]: status for key, status in rows.all()}
+
+        await scheduled_job_worker.reap_stale_executions(
+            processing_tenant, lane=scheduled_job_worker.ScheduledJobLane.FUNDER_RECOVERY
+        )
+        assert await statuses() == {"sleep_time_memory_recovery": "running", "funder_settlement_delivery": "failed"}
+
+        await scheduled_job_worker.reap_stale_executions(
+            processing_tenant, lane=scheduled_job_worker.ScheduledJobLane.GENERAL
+        )
+        assert await statuses() == {"sleep_time_memory_recovery": "failed", "funder_settlement_delivery": "failed"}
+    finally:
+        await _delete_jobs(db, *ids.values())

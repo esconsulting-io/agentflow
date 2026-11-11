@@ -423,8 +423,6 @@ async def process_background_follow_up_job(
             raise ValueError("Background follow-up completion identity mismatch")
         set_full_context(
             bearer_token=None,
-            tenant_id=tenant_id,
-            user_id=request.user_id,
             agent_id=request.agent_id,
             auth_principal=build_internal_proxy_principal(
                 tenant_id=tenant_id,

@@ -206,18 +206,20 @@ async def _apply_delegated_agent_memory(
 
     memory_policy = sub_agent.config.memory_policy
     child_context.set_memory_policy(memory_policy.model_dump())
-    if not (memory_policy.archival_auto_recall or memory_policy.conversation_auto_recall):
-        return
     agent_id = sub_agent._db_agent_id
-    archival_task = asyncio.create_task(
-        auto_recall_archival_memory(
-            memory_policy=memory_policy,
-            user_id=user_id,
-            message=query,
-            agent_id=agent_id,
-            timeout_sec=_DELEGATED_MEMORY_RECALL_TIMEOUT_SEC,
-            label=f"delegated {sub_agent.name} archival_recall",
+    archival_task = (
+        asyncio.create_task(
+            auto_recall_archival_memory(
+                memory_policy=memory_policy,
+                user_id=user_id,
+                message=query,
+                agent_id=agent_id,
+                timeout_sec=_DELEGATED_MEMORY_RECALL_TIMEOUT_SEC,
+                label=f"delegated {sub_agent.name} archival_recall",
+            )
         )
+        if memory_policy.archival_auto_recall
+        else None
     )
     conversation_task = (
         asyncio.create_task(
@@ -231,11 +233,11 @@ async def _apply_delegated_agent_memory(
                 label=f"delegated {sub_agent.name} conversation_recall",
             )
         )
-        if agent_id
+        if agent_id and memory_policy.conversation_auto_recall
         else None
     )
     archival_matches, conversation_matches = await asyncio.gather(
-        archival_task,
+        archival_task or asyncio.sleep(0, result=None),
         conversation_task or asyncio.sleep(0, result=None),
     )
     if archival_matches:

@@ -699,8 +699,6 @@ async def test_process_async_job_dispatches_tool_run_from_persisted_payload():
 
     set_full_context_mock.assert_called_once_with(
         bearer_token=None,
-        tenant_id="tenant_a",
-        user_id=_USER_123,
         agent_id="agent_db_1",
         auth_principal=ANY,
     )
@@ -1073,8 +1071,6 @@ async def test_process_async_job_dispatches_sub_agent_run_from_persisted_payload
 
     set_full_context_mock.assert_called_once_with(
         bearer_token=None,
-        tenant_id="tenant_a",
-        user_id=_USER_456,
         agent_id="agent_db_1",
         auth_principal=ANY,
     )

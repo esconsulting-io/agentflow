@@ -39,7 +39,10 @@ def _mention_type_key(ref: dict[str, Any]) -> str | None:
 
 @entity_resolver("dynamic")
 async def resolve_dynamic_mention_entities(refs: list[dict[str, Any]]) -> EntityResolverResult:
-    """Hydrate refs to tenant-configured mention types; system and unavailable types resolve to nothing."""
+    """Hydrate refs to tenant-configured mention types.
+
+    A ref to an unavailable type is reported ``unavailable``; a ref to a system or unknown type resolves to nothing.
+    """
     db = await get_database()
     sem = asyncio.Semaphore(DYNAMIC_MENTION_RESOLVER_MAX_CONCURRENCY)
 
@@ -48,11 +51,13 @@ async def resolve_dynamic_mention_entities(refs: list[dict[str, Any]]) -> Entity
         if key is not None:
             definitions[key] = await get_mention_type(db, key)
 
-    async def _resolve_one(ref: dict[str, Any]) -> MentionContext | None:
+    async def _resolve_one(ref: dict[str, Any]) -> MentionContext | UnresolvedContextRef | None:
         key = _mention_type_key(ref)
         definition = None if key is None else definitions[key]
-        if definition is None or definition.is_system or not definition.available:
+        if definition is None or definition.is_system:
             return None
+        if not definition.available:
+            return build_unresolved_ref(ref, reason="unavailable")
         async with sem:
             return await hydrate_mention_context(definition, ref_id=ref["ref_id"], ref=ref)
 
@@ -69,7 +74,9 @@ async def resolve_dynamic_mention_entities(refs: list[dict[str, Any]]) -> Entity
                 event="mention_provider.hydrate_failed",
                 data={"system": "dynamic", "mention_type": ref["ref_type"], "error": safe_error},
             )
-            resolved.append(build_unresolved_ref(ref))
+            resolved.append(build_unresolved_ref(ref, reason="error"))
+        elif isinstance(result, UnresolvedContextRef):
+            resolved.append(result)
         elif result is not None:
             resolved.append(dict(result))
     return resolved

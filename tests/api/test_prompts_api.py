@@ -735,7 +735,6 @@ def prompt_api_harness(monkeypatch):
     monkeypatch.setattr(prompts_endpoints, "auto_recall_archival_memory", recall_archival_mock)
     recall_conversations_mock = AsyncMock(return_value=None)
     monkeypatch.setattr(prompts_endpoints, "auto_recall_conversations", recall_conversations_mock)
-    monkeypatch.setattr(prompts_endpoints, "DEFAULT_VISION_MODEL", "vision-model")
     monkeypatch.setattr(prompts_endpoints.litellm, "token_counter", lambda **_kwargs: 321)
     app.dependency_overrides[get_current_user] = _current_user
 
@@ -1690,6 +1689,13 @@ async def test_full_prompt_preview_image_attachment_overrides_text_only_model(pr
         ]
 
     monkeypatch.setattr(prompts_endpoints, "gather_authorized_attachment_contents", _gather_image_attachment)
+    vision_requests: list[tuple[str, str | None]] = []
+
+    async def _resolve_vision_model(tenant_id: str, model: str | None) -> str:
+        vision_requests.append((tenant_id, model))
+        return "vision-model"
+
+    monkeypatch.setattr(prompts_endpoints, "resolve_vision_model", _resolve_vision_model)
 
     resp = await _request(
         "POST",
@@ -1702,6 +1708,7 @@ async def test_full_prompt_preview_image_attachment_overrides_text_only_model(pr
     )
 
     assert resp.status_code == 200
+    assert [model for _tenant, model in vision_requests] == ["xai/grok-4.20"]
     assert captures["vision_calls"][-1]["has_images"] is True
     assert captures["vision_calls"][-1]["model"] == "vision-model"
 

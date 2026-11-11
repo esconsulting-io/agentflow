@@ -265,6 +265,6 @@ async def test_one_bad_ref_does_not_kill_batch(monkeypatch):
     )
 
     assert result[0] == build_unresolved_ref(
-        {"ref_system": "agentflow", "ref_type": "agentflow_artifact", "ref_id": "conv-1::art_bad"}
+        {"ref_system": "agentflow", "ref_type": "agentflow_artifact", "ref_id": "conv-1::art_bad"}, reason="error"
     )
     assert [entity["id"] for entity in result[1:]] == ["art_good"]

@@ -22,6 +22,7 @@ from framework.guardrails.constants import (
     GUARDRAIL_BLOCK_STATE,
     GUARDRAIL_CAUTION_STATE,
     GUARDRAIL_CLEAR_STATE,
+    GuardrailEvaluationStatus,
 )
 from framework.guardrails.definition import (
     GUARDRAIL_CADENCES,
@@ -322,7 +323,7 @@ async def record_guardrail_run_evaluation(
     execution_mode: GuardrailExecutionMode,
     started_at: float,
     evaluation: GuardrailEvaluation | None = None,
-    status: str | None = None,
+    status: GuardrailEvaluationStatus | None = None,
     attempt: int | None = None,
     error_type: str | None = None,
     error_message: str | None = None,
@@ -334,11 +335,15 @@ async def record_guardrail_run_evaluation(
         if evaluation is None:
             raise ValueError("evaluation or status is required")
         if evaluation.state == GUARDRAIL_BLOCK_STATE:
-            status = "flagged" if stage == "response" and execution_mode == "background" else "blocked"
+            status = (
+                GuardrailEvaluationStatus.FLAGGED
+                if stage == "response" and execution_mode == "background"
+                else GuardrailEvaluationStatus.BLOCKED
+            )
         elif evaluation.state == GUARDRAIL_CAUTION_STATE:
-            status = "caution"
+            status = GuardrailEvaluationStatus.CAUTION
         else:
-            status = "allowed"
+            status = GuardrailEvaluationStatus.ALLOWED
 
     payload = build_guardrail_evaluation_record(
         status=status,

@@ -85,8 +85,6 @@ def set_full_context_fixture(
     )
     set_full_context(
         bearer_token=bearer_token,
-        tenant_id=tenant_id,
-        user_id=principal.user_id,
         agent_id=agent_id,
         is_tenant_admin=is_tenant_admin,
         auth_principal=principal,

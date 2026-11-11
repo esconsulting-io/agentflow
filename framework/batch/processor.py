@@ -2063,8 +2063,6 @@ async def process_async_job(
     )
     set_full_context(
         bearer_token=None,
-        tenant_id=resolved_tenant_id,
-        user_id=resolved_user_id,
         agent_id=resolved_agent_id,
         auth_principal=build_internal_proxy_principal(
             tenant_id=resolved_tenant_id,
@@ -3018,8 +3016,6 @@ async def process_artifact_goal_follow_up_job(
         resolved_user_id = require_non_empty_str(user_id, "user_id")
         set_full_context(
             bearer_token=None,
-            tenant_id=resolved_tenant_id,
-            user_id=resolved_user_id,
             auth_principal=build_internal_proxy_principal(
                 tenant_id=resolved_tenant_id,
                 user_id=resolved_user_id,

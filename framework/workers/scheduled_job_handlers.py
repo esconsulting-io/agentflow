@@ -2,6 +2,21 @@
 
 Each handler receives ``(tenant_id, config)`` and returns an optional JSON-serialisable result dict.
 ``register_all_handlers`` registers them with the scheduled job worker.
+
+Job config keys (``scheduled_jobs.config_json``). Every key is optional; an absent key uses the default shown, and a
+present key must be a positive integer unless stated otherwise:
+
+- ``kb_processing_reaper``: ``stale_threshold_seconds`` (``KB_PROCESSING_STALE_THRESHOLD_SECONDS``).
+- ``llm_request_snapshot_reaper``: ``retention_days`` (``LLM_REQUEST_SNAPSHOT_RETENTION_DAYS``).
+- ``agent_lab_trace_phase_reaper``: ``retention_days`` (``AGENT_LAB_TRACE_PHASE_RETENTION_DAYS``).
+- ``wiki_page_version_reaper``: ``retention_days`` (``WIKI_PAGE_VERSION_RETENTION_DAYS``).
+- ``system_kb_reindex``: ``force_rebuild``, a boolean (``False``).
+- ``sleep_time_memory_recovery``: ``scan_limit`` (``SLEEP_TIME_RECOVERY_SCAN_LIMIT``), the most conversations one
+  tick may requeue; it caps dispatch, not the tick's read cost (see docs/maintenance-progress.md).
+- ``sleep_time_maintenance_reconciliation``: ``batch_limit`` (``MAINTENANCE_RECONCILIATION_BATCH_LIMIT``) and
+  ``completion_limit`` (``MAINTENANCE_RECONCILIATION_COMPLETION_LIMIT``).
+
+Every other job type reads no config keys.
 """
 
 from __future__ import annotations
@@ -20,6 +35,7 @@ from config.settings import (
     RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_BATCH_SIZE,
     RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_RUN_LIMIT,
 )
+from framework.conversation_topics import SCHEDULED_JOB_TYPE as CONVERSATION_TOPICS_JOB_TYPE
 from framework.database._wiki_mixin import WIKI_PAGE_VERSION_RETENTION_DAYS
 from framework.database.connection import get_async_session, get_database
 from framework.extensions.contributions import (
@@ -33,13 +49,9 @@ from framework.workers.scheduled_job_worker import register_job_handler
 
 logger = get_logger()
 
-# Maximum conversations one sleep-time recovery tick may requeue. Selected rows
-# hold a cursor behind the conversation's part-sequence counter, so this is a
-# spend/concurrency ceiling far more than a scan budget; operators can lower it
-# per tenant with the job config key ``scan_limit`` while resuming a cohort. It
-# caps dispatch, not the tick's read cost — see docs/maintenance-progress.md.
+# Maximum conversations one sleep-time recovery tick may requeue. Selected rows hold a cursor behind the
+# conversation's part-sequence counter, so this is a spend/concurrency ceiling far more than a scan budget.
 SLEEP_TIME_RECOVERY_SCAN_LIMIT = 100
-# Default bounds for one sleep-time maintenance reconciliation tick (job config ``batch_limit`` / ``completion_limit``).
 MAINTENANCE_RECONCILIATION_BATCH_LIMIT = 100
 MAINTENANCE_RECONCILIATION_COMPLETION_LIMIT = 25
 
@@ -63,13 +75,14 @@ DEFAULT_SCHEDULED_JOBS: tuple[dict[str, Any], ...] = (
     {"job_type": "wiki_page_version_reaper", "schedule": "30 4 * * *", "timezone": "UTC"},
     {"job_type": "sleep_time_maintenance_reconciliation", "schedule": "*/15 * * * *", "timezone": "UTC"},
 )
+# Built-in job types whose owning feature creates and schedules its own row; they are not seeded, and their names
+# are reserved against extension jobs.
+FEATURE_SCHEDULED_JOB_TYPES: frozenset[str] = frozenset({CONVERSATION_TOPICS_JOB_TYPE})
 
 
 def _extension_scheduled_jobs() -> tuple[ExtensionScheduledJobContribution, ...]:
     """Return validated extension jobs, rejecting ownership collisions."""
-    # Topics settings own their optional job's lifecycle and cadence. It must
-    # not be seeded/repaired as a mandatory default, but its name stays reserved.
-    builtin_job_types = {spec["job_type"] for spec in DEFAULT_SCHEDULED_JOBS} | {"conversation_topics"}
+    builtin_job_types = {spec["job_type"] for spec in DEFAULT_SCHEDULED_JOBS} | FEATURE_SCHEDULED_JOB_TYPES
     extension_jobs = extension_contribution_registry.scheduled_jobs()
     conflicts = sorted(job.job_type for job in extension_jobs if job.job_type in builtin_job_types)
     if conflicts:
@@ -512,7 +525,7 @@ def register_all_handlers() -> None:
     from framework.workers.funder_recovery_worker import register_funder_handlers
 
     extension_jobs = _extension_scheduled_jobs()
-    register_job_handler("conversation_topics", run_conversation_topics)
+    register_job_handler(CONVERSATION_TOPICS_JOB_TYPE, run_conversation_topics)
     register_funder_handlers()
     register_job_handler("usage_summary_daily", handle_usage_summary_daily)
     register_job_handler("kb_processing_reaper", handle_kb_processing_reaper)

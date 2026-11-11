@@ -191,7 +191,7 @@ async def resolve_agentflow_output_entities(refs: list[dict[str, Any]]) -> Entit
                 event="entity_resolver.ref_failed",
                 data={"system": "agentflow", "ref_type": ref["ref_type"], "error": safe_error},
             )
-            resolved.append(build_unresolved_ref(ref))
+            resolved.append(build_unresolved_ref(ref, reason="error"))
         else:
             resolved.extend(result)
     return resolved

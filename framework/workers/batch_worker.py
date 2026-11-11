@@ -393,12 +393,11 @@ class BatchJobWorker:
 
     def _evaluation_run_preclaim_failure(
         self, job_id: str, metadata: dict[str, Any], claim_generation: int
-    ) -> Callable[[str], Awaitable[bool]] | None:
-        """Return the evaluation-run terminalizer for a job whose config names its run, else ``None``."""
-        config = metadata.get("config")
-        run_id = config.get("run_id") if isinstance(config, dict) else None
-        if not isinstance(run_id, str):
-            return None
+    ) -> Callable[[str], Awaitable[bool]]:
+        """Return the terminalizer that fails the job's evaluation run (``config.run_id``, required at enqueue)."""
+        run_id = metadata["config"]["run_id"]
+        if not isinstance(run_id, str) or not run_id:
+            raise ValueError("An evaluation_run job requires config.run_id")
 
         async def fail_evaluation_run(error: str) -> bool:
             from framework.services.evaluation_run_service import EvaluationRunService

@@ -504,22 +504,6 @@ class TestRemovedFieldsRejected:
         )
 
     @pytest.mark.asyncio
-    async def test_auto_recall_archival_memory_skips_without_auto_policy(self, monkeypatch):
-        recall_archival_mock = AsyncMock(return_value=[_archival_match("unused")])
-        monkeypatch.setattr("framework.memory.memory_service.recall_archival_matches", recall_archival_mock)
-
-        result = await auto_recall_archival_memory(
-            memory_policy=MemoryPolicy(),
-            user_id="auth0|user",
-            message="What about Acme?",
-            agent_id="agent-123",
-            timeout_sec=1.0,
-        )
-
-        assert result is None
-        recall_archival_mock.assert_not_awaited()
-
-    @pytest.mark.asyncio
     async def test_auto_recall_archival_memory_empty_query_returns_none(self, monkeypatch):
         """Whitespace turns must not trigger archival recall's view-all empty-query mode."""
         recall_archival_mock = AsyncMock(return_value=[_archival_match("unrelated stored memory")])
@@ -576,43 +560,6 @@ class TestRemovedFieldsRejected:
         assert kwargs["limit"] == 2 + CONVERSATION_RECALL_OVERFETCH_BUFFER
         assert kwargs["exclude_origin_type"] == f"{NON_INTERACTIVE_ORIGIN_TYPE_FILTER},experiment"
         assert kwargs["exclude_conversation_id"] == "conv-current"
-
-    @pytest.mark.asyncio
-    async def test_auto_recall_conversations_disabled_by_default(self, monkeypatch):
-        search_mock = AsyncMock(return_value=[object()])
-        monkeypatch.setattr(
-            "framework.services.conversation_service.ConversationService.search_conversations_for_recall",
-            search_mock,
-        )
-
-        result = await auto_recall_conversations(
-            memory_policy=MemoryPolicy(),  # default: conversation_auto_recall=False
-            user_id="auth0|user",
-            agent_id="agent-123",
-            query="anything",
-            timeout_sec=1.0,
-        )
-
-        assert result is None
-        search_mock.assert_not_awaited()
-
-    @pytest.mark.asyncio
-    async def test_auto_recall_conversations_no_policy_returns_none(self, monkeypatch):
-        search_mock = AsyncMock(return_value=[object()])
-        monkeypatch.setattr(
-            "framework.services.conversation_service.ConversationService.search_conversations_for_recall",
-            search_mock,
-        )
-
-        result = await auto_recall_conversations(
-            memory_policy=None,
-            user_id="auth0|user",
-            agent_id="agent-123",
-            query="anything",
-        )
-
-        assert result is None
-        search_mock.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_auto_recall_conversations_empty_query_returns_none(self, monkeypatch):

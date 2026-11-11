@@ -69,7 +69,6 @@ from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
 from framework.knowledge.query_media import build_retrieval_query_text
 from framework.knowledge.retrieval_mode import resolve_retrieval_mode, validate_retrieval_tool_access
 from framework.knowledge.search_models import SearchParams
-from framework.llm.model_registry import supports_vision
 from framework.memory.auto_recall import (
     auto_recall_archival_memory,
     auto_recall_conversations,
@@ -110,10 +109,10 @@ from framework.services.conversation_service import ConversationService
 from framework.services.failed_turn_retry import admit_failed_turn_retry
 from framework.services.goal_service import GoalService
 from framework.services.settings_service import get_settings_service
+from framework.services.tenant_llm_service import resolve_vision_model
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.datetime_utils import as_utc_naive
 from framework.vision.message_formatter import is_ready_vision_file
-from framework.vision.types import DEFAULT_VISION_MODEL
 from tools.conversations._render import format_conversation_recall_best_effort
 
 # Per-task timeouts for the parallel pre-LLM gather. Critical tasks
@@ -924,10 +923,8 @@ def _prepare_enriched_llm_input(
     all_entities: list[dict[str, Any]],
     unavailable: list[dict[str, str]],
 ) -> tuple[str, dict[str, Any] | None, bool]:
-    """Build context-tagged text and choose a vision model when needed."""
+    """Build context-tagged text; ``request.model`` already accepts images (``_use_vision_model_for_images``)."""
     has_images = any(is_ready_vision_file(content) for content in file_contents)
-    if has_images and (not request.model or not supports_vision(request.model)):
-        request.model = DEFAULT_VISION_MODEL
 
     llm_input = message if message is not None else request.message
     user_turn_metadata: dict[str, Any] | None = None
@@ -950,19 +947,18 @@ def _prepare_enriched_llm_input(
     return llm_input, user_turn_metadata, has_images
 
 
-def _select_chat_vision_payload_inclusion(
-    request: BaseAgentRequest,
-    attachment_metadata: list[dict[str, Any]],
-) -> bool:
-    """Return whether chat attachment fetches should include transient image bytes."""
-    has_image_attachments = any(is_ready_vision_file({"metadata": metadata}) for metadata in attachment_metadata)
-    if not has_image_attachments:
-        return False
+def _has_image_attachments(attachment_metadata: list[dict[str, Any]]) -> bool:
+    """Chat attachment fetches include transient image bytes whenever an image is attached; the turn's model is
+    then a vision model (``_use_vision_model_for_images``)."""
+    return any(is_ready_vision_file({"metadata": metadata}) for metadata in attachment_metadata)
 
-    if not request.model or not supports_vision(request.model):
-        request.model = DEFAULT_VISION_MODEL
 
-    return bool(request.model and supports_vision(request.model))
+async def _use_vision_model_for_images(
+    request: BaseAgentRequest, file_contents: list[dict[str, Any]], current_user: AuthenticatedPrincipal
+) -> None:
+    """Point ``request.model`` at a model that accepts images when the turn carries image attachments."""
+    if any(is_ready_vision_file(content) for content in file_contents):
+        request.model = await resolve_vision_model(current_user.tenant_name, request.model)
 
 
 def _conversation_history_for_query_rewrite(history: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
@@ -1190,11 +1186,12 @@ async def admit_agent_chat_input(
         else await gather_authorized_attachment_contents(
             request.attachment_ids,
             current_user,
-            include_vision_image=lambda metadata: _select_chat_vision_payload_inclusion(request, metadata),
+            include_vision_image=_has_image_attachments,
         )
     )
     if request.attachment_ids and not file_contents:
         raise HTTPException(status_code=400, detail="No valid attachments found")
+    await _use_vision_model_for_images(request, file_contents, current_user)
     replay_text, user_turn_metadata, has_images = _prepare_enriched_llm_input(
         request,
         message=request.message,
@@ -1277,7 +1274,7 @@ async def admit_failed_chat_turn_retry(
         file_contents = await gather_authorized_attachment_contents(
             request.attachment_ids,
             current_user,
-            include_vision_image=lambda metadata: _select_chat_vision_payload_inclusion(request, metadata),
+            include_vision_image=_has_image_attachments,
         )
         if request.attachment_ids and not file_contents:
             raise HTTPException(status_code=400, detail="No valid attachments found")
@@ -1778,10 +1775,7 @@ async def _prepare_agent_chat_run(
         return await gather_authorized_attachment_contents(
             request.attachment_ids,
             current_user,
-            include_vision_image=lambda attachment_metadata: _select_chat_vision_payload_inclusion(
-                request,
-                attachment_metadata,
-            ),
+            include_vision_image=_has_image_attachments,
         )
 
     file_contents_task = create_preparation_task("attachments", _load_file_contents())
@@ -1868,9 +1862,7 @@ async def _prepare_agent_chat_run(
         create_preparation_task("kb_search", kb_search_awaitable) if kb_search_awaitable is not None else None
     )
     # Auto-recall is opt-in: when the request carries no memory policy, or the
-    # matching flag is off, the recall coroutine is never created — no task, no
-    # awaitable, zero work. ``recall_*_for_memory_policy`` keeps its own
-    # short-circuit as defense-in-depth.
+    # matching flag is off, the recall coroutine is never created.
     memory_policy = request.memory_policy
     archival_recall_task = (
         create_preparation_task(
@@ -2034,6 +2026,7 @@ async def _prepare_agent_chat_run(
     if request.attachment_ids and not file_contents:
         raise HTTPException(status_code=400, detail="No valid attachments found")
 
+    await _use_vision_model_for_images(request, file_contents, current_user)
     llm_input, user_turn_metadata, has_images = _prepare_enriched_llm_input(
         request,
         message=model_message,

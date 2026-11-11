@@ -3432,6 +3432,20 @@ async def resolve_task_model(
     )
 
 
+async def resolve_vision_model(tenant_id: str, model: str | None) -> str:
+    """The model for a call that carries images: ``model`` when it accepts images, else the waterfall's vision model.
+
+    The waterfall (tenant Default model, then the cheapest enabled vision model) raises
+    :class:`TenantModelPolicyError` when the tenant has no model that accepts images.
+    """
+    if model is not None and supports_vision(model):
+        return model
+    resolved = await get_tenant_llm_service().resolve_model(
+        tenant_id, None, task="image attachments", require_vision=True
+    )
+    return resolved.model
+
+
 async def validate_tenant_embedding_model(tenant_id: str | None, model: str) -> None:
     """Validate a KB-pinned embedding model against supported tenant access."""
     await get_tenant_llm_service().validate_explicit_embedding_model(tenant_id, model)

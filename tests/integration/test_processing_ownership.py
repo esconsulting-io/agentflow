@@ -208,6 +208,23 @@ async def test_reclaimed_job_rejects_every_old_claim_mutation(batch_job_id: str)
 
 
 @pytest.mark.asyncio
+async def test_evaluation_run_job_without_run_id_is_rejected_at_enqueue(batch_job_id: str) -> None:
+    """Fails when an evaluation job that names no run is queued, where only generic job failure could end it."""
+    with pytest.raises(ValueError, match=r"config\.run_id"):
+        await create_job(
+            batch_job_id,
+            _TEST_USER_ID,
+            [{"value": "input"}],
+            JobMetadata(operation="evaluation_run", tenant_id=os.environ["TENANT"], config={}),
+        )
+
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        queued = await session.scalar(sa.text("SELECT count(*) FROM batch_jobs WHERE id = :id"), {"id": batch_job_id})
+    assert queued == 0
+
+
+@pytest.mark.asyncio
 async def test_concurrent_workers_can_claim_a_queued_job_only_once(batch_job_id: str) -> None:
     """Two replicas racing on one queued row cannot both obtain processing ownership."""
     await _create_job(batch_job_id)

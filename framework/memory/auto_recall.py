@@ -1,4 +1,8 @@
-"""Best-effort automatic recall shared by direct and delegated agent runs."""
+"""Best-effort automatic recall shared by direct and delegated agent runs.
+
+Callers own the policy decision: they schedule a recall only when the policy's matching auto-recall flag is on, so
+a disabled recall creates no task. These functions apply the policy's limits and thresholds.
+"""
 
 import asyncio
 from collections.abc import Awaitable
@@ -66,16 +70,13 @@ async def _run_optional_recall(
 
 async def auto_recall_archival_memory(
     *,
-    memory_policy: MemoryPolicy | None,
+    memory_policy: MemoryPolicy,
     user_id: str,
     message: str | None,
     agent_id: str | None = None,
     timeout_sec: float | None = None,
     label: str = "archival_recall",
 ) -> list[ArchivalRecallMatch] | None:
-    if not memory_policy or not memory_policy.archival_auto_recall:
-        return None
-
     if not message or not message.strip():
         return None
 
@@ -104,7 +105,7 @@ async def auto_recall_archival_memory(
 
 async def auto_recall_conversations(
     *,
-    memory_policy: MemoryPolicy | None,
+    memory_policy: MemoryPolicy,
     user_id: str,
     agent_id: str,
     query: str,
@@ -112,9 +113,6 @@ async def auto_recall_conversations(
     timeout_sec: float | None = None,
     label: str = "conversation_recall",
 ) -> list[ConversationRecallMatch] | None:
-    if not memory_policy or not memory_policy.conversation_auto_recall:
-        return None
-
     if not query.strip():
         return None
 

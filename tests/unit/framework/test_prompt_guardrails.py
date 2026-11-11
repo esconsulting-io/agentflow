@@ -17,6 +17,7 @@ from framework.guardrails.constants import (
     GUARDRAIL_CLEAR_STATE,
     PII_GUARDRAIL_ID,
     ROOST_OPEN_SAFETY_GUARDRAIL_ID,
+    GuardrailEvaluationStatus,
 )
 from framework.guardrails.execution import GuardrailExecutionPlan, GuardrailRuntime
 from framework.guardrails.types import GuardrailRuntimeSettings
@@ -854,7 +855,7 @@ async def test_run_prompt_guardrails_transitions_pending_block_to_applied(monkey
     monkeypatch.setattr(
         prompt_guardrails,
         "apply_prompt_guardrail_block",
-        AsyncMock(return_value=prompt_guardrails.PromptGuardrailBlockOutcome.APPLIED),
+        AsyncMock(return_value=GuardrailEvaluationStatus.BLOCKED),
     )
     monkeypatch.setattr(prompt_guardrails, "_initialize_prompt_guardrail_block_metadata", initialize_metadata)
     monkeypatch.setattr(prompt_guardrails, "_finalize_prompt_guardrail_block_metadata", finalize_metadata)
@@ -867,7 +868,7 @@ async def test_run_prompt_guardrails_transitions_pending_block_to_applied(monkey
     )
 
     assert initialize_metadata.await_args.args[1]["status"] == "block_pending"
-    assert finalize_metadata.await_args.kwargs["outcome"] is prompt_guardrails.PromptGuardrailBlockOutcome.APPLIED
+    assert finalize_metadata.await_args.kwargs["outcome"] is GuardrailEvaluationStatus.BLOCKED
     assert finalize_metadata.await_args.kwargs["payload"]["status"] == "blocked"
     assert metric.call_args_list == [
         call("prompt_guardrails.block_apply", tags=["status:block_pending"]),
@@ -1144,7 +1145,7 @@ async def test_apply_block_cancels_all_target_calls_as_blocked(monkeypatch) -> N
     job = replace(_job(), variant_targets=(("call_2", 3),))
     outcome = await prompt_guardrails.apply_prompt_guardrail_block(job, _verdict(), REPLACEMENT_MESSAGE)
 
-    assert outcome is prompt_guardrails.PromptGuardrailBlockOutcome.APPLIED
+    assert outcome is GuardrailEvaluationStatus.BLOCKED
     assert cancel.await_args_list == [
         call(
             "call_1",
@@ -1174,7 +1175,7 @@ async def test_apply_block_skips_when_newer_visible_user_turn_exists(monkeypatch
         REPLACEMENT_MESSAGE,
     )
 
-    assert outcome is prompt_guardrails.PromptGuardrailBlockOutcome.SUPERSEDED
+    assert outcome is GuardrailEvaluationStatus.SUPERSEDED
     cancel.assert_not_awaited()
 
 
@@ -1194,7 +1195,7 @@ async def test_apply_block_retries_after_multiple_bounded_settlement_timeouts(mo
 
     outcome = await prompt_guardrails.apply_prompt_guardrail_block(_job(), _verdict(), REPLACEMENT_MESSAGE)
 
-    assert outcome is prompt_guardrails.PromptGuardrailBlockOutcome.APPLIED
+    assert outcome is GuardrailEvaluationStatus.BLOCKED
     assert wait_for_inactive.await_count == 3
     assert prompt_guardrails.cancel_call.await_count == 3
     assert latest.await_count == 4
@@ -1216,7 +1217,7 @@ async def test_apply_block_stops_when_newer_turn_arrives_during_settlement(monke
 
     outcome = await prompt_guardrails.apply_prompt_guardrail_block(_job(), _verdict(), REPLACEMENT_MESSAGE)
 
-    assert outcome is prompt_guardrails.PromptGuardrailBlockOutcome.SUPERSEDED
+    assert outcome is GuardrailEvaluationStatus.SUPERSEDED
     assert wait_for_inactive.await_count == 1
     replace.assert_not_awaited()
 
@@ -1237,7 +1238,7 @@ async def test_apply_block_retries_unknown_cancellation_until_known_inactive(mon
 
     outcome = await prompt_guardrails.apply_prompt_guardrail_block(_job(), _verdict(), REPLACEMENT_MESSAGE)
 
-    assert outcome is prompt_guardrails.PromptGuardrailBlockOutcome.APPLIED
+    assert outcome is GuardrailEvaluationStatus.BLOCKED
     assert cancel.await_count == 2
     assert wait_for_inactive.await_count == 2
     touch.assert_awaited_once()
@@ -1256,7 +1257,7 @@ async def test_apply_block_can_replace_after_call_already_became_inactive(monkey
 
     outcome = await prompt_guardrails.apply_prompt_guardrail_block(_job(), _verdict(), REPLACEMENT_MESSAGE)
 
-    assert outcome is prompt_guardrails.PromptGuardrailBlockOutcome.APPLIED
+    assert outcome is GuardrailEvaluationStatus.BLOCKED
     assert wait_for_inactive.await_args.kwargs["timeout"] == prompt_guardrails._BLOCK_SETTLE_WAIT_SECONDS
     replace.assert_awaited_once()
 
@@ -1287,7 +1288,7 @@ async def test_apply_block_waits_for_every_variant_at_once(monkeypatch) -> None:
 
     outcome = await prompt_guardrails.apply_prompt_guardrail_block(job, _verdict(), REPLACEMENT_MESSAGE)
 
-    assert outcome is prompt_guardrails.PromptGuardrailBlockOutcome.APPLIED
+    assert outcome is GuardrailEvaluationStatus.BLOCKED
     assert prompt_guardrails.cancel_call.await_count == 3
     replace_part.assert_awaited_once()
 
@@ -1312,7 +1313,7 @@ async def test_apply_block_retries_while_any_variant_is_still_active(monkeypatch
 
     outcome = await prompt_guardrails.apply_prompt_guardrail_block(job, _verdict(), REPLACEMENT_MESSAGE)
 
-    assert outcome is prompt_guardrails.PromptGuardrailBlockOutcome.APPLIED
+    assert outcome is GuardrailEvaluationStatus.BLOCKED
     assert settlements == {"call_1": [], "call_1__v1": []}
     replace_part.assert_awaited_once()
 
@@ -1332,7 +1333,7 @@ async def test_apply_block_does_not_replace_after_recovery_wins_claim(monkeypatc
 
     outcome = await prompt_guardrails.apply_prompt_guardrail_block(_job(), _verdict(), REPLACEMENT_MESSAGE)
 
-    assert outcome is prompt_guardrails.PromptGuardrailBlockOutcome.SUPERSEDED
+    assert outcome is GuardrailEvaluationStatus.SUPERSEDED
     prompt_guardrails.cancel_call.assert_not_awaited()
     replace.assert_not_awaited()
 
@@ -1348,7 +1349,7 @@ async def test_applied_block_never_falls_back_to_unowned_pending_metadata(monkey
 
     await prompt_guardrails._finalize_prompt_guardrail_block_metadata(
         "run-1",
-        outcome=prompt_guardrails.PromptGuardrailBlockOutcome.APPLIED,
+        outcome=GuardrailEvaluationStatus.BLOCKED,
         payload={"status": "blocked"},
     )
 
@@ -1405,7 +1406,7 @@ async def test_preclaim_failure_terminalizes_only_owned_pending_metadata(monkeyp
 
     await prompt_guardrails._finalize_prompt_guardrail_block_metadata(
         "run-1",
-        outcome=prompt_guardrails.PromptGuardrailBlockOutcome.TERMINAL_FAILURE,
+        outcome=GuardrailEvaluationStatus.BLOCKED_NOT_APPLIED,
         payload={"status": "blocked_not_applied"},
     )
 

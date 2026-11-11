@@ -796,27 +796,21 @@ def service_principal_context(
 
 
 def set_full_context(
+    *,
     bearer_token: str | None,
-    tenant_id: str,
-    user_id: str,
+    auth_principal: AuthenticatedPrincipal,
     agent_id: str | None = None,
     is_tenant_admin: bool = False,
-    *,
-    auth_principal: AuthenticatedPrincipal,
 ) -> None:
     """Bind a request root's identity and reset every request-scoped value.
 
-    ``tenant_id`` and ``user_id`` must match ``auth_principal``. ``is_tenant_admin`` says whether the principal may
-    read tenant-wide private knowledge bases.
+    The tenant and user come from ``auth_principal``. ``is_tenant_admin`` says whether the principal may read
+    tenant-wide private knowledge bases.
     """
-    validated_tenant_id = _validate_required_context_value(tenant_id, "tenant_id")
-    validated_user_id = _validate_required_context_value(user_id, "user_id")
+    validated_tenant_id = _validate_required_context_value(auth_principal.tenant_name, "auth_principal.tenant_name")
+    _validate_required_context_value(auth_principal.user_id, "auth_principal.user_id")
     validated_agent_id = _validate_optional_context_value(agent_id, "agent_id")
     validated_is_tenant_admin = _validate_context_bool(is_tenant_admin, "is_tenant_admin")
-    if auth_principal.tenant_name != validated_tenant_id:
-        raise ValueError("auth_principal.tenant_name must match tenant_id")
-    if auth_principal.user_id != validated_user_id:
-        raise ValueError("auth_principal.user_id must match user_id")
 
     set_bearer_token(bearer_token)
     set_auth_principal(auth_principal)

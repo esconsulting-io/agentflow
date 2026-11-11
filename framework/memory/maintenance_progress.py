@@ -115,7 +115,7 @@ def _no_progress_params(*, outcome: str, advanced: bool) -> dict[str, Any]:
     }
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class MaintenanceClaim:
     conversation_id: str
     operation: Operation
@@ -330,13 +330,13 @@ async def claim_maintenance(
             row = result.mappings().one_or_none()
             if row is not None:
                 claim = MaintenanceClaim(
-                    conversation_id,
-                    operation,
-                    token,
-                    row["structural_version"],
-                    row["completed_seq"],
-                    row["claimed_through_seq"],
-                    user_id,
+                    conversation_id=conversation_id,
+                    operation=operation,
+                    token=token,
+                    structural_version=row["structural_version"],
+                    after_seq=row["completed_seq"],
+                    through_seq=row["claimed_through_seq"],
+                    user_id=user_id,
                     scope_partition_key=row["claim_scope_partition_key"],
                 )
             await session.commit()
@@ -687,15 +687,15 @@ class ParkedClaim:
         if self.user_id is None:
             raise ValueError("A parked claim without a conversation owner cannot be completed")
         return MaintenanceClaim(
-            self.conversation_id,
-            self.operation,
-            self.token,
-            self.structural_version,
-            self.completed_seq,
-            self.claimed_through_seq,
-            self.user_id,
-            self.review_digest,
-            self.scope_partition_key,
+            conversation_id=self.conversation_id,
+            operation=self.operation,
+            token=self.token,
+            structural_version=self.structural_version,
+            after_seq=self.completed_seq,
+            through_seq=self.claimed_through_seq,
+            user_id=self.user_id,
+            review_digest=self.review_digest,
+            scope_partition_key=self.scope_partition_key,
         )
 
 
@@ -1005,14 +1005,10 @@ async def reconcile_maintenance_claims(
     for claim in completable[:completion_limit]:
         if claim.application_outcome is None:
             raise RuntimeError("A complete_applied disposition requires a recorded application outcome")
-        try:
-            done = await finish_maintenance(
-                claim.to_claim(), completed_seq=claim.claimed_through_seq, outcome=claim.application_outcome
-            )
-        except ValueError:
-            # The row cannot form a completable claim (for example the
-            # conversation lost its owner). Report it instead of guessing.
-            done = False
+        # A conversation without an owner cannot form a completable claim; it is reported as rejected.
+        done = claim.user_id is not None and await finish_maintenance(
+            claim.to_claim(), completed_seq=claim.claimed_through_seq, outcome=claim.application_outcome
+        )
         if done:
             completed += 1
         else:

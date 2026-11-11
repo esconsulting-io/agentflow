@@ -131,8 +131,6 @@ def _entry_point(name: str, tenant_id: str, *, call_id: str) -> Iterator[_BoundE
         assert tool_runtime_payload["interactive_client"] is True
         set_full_context(
             bearer_token=None,
-            tenant_id=tenant_id,
-            user_id=_USER_ID,
             auth_principal=build_internal_proxy_principal(tenant_id=tenant_id, user_id=_USER_ID),
         )
         snapshot = ToolRuntimeSnapshot.from_payload(tool_runtime_payload)

@@ -10,8 +10,6 @@ IMAGE_MIME_TYPES = {
 }
 VISION_FILE_TYPES = frozenset(IMAGE_MIME_TYPES)
 
-DEFAULT_VISION_MODEL = "openai/gpt-5.4"
-
 # Size limits and thresholds
 MAX_IMAGE_SIZE = 20 * 1024 * 1024  # 20MB max for vision API
 MAX_IMAGE_DIMENSION = 16_384

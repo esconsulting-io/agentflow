@@ -104,6 +104,7 @@ from framework.execution.background_turn_priority import yield_to_foreground
 from framework.execution.delegation_events import DelegationParked, DelegationResumeState
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
+from framework.guardrails.constants import GuardrailEvaluationStatus
 from framework.guardrails.execution import (
     GuardrailEvaluation,
     GuardrailExecutionPlan,
@@ -4252,7 +4253,7 @@ class Agent(PromptMixin, Executable):
                 context.add_custom_metric(
                     "prompt_blocking_guardrails",
                     {
-                        "status": "failed_closed",
+                        "status": GuardrailEvaluationStatus.FAILED_CLOSED,
                         "guardrail_ids": [item.slug for item in prompt_blocking],
                     },
                 )
@@ -4266,7 +4267,9 @@ class Agent(PromptMixin, Executable):
             context.add_custom_metric(
                 "prompt_blocking_guardrails",
                 {
-                    "status": "blocked" if blocked is not None else "allowed",
+                    "status": GuardrailEvaluationStatus.BLOCKED
+                    if blocked is not None
+                    else GuardrailEvaluationStatus.ALLOWED,
                     "state": blocked.state if blocked is not None else allowed_state,
                     "guardrail_ids": [item.slug for item in prompt_blocking],
                     "triggered_guardrail_ids": [
@@ -6977,7 +6980,7 @@ class Agent(PromptMixin, Executable):
                     stage="response",
                     execution_mode="blocking",
                     started_at=started_at,
-                    status="failed_closed",
+                    status=GuardrailEvaluationStatus.FAILED_CLOSED,
                     attempt=attempt,
                     error_type=type(exc).__name__,
                     error_message=redact_text(str(exc), max_chars=512),
@@ -6991,7 +6994,7 @@ class Agent(PromptMixin, Executable):
             context.add_custom_metric(
                 "response_blocking_guardrails",
                 {
-                    "status": "failed_closed",
+                    "status": GuardrailEvaluationStatus.FAILED_CLOSED,
                     "guardrail_ids": [item.slug for item in guardrails],
                     "attempt": attempt,
                 },
@@ -7000,7 +7003,7 @@ class Agent(PromptMixin, Executable):
         context.add_custom_metric(
             "response_blocking_guardrails",
             {
-                "status": "allowed" if evaluation.passed else "blocked",
+                "status": GuardrailEvaluationStatus.ALLOWED if evaluation.passed else GuardrailEvaluationStatus.BLOCKED,
                 "state": evaluation.state,
                 "guardrail_ids": [item.slug for item in guardrails],
                 "triggered_guardrail_ids": list(evaluation.triggered_guardrail_ids),
@@ -7054,7 +7057,7 @@ class Agent(PromptMixin, Executable):
                     stage=stage,
                     execution_mode="background",
                     started_at=started,
-                    status="failed_open",
+                    status=GuardrailEvaluationStatus.FAILED_OPEN,
                     error_type=type(exc).__name__,
                     error_message=redact_text(str(exc), max_chars=512),
                 )

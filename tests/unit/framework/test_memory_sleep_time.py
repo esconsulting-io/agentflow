@@ -670,13 +670,13 @@ def _patch_sleep_time_runtime(
             reenrollment_flags.append(allow_fresh_owner_activity)
         progress = _last_creation_seq if operation == "memory" else wiki_progress
         return MaintenanceClaim(
-            conversation,
-            operation,
-            uuid4(),
-            0,
-            progress.get(conversation, -1),
-            999999,
-            _user,
+            conversation_id=conversation,
+            operation=operation,
+            token=uuid4(),
+            structural_version=0,
+            after_seq=progress.get(conversation, -1),
+            through_seq=999999,
+            user_id=_user,
             scope_partition_key=scope_partition_key,
         )
 
@@ -844,8 +844,8 @@ async def test_sleep_time_rebinds_canonical_actor_through_internal_proxy(monkeyp
         await captured[0]
 
     principal = bound_context["auth_principal"]
-    assert bound_context["user_id"] == actor.user_id
     assert principal.user_id == actor.user_id
+    assert principal.tenant_name == "tenant-1"
     assert principal.identity == actor
     assert principal.delegated_actor is not None
     assert principal.delegated_actor.identity == actor
@@ -1272,13 +1272,13 @@ async def test_disabled_memory_skips_creation_but_still_invokes_wiki_curation(mo
     async def claim_with_scope(conversation, user, operation, *, allow_fresh_owner_activity=False):
         assert isinstance(allow_fresh_owner_activity, bool)
         return MaintenanceClaim(
-            conversation,
-            operation,
-            uuid4(),
-            0,
-            -1,
-            999999,
-            user,
+            conversation_id=conversation,
+            operation=operation,
+            token=uuid4(),
+            structural_version=0,
+            after_seq=-1,
+            through_seq=999999,
+            user_id=user,
             scope_partition_key=partition,
         )
 

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from enum import StrEnum
+
 PII_GUARDRAIL_ID = "pii_detection"
 ADHERENCE_GUARDRAIL_ID = "adherence_detection"
 ROOST_OPEN_SAFETY_GUARDRAIL_ID = "roost_open_safety"
@@ -22,3 +24,24 @@ GUARDRAIL_CLEAR_STATE = 0
 GUARDRAIL_CAUTION_STATE = -1
 GUARDRAIL_BLOCK_STATE = 1
 GUARDRAIL_STATES = (GUARDRAIL_CLEAR_STATE, GUARDRAIL_CAUTION_STATE, GUARDRAIL_BLOCK_STATE)
+
+
+class GuardrailEvaluationStatus(StrEnum):
+    """``status`` of a guardrail evaluation record, persisted in ``conversation_runs.metadata.guardrails``.
+
+    ``allowed`` / ``caution`` / ``flagged`` / ``blocked`` are verdict outcomes; ``failed_open`` and ``failed_closed``
+    mean the evaluation could not complete (background runs continue, blocking runs refuse). A positive background
+    prompt verdict moves through ``block_pending`` → ``block_applying`` and ends ``blocked``, ``superseded`` (a newer
+    turn made it moot) or ``blocked_not_applied`` (the replacement could not be applied).
+    """
+
+    ALLOWED = "allowed"
+    CAUTION = "caution"
+    FLAGGED = "flagged"
+    BLOCKED = "blocked"
+    FAILED_OPEN = "failed_open"
+    FAILED_CLOSED = "failed_closed"
+    BLOCK_PENDING = "block_pending"
+    BLOCK_APPLYING = "block_applying"
+    SUPERSEDED = "superseded"
+    BLOCKED_NOT_APPLIED = "blocked_not_applied"

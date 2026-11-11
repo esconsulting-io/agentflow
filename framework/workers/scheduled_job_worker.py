@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 from enum import StrEnum
 import json
 import time
-from typing import Any
+from typing import Any, NamedTuple
 from uuid import uuid4
 
 from sqlalchemy import text
@@ -42,17 +42,33 @@ REPORTING_JOB_TYPES = frozenset({"usage_summary_daily"})
 
 
 class ScheduledJobLane(StrEnum):
-    """Which registered job types one poll may claim.
+    """Which job types one poll claims and reaps.
 
-    ``GENERAL`` claims every registered type except funder recovery, reporting included. ``FUNDER_RECOVERY`` claims
-    only the funder recovery types. ``REPORTING`` claims only the reporting types, one occurrence at a time; it
-    shares occurrence claims with ``GENERAL``, so the two never run the same occurrence twice.
+    ``GENERAL`` covers every type except funder recovery, reporting included. ``FUNDER_RECOVERY`` covers only the
+    funder recovery types. ``REPORTING`` covers only the reporting types, one occurrence at a time; it shares
+    occurrence claims with ``GENERAL``, so the two never run the same occurrence twice.
     """
 
     GENERAL = "general"
     FUNDER_RECOVERY = "funder_recovery"
     REPORTING = "reporting"
 
+
+class _LaneJobTypes(NamedTuple):
+    """A lane covers ``job_types`` when ``member`` is true, and every other type when it is false."""
+
+    job_types: frozenset[str]
+    member: bool
+
+    def covers(self, job_type: str) -> bool:
+        return (job_type in self.job_types) == self.member
+
+
+_LANE_JOB_TYPES: dict[ScheduledJobLane, _LaneJobTypes] = {
+    ScheduledJobLane.GENERAL: _LaneJobTypes(FUNDER_RECOVERY_JOB_TYPES, member=False),
+    ScheduledJobLane.FUNDER_RECOVERY: _LaneJobTypes(FUNDER_RECOVERY_JOB_TYPES, member=True),
+    ScheduledJobLane.REPORTING: _LaneJobTypes(REPORTING_JOB_TYPES, member=True),
+}
 
 _LANE_CLAIM_LIMITS: dict[ScheduledJobLane, int] = {
     ScheduledJobLane.GENERAL: CLAIM_LIMIT,
@@ -86,13 +102,8 @@ async def _claim_due_jobs(tenant_id: str, *, lane: ScheduledJobLane = ScheduledJ
     best-effort per occurrence: a handler failure records a failed execution
     for that occurrence, and the same fire time is never retried.
     """
-    if lane is ScheduledJobLane.REPORTING:
-        registered_job_types = sorted(_HANDLERS.keys() & REPORTING_JOB_TYPES)
-    else:
-        funder_recovery = lane is ScheduledJobLane.FUNDER_RECOVERY
-        registered_job_types = sorted(
-            name for name in _HANDLERS if (name in FUNDER_RECOVERY_JOB_TYPES) == funder_recovery
-        )
+    lane_job_types = _LANE_JOB_TYPES[lane]
+    registered_job_types = sorted(name for name in _HANDLERS if lane_job_types.covers(name))
     if not registered_job_types:
         return []
 
@@ -196,11 +207,11 @@ async def _claim_due_jobs(tenant_id: str, *, lane: ScheduledJobLane = ScheduledJ
 async def reap_stale_executions(
     tenant_id: str,
     *,
+    lane: ScheduledJobLane,
     stale_after_seconds: int = STALE_EXECUTION_AFTER_SECONDS,
     stale_queued_after_seconds: int = STALE_QUEUED_EXECUTION_AFTER_SECONDS,
-    job_types: frozenset[str] | None = None,
 ) -> int:
-    """Mark orphaned queued/running executions failed so crashes do not leave them forever-active."""
+    """Mark the lane's orphaned queued/running executions failed so crashes do not leave them forever-active."""
     if stale_after_seconds <= 0:
         raise ValueError("stale_after_seconds must be > 0")
     if stale_queued_after_seconds <= 0:
@@ -217,11 +228,10 @@ async def reap_stale_executions(
                     completed_at = now(),
                     error = :error
                 WHERE tenant_id = :tenant_id
-                  AND (
-                    CAST(:job_types AS text[]) IS NULL OR job_id IN (
-                        SELECT id FROM scheduled_jobs
-                        WHERE tenant_id = :tenant_id AND job_type = ANY(CAST(:job_types AS text[]))
-                    )
+                  AND job_id IN (
+                    SELECT id FROM scheduled_jobs
+                    WHERE tenant_id = :tenant_id
+                      AND (job_type = ANY(CAST(:lane_job_types AS text[]))) = :lane_job_types_member
                   )
                   AND (
                     (status = 'running' AND started_at < :running_cutoff)
@@ -231,7 +241,8 @@ async def reap_stale_executions(
             ),
             {
                 "tenant_id": tenant_id,
-                "job_types": sorted(job_types) if job_types is not None else None,
+                "lane_job_types": sorted(_LANE_JOB_TYPES[lane].job_types),
+                "lane_job_types_member": _LANE_JOB_TYPES[lane].member,
                 "running_cutoff": running_cutoff,
                 "queued_cutoff": queued_cutoff,
                 "error": (
@@ -348,9 +359,7 @@ async def poll_tenant(tenant_id: str, *, lane: ScheduledJobLane = ScheduledJobLa
     async with tenant_context(tenant_id):
         await _warn_catalog_drift(tenant_id)
 
-        reaped = await reap_stale_executions(
-            tenant_id, job_types=REPORTING_JOB_TYPES if lane is ScheduledJobLane.REPORTING else None
-        )
+        reaped = await reap_stale_executions(tenant_id, lane=lane)
         if reaped:
             logger.warning(
                 f"Reaped {reaped} stale scheduled job execution(s) for tenant {tenant_id}",

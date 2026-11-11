@@ -10,6 +10,7 @@ from uuid import UUID, uuid4
 
 from sqlalchemy import text
 
+from framework.conversation_topics import SCHEDULED_JOB_TYPE
 from framework.conversation_topics.models import (
     Classification,
     Topic,
@@ -26,7 +27,6 @@ from framework.utils.async_tasks import await_cancellation_safe
 from framework.utils.background_retry import BACKOFF_SECONDS_SQL, retry_parameters
 from framework.utils.scheduled_job_time import calculate_next_run
 
-JOB_TYPE = "conversation_topics"
 logger = get_logger()
 TOPIC_COLORS = ("#4285F4", "#8E24AA", "#0A8043", "#EF6C00", "#AD1557", "#009688")
 SCHEDULE = "*/5 * * * *"
@@ -119,7 +119,7 @@ async def save_settings(value: TopicSettings, tenant_id: str) -> None:
         """),
             {
                 "tenant": tenant_id,
-                "job": JOB_TYPE,
+                "job": SCHEDULED_JOB_TYPE,
                 "schedule": schedule,
                 "next": calculate_next_run(schedule, "UTC"),
                 "enabled": value.enabled,
@@ -218,7 +218,7 @@ async def end_run(claim: RunClaim, result: dict[str, int], error: str | None = N
                 text("""UPDATE scheduled_jobs
                 SET next_run_at=least(next_run_at, now() + interval '1 minute'), updated_at=now()
                 WHERE job_type=:job AND active"""),
-                {"job": JOB_TYPE},
+                {"job": SCHEDULED_JOB_TYPE},
             )
         await session.commit()
 

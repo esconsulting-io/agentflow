@@ -887,15 +887,12 @@ async def test_auto_recall_shares_scope_and_record_shape_with_the_tool(tenant: T
             query="Acme renewal pricing",
             exclude_conversation_id=own,
         )
-        disabled = await auto_recall_conversations(
-            memory_policy=MemoryPolicy(), user_id=user, agent_id=tenant.agent, query="Acme renewal pricing"
-        )
     assert excerpt is not None
     assert re.findall(r'\[Conversation\] id="([^"]+)"', excerpt) == [own]
     assert "The final approver is Mira." not in excerpt
     page = _result(await _run(read_conversation, {"target_conversation_id": own}, tenant, user=user))
     assert "The final approver is Mira." in page and page.endswith("[end_of_conversation]")
-    assert excluded == [] and disabled is None
+    assert excluded == []
 
 
 async def test_current_search_bounds_one_large_merged_window(tenant: Tenant) -> None:

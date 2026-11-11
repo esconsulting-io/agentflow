@@ -173,7 +173,7 @@ async def test_poll_tenant_rejects_falsey_non_object_config(monkeypatch):
         started.append(exec_id)
         return True
 
-    async def _reap_stale_executions(_tenant_id, *, job_types):
+    async def _reap_stale_executions(_tenant_id, *, lane):
         return 0
 
     async def _claim_due_jobs(_tenant_id, *, lane):
@@ -226,7 +226,7 @@ async def test_poll_tenant_fails_non_json_handler_result(monkeypatch):
     async def _mark_execution_started(_exec_id):
         return True
 
-    async def _reap_stale_executions(_tenant_id, *, job_types):
+    async def _reap_stale_executions(_tenant_id, *, lane):
         return 0
 
     async def _claim_due_jobs(_tenant_id, *, lane):
@@ -278,7 +278,7 @@ async def test_poll_tenant_records_typed_timeout_result(monkeypatch):
     async def _mark_execution_started(_exec_id):
         return True
 
-    async def _reap_stale_executions(_tenant_id, *, job_types):
+    async def _reap_stale_executions(_tenant_id, *, lane):
         return 0
 
     async def _claim_due_jobs(_tenant_id, *, lane):
@@ -341,6 +341,7 @@ async def test_reap_stale_executions_marks_orphaned_running_rows_failed(monkeypa
 
     reaped = await scheduled_job_worker.reap_stale_executions(
         "tenant-a",
+        lane=scheduled_job_worker.ScheduledJobLane.GENERAL,
         stale_after_seconds=stale_after_seconds,
         stale_queued_after_seconds=stale_queued_after_seconds,
     )
@@ -419,7 +420,7 @@ async def test_poll_tenant_runs_handler_as_tenant_service_principal(monkeypatch)
     async def _mark_execution_started(_exec_id):
         return True
 
-    async def _reap_stale_executions(_tenant_id, *, job_types):
+    async def _reap_stale_executions(_tenant_id, *, lane):
         return 0
 
     async def _claim_due_jobs(_tenant_id, *, lane):

@@ -435,6 +435,27 @@ async def test_a_provider_failure_does_not_poison_another_type_with_the_same_id(
     assert 'type="ticket"' not in unavailable
 
 
+async def test_unavailable_tenant_mention_type_is_reported_unavailable_not_missing(seeded: Seeded) -> None:
+    """Fails when a context ref to an unavailable tenant-configured type reads to the model as a deleted entity."""
+    from framework.context.entity_resolvers import resolve_entities
+
+    async with tenant_context(seeded.tenant):
+        db = await get_database()
+        await db.set_db_mention_type_available("ticket", False)
+        set_full_context_fixture(bearer_token=None, tenant_id=seeded.tenant, user_id=_U1, agent_id=seeded.agent_x)
+        try:
+            resolution = await resolve_entities(
+                [{"ref_system": "dynamic", "ref_type": "ticket", "ref_id": "SUP-42"}],
+                db=db,
+            )
+        finally:
+            clear_context()
+            await db.set_db_mention_type_available("ticket", True)
+
+    assert resolution.entities == []
+    assert resolution.unavailable == [{"system": "dynamic", "type": "ticket", "id": "SUP-42", "reason": "unavailable"}]
+
+
 async def test_mention_catalog_outage_is_a_typed_provider_failure(seeded: Seeded) -> None:
     """A failure before resolver dispatch must retain the public typed error contract and hide SQL."""
     async with tenant_context(seeded.tenant):

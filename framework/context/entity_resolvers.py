@@ -2,8 +2,8 @@
 
 Each resolver handles one ``ref_system`` (for example ``"knowledge_base"`` or an extension's ``"crm"``) and
 returns entity context dicts for injection into the user turn via ``build_llm_input_with_context_tags``. A resolver
-returns ``build_unresolved_ref(ref)`` for a ref whose source failed, so the failure is not reported as a missing
-entity.
+returns ``build_unresolved_ref(ref, reason=...)`` for a ref it recognises but cannot load (its source failed, or
+the ref's type is unavailable in this workspace), so the ref is not reported as a missing entity.
 
 Usage:
     from framework.context.entity_resolvers import entity_resolver
@@ -20,7 +20,7 @@ from collections.abc import Callable, Coroutine, Sequence
 from dataclasses import dataclass
 import inspect
 import json
-from typing import Any
+from typing import Any, Literal
 
 from framework.logging.enhanced_logger import get_logger
 from framework.mentions.defaults import get_builtin_mention_definitions
@@ -32,17 +32,20 @@ MAX_CONTEXT_REFS = 25
 RESOLVER_TIMEOUT_SEC = 8.0
 
 ContextRefIdentity = tuple[str, str, str, str]
+UnresolvedContextRefReason = Literal["error", "unavailable"]
 
 
 @dataclass(frozen=True, slots=True)
 class UnresolvedContextRef:
-    """A resolver's claim that its source failed for the ref with this identity.
+    """A resolver's claim that it could not load the ref with this identity, and why.
 
-    Distinct from leaving the ref unclaimed, which reports the entity as not found: a provider error must never
-    read to the model as a deleted entity.
+    ``error``: the ref's source failed. ``unavailable``: the ref's type exists but is not available in this
+    workspace. Distinct from leaving the ref unclaimed, which reports the entity as not found: neither case may read
+    to the model as a deleted entity.
     """
 
     identity: ContextRefIdentity
+    reason: UnresolvedContextRefReason
 
 
 EntityResolverResult = Sequence[dict[str, Any] | UnresolvedContextRef]
@@ -112,9 +115,9 @@ def _context_ref_identity(ref: dict[str, Any]) -> ContextRefIdentity:
     )
 
 
-def build_unresolved_ref(ref: dict[str, Any]) -> UnresolvedContextRef:
-    """Build a resolver's claim that its source failed for exactly this ref."""
-    return UnresolvedContextRef(_context_ref_identity(ref))
+def build_unresolved_ref(ref: dict[str, Any], *, reason: UnresolvedContextRefReason) -> UnresolvedContextRef:
+    """Build a resolver's claim that it could not load exactly this ref, for ``reason``."""
+    return UnresolvedContextRef(_context_ref_identity(ref), reason)
 
 
 def _unavailable(ref: dict[str, Any], reason: str) -> dict[str, str]:
@@ -196,15 +199,16 @@ async def resolve_entities(refs: list[dict[str, Any]], *, db: Any) -> ContextRef
             )
             unavailable.extend(_unavailable(ref, "error") for ref in system_refs)
             continue
-        failed = {item.identity for item in result if isinstance(item, UnresolvedContextRef)}
+        failed = {item.identity: item.reason for item in result if isinstance(item, UnresolvedContextRef)}
         resolved = [item for item in result if not isinstance(item, UnresolvedContextRef)]
         entities.extend(resolved)
         # A resolver claims a ref by echoing its ref_id. Anything unclaimed no
         # longer exists or is not visible, which the model needs to be told.
         claimed = {entity.get("ref_id") for entity in resolved}
         for ref in system_refs:
-            if _context_ref_identity(ref) in failed:
-                unavailable.append(_unavailable(ref, "error"))
+            identity = _context_ref_identity(ref)
+            if identity in failed:
+                unavailable.append(_unavailable(ref, failed[identity]))
             elif ref["ref_id"] not in claimed:
                 unavailable.append(_unavailable(ref, "not_found"))
 

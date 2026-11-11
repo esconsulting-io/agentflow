@@ -6,18 +6,18 @@ from collections.abc import Sequence
 from typing import Any, Protocol
 
 from framework.database.base import ConversationRunData
-from framework.guardrails.constants import GUARDRAIL_BLOCK_STATE, GUARDRAIL_CLEAR_STATE
+from framework.guardrails.constants import GUARDRAIL_BLOCK_STATE, GUARDRAIL_CLEAR_STATE, GuardrailEvaluationStatus
 from framework.utils.datetime_utils import utc_now_naive
 
-_STATUS_PRIORITY = {
-    "caution": 1,
-    "flagged": 2,
-    "failed_open": 3,
-    "failed_closed": 4,
-    "blocked_not_applied": 5,
-    "block_pending": 6,
-    "block_applying": 7,
-    "blocked": 8,
+_STATUS_PRIORITY: dict[str, int] = {
+    GuardrailEvaluationStatus.CAUTION: 1,
+    GuardrailEvaluationStatus.FLAGGED: 2,
+    GuardrailEvaluationStatus.FAILED_OPEN: 3,
+    GuardrailEvaluationStatus.FAILED_CLOSED: 4,
+    GuardrailEvaluationStatus.BLOCKED_NOT_APPLIED: 5,
+    GuardrailEvaluationStatus.BLOCK_PENDING: 6,
+    GuardrailEvaluationStatus.BLOCK_APPLYING: 7,
+    GuardrailEvaluationStatus.BLOCKED: 8,
 }
 _REVIEWABLE_STATUSES = frozenset(_STATUS_PRIORITY)
 
@@ -57,7 +57,7 @@ class GuardrailVerdictFields(Protocol):
 
 def build_guardrail_evaluation_record(
     *,
-    status: str,
+    status: GuardrailEvaluationStatus,
     guardrail_ids: Sequence[str],
     latency_ms: int,
     verdict: GuardrailVerdictFields | None,
@@ -175,7 +175,7 @@ def guardrail_review_from_assistant_extra(extra_metadata: dict[str, Any] | None)
         return None
 
     review: dict[str, Any] = {
-        "status": "blocked",
+        "status": GuardrailEvaluationStatus.BLOCKED,
         "state": GUARDRAIL_BLOCK_STATE,
         "source": "assistant_replacement",
     }

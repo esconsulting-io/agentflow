@@ -106,8 +106,6 @@ def test_set_full_context_preserves_exact_values():
     )
     set_full_context(
         bearer_token="token123",
-        tenant_id="tenant-a",
-        user_id=principal.user_id,
         agent_id="agent-a",
         auth_principal=principal,
     )
@@ -134,8 +132,6 @@ def test_set_full_context_accepts_explicit_auth_principal():
 
     set_full_context(
         bearer_token=None,
-        tenant_id="tenant-a",
-        user_id=principal.user_id,
         auth_principal=principal,
     )
 
@@ -170,41 +166,6 @@ def test_build_internal_proxy_principal_rejects_bare_subject():
         build_internal_proxy_principal(tenant_id="tenant-a", user_id="auth0|user-a")
 
 
-def test_set_full_context_rejects_explicit_auth_principal_tenant_drift():
-    principal = _auth_principal(
-        principal_type="machine",
-        subject="client-a@clients",
-        client_id="client-a",
-        user_id="user-a",
-        tenant_id="other-tenant",
-    )
-
-    with pytest.raises(ValueError, match="auth_principal\\.tenant_name must match tenant_id"):
-        set_full_context(
-            bearer_token=None,
-            tenant_id="tenant-a",
-            user_id=principal.user_id,
-            auth_principal=principal,
-        )
-
-
-def test_set_full_context_rejects_explicit_auth_principal_user_drift():
-    principal = _auth_principal(
-        principal_type="user",
-        subject=canonical_test_user_id("auth0|user-b"),
-        user_id="user-b",
-        tenant_id="tenant-a",
-    )
-
-    with pytest.raises(ValueError, match="auth_principal\\.user_id must match user_id"):
-        set_full_context(
-            bearer_token=None,
-            tenant_id="tenant-a",
-            user_id="user-a",
-            auth_principal=principal,
-        )
-
-
 def test_set_auth_principal_round_trip_and_clear():
     principal = _auth_principal(
         principal_type="user",
@@ -235,8 +196,6 @@ def test_set_full_context_tracks_tenant_admin_flag():
     principal = _auth_principal(principal_type="user", subject="user-a", user_id="user-a")
     set_full_context(
         bearer_token=None,
-        tenant_id="tenant-a",
-        user_id=principal.user_id,
         is_tenant_admin=True,
         auth_principal=principal,
     )
@@ -252,8 +211,6 @@ def test_set_full_context_starts_a_fresh_request_scope():
     principal = _auth_principal(principal_type="user", subject="user-a", user_id="user-a")
     set_full_context(
         bearer_token=None,
-        tenant_id="tenant-a",
-        user_id=principal.user_id,
         auth_principal=principal,
     )
     set_agent_name("MainAgent")
@@ -265,8 +222,6 @@ def test_set_full_context_starts_a_fresh_request_scope():
 
     set_full_context(
         bearer_token=None,
-        tenant_id="tenant-a",
-        user_id=principal.user_id,
         auth_principal=principal,
     )
 
@@ -383,9 +338,7 @@ def test_client_capability_bind_respects_machine_principal():
     )
     set_full_context(
         bearer_token=None,
-        tenant_id="tenant-a",
         auth_principal=principal,
-        user_id=principal.user_id,
     )
 
     bind_client_capabilities_from_request_context(RuntimeContext())
@@ -402,8 +355,6 @@ def test_client_capability_bind_respects_internal_proxy_principal():
     ).user_id
     set_full_context(
         bearer_token=None,
-        tenant_id="tenant-a",
-        user_id=actor_user_id,
         auth_principal=build_internal_proxy_principal(
             tenant_id="tenant-a",
             user_id=actor_user_id,
@@ -529,28 +480,6 @@ def test_run_scoped_catalog_allowlists_require_exact_strings():
         set_skills([""])
     with pytest.raises(ValueError, match="artifact_ids\\[\\] must be a string"):
         set_artifacts([123])  # type: ignore[list-item]
-
-
-def test_set_full_context_requires_tenant_id():
-    principal = _auth_principal(principal_type="user", subject="user-a")
-    with pytest.raises(ValueError, match="tenant_id is required"):
-        set_full_context(
-            bearer_token="token123",
-            tenant_id=None,  # type: ignore[arg-type]
-            user_id=principal.user_id,
-            auth_principal=principal,
-        )
-
-
-def test_set_full_context_requires_user_id():
-    principal = _auth_principal(principal_type="user", subject="user-a")
-    with pytest.raises(ValueError, match="user_id is required"):
-        set_full_context(
-            bearer_token="token123",
-            tenant_id="tenant-a",
-            user_id=None,  # type: ignore[arg-type]
-            auth_principal=principal,
-        )
 
 
 def test_background_principals_carry_a_budget_context_without_awaiting():
