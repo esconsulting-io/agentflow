@@ -5,6 +5,7 @@ Constants are defined BEFORE imports to avoid circular dependencies.
 
 import math
 import os
+import re
 from typing import Annotated, Any
 from urllib.parse import urlsplit
 
@@ -17,6 +18,8 @@ from framework.logging.enhanced_logger import get_logger
 # Load .env before any module-level os.environ reads so required vars defined
 # in the .env file are visible to settings constants below.
 load_dotenv()
+
+_HOSTNAME_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+")
 
 # Set this as early as possible in the application lifecycle
 os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
@@ -762,6 +765,14 @@ class Settings(BaseSettings):
     MCP_OAUTH_ALLOWED_REDIRECT_ORIGINS: str = ""
     MCP_OAUTH_PUBLIC_CALLBACK_URL: str = ""
 
+    # Hosts that HTML canvases may load https:// images from (comma-separated
+    # lowercase hostnames, e.g. "assets.next.synclyus.net"). The canvas
+    # validator, the model-facing sandbox contract, and the renderer's CSP
+    # img-src (served by GET /api/v1/features) all read this one list. Never
+    # list a host that serves user- or third-party-controlled content: an image
+    # URL on such a host is a data exfiltration channel.
+    HTML_CANVAS_IMAGE_HOSTS: Annotated[tuple[str, ...], NoDecode] = ()
+
     # Detached chat runs keep executing after the browser's SSE connection
     # closes so the answer persists for reconnect via the recovery stream.
     # While detached (no SSE subscriber: neither the originating relay nor a
@@ -821,6 +832,21 @@ class Settings(BaseSettings):
             raise ValueError("AUTH0_ALGORITHMS value is invalid")
 
         raise ValueError("AUTH0_ALGORITHMS must be a list or string")
+
+    @field_validator("HTML_CANVAS_IMAGE_HOSTS", mode="before")
+    @classmethod
+    def _parse_html_canvas_image_hosts(cls, value: object) -> object:
+        if not isinstance(value, str):
+            return value
+        if not value:
+            return ()
+        hosts = tuple(value.split(","))
+        for host in hosts:
+            if not _HOSTNAME_RE.fullmatch(host):
+                raise ValueError(f"HTML_CANVAS_IMAGE_HOSTS entry {host!r} is not a lowercase DNS hostname")
+        if len(set(hosts)) != len(hosts):
+            raise ValueError("HTML_CANVAS_IMAGE_HOSTS lists a host more than once")
+        return hosts
 
     @field_validator("HISTORY_REPLAY_ENRICHMENT_TTL_USER_TURNS")
     @classmethod

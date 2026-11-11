@@ -32,17 +32,19 @@ from dataclasses import dataclass
 import math
 import re
 from typing import Any
-from urllib.parse import unquote_to_bytes, urlparse
+from urllib.parse import unquote_to_bytes, urlparse, urlsplit
 import xml.etree.ElementTree as ET
 
 import html5lib
 
+from config.settings import settings
 from framework.artifacts.html_charts import validate_html_chart_slots
 
 MAX_HTML_BYTES = 512 * 1024
 MAX_HTML_DEPTH = 128
 MAX_HTML_ATTRIBUTES = 256
 MAX_MOTION_DURATION_SECONDS = 600
+HTML_CANVAS_IMAGE_HOSTS: tuple[str, ...] = settings.HTML_CANVAS_IMAGE_HOSTS
 
 _HTML_NS = "http://www.w3.org/1999/xhtml"
 _SVG_NS = "http://www.w3.org/2000/svg"
@@ -128,9 +130,16 @@ _CSS_URL_FUNCTION_RE = re.compile(r"url\(", re.IGNORECASE)
 _CSS_IMPORT_RE = re.compile(r"@import\b", re.IGNORECASE)
 _CSS_IMAGE_SET_RE = re.compile(r"image-set", re.IGNORECASE)
 _CSS_SRC_FUNCTION_RE = re.compile(r"(?<![\w-])src\(", re.IGNORECASE)
+_URL_PARSER_DIFFERENTIAL_RE = re.compile(r"[\\\s\x00-\x1f\x7f]")
 
 _SAFE_DATA_URLS = ", ".join(_SAFE_DATA_PREFIXES)
 _INPUT_TYPES = " or ".join(f'type="{input_type}"' for input_type in _ALLOWED_INPUT_TYPES)
+_IMAGE_HOST_RULE = (
+    "<img> src, SVG <image> href, and CSS url() also accept https:// URLs on these image hosts, exactly as "
+    f"written and without a port: {', '.join(HTML_CANVAS_IMAGE_HOSTS)}. "
+    if HTML_CANVAS_IMAGE_HOSTS
+    else ""
+)
 HTML_SANDBOX_CONTRACT = (
     f"HTML must be one self-contained document of at most {MAX_HTML_BYTES // 1024}KB, nested at most "
     f"{MAX_HTML_DEPTH} elements deep, with at most {MAX_HTML_ATTRIBUTES} attributes per element, using only HTML, "
@@ -143,7 +152,8 @@ HTML_SANDBOX_CONTRACT = (
     f'are rel="stylesheet" to https://{_GOOGLE_FONTS_STYLESHEET_HOST} and rel="preconnect" to '
     f"{' or '.join(f'https://{host}' for host in sorted(_GOOGLE_FONTS_PRECONNECT_HOSTS))}. CSS in style blocks and "
     "attributes may not use @import, image-set(), or src(); its url() values accept only #fragment, blob:, or "
-    f"{_SAFE_DATA_URLS} URLs; style blocks may not contain '<'. Embedded SVG data URLs follow the same rules."
+    f"{_SAFE_DATA_URLS} URLs; style blocks may not contain '<'. {_IMAGE_HOST_RULE}"
+    "Embedded SVG data URLs follow the same rules."
 )
 HTML_CANVAS_CAPABILITIES = (
     "Interactive state comes only from native HTML and CSS: <details>, checkbox and radio <input> elements, "
@@ -342,7 +352,19 @@ def _validate_url_attr(tag_name: str, attr_name: str, value: str, *, svg_depth: 
         _validate_embedded_svg(value, svg_depth=svg_depth)
         return
 
+    if (tag_name, attr_name) in {("img", "src"), ("image", "href"), ("image", "xlink:href")} and _is_image_host_url(
+        value
+    ):
+        return
+
     raise HtmlValidationError(f"External or active URL is not supported in {attr_name}.")
+
+
+def _is_image_host_url(value: str) -> bool:
+    """Accept only ``https://<allowed host>/...`` written so every URL parser agrees on the host."""
+    if not value.startswith("https://") or _URL_PARSER_DIFFERENTIAL_RE.search(value):
+        return False
+    return urlsplit(value).netloc in HTML_CANVAS_IMAGE_HOSTS
 
 
 def _validate_svg_animation(element: ET.Element, target_tag: str, *, svg_depth: int) -> None:
@@ -458,6 +480,8 @@ def _validate_css(css: str, *, svg_depth: int) -> None:
             continue
         if lowered.startswith(_SAFE_DATA_PREFIXES):
             _validate_embedded_svg(url_value, svg_depth=svg_depth)
+            continue
+        if _is_image_host_url(url_value):
             continue
         raise HtmlValidationError("Remote, relative, or active CSS url() values are not supported.")
 

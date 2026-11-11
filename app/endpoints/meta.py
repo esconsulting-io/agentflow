@@ -14,6 +14,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from framework.artifacts.html_safety import HTML_CANVAS_IMAGE_HOSTS
 from framework.execution.scoped_runtime import merge_runtime_effective_model_policy
 from framework.goals.feature_policy import is_goal_feature_enabled
 from framework.llm.helper_models import AgentFlowLLMHelper
@@ -58,7 +59,10 @@ async def get_product_features(current_user: AuthenticatedPrincipal = Depends(ge
     return {
         "goals": {
             "enabled": is_goal_feature_enabled(current_user.tenant_name),
-        }
+        },
+        "html_canvas": {
+            "image_hosts": list(HTML_CANVAS_IMAGE_HOSTS),
+        },
     }
 
 
