@@ -129,16 +129,20 @@ async def test_scope_key_agrees_with_render_guard(monkeypatch):
     assert reg.scope_key is not None
 
     set_tools([])
-    assert reg.scope_key() == "get_sub_agent_progress:disabled|message_sub_agent:disabled|stop_sub_agent:disabled"
+    assert (
+        reg.scope_key() == "get_sub_agent_progress:unavailable|message_sub_agent:unavailable|stop_sub_agent:unavailable"
+    )
     with pytest.raises(SkipPromptBlockCache):
         await background_delegation_mod.render()
 
     set_tools(["get_sub_agent_progress"])
-    assert reg.scope_key() == "get_sub_agent_progress:enabled|message_sub_agent:disabled|stop_sub_agent:disabled"
+    assert (
+        reg.scope_key() == "get_sub_agent_progress:available|message_sub_agent:unavailable|stop_sub_agent:unavailable"
+    )
     assert "blocking by default" in await background_delegation_mod.render()
 
     set_tools(["get_sub_agent_progress", "message_sub_agent", "stop_sub_agent"])
-    assert reg.scope_key() == "get_sub_agent_progress:enabled|message_sub_agent:enabled|stop_sub_agent:enabled"
+    assert reg.scope_key() == "get_sub_agent_progress:available|message_sub_agent:available|stop_sub_agent:available"
     assert "blocking by default" in await background_delegation_mod.render()
 
 
@@ -172,7 +176,9 @@ async def test_warm_enabled_cache_does_not_leak_when_tool_is_disabled(monkeypatc
     # all-enabled-scoped entry; the disabled request computes a distinct key and
     # writes nothing (SkipPromptBlockCache), so no disabled-scoped entry exists.
     cached_scope_keys = [key.scope_key for key in registry._cache]
-    assert cached_scope_keys == ["get_sub_agent_progress:enabled|message_sub_agent:enabled|stop_sub_agent:enabled"]
+    assert cached_scope_keys == [
+        "get_sub_agent_progress:available|message_sub_agent:available|stop_sub_agent:available"
+    ]
 
 
 async def test_omitted_when_background_tool_is_not_assigned_to_agent(monkeypatch):

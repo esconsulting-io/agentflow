@@ -18,7 +18,7 @@ from framework.context.tool_context import (
     is_goal_mode_active,
 )
 from framework.prompts.block_registry import SkipPromptBlockCache, prompt_block
-from framework.prompts.catalog_block import make_scope_key, make_tool_scope_key, render_catalog_block, tools_enabled
+from framework.prompts.catalog_block import make_scope_key, make_tool_scope_key, render_catalog_block, tools_available
 from framework.prompts.resource_catalogs import render_skill_catalog
 from framework.skills import filter_skills_for_runtime
 from framework.skills.runtime import list_runtime_skills
@@ -50,7 +50,7 @@ def _skills_scope_key() -> str:
     supports_evaluation=True,
 )
 async def render() -> str:
-    if not tools_enabled("load_skill"):
+    if not tools_available("load_skill"):
         raise SkipPromptBlockCache("", reason="load_skill unavailable")
 
     async def _list_available_skills(*, db, agent_id, scope):

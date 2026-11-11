@@ -8,7 +8,7 @@ from framework.context.tool_context import clear_context, set_knowledge_bases, s
 from framework.evals.context import eval_environment_prompt_catalog_scope
 from framework.knowledge_bases import KnowledgeBase
 from framework.prompts.block_registry import PromptBlockEmpty, wrap_prompt_block
-from framework.prompts.catalog_block import tools_enabled
+from framework.prompts.catalog_block import tools_available
 from framework.prompts.resource_catalogs import render_knowledge_base_catalog
 from prompts.dynamic.available_knowledge_bases.PROMPT import (
     _DOC_ACCESS_TOOLS,
@@ -79,13 +79,13 @@ def test_doc_access_lines_omitted_when_tools_not_bound() -> None:
 
 
 def test_doc_access_gate_reads_bound_tool_contextvar(_clean_context) -> None:
-    assert tools_enabled(*_DOC_ACCESS_TOOLS) is True  # unbound catalog
+    assert tools_available(*_DOC_ACCESS_TOOLS) is True  # unbound catalog
     set_tools(["retrieval", "read_kb_document"])
-    assert tools_enabled(*_DOC_ACCESS_TOOLS) is True
+    assert tools_available(*_DOC_ACCESS_TOOLS) is True
     set_tools(["retrieval"])
-    assert tools_enabled(*_DOC_ACCESS_TOOLS) is False
+    assert tools_available(*_DOC_ACCESS_TOOLS) is False
     set_tools([])
-    assert tools_enabled(*_DOC_ACCESS_TOOLS) is False
+    assert tools_available(*_DOC_ACCESS_TOOLS) is False
 
 
 def test_scope_key_separates_doc_access_states(_clean_context) -> None:
@@ -94,8 +94,8 @@ def test_scope_key_separates_doc_access_states(_clean_context) -> None:
     set_tools(["retrieval"])
     disabled_key = _knowledge_base_scope_key()
 
-    assert "|retrieval,read_kb_document:enabled|" in enabled_key
-    assert "|retrieval,read_kb_document:disabled|" in disabled_key
+    assert "|retrieval,read_kb_document:available|" in enabled_key
+    assert "|retrieval,read_kb_document:unavailable|" in disabled_key
     assert enabled_key.endswith("|eval-environment:live")
     assert disabled_key.endswith("|eval-environment:live")
     assert enabled_key != disabled_key

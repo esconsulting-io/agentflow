@@ -52,10 +52,7 @@ TURN_INPUT_KIND_PARTS = "parts"
 
 
 def _safe_str(value: Any) -> str:
-    try:
-        return "" if value is None else str(value)
-    except (ValueError, TypeError, RuntimeError):
-        return ""
+    return "" if value is None else str(value)
 
 
 def build_turn_input_artifact(content: str | list[dict[str, Any]]) -> dict[str, Any]:
@@ -324,7 +321,7 @@ def _group_kb_results(
     for r in results:
         if not isinstance(r, dict):
             continue
-        kb_id = _safe_str(r.get("kb_id") or r.get("kb_uuid") or "")
+        kb_id = _safe_str(r.get("kb_id") or "")
         kb_name = _safe_str(r.get("kb_name") or "Unknown")
         key = (kb_id, kb_name)
         if key not in per_kb:

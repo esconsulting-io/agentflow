@@ -204,7 +204,7 @@ the prompt:
 1. `_load_default_blocks()` pulls the agent's default block set via
    `get_agent_blocks(agent_name)` (resolves agent-specific blocks
    declared in each block's frontmatter).
-2. `set_enabled_blocks(ids)` — caller-supplied override (e.g. a
+2. `set_selected_blocks(ids)` — caller-supplied override (e.g. a
    tenant prompt configuration). The explicit list is authoritative,
    including its order.
 3. `set_block_contents(...)` — per-block content overrides.

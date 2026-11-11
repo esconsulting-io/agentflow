@@ -13,7 +13,8 @@ import pytest
 
 from framework.models.enums import ExecutionType
 import framework.prompts  # noqa: F401 - trigger prompt block discovery
-from framework.prompts.runtime_blocks import configured_dynamic_block_names, get_default_dynamic_block_ids
+from framework.prompts.catalog import build_prompt_block_catalog, default_prompt_block_ids
+from framework.prompts.runtime_blocks import configured_dynamic_block_names
 
 pytestmark = pytest.mark.unit
 
@@ -24,21 +25,13 @@ _USER_CONTEXT_BLOCKS = ("company_context",)
 _USER_SUB_AGENT_NAME = "CustomUserSubAgent"
 
 
-def _default_names(agent_name: str) -> set[str]:
-    return set(get_default_dynamic_block_ids(agent_name))
+def _default_names(agent_name: str, role: ExecutionType) -> set[str]:
+    catalog = build_prompt_block_catalog(agent_name=agent_name, role=role)
+    return set(default_prompt_block_ids(catalog, agent_name=agent_name))
 
 
 def test_main_agent_defaults_include_user_context_blocks() -> None:
-    names = _default_names("MainAgent")
-    for block_name in _USER_CONTEXT_BLOCKS:
-        assert block_name in names
-    assert "about_user" not in names
-
-
-def test_user_created_agent_defaults_include_user_context_blocks() -> None:
-    """A user-created sub-agent chosen as the chat root needs the user-context
-    blocks with zero configuration; defaults cover every configurable block."""
-    names = _default_names(_USER_SUB_AGENT_NAME)
+    names = _default_names("MainAgent", ExecutionType.AGENT)
     for block_name in _USER_CONTEXT_BLOCKS:
         assert block_name in names
     assert "about_user" not in names
@@ -46,7 +39,7 @@ def test_user_created_agent_defaults_include_user_context_blocks() -> None:
 
 def test_system_worker_defaults_exclude_user_context_blocks() -> None:
     """Code worker sub-agents are not default-assigned the user-context set."""
-    names = _default_names("ResearchAgent")
+    names = _default_names("ResearchAgent", ExecutionType.SUB_AGENT)
     for block_name in _USER_CONTEXT_BLOCKS:
         assert block_name not in names
     assert "about_user" not in names

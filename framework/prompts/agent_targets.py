@@ -6,6 +6,7 @@ from collections.abc import Collection
 from typing import Any
 
 from framework.models.enums import ExecutionType
+from framework.prompts.configuration import validate_unique_string_list
 from framework.prompts.errors import PromptBlockContractError
 
 UNSUPPORTED_PROMPT_BLOCK_AGENT_ALIASES = frozenset({"all_agents", "all_sub_agents", "root_agent"})
@@ -103,27 +104,17 @@ def validate_prompt_block_agents(
     if not isinstance(agents, list):
         raise PromptBlockContractError("prompt block ``agents`` must be list[str] | None")
 
-    known = frozenset(known_agent_names) if known_agent_names is not None else None
-    validated: list[str] = []
-    seen: set[str] = set()
-    for index, agent_name in enumerate(agents):
-        if not isinstance(agent_name, str):
-            raise PromptBlockContractError(f"agent name at index {index} must be a string")
-        if not agent_name:
-            raise PromptBlockContractError(f"agent name at index {index} cannot be blank")
-        if agent_name != agent_name.strip():
-            raise PromptBlockContractError(f"agent name at index {index} cannot contain leading or trailing whitespace")
-        if agent_name in UNSUPPORTED_PROMPT_BLOCK_AGENT_ALIASES:
-            raise PromptBlockContractError(
-                f"prompt block agent alias {agent_name!r} is not supported; "
-                "list exact agent names or omit agents to target all agents"
-            )
-        if agent_name in seen:
-            raise PromptBlockContractError(f"duplicate agent name {agent_name!r}")
-        if known is not None and agent_name not in known:
-            raise PromptBlockContractError(f"unknown agent name {agent_name!r}")
-        seen.add(agent_name)
-        validated.append(agent_name)
+    validated = validate_unique_string_list(agents, list_label="prompt block agents", item_label="agent name")
+    aliases = [agent_name for agent_name in validated if agent_name in UNSUPPORTED_PROMPT_BLOCK_AGENT_ALIASES]
+    if aliases:
+        raise PromptBlockContractError(
+            f"prompt block agent alias {aliases[0]!r} is not supported; "
+            "list exact agent names or omit agents to target all agents"
+        )
+    if known_agent_names is not None:
+        unknown = [agent_name for agent_name in validated if agent_name not in known_agent_names]
+        if unknown:
+            raise PromptBlockContractError(f"unknown agent name {unknown[0]!r}")
     return validated
 
 
@@ -147,21 +138,10 @@ def validate_prompt_block_roles(
     if not isinstance(roles, list):
         raise PromptBlockContractError("prompt block ``roles`` must be list[str] | None")
 
-    validated: list[str] = []
-    seen: set[str] = set()
-    for index, role in enumerate(roles):
-        if not isinstance(role, str):
-            raise PromptBlockContractError(f"role at index {index} must be a string")
-        if not role:
-            raise PromptBlockContractError(f"role at index {index} cannot be blank")
-        if role != role.strip():
-            raise PromptBlockContractError(f"role at index {index} cannot contain leading or trailing whitespace")
-        if role not in PROMPT_BLOCK_ROLE_VALUES:
-            raise PromptBlockContractError(
-                f"unknown prompt block role {role!r}; expected one of: {sorted(PROMPT_BLOCK_ROLE_VALUES)}"
-            )
-        if role in seen:
-            raise PromptBlockContractError(f"duplicate role {role!r}")
-        seen.add(role)
-        validated.append(role)
+    validated = validate_unique_string_list(roles, list_label="prompt block roles", item_label="role")
+    unknown = [role for role in validated if role not in PROMPT_BLOCK_ROLE_VALUES]
+    if unknown:
+        raise PromptBlockContractError(
+            f"unknown prompt block role {unknown[0]!r}; expected one of: {sorted(PROMPT_BLOCK_ROLE_VALUES)}"
+        )
     return validated

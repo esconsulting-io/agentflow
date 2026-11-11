@@ -11,9 +11,9 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.block_registry import PromptBlockRegistration, PromptBlockRegistry, prompt_block_registry
-from framework.prompts.configuration import project_prompt_composition
+from framework.prompts.configuration import validate_prompt_block_ids
 from framework.prompts.errors import PromptBlockContractError
-from framework.prompts.metadata_overrides import prompt_block_registrations_with_overrides
+from framework.prompts.metadata_overrides import UNORDERED_PROMPT_BLOCK_ORDER, prompt_block_registrations_with_overrides
 from framework.prompts.scope_policy import can_manage_prompt_block
 from framework.prompts.user_templates import USER_PROMPT_TEMPLATE_INPUTS, validate_user_prompt_template
 
@@ -129,14 +129,12 @@ def prompt_block_lane(*, block_type: str, message: str, tags: list[str]) -> Prom
     return "user_turn_context"
 
 
-def _source_kind(*, block_type: str, body: str | None, registration: PromptBlockRegistration | None) -> str:
+def _source_kind(*, block_type: str, body: str | None) -> str:
     if block_type == "static":
         return "literal"
     if body is not None:
         return "template"
-    if block_type == "dynamic" or (registration is not None and registration.builder is not None):
-        return "managed_runtime"
-    return "literal"
+    return "managed_runtime"
 
 
 def prompt_block_catalog_item(
@@ -145,13 +143,12 @@ def prompt_block_catalog_item(
     row: Mapping[str, Any] | None,
     shared_block_enabled: Mapping[str, bool] | None = None,
 ) -> PromptBlockCatalogItem:
-    if registration is None and row is None:
-        raise ValueError("A prompt catalog item requires a registration or DB row")
     if registration is not None:
         name = registration.name
+    elif row is not None:
+        name = row["name"]
     else:
-        assert row is not None
-        name = str(row["name"])
+        raise ValueError("A prompt catalog item requires a registration or DB row")
 
     def row_value(key: str, default: Any) -> Any:
         return row[key] if row is not None and key in row else default
@@ -165,7 +162,7 @@ def prompt_block_catalog_item(
     tags = list(row_value("tags", list(registration.tags) if registration is not None else []))
     order = row_value("order", registration.order if registration is not None else None)
     ttl = row_value("ttl", registration.ttl if registration is not None else None)
-    enabled = bool(row_value("enabled", registration.enabled if registration is not None else True))
+    enabled = bool(row_value("enabled", True))
     owner_agent_id = row_value("owner_agent_id", None)
     # Agent-owned rows always store ``agents=[]`` (``ck_prompt_blocks_owner_agents_exclusive``);
     # only a shared row carries targeting.
@@ -177,14 +174,14 @@ def prompt_block_catalog_item(
     configurable = registration.configurable if registration is not None else True
     ownership = "agent" if owner_agent_id is not None else ("tenant" if row is not None else "framework")
     managed_runtime = block_type == "dynamic" and body is None
-    source_kind = _source_kind(block_type=block_type, body=body, registration=registration)
+    source_kind = _source_kind(block_type=block_type, body=body)
     used_names = validate_user_prompt_template(body) if source_kind == "template" and isinstance(body, str) else set()
     if owner_agent_id is None:
         has_shared_baseline = True
     elif shared_block_enabled is not None:
         has_shared_baseline = shared_block_enabled.get(name, False)
     else:
-        has_shared_baseline = registration is not None and registration.enabled
+        has_shared_baseline = registration is not None
     return PromptBlockCatalogItem(
         id=name,
         label=name.replace("_", " ").replace("-", " ").title(),
@@ -242,11 +239,7 @@ def build_prompt_block_catalog(
     registrations = prompt_block_registrations_with_overrides(
         agent_name=agent_name,
         role=role,
-        registrations=registry.list(
-            None if overrides else agent_name,
-            role=role,
-            renderable_only=True,
-        ),
+        registrations=registry.list(None if overrides else agent_name, role=role),
         overrides=overrides,
     )
     items = [
@@ -275,7 +268,7 @@ def build_prompt_block_catalog(
         items,
         key=lambda item: (
             _PROMPT_BLOCK_LANE_RANK[item.lane],
-            item.order if item.order is not None else 10_000,
+            item.order if item.order is not None else UNORDERED_PROMPT_BLOCK_ORDER,
             item.id,
         ),
     )
@@ -299,12 +292,7 @@ def build_agent_prompt_block_catalog(
         include_all_dynamic_overrides=False,
     )
     shared_block_enabled = {
-        registration.name: registration.enabled
-        for registration in prompt_block_registry.list(
-            agent_name,
-            role=role,
-            renderable_only=True,
-        )
+        registration.name: True for registration in prompt_block_registry.list(agent_name, role=role)
     }
     shared_block_enabled.update(
         {row["name"]: row["enabled"] for row in targeted_shared_rows if row["owner_agent_id"] is None}
@@ -352,19 +340,45 @@ def project_prompt_block_ids(
     items: list[PromptBlockCatalogItem],
     selected_block_ids: list[str],
 ) -> list[str]:
-    """Validate persisted selections and insert locked blocks at canonical anchors."""
-    return project_prompt_composition(
-        [
-            {
-                "id": item.id,
-                "slot_id": item.slot_id,
-                "locked": not item.capabilities.can_remove,
-                "enabled": item.enabled,
-            }
-            for item in items
-        ],
-        selected_block_ids,
-    )
+    """Validate a persisted selection and insert locked blocks at their canonical anchors.
+
+    Any stale, managed, disabled, or misordered selection raises ``PromptBlockContractError``.
+    """
+    selected = validate_prompt_block_ids(selected_block_ids, field_name="selected_block_ids")
+    by_id = {item.id: item for item in items}
+    if len(by_id) != len(items):
+        raise PromptBlockContractError("Prompt composition entries contain duplicate ids")
+    unavailable = [block_id for block_id in selected if block_id not in by_id]
+    if unavailable:
+        raise PromptBlockContractError(f"block_ids reference unavailable blocks: {unavailable}")
+    locked = [block_id for block_id in selected if not by_id[block_id].capabilities.can_remove]
+    if locked:
+        raise PromptBlockContractError(f"block_ids cannot include managed blocks: {locked}")
+    disabled = [block_id for block_id in selected if not by_id[block_id].enabled]
+    if disabled:
+        raise PromptBlockContractError(f"block_ids cannot include disabled blocks: {disabled}")
+    slot_rank: dict[str, int] = {}
+    for item in items:
+        if item.capabilities.can_remove and item.slot_id not in slot_rank:
+            slot_rank[item.slot_id] = len(slot_rank)
+    selected_slots = [by_id[block_id].slot_id for block_id in selected]
+    if selected_slots != sorted(selected_slots, key=slot_rank.__getitem__):
+        raise PromptBlockContractError("block_ids cannot reorder blocks across locked slots")
+    selected_by_slot: dict[str, list[str]] = {}
+    for block_id in selected:
+        selected_by_slot.setdefault(by_id[block_id].slot_id, []).append(block_id)
+    projected: list[str] = []
+    emitted_slots: set[str] = set()
+    for item in items:
+        if not item.enabled:
+            continue
+        if not item.capabilities.can_remove:
+            projected.append(item.id)
+            continue
+        if item.slot_id not in emitted_slots:
+            projected.extend(selected_by_slot.get(item.slot_id, []))
+            emitted_slots.add(item.slot_id)
+    return projected
 
 
 def default_prompt_block_ids(items: list[PromptBlockCatalogItem], *, agent_name: str) -> list[str]:
@@ -486,20 +500,6 @@ def prompt_block_snapshots(
     return snapshots
 
 
-def resolve_effective_prompt_block_ids(
-    items: list[PromptBlockCatalogItem],
-    selected_block_ids: list[str],
-) -> list[str]:
-    """Project a persisted composition exactly.
-
-    Any stale, managed, disabled, or misordered selection raises
-    ``PromptBlockContractError``.
-    """
-    if not isinstance(selected_block_ids, list):
-        raise PromptBlockContractError("block_ids must be a list")
-    return project_prompt_block_ids(items, selected_block_ids)
-
-
 __all__ = [
     "PromptBlockCapabilities",
     "PromptBlockCatalogItem",
@@ -513,7 +513,6 @@ __all__ = [
     "default_prompt_block_ids",
     "project_prompt_block_ids",
     "prompt_block_snapshots",
-    "resolve_effective_prompt_block_ids",
     "prompt_catalog_revision",
     "prompt_block_catalog_item",
     "prompt_block_lane",

@@ -456,7 +456,7 @@ def test_invalidate_block_cache_without_tenant_bumps_global_block_generation(mon
 
 
 @pytest.mark.asyncio
-async def test_distributed_cache_key_preserves_structured_fields(monkeypatch):
+async def test_distributed_cache_keys_preserve_structured_fields(monkeypatch):
     class _Redis:
         async def mget(self, keys: list[str]) -> list[object]:
             assert keys == [
@@ -480,7 +480,7 @@ async def test_distributed_cache_key_preserves_structured_fields(monkeypatch):
         scope_key="kb:scope",
     )
 
-    distributed = await PromptBlockRegistry._distributed_cache_key(key)
+    distributed = (await PromptBlockRegistry._distributed_cache_keys({"crm_context": key}))["crm_context"]
 
     assert distributed.tenant_id == "tenant:a"
     assert distributed.user_id == canonical_test_user_id("auth0|user:1")

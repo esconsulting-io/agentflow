@@ -55,12 +55,12 @@ class _StubBuilder:
     def __init__(self, agent_name: str, *, role: Any = None):
         self.agent_name = agent_name
         self.role = role
-        self.enabled_blocks: list[str] | None = None
+        self.selected_blocks: list[str] | None = None
         self.block_overrides: dict[str, str] = {}
         _StubBuilder.instances.append(self)
 
-    def set_enabled_blocks(self, blocks: list[str], *, load_missing_known_blocks: bool = False) -> None:
-        self.enabled_blocks = list(blocks)
+    def set_selected_blocks(self, blocks: list[str], *, load_missing_known_blocks: bool = False) -> None:
+        self.selected_blocks = list(blocks)
 
     def set_block_contents(self, overrides: dict[str, str]) -> None:
         self.block_overrides = dict(overrides)
@@ -72,7 +72,7 @@ class _StubBuilder:
         # Tag the rendered prompt with the call index so the test can tell
         # rebuilds apart from cache hits.
         return SimpleNamespace(
-            prompt=f"prompt#{len(_StubBuilder.instances)}::{self.agent_name}::{self.enabled_blocks}",
+            prompt=f"prompt#{len(_StubBuilder.instances)}::{self.agent_name}::{self.selected_blocks}",
         )
 
 
@@ -132,7 +132,7 @@ def test_empty_block_ids_is_authoritative():
 
     assert rendered is not None
     assert len(_StubBuilder.instances) == 1
-    assert _StubBuilder.instances[0].enabled_blocks == []
+    assert _StubBuilder.instances[0].selected_blocks == []
 
 
 def test_first_call_builds_and_caches():
@@ -249,7 +249,7 @@ def test_default_system_prompt_uses_static_content_override():
     (builder,) = _StubBuilder.instances
     assert rendered == "prompt#1::TestAgent::['soul', 'communication', 'constitution']"
     assert builder.agent_name == "TestAgent"
-    assert builder.enabled_blocks == ["soul", "communication", "constitution"]
+    assert builder.selected_blocks == ["soul", "communication", "constitution"]
     assert builder.block_overrides == {"communication": "Tenant communication override."}
 
 
@@ -266,7 +266,7 @@ def test_default_system_prompt_filters_disabled_static_override():
 
     (builder,) = _StubBuilder.instances
     assert rendered is not None
-    assert builder.enabled_blocks == ["soul", "constitution"]
+    assert builder.selected_blocks == ["soul", "constitution"]
     assert builder.block_overrides == {}
 
 

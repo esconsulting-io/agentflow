@@ -1,9 +1,8 @@
 """Async prompt-block catalog projection shared by API endpoints and services.
 
 The catalog for an agent is the set of prompt blocks that target it, projected
-with tenant DB overrides applied. Both the prompt-configuration endpoints and
-atomic sub-agent creation need this exact projection, so it lives here as the
-single source of truth rather than being reimplemented per call site.
+with tenant DB overrides applied. The prompt-configuration endpoints, agent lab,
+the new-agent template and sub-agent creation all read it through this module.
 """
 
 from __future__ import annotations

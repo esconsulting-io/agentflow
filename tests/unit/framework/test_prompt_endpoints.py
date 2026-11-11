@@ -120,7 +120,7 @@ def test_prompt_configuration_request_is_one_ordered_strict_contract() -> None:
 @pytest.mark.parametrize(
     ("updates", "message"),
     [
-        ({"prompt_block_ids": ["role", "role"]}, "duplicate prompt_block_ids value"),
+        ({"prompt_block_ids": ["role", "role"]}, "duplicate prompt_block_ids"),
         ({"block_ids": ["role"]}, "Extra inputs are not permitted"),
         ({"custom_instructions": "Legacy instructions"}, "Extra inputs are not permitted"),
         ({"expected_revision": True}, "valid integer"),

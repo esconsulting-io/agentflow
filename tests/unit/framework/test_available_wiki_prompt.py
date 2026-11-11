@@ -9,8 +9,9 @@ import pytest
 from framework.context.tool_context import clear_context, set_tools
 from framework.database.base import WikiDirectorySummaryData, WikiPageSummaryData
 from framework.evals.context import eval_environment_prompt_catalog_scope
+from framework.models.enums import ExecutionType
 from framework.prompts.block_registry import PromptBlockEmpty
-from framework.prompts.runtime_blocks import get_default_dynamic_block_ids
+from framework.prompts.catalog import build_prompt_block_catalog, default_prompt_block_ids
 from prompts.dynamic.available_wiki import PROMPT as available_wiki_prompt
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
@@ -52,7 +53,8 @@ async def test_available_wiki_raises_empty_without_user_context() -> None:
 
 
 async def test_available_wiki_is_default_dynamic_prompt_block() -> None:
-    assert "available_wiki" in get_default_dynamic_block_ids("MainAgent")
+    catalog = build_prompt_block_catalog(agent_name="MainAgent", role=ExecutionType.AGENT)
+    assert "available_wiki" in default_prompt_block_ids(catalog, agent_name="MainAgent")
 
 
 async def test_available_wiki_skips_cache_when_load_wiki_unavailable() -> None:
@@ -105,12 +107,12 @@ async def test_available_wiki_scope_key_agrees_with_render_guard() -> None:
     assert reg.scope_key is not None
 
     set_tools([])
-    assert reg.scope_key() == "load_wiki:disabled|eval-environment:live"
+    assert reg.scope_key() == "load_wiki:unavailable|eval-environment:live"
     with pytest.raises(available_wiki_prompt.SkipPromptBlockCache):
         await available_wiki_prompt.render()
 
     set_tools(["load_wiki"])
-    assert reg.scope_key() == "load_wiki:enabled|eval-environment:live"
+    assert reg.scope_key() == "load_wiki:available|eval-environment:live"
     with (
         patch.object(
             available_wiki_prompt,

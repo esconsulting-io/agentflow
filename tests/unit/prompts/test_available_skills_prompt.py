@@ -33,13 +33,13 @@ def _clean_context():
 
 
 def test_load_skill_gate_reads_bound_tool_contextvar() -> None:
-    assert available_skills_prompt._load_skill_scope_key() == "load_skill:enabled"  # unbound catalog
+    assert available_skills_prompt._load_skill_scope_key() == "load_skill:available"  # unbound catalog
     set_tools(["load_skill"])
-    assert available_skills_prompt._load_skill_scope_key() == "load_skill:enabled"
+    assert available_skills_prompt._load_skill_scope_key() == "load_skill:available"
     set_tools(["retrieval"])
-    assert available_skills_prompt._load_skill_scope_key() == "load_skill:disabled"
+    assert available_skills_prompt._load_skill_scope_key() == "load_skill:unavailable"
     set_tools([])
-    assert available_skills_prompt._load_skill_scope_key() == "load_skill:disabled"
+    assert available_skills_prompt._load_skill_scope_key() == "load_skill:unavailable"
 
 
 @pytest.mark.asyncio
@@ -252,9 +252,9 @@ def test_scope_key_separates_tool_availability_states() -> None:
     disabled_key = available_skills_prompt._skills_scope_key()
 
     assert enabled_key != filtered_key
-    assert "|load_skill:enabled|" in filtered_key
+    assert "|load_skill:available|" in filtered_key
     assert filtered_key.endswith("|goal=False|bound=unbound")
-    assert "|load_skill:disabled|" in disabled_key
+    assert "|load_skill:unavailable|" in disabled_key
     assert disabled_key.endswith("|goal=False|bound=unbound")
     assert enabled_key != disabled_key
 

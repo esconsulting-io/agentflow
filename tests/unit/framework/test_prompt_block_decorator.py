@@ -88,10 +88,10 @@ def test_role_targeted_prompt_block_requires_role():
 def test_decorator_rejects_empty_name():
     from framework.prompts.block_registry import prompt_block
 
-    with pytest.raises(ValueError, match="non-empty string"):
+    with pytest.raises(ValueError, match="cannot be empty"):
         prompt_block(name="")
 
-    with pytest.raises(ValueError, match="non-empty string"):
+    with pytest.raises(ValueError, match="cannot contain leading or trailing whitespace"):
         prompt_block(name="   ")
 
 

@@ -304,7 +304,7 @@ class PromptMixin:
         # lists above but remain valid explicit selections for this agent.
         allowed_static_block_ids.update(
             reg.name
-            for reg in prompt_block_registry.list(self.name, role=self.role, block_type="static", renderable_only=True)
+            for reg in prompt_block_registry.list(self.name, role=self.role, block_type="static")
             if not reg.default_enabled
         )
         unavailable_static_block_ids = [
@@ -338,7 +338,7 @@ class PromptMixin:
             # ``load_missing_known_blocks`` lets an explicit config pull in
             # registered blocks outside the default composition (e.g.
             # ``default_enabled: false`` blocks) after the allowed-set check.
-            builder.set_enabled_blocks(static_block_ids, load_missing_known_blocks=True)
+            builder.set_selected_blocks(static_block_ids, load_missing_known_blocks=True)
             if static_overrides:
                 builder.set_block_contents(static_overrides)
 
@@ -377,7 +377,7 @@ class PromptMixin:
             # ``build_prompt`` silently ignore the unknown IDs and drops a
             # tenant-created block from the default composition.
             builder.add_db_static_blocks(prompt_block_overrides or {})
-            builder.set_enabled_blocks(static_block_ids, load_missing_known_blocks=True)
+            builder.set_selected_blocks(static_block_ids, load_missing_known_blocks=True)
             builder.set_block_contents(static_overrides)
             return builder.build().prompt
         except (ValueError, TypeError, RuntimeError) as e:

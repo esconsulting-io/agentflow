@@ -190,7 +190,7 @@ def test_unknown_field_is_rejected(tmp_path: Path):
             "agents: [MainAgent]\ndescription: x\ncategory: context\norder: '10'",
             "``order`` frontmatter field must be an integer",
         ),
-        ("roles: sub_agent\ndescription: x\ncategory: context", "``roles`` frontmatter field must be a YAML list"),
+        ("roles: sub_agent\ndescription: x\ncategory: context", "``roles`` must be list[str] | None; got str"),
     ],
 )
 def test_malformed_static_frontmatter_is_rejected(tmp_path: Path, frontmatter: str, expected: str):
@@ -285,9 +285,9 @@ def test_skip_existing_keeps_first_registered_block(tmp_path: Path):
 
     result = discover_prompts(tmp_path, skip_existing=True)
 
-    assert result.count == 0
+    assert not result.static and not result.dynamic
     assert result.errors == {}
-    assert prompt_block_registry.render_block_sync("collision") == "<collision>\nFramework body.\n</collision>"
+    assert prompt_block_registry.get_block("collision").content == "Framework body."
 
 
 def test_skip_existing_only_skips_blocks_registered_before_this_root(tmp_path: Path):
@@ -330,7 +330,7 @@ def test_dynamic_prompt_must_register_folder_canonical_name(tmp_path: Path):
 
     result = discover_prompts(tmp_path)
 
-    assert result.count == 0
+    assert not result.static and not result.dynamic
     assert str(folder) in result.errors
     assert "must register exactly the folder's canonical name" in result.errors[str(folder)]
 
@@ -354,9 +354,6 @@ def test_skip_existing_restores_existing_block_when_dynamic_prompt_alias_collide
 
     result = discover_prompts(tmp_path, skip_existing=True)
 
-    assert result.count == 0
+    assert not result.static and not result.dynamic
     assert str(folder) in result.errors
-    assert (
-        prompt_block_registry.render_block_sync("framework_block")
-        == "<framework_block>\nFramework body.\n</framework_block>"
-    )
+    assert prompt_block_registry.get_block("framework_block").content == "Framework body."

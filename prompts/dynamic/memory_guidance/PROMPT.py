@@ -7,7 +7,7 @@ stored memories (``user_memory`` is omitted for them, so it cannot carry this).
 from __future__ import annotations
 
 from framework.prompts.block_registry import SkipPromptBlockCache, prompt_block
-from framework.prompts.catalog_block import make_tool_scope_key, tools_enabled
+from framework.prompts.catalog_block import make_tool_scope_key, tools_available
 
 MEMORY_GUIDANCE = """\
 - `Shorthand:` rows in your memory are the user's own definitions of their acronyms, nicknames, codenames, and \
@@ -33,6 +33,6 @@ memory_id adds a second memory beside the old one.
     description="How to decode, ask about, and remember the user's internal shorthand when memory tools are available.",
 )
 async def render() -> str:
-    if not tools_enabled("save_memory"):
+    if not tools_available("save_memory"):
         raise SkipPromptBlockCache("", reason="save_memory unavailable")
     return MEMORY_GUIDANCE

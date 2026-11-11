@@ -17,12 +17,12 @@ from framework.prompts.block_registry import (
     validate_prompt_tags,
     wrap_prompt_block,
 )
-from framework.prompts.catalog import build_prompt_block_catalog, resolve_effective_prompt_block_ids
+from framework.prompts.catalog import build_prompt_block_catalog, project_prompt_block_ids
 from framework.prompts.errors import PromptBlockContractError
 from framework.prompts.metadata_overrides import (
+    UNORDERED_PROMPT_BLOCK_ORDER,
     effective_prompt_block_override,
-    prompt_block_order,
-    prompt_block_registrations_with_overrides,
+    prompt_block_enabled,
     validate_prompt_block_overrides,
 )
 from framework.prompts.system_context import wrap_system_reminders, wrap_turn_context
@@ -30,20 +30,13 @@ from framework.prompts.system_context import wrap_system_reminders, wrap_turn_co
 logger = get_logger()
 
 # Runtime prompt blocks whose content varies within a conversation and therefore
-# belongs on the active user turn rather than in the cached system prefix.
-# Every key here is persisted into the durable turn input, so the live turn and
-# its later replay render the same bytes; a runtime block that could not be
-# persisted has no home here, because the next rebuild of that turn would drop
-# it. Every other runtime rider has been relocated to a cache-stable home. The
-# wiki listing renders in the cached system prefix (it is catalog state, not
-# per-turn context) and active goal state is deliberately absent: it used to
-# ride here as an ``active_goal`` block, which meant every goal-mode request
-# rebuilt a full goal snapshot into a trailing request-scoped system message
-# -- and the provider hoists that message into the cached prefix, so the prefix
-# changed whenever the goal did and no message-level cache read ever landed.
-# Goal state now reaches the model as persisted ``<goal_transition>``
-# conversation events written where the transition happens
-# (framework/goals/transition_events.py).
+# belongs on the active user turn rather than in the cached system prefix. Every
+# key here is persisted into the durable turn input, so the live turn and its
+# later replay render the same bytes; a runtime block that cannot be persisted
+# does not belong here, because the next rebuild of that turn would drop it.
+# Catalog state (such as the wiki listing) renders in the cached system prefix,
+# and goal state reaches the model as persisted ``<goal_transition>``
+# conversation events (framework/goals/transition_events.py).
 PERSISTED_RUNTIME_USER_CONTEXT_BLOCK_KEYS: tuple[str, ...] = ("page", "selection")
 
 # When a saved composition supplies the ordering, configured blocks sort by
@@ -77,7 +70,7 @@ class RuntimePromptBlockGroups:
         blocks: list[str],
         *,
         name_prefix: str,
-        order: int = UNCONFIGURED_PROMPT_BLOCK_ORDER_OFFSET + 10_000,
+        order: int = UNCONFIGURED_PROMPT_BLOCK_ORDER_OFFSET + UNORDERED_PROMPT_BLOCK_ORDER,
     ) -> None:
         self.user_reminder_blocks.extend((order, f"{name_prefix}:{index}", block) for index, block in enumerate(blocks))
 
@@ -96,13 +89,9 @@ def merge_prompt_block_groups(
     return merged
 
 
-def _validate_runtime_block_tags(value: Any) -> list[str]:
-    return validate_prompt_tags(value)
-
-
 def _validate_runtime_block_order(value: Any) -> int:
     if value is None:
-        return 10_000
+        return UNORDERED_PROMPT_BLOCK_ORDER
     if isinstance(value, bool) or not isinstance(value, int):
         raise PromptBlockContractError("prompt block order must be an integer")
     return value
@@ -185,7 +174,7 @@ def route_prompt_blocks(
 
         scope = _validate_runtime_block_scope(block.get("scope"))
         message = _validate_runtime_block_message(block.get("message"), scope=scope)
-        tags = _validate_runtime_block_tags(block.get("tags"))
+        tags = validate_prompt_tags(block.get("tags"))
         resolved_order = _resolve_prompt_block_order(name, block.get("order"), configured_order)
         entry = (resolved_order, name, wrapped)
         if message == "system":
@@ -222,12 +211,8 @@ def route_registered_prompt_blocks(
             )
         reg = registry.get_block(name)
         override = effective_prompt_block_override(agent_name, overrides.get(name))
-        if override and "enabled" in override:
-            enabled = override["enabled"]
-            if not isinstance(enabled, bool):
-                raise PromptBlockContractError("prompt block override enabled must be a boolean")
-            if not enabled:
-                continue
+        if not prompt_block_enabled(override):
+            continue
 
         tags = override.get("tags") if override else None
         if reg is not None:
@@ -238,7 +223,7 @@ def route_registered_prompt_blocks(
                 default_mode=reg.mode,
                 default_scope=reg.scope,
             )
-            resolved_tags = _validate_runtime_block_tags(tags) if tags is not None else reg.tags
+            resolved_tags = validate_prompt_tags(tags) if tags is not None else reg.tags
             order = override.get("order") if override and "order" in override else reg.order
         else:
             placement = resolve_prompt_block_placement(
@@ -247,7 +232,7 @@ def route_registered_prompt_blocks(
                 default_message="system",
                 default_scope="conversation",
             )
-            resolved_tags = _validate_runtime_block_tags(tags)
+            resolved_tags = validate_prompt_tags(tags)
             order = override.get("order") if override else None
 
         resolved_order = _resolve_prompt_block_order(name, order, configured_order)
@@ -260,45 +245,6 @@ def route_registered_prompt_blocks(
         else:
             groups.system_blocks.append(entry)
     return groups
-
-
-def get_configurable_dynamic_block_ids(
-    agent_name: str,
-    *,
-    prompt_block_overrides: Mapping[str, Mapping[str, Any]] | None = None,
-    registry: PromptBlockRegistry = prompt_block_registry,
-) -> list[str]:
-    """Return every configurable dynamic block currently valid for ``agent_name``."""
-    overrides = validate_prompt_block_overrides(prompt_block_overrides)
-    registrations = [
-        (reg, override)
-        for reg, override in prompt_block_registrations_with_overrides(
-            agent_name=agent_name,
-            registrations=registry.list(
-                None if overrides else agent_name,
-                block_type="dynamic",
-                renderable_only=True,
-            ),
-            overrides=overrides,
-        )
-        if reg.configurable
-    ]
-    registrations.sort(key=lambda item: (prompt_block_order(item[0], item[1]), item[0].name))
-    return [reg.name for reg, _override in registrations]
-
-
-def get_default_dynamic_block_ids(
-    agent_name: str,
-    *,
-    prompt_block_overrides: Mapping[str, Mapping[str, Any]] | None = None,
-    registry: PromptBlockRegistry = prompt_block_registry,
-) -> list[str]:
-    """Return the default configurable dynamic block selection for ``agent_name``."""
-    return get_configurable_dynamic_block_ids(
-        agent_name,
-        prompt_block_overrides=prompt_block_overrides,
-        registry=registry,
-    )
 
 
 def resolve_configured_prompt_composition(
@@ -325,7 +271,7 @@ def resolve_configured_prompt_composition(
         db_prompt_blocks=db_prompt_blocks,
         registry=registry,
     )
-    effective_block_ids = resolve_effective_prompt_block_ids(catalog, prompt_config["block_ids"])
+    effective_block_ids = project_prompt_block_ids(catalog, prompt_config["block_ids"])
     catalog_by_id = {item.id: item for item in catalog}
     dynamic_block_names = [
         block_id for block_id in effective_block_ids if catalog_by_id[block_id].block_type == "dynamic"
@@ -512,8 +458,8 @@ def build_user_turn_input_with_runtime_context(
     rather than a gap: anything rendered into the reminder lane is absent from
     this replay input, so the live request and its own rebuild render different
     bytes and the prompt-cache prefix breaks on the next request. Content that
-    must survive the rebuild belongs in a durable conversation event, which is
-    where the goal-mode guidance and the periodic goal re-anchor both went.
+    must survive the rebuild belongs in a durable conversation event (goal-mode
+    guidance and the periodic goal re-anchor are written that way).
     """
     return compose_user_content_with_runtime_context(
         content,
@@ -531,8 +477,6 @@ __all__ = [
     "compose_user_content_with_runtime_context",
     "configured_dynamic_block_names",
     "extract_persisted_runtime_user_context_blocks",
-    "get_configurable_dynamic_block_ids",
-    "get_default_dynamic_block_ids",
     "merge_prompt_block_groups",
     "prepend_to_user_content",
     "route_configured_registered_prompt_blocks",

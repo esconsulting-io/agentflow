@@ -58,10 +58,8 @@ def _create_transient_image_content(file_content: dict[str, Any], detail_level: 
 
 def _format_text_attachments(file_contents: list[dict[str, Any]], text: str) -> str:
     # Lazy: framework.prompts transitively imports this module (runtime_context -> slide_context -> analyzer).
-    from framework.prompts import format_file_attachments, format_single_file_attachment
+    from framework.prompts import format_file_attachments
 
-    if len(file_contents) == 1:
-        return format_single_file_attachment(file_contents[0], text)
     return format_file_attachments(file_contents, text)
 
 

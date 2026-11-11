@@ -17,7 +17,6 @@ from framework.prompts.catalog import (
     prompt_block_catalog_item,
     prompt_block_snapshots,
     prompt_catalog_revision,
-    resolve_effective_prompt_block_ids,
 )
 from framework.prompts.errors import PromptBlockContractError
 
@@ -42,9 +41,10 @@ def _item(
         scope=scope,
         tags=tags or [],
         configurable=configurable,
-        enabled=enabled,
     )
-    return prompt_block_catalog_item(registration=registration, row=None)
+    item = prompt_block_catalog_item(registration=registration, row=None)
+    # A tenant row is what turns a code-registered block off.
+    return item if enabled else item.model_copy(update={"enabled": False})
 
 
 def test_catalog_projects_configurable_ids_around_locked_anchors() -> None:
@@ -259,11 +259,11 @@ def test_catalog_projects_mixed_registered_and_db_only_blocks_in_one_order(
     ) == ["db_static", "registered_first", "locked_anchor", "db_dynamic", "registered_dynamic"]
 
 
-def test_resolve_effective_prompt_block_ids_raises_on_stale_selection() -> None:
+def test_project_prompt_block_ids_raises_on_stale_selection() -> None:
     catalog = assign_prompt_block_slots([_item("first", configurable=True), _item("locked", configurable=False)])
 
     with pytest.raises(PromptBlockContractError, match="unavailable"):
-        resolve_effective_prompt_block_ids(catalog, ["first", "deleted-block"])
+        project_prompt_block_ids(catalog, ["first", "deleted-block"])
 
 
 def test_catalog_items_carry_shared_baseline_for_registered_shared_and_shadowed_blocks() -> None:

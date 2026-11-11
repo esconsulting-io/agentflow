@@ -23,7 +23,7 @@ def selected_block_owner(principal: Any = None) -> dict[str, str] | None:
 def can_read_prompt_block(block: Mapping[str, Any], principal: Any = None) -> bool:
     owner = block.get("owner_scope")
     if owner is None:
-        return True  # Existing rows remain tenant-wide.
+        return True  # Rows without an owner scope are tenant-wide.
     try:
         ref = ScopeRef.model_validate(owner)
     except ValidationError:

@@ -8,12 +8,7 @@ from framework.models.enums import ExecutionType
 from framework.prompts import build_prompt, get_agent_blocks
 from framework.prompts.agent_blocks import get_agent_blocks_with_overrides
 from framework.prompts.block_registry import PromptBlockRegistration
-from framework.prompts.builder import (
-    PromptBuilder,
-    get_block_details,
-    list_prompt_blocks,
-)
-from framework.prompts.models import PromptResult
+from framework.prompts.builder import PromptBuilder
 from tests.utils.tool_defaults import code_tools_for_agent
 
 pytestmark = [pytest.mark.mock_only, pytest.mark.smoke, pytest.mark.unit]
@@ -50,7 +45,6 @@ class TestBuildPrompt:
         result = build_prompt(agent_name="MainAgent", role=ExecutionType.AGENT)
         assert "action_guidance" in result.blocks_used
         assert "<action_guidance>" in result.prompt
-        assert result.token_count > 0
 
     def test_ask_policy_renders_for_agents_with_ask_question(self):
         """The shared ask/proceed policy must reach every agent that can pause for user input."""
@@ -84,35 +78,14 @@ class TestBuildPrompt:
 
             assert "execution_protocol" in result.blocks_used
 
-    @pytest.mark.asyncio
-    async def test_async_build_skips_sync_token_estimation(self):
-        """Prompt builds inside request handlers must not run tokenization on the event loop."""
-        result = build_prompt(agent_name="MainAgent", role=ExecutionType.AGENT)
-
-        assert isinstance(result, PromptResult)
-        assert result.prompt
-        assert result.token_count is None
-
 
 class TestPromptBuilder:
     """Test the PromptBuilder class."""
 
-    def test_build_with_disabled_block(self):
-        """Disabled blocks are excluded from build output."""
-        builder = PromptBuilder("MainAgent", role=ExecutionType.AGENT)
-        if "role" in builder.blocks:
-            builder.blocks["role"].enabled = False
-        result = builder.build()
-        assert isinstance(result, PromptResult)
-        assert result.token_count > 0
-        assert "role" not in result.blocks_used
-
     def test_init_sorts_blocks_canonically_even_if_registry_returns_unsorted(self, monkeypatch):
-        # PromptBuilder's render order = ``self.blocks`` iteration order =
-        # the provider prompt-cache key. The builder used to rely on
-        # ``get_agent_blocks`` sorting upstream; that's a silent contract.
-        # Patch the helper to return reverse order and confirm the
-        # builder still lands in canonical order.
+        # PromptBuilder's render order (``self.blocks`` iteration order) is the
+        # provider prompt-cache key, so it must not depend on the order
+        # ``get_agent_blocks`` returns.
         from framework.prompts import agent_blocks
 
         real = agent_blocks.get_agent_blocks
@@ -124,105 +97,27 @@ class TestPromptBuilder:
         got = list(builder.blocks.keys())
         expected = real("MainAgent", role=ExecutionType.AGENT)
         assert got == expected, (
-            "_load_default_blocks must re-sort so caller order into "
-            "get_agent_blocks doesn't leak into the cache-bearing "
-            "self.blocks sequence"
+            "PromptBuilder must sort so get_agent_blocks order doesn't leak into the cache-bearing self.blocks sequence"
         )
 
-    def test_set_enabled_blocks_rejects_unknown_static_ids(self):
+    def test_set_selected_blocks_rejects_unknown_static_ids(self):
         builder = PromptBuilder("MainAgent", role=ExecutionType.AGENT)
 
         with pytest.raises(ValueError, match="Unknown static prompt block ids"):
-            builder.set_enabled_blocks(["role", "renamed_static_block"])
+            builder.set_selected_blocks(["role", "renamed_static_block"])
 
-    def test_set_enabled_blocks_preserves_explicit_caller_order(self):
+    def test_set_selected_blocks_preserves_explicit_caller_order(self):
         builder = PromptBuilder("MainAgent", role=ExecutionType.AGENT)
         selected = list(reversed(list(builder.blocks)[:3]))
 
-        builder.set_enabled_blocks(selected)
+        builder.set_selected_blocks(selected)
 
         assert list(builder.blocks) == selected
-        assert builder.build().blocks_used == selected
+        assert list(builder.build().blocks_used) == selected
 
 
-class TestPromptBlockCatalog:
-    """Prompt block listing and detail helpers."""
-
-    def test_get_block_details_returns_prompt_block_shape(self):
-        details = get_block_details("role", "MainAgent", role=ExecutionType.AGENT)
-
-        assert details is not None
-        assert details["block_type"] == "static"
-        assert "description" in details
-        assert len(details["description"]) > 0  # Descriptions are now populated
-
-    def test_list_prompt_blocks_without_agent_returns_agent_specific_blocks(self):
-        blocks = list_prompt_blocks()
-
-        assert any(block.id == "action_guidance" for block in blocks)
-
-    def test_list_prompt_blocks_honors_dynamic_metadata_overrides(self, monkeypatch):
-        from framework.prompts.builder import prompt_builder as prompt_builder_module
-
-        regs = [
-            PromptBlockRegistration(
-                name="role",
-                content="role",
-                agents=["TestAgent"],
-                configurable=True,
-                order=20,
-            ),
-            PromptBlockRegistration(
-                name="disabled_context",
-                agents=["TestAgent"],
-                builder=lambda: None,
-                configurable=True,
-                order=30,
-            ),
-            PromptBlockRegistration(
-                name="retargeted_context",
-                agents=["OtherAgent"],
-                builder=lambda: None,
-                configurable=True,
-                order=40,
-            ),
-        ]
-        monkeypatch.setattr(prompt_builder_module.prompt_block_registry, "list", lambda *_args, **_kwargs: regs)
-
-        blocks = list_prompt_blocks(
-            "TestAgent",
-            prompt_block_overrides={
-                "disabled_context": {"enabled": False},
-                "retargeted_context": {"agents": ["TestAgent"], "enabled": True, "order": 10},
-            },
-        )
-
-        assert [block.id for block in blocks] == ["retargeted_context", "role"]
-        assert blocks[0].agents == ["TestAgent"]
-        assert blocks[0].order == 10
-
-    def test_list_prompt_blocks_ignores_non_targeted_disabled_override(self, monkeypatch):
-        from framework.prompts.builder import prompt_builder as prompt_builder_module
-
-        regs = [
-            PromptBlockRegistration(
-                name="shared_context",
-                agents=["TestAgent"],
-                builder=lambda: None,
-                configurable=True,
-                order=20,
-            )
-        ]
-        monkeypatch.setattr(prompt_builder_module.prompt_block_registry, "list", lambda *_args, **_kwargs: regs)
-
-        blocks = list_prompt_blocks(
-            "TestAgent",
-            prompt_block_overrides={"shared_context": {"agents": ["OtherAgent"], "enabled": False, "order": 1}},
-        )
-
-        assert [block.id for block in blocks] == ["shared_context"]
-        assert blocks[0].agents == ["TestAgent"]
-        assert blocks[0].order == 20
+class TestAgentBlocks:
+    """Default static block selection with tenant overrides."""
 
     def test_agent_blocks_with_overrides_honors_static_targeting_and_order(self, monkeypatch):
         from framework.prompts import agent_blocks as agent_blocks_module
@@ -252,90 +147,3 @@ class TestPromptBlockCatalog:
         )
 
         assert blocks == ["retargeted_role"]
-
-    def test_get_block_details_honors_dynamic_metadata_overrides(self, monkeypatch):
-        from framework.prompts.builder import prompt_builder as prompt_builder_module
-
-        reg = PromptBlockRegistration(
-            name="retargeted_context",
-            agents=["OtherAgent"],
-            builder=lambda: None,
-            configurable=True,
-            order=40,
-            description="Original description",
-        )
-        monkeypatch.setattr(prompt_builder_module.prompt_block_registry, "list", lambda *_args, **_kwargs: [reg])
-        monkeypatch.setattr(
-            prompt_builder_module.prompt_block_registry,
-            "get_block",
-            lambda block_id: reg if block_id == "retargeted_context" else None,
-        )
-        monkeypatch.setattr(prompt_builder_module.prompt_block_registry, "render_block_sync", lambda *_args: "")
-
-        details = get_block_details(
-            "retargeted_context",
-            "TestAgent",
-            prompt_block_overrides={
-                "retargeted_context": {
-                    "agents": ["TestAgent"],
-                    "description": "DB description",
-                    "enabled": True,
-                    "order": 10,
-                    "tags": ["db"],
-                }
-            },
-        )
-
-        assert details is not None
-        assert details["description"] == "DB description"
-        assert details["agents"] == ["TestAgent"]
-        assert details["order"] == 10
-        assert details["tags"] == ["db"]
-
-        assert (
-            get_block_details(
-                "retargeted_context",
-                "TestAgent",
-                prompt_block_overrides={"retargeted_context": {"agents": ["TestAgent"], "enabled": False}},
-            )
-            is None
-        )
-
-    def test_get_block_details_honors_static_content_override(self, monkeypatch):
-        from framework.prompts.builder import prompt_builder as prompt_builder_module
-
-        reg = PromptBlockRegistration(
-            name="role",
-            agents=["TestAgent"],
-            content="Code role.",
-            configurable=True,
-            order=20,
-            description="Original description",
-        )
-        monkeypatch.setattr(prompt_builder_module.prompt_block_registry, "list", lambda *_args, **_kwargs: [reg])
-        monkeypatch.setattr(
-            prompt_builder_module.prompt_block_registry,
-            "get_block",
-            lambda block_id: reg if block_id == "role" else None,
-        )
-
-        details = get_block_details(
-            "role",
-            "TestAgent",
-            prompt_block_overrides={
-                "role": {
-                    "agents": ["TestAgent"],
-                    "content": "Tenant role.",
-                    "description": "DB role",
-                    "enabled": True,
-                    "order": 10,
-                    "type": "static",
-                }
-            },
-        )
-
-        assert details is not None
-        assert details["body"] == "Tenant role."
-        assert details["content"] == "Tenant role."
-        assert details["description"] == "DB role"
-        assert details["order"] == 10

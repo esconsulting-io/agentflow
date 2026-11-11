@@ -100,9 +100,7 @@ def _prompt_block_row_error(block: dict[str, Any]) -> str | None:
     if not isinstance(block["agents"], list) or not all(isinstance(agent, str) for agent in block["agents"]):
         return "agents must be strings"
     try:
-        validated_name = validate_prompt_block_name(block["name"])
-        if validated_name != block["name"]:
-            return "name cannot contain leading or trailing whitespace"
+        validate_prompt_block_name(block["name"])
         validate_prompt_tags(block["tags"])
         validate_prompt_mode(block["mode"], default="cached")
         validate_prompt_block_placement(scope=block["scope"], message=block["message"], block_name=block["name"])
@@ -267,15 +265,9 @@ def registered_prompt_block_overrides(blocks: list[dict[str, Any]]) -> dict[str,
             )
             continue
         override = dict(block)
-        body = block["body"]
-        if block_type == "dynamic":
-            if body is not None:
-                override["content"] = body
-            overrides[name] = override
-            continue
-        if block_type == "static":
-            override["content"] = body
-            overrides[name] = override
+        if block["body"] is not None:
+            override["content"] = block["body"]
+        overrides[name] = override
     return overrides
 
 
@@ -299,10 +291,7 @@ def runtime_db_prompt_blocks(
             continue
         if selected_ids is not None and block["name"] not in selected_ids:
             continue
-        runtime_block = dict(block)
-        if runtime_block.get("scope") is None:
-            runtime_block["scope"] = "conversation"
-        runtime_blocks.append(runtime_block)
+        runtime_blocks.append(dict(block))
     return runtime_blocks
 
 

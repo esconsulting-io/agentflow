@@ -19,7 +19,6 @@ from framework.prompts.runtime_blocks import (
     build_user_turn_input_with_runtime_context,
     configured_dynamic_block_names,
     extract_persisted_runtime_user_context_blocks,
-    get_default_dynamic_block_ids,
     merge_prompt_block_groups,
     route_configured_registered_prompt_blocks,
     route_prompt_blocks,
@@ -156,7 +155,6 @@ def test_configured_dynamic_block_names_treats_empty_selection_as_authoritative(
         )
     )
 
-    assert get_default_dynamic_block_ids("TestAgent", registry=registry) == ["optional_context"]
     assert configured_dynamic_block_names("TestAgent", None, registry=registry) is None
     assert configured_dynamic_block_names("TestAgent", {}, registry=registry) is None
     assert configured_dynamic_block_names("TestAgent", {"block_ids": []}, registry=registry) == ["automatic_context"]
@@ -177,7 +175,7 @@ def test_configured_dynamic_block_names_rejects_malformed_selection():
         configured_dynamic_block_names("TestAgent", {"block_ids": None}, registry=registry)
     with pytest.raises(ValueError, match="block_ids must be a list"):
         configured_dynamic_block_names("TestAgent", {"block_ids": "optional_context"}, registry=registry)
-    with pytest.raises(ValueError, match="duplicate selected_block_ids value"):
+    with pytest.raises(ValueError, match="duplicate selected_block_ids"):
         configured_dynamic_block_names(
             "TestAgent",
             {"block_ids": ["optional_context", "optional_context"]},
@@ -254,53 +252,6 @@ def test_configured_dynamic_block_names_ignores_non_targeted_disabled_override()
     ) == ["shared_context"]
 
 
-def test_default_dynamic_block_ids_honor_metadata_override_targeting():
-    registry = PromptBlockRegistry()
-    registry._register(
-        PromptBlockRegistration(
-            name="retargeted_context",
-            agents=["OtherAgent"],
-            builder=lambda: None,
-            configurable=True,
-        )
-    )
-    registry._register(
-        PromptBlockRegistration(
-            name="disabled_context",
-            agents=["TestAgent"],
-            builder=lambda: None,
-            configurable=True,
-        )
-    )
-
-    assert get_default_dynamic_block_ids(
-        "TestAgent",
-        prompt_block_overrides={
-            "retargeted_context": {"agents": ["TestAgent"], "enabled": True, "order": 5},
-            "disabled_context": {"enabled": False},
-        },
-        registry=registry,
-    ) == ["retargeted_context"]
-
-
-def test_default_dynamic_block_ids_ignores_non_targeted_disabled_override():
-    registry = PromptBlockRegistry()
-    registry._register(
-        PromptBlockRegistration(
-            name="shared_context",
-            agents=["TestAgent"],
-            builder=lambda: None,
-            configurable=True,
-        )
-    )
-
-    assert get_default_dynamic_block_ids(
-        "TestAgent",
-        prompt_block_overrides={"shared_context": {"agents": ["OtherAgent"], "enabled": False}},
-        registry=registry,
-    ) == ["shared_context"]
-
-
 @pytest.mark.parametrize(
     ("agents", "message"),
     [
@@ -323,10 +274,10 @@ def test_prompt_block_override_agent_targets_accept_db_global_empty_list():
     assert effective_prompt_block_override("TestAgent", override) is override
 
 
-def test_agents_targeted_dynamic_defaults_cover_user_created_agents():
-    """``agents=`` on a configurable dynamic block is the code-agent default
-    assignment; agents without a code implementation (user-created) always get
-    the block by default, while unlisted code agents do not."""
+def test_agents_targeted_dynamic_blocks_cover_user_created_agents():
+    """``agents=`` on a configurable dynamic block names the code agents it targets;
+    agents without a code implementation (user-created) are always targeted,
+    while unlisted code agents are not."""
     registry = PromptBlockRegistry()
     registry._register(
         PromptBlockRegistration(
@@ -337,9 +288,12 @@ def test_agents_targeted_dynamic_defaults_cover_user_created_agents():
         )
     )
 
-    assert get_default_dynamic_block_ids("SlackAgent", registry=registry) == ["slack_context"]
-    assert get_default_dynamic_block_ids("ResearchAgent", registry=registry) == []
-    assert get_default_dynamic_block_ids("TenantBuiltSubAgent", registry=registry) == ["slack_context"]
+    def _targeted(agent_name: str) -> list[str]:
+        return [reg.name for reg in registry.list(agent_name, block_type="dynamic")]
+
+    assert _targeted("SlackAgent") == ["slack_context"]
+    assert _targeted("ResearchAgent") == []
+    assert _targeted("TenantBuiltSubAgent") == ["slack_context"]
 
 
 @pytest.mark.parametrize(
@@ -408,10 +362,8 @@ def test_prompt_block_ttl_rejects_malformed_override():
 
 
 def test_prompt_block_enabled_rejects_malformed_override():
-    reg = PromptBlockRegistration(name="shared_context", agents=["TestAgent"], builder=lambda: None, configurable=True)
-
     with pytest.raises(ValueError, match="enabled must be a boolean"):
-        prompt_block_enabled(reg, {"enabled": "false"})
+        prompt_block_enabled({"enabled": "false"})
 
 
 def test_route_configured_registered_prompt_blocks_keeps_selected_plus_non_configurable():

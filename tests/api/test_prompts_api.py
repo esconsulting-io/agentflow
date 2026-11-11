@@ -61,39 +61,6 @@ MISSING_BLOCK_ID = "missing-block"
 MISSING_SUBAGENT_ID = "missing-subagent"
 
 
-class FakePromptBlock:
-    def __init__(
-        self,
-        block_id: str,
-        name: str,
-        category: str,
-        content: str,
-        block_type: str,
-        *,
-        description: str = "",
-        enabled: bool = True,
-        generator_function: str | None = None,
-    ):
-        self.category = category
-        self.id = block_id
-        self.block_type = block_type
-        self._data = {
-            "id": block_id,
-            "name": name,
-            "description": description,
-            "category": category,
-            "content": content,
-            "block_type": block_type,
-            "enabled": enabled,
-            "generator_function": generator_function,
-            "tags": [],
-            "priority": 0,
-        }
-
-    def dict(self) -> dict[str, Any]:
-        return dict(self._data)
-
-
 class FakeAgent:
     def __init__(self, name: str):
         self.name = name
@@ -393,7 +360,6 @@ def prompt_api_harness(monkeypatch):
 
     captures: dict[str, list[dict[str, Any]]] = {
         "preview_calls": [],
-        "block_details_calls": [],
         "attachment_calls": [],
         "kb_calls": [],
         "vision_calls": [],
@@ -436,59 +402,6 @@ def prompt_api_harness(monkeypatch):
 
     async def _get_prompt_config_service() -> InMemoryPromptConfigService:
         return prompt_config_service
-
-    def _list_prompt_blocks(
-        agent_name: str,
-        *,
-        role: Any = None,
-        prompt_block_overrides: dict[str, dict[str, Any]] | None = None,
-    ) -> list[FakePromptBlock]:
-        blocks = [
-            FakePromptBlock(
-                "role",
-                f"{agent_name} Role",
-                "core",
-                f"{agent_name} role content",
-                "static",
-                description="Role block",
-            ),
-            FakePromptBlock(
-                "communication",
-                f"{agent_name} Communication",
-                "capabilities",
-                f"{agent_name} communication content",
-                "static",
-                description="Communication block",
-            ),
-            FakePromptBlock(
-                "catalog_context",
-                f"{agent_name} Catalog Context",
-                "context",
-                f"{agent_name} catalog context",
-                "dynamic",
-                description="Catalog context block",
-                generator_function="build_catalog_context_block",
-            ),
-            FakePromptBlock(
-                "optional_context",
-                f"{agent_name} Optional Context",
-                "context",
-                f"{agent_name} optional context",
-                "dynamic",
-                description="Optional context block",
-                generator_function="build_optional_context_block",
-            ),
-        ]
-        if prompt_block_overrides and prompt_block_overrides.get("role", {}).get("enabled") is False:
-            blocks = [block for block in blocks if block.dict()["id"] != "role"]
-        return blocks
-
-    def _get_agent_defaults(agent_name: str) -> dict[str, Any]:
-        return {
-            "agent_name": agent_name,
-            "block_ids": ["role", "communication", "catalog_context"],
-            "available_agents": ["PromptAgent", "PromptSubAgent"],
-        }
 
     def _build_prompt_block_catalog(
         *,
@@ -601,74 +514,6 @@ def prompt_api_harness(monkeypatch):
             role=role,
             db_prompt_blocks=db_prompt_blocks,
         )
-
-    def _get_configurable_dynamic_block_ids(
-        _agent_name: str,
-        *,
-        role: Any = None,
-        prompt_block_overrides: dict[str, dict[str, Any]] | None = None,
-    ) -> list[str]:
-        dynamic_block_ids = ["catalog_context", "optional_context"]
-        if prompt_block_overrides and prompt_block_overrides.get("catalog_context", {}).get("enabled") is False:
-            dynamic_block_ids.remove("catalog_context")
-        return dynamic_block_ids
-
-    def _get_agent_blocks_with_overrides(
-        agent_name: str,
-        *,
-        role: Any = None,
-        prompt_block_overrides: dict[str, dict[str, Any]] | None = None,
-    ) -> list[str]:
-        static_block_ids = ["role", "communication", f"{agent_name}-custom"]
-        if prompt_block_overrides and prompt_block_overrides.get("role", {}).get("enabled") is False:
-            static_block_ids.remove("role")
-        return static_block_ids
-
-    def _get_block_details(
-        block_id: str,
-        agent_name: str = "default",
-        *,
-        role: Any = None,
-        prompt_block_overrides: dict[str, dict[str, Any]] | None = None,
-    ) -> dict[str, Any] | None:
-        captures["block_details_calls"].append(
-            {
-                "agent_name": agent_name,
-                "block_id": block_id,
-                "prompt_block_overrides": prompt_block_overrides or {},
-            }
-        )
-        if block_id == "role":
-            return {
-                "id": block_id,
-                "name": f"{agent_name} Role",
-                "category": "core",
-                "block_type": "static",
-                "type": "static",
-                "description": "Role block",
-                "content": f"{agent_name}:role",
-                "tags": [],
-                "priority": 0,
-                "enabled": True,
-                "is_dynamic": False,
-                "generator_function": None,
-            }
-        if block_id == "communication":
-            return {
-                "id": block_id,
-                "name": f"{agent_name} Communication",
-                "category": "capabilities",
-                "block_type": "dynamic",
-                "type": "dynamic",
-                "description": "Communication block",
-                "content": f"{agent_name}:communication",
-                "tags": [],
-                "priority": 0,
-                "enabled": True,
-                "is_dynamic": True,
-                "generator_function": "build_communication_block",
-            }
-        return None
 
     async def _gather_authorized_attachment_contents(
         attachment_ids: list[str] | None,

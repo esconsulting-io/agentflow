@@ -26,20 +26,23 @@ import asyncio
 from collections.abc import Callable, Coroutine, Mapping
 import contextlib
 from contextvars import ContextVar
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, replace
 import inspect
 import re
 import time
 from typing import Any, Literal, cast, get_args
 
 from framework.logging.enhanced_logger import get_logger
+from framework.observability.metrics import safe_histogram, safe_increment
 from framework.prompts.agent_targets import (
     prompt_block_targets_runtime_agent,
     validate_prompt_block_agents,
     validate_prompt_block_roles,
 )
+from framework.prompts.configuration import validate_unique_string_list
 from framework.prompts.errors import PromptBlockContractError
 from framework.prompts.metadata_overrides import (
+    prompt_block_enabled,
     prompt_block_order,
     prompt_block_registrations_with_overrides,
     prompt_block_ttl,
@@ -187,21 +190,16 @@ def resolve_prompt_block_placement(
         raise PromptBlockContractError("prompt block placement updates must be an object")
 
     raw_scope = values.get("scope", default_scope or "conversation")
-    target = f" for block {block_name!r}" if block_name else ""
-    if raw_scope not in _VALID_SCOPES:
-        raise PromptBlockContractError(
-            f"Invalid prompt block scope {raw_scope!r}{target}. Expected one of: {sorted(_VALID_SCOPES)}"
-        )
-    scope = cast(PromptScope, raw_scope)
-
     if "message" in values:
         raw_message = values["message"]
     elif "scope" in values or default_message is None:
-        raw_message = default_prompt_block_message(scope)
+        raw_message = default_prompt_block_message(raw_scope)
     else:
         raw_message = default_message
-    validate_prompt_block_placement(scope=scope, message=raw_message, block_name=block_name)
+    validate_prompt_block_placement(scope=raw_scope, message=raw_message, block_name=block_name)
+    scope = cast(PromptScope, raw_scope)
     message = cast(PromptMessage, raw_message)
+    target = f" for block {block_name!r}" if block_name else ""
 
     if "mode" in values:
         raw_mode = values["mode"]
@@ -216,7 +214,8 @@ def resolve_prompt_block_placement(
     return PromptBlockPlacement(message=message, mode=mode, scope=scope)
 
 
-def _validate_prompt_block_tag_name(name: str) -> str:
+def validate_prompt_block_name(name: str) -> str:
+    """Validate a prompt block name: an XML-tag-compatible slug that is not a reserved context surface."""
     if not isinstance(name, str):
         raise PromptBlockContractError("prompt block name must be a string")
     if not name:
@@ -233,42 +232,11 @@ def _validate_prompt_block_tag_name(name: str) -> str:
     return name
 
 
-def validate_prompt_block_name(name: str) -> str:
-    """Validate a public prompt block name."""
-    if not isinstance(name, str):
-        raise PromptBlockContractError("prompt block name must be a string")
-    return _validate_prompt_block_tag_name(name)
-
-
-def _validate_registration_tags(tags: list[str] | tuple[str, ...] | None) -> list[str]:
-    if tags is None:
-        return []
-    return validate_prompt_tags(list(tags) if isinstance(tags, tuple) else tags)
-
-
 def validate_prompt_tags(tags: Any) -> list[str]:
     """Validate exact public prompt block tag lists."""
     if tags is None:
         return []
-    if not isinstance(tags, list):
-        raise PromptBlockContractError("prompt block tags must be a list")
-
-    validated: list[str] = []
-    seen: set[str] = set()
-    for index, tag in enumerate(tags):
-        if not isinstance(tag, str):
-            raise PromptBlockContractError(f"prompt block tag at index {index} must be a string")
-        if not tag:
-            raise PromptBlockContractError(f"prompt block tag at index {index} cannot be blank")
-        if tag != tag.strip():
-            raise PromptBlockContractError(
-                f"prompt block tag at index {index} cannot contain leading or trailing whitespace"
-            )
-        if tag in seen:
-            raise PromptBlockContractError(f"duplicate prompt block tag {tag!r}")
-        validated.append(tag)
-        seen.add(tag)
-    return validated
+    return validate_unique_string_list(tags, list_label="prompt block tags", item_label="prompt block tag")
 
 
 def prompt_block_is_wrapped(name: str, body: str) -> bool:
@@ -287,10 +255,10 @@ def wrap_prompt_block(name: str, body: str | None) -> str:
     trailing whitespace (spaces, tabs, newlines) is cleaned so non-pipeline
     builders that emit stray trailing whitespace do not leak it into output.
     """
-    tag = _validate_prompt_block_tag_name(name)
+    tag = validate_prompt_block_name(name)
     if body is None:
         return ""
-    text = str(body).lstrip("\r\n").rstrip()
+    text = body.lstrip("\r\n").rstrip()
     if not text.strip():
         return ""
     if len(text) > _MAX_PROMPT_BLOCK_BODY_CHARS:
@@ -312,14 +280,8 @@ def prompt_block_is_preloadable(
     from the per-block cache. Turn-scoped, real-time, static, disabled, and
     explicitly no-cache blocks should not run during page-load warmup.
     """
-    if reg.builder is None or reg.no_cache:
+    if reg.builder is None or reg.no_cache or not prompt_block_enabled(metadata_override):
         return False
-    if isinstance(metadata_override, Mapping) and "enabled" in metadata_override:
-        enabled = metadata_override["enabled"]
-        if not isinstance(enabled, bool):
-            raise PromptBlockContractError("prompt block override enabled must be a boolean")
-        if not enabled:
-            return False
 
     placement = resolve_prompt_block_placement(
         block_name=reg.name,
@@ -352,7 +314,7 @@ def prompt_block_name_context(name: str):
     Used by discovery (folder name) and by the registry's builder runner to
     keep the active block name available while rendering.
     """
-    token = _current_prompt_block_name.set(_validate_prompt_block_tag_name(name))
+    token = _current_prompt_block_name.set(validate_prompt_block_name(name))
     try:
         yield
     finally:
@@ -405,7 +367,6 @@ class PromptBlockRegistration:
     mode: PromptMode | None = None
     scope: PromptScope | None = None
     tags: list[str] = field(default_factory=list)
-    enabled: bool = True
     default_enabled: bool = True
     """When False, the block is excluded from every default composition
     (``get_agent_blocks`` and ``default_prompt_block_ids``) while remaining
@@ -445,7 +406,7 @@ class PromptBlockRegistration:
     def __post_init__(self) -> None:
         if type(self.supports_evaluation) is not bool:
             raise ValueError("supports_evaluation must be a boolean")
-        self.name = _validate_prompt_block_tag_name(self.name)
+        self.name = validate_prompt_block_name(self.name)
         self.agents = validate_prompt_block_agents(self.agents, allow_empty=True)
         self.roles = validate_prompt_block_roles(self.roles, allow_empty=True)
         if self.roles and self.builder is not None:
@@ -461,10 +422,9 @@ class PromptBlockRegistration:
             )
         if self.scope is None:
             self.scope = "conversation"
-        elif self.scope not in _VALID_SCOPES:
-            raise ValueError(
-                f"Invalid scope {self.scope!r} for block {self.name!r}. Expected one of: {sorted(_VALID_SCOPES)}"
-            )
+        if self.message is None:
+            self.message = default_prompt_block_message(self.scope)
+        validate_prompt_block_placement(scope=self.scope, message=self.message, block_name=self.name)
         if self.cache_scope not in _VALID_CACHE_SCOPES:
             raise ValueError(
                 f"Invalid cache_scope {self.cache_scope!r} for block {self.name!r}. "
@@ -475,26 +435,15 @@ class PromptBlockRegistration:
                 f"Invalid agent_cache_scope {self.agent_cache_scope!r} for block {self.name!r}. "
                 f"Expected one of: {sorted(_VALID_AGENT_CACHE_SCOPES)}"
             )
-        if self.message is None:
-            self.message = default_prompt_block_message(self.scope)
-        elif self.message not in _VALID_MESSAGES:
-            raise ValueError(
-                f"Invalid message {self.message!r} for block {self.name!r}. Expected one of: {sorted(_VALID_MESSAGES)}"
-            )
-        validate_prompt_block_placement(scope=self.scope, message=self.message, block_name=self.name)
         self.mode = validate_prompt_mode(self.mode, default=default_prompt_block_mode(self.scope))
-        self.tags = _validate_registration_tags(self.tags)
-        if self.ttl is not None:
-            if isinstance(self.ttl, bool) or not isinstance(self.ttl, int):
-                raise ValueError(
-                    f"Invalid ttl {self.ttl!r} for block {self.name!r}. "
-                    f"Expected integer seconds between 1 and {_MAX_TTL_SEC}."
-                )
-            if self.ttl < 1 or self.ttl > _MAX_TTL_SEC:
-                raise ValueError(
-                    f"Invalid ttl {self.ttl!r} for block {self.name!r}. "
-                    f"Expected integer seconds between 1 and {_MAX_TTL_SEC}."
-                )
+        self.tags = validate_prompt_tags(self.tags)
+        if self.ttl is not None and (
+            isinstance(self.ttl, bool) or not isinstance(self.ttl, int) or not 1 <= self.ttl <= _MAX_TTL_SEC
+        ):
+            raise ValueError(
+                f"Invalid ttl {self.ttl!r} for block {self.name!r}. "
+                f"Expected integer seconds between 1 and {_MAX_TTL_SEC}."
+            )
         if self.no_cache and self.scope_key is not None:
             raise ValueError(
                 f"Block {self.name!r} sets both ``no_cache=True`` and ``scope_key``. "
@@ -563,44 +512,12 @@ class PromptBlockRegistry:
             )
         self._blocks[registration.name] = registration
 
-    def _register_static_block(
-        self,
-        name: str,
-        content: str,
-        *,
-        description: str = "",
-        category: Category = "core",
-        agents: list[str] | None = None,
-        roles: list[str] | None = None,
-        order: int | None = None,
-        default_enabled: bool = True,
-        direct_only: bool = False,
-    ) -> None:
-        self._register(
-            PromptBlockRegistration(
-                name=name,
-                description=description,
-                agents=agents if agents is not None else [],
-                roles=roles if roles is not None else [],
-                content=content,
-                category=category,
-                configurable=True,
-                default_enabled=default_enabled,
-                direct_only=direct_only,
-                order=order,
-                message="system",
-                mode="cached",
-                scope="conversation",
-            )
-        )
-
     def list(
         self,
         agent_name: str | None = None,
         *,
         role: Any = None,
         block_type: PromptBlockType | None = None,
-        renderable_only: bool = False,
     ) -> list[PromptBlockRegistration]:
         """Return blocks targeting ``agent_name``, optionally filtered by type.
 
@@ -611,31 +528,18 @@ class PromptBlockRegistry:
 
         ``block_type`` filters to ``"static"`` (PROMPT.md / static_block) or
         ``"dynamic"`` (PROMPT.py / @prompt_block) registrations.
-
-        If ``renderable_only`` is set, blocks with no ``content`` and no
-        ``builder`` are excluded — after the sync-renderer retirement there
-        should be no such blocks, but the flag is kept for defence-in-depth
-        against partially-registered entries.
         """
-        # Ensure agent implementations are registered up front, whose agent
-        # imports register the built-in ``*_role`` static blocks. This runs for
-        # every ``list()`` call — both agent-scoped and ``agent_name=None``
-        # (overrides) callers — so the snapshot below is complete (role blocks
-        # present in the results) and stable (no mutation of ``self._blocks``
-        # mid-iteration). Idempotent and a no-op after startup has already
-        # registered everything, so calling it unconditionally is safe.
+        # Agent implementation imports register the built-in ``*_role`` static
+        # blocks, so register them first: the snapshot below is then complete
+        # and ``self._blocks`` is not mutated mid-iteration. Idempotent.
         from framework.agents.agent_factory import AgentFactory
 
         AgentFactory.ensure_implementations_registered()
         results = []
         for reg in list(self._blocks.values()):
-            if not reg.enabled:
-                continue
             if block_type is not None and reg.block_type != block_type:
                 continue
             if not prompt_block_targets_runtime_agent(reg, agent_name=agent_name, role=role):
-                continue
-            if renderable_only and reg.content is None and reg.builder is None:
                 continue
             results.append(reg)
         return results
@@ -645,30 +549,6 @@ class PromptBlockRegistry:
 
     def get_all_blocks(self) -> list[PromptBlockRegistration]:
         return list(self._blocks.values())
-
-    def get_configurable_blocks(self) -> list[PromptBlockRegistration]:
-        """Get blocks shown in the prompt configuration UI."""
-        return [reg for reg in self._blocks.values() if reg.configurable]
-
-    def render_block_sync(self, name: str) -> str:
-        """Return a registered block's static content, or ``""``.
-
-        Async-builder blocks (@prompt_block) cannot be rendered through this
-        synchronous path — they're built via ``build_blocks`` in the
-        per-request gather. This method exists so ``PromptBuilder.build``
-        (which runs during sync prompt assembly) can safely ask for any
-        block's content and get the empty-string fallback for async blocks
-        instead of erroring.
-        """
-        reg = self._blocks.get(name)
-        if reg is None or reg.content is None:
-            return ""
-        return wrap_prompt_block(reg.name, reg.content)
-
-    def get_block_category(self, name: str) -> str:
-        """Get the category for a block, or ``"capabilities"`` if unknown."""
-        reg = self._blocks.get(name)
-        return reg.category if reg is not None else "capabilities"
 
     def is_evaluation_enabled(self, name: str) -> bool:
         """Allow configured text, but require dynamic builders to declare evaluation support."""
@@ -756,7 +636,7 @@ class PromptBlockRegistry:
 
     def invalidate_block_cache(self, name: str, *, tenant_id: str | None = None) -> int:
         """Evict cached entries for a single prompt block and return the count."""
-        block_name = _validate_prompt_block_tag_name(name)
+        block_name = validate_prompt_block_name(name)
         stale: list[PromptBlockCacheKey] = []
         for key in self._cache:
             if tenant_id is not None and key.tenant_id != tenant_id:
@@ -807,11 +687,6 @@ class PromptBlockRegistry:
                 raise
         except RuntimeError:
             logger.debug("No running loop for distributed prompt block cache invalidation")
-
-    @staticmethod
-    async def _distributed_cache_key(cache_key: PromptBlockCacheKey) -> PromptBlockCacheKey:
-        distributed = await PromptBlockRegistry._distributed_cache_keys({"_": cache_key})
-        return distributed.get("_", cache_key)
 
     @staticmethod
     async def _distributed_cache_keys(cache_keys: Mapping[str, PromptBlockCacheKey]) -> dict[str, PromptBlockCacheKey]:
@@ -949,12 +824,8 @@ class PromptBlockRegistry:
 
         ``event`` is one of ``"hit"`` / ``"stale"`` / ``"miss"`` /
         ``"skip_no_cache"`` / ``"skip_no_user"`` / ``"skip_signal"``.
-        Routes through the shared
-        ``safe_increment`` helper so a telemetry outage never breaks prompt
-        rendering.
+        ``safe_increment`` keeps a telemetry outage from breaking prompt rendering.
         """
-        from framework.observability.metrics import safe_increment
-
         safe_increment(
             "prompt_block_cache",
             tags=[f"event:{event}", f"block:{block_name}"],
@@ -1000,18 +871,6 @@ class PromptBlockRegistry:
 
         task = asyncio.create_task(_refresh(), name=f"prompt_block_cache_refresh_{reg.name}")
         self._refresh_tasks[cache_key] = task
-
-    @staticmethod
-    def _emit_build_timing_metric(block_name: str, agent_name: str, elapsed_ms: float) -> None:
-        """Emit per-block builder latency without putting telemetry on the hot path."""
-        with contextlib.suppress(Exception):
-            from framework.observability.metrics import MetricsClient
-
-            MetricsClient.get().histogram(
-                "prompt_block_build_duration_ms",
-                elapsed_ms,
-                tags=[f"block:{block_name}", f"agent:{agent_name}"],
-            )
 
     async def build_blocks(
         self,
@@ -1067,10 +926,6 @@ class PromptBlockRegistry:
         local_cache_keys: dict[str, PromptBlockCacheKey] = {}
 
         for reg, override in candidate_overrides:
-            if reg.content is not None and reg.builder is None:
-                continue
-            if reg.builder is None:
-                continue
             effective_mode = _resolve_registration_placement(reg, override).mode
             if reg.no_cache or effective_mode == "real_time":
                 continue
@@ -1093,14 +948,6 @@ class PromptBlockRegistry:
                 wrapped = _wrap_prompt_block_output(reg, override["content"], raise_on_error=raise_on_error)
                 if wrapped:
                     content_by_name[reg.name] = wrapped
-                continue
-            if reg.content is not None and reg.builder is None:
-                wrapped = _wrap_prompt_block_output(reg, reg.content, raise_on_error=raise_on_error)
-                if wrapped:
-                    content_by_name[reg.name] = wrapped
-                continue
-
-            if reg.builder is None:
                 continue
 
             effective_mode = _resolve_registration_placement(reg, override).mode
@@ -1242,7 +1089,9 @@ class PromptBlockRegistry:
                     content = await reg.builder()
         finally:
             elapsed_ms = (time.perf_counter() - start) * 1000
-            PromptBlockRegistry._emit_build_timing_metric(reg.name, agent_name, elapsed_ms)
+            safe_histogram(
+                "prompt_block_build_duration_ms", elapsed_ms, tags=[f"block:{reg.name}", f"agent:{agent_name}"]
+            )
         return content, elapsed_ms
 
 
@@ -1309,26 +1158,10 @@ def _is_same_prompt_block_source(existing: PromptBlockRegistration, incoming: Pr
         return False
     if not _same_callable_source(existing.scope_key, incoming.scope_key):
         return False
-    return (
-        existing.agents == incoming.agents
-        and existing.roles == incoming.roles
-        and existing.description == incoming.description
-        and existing.content == incoming.content
-        and existing.ttl == incoming.ttl
-        and existing.category == incoming.category
-        and existing.configurable == incoming.configurable
-        and existing.order == incoming.order
-        and existing.message == incoming.message
-        and existing.mode == incoming.mode
-        and existing.scope == incoming.scope
-        and existing.tags == incoming.tags
-        and existing.enabled == incoming.enabled
-        and existing.default_enabled == incoming.default_enabled
-        and existing.direct_only == incoming.direct_only
-        and existing.supports_evaluation == incoming.supports_evaluation
-        and existing.no_cache == incoming.no_cache
-        and existing.cache_scope == incoming.cache_scope
-        and existing.agent_cache_scope == incoming.agent_cache_scope
+    return all(
+        getattr(existing, item.name) == getattr(incoming, item.name)
+        for item in fields(PromptBlockRegistration)
+        if item.name not in {"builder", "scope_key"}
     )
 
 
@@ -1403,18 +1236,22 @@ def static_block(
             order=87,
         )
     """
-    validated_agents = validate_prompt_block_agents(agents)
-    validated_roles = validate_prompt_block_roles(roles)
-    prompt_block_registry._register_static_block(
-        name,
-        content,
-        agents=validated_agents,
-        roles=validated_roles,
-        category=category,
-        order=order,
-        description=description,
-        default_enabled=default_enabled,
-        direct_only=direct_only,
+    prompt_block_registry._register(
+        PromptBlockRegistration(
+            name=name,
+            description=description,
+            agents=validate_prompt_block_agents(agents),
+            roles=validate_prompt_block_roles(roles),
+            content=content,
+            category=category,
+            configurable=True,
+            default_enabled=default_enabled,
+            direct_only=direct_only,
+            order=order,
+            message="system",
+            mode="cached",
+            scope="conversation",
+        )
     )
     return content
 
@@ -1427,7 +1264,7 @@ def prompt_block(
     category: Category = "context",
     order: int | None = None,
     message: PromptMessage | None = None,
-    mode: PromptMode | str | None = None,
+    mode: PromptMode | None = None,
     scope: PromptScope | None = None,
     tags: list[str] | tuple[str, ...] | None = None,
     description: str | None = None,
@@ -1474,16 +1311,11 @@ def prompt_block(
         async def crm_context(ctx: PromptContext) -> str:
             ...
     """
-    if name is not None:
-        if not isinstance(name, str) or not name or not name.strip():
-            raise ValueError("prompt_block(name=...) must be a non-empty string when provided")
-        if name != name.strip():
-            raise ValueError("prompt_block(name=...) cannot contain leading or trailing whitespace")
+    explicit_name = validate_prompt_block_name(name) if name is not None else None
     validated_agents = validate_prompt_block_agents(agents)
-    explicit_name = name if isinstance(name, str) else None
 
     def decorator(fn: BlockBuilder) -> BlockBuilder:
-        resolved = _validate_prompt_block_tag_name(explicit_name or _current_prompt_block_name.get() or fn.__name__)
+        resolved = validate_prompt_block_name(explicit_name or _current_prompt_block_name.get() or fn.__name__)
         if not inspect.iscoroutinefunction(fn):
             raise TypeError(
                 f"@prompt_block(name={resolved!r}) must decorate an async function. "
@@ -1499,7 +1331,7 @@ def prompt_block(
             message=message,
             mode=mode,
             scope=scope,
-            tags=_validate_registration_tags(tags),
+            tags=[] if tags is None else list(tags),
             description=description if description is not None else inspect.getdoc(fn) or "",
             no_cache=no_cache,
             scope_key=scope_key,

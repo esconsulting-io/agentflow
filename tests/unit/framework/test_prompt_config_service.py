@@ -258,7 +258,7 @@ async def test_list_effective_prompt_configs_fails_loudly_on_corrupt_present_con
         block_ids=["crm_context", "crm_context"],
     )
 
-    with pytest.raises(ValueError, match="duplicate block_ids value 'crm_context'"):
+    with pytest.raises(ValueError, match="duplicate block_ids 'crm_context'"):
         await service.list_effective_prompt_configs()
 
 

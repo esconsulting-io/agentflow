@@ -8,7 +8,7 @@ the contextvar getter, the ``list_<r>s`` query function, and the per-item
 XML — are passed in as callables.
 
 Also hosts the tool-availability gate shared by tool-gated prompt blocks:
-``tools_enabled`` and ``make_tool_scope_key`` both read the bound-tool
+``tools_available`` and ``make_tool_scope_key`` both read the bound-tool
 contextvar, so a block's cache key and its render guard can never disagree.
 """
 
@@ -28,7 +28,7 @@ from framework.utils.prompt_read_budget import prompt_database_read
 logger = get_logger()
 
 
-def tools_enabled(*tool_names: str) -> bool:
+def tools_available(*tool_names: str) -> bool:
     """Whether every ``tool_name`` is callable for this turn.
 
     Single source of truth for tool-gated prompt blocks: reads the
@@ -42,15 +42,15 @@ def tools_enabled(*tool_names: str) -> bool:
 
 
 def make_tool_scope_key(*tool_names: str) -> Callable[[], str]:
-    """Return a ``scope_key`` callable keyed by ``tools_enabled(*tool_names)``.
+    """Return a ``scope_key`` callable keyed by ``tools_available(*tool_names)``.
 
-    Pairs with a ``tools_enabled`` render guard on the same names so cached
+    Pairs with a ``tools_available`` render guard on the same names so cached
     content can never leak across availability states.
     """
     label = ",".join(tool_names)
 
     def _key() -> str:
-        return f"{label}:enabled" if tools_enabled(*tool_names) else f"{label}:disabled"
+        return f"{label}:available" if tools_available(*tool_names) else f"{label}:unavailable"
 
     return _key
 
@@ -151,7 +151,11 @@ async def render_catalog_block(
             catalog = await list_func(db=db, agent_id=agent_id, scope=scope)
     except Exception as e:  # noqa: BLE001 — block must render even if the DB is partial/unavailable
         safe_increment("prompt_block.catalog_fetch_failed", tags=[f"resource:{resource_label}"])
-        logger.debug(f"DB {resource_label} fetch skipped for agent_id={agent_id}: {e}")
+        logger.warning(
+            f"Prompt catalog fetch failed for {resource_label}; rendering without it: {e}",
+            event="prompt_block.catalog_fetch_failed",
+            data={"resource": resource_label, "agent_id": agent_id},
+        )
         raise SkipPromptBlockCache("", reason=f"{resource_label} catalog fetch failed") from e
     if runtime_resource_type is not None:
         catalog = filter_runtime_resource_catalog(catalog, resource_type=runtime_resource_type)

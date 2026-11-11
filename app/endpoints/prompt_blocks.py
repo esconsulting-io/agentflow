@@ -237,7 +237,7 @@ def _registry_block_to_dict(name: str, *, include_body: bool = False) -> dict[st
         "order": reg.order,
         "ttl": reg.ttl,
         "agents": reg.agents,
-        "enabled": reg.enabled,
+        "enabled": True,
         "created_by": None,
         "created_at": None,
         "updated_at": None,
@@ -493,7 +493,7 @@ def _create_prompt_block_payload(request: PromptBlockCreateRequest, reg: Any | N
         "ttl": field_value("ttl", reg.ttl),
         "agents": list(agents),
         "body": request.body,
-        "enabled": field_value("enabled", reg.enabled),
+        "enabled": field_value("enabled", True),
     }
 
 
@@ -821,7 +821,7 @@ async def _update_prompt_block_impl(
                         ttl=updates.get("ttl", reg.ttl),
                         agents=updates.get("agents", reg.agents),
                         body=body,
-                        enabled=updates.get("enabled", reg.enabled),
+                        enabled=updates.get("enabled", True),
                         created_by_user_id=current_user.user_id,
                     )
             else:
@@ -876,7 +876,7 @@ async def _update_prompt_block_impl(
                     ttl=updates.get("ttl", reg.ttl),
                     agents=updates.get("agents", reg.agents),
                     body=updates.get("body"),
-                    enabled=updates.get("enabled", reg.enabled),
+                    enabled=updates.get("enabled", True),
                     created_by_user_id=current_user.user_id,
                 )
         else:

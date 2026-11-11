@@ -15,6 +15,7 @@ from typing import Any
 
 from framework.prompts.block_registry import prompt_block_registry
 from framework.prompts.metadata_overrides import (
+    UNORDERED_PROMPT_BLOCK_ORDER,
     effective_prompt_block_override,
     prompt_block_enabled,
     prompt_block_order,
@@ -22,20 +23,13 @@ from framework.prompts.metadata_overrides import (
     prompt_block_targets_agent,
 )
 
-# Tiebreaker for blocks without an explicit ``order``. Large enough that
-# explicit orders (framework blocks at 10–99, artifacts at 500) all sort
-# first; Python's stable sort preserves registration order within the tie.
-_UNORDERED_SORT_KEY: int = 10_000
-
 
 def get_agent_blocks(agent_name: str, *, role: Any = None) -> list[str]:
     """Return the ordered list of static block names for ``agent_name``.
 
     Blocks are included when their targeting matches the agent (omitted
     targeting means all agents, or the name must be in the target set).
-    Sync-renderer-only blocks (``datetime``, ``custom``, ``examples``) are
-    excluded — they are called on demand by PromptBuilder rather than
-    auto-injected.
+    Blocks registered with ``default_enabled=False`` are excluded.
 
     Blocks are sorted by ``(order, name)``. The ``name`` tiebreaker makes the
     render sequence deterministic purely from registry state — it does not
@@ -46,17 +40,12 @@ def get_agent_blocks(agent_name: str, *, role: Any = None) -> list[str]:
     """
     regs = [
         reg
-        for reg in prompt_block_registry.list(
-            agent_name,
-            role=role,
-            block_type="static",
-            renderable_only=True,
-        )
+        for reg in prompt_block_registry.list(agent_name, role=role, block_type="static")
         # ``default_enabled: false`` blocks stay registered and enableable via
         # an explicit prompt config but never join a default composition.
         if reg.default_enabled
     ]
-    regs.sort(key=lambda r: (r.order if r.order is not None else _UNORDERED_SORT_KEY, r.name))
+    regs.sort(key=lambda r: (r.order if r.order is not None else UNORDERED_PROMPT_BLOCK_ORDER, r.name))
     return [r.name for r in regs]
 
 
@@ -75,7 +64,7 @@ def get_agent_blocks_with_overrides(
         for reg, override in prompt_block_registrations_with_overrides(
             agent_name=agent_name,
             role=role,
-            registrations=prompt_block_registry.list(None, block_type="static", renderable_only=True),
+            registrations=prompt_block_registry.list(None, block_type="static"),
             overrides=prompt_block_overrides,
         )
         if reg.default_enabled
@@ -109,7 +98,7 @@ def get_agent_static_content_overrides(
         effective_override = effective_prompt_block_override(agent_name, override)
         if (
             not isinstance(effective_override, Mapping)
-            or not prompt_block_enabled(reg, effective_override)
+            or not prompt_block_enabled(effective_override)
             or not prompt_block_targets_agent(reg, agent_name, effective_override, role=role)
         ):
             continue
@@ -119,17 +108,8 @@ def get_agent_static_content_overrides(
     return content_overrides
 
 
-def list_agents() -> list[str]:
-    """List every agent name explicitly targeted by at least one block."""
-    names: set[str] = set()
-    for reg in prompt_block_registry.get_all_blocks():
-        names.update(reg.agents)
-    return sorted(names)
-
-
 __all__ = [
     "get_agent_blocks",
     "get_agent_blocks_with_overrides",
     "get_agent_static_content_overrides",
-    "list_agents",
 ]

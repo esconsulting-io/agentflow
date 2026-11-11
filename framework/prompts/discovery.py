@@ -35,6 +35,7 @@ from framework.prompts.block_registry import (
     PromptBlockRegistration,
     prompt_block_name_context,
     prompt_block_registry,
+    static_block,
 )
 
 logger = get_logger()
@@ -53,10 +54,6 @@ class PromptDiscoveryResult:
     static: list[str] = field(default_factory=list)
     dynamic: list[str] = field(default_factory=list)
     errors: dict[str, str] = field(default_factory=dict)
-
-    @property
-    def count(self) -> int:
-        return len(self.static) + len(self.dynamic)
 
 
 def discover_prompts(
@@ -159,33 +156,18 @@ def _register_static_from_md(path: Path, *, name: str, order: int | None) -> Non
         raise ValueError(f"{path} has empty body — a PROMPT.md without content is not useful")
     _validate_frontmatter_keys(frontmatter, path)
 
-    raw_agents = frontmatter.get("agents")
-    if raw_agents is not None and not isinstance(raw_agents, list):
-        raise ValueError(
-            f"{path}: ``agents`` frontmatter field must be a YAML list "
-            f"(got {type(raw_agents).__name__}). Use ``agents: [MainAgent]`` or "
-            "a multi-line list; single-string form is no longer accepted."
-        )
-    raw_roles = frontmatter.get("roles")
-    if raw_roles is not None and not isinstance(raw_roles, list):
-        raise ValueError(
-            f"{path}: ``roles`` frontmatter field must be a YAML list "
-            f"(got {type(raw_roles).__name__}). Use ``roles: [sub_agent]`` or a multi-line list."
-        )
     category = _frontmatter_string(frontmatter, "category", path, default="context")
     description = _frontmatter_string(frontmatter, "description", path, default="")
     final_order = _frontmatter_order(frontmatter, path, default=order)
     default_enabled = _frontmatter_bool(frontmatter, "default_enabled", path, default=True)
     direct_only = _frontmatter_bool(frontmatter, "direct_only", path, default=False)
 
-    from framework.prompts.block_registry import static_block
-
     try:
         static_block(
             name,
             body,
-            agents=raw_agents,
-            roles=raw_roles,
+            agents=frontmatter.get("agents"),
+            roles=frontmatter.get("roles"),
             category=category,
             order=final_order,
             description=description,
@@ -283,7 +265,6 @@ def _frontmatter_order(metadata: dict[str, Any], path: Path, *, default: int | N
     return value
 
 
-# Exposed for tests and the inspect CLI — fast access without re-scanning.
 def default_prompt_root() -> Path:
     """Framework-shipped prompts live at ``<repo_root>/prompts``."""
     return Path(__file__).resolve().parents[2] / "prompts"

@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from framework.context.tool_context import get_tenant_id, get_user_id
 from framework.prompts.block_registry import PromptBlockEmpty, PromptContext, SkipPromptBlockCache, prompt_block
-from framework.prompts.catalog_block import make_tool_scope_key, tools_enabled
+from framework.prompts.catalog_block import make_tool_scope_key, tools_available
 from framework.services.internal_service_credentials import get_internal_api_token
 
 _DELEGATION_TOOL = "get_sub_agent_progress"
@@ -82,11 +82,11 @@ async def render(ctx: PromptContext | None = None) -> str:
         effective_tool_names = {tool.name for tool in await tool_registry.get_effective_tools_for_agent(ctx.agent_name)}
         if _DELEGATION_TOOL not in effective_tool_names:
             raise PromptBlockEmpty()
-    if not tools_enabled(_DELEGATION_TOOL):
+    if not tools_available(_DELEGATION_TOOL):
         raise SkipPromptBlockCache("", reason=f"{_DELEGATION_TOOL} unavailable")
     parts = [_BASE_GUIDANCE]
-    if tools_enabled(_MESSAGING_TOOL):
+    if tools_available(_MESSAGING_TOOL):
         parts.append(_MESSAGING_GUIDANCE)
-    if tools_enabled(_CANCEL_TOOL):
+    if tools_available(_CANCEL_TOOL):
         parts.append(_CANCEL_GUIDANCE)
     return " ".join(parts)

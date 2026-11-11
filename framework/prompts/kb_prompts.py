@@ -35,33 +35,7 @@ document — detailed, informative, no preamble, no meta commentary.
 Question: {question}"""
 )
 
-# Contextual retrieval prompts (based on Anthropic's research).
-# Used during chunk ingestion, not query-time processing — free-form text
-# responses are fine here because the output is embedded directly.
-
-DOCUMENT_CONTEXT_PROMPT = dedent(
-    """\
-<document>
-{doc_content}
-</document>"""
-)
-
-CHUNK_CONTEXT_PROMPT = dedent(
-    """\
-Here is the chunk we want to situate within the whole document:
-
-<chunk>
-{chunk_content}
-</chunk>
-
-Please give a short succinct context to situate this chunk within the overall \
-document for the purposes of improving search retrieval of the chunk. Answer \
-only with the succinct context and nothing else."""
-)
-
 __all__ = [
     "MULTI_QUERY_EXPANSION_PROMPT",
     "HYDE_PROMPT",
-    "DOCUMENT_CONTEXT_PROMPT",
-    "CHUNK_CONTEXT_PROMPT",
 ]

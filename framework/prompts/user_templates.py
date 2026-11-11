@@ -16,10 +16,6 @@ from framework.prompts.errors import PromptBlockContractError
 
 logger = get_logger()
 
-USER_PROMPT_TEMPLATE_VARIABLES = frozenset(
-    {"agent_name", "tenant_name", "user_id", "client_timezone", "user_name", "user_email"}
-)
-
 
 class PromptTemplateInputMetadata(TypedDict):
     name: str
@@ -73,6 +69,7 @@ USER_PROMPT_TEMPLATE_INPUTS: tuple[PromptTemplateInputMetadata, ...] = (
         "sensitive": True,
     },
 )
+USER_PROMPT_TEMPLATE_VARIABLES = frozenset(item["name"] for item in USER_PROMPT_TEMPLATE_INPUTS)
 _CONTEXTUAL_TEMPLATE_INPUT_NAMES = frozenset(
     item["name"] for item in USER_PROMPT_TEMPLATE_INPUTS if item["availability"] == "contextual"
 )
@@ -145,7 +142,10 @@ def render_user_prompt_template(source: str, values: Mapping[str, Any]) -> str:
 
 
 def prompt_template_values(*, agent_name: str, request_context: RuntimeContext) -> dict[str, str | None]:
-    """Return escaped scalar values available to tenant-authored templates."""
+    """Return the raw values available to tenant-authored templates; ``None`` marks an absent contextual input.
+
+    Delegated agents receive no user identity. ``render_user_prompt_template`` escapes values when it renders.
+    """
 
     delegated = request_context.agent_invocation_mode is AgentInvocationMode.DELEGATED
 

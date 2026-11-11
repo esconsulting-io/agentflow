@@ -13,7 +13,7 @@ from framework.evals.dispatcher import get_eval_environment_initial_state_value
 from framework.execution.runtime_partition import PersonalScopePartitionRequired
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.block_registry import PromptBlockEmpty, SkipPromptBlockCache, prompt_block
-from framework.prompts.catalog_block import make_tool_scope_key, tools_enabled
+from framework.prompts.catalog_block import make_tool_scope_key, tools_available
 from framework.security.redaction import redact_text
 from framework.wiki import WikiScopePartition, list_wiki_directory_summaries, list_wiki_page_summaries, wiki_service
 
@@ -91,7 +91,7 @@ async def render() -> str:
     user_id = get_user_id()
     if not user_id:
         raise PromptBlockEmpty()
-    if not tools_enabled("load_wiki"):
+    if not tools_available("load_wiki"):
         raise SkipPromptBlockCache("", reason="load_wiki unavailable")
     eval_environment = active_prompt_eval_environment()
     if eval_environment is not None:

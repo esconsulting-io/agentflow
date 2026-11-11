@@ -8,6 +8,10 @@ from typing import Any
 from framework.prompts.agent_targets import prompt_block_targets_runtime_agent, validate_prompt_block_agents
 from framework.prompts.errors import PromptBlockContractError
 
+# Sort position for blocks without an explicit ``order``: after every explicit
+# order (framework blocks use 10–99, artifacts 500), ties broken by name.
+UNORDERED_PROMPT_BLOCK_ORDER = 10_000
+
 PROMPT_BLOCK_METADATA_OVERRIDE_FIELDS = (
     "description",
     "message",
@@ -72,15 +76,15 @@ def effective_prompt_block_override(
     return override
 
 
-def prompt_block_enabled(reg: Any, override: Mapping[str, Any] | None) -> bool:
-    """Return whether a registration remains enabled after an applicable override."""
+def prompt_block_enabled(override: Mapping[str, Any] | None) -> bool:
+    """Return whether a code-registered block stays on: only an applicable DB row can turn it off."""
     if override is not None and not isinstance(override, Mapping):
         raise PromptBlockContractError("prompt block override must be an object")
     if isinstance(override, Mapping) and "enabled" in override:
         if not isinstance(override["enabled"], bool):
             raise PromptBlockContractError("prompt block override enabled must be a boolean")
         return override["enabled"]
-    return bool(reg.enabled)
+    return True
 
 
 def prompt_block_targets_agent(
@@ -114,7 +118,7 @@ def prompt_block_registrations_with_overrides(
     resolved: list[tuple[Any, Mapping[str, Any] | None]] = []
     for reg in registrations:
         override = effective_prompt_block_override(agent_name, overrides.get(reg.name))
-        if prompt_block_enabled(reg, override) and prompt_block_targets_agent(
+        if prompt_block_enabled(override) and prompt_block_targets_agent(
             reg,
             agent_name,
             override,
@@ -124,7 +128,7 @@ def prompt_block_registrations_with_overrides(
     return resolved
 
 
-def prompt_block_order(reg: Any, override: Mapping[str, Any] | None, *, default: int = 10_000) -> int:
+def prompt_block_order(reg: Any, override: Mapping[str, Any] | None) -> int:
     """Return the effective prompt block sort order."""
     if override is not None and not isinstance(override, Mapping):
         raise PromptBlockContractError("prompt block override must be an object")
@@ -133,7 +137,7 @@ def prompt_block_order(reg: Any, override: Mapping[str, Any] | None, *, default:
             raise PromptBlockContractError("prompt block override order must be an integer")
         return override["order"]
     order = getattr(reg, "order", None)
-    return order if isinstance(order, int) and not isinstance(order, bool) else default
+    return order if isinstance(order, int) and not isinstance(order, bool) else UNORDERED_PROMPT_BLOCK_ORDER
 
 
 def prompt_block_ttl(reg: Any, override: Mapping[str, Any] | None) -> int | None:
@@ -145,12 +149,3 @@ def prompt_block_ttl(reg: Any, override: Mapping[str, Any] | None) -> int | None
             raise PromptBlockContractError("prompt block override ttl must be an integer")
         return override["ttl"]
     return getattr(reg, "ttl", None)
-
-
-def prompt_block_agents(reg: Any, override: Mapping[str, Any] | None) -> list[str]:
-    """Return the effective agent target list for prompt block metadata."""
-    override_agents = _validate_override_agent_targets(override)
-    if override_agents is not None:
-        return override_agents
-    agents = getattr(reg, "agents", [])
-    return list(agents) if isinstance(agents, list) else []

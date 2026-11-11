@@ -23,7 +23,7 @@ from framework.prompts.catalog_block import (
     make_scope_key,
     make_tool_scope_key,
     render_catalog_block,
-    tools_enabled,
+    tools_available,
 )
 from framework.prompts.resource_catalogs import render_knowledge_base_catalog
 
@@ -95,7 +95,7 @@ def _eval_environment_knowledge_bases(eval_environment: str, *, scope: list[str]
     supports_evaluation=True,
 )
 async def render() -> str:
-    include_doc_access = tools_enabled(*_DOC_ACCESS_TOOLS)
+    include_doc_access = tools_available(*_DOC_ACCESS_TOOLS)
     eval_environment = active_prompt_eval_environment()
     if eval_environment is not None:
         catalog = _eval_environment_knowledge_bases(eval_environment, scope=get_knowledge_bases())

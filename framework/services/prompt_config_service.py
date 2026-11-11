@@ -206,12 +206,7 @@ class PromptConfigService:
         shared_by_name = {row.name: row for row in rows if row.owner_agent_id is None}
         owned_by_name = {row.name: row for row in rows if row.owner_agent_id == agent_id}
         registrations_by_name = {
-            registration.name: registration
-            for registration in prompt_block_registry.list(
-                agent_name,
-                role=role,
-                renderable_only=True,
-            )
+            registration.name: registration for registration in prompt_block_registry.list(agent_name, role=role)
         }
         materialized: list[dict[str, Any]] = []
         for mutation in block_mutations:
@@ -322,9 +317,7 @@ class PromptConfigService:
             )
             default_order = base.order if base is not None else registration.order if registration is not None else None
             default_ttl = base.ttl if base is not None else registration.ttl if registration is not None else None
-            default_enabled = (
-                base.enabled if base is not None else registration.enabled if registration is not None else True
-            )
+            default_enabled = base.enabled if base is not None else True
             materialized_mutation = {
                 "action": "upsert",
                 "owner_scope": base.owner_scope
@@ -375,14 +368,7 @@ def _db_backed_block_ids(
     role: ExecutionType | str,
 ) -> list[str]:
     """Composition ids without a registration for this agent."""
-    registered = {
-        registration.name
-        for registration in prompt_block_registry.list(
-            agent_name,
-            role=role,
-            renderable_only=True,
-        )
-    }
+    registered = {registration.name for registration in prompt_block_registry.list(agent_name, role=role)}
     return [block_id for block_id in block_ids if block_id not in registered]
 
 
