@@ -125,7 +125,7 @@ def _metric_http_app(monkeypatch: pytest.MonkeyPatch, db: _FakeMetricDb, *, repo
             elif name == "usage_by_user":
                 db.payloads.setdefault(name, [defaultdict(int, user_id=principal.user_id, principal_type="human")])
             else:
-                db.payloads[name] = []
+                db.payloads.setdefault(name, [])
             tagged.append((name, sa.text("SELECT 1"), {"name": name}, mode))
         result = await _execute_usage_metric_query_batch(database, tagged)
         completed += 1
@@ -494,6 +494,8 @@ async def test_usage_metrics_enriches_principals_within_checkout_budget(monkeypa
     teams_id = uuid.UUID("ec1a40e7-fef3-4c5f-88ef-a83bfbcda647")
     teams_principal = teams_bot_identity("tenant", teams_id).user_id
     human_principal = canonical_test_user_id("report-owner")
+    activity_only = teams_bot_identity("tenant", uuid.uuid4()).user_id
+    db.payloads["conversations_by_user"] = [{"user_id": activity_only, "conversations": 2}]
     db.payloads["usage_by_user"] = [
         defaultdict(int, user_id=human_principal, principal_type="human", requests=2),
         defaultdict(int, user_id=bot_principal, principal_type="service", requests=3),
@@ -519,7 +521,11 @@ async def test_usage_metrics_enriches_principals_within_checkout_budget(monkeypa
     assert rows[teams_principal]["principal"]["kind"] == "service"
     assert rows[human_principal]["requests"] == 2
     assert rows["ordinary-service"]["requests"] == 1
-    assert rows["ordinary-service"]["principal"]["kind"] == "unknown"
+    assert rows["ordinary-service"]["principal"] is None
+    assert rows[activity_only]["requests"] == 0
+    assert rows[activity_only]["conversations"] == 2
+    assert rows[activity_only]["principal_type"] == "service"
+    assert rows[activity_only]["principal"]["kind"] == "service"
     assert db.profile_read_started.is_set()
     assert db.sessions_opened == db.sessions_closed == 29
 

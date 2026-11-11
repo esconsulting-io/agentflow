@@ -3180,7 +3180,14 @@ async def get_usage_metrics(
             )
             profiles.update(await _load_chat_bot_displays(profile_session, tenant=tenant, principal_ids=principal_ids))
     for item in by_user:
-        item.principal = profiles.get(item.user_id) if item.user_id is not None else None
+        profile = profiles.get(item.user_id) if item.user_id is not None else None
+        if profile is None:
+            continue
+        if not item.requests and profile.kind != "unknown":
+            # Activity-only rows have no recorded usage kind; their canonical ID is authoritative.
+            item.principal_type = profile.kind
+        if profile.kind == item.principal_type:
+            item.principal = profile
 
     by_agent_index: dict[str, UsageMetricsByAgent] = {}
 
