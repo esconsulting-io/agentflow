@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Literal, cast, get_args, overload
@@ -27,7 +28,12 @@ from framework.services.slack_integration_service import (
     get_slack_integration_service,
 )
 from framework.services.slack_workspace_access_service import SlackWorkspaceAccessService
-from framework.slack.agent_bridge import SLACK_CONVERSATION_ORIGIN_TYPE, SlackAgentBridge, SlackOutputDeliveryError
+from framework.slack.agent_bridge import (
+    SLACK_CONVERSATION_ORIGIN_TYPE,
+    SlackAgentBridge,
+    SlackOutputDeliveryError,
+    slack_conversation_title,
+)
 from framework.slack.assistant_surface import (
     SLACK_ASSISTANT_LOADING_MESSAGES,
     SLACK_ASSISTANT_PROMPT_ROUTES,
@@ -346,6 +352,7 @@ class SlackAgentTurnHandler:
                 turn,
                 principal_id=principal_id,
                 agent_id=agent_id or await self._resolve_runtime_agent_id(),
+                slack_client=context.slack_client,
             )
             if claimed_thread and deployment_settings.WEB_BASE_URL is not None:
                 url = conversation_url(deployment_settings.WEB_BASE_URL, conversation_id, tenant_id=self._tenant_id)
@@ -843,16 +850,20 @@ class SlackAgentTurnHandler:
         )
 
     async def _claim_thread_conversation(
-        self, turn: SlackTurn, *, principal_id: str, agent_id: str
+        self, turn: SlackTurn, *, principal_id: str, agent_id: str, slack_client: Any
     ) -> tuple[str, bool]:
         origin = _validated_slack_origin(turn)
+        channel_name = await _slack_thread_channel_name(turn, slack_client)
+        metadata = {**origin.metadata, "slack_bot_id": str(self._integration_service.bot_id)}
+        if channel_name:
+            metadata["channel_name"] = channel_name
         conversation, _ = await ConversationService.get_or_create_conversation_by_origin(
             owner_user_id=principal_id,
             origin_type=SLACK_CONVERSATION_ORIGIN_TYPE,
             origin_id=self._runtime_turn(turn).origin_id,
-            title=f"Slack {origin.channel_id}",
+            title=slack_conversation_title(turn.text),
             agent_id=agent_id,
-            origin_metadata={**origin.metadata, "slack_bot_id": str(self._integration_service.bot_id)},
+            origin_metadata=metadata,
             context_refs=[dict(ref) for ref in turn.context_refs] or None,
         )
         binding, created_binding = await self._integration_service.get_or_create_thread_binding(
@@ -892,6 +903,27 @@ def _require_mapped(principal_id: str | None) -> str:
     if principal_id is None:
         raise ValueError("Slack turn context is not mapped to an AgentFlow user")
     return principal_id
+
+
+async def _slack_thread_channel_name(turn: SlackTurn, slack_client: Any) -> str | None:
+    if not turn.channel_id.startswith(("C", "G")) or turn.raw_event.get("channel_type") == "mpim":
+        return None
+    if turn.route == "slash_command":
+        name = turn.raw_payload.get("channel_name")
+        if isinstance(name, str) and name.strip() and name not in {"privategroup", "directmessage", "mpdm"}:
+            return name.strip()
+    try:
+        async with asyncio.timeout(2):
+            payload = _ensure_ok(await _call_slack_api(slack_client, "conversations.info", channel=turn.channel_id))
+    except (SlackStreamError, TimeoutError):
+        # Channel metadata is optional and Slack may deny access to it.
+        return None
+    channel = payload.get("channel")
+    if isinstance(channel, Mapping) and channel.get("id") == turn.channel_id and not channel.get("is_mpim"):
+        name = channel.get("name")
+        if isinstance(name, str) and name.strip():
+            return name.strip()
+    return None
 
 
 async def _assistant_context_ref(

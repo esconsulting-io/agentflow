@@ -181,6 +181,7 @@ def test_signed_slash_command_queues_bound_agent_without_persisting_callback_cap
         "api_app_id": "A123",
         "team_id": "T123",
         "channel_id": "C123",
+        "channel_name": "sales",
         "user_id": "U123",
         "command": "/assistant",
         "text": "hello",
@@ -199,10 +200,12 @@ def test_signed_slash_command_queues_bound_agent_without_persisting_callback_cap
     assert accepted.bot_id == bot_id
     assert accepted.kind == "command"
     assert accepted.payload["text"] == "hello"
+    assert accepted.payload["channel_name"] == "sales"
     assert set(accepted.payload) == {
         "api_app_id",
         "team_id",
         "channel_id",
+        "channel_name",
         "user_id",
         "command",
         "text",

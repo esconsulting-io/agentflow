@@ -955,7 +955,10 @@ async def test_assistant_context_ref_reraises_unexpected_slack_lookup_errors() -
         )
 
 
-async def test_slack_turn_handler_claims_thread_binding_before_first_turn(monkeypatch) -> None:
+@pytest.mark.parametrize("channel_id,channel_name", [("D123", None), ("C999", "sales"), ("C404", None)])
+async def test_slack_turn_handler_claims_thread_binding_before_first_turn(
+    monkeypatch, channel_id, channel_name
+) -> None:
     captured: dict[str, object] = {}
 
     class LinkedIntegrationService(FakeIntegrationService):
@@ -1000,7 +1003,21 @@ async def test_slack_turn_handler_claims_thread_binding_before_first_turn(monkey
     )
     monkeypatch.setattr("app.slack_turn_handler.ConversationService.upsert_grant", upsert_grant)
 
-    normalized_turn = _message_turn()
+    normalized_turn = normalize_slack_event(
+        {
+            "team_id": "T123",
+            "event": {
+                "type": "message" if channel_id == "D123" else "app_mention",
+                "channel": channel_id,
+                "channel_type": "im" if channel_id == "D123" else "channel",
+                "user": "U123",
+                "text": "hello",
+                "ts": "1737678000.123456",
+            },
+        }
+    )
+    assert normalized_turn is not None
+    slack_client = FakeSlackClient()
     turn = replace(
         normalized_turn,
         origin_metadata={
@@ -1013,34 +1030,36 @@ async def test_slack_turn_handler_claims_thread_binding_before_first_turn(monkey
     )
     handler = SlackAgentTurnHandler(
         tenant_id="tenant-a",
-        slack_client=FakeSlackClient(),
+        slack_client=slack_client,
         integration_service=LinkedIntegrationService(),
     )
 
     await handler.handle_turn(turn)
 
     assert captured["conversation_id"] == "conv-new"
+    assert slack_client.conversations_info_calls == ([] if channel_id == "D123" else [{"channel": channel_id}])
     assert captured["conversation"] == {
         "owner_user_id": _CANONICAL_ALICE_ID,
         "origin_type": "slack_thread",
         "origin_id": handler._runtime_turn(turn).origin_id,
-        "title": "Slack D123",
+        "title": "hello",
         "agent_id": "agent-db",
         "origin_metadata": {
             **normalized_turn.origin_metadata,
             "slack_bot_id": str(handler._integration_service.bot_id),
+            **({"channel_name": channel_name} if channel_name else {}),
         },
         "context_refs": [dict(ref) for ref in turn.context_refs],
     }
     assert captured["created_binding"] == {
         "tenant_id": "tenant-a",
         "slack_team_id": "T123",
-        "slack_channel_id": "D123",
+        "slack_channel_id": channel_id,
         "slack_thread_ts": "1737678000.123456",
         "conversation_id": "conv-new",
         "created_by_slack_user_id": "U123",
         "created_by_user_id": _CANONICAL_ALICE_ID,
-        "extra_metadata": {"origin_id": turn.origin_id, "route": "message.im"},
+        "extra_metadata": {"origin_id": turn.origin_id, "route": turn.route},
     }
     assert captured["grant"]["conversation_id"] == "conv-new"
 
@@ -1385,7 +1404,9 @@ async def test_slack_turn_handler_rejects_mismatched_origin_id_before_claim(monk
     turn = replace(_message_turn(), origin_id="slack:T123:D123:forged")
 
     with pytest.raises(ValueError, match="origin_id"):
-        await handler._claim_thread_conversation(turn, principal_id=_CANONICAL_ALICE_ID, agent_id="agent-db")
+        await handler._claim_thread_conversation(
+            turn, principal_id=_CANONICAL_ALICE_ID, agent_id="agent-db", slack_client=FakeSlackClient()
+        )
 
 
 async def test_slack_turn_handler_rejects_invalid_route_before_claim(monkeypatch) -> None:
@@ -1402,7 +1423,9 @@ async def test_slack_turn_handler_rejects_invalid_route_before_claim(monkeypatch
     turn = replace(_message_turn(), route="forged.route")
 
     with pytest.raises(ValueError, match="route"):
-        await handler._claim_thread_conversation(turn, principal_id=_CANONICAL_ALICE_ID, agent_id="agent-db")
+        await handler._claim_thread_conversation(
+            turn, principal_id=_CANONICAL_ALICE_ID, agent_id="agent-db", slack_client=FakeSlackClient()
+        )
 
 
 async def test_binding_route_carries_persisted_route() -> None:

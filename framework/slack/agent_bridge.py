@@ -11,6 +11,7 @@ from framework.artifacts.progress import ARTIFACT_PROGRESS_CONTENT_TYPE
 from framework.database.base import SLACK_THREAD_ORIGIN_TYPE
 from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import Event, EventType, is_reasoning_content_type
+from framework.services.conversation_title_service import ConversationTitleService
 from framework.slack.block_kit import render_slack_response, should_buffer_slack_block_kit_payload_prefix
 from framework.slack.events import SlackTurn
 from framework.slack.interactive import (
@@ -292,6 +293,11 @@ class SlackAgentBridge:
             )
 
 
+def slack_conversation_title(text: str) -> str:
+    request = " ".join(text.split())
+    return ConversationTitleService().get_fallback_title(request) if request else "Slack conversation"
+
+
 def build_runtime_request(
     turn: SlackTurn,
     *,
@@ -331,7 +337,7 @@ def build_runtime_request(
         context_refs=[dict(ref) for ref in turn.context_refs],
         attachment_ids=list(attachment_ids) if attachment_ids else None,
         session_context={"slack": slack_context},
-        title=f"Slack {turn.channel_id}",
+        title=slack_conversation_title(turn.text),
         stream=True,
         regenerate_after_user_part_id=regenerate_after_user_part_id,
     )

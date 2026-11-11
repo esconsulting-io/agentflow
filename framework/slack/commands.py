@@ -20,6 +20,7 @@ class SlackCommand(BaseModel):
     user_id: str = Field(pattern=r"^[UW][A-Z0-9]+$", max_length=64)
     command: str = Field(pattern=r"^/[a-z0-9_-]{1,31}$")
     text: str
+    channel_name: str | None = Field(default=None, max_length=255)
 
     def to_turn(self) -> SlackTurn:
         invocation = str(self.invocation_id)
@@ -62,6 +63,10 @@ def parse_slack_command(body: bytes) -> SlackCommand:
         names = ("api_app_id", "team_id", "channel_id", "user_id", "command", "text")
         values = {name: fields[name][0] for name in names}
         digest = hashlib.sha256(f"{values['api_app_id']}:{values['team_id']}:{trigger}".encode()).hexdigest()
-        return SlackCommand(invocation_id=uuid.uuid5(uuid.NAMESPACE_URL, digest), **values)
+        return SlackCommand(
+            invocation_id=uuid.uuid5(uuid.NAMESPACE_URL, digest),
+            channel_name=fields.get("channel_name", [None])[0],
+            **values,
+        )
     except (UnicodeError, KeyError, ValueError, ValidationError) as exc:
         raise SlackHttpRequestError("Invalid Slack slash command.") from exc
