@@ -61,7 +61,7 @@ async def test_feedback_counts_visible_rated_responses_and_explorer_matches():
             VALUES ('feedback-topic','Feedback','Test','admin',true,'#4285F4');
         """)
         )
-        for cid in ("positive", "negative", "mixed", "unrated"):
+        for cid in ("positive", "negative", "mixed", "unrated", "unclassified"):
             await session.execute(
                 text("""
                 INSERT INTO conversations(id,created_at,is_active,origin_type)
@@ -69,6 +69,8 @@ async def test_feedback_counts_visible_rated_responses_and_explorer_matches():
             """),
                 {"id": cid},
             )
+            if cid == "unclassified":
+                continue
             await session.execute(
                 text("""
                 INSERT INTO conversation_topic_assignments(conversation_id,topic_id)
@@ -80,6 +82,7 @@ async def test_feedback_counts_visible_rated_responses_and_explorer_matches():
             ("positive", ["thumbs_up", "thumbs_up"]),
             ("negative", ["thumbs_down"]),
             ("mixed", ["thumbs_up", "thumbs_down"]),
+            ("unclassified", ["thumbs_up", "thumbs_down", "thumbs_up"]),
         ):
             for seq, vote in enumerate(votes):
                 await session.execute(
@@ -100,6 +103,9 @@ async def test_feedback_counts_visible_rated_responses_and_explorer_matches():
     topic = next(t for t in result.topics if t.id == "feedback-topic")
     assert topic.counts == [4]
     assert topic.feedback.model_dump(mode="json") == {"positive": 3, "negative": 2}
+    assert result.conversations == [5]
+    assert result.classified == [4]
+    assert result.unclassified_feedback.model_dump() == {"positive": 2, "negative": 1}
     db = await get_database()
     for feedback, expected in {
         "positive": {"positive", "mixed"},
