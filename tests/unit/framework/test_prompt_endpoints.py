@@ -222,7 +222,7 @@ async def test_agent_prompt_blocks_fail_loudly_on_unusable_saved_composition(
             slot_id="agent_instructions:0",
             category="core",
             capabilities=SimpleNamespace(can_remove=True),
-            enabled=True,
+            available=True,
         )
     ]
     monkeypatch.setattr(

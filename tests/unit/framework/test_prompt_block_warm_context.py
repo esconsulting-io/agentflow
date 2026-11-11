@@ -68,7 +68,7 @@ def test_prompt_block_is_preloadable_only_for_cached_conversation_dynamic_blocks
 def test_prompt_block_is_preloadable_respects_dynamic_metadata_override():
     reg = PromptBlockRegistration(name="overridden_context", builder=_builder("overridden_context"))
 
-    assert not prompt_block_is_preloadable(reg, {"enabled": False})
+    assert not prompt_block_is_preloadable(reg, {"available": False})
     assert not prompt_block_is_preloadable(reg, {"mode": "real_time"})
     assert not prompt_block_is_preloadable(reg, {"scope": "turn"})
 
@@ -79,7 +79,7 @@ def test_prompt_block_is_preloadable_respects_dynamic_metadata_override():
 @pytest.mark.parametrize(
     ("override", "message"),
     [
-        ({"enabled": "false"}, "enabled must be a boolean"),
+        ({"available": "false"}, "available must be a boolean"),
         ({"mode": " cached "}, "Invalid prompt block mode"),
         ({"scope": "session"}, "Invalid prompt block scope"),
         ({"scope": "turn", "message": "system"}, "message must be 'user'"),
@@ -102,32 +102,32 @@ def test_filter_db_prompt_blocks_for_agent_drops_unregistered_dynamic_rows_for_o
             "type": "dynamic",
             "agents": ["OtherAgent"],
             "owner_agent_id": None,
-            "enabled": True,
+            "available": True,
         },
         {
             "name": "static_other",
             "type": "static",
             "agents": ["OtherAgent"],
             "owner_agent_id": None,
-            "enabled": True,
+            "available": True,
         },
         {
             "name": "static_agent",
             "type": "static",
             "agents": ["Agent"],
             "owner_agent_id": None,
-            "enabled": True,
+            "available": True,
         },
         {
             "name": "disabled_static",
             "type": "static",
             "agents": ["Agent"],
             "owner_agent_id": None,
-            "enabled": False,
+            "available": False,
         },
     ]
 
-    assert db_blocks.filter_db_prompt_blocks_for_agent(rows, "Agent", include_disabled=True) == [
+    assert db_blocks.filter_db_prompt_blocks_for_agent(rows, "Agent", include_unavailable=True) == [
         rows[2],
         rows[3],
     ]
@@ -152,21 +152,21 @@ def test_registered_static_prompt_block_override_is_not_routed_as_extra_runtime_
                 "type": "static",
                 "agents": ["Agent"],
                 "body": "Tenant-specific role.",
-                "enabled": True,
+                "available": True,
             },
             {
                 "name": "extra_context",
                 "type": "static",
                 "agents": ["Agent"],
                 "body": "Extra context.",
-                "enabled": True,
+                "available": True,
             },
             {
                 "name": "disabled_role",
                 "type": "static",
                 "agents": ["Agent"],
                 "body": "Tenant disabled role.",
-                "enabled": False,
+                "available": False,
             },
         ]
 
@@ -176,7 +176,7 @@ def test_registered_static_prompt_block_override_is_not_routed_as_extra_runtime_
                 "type": "static",
                 "agents": ["Agent"],
                 "body": "Tenant-specific role.",
-                "enabled": True,
+                "available": True,
                 "content": "Tenant-specific role.",
             },
             "disabled_role": {
@@ -184,7 +184,7 @@ def test_registered_static_prompt_block_override_is_not_routed_as_extra_runtime_
                 "type": "static",
                 "agents": ["Agent"],
                 "body": "Tenant disabled role.",
-                "enabled": False,
+                "available": False,
                 "content": "Tenant disabled role.",
             },
             "extra_context": {
@@ -192,7 +192,7 @@ def test_registered_static_prompt_block_override_is_not_routed_as_extra_runtime_
                 "type": "static",
                 "agents": ["Agent"],
                 "body": "Extra context.",
-                "enabled": True,
+                "available": True,
                 "content": "Extra context.",
             },
         }
@@ -219,14 +219,14 @@ def test_registered_prompt_block_overrides_ignores_type_mismatched_db_rows():
                 "type": "dynamic",
                 "agents": ["Agent"],
                 "body": None,
-                "enabled": True,
+                "available": True,
             },
             {
                 "name": "code_dynamic",
                 "type": "static",
                 "agents": ["Agent"],
                 "body": "Wrong kind.",
-                "enabled": True,
+                "available": True,
             },
         ]
 
@@ -257,7 +257,7 @@ async def test_load_db_prompt_blocks_loads_canonical_rows_and_filters_locally(mo
 
     rows = await db_blocks.load_db_prompt_blocks(
         "Agent",
-        include_disabled=True,
+        include_unavailable=True,
         include_all_dynamic_overrides=False,
     )
 
@@ -282,7 +282,7 @@ async def test_load_db_prompt_blocks_queries_globally_and_filters_unregistered_r
 
     monkeypatch.setattr(db_blocks, "get_database", _get_database)
 
-    rows = await db_blocks.load_db_prompt_blocks("Agent", include_disabled=True)
+    rows = await db_blocks.load_db_prompt_blocks("Agent", include_unavailable=True)
 
     assert queried_agent_names == [None]
     assert rows == []
@@ -318,7 +318,7 @@ async def test_load_db_prompt_blocks_rejects_malformed_db_rows(
     monkeypatch.setattr(db_blocks, "get_database", _get_database)
 
     with pytest.raises(db_blocks.PromptBlockRowsLoadError):
-        await db_blocks.load_db_prompt_blocks("Agent", include_disabled=True)
+        await db_blocks.load_db_prompt_blocks("Agent", include_unavailable=True)
 
 
 @pytest.mark.asyncio
@@ -329,7 +329,7 @@ async def test_load_db_prompt_blocks_raises_when_db_rows_cannot_load(monkeypatch
     monkeypatch.setattr(db_blocks, "get_database", _get_database)
 
     with pytest.raises(db_blocks.PromptBlockRowsLoadError):
-        await db_blocks.load_db_prompt_blocks("Agent", include_disabled=True)
+        await db_blocks.load_db_prompt_blocks("Agent", include_unavailable=True)
 
 
 @pytest.mark.asyncio
@@ -390,23 +390,23 @@ async def test_build_registered_prompt_blocks_preload_only_builds_preloadable_bl
         _agent_name: str,
         *,
         owner_agent_id: str | None = None,
-        include_disabled: bool = False,
+        include_unavailable: bool = False,
     ) -> list[dict[str, Any]]:
-        assert include_disabled is True
+        assert include_unavailable is True
         return [
             {
                 "name": "override_realtime",
                 "type": "dynamic",
                 "mode": "real_time",
                 "scope": "conversation",
-                "enabled": True,
+                "available": True,
             },
             {
                 "name": "override_cached",
                 "type": "dynamic",
                 "mode": "cached",
                 "scope": "conversation",
-                "enabled": True,
+                "available": True,
             },
         ]
 
@@ -438,9 +438,9 @@ async def test_build_registered_prompt_blocks_preload_only_noops_when_nothing_is
         _agent_name: str,
         *,
         owner_agent_id: str | None = None,
-        include_disabled: bool = False,
+        include_unavailable: bool = False,
     ) -> list[dict[str, Any]]:
-        assert include_disabled is True
+        assert include_unavailable is True
         return []
 
     monkeypatch.setattr(db_blocks, "load_db_prompt_blocks", _load_db_prompt_blocks)
@@ -476,7 +476,7 @@ async def test_build_registered_prompt_blocks_can_reuse_preloaded_db_rows(monkey
                 "body": None,
                 "agents": ["Agent"],
                 "owner_agent_id": None,
-                "enabled": True,
+                "available": True,
             },
             {
                 "name": "static_other",
@@ -484,7 +484,7 @@ async def test_build_registered_prompt_blocks_can_reuse_preloaded_db_rows(monkey
                 "body": "Other body.",
                 "agents": ["OtherAgent"],
                 "owner_agent_id": None,
-                "enabled": True,
+                "available": True,
             },
         ],
     )
@@ -497,7 +497,7 @@ async def test_build_registered_prompt_blocks_can_reuse_preloaded_db_rows(monkey
             "body": None,
             "agents": ["Agent"],
             "owner_agent_id": None,
-            "enabled": True,
+            "available": True,
         }
     ]
 
@@ -528,15 +528,15 @@ async def test_build_registered_prompt_blocks_applies_config_after_metadata_over
         _agent_name: str,
         *,
         owner_agent_id: str | None = None,
-        include_disabled: bool = False,
+        include_unavailable: bool = False,
     ) -> list[dict[str, Any]]:
-        assert include_disabled is True
+        assert include_unavailable is True
         return [
             {
                 "name": "retargeted_context",
                 "type": "dynamic",
                 "agents": ["Agent"],
-                "enabled": True,
+                "available": True,
             }
         ]
 
@@ -573,7 +573,7 @@ async def test_build_blocks_ignores_non_targeted_disabled_metadata_override():
 
     result = await registry.build_blocks(
         "Agent",
-        metadata_overrides={"shared_context": {"agents": ["OtherAgent"], "enabled": False}},
+        metadata_overrides={"shared_context": {"agents": ["OtherAgent"], "available": False}},
     )
 
     assert result == {"shared_context": "<shared_context>\nshared body\n</shared_context>"}

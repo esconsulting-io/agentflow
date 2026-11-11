@@ -31,7 +31,7 @@ def _item(
     message: str = "system",
     scope: str = "conversation",
     tags: list[str] | None = None,
-    enabled: bool = True,
+    available: bool = True,
 ):
     registration = PromptBlockRegistration(
         name=name,
@@ -44,7 +44,7 @@ def _item(
     )
     item = prompt_block_catalog_item(registration=registration, row=None)
     # A tenant row is what turns a code-registered block off.
-    return item if enabled else item.model_copy(update={"enabled": False})
+    return item if available else item.model_copy(update={"available": False})
 
 
 def test_catalog_projects_configurable_ids_around_locked_anchors() -> None:
@@ -90,7 +90,7 @@ def test_catalog_rejects_invalid_persisted_compositions(selected: list[str], mes
             _item("before", configurable=True),
             _item("locked", configurable=False),
             _item("after", configurable=True),
-            _item("disabled", configurable=True, enabled=False),
+            _item("disabled", configurable=True, available=False),
         ]
     )
 
@@ -155,7 +155,7 @@ def test_agent_owned_dynamic_body_is_an_editable_template() -> None:
         "tags": [],
         "order": 10,
         "ttl": 300,
-        "enabled": True,
+        "available": True,
         "revision": 2,
         "owner_agent_id": owner_agent_id,
         "body": "Hello {{ user_name }}",
@@ -217,7 +217,7 @@ def test_catalog_projects_mixed_registered_and_db_only_blocks_in_one_order(
             "ttl": None,
             "agents": [],
             "owner_agent_id": "agent-1",
-            "enabled": True,
+            "available": True,
             "revision": 1,
             "body": "DB static body",
         },
@@ -233,7 +233,7 @@ def test_catalog_projects_mixed_registered_and_db_only_blocks_in_one_order(
             "ttl": 300,
             "agents": [],
             "owner_agent_id": "agent-1",
-            "enabled": True,
+            "available": True,
             "revision": 2,
             "body": "Hello {{ user_name }}",
         },
@@ -279,7 +279,7 @@ def test_catalog_items_carry_shared_baseline_for_registered_shared_and_shadowed_
         "ttl": None,
         "agents": [],
         "owner_agent_id": "agent-1",
-        "enabled": True,
+        "available": True,
         "revision": 2,
         "body": "Shadow body",
     }
@@ -290,7 +290,7 @@ def test_catalog_items_carry_shared_baseline_for_registered_shared_and_shadowed_
         agent_name="PromptAgent",
         role=ExecutionType.AGENT,
         db_prompt_blocks=[shadow_row, orphan_row, shared_row],
-        shared_block_enabled={"shadowed_block": True},
+        shared_block_available={"shadowed_block": True},
     )
     baselines = {item.id: item.has_shared_baseline for item in built}
 
@@ -309,7 +309,7 @@ def test_default_snapshot_freezes_effective_authored_blocks_in_order() -> None:
             _item("first", configurable=True),
             _item("locked", configurable=False),
             _item("live_context", configurable=False, block_type="dynamic"),
-            _item("disabled", configurable=True, enabled=False),
+            _item("disabled", configurable=True, available=False),
         ]
     )
 
@@ -448,7 +448,7 @@ def test_agent_catalog_prefers_snapshot_over_later_shared_edit() -> None:
         "ttl": None,
         "agents": [],
         "owner_agent_id": None,
-        "enabled": True,
+        "available": True,
         "revision": 2,
         "body": "Centrally edited body",
     }
@@ -485,7 +485,7 @@ def test_agent_catalog_does_not_offer_a_disabled_shared_baseline_for_reset() -> 
         "ttl": None,
         "agents": [],
         "owner_agent_id": None,
-        "enabled": False,
+        "available": False,
         "revision": 3,
         "body": "Disabled central rules",
     }
@@ -494,7 +494,7 @@ def test_agent_catalog_does_not_offer_a_disabled_shared_baseline_for_reset() -> 
         "id": "agent-snapshot",
         "description": "Creation-time rules",
         "owner_agent_id": "agent-1",
-        "enabled": True,
+        "available": True,
         "revision": 1,
         "body": "Creation-time rules",
     }
@@ -507,7 +507,7 @@ def test_agent_catalog_does_not_offer_a_disabled_shared_baseline_for_reset() -> 
     )
 
     tenant_rules = next(item for item in catalog if item.id == "tenant_rules")
-    assert tenant_rules.enabled is True
+    assert tenant_rules.available is True
     assert tenant_rules.body == "Creation-time rules"
     assert tenant_rules.has_shared_baseline is False
 
@@ -525,7 +525,7 @@ def test_agent_catalog_only_offers_baselines_that_target_the_agent() -> None:
         "ttl": None,
         "agents": [],
         "owner_agent_id": "agent-1",
-        "enabled": True,
+        "available": True,
         "revision": 1,
         "body": "Custom role body",
     }

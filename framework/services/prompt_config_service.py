@@ -173,7 +173,7 @@ class PromptConfigService:
                     "agents": [],
                     "owner_agent_id": agent_id,
                     "owner_scope": mutation.get("owner_scope"),
-                    "enabled": mutation["enabled"],
+                    "available": mutation["available"],
                     "revision": mutation.get("expected_revision") or 1,
                     "created_by": None,
                     "created_at": now,
@@ -243,7 +243,7 @@ class PromptConfigService:
                         "tags": list(baseline.tags),
                         "order": baseline.order,
                         "ttl": baseline.ttl,
-                        "enabled": baseline.enabled,
+                        "available": shared.available if shared is not None else True,
                     }
                 )
                 continue
@@ -317,7 +317,7 @@ class PromptConfigService:
             )
             default_order = base.order if base is not None else registration.order if registration is not None else None
             default_ttl = base.ttl if base is not None else registration.ttl if registration is not None else None
-            default_enabled = base.enabled if base is not None else True
+            default_available = base.available if base is not None else True
             materialized_mutation = {
                 "action": "upsert",
                 "owner_scope": base.owner_scope
@@ -336,7 +336,7 @@ class PromptConfigService:
                 "tags": default_tags if mutation.get("tags") is None else mutation["tags"],
                 "order": default_order if mutation.get("order") is None else mutation["order"],
                 "ttl": default_ttl,
-                "enabled": default_enabled if mutation.get("enabled") is None else mutation["enabled"],
+                "available": default_available if mutation.get("available") is None else mutation["available"],
             }
             materialized.append(materialized_mutation)
         return materialized

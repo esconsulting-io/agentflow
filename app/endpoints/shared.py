@@ -102,8 +102,9 @@ from framework.prompts.block_registry import (
     validate_prompt_block_placement,
     validate_prompt_tags,
 )
-from framework.prompts.catalog import PromptBlockCatalogItem, PromptTemplateInput
+from framework.prompts.catalog import PromptBlockCatalogItem
 from framework.prompts.configuration import validate_prompt_block_ids
+from framework.prompts.user_templates import PromptTemplateInput
 from framework.registry import GlobalToolRegistry, tool_registry
 from framework.security.redaction import redact_text
 from framework.services.agent_chat_error_classifier import (
@@ -806,6 +807,8 @@ async def prompt_block_payloads_for_principal(
     allow_system = await _principal_can_submit_system_prompt_blocks(current_principal)
     payloads: list[dict[str, Any]] = []
     for block in blocks:
+        if not block.enabled:
+            continue
         payload = block.model_dump()
         if not allow_system and payload.get("message") == "system":
             tags = list(payload.get("tags") or [])
@@ -1508,7 +1511,7 @@ class PromptBlockCreateMutation(BaseModel):
     scope: Literal["conversation", "turn"]
     tags: list[str]
     order: int | None = Field(default=None, strict=True)
-    enabled: bool = True
+    available: bool = True
 
     @field_validator("block_id")
     @classmethod
@@ -1550,7 +1553,7 @@ class PromptBlockUpdateMutation(BaseModel):
     scope: Literal["conversation", "turn"] | None = None
     tags: list[str] | None = None
     order: int | None = Field(default=None, strict=True)
-    enabled: bool | None = None
+    available: bool | None = None
 
     @field_validator("block_id")
     @classmethod
@@ -1581,7 +1584,7 @@ class PromptBlockUpdateMutation(BaseModel):
                 self.scope,
                 self.tags,
                 self.order,
-                self.enabled,
+                self.available,
             )
         ):
             raise ValueError("Prompt block update must change at least one field")

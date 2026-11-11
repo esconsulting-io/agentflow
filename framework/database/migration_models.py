@@ -2858,7 +2858,7 @@ class PromptBlock(Base):
     owner_scope = Column(postgresql.JSONB(none_as_null=True), nullable=True)
     body = Column(Text, nullable=True)
     previous = Column(postgresql.JSONB, nullable=True)
-    enabled = Column(Boolean, nullable=False, server_default=sa.text("true"))
+    available = Column(Boolean, nullable=False, server_default=sa.text("true"))
     revision = Column(Integer, nullable=False, server_default=sa.text("1"))
     created_by_user_id = Column(String(255), nullable=True)
     created_at = Column(DateTime, default=func.now(), nullable=False)
@@ -2893,7 +2893,7 @@ class PromptBlock(Base):
             postgresql_where=sa.text("is_active IS TRUE AND owner_agent_id IS NOT NULL"),
         ),
         Index("idx_prompt_blocks_owner_agent_id", "owner_agent_id"),
-        Index("idx_prompt_blocks_enabled_active", "enabled", "is_active"),
+        Index("idx_prompt_blocks_available_active", "available", "is_active"),
         Index("idx_prompt_blocks_created_by", "created_by_user_id"),
         Index("idx_prompt_blocks_order", "order_index"),
     )

@@ -12,8 +12,7 @@ Everything else is imported from its specific submodule:
     framework.prompts.block_registry — block registration, @prompt_block
     framework.prompts.blocks — filesystem discovery bootstrap
     framework.prompts.configuration — input validation
-    framework.prompts.context_aggregation — LLM input building with context tags
-    framework.prompts.formatters — document/file formatting
+    framework.prompts.context_aggregation — LLM input building with context tags and attachment rendering
     framework.prompts.templates — reflection/refinement/query-rewrite templates
     framework.prompts.utils — text utilities
 """
@@ -25,7 +24,6 @@ from framework.prompts.block_registry import PromptContext
 # prompt registrations before any caller renders.
 import framework.prompts.blocks  # noqa: F401
 from framework.prompts.builder import PromptBuilder, PromptResult, build_prompt
-from framework.prompts.formatters import format_file_attachments
 from framework.prompts.templates import QUERY_REWRITE_PROMPT, REFINEMENT_PROMPT
 from framework.prompts.utils import format_conversation_history
 
@@ -37,6 +35,5 @@ __all__ = [
     "REFINEMENT_PROMPT",
     "build_prompt",
     "format_conversation_history",
-    "format_file_attachments",
     "get_agent_blocks",
 ]

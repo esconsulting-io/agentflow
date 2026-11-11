@@ -97,7 +97,7 @@ from framework.models.memory_policy import resolve_memory_policy
 from framework.prompts.agent_targets import validate_agent_execution_role
 from framework.prompts.block_registry import PromptBlockEmpty, prompt_block_registry, wrap_prompt_block
 from framework.prompts.catalog import project_prompt_block_ids, prompt_catalog_revision
-from framework.prompts.catalog_projection import build_agent_prompt_catalog
+from framework.prompts.catalog_projection import load_agent_prompt_block_catalog
 from framework.prompts.configuration import validate_prompt_block_ids
 from framework.prompts.context_aggregation import build_llm_input_with_context_tags
 from framework.prompts.context_snapshots import build_context_snapshot_map
@@ -218,7 +218,7 @@ async def _prompt_catalog(
     role: Any = None,
     rows: list[dict[str, Any]] | None = None,
 ) -> list[PromptBlockCatalogItem]:
-    return await build_agent_prompt_catalog(agent_name, owner_agent_id=agent_id, role=role, rows=rows)
+    return await load_agent_prompt_block_catalog(agent_name, owner_agent_id=agent_id, role=role, rows=rows)
 
 
 def _catalog_fields(blocks: list[PromptBlockCatalogItem]) -> dict[str, Any]:

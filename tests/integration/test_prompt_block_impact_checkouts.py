@@ -59,7 +59,7 @@ async def test_impact_uses_one_checkout_at_one_and_twenty_references_and_authori
             ttl=None,
             agents=[],
             body="Test body",
-            enabled=True,
+            available=True,
             created_by_user_id=None,
         )
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -95,7 +95,7 @@ async def test_impact_uses_one_checkout_at_one_and_twenty_references_and_authori
                 ttl=None,
                 agents=[],
                 body="Private test body",
-                enabled=True,
+                available=True,
                 created_by_user_id=None,
                 owner_agent_id=agent_ids[0],
             )

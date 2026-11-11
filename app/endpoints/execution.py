@@ -3022,7 +3022,7 @@ async def _build_prewarm_request_context(
     db_prompt_blocks = await load_db_prompt_blocks(
         agent_name,
         owner_agent_id=owner_agent_id,
-        include_disabled=True,
+        include_unavailable=True,
         include_all_dynamic_overrides=False,
     )
     request_context.set_db_prompt_block_rows(db_prompt_blocks)

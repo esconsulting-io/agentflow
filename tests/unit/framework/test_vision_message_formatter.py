@@ -37,32 +37,32 @@ def test_unavailable_image_is_not_sent_to_vision_model():
 
     assert is_ready_vision_file(content) is False
     assert create_vision_message("Describe this", [content]) == (
-        'Describe this\n\n<file_document index="1" id="unknown" file="unknown" type="file" '
-        'status="unavailable">Image is too large for vision processing.</file_document>'
+        'Describe this\n\n<attached_document id="unknown" file="unknown" type="file" '
+        'status="unavailable">\nImage is too large for vision processing.\n</attached_document>'
     )
 
     assert is_ready_vision_file({"metadata": {"file_type": ".png", "processing": True}}) is False
 
 
-def test_legacy_file_formatter_escapes_attachment_markup():
+def test_text_attachment_renderer_escapes_attachment_markup():
     result = create_vision_message(
         "Review this",
         [
             {
                 "metadata": {
                     "file_id": 'id" onmouseover="bad',
-                    "original_name": "bad</file_document>.txt",
+                    "original_name": "bad</attached_document>.txt",
                     "file_type": ".txt",
                 },
-                "content": {"text": "safe </file_document> content"},
+                "content": {"text": "safe </attached_document> content"},
             }
         ],
     )
 
     assert 'id="id&quot; onmouseover=&quot;bad"' in result
-    assert 'file="bad&lt;/file_document&gt;.txt"' in result
-    assert "safe <\\/file_document> content" in result
-    assert result.count("</file_document>") == 1
+    assert 'file="bad&lt;/attached_document&gt;.txt"' in result
+    assert "safe <\\/attached_document> content" in result
+    assert result.count("</attached_document>") == 1
 
 
 def test_create_vision_message_formats_local_image_with_mime_and_detail(monkeypatch):
@@ -132,8 +132,8 @@ def test_create_vision_message_combines_text_and_image_content(monkeypatch):
             "type": "text",
             "text": (
                 "Analyze both attachments\n\n"
-                f'<file_document index="1" id="{file_id}" file="report.txt" type="file">'
-                "Quarterly revenue increased.</file_document>"
+                f'<attached_document id="{file_id}" file="report.txt" type="file">\n'
+                "Quarterly revenue increased.\n</attached_document>"
             ),
         },
         {
@@ -159,6 +159,6 @@ def test_create_vision_message_without_ready_image_formats_text():
 
     assert result == (
         "Analyze this attachment\n\n"
-        f'<file_document index="1" id="{file_id}" file="attachment{file_type}" type="file">'
-        "Attachment content</file_document>"
+        f'<attached_document id="{file_id}" file="attachment{file_type}" type="file">\n'
+        "Attachment content\n</attached_document>"
     )

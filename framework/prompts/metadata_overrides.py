@@ -21,7 +21,7 @@ PROMPT_BLOCK_METADATA_OVERRIDE_FIELDS = (
     "order",
     "ttl",
     "agents",
-    "enabled",
+    "available",
     "content",
 )
 
@@ -63,7 +63,7 @@ def effective_prompt_block_override(
     """Return the override only when it applies to ``agent_name``.
 
     A DB override can retarget a code-managed dynamic block to a different agent.
-    For all other agents the override must behave as absent, not as a disabled or
+    For all other agents the override must behave as absent, not as an unavailable or
     non-matching registration.
     """
     if override is None:
@@ -76,14 +76,14 @@ def effective_prompt_block_override(
     return override
 
 
-def prompt_block_enabled(override: Mapping[str, Any] | None) -> bool:
+def prompt_block_available(override: Mapping[str, Any] | None) -> bool:
     """Return whether a code-registered block stays on: only an applicable DB row can turn it off."""
     if override is not None and not isinstance(override, Mapping):
         raise PromptBlockContractError("prompt block override must be an object")
-    if isinstance(override, Mapping) and "enabled" in override:
-        if not isinstance(override["enabled"], bool):
-            raise PromptBlockContractError("prompt block override enabled must be a boolean")
-        return override["enabled"]
+    if isinstance(override, Mapping) and "available" in override:
+        if not isinstance(override["available"], bool):
+            raise PromptBlockContractError("prompt block override available must be a boolean")
+        return override["available"]
     return True
 
 
@@ -114,11 +114,11 @@ def prompt_block_registrations_with_overrides(
     registrations: Iterable[Any],
     overrides: Mapping[str, Mapping[str, Any]],
 ) -> list[tuple[Any, Mapping[str, Any] | None]]:
-    """Pair enabled, targeted registrations with their applicable metadata override."""
+    """Pair available, targeted registrations with their applicable metadata override."""
     resolved: list[tuple[Any, Mapping[str, Any] | None]] = []
     for reg in registrations:
         override = effective_prompt_block_override(agent_name, overrides.get(reg.name))
-        if prompt_block_enabled(override) and prompt_block_targets_agent(
+        if prompt_block_available(override) and prompt_block_targets_agent(
             reg,
             agent_name,
             override,

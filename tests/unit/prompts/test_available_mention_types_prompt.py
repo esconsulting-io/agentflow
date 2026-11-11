@@ -80,4 +80,4 @@ def test_registered_for_all_agents_and_listed_in_agent_catalog():
     catalog = build_prompt_block_catalog(agent_name=MAIN_AGENT_NAME, role=ExecutionType.AGENT)
     item = next(item for item in catalog if item.id == "available_mention_types")
     assert item.block_type == "dynamic"
-    assert item.enabled is True
+    assert item.available is True

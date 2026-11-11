@@ -141,8 +141,8 @@ class TestAgentBlocks:
         blocks = get_agent_blocks_with_overrides(
             "TestAgent",
             prompt_block_overrides={
-                "base_role": {"type": "static", "enabled": False},
-                "retargeted_role": {"type": "static", "agents": ["TestAgent"], "enabled": True, "order": 10},
+                "base_role": {"type": "static", "available": False},
+                "retargeted_role": {"type": "static", "agents": ["TestAgent"], "available": True, "order": 10},
             },
         )
 

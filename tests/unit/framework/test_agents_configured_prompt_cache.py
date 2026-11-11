@@ -87,7 +87,10 @@ def _reset_stub_builder() -> Iterator[None]:
         prompt_block_overrides: dict[str, Any] | None = None,
     ) -> list[str]:
         blocks = ["a", "b", "communication", "fresh-config", "role"]
-        if isinstance(prompt_block_overrides, dict) and prompt_block_overrides.get("role", {}).get("enabled") is False:
+        if (
+            isinstance(prompt_block_overrides, dict)
+            and prompt_block_overrides.get("role", {}).get("available") is False
+        ):
             return [block for block in blocks if block != "role"]
         return blocks
 
@@ -229,7 +232,7 @@ def test_configured_system_prompt_rejects_disabled_static_override():
     with pytest.raises(PromptBlockContractError):
         host._build_configured_system_prompt(
             _config(["soul", "role", "constitution"]),
-            prompt_block_overrides={"role": {"type": "static", "enabled": False, "content": "Tenant role"}},
+            prompt_block_overrides={"role": {"type": "static", "available": False, "content": "Tenant role"}},
         )
     assert _StubBuilder.instances == []
     assert len(host._configured_prompt_cache) == 0
@@ -261,7 +264,7 @@ def test_default_system_prompt_filters_disabled_static_override():
         lambda _agent_name, **_kwargs: ["soul", "constitution"],
     ):
         rendered = host._build_default_system_prompt_with_overrides(
-            {"role": {"type": "static", "enabled": False, "content": "Tenant role override."}}
+            {"role": {"type": "static", "available": False, "content": "Tenant role override."}}
         )
 
     (builder,) = _StubBuilder.instances

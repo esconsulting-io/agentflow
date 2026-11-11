@@ -816,7 +816,7 @@ class PromptBlockData(BaseModel):
     owner_scope: dict[str, str] | None = None
     body: str | None = None
     previous: dict[str, Any] | None = None
-    enabled: bool = True
+    available: bool = True
     revision: int = 1
     created_by_user_id: str | None = None
     created_at: datetime

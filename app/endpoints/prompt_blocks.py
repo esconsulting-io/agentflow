@@ -122,7 +122,7 @@ class PromptBlockCreateRequest(BaseModel):
     ttl: int | None = Field(default=None, ge=1, le=3600)
     agents: list[str] | None = None
     body: str
-    enabled: bool = True
+    available: bool = True
 
     @field_validator("name")
     @classmethod
@@ -172,7 +172,7 @@ class PromptBlockUpdateRequest(BaseModel):
     ttl: int | None = Field(default=None, ge=1, le=3600)
     agents: list[str] | None = None
     body: str | None = None
-    enabled: bool | None = None
+    available: bool | None = None
     expected_revision: int | None = Field(default=None, ge=1, strict=True)
 
     @field_validator("tags")
@@ -237,7 +237,7 @@ def _registry_block_to_dict(name: str, *, include_body: bool = False) -> dict[st
         "order": reg.order,
         "ttl": reg.ttl,
         "agents": reg.agents,
-        "enabled": True,
+        "available": True,
         "created_by": None,
         "created_at": None,
         "updated_at": None,
@@ -271,7 +271,7 @@ def _merge_registry_block_override(registry_block: dict[str, Any], override: dic
         "order",
         "ttl",
         "agents",
-        "enabled",
+        "available",
         "created_by",
         "created_at",
         "updated_at",
@@ -463,7 +463,7 @@ def _create_prompt_block_payload(request: PromptBlockCreateRequest, reg: Any | N
             "ttl": request.ttl,
             "agents": [] if request.agents is None else request.agents,
             "body": request.body,
-            "enabled": request.enabled,
+            "available": request.available,
         }
 
     provided = request.model_fields_set
@@ -493,7 +493,7 @@ def _create_prompt_block_payload(request: PromptBlockCreateRequest, reg: Any | N
         "ttl": field_value("ttl", reg.ttl),
         "agents": list(agents),
         "body": request.body,
-        "enabled": field_value("enabled", True),
+        "available": field_value("available", True),
     }
 
 
@@ -579,7 +579,7 @@ class PromptBlockSummary(BaseModel):
     order: int | None
     ttl: int | None
     agents: list[str] = Field(description="Agent names the block targets; empty targets every agent.")
-    enabled: bool
+    available: bool
     owner_agent_id: str | None = Field(description="The agent that owns this row, or null for a shared block.")
     owner_scope: dict[str, str] | None
     revision: int = Field(ge=1, description="A code-registered block without a tenant row is revision 1.")
@@ -609,7 +609,7 @@ def _block_fields(data: dict[str, Any], principal: AuthenticatedPrincipal) -> di
         "order": data["order"],
         "ttl": data["ttl"],
         "agents": data["agents"],
-        "enabled": data["enabled"],
+        "available": data["available"],
         "owner_agent_id": data.get("owner_agent_id"),
         "owner_scope": data.get("owner_scope"),
         "revision": data.get("revision", 1),
@@ -724,7 +724,7 @@ async def create_prompt_block(request: PromptBlockCreateRequest, current_user: P
                 ttl=payload["ttl"],
                 agents=payload["agents"],
                 body=payload["body"],
-                enabled=payload["enabled"],
+                available=payload["available"],
                 created_by_user_id=current_user.user_id,
             )
     except IntegrityError as exc:
@@ -821,7 +821,7 @@ async def _update_prompt_block_impl(
                         ttl=updates.get("ttl", reg.ttl),
                         agents=updates.get("agents", reg.agents),
                         body=body,
-                        enabled=updates.get("enabled", True),
+                        available=updates.get("available", True),
                         created_by_user_id=current_user.user_id,
                     )
             else:
@@ -876,7 +876,7 @@ async def _update_prompt_block_impl(
                     ttl=updates.get("ttl", reg.ttl),
                     agents=updates.get("agents", reg.agents),
                     body=updates.get("body"),
-                    enabled=updates.get("enabled", True),
+                    available=updates.get("available", True),
                     created_by_user_id=current_user.user_id,
                 )
         else:

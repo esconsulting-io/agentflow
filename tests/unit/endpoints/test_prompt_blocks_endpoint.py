@@ -89,7 +89,7 @@ class _FakePromptBlockDB:
             ttl=kwargs["ttl"],
             agents=kwargs["agents"],
             body=kwargs["body"],
-            enabled=kwargs["enabled"],
+            available=kwargs["available"],
             created_by_user_id=kwargs["created_by_user_id"],
         )
         row = row.model_copy(update={"owner_scope": kwargs.get("owner_scope")})
@@ -130,7 +130,7 @@ def _make_prompt_block(
     ttl: int | None = None,
     agents: list[str] | None = None,
     body: str | None = "body",
-    enabled: bool = True,
+    available: bool = True,
     created_by_user_id: str | None = "user-1",
 ) -> PromptBlockData:
     now = datetime(2026, 5, 1)
@@ -147,7 +147,7 @@ def _make_prompt_block(
         ttl=ttl,
         agents=agents or [],
         body=body,
-        enabled=enabled,
+        available=available,
         created_by_user_id=created_by_user_id,
         created_at=now,
         updated_at=now,
@@ -309,7 +309,7 @@ async def test_list_prompt_blocks_merges_dynamic_metadata_override(fake_db):
         name="dynamic_context",
         type="dynamic",
         body=None,
-        enabled=False,
+        available=False,
         order=5,
         tags=["memory"],
     )
@@ -318,7 +318,7 @@ async def test_list_prompt_blocks_merges_dynamic_metadata_override(fake_db):
     block = next(item for item in result if item.name == "dynamic_context")
 
     assert block.type == "dynamic"
-    assert block.enabled is False
+    assert block.available is False
     assert block.order == 5
     assert block.tags == ["memory"]
     assert "body" not in block
@@ -350,11 +350,11 @@ async def test_update_dynamic_prompt_block_creates_metadata_override(fake_db):
 
     result = await update_prompt_block(
         "dynamic_context",
-        PromptBlockUpdateRequest(enabled=False, order=15, tags=["entity", "evidence"], expected_revision=1),
+        PromptBlockUpdateRequest(available=False, order=15, tags=["entity", "evidence"], expected_revision=1),
         current_user=_user(),
     )
 
-    assert result.enabled is False
+    assert result.available is False
     assert result.order == 15
     assert result.tags == ["entity", "evidence"]
     assert fake_db.rows["dynamic_context"].type == "dynamic"
@@ -504,11 +504,11 @@ async def test_update_code_managed_static_prompt_block_creates_metadata_override
 
     result = await update_prompt_block(
         "tenant_role",
-        PromptBlockUpdateRequest(enabled=False, expected_revision=1),
+        PromptBlockUpdateRequest(available=False, expected_revision=1),
         current_user=_user(),
     )
 
-    assert result.enabled is False
+    assert result.available is False
     assert result.body == "Code default role."
     assert fake_db.rows["tenant_role"].type == "static"
     assert fake_db.rows["tenant_role"].body == "Code default role."
@@ -591,7 +591,7 @@ async def test_revert_prompt_block_override_restores_valid_snapshot(fake_db):
                 "ttl": None,
                 "agents": ["MainAgent"],
                 "body": "Previous tenant role.",
-                "enabled": True,
+                "available": True,
             }
         }
     )
@@ -623,7 +623,7 @@ async def test_revert_prompt_block_override_restores_all_agent_snapshot(fake_db)
                 "ttl": None,
                 "agents": [],
                 "body": "Previous tenant role.",
-                "enabled": True,
+                "available": True,
             }
         }
     )
@@ -653,7 +653,7 @@ async def test_revert_prompt_block_override_rejects_malformed_snapshot(fake_db):
                 "ttl": None,
                 "agents": [" MainAgent "],
                 "body": "Previous tenant role.",
-                "enabled": True,
+                "available": True,
             }
         }
     )
@@ -690,7 +690,7 @@ async def test_preview_dynamic_prompt_block_uses_override_without_treating_it_as
         name="dynamic_context",
         type="dynamic",
         body=None,
-        enabled=True,
+        available=True,
     )
 
     result = await preview_prompt_block(
@@ -817,7 +817,7 @@ async def test_update_orphaned_dynamic_prompt_block_rejected(fake_db):
     with pytest.raises(ApiError) as exc:
         await update_prompt_block(
             "old_dynamic_context",
-            PromptBlockUpdateRequest(enabled=False, expected_revision=1),
+            PromptBlockUpdateRequest(available=False, expected_revision=1),
             current_user=_user(),
         )
 

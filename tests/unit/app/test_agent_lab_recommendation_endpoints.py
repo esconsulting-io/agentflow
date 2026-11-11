@@ -233,7 +233,7 @@ def _install_evidence_sources(
     monkeypatch.setattr(agent_lab, "get_conversation_trace", get_trace)
     monkeypatch.setattr(agent_lab.ExecutionService, "get_conversation_metrics", get_execution_metrics)
     monkeypatch.setattr(agent_lab, "get_prompt_config_service", AsyncMock(return_value=FakePromptConfigService()))
-    monkeypatch.setattr(agent_lab, "build_agent_prompt_catalog", AsyncMock(return_value=[]))
+    monkeypatch.setattr(agent_lab, "load_agent_prompt_block_catalog", AsyncMock(return_value=[]))
     monkeypatch.setattr(
         agent_lab,
         "tenant_model_payloads",

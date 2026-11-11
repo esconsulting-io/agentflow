@@ -391,7 +391,7 @@ async def test_new_chat_uses_prompt_override_owned_by_the_requested_agent(monkey
                     "name": "communication",
                     "type": "static",
                     "body": "Requested agent communication rules.",
-                    "enabled": True,
+                    "available": True,
                     "owner_agent_id": "agent-db-id",
                     "agents": [],
                 },
@@ -399,7 +399,7 @@ async def test_new_chat_uses_prompt_override_owned_by_the_requested_agent(monkey
                     "name": "communication",
                     "type": "static",
                     "body": "Another agent communication rules.",
-                    "enabled": True,
+                    "available": True,
                     "owner_agent_id": "other-agent-id",
                     "agents": [],
                 },
@@ -489,7 +489,7 @@ async def test_evaluation_retains_native_owner_without_personal_context(
         "message": "system",
         "mode": "cached",
         "scope": "conversation",
-        "enabled": True,
+        "available": True,
     }
     monkeypatch.setattr(prep_mod, "load_db_prompt_blocks", AsyncMock(return_value=[private_override]))
     memory_creation = AsyncMock()
@@ -606,7 +606,7 @@ async def test_direct_custom_agent_chat_uses_own_instructions_and_injects_disclo
             "tags": [],
             "order": None,
             "ttl": None,
-            "enabled": True,
+            "available": True,
             "description": "Agent instructions",
             "revision": 1,
             "created_by": None,

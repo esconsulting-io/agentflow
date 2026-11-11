@@ -209,13 +209,19 @@ def _get_attachment_text(file_info: dict[str, Any]) -> tuple[str, int | None]:
     return _safe_str(content.get("summary") or metadata.get("summary") or ""), page_count
 
 
-def _format_document_tag(
+MAX_DOCUMENT_CHARS = 200_000
+DOCUMENT_HEAD_CHARS = 100_000
+DOCUMENT_TAIL_CHARS = 100_000
+
+
+def render_attached_document(
     file_info: dict[str, Any],
     *,
-    max_chars: int,
-    head_chars: int,
-    tail_chars: int,
+    max_chars: int = MAX_DOCUMENT_CHARS,
+    head_chars: int = DOCUMENT_HEAD_CHARS,
+    tail_chars: int = DOCUMENT_TAIL_CHARS,
 ) -> str:
+    """Render one uploaded attachment as the ``<attached_document>`` block every attachment path shares."""
     metadata = file_info.get("metadata", {}) or {}
     filename = _safe_str(metadata.get("original_name") or "unknown")
     file_id = _safe_str(metadata.get("file_id") or "unknown")
@@ -517,9 +523,9 @@ def build_llm_input_with_context_tags(
     unavailable: list[dict[str, str]] | None = None,
     max_kb_results_per_kb: int = 5,
     kb_snippet_chars: int = 800,
-    max_document_chars: int = 200_000,
-    document_head_chars: int = 100_000,
-    document_tail_chars: int = 100_000,
+    max_document_chars: int = MAX_DOCUMENT_CHARS,
+    document_head_chars: int = DOCUMENT_HEAD_CHARS,
+    document_tail_chars: int = DOCUMENT_TAIL_CHARS,
     max_entity_chars: int = MAX_ENTITY_CHARS,
     max_entity_total_chars: int = 100_000,
     entity_head_chars: int = ENTITY_HEAD_CHARS,
@@ -545,7 +551,7 @@ def build_llm_input_with_context_tags(
     )
 
     doc_tags = [
-        _format_document_tag(
+        render_attached_document(
             fi,
             max_chars=max_document_chars,
             head_chars=document_head_chars,
@@ -617,4 +623,5 @@ __all__ = [
     "build_llm_input_with_context_tags",
     "build_turn_input_artifact",
     "extract_turn_input_content",
+    "render_attached_document",
 ]

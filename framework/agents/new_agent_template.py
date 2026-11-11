@@ -22,7 +22,7 @@ from framework.guardrails.definitions import load_guardrail_definitions
 from framework.mentions.catalog import list_mention_types
 from framework.models.enums import ExecutionType
 from framework.prompts.catalog import PromptBlockCatalogItem, default_prompt_block_ids
-from framework.prompts.catalog_projection import build_agent_prompt_catalog
+from framework.prompts.catalog_projection import load_agent_prompt_block_catalog
 from framework.skills.defaults import default_skill_ids_for_new_agents
 from framework.tools.catalog import is_default_for_new_agent
 from framework.utils.db_session import session_scope
@@ -63,7 +63,7 @@ def new_agent_default_guardrail_ids() -> frozenset[str]:
 
 async def new_agent_prompt_catalog() -> list[PromptBlockCatalogItem]:
     """The Prompt Builder catalog a new agent starts from."""
-    return await build_agent_prompt_catalog(
+    return await load_agent_prompt_block_catalog(
         PROSPECTIVE_AGENT_NAME, owner_agent_id=None, role=ExecutionType.SUB_AGENT.value
     )
 

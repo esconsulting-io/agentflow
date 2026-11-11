@@ -259,7 +259,7 @@ class InMemoryPromptConfigService:
                         "ttl": None,
                         "agents": [],
                         "owner_agent_id": agent_id,
-                        "enabled": mutation.get("enabled", True),
+                        "available": mutation.get("available", True),
                         "revision": 1,
                         "created_by": None,
                         "created_at": "2026-04-10T12:00:00Z",
@@ -394,7 +394,7 @@ def prompt_api_harness(monkeypatch):
         agent = await prompts_endpoints._load_agent(agent_id, principal)
         config_key = agent._db_agent_id or agent_id
         saved_row = await prompt_config_service.get_tenant_prompt_config(agent_id=config_key)
-        rows = await catalog_projection.load_db_prompt_blocks(None, include_disabled=True)
+        rows = await catalog_projection.load_db_prompt_blocks(None, include_unavailable=True)
         return agent, config_key, saved_row, rows
 
     async def _get_settings_service() -> InMemorySettingsService:
@@ -461,7 +461,7 @@ def prompt_api_harness(monkeypatch):
         items: list[PromptBlockCatalogItem] = []
         for block_id, label, category, block_type, message, scope, order in specs:
             row = rows_by_name.get(block_id, {})
-            enabled = bool(row.get("enabled", True))
+            available = bool(row.get("available", True))
             body = row.get("body", row.get("content"))
             if body is None and block_type == "static":
                 body = f"{agent_name}:{block_id}"
@@ -482,7 +482,7 @@ def prompt_api_harness(monkeypatch):
                     tags=[],
                     order=order,
                     ttl=None,
-                    enabled=enabled,
+                    available=available,
                     revision=int(row["revision"]) if row.get("revision") is not None else None,
                     owner_agent_id=None,
                     has_shared_baseline=True,
@@ -675,10 +675,10 @@ def prompt_api_harness(monkeypatch):
         _agent_name: str | None = None,
         *,
         owner_agent_id: str | None = None,
-        include_disabled: bool = False,
+        include_unavailable: bool = False,
         include_all_dynamic_overrides: bool = True,
     ) -> list[dict[str, Any]]:
-        del owner_agent_id, include_disabled, include_all_dynamic_overrides
+        del owner_agent_id, include_unavailable, include_all_dynamic_overrides
         return []
 
     monkeypatch.setattr(prompts_endpoints, "get_agent_by_id", _get_agent_by_id)
@@ -870,16 +870,16 @@ async def test_agent_snapshot_ignores_later_disabled_static_override(prompt_api_
         _agent_name: str | None = None,
         *,
         owner_agent_id: str | None = None,
-        include_disabled: bool = False,
+        include_unavailable: bool = False,
         include_all_dynamic_overrides: bool = True,
     ) -> list[dict[str, Any]]:
-        del owner_agent_id, include_disabled, include_all_dynamic_overrides
+        del owner_agent_id, include_unavailable, include_all_dynamic_overrides
         return [
             {
                 "name": "role",
                 "type": "static",
                 "body": "",
-                "enabled": False,
+                "available": False,
                 "agents": [],
                 "owner_agent_id": None,
             },
@@ -887,7 +887,7 @@ async def test_agent_snapshot_ignores_later_disabled_static_override(prompt_api_
                 "name": "role",
                 "type": "static",
                 "body": "Creation-time role",
-                "enabled": True,
+                "available": True,
                 "agents": [],
                 "owner_agent_id": agent_id,
                 "revision": 1,
@@ -1731,7 +1731,7 @@ async def test_full_prompt_preview_routes_database_defined_dynamic_block(
         "agents": [],
         "order": 50,
         "ttl": None,
-        "enabled": True,
+        "available": True,
         "revision": 1,
         "owner_agent_id": agent_id,
     }

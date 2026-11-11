@@ -60,7 +60,7 @@ class _Store:
                 "request_fingerprint": unique,
                 "owner_protocol_version": 1,
             },
-            "prompt": {"name": unique, "body": "owned", "is_active": True, "enabled": False},
+            "prompt": {"name": unique, "body": "owned", "is_active": True, "available": False},
         }[source]
         if fields is None:
             values["owner_scope"] = self.scope.model_dump()
@@ -121,10 +121,10 @@ async def test_both_wiki_states_retain_ownership(store: _Store, status: str) -> 
 
 
 @pytest.mark.parametrize("is_active", [True, False])
-async def test_prompt_tombstone_releases_ownership_but_disabled_active_block_retains_it(
+async def test_prompt_tombstone_releases_ownership_but_unavailable_active_block_retains_it(
     store: _Store, is_active: bool
 ) -> None:
-    await store.seed("prompt", is_active=is_active, enabled=False)
+    await store.seed("prompt", is_active=is_active, available=False)
     assert await has_scope_references_in_session(store.session, scopes=[store.scope]) is is_active
 
 

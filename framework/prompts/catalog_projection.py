@@ -13,21 +13,21 @@ from framework.prompts.catalog import PromptBlockCatalogItem, build_agent_prompt
 from framework.prompts.db_blocks import load_db_prompt_blocks
 
 
-async def build_agent_prompt_catalog(
+async def load_agent_prompt_block_catalog(
     agent_name: str,
     *,
     owner_agent_id: str | None,
     role: Any = None,
     rows: list[dict[str, Any]] | None = None,
 ) -> list[PromptBlockCatalogItem]:
-    """Build the canonical Prompt Builder catalog for one agent.
+    """Load the canonical Prompt Builder catalog for one agent.
 
     ``owner_agent_id`` scopes agent-owned block shadows; ``None`` projects a
     prospective agent that owns no blocks yet. ``rows`` lets callers supply an
     already-loaded (or projected/draft) row set instead of reading from the DB.
     """
     if rows is None:
-        rows = await load_db_prompt_blocks(None, include_disabled=True)
+        rows = await load_db_prompt_blocks(None, include_unavailable=True)
     return build_agent_prompt_block_catalog(
         agent_name=agent_name,
         owner_agent_id=owner_agent_id,

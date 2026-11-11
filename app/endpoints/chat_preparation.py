@@ -381,7 +381,7 @@ async def _build_prompt_block_sources_for_agent(
             db_prompt_blocks,
             agent.name,
             owner_agent_id=getattr(agent, "_db_agent_id", None),
-            include_disabled=True,
+            include_unavailable=True,
         )
         if db_prompt_blocks is not None
         else []
@@ -1926,7 +1926,7 @@ async def _prepare_agent_chat_run(
     all_db_prompt_blocks_task = create_preparation_task(
         "prompt_block_rows",
         _with_required_timeout(
-            load_db_prompt_blocks(None, include_disabled=True, include_all_dynamic_overrides=False),
+            load_db_prompt_blocks(None, include_unavailable=True, include_all_dynamic_overrides=False),
             _GATHER_TIMEOUT_CONTEXT_BLOCKS,
             timeout_label("prompt_block_rows"),
         ),

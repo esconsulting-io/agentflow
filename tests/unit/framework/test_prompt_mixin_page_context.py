@@ -484,7 +484,7 @@ async def test_live_user_memory_refresh_ignores_non_targeted_disabled_override(m
     )
     request_context = RuntimeContext(
         agent_invocation_mode=AgentInvocationMode.DIRECT,
-        prompt_block_overrides={"user_memory": {"agents": ["OtherAgent"], "enabled": False}},
+        prompt_block_overrides={"user_memory": {"agents": ["OtherAgent"], "available": False}},
     )
     build_blocks = AsyncMock(return_value={"user_memory": "<user_memory>Current fact</user_memory>"})
     monkeypatch.setattr(prompt_mixin_module, "_build_prompt_blocks_for_request", build_blocks)
@@ -963,7 +963,7 @@ async def test_prepare_request_context_honors_dynamic_prompt_block_metadata_over
             RuntimeContext(
                 prompt_block_overrides={
                     "overridden_context": {
-                        "enabled": True,
+                        "available": True,
                         "message": "user",
                         "scope": "turn",
                         "tags": ["reminder"],
@@ -1010,7 +1010,7 @@ async def test_prepare_request_context_lazily_loads_sub_agent_prompt_block_overr
                     "name": "retargeted_context",
                     "type": "dynamic",
                     "body": None,
-                    "enabled": True,
+                    "available": True,
                     "agents": ["PromptAgent"],
                     "message": "user",
                     "scope": "turn",
@@ -1035,7 +1035,7 @@ async def test_prepare_request_context_lazily_loads_sub_agent_prompt_block_overr
     load_db_prompt_blocks.assert_awaited_once_with(
         "PromptAgent",
         owner_agent_id="agent-db-id",
-        include_disabled=True,
+        include_unavailable=True,
         include_all_dynamic_overrides=False,
     )
     assert prepared.runtime_prompt_blocks == {}
@@ -1059,7 +1059,7 @@ async def test_prepare_request_context_applies_sub_agent_static_prompt_overrides
         owned_row = {
             "name": "child_role",
             "type": "static",
-            "enabled": True,
+            "available": True,
             "agents": [],
             "owner_agent_id": "agent-db-id",
             "body": "Tenant child role.",
@@ -1102,7 +1102,7 @@ async def test_prepare_request_context_applies_sub_agent_static_prompt_overrides
         load_db_prompt_blocks.assert_awaited_once_with(
             "PromptAgent",
             owner_agent_id="agent-db-id",
-            include_disabled=True,
+            include_unavailable=True,
             include_all_dynamic_overrides=False,
         )
     assert prepared.prompt_block_overrides["child_role"]["content"] == "Tenant child role."
@@ -1126,7 +1126,7 @@ async def test_delegated_child_rebuilds_only_its_own_and_targeted_static_overrid
         parent_row = {
             "name": "parent_private",
             "type": "static",
-            "enabled": True,
+            "available": True,
             "owner_agent_id": "parent-agent-id",
             "agents": [],
             "body": "PARENT_PRIVATE_SENTINEL",
@@ -1137,7 +1137,7 @@ async def test_delegated_child_rebuilds_only_its_own_and_targeted_static_overrid
         child_row = {
             "name": "child_private",
             "type": "static",
-            "enabled": True,
+            "available": True,
             "owner_agent_id": "child-agent-id",
             "agents": [],
             "body": "CHILD_PRIVATE_SENTINEL",
@@ -1148,7 +1148,7 @@ async def test_delegated_child_rebuilds_only_its_own_and_targeted_static_overrid
         child_targeted_row = {
             "name": "child_targeted",
             "type": "static",
-            "enabled": True,
+            "available": True,
             "owner_agent_id": None,
             "agents": ["ChildAgent"],
             "body": "CHILD_TARGETED_SENTINEL",
@@ -1202,7 +1202,7 @@ async def test_prepare_request_context_applies_disabled_sub_agent_static_prompt_
                 {
                     "name": "child_role",
                     "type": "static",
-                    "enabled": False,
+                    "available": False,
                     "agents": ["PromptAgent"],
                     "body": "Tenant child role.",
                 }
@@ -1235,10 +1235,10 @@ async def test_prepare_request_context_applies_disabled_sub_agent_static_prompt_
     load_db_prompt_blocks.assert_awaited_once_with(
         "PromptAgent",
         owner_agent_id="agent-db-id",
-        include_disabled=True,
+        include_unavailable=True,
         include_all_dynamic_overrides=False,
     )
-    assert prepared.prompt_block_overrides["child_role"]["enabled"] is False
+    assert prepared.prompt_block_overrides["child_role"]["available"] is False
     assert "Tenant child role." not in messages[0]["content"]
     assert "Code child role." not in messages[0]["content"]
 

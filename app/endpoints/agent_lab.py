@@ -67,7 +67,7 @@ from framework.models.agent_models import AGENT_TOOL_COUNT_DESCRIPTION, AgentCon
 from framework.models.enums import ExecutionType
 from framework.models.evaluation_lab import EvaluationLabRunReference, EvaluationLabSource
 from framework.prompts.catalog import build_prompt_block_catalog
-from framework.prompts.catalog_projection import build_agent_prompt_catalog
+from framework.prompts.catalog_projection import load_agent_prompt_block_catalog
 from framework.registry import tool_registry
 from framework.services import conversation_title_store
 from framework.services.access_control_service import require_conversation_access
@@ -1493,7 +1493,7 @@ async def _build_agent_lab_recommendation_evidence(
         user_id=current_user.user_id,
     )
     source_prompt_block_ids = list(source_prompt_config.get("block_ids") or []) if source_prompt_config else []
-    prompt_catalog = await build_agent_prompt_catalog(
+    prompt_catalog = await load_agent_prompt_block_catalog(
         source_agent.name,
         owner_agent_id=source_agent_id,
         role=ExecutionType.AGENT,
@@ -2340,7 +2340,7 @@ async def _create_improved_agent(
                     "tags": inline_block.tags,
                     "order": inline_block.order,
                     "ttl": inline_block.ttl,
-                    "enabled": inline_block.enabled,
+                    "available": inline_block.enabled,
                 }
             )
             existing_block_ids.add(inline_block.name)

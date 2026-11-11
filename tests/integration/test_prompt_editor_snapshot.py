@@ -171,7 +171,7 @@ async def test_editor_save_conflicts_after_another_worker_publishes(processing_t
         return await prompts.put_agent_prompt_blocks(ids[0], request, admin)
 
     # This worker reads the catalog, then another worker publishes without telling it.
-    await load_db_prompt_blocks(None, include_disabled=True)
+    await load_db_prompt_blocks(None, include_unavailable=True)
     stale_revision = prompts.prompt_catalog_revision(await prompts._prompt_catalog(names[0], ids[0]))
     async with db.async_session_factory() as writer:
         await writer.execute(

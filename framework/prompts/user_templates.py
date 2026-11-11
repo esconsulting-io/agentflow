@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any, Literal, TypedDict
+from typing import Any, Literal
 
 from jinja2 import StrictUndefined, meta, nodes
 from jinja2.exceptions import TemplateError
 from jinja2.sandbox import SandboxedEnvironment
+from pydantic import BaseModel, ConfigDict
 
 from framework.context.tool_context import get_user_id
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
@@ -17,7 +18,11 @@ from framework.prompts.errors import PromptBlockContractError
 logger = get_logger()
 
 
-class PromptTemplateInputMetadata(TypedDict):
+class PromptTemplateInput(BaseModel):
+    """One input a tenant-authored dynamic prompt template may reference."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
     name: str
     placeholder: str
     description: str
@@ -25,53 +30,53 @@ class PromptTemplateInputMetadata(TypedDict):
     sensitive: bool
 
 
-USER_PROMPT_TEMPLATE_INPUTS: tuple[PromptTemplateInputMetadata, ...] = (
-    {
-        "name": "agent_name",
-        "placeholder": "{{ agent_name }}",
-        "description": "Canonical runtime name of the selected agent.",
-        "availability": "always",
-        "sensitive": False,
-    },
-    {
-        "name": "tenant_name",
-        "placeholder": "{{ tenant_name }}",
-        "description": "Current user's company or tenant display name.",
-        "availability": "contextual",
-        "sensitive": True,
-    },
-    {
-        "name": "user_id",
-        "placeholder": "{{ user_id }}",
-        "description": "Authenticated user's canonical subject identifier.",
-        "availability": "always",
-        "sensitive": True,
-    },
-    {
-        "name": "client_timezone",
-        "placeholder": "{{ client_timezone }}",
-        "description": "Client timezone supplied for the current request.",
-        "availability": "contextual",
-        "sensitive": False,
-    },
-    {
-        "name": "user_name",
-        "placeholder": "{{ user_name }}",
-        "description": "Current user's display name.",
-        "availability": "contextual",
-        "sensitive": True,
-    },
-    {
-        "name": "user_email",
-        "placeholder": "{{ user_email }}",
-        "description": "Current user's email address.",
-        "availability": "contextual",
-        "sensitive": True,
-    },
+USER_PROMPT_TEMPLATE_INPUTS: tuple[PromptTemplateInput, ...] = (
+    PromptTemplateInput(
+        name="agent_name",
+        placeholder="{{ agent_name }}",
+        description="Canonical runtime name of the selected agent.",
+        availability="always",
+        sensitive=False,
+    ),
+    PromptTemplateInput(
+        name="tenant_name",
+        placeholder="{{ tenant_name }}",
+        description="Current user's company or tenant display name.",
+        availability="contextual",
+        sensitive=True,
+    ),
+    PromptTemplateInput(
+        name="user_id",
+        placeholder="{{ user_id }}",
+        description="Authenticated user's canonical subject identifier.",
+        availability="always",
+        sensitive=True,
+    ),
+    PromptTemplateInput(
+        name="client_timezone",
+        placeholder="{{ client_timezone }}",
+        description="Client timezone supplied for the current request.",
+        availability="contextual",
+        sensitive=False,
+    ),
+    PromptTemplateInput(
+        name="user_name",
+        placeholder="{{ user_name }}",
+        description="Current user's display name.",
+        availability="contextual",
+        sensitive=True,
+    ),
+    PromptTemplateInput(
+        name="user_email",
+        placeholder="{{ user_email }}",
+        description="Current user's email address.",
+        availability="contextual",
+        sensitive=True,
+    ),
 )
-USER_PROMPT_TEMPLATE_VARIABLES = frozenset(item["name"] for item in USER_PROMPT_TEMPLATE_INPUTS)
+USER_PROMPT_TEMPLATE_VARIABLES = frozenset(item.name for item in USER_PROMPT_TEMPLATE_INPUTS)
 _CONTEXTUAL_TEMPLATE_INPUT_NAMES = frozenset(
-    item["name"] for item in USER_PROMPT_TEMPLATE_INPUTS if item["availability"] == "contextual"
+    item.name for item in USER_PROMPT_TEMPLATE_INPUTS if item.availability == "contextual"
 )
 _ALLOWED_NODE_TYPES = (nodes.Template, nodes.Output, nodes.TemplateData, nodes.Name, nodes.Const)
 _MAX_TEMPLATE_SOURCE_CHARS = 32_768
@@ -144,7 +149,8 @@ def render_user_prompt_template(source: str, values: Mapping[str, Any]) -> str:
 def prompt_template_values(*, agent_name: str, request_context: RuntimeContext) -> dict[str, str | None]:
     """Return the raw values available to tenant-authored templates; ``None`` marks an absent contextual input.
 
-    Delegated agents receive no user identity. ``render_user_prompt_template`` escapes values when it renders.
+    Delegated agents receive no user identity, so a template that requires ``user_id`` fails to render for them.
+    ``render_user_prompt_template`` escapes values when it renders.
     """
 
     delegated = request_context.agent_invocation_mode is AgentInvocationMode.DELEGATED
@@ -152,7 +158,7 @@ def prompt_template_values(*, agent_name: str, request_context: RuntimeContext) 
     return {
         "agent_name": agent_name,
         "tenant_name": None if delegated else request_context.user_company,
-        "user_id": "" if delegated else get_user_id(),
+        "user_id": None if delegated else get_user_id(),
         "client_timezone": None if delegated else request_context.user_timezone,
         "user_name": None if delegated else request_context.user_name,
         "user_email": None if delegated else request_context.user_email,
@@ -198,6 +204,7 @@ def render_runtime_prompt_block_bodies(
 
 
 __all__ = [
+    "PromptTemplateInput",
     "USER_PROMPT_TEMPLATE_VARIABLES",
     "USER_PROMPT_TEMPLATE_INPUTS",
     "prompt_template_values",

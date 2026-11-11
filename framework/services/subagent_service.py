@@ -44,7 +44,7 @@ from framework.prompts.catalog import (
     default_prompt_block_ids,
     prompt_block_snapshots,
 )
-from framework.prompts.catalog_projection import build_agent_prompt_catalog
+from framework.prompts.catalog_projection import load_agent_prompt_block_catalog
 from framework.prompts.db_blocks import prompt_block_data_to_dict
 from framework.prompts.errors import PromptBlockContractError
 from framework.services.agent_resource_tool_requirements import (
@@ -115,7 +115,7 @@ async def _apply_prompt_composition_in_session(
         )
     except (ValueError, PromptBlockContractError) as exc:
         raise InvalidPromptCompositionError(str(exc)) from exc
-    catalog = await build_agent_prompt_catalog(
+    catalog = await load_agent_prompt_block_catalog(
         source_agent.name if source_agent is not None else agent_name,
         owner_agent_id=source_agent.id if source_agent is not None else agent_id,
         role=ExecutionType.SUB_AGENT.value,
@@ -656,7 +656,7 @@ class SubAgentService:
         if source_agent is not None and block_ids is None:
             raise InvalidPromptCompositionError("Cloning requires the tested prompt composition")
         if block_ids is None:
-            prompt_catalog = await build_agent_prompt_catalog(
+            prompt_catalog = await load_agent_prompt_block_catalog(
                 name,
                 owner_agent_id=agent_id,
                 role=ExecutionType.SUB_AGENT.value,

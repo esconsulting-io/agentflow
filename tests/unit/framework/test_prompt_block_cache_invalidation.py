@@ -223,6 +223,33 @@ def test_module_level_user_wrapper_threads_explicit_ids_through():
 
 
 @pytest.mark.asyncio
+async def test_build_blocks_without_redis_serves_local_cache_and_warns(monkeypatch: pytest.MonkeyPatch):
+    import framework.prompts.block_registry as block_registry_module
+
+    _disable_distributed_cache(monkeypatch)
+    warnings: list[dict[str, object]] = []
+    monkeypatch.setattr(
+        block_registry_module.logger,
+        "warning",
+        lambda message, **kwargs: warnings.append({"message": message, **kwargs}),
+    )
+    reg = _fresh_registry()
+    set_full_context_fixture(bearer_token=None, tenant_id="tenant-a", user_id=canonical_test_user_id("user-1"))
+
+    async def builder() -> str:
+        raise AssertionError("the local entry should be served")
+
+    reg._register(PromptBlockRegistration(name="local", agents=["Agent"], builder=builder, ttl=300))
+    now = time.monotonic()
+    reg._cache[_cache_key("tenant-a:user-1:Agent:local")] = ("<local>\nlocal-cached\n</local>", now, now)
+
+    assert await reg.build_blocks("Agent") == {"local": "<local>\nlocal-cached\n</local>"}
+    assert [(w["event"], w["data"]) for w in warnings] == [
+        ("prompt_block.cache.local_only", {"reason": "redis_unavailable", "operation": "lookup"})
+    ]
+
+
+@pytest.mark.asyncio
 async def test_build_blocks_preserves_registration_order_across_cached_and_built_results(
     monkeypatch: pytest.MonkeyPatch,
 ):

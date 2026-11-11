@@ -416,7 +416,7 @@ class PromptMixin:
             request_context.db_prompt_block_rows,
             self.name,
             owner_agent_id=self._db_agent_id,
-            include_disabled=True,
+            include_unavailable=True,
             include_all_dynamic_overrides=False,
         )
         configured_prompt = (
@@ -492,7 +492,7 @@ class PromptMixin:
             request_context.db_prompt_block_rows,
             self.name,
             owner_agent_id=self._db_agent_id,
-            include_disabled=True,
+            include_unavailable=True,
             include_all_dynamic_overrides=False,
         )
         selected_names = configured_dynamic_block_names(
@@ -655,7 +655,7 @@ class PromptMixin:
             ctx.db_prompt_block_rows,
             self.name,
             owner_agent_id=self._db_agent_id,
-            include_disabled=True,
+            include_unavailable=True,
             include_all_dynamic_overrides=False,
         )
         # Root chat preparation has already rendered and merged the exact
@@ -685,7 +685,7 @@ class PromptMixin:
                     db_prompt_blocks = await load_db_prompt_blocks(
                         self.name,
                         owner_agent_id=self._db_agent_id,
-                        include_disabled=True,
+                        include_unavailable=True,
                         include_all_dynamic_overrides=False,
                     )
                 if db_prompt_blocks:

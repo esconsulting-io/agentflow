@@ -22,7 +22,7 @@ from framework.database.connection import close_database, get_database, set_curr
 from framework.models.agent_models import AgentConfig
 from framework.models.enums import ExecutionType
 from framework.prompts.catalog import default_prompt_block_ids
-from framework.prompts.catalog_projection import build_agent_prompt_catalog
+from framework.prompts.catalog_projection import load_agent_prompt_block_catalog
 from framework.prompts.db_blocks import load_db_prompt_blocks
 from framework.services.prompt_config_service import get_prompt_config_service
 from framework.services.subagent_service import InvalidPromptCompositionError, SubAgentService
@@ -76,7 +76,7 @@ def _removable_block_ids(catalog) -> list[str]:
 
 
 async def _prospective_sub_agent_defaults() -> list[str]:
-    catalog = await build_agent_prompt_catalog(
+    catalog = await load_agent_prompt_block_catalog(
         _PROSPECTIVE_AGENT_NAME,
         owner_agent_id=None,
         role=ExecutionType.SUB_AGENT.value,
@@ -244,7 +244,7 @@ async def test_create_with_create_mutation_persists_agent_owned_block() -> None:
             "mode": "cached",
             "scope": "conversation",
             "tags": [],
-            "enabled": True,
+            "available": True,
         }
         # Preview the draft mutation through the same projected catalog used by
         # the frontend, then explicitly select the newly created optional block.
@@ -258,7 +258,7 @@ async def test_create_with_create_mutation_persists_agent_owned_block() -> None:
             custom_instructions=None,
             block_mutations=[mutation],
         )
-        projected_catalog = await build_agent_prompt_catalog(
+        projected_catalog = await load_agent_prompt_block_catalog(
             _PROSPECTIVE_AGENT_NAME,
             owner_agent_id=draft_agent_id,
             role=ExecutionType.SUB_AGENT.value,
@@ -282,7 +282,7 @@ async def test_create_with_create_mutation_persists_agent_owned_block() -> None:
         prompt_block_rows = await load_db_prompt_blocks(
             created.name,
             owner_agent_id=created.id,
-            include_disabled=True,
+            include_unavailable=True,
         )
         assert [row["body"] for row in prompt_block_rows if row["name"] == new_block_id] == [body]
     finally:
@@ -315,7 +315,7 @@ async def test_atomic_publish_rejects_shared_block_targeted_to_another_agent() -
             ttl=None,
             agents=["MainAgent"],
             body="Must not reach a user-created agent.",
-            enabled=True,
+            available=True,
             created_by_user_id=TEST_USER_ID,
         )
         before = await db.get_prompt_config(created.id, None)

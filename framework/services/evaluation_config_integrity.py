@@ -137,7 +137,6 @@ async def _capture_configuration(
                 "tags": block.tags,
                 "order": block.order,
                 "ttl": block.ttl,
-                "enabled": block.enabled,
                 "default_enabled": block.default_enabled,
                 "roles": block.roles,
                 "direct_only": block.direct_only,

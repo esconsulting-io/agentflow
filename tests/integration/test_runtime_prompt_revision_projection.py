@@ -36,8 +36,8 @@ async def test_runtime_prompt_reads_omit_history_preserving_current_body(
             session.add(PromptBlock(name=name, body=body, previous=previous))
             await session.commit()
         sa.event.listen(db.engine.sync_engine, "before_cursor_execute", capture)
-        first = await db_blocks.load_db_prompt_blocks(include_disabled=True)
-        second = await db_blocks.load_db_prompt_blocks(include_disabled=True)
+        first = await db_blocks.load_db_prompt_blocks(include_unavailable=True)
+        second = await db_blocks.load_db_prompt_blocks(include_unavailable=True)
         assert first == second
         runtime_row = next(row for row in first if row["name"] == name)
         assert runtime_row["body"] == runtime_row["content"] == body

@@ -12,7 +12,11 @@ from framework.models.executable import ExecutionContext
 from framework.prompts.block_registry import PromptBlockRegistration, PromptBlockRegistry
 from framework.prompts.db_blocks import runtime_db_prompt_blocks
 from framework.prompts.errors import PromptBlockContractError
-from framework.prompts.metadata_overrides import effective_prompt_block_override, prompt_block_enabled, prompt_block_ttl
+from framework.prompts.metadata_overrides import (
+    effective_prompt_block_override,
+    prompt_block_available,
+    prompt_block_ttl,
+)
 from framework.prompts.runtime_blocks import (
     RuntimePromptBlockGroups,
     add_prompt_block_groups_to_request_context,
@@ -110,7 +114,6 @@ def test_route_prompt_blocks_rejects_context_surface_names(name: str):
     ("block", "message"),
     [
         ({"name": "valid_block", "body": None}, "body must be a string"),
-        ({"name": "valid_block", "body": "body", "enabled": "yes"}, "enabled must be a boolean"),
         ({"name": "valid_block", "body": "body", "scope": "session"}, "scope must be"),
         ({"name": "valid_block", "body": "body", "message": "assistant"}, "Invalid prompt block message"),
         ({"name": "valid_block", "body": "body", "scope": "turn", "message": "system"}, "message must be 'user'"),
@@ -206,8 +209,8 @@ def test_configured_dynamic_block_names_honors_metadata_override_targeting():
         "TestAgent",
         {"block_ids": ["retargeted_context"]},
         prompt_block_overrides={
-            "retargeted_context": {"agents": ["TestAgent"], "enabled": True, "order": 5},
-            "disabled_context": {"enabled": False},
+            "retargeted_context": {"agents": ["TestAgent"], "available": True, "order": 5},
+            "disabled_context": {"available": False},
         },
         registry=registry,
     ) == ["retargeted_context"]
@@ -228,7 +231,7 @@ def test_configured_dynamic_block_names_rejects_unavailable_selection():
         configured_dynamic_block_names(
             "TestAgent",
             {"block_ids": ["disabled_context"]},
-            prompt_block_overrides={"disabled_context": {"enabled": False}},
+            prompt_block_overrides={"disabled_context": {"available": False}},
             registry=registry,
         )
 
@@ -247,7 +250,7 @@ def test_configured_dynamic_block_names_ignores_non_targeted_disabled_override()
     assert configured_dynamic_block_names(
         "TestAgent",
         {"block_ids": ["shared_context"]},
-        prompt_block_overrides={"shared_context": {"agents": ["OtherAgent"], "enabled": False}},
+        prompt_block_overrides={"shared_context": {"agents": ["OtherAgent"], "available": False}},
         registry=registry,
     ) == ["shared_context"]
 
@@ -269,7 +272,7 @@ def test_prompt_block_override_agent_targets_reject_malformed_entries(agents: li
 
 
 def test_prompt_block_override_agent_targets_accept_db_global_empty_list():
-    override = {"agents": [], "enabled": False}
+    override = {"agents": [], "available": False}
 
     assert effective_prompt_block_override("TestAgent", override) is override
 
@@ -303,7 +306,7 @@ def test_agents_targeted_dynamic_blocks_cover_user_created_agents():
         ({"scope": "session"}, "Invalid prompt block scope"),
         ({"message": "assistant"}, "Invalid prompt block message"),
         ({"scope": "turn", "message": "system"}, "message must be 'user'"),
-        ({"enabled": "false"}, "enabled must be a boolean"),
+        ({"available": "false"}, "available must be a boolean"),
         ({"tags": "reminder"}, "tags must be a list"),
     ],
 )
@@ -361,9 +364,9 @@ def test_prompt_block_ttl_rejects_malformed_override():
         prompt_block_ttl(reg, [])  # type: ignore[arg-type]
 
 
-def test_prompt_block_enabled_rejects_malformed_override():
-    with pytest.raises(ValueError, match="enabled must be a boolean"):
-        prompt_block_enabled({"enabled": "false"})
+def test_prompt_block_available_rejects_malformed_override():
+    with pytest.raises(ValueError, match="available must be a boolean"):
+        prompt_block_available({"available": "false"})
 
 
 def test_route_configured_registered_prompt_blocks_keeps_selected_plus_non_configurable():
@@ -774,7 +777,7 @@ async def test_sub_agent_prompt_block_build_has_bounded_timeout(monkeypatch):
                 "ttl": None,
                 "agents": ["MainAgent"],
                 "owner_agent_id": None,
-                "enabled": True,
+                "available": True,
                 "revision": 1,
                 "created_by": None,
                 "created_at": "2026-01-01T00:00:00",

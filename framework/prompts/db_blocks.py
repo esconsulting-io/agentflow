@@ -39,7 +39,7 @@ _PROMPT_BLOCK_ROW_REQUIRED_KEYS = {
     "agents",
     "owner_agent_id",
     "owner_scope",
-    "enabled",
+    "available",
     "revision",
     "created_by",
     "created_at",
@@ -68,7 +68,7 @@ def prompt_block_data_to_dict(block: PromptBlockData, *, include_body: bool = Tr
         "agents": block.agents,
         "owner_agent_id": block.owner_agent_id,
         "owner_scope": block.owner_scope,
-        "enabled": block.enabled,
+        "available": block.available,
         "revision": block.revision,
         "created_by": block.created_by_user_id,
         "created_at": block.created_at.isoformat(),
@@ -113,8 +113,8 @@ def _prompt_block_row_error(block: dict[str, Any]) -> str | None:
         return "order must be an integer"
     if not _is_int_or_none(block["ttl"]):
         return "ttl must be an integer"
-    if not isinstance(block["enabled"], bool):
-        return "enabled must be a boolean"
+    if not isinstance(block["available"], bool):
+        return "available must be a boolean"
     if block["created_by"] is not None and not isinstance(block["created_by"], str):
         return "created_by must be a string"
     if block["owner_agent_id"] is not None and not isinstance(block["owner_agent_id"], str):
@@ -173,18 +173,18 @@ def filter_db_prompt_blocks_for_agent(
     agent_name: str | None,
     *,
     owner_agent_id: str | None = None,
-    include_disabled: bool = False,
+    include_unavailable: bool = False,
     include_all_dynamic_overrides: bool = True,
 ) -> list[dict[str, Any]]:
-    """Apply the same agent/enablement filtering as ``load_db_prompt_blocks`` to preloaded rows."""
+    """Apply the same agent and availability filtering as ``load_db_prompt_blocks`` to preloaded rows."""
     filtered: list[dict[str, Any]] = []
     for block in blocks:
         if not can_read_prompt_block(block):
             continue
-        if not include_disabled and block["enabled"] is False:
+        if not include_unavailable and block["available"] is False:
             continue
         if (
-            include_disabled
+            include_unavailable
             and include_all_dynamic_overrides
             and agent_name is not None
             and block["type"] == "dynamic"
@@ -209,13 +209,13 @@ async def load_db_prompt_blocks(
     agent_name: str | None = None,
     *,
     owner_agent_id: str | None = None,
-    include_disabled: bool = False,
+    include_unavailable: bool = False,
     include_all_dynamic_overrides: bool = True,
 ) -> list[dict[str, Any]]:
     """Load DB-backed prompt blocks from the tenant database on every call.
 
     A DB load failure is not equivalent to "no tenant overrides." If a tenant
-    disabled a code block, silently returning ``[]`` would fail open and bring
+    made a code block unavailable, silently returning ``[]`` would fail open and bring
     it back. Raise so the caller can fail the turn instead of inventing an
     empty override set.
     """
@@ -228,7 +228,7 @@ async def load_db_prompt_blocks(
             blocks,
             agent_name,
             owner_agent_id=owner_agent_id,
-            include_disabled=include_disabled,
+            include_unavailable=include_unavailable,
             include_all_dynamic_overrides=include_all_dynamic_overrides,
         )
     except Exception as exc:  # noqa: BLE001 - caller decides whether row-load failure aborts the turn
@@ -285,7 +285,7 @@ def runtime_db_prompt_blocks(
         # Static blocks are rendered by the configured system-prompt builder.
         # Returning them here as runtime additions would duplicate every
         # selected DB-only static block in the final system message.
-        if block["type"] == "static":
+        if block["type"] == "static" or not block["available"]:
             continue
         if prompt_block_registry.get_block(block["name"]) is not None:
             continue
@@ -313,14 +313,14 @@ async def build_registered_prompt_blocks(
         agent_db_prompt_blocks = await load_db_prompt_blocks(
             agent_name,
             owner_agent_id=owner_agent_id,
-            include_disabled=True,
+            include_unavailable=True,
         )
     else:
         agent_db_prompt_blocks = filter_db_prompt_blocks_for_agent(
             db_prompt_blocks,
             agent_name,
             owner_agent_id=owner_agent_id,
-            include_disabled=True,
+            include_unavailable=True,
         )
     metadata_overrides = dynamic_prompt_block_overrides(agent_db_prompt_blocks)
     if preload_only:

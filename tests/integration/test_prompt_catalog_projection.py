@@ -21,7 +21,7 @@ async def test_prompt_catalog_projects_metadata_without_losing_detail_or_revisio
     assert db.engine is not None
     name = f"catalog_{uuid.uuid4().hex}"
     body = "Detailed tenant guidance. " * 4096
-    previous = {"body": "Previous tenant guidance.", "enabled": True}
+    previous = {"body": "Previous tenant guidance.", "available": True}
     statements: list[str] = []
 
     def capture(_conn, _cursor, statement, _parameters, _context, _many):
@@ -41,7 +41,7 @@ async def test_prompt_catalog_projects_metadata_without_losing_detail_or_revisio
             ttl=None,
             agents=[],
             body=body,
-            enabled=True,
+            available=True,
             created_by_user_id=None,
         )
         async with db.async_session_factory() as session:

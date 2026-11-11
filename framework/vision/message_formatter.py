@@ -57,10 +57,11 @@ def _create_transient_image_content(file_content: dict[str, Any], detail_level: 
 
 
 def _format_text_attachments(file_contents: list[dict[str, Any]], text: str) -> str:
+    """Return ``text`` followed by each non-image attachment as an ``<attached_document>`` block."""
     # Lazy: framework.prompts transitively imports this module (runtime_context -> slide_context -> analyzer).
-    from framework.prompts import format_file_attachments
+    from framework.prompts.context_aggregation import render_attached_document
 
-    return format_file_attachments(file_contents, text)
+    return "\n\n".join(part for part in (text, *map(render_attached_document, file_contents)) if part)
 
 
 def create_vision_message(

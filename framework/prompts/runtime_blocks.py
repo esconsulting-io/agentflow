@@ -22,7 +22,7 @@ from framework.prompts.errors import PromptBlockContractError
 from framework.prompts.metadata_overrides import (
     UNORDERED_PROMPT_BLOCK_ORDER,
     effective_prompt_block_override,
-    prompt_block_enabled,
+    prompt_block_available,
     validate_prompt_block_overrides,
 )
 from framework.prompts.system_context import wrap_system_reminders, wrap_turn_context
@@ -138,13 +138,6 @@ def _validate_block_list(blocks: list[str] | None, field_name: str) -> list[str]
     return validated
 
 
-def _is_enabled(block: dict[str, Any]) -> bool:
-    enabled = block.get("enabled", True)
-    if not isinstance(enabled, bool):
-        raise PromptBlockContractError("prompt block enabled must be a boolean")
-    return enabled
-
-
 def route_prompt_blocks(
     blocks: list[dict[str, Any]] | None,
     *,
@@ -160,8 +153,6 @@ def route_prompt_blocks(
     for index, block in enumerate(blocks):
         if not isinstance(block, dict):
             raise PromptBlockContractError(f"prompt block at index {index} must be an object")
-        if not _is_enabled(block):
-            continue
         name = block.get("name")
         body = block.get("body")
         if not isinstance(name, str):
@@ -211,7 +202,7 @@ def route_registered_prompt_blocks(
             )
         reg = registry.get_block(name)
         override = effective_prompt_block_override(agent_name, overrides.get(name))
-        if not prompt_block_enabled(override):
+        if not prompt_block_available(override):
             continue
 
         tags = override.get("tags") if override else None

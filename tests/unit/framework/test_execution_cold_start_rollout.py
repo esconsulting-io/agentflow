@@ -676,7 +676,7 @@ async def test_chat_endpoint_preserves_owned_prompt_without_admitted_root_checkp
             prompt_rows,
             agent.name,
             owner_agent_id=agent._db_agent_id,
-            include_disabled=True,
+            include_unavailable=True,
         )
 
     async def _fake_gather_authorized_attachment_contents(_attachment_ids, _current_user, **_kwargs):  # noqa: ARG001

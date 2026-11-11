@@ -35,7 +35,7 @@ from framework.models.prompt_chips import PROMPT_CHIP_MAX_ITEMS, PromptChip, eff
 from framework.personalization import validate_style, validate_verbosity, validate_voice
 from framework.prompts.agent_targets import validate_agent_execution_role
 from framework.prompts.catalog import project_prompt_block_ids
-from framework.prompts.catalog_projection import build_agent_prompt_catalog
+from framework.prompts.catalog_projection import load_agent_prompt_block_catalog
 from framework.prompts.configuration import validate_prompt_block_ids
 from framework.registry import tool_registry
 from framework.security.redaction import redact_text
@@ -569,7 +569,7 @@ async def _prompt_role(agent: AgentConfig, block_ids: list[str]) -> str | None:
     if runtime_agent is None:
         raise _error("Agent not found or unavailable.", "AGENT_NOT_FOUND")
     role = validate_agent_execution_role(runtime_agent.role)
-    catalog = await build_agent_prompt_catalog(agent.name, owner_agent_id=agent.id, role=role)
+    catalog = await load_agent_prompt_block_catalog(agent.name, owner_agent_id=agent.id, role=role)
     project_prompt_block_ids(catalog, block_ids)
     return role
 

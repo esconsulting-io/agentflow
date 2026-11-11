@@ -17,7 +17,7 @@ from framework.prompts.block_registry import prompt_block_registry
 from framework.prompts.metadata_overrides import (
     UNORDERED_PROMPT_BLOCK_ORDER,
     effective_prompt_block_override,
-    prompt_block_enabled,
+    prompt_block_available,
     prompt_block_order,
     prompt_block_registrations_with_overrides,
     prompt_block_targets_agent,
@@ -98,7 +98,7 @@ def get_agent_static_content_overrides(
         effective_override = effective_prompt_block_override(agent_name, override)
         if (
             not isinstance(effective_override, Mapping)
-            or not prompt_block_enabled(effective_override)
+            or not prompt_block_available(effective_override)
             or not prompt_block_targets_agent(reg, agent_name, effective_override, role=role)
         ):
             continue

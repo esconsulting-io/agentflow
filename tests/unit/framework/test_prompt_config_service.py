@@ -63,7 +63,7 @@ def _block(
         agents=[] if owner_agent_id is not None else ["SameName"],
         owner_agent_id=owner_agent_id,
         body=body,
-        enabled=True,
+        available=True,
         revision=revision,
         created_at=now,
         updated_at=now,
@@ -82,7 +82,7 @@ def _create_mutation(block_id: str, body: str) -> dict[str, Any]:
         "scope": "conversation",
         "tags": [],
         "order": None,
-        "enabled": True,
+        "available": True,
     }
 
 
@@ -292,7 +292,7 @@ async def test_publish_delegates_composition_and_shadow_mutations_as_one_databas
                 "scope": None,
                 "tags": None,
                 "order": None,
-                "enabled": None,
+                "available": None,
             }
         ],
     )
@@ -324,7 +324,7 @@ async def test_publish_delegates_composition_and_shadow_mutations_as_one_databas
             "tags": ["core"],
             "order": 10,
             "ttl": 300,
-            "enabled": True,
+            "available": True,
         }
     ]
 

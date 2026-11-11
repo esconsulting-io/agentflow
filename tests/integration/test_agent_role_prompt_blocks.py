@@ -81,7 +81,7 @@ async def _render_system_prompt(agent_name: str, mode: AgentInvocationMode) -> s
     assert agent is not None
     prompt_configs = await (await get_prompt_config_service()).list_effective_prompt_configs()
     db_prompt_block_rows: list[Mapping[str, Any]] = list(
-        await load_db_prompt_blocks(None, include_disabled=True, include_all_dynamic_overrides=False)
+        await load_db_prompt_blocks(None, include_unavailable=True, include_all_dynamic_overrides=False)
     )
     request_context = RuntimeContext(agent_invocation_mode=mode, prompt_configs=prompt_configs)
     request_context.set_db_prompt_block_rows(db_prompt_block_rows)
@@ -154,7 +154,7 @@ async def test_shared_row_retarget_moves_an_agent_targeted_block_into_defaults()
         ttl=1800,
         agents=["ResearchAgent"],
         body=None,
-        enabled=True,
+        available=True,
         created_by_user_id=None,
     )
     try:

@@ -3098,7 +3098,7 @@ async def test_chat_keeps_sub_agent_prompt_block_work_off_the_response_path(monk
     assert "sub_agent_prompt_block_warm" in scheduled
     fake_agent.list_sub_agent_ids.assert_not_called()
     fake_agent.get_sub_agent.assert_not_awaited()
-    load_db_prompt_blocks.assert_awaited_once_with(None, include_disabled=True, include_all_dynamic_overrides=False)
+    load_db_prompt_blocks.assert_awaited_once_with(None, include_unavailable=True, include_all_dynamic_overrides=False)
     context_snapshots = fake_agent.run_kwargs[0]["request_context"].context_snapshots
     assert "root-agent-db-id" in context_snapshots
     assert "ChildAgent" not in context_snapshots

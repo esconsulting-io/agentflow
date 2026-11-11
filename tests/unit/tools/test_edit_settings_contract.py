@@ -515,7 +515,7 @@ async def test_prompt_composition_uses_revision_checked_publication(monkeypatch:
     monkeypatch.setattr(edit_settings_module, "get_is_tenant_admin", lambda: True)
     monkeypatch.setattr(edit_settings_module, "get_database", AsyncMock(return_value=database))
     monkeypatch.setattr(edit_settings_module.shared_registry, "get_agent_registry", lambda: registry)
-    monkeypatch.setattr(edit_settings_module, "build_agent_prompt_catalog", AsyncMock(return_value=["catalog"]))
+    monkeypatch.setattr(edit_settings_module, "load_agent_prompt_block_catalog", AsyncMock(return_value=["catalog"]))
     monkeypatch.setattr(edit_settings_module, "project_prompt_block_ids", Mock())
     monkeypatch.setattr(edit_settings_module, "get_prompt_config_service", AsyncMock(return_value=prompt_service))
     monkeypatch.setattr(edit_settings_module, "_record_agent_settings_audit", audit)
@@ -563,7 +563,7 @@ async def test_prompt_revision_conflict_returns_current_revision(monkeypatch: py
     monkeypatch.setattr(edit_settings_module, "get_is_tenant_admin", lambda: True)
     monkeypatch.setattr(edit_settings_module, "get_database", AsyncMock(return_value=database))
     monkeypatch.setattr(edit_settings_module.shared_registry, "get_agent_registry", lambda: registry)
-    monkeypatch.setattr(edit_settings_module, "build_agent_prompt_catalog", AsyncMock(return_value=[]))
+    monkeypatch.setattr(edit_settings_module, "load_agent_prompt_block_catalog", AsyncMock(return_value=[]))
     monkeypatch.setattr(edit_settings_module, "project_prompt_block_ids", Mock())
     monkeypatch.setattr(edit_settings_module, "get_prompt_config_service", AsyncMock(return_value=prompt_service))
 

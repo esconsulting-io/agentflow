@@ -101,11 +101,13 @@ def test_prompt_template_values_hide_user_context_for_delegated_invocations(monk
     assert values == {
         "agent_name": "ChildAgent",
         "tenant_name": None,
-        "user_id": "",
+        "user_id": None,
         "client_timezone": None,
         "user_name": None,
         "user_email": None,
     }
+    with pytest.raises(PromptBlockContractError, match=r"Missing prompt template variables: \['user_id'\]"):
+        render_user_prompt_template("Owner: {{ user_id }}", values)
 
 
 def test_user_template_caps_source_value_and_rendered_output() -> None:

@@ -5208,7 +5208,7 @@ class PostgreSQLDatabase(
                     "order_index": block["order"],
                     "ttl": block["ttl"],
                     "body": block["body"],
-                    "enabled": block["enabled"],
+                    "available": True,
                 }
                 if all(getattr(row, field) == value for field, value in next_values.items()):
                     continue
@@ -5237,7 +5237,7 @@ class PostgreSQLDatabase(
                     agents=[],
                     body=block["body"],
                     previous=None,
-                    enabled=block["enabled"],
+                    available=True,
                     revision=1,
                     created_by_user_id=actor_user_id,
                     created_at=now,
@@ -5310,7 +5310,7 @@ class PostgreSQLDatabase(
                                 updated_by=row.created_by_user_id if row is not None else None,
                             )
                         row.is_active = False
-                        row.enabled = False
+                        row.available = False
                         row.revision += 1
                         row.updated_at = now
                         changed = True
@@ -5347,7 +5347,7 @@ class PostgreSQLDatabase(
                             agents=[],
                             body=mutation["body"],
                             previous=None,
-                            enabled=mutation["enabled"],
+                            available=mutation["available"],
                             revision=1,
                             created_by_user_id=actor_user_id,
                             created_at=now,
@@ -5374,7 +5374,7 @@ class PostgreSQLDatabase(
                             "order_index": mutation["order"],
                             "ttl": mutation["ttl"],
                             "body": mutation["body"],
-                            "enabled": mutation["enabled"],
+                            "available": mutation["available"],
                         }
                         if all(getattr(row, field) == value for field, value in next_values.items()):
                             continue
@@ -5388,7 +5388,7 @@ class PostgreSQLDatabase(
                         row.order_index = mutation["order"]
                         row.ttl = mutation["ttl"]
                         row.body = mutation["body"]
-                        row.enabled = mutation["enabled"]
+                        row.available = mutation["available"]
                         row.created_by_user_id = actor_user_id
                         row.updated_at = now
                         row.revision += 1
@@ -5400,7 +5400,7 @@ class PostgreSQLDatabase(
                         .where(
                             PromptBlock.name.in_(db_backed_block_ids),
                             PromptBlock.is_active.is_(True),
-                            PromptBlock.enabled.is_(True),
+                            PromptBlock.available.is_(True),
                             or_(
                                 PromptBlock.owner_agent_id == agent_id,
                                 and_(
@@ -5502,7 +5502,7 @@ class PostgreSQLDatabase(
         owner_agent_id: str | None = None,
         owner_scope: dict[str, str] | None = None,
         body: str | None,
-        enabled: bool,
+        available: bool,
         created_by_user_id: str | None,
     ) -> PromptBlockData:
         try:
@@ -5524,7 +5524,7 @@ class PostgreSQLDatabase(
                     owner_scope=owner_scope,
                     body=body,
                     previous=None,
-                    enabled=enabled,
+                    available=available,
                     revision=1,
                     created_by_user_id=created_by_user_id,
                     created_at=now,
@@ -5627,7 +5627,7 @@ class PostgreSQLDatabase(
             "ttl": "ttl",
             "agents": "agents",
             "body": "body",
-            "enabled": "enabled",
+            "available": "available",
         }
         try:
             async with self.async_session_factory() as session:
@@ -5707,7 +5707,7 @@ class PostgreSQLDatabase(
                 if references:
                     raise PromptBlockReferenced(block_name=name, agent_ids=references)
                 db_block.is_active = False
-                db_block.enabled = False
+                db_block.available = False
                 db_block.updated_at = utc_now_naive()
                 await session.commit()
                 return True
@@ -5887,7 +5887,7 @@ class PostgreSQLDatabase(
             owner_scope=db_block.owner_scope,
             body=db_block.body if include_body else None,
             previous=dict(db_block.previous) if include_previous and isinstance(db_block.previous, dict) else None,
-            enabled=bool(db_block.enabled),
+            available=db_block.available,
             revision=db_block.revision,
             created_by_user_id=db_block.created_by_user_id,
             created_at=db_block.created_at,
@@ -5907,7 +5907,7 @@ class PostgreSQLDatabase(
             "ttl": db_block.ttl,
             "agents": list(db_block.agents or []),
             "body": db_block.body,
-            "enabled": bool(db_block.enabled),
+            "available": db_block.available,
         }
 
     # Wiki page operations

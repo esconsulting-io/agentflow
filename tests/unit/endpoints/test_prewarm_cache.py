@@ -373,7 +373,7 @@ async def test_prewarm_uses_prompt_overrides_owned_by_the_target_agent(
         assert agent_name == agent.name
         assert kwargs == {
             "owner_agent_id": agent._db_agent_id,
-            "include_disabled": True,
+            "include_unavailable": True,
             "include_all_dynamic_overrides": False,
         }
         return [

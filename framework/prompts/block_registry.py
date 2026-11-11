@@ -42,7 +42,7 @@ from framework.prompts.agent_targets import (
 from framework.prompts.configuration import validate_unique_string_list
 from framework.prompts.errors import PromptBlockContractError
 from framework.prompts.metadata_overrides import (
-    prompt_block_enabled,
+    prompt_block_available,
     prompt_block_order,
     prompt_block_registrations_with_overrides,
     prompt_block_ttl,
@@ -280,7 +280,7 @@ def prompt_block_is_preloadable(
     from the per-block cache. Turn-scoped, real-time, static, disabled, and
     explicitly no-cache blocks should not run during page-load warmup.
     """
-    if reg.builder is None or reg.no_cache or not prompt_block_enabled(metadata_override):
+    if reg.builder is None or reg.no_cache or not prompt_block_available(metadata_override):
         return False
 
     placement = resolve_prompt_block_placement(
@@ -471,6 +471,14 @@ class PromptBlockCacheKey:
     user_timezone: str | None = None
 
 
+def _warn_local_only_cache(*, reason: str, operation: str, detail: str) -> None:
+    logger.warning(
+        f"Prompt block cache is local-only ({operation}, {reason}): {detail}",
+        event="prompt_block.cache.local_only",
+        data={"reason": reason, "operation": operation},
+    )
+
+
 class PromptBlockRegistry:
     """Global registry for all prompt blocks.
 
@@ -485,6 +493,12 @@ class PromptBlockRegistry:
     require structural changes to the builder contract. For deployments that
     need cross-worker warmth, enable session affinity on the load balancer
     (e.g. ALB ``stickiness.enabled=true`` with the ``lb_cookie`` strategy).
+
+    Cross-worker invalidation goes through Redis generation counters folded into
+    each cache key. When Redis is unavailable (not configured, or a lookup or bump
+    fails) the registry keeps serving with local-only cache keys and logs a
+    ``prompt_block.cache.local_only`` warning: a worker can then serve its own
+    entry for up to the block TTL after another worker's write.
     """
 
     DEFAULT_TTL_SEC = _DEFAULT_TTL_SEC
@@ -669,12 +683,13 @@ class PromptBlockRegistry:
 
                 redis = await get_shared_redis()
                 if redis is None:
+                    _warn_local_only_cache(reason="redis_unavailable", operation="invalidate", detail=key)
                     return
                 value = await redis.incr(key)
                 if value == 1:
                     await redis.expire(key, _DISTRIBUTED_INVALIDATION_TTL_SEC)
             except Exception as exc:  # noqa: BLE001 — local eviction already happened
-                logger.debug(f"Distributed prompt block cache invalidation failed for {key}: {exc}")
+                _warn_local_only_cache(reason="redis_error", operation="invalidate", detail=f"{key}: {exc}")
 
         try:
             from framework.utils.async_tasks import fire_and_forget
@@ -723,10 +738,11 @@ class PromptBlockRegistry:
 
             redis = await get_shared_redis()
             if redis is None:
+                _warn_local_only_cache(reason="redis_unavailable", operation="lookup", detail=", ".join(cache_keys))
                 return dict(cache_keys)
             values = await redis.mget(redis_keys)
         except Exception as exc:  # noqa: BLE001 — local cache still has normal TTL bounds
-            logger.debug(f"Distributed prompt block cache key lookup failed: {exc}")
+            _warn_local_only_cache(reason="redis_error", operation="lookup", detail=str(exc))
             return dict(cache_keys)
 
         value_by_key = dict(zip(redis_keys, values, strict=True))

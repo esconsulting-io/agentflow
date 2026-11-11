@@ -144,7 +144,7 @@ async def with_prompt_fingerprint(session: AsyncSession, accepted: dict[str, Any
         "agents": PromptBlock.agents,
         "owner_agent_id": PromptBlock.owner_agent_id,
         "owner_scope": PromptBlock.owner_scope,
-        "enabled": PromptBlock.enabled,
+        "available": PromptBlock.available,
         "revision": PromptBlock.revision,
         "body": PromptBlock.body,
     }
@@ -179,7 +179,11 @@ async def with_prompt_fingerprint(session: AsyncSession, accepted: dict[str, Any
                 if item.block_type == "dynamic" and prompt_block_registry.get_block(item.id) is None
             )
         for item in catalog:
-            if item.enabled and (item.id in selected or not item.capabilities.can_remove) and item.revision is not None:
+            if (
+                item.available
+                and (item.id in selected or not item.capabilities.can_remove)
+                and item.revision is not None
+            ):
                 revisions.append(("block", agent_id, item.owner_agent_id, item.id, item.revision))
     return {
         **accepted,

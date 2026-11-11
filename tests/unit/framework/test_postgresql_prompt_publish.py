@@ -115,7 +115,7 @@ def _block(name: str, *, revision: int, body: str) -> SimpleNamespace:
         agents=[],
         body=body,
         previous=None,
-        enabled=True,
+        available=True,
         revision=revision,
         created_by_user_id="admin-old",
         created_at=now,
@@ -136,7 +136,7 @@ def _snapshot(name: str, *, body: str) -> dict[str, object]:
         "tags": ["core"],
         "order": 10,
         "ttl": 300,
-        "enabled": True,
+        "available": True,
     }
 
 
@@ -337,7 +337,7 @@ async def test_atomic_publish_verifies_db_backed_composition_ids_inside_the_tran
     assert session.commit_count == 0
     assert config.revision == 4
     resolution_select = str(session.statements[1].compile(dialect=postgresql.dialect()))
-    assert "prompt_blocks.enabled IS true" in resolution_select
+    assert "prompt_blocks.available IS true" in resolution_select
     assert "FOR UPDATE" in resolution_select
 
 

@@ -551,7 +551,7 @@ async def test_retry_admits_current_execution_configuration_changes(chat, monkey
             agents=[],
             owner_agent_id=agent_id,
             body="Use the original approved policy.",
-            enabled=True,
+            available=True,
             created_by_user_id=OWNER,
         )
         prompt_configs = PromptConfigService()

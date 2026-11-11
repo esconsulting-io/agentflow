@@ -49,7 +49,7 @@ async def test_scope_survives_database_reads_and_delete_rechecks_references(monk
             ttl=None,
             agents=[],
             body="Private HQ instructions",
-            enabled=True,
+            available=True,
             created_by_user_id=None,
             owner_scope=owner,
         )
@@ -66,7 +66,7 @@ async def test_scope_survives_database_reads_and_delete_rechecks_references(monk
             ttl=None,
             agents=[],
             body="Tenant-wide instructions",
-            enabled=True,
+            available=True,
             created_by_user_id=None,
         )
         assert global_row.owner_scope is None
@@ -117,7 +117,7 @@ async def test_scope_survives_database_reads_and_delete_rechecks_references(monk
                     "order": None,
                     "ttl": None,
                     "body": "Agent instructions",
-                    "enabled": True,
+                    "available": True,
                 }
             ],
         )

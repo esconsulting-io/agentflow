@@ -120,7 +120,7 @@ def test_default_disabled_block_stays_catalog_visible_and_out_of_default_composi
     catalog = build_prompt_block_catalog(agent_name=MAIN_AGENT_NAME, role=ExecutionType.AGENT)
     item = next(item for item in catalog if item.id == default_disabled_block)
 
-    assert item.enabled is True
+    assert item.available is True
     assert item.capabilities.can_remove is True  # explicitly selectable, not a locked managed block
     assert default_disabled_block not in default_prompt_block_ids(catalog, agent_name=MAIN_AGENT_NAME)
 
