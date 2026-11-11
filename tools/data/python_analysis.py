@@ -1,8 +1,9 @@
 """
-Python Analysis Tool
+Python Analysis Helper
 
-Execute Python code for data analysis in a secure sandboxed environment.
-Leverages the legacy RestrictedPython infrastructure for safety.
+Execute Python data-analysis code through ``SecureExecutor`` (RestrictedPython). RestrictedPython is not an
+isolation boundary, so ``SecureExecutor`` refuses to run outside development/test unless
+``AGENTFLOW_ALLOW_RESTRICTEDPYTHON_TOOL_FALLBACK`` is set; this helper is not registered as an agent tool.
 """
 
 import ast
@@ -209,8 +210,7 @@ def python_analysis(
         # Prepare execution environment
         execution_code = _prepare_python_execution_code(code, table_name)
 
-        # Use the production sandbox when available; RestrictedPython remains
-        # the dev/test fallback configured by SecureExecutor.
+        # SecureExecutor runs RestrictedPython only in development/test and returns a failed result elsewhere.
         executor = SecureExecutor(mode="auto")
 
         # Execute code securely

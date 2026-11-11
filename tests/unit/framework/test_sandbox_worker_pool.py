@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import io
+import selectors
 import subprocess
 import threading
 import time
@@ -23,7 +25,7 @@ class _FakeWorker:
 
 class _TerminableProcess:
     def __init__(self, *, exit_on_terminate: bool = True) -> None:
-        self.stdin = None
+        self.stdin = io.BytesIO()
         self.stdout = None
         self.terminated = False
         self.killed = False
@@ -54,6 +56,8 @@ def _worker_for_process(process) -> SandboxWorker:
     worker.network_allowlist = ()
     worker._process = process
     worker._lock = threading.Lock()
+    worker._stdout_buffer = bytearray()
+    worker._stdout_selector = selectors.DefaultSelector()
     worker.last_used = time.monotonic()
     return worker
 
@@ -67,6 +71,7 @@ def _pool_without_background_sweeper(*, idle_ttl: float = 300.0) -> SandboxWorke
 
 
 def test_worker_close_terminates_running_process(monkeypatch) -> None:
+    monkeypatch.setattr(worker_pool, "_SHUTDOWN_RPC_TIMEOUT_SECONDS", 0.01)
     monkeypatch.setattr(worker_pool, "_TERMINATE_TIMEOUT_SECONDS", 0.01)
     process = _TerminableProcess()
     worker = _worker_for_process(process)
@@ -79,6 +84,7 @@ def test_worker_close_terminates_running_process(monkeypatch) -> None:
 
 
 def test_worker_close_kills_when_terminate_times_out(monkeypatch) -> None:
+    monkeypatch.setattr(worker_pool, "_SHUTDOWN_RPC_TIMEOUT_SECONDS", 0.01)
     monkeypatch.setattr(worker_pool, "_TERMINATE_TIMEOUT_SECONDS", 0.01)
     process = _TerminableProcess(exit_on_terminate=False)
     worker = _worker_for_process(process)

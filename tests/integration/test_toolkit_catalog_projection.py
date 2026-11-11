@@ -29,8 +29,7 @@ async def toolkit_fixture(monkeypatch, noise):
     names = [f"projection_{suffix}_{i}" for i in range(4)]
     modules = [f"mixed-{suffix}", f"mixed-{suffix}", f"safe-{suffix}", f"inactive-{suffix}"]
     metadata = [
-        {"module_name": module, "module_sha256": "sha", "module_s3_key": "key", "export_name": name, "version": 3}
-        for module, name in zip(modules, names, strict=True)
+        {"module_name": module, "module_sha256": "sha", "module_s3_key": "key", "version": 3} for module in modules
     ]
 
     async def database():
@@ -44,7 +43,8 @@ async def toolkit_fixture(monkeypatch, noise):
                 text(
                     "INSERT INTO tools (id,name,description,source,archived_at,function_code,"
                     "configuration,extra_metadata,created_at) "
-                    "VALUES (:id,:name,'Fixture',:source,CASE WHEN :active THEN NULL ELSE now() END,:code,'{}',"
+                    "VALUES (:id,:name,'Fixture',:source,CASE WHEN :active THEN NULL ELSE now() END,:code,"
+                    "CAST(:configuration AS jsonb),"
                     "CAST(:metadata AS jsonb), "
                     "timestamp '2020-01-01' + :ordinal * interval '1 second')"
                 ),
@@ -55,6 +55,7 @@ async def toolkit_fixture(monkeypatch, noise):
                         "source": "toolkit" if i < 4 else "custom",
                         "active": i != 3,
                         "code": "unused code " * 1024,
+                        "configuration": json.dumps({"export_name": names[i]} if i < 4 else {}),
                         "metadata": json.dumps(metadata[i]) if i < 4 else "{}",
                         "ordinal": i,
                     }
@@ -71,7 +72,7 @@ async def toolkit_fixture(monkeypatch, noise):
 
 
 @pytest.mark.parametrize("noise", [0, 2001])
-async def test_toolkit_catalog_reads_only_metadata_in_one_lease_and_hides_whole_modules(monkeypatch, noise):
+async def test_toolkit_catalog_reads_metadata_and_export_name_in_one_lease_and_hides_whole_modules(monkeypatch, noise):
     async with toolkit_fixture(monkeypatch, noise) as (db, ids, names, metadata):
         queries = []
         leases = []
@@ -107,7 +108,8 @@ async def test_toolkit_catalog_reads_only_metadata_in_one_lease_and_hides_whole_
             ]
             assert len(queries) == len(leases) == 1
             assert "function_code" not in queries[0]
-            assert "configuration" not in queries[0]
+            assert queries[0].count("configuration") == 1
+            assert "configuration->>'export_name'" in queries[0]
             assert selected_ids.intersection(str(ident) for ident in ids) == {str(ident) for ident in ids[:3]}
             assert db.engine.sync_engine.pool.checkedout() == 0
         finally:

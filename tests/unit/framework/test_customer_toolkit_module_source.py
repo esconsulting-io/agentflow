@@ -1,3 +1,4 @@
+import hashlib
 from types import SimpleNamespace
 
 import pytest
@@ -43,7 +44,7 @@ async def test_module_source_uses_canonical_metadata_and_cache(monkeypatch: pyte
     )
     metadata = {
         "module_s3_key": "modules/acme/module.ts",
-        "module_sha256": "canonical-sha",
+        "module_sha256": hashlib.sha256(b"export function customer_echo() {}").hexdigest(),
     }
 
     first = await module_source.load_module_source(metadata)

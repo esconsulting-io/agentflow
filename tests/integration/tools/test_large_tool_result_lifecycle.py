@@ -69,6 +69,7 @@ async def _source_tool(kind, payload, monkeypatch):
                 configuration={
                     "sandbox_mode": "deno",
                     "export_name": name,
+                    "param_names": [],
                     "secure_execution": True,
                     "args_schema": {"type": "object", "properties": {}},
                     "auth": "service",

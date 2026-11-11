@@ -14,7 +14,7 @@ from typing import Any
 from framework.tools.sandbox.bundle import materialize_sandbox_bundle
 from framework.tools.sandbox.deno_argv import build_deno_run_argv, deno_executable_ready, resolve_runner_entry
 from framework.tools.sandbox.host_bridge import SandboxHostBridge
-from framework.tools.sandbox.worker_pool import get_sandbox_worker_pool
+from framework.tools.sandbox.worker_pool import SandboxWorkerTimeoutError, get_sandbox_worker_pool
 
 
 @dataclass
@@ -43,6 +43,7 @@ class DenoSandboxExecutor:
         network_allowlist: list[str] | tuple[str, ...] | None = None,
         host_bridge: SandboxHostBridge | None = None,
     ) -> DenoSandboxExecutionResult:
+        """Invoke ``export_name``; raises ``SandboxWorkerTimeoutError`` when the call exceeds ``timeout``."""
         start = time.monotonic()
         source_hash = hashlib.sha256(source.encode("utf-8")).hexdigest()
         try:
@@ -57,6 +58,8 @@ class DenoSandboxExecutor:
                 timeout=self.timeout,
                 host_bridge=host_bridge,
             )
+        except SandboxWorkerTimeoutError:
+            raise
         except Exception as exc:  # noqa: BLE001
             return DenoSandboxExecutionResult(
                 success=False,

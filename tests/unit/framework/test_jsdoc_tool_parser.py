@@ -144,3 +144,27 @@ def test_infer_single_export_uses_api_description_fallback() -> None:
     assert tool.export_name == "add_a_number"
     assert tool.param_names() == ("a", "b")
     assert tool.description == "Add two numbers"
+
+
+@requires_deno
+@pytest.mark.parametrize(
+    "tag",
+    [
+        "@integrationDependencies.integration_id perplexity",
+        "@integrationDependencies.mode required",
+        "@integration.integration_id perplexity",
+        "@integration.mode required",
+    ],
+)
+def test_parse_sandbox_tools_rejects_undocumented_integration_dependency_tags(tag: str) -> None:
+    source = f"""
+/**
+ * @description Echo a value.
+ * {tag}
+ */
+export function customer_echo(value) {{
+  return {{ value }};
+}}
+"""
+    with pytest.raises(JSDocToolParserError, match="unsupported JSDoc tag"):
+        parse_sandbox_tools_from_source(source)

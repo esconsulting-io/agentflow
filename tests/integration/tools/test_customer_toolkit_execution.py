@@ -18,6 +18,9 @@ Coverage matrix:
     and a subsequent ``get_sandbox_worker_pool()`` returns a fresh instance.
 15. Concurrent invocations are thread-safe under ``SandboxWorker._lock``
     when fired from ten ``asyncio.to_thread`` callers at once.
+16. Tenants with the same source hash do not share warm workers.
+17. A hung worker misses the RPC deadline, is killed, and the next call gets a
+    fresh worker.
 """
 
 from __future__ import annotations
@@ -33,6 +36,7 @@ from framework.tools.sandbox import deno_executor as deno_module
 from framework.tools.sandbox.deno_executor import DenoSandboxExecutor
 from framework.tools.sandbox.worker_pool import (
     SandboxWorkerPool,
+    SandboxWorkerTimeoutError,
     WorkerPoolKey,
     get_sandbox_worker_pool,
     shutdown_sandbox_worker_pool,
@@ -375,3 +379,74 @@ async def test_worker_pool_does_not_reuse_workers_across_tenants(pool: SandboxWo
     }
     assert tenant_ids == {"tenant-itk-a", "tenant-itk-b"}
     assert len(pool._workers) == 2, f"expected one worker per tenant; got {pool._workers.keys()}"
+
+
+# ---------------------------------------------------------------------------
+# 17. A hung worker misses the RPC deadline, is killed and replaced
+# ---------------------------------------------------------------------------
+
+
+async def test_hung_worker_times_out_is_killed_and_replaced(pool: SandboxWorkerPool) -> None:
+    """A busy-looping export cannot hold the worker lock past the call timeout."""
+    source = """
+/**
+ * @tool
+ * @name itk_pool_hang
+ * @description Never returns.
+ */
+export function itk_pool_hang() {
+  while (true) {}
+}
+
+/**
+ * @tool
+ * @name itk_pool_echo
+ * @description Echoes its input.
+ * @param value - Input value
+ */
+export function itk_pool_echo(value) {
+  return { echoed: value };
+}
+"""
+    warmup = await asyncio.to_thread(
+        DenoSandboxExecutor(timeout=30.0).execute_export,
+        tenant_id=_ITK_TENANT_ID,
+        source=source,
+        export_name="itk_pool_echo",
+        args={"value": "warm"},
+        param_names=["value"],
+        network_allowlist=(),
+    )
+    assert warmup.success, warmup.error
+    (hung_worker,) = pool._workers.values()
+    hung_process = hung_worker._process
+    assert hung_process is not None
+
+    started = time.monotonic()
+    with pytest.raises(SandboxWorkerTimeoutError, match="timed out after 1.0 seconds"):
+        await asyncio.to_thread(
+            DenoSandboxExecutor(timeout=1.0).execute_export,
+            tenant_id=_ITK_TENANT_ID,
+            source=source,
+            export_name="itk_pool_hang",
+            args={},
+            param_names=[],
+            network_allowlist=(),
+        )
+    assert time.monotonic() - started < 5.0
+    assert hung_process.poll() is not None, "timed-out worker process must be killed"
+    assert pool._workers == {}, "timed-out worker must leave the pool"
+
+    result = await asyncio.to_thread(
+        DenoSandboxExecutor(timeout=30.0).execute_export,
+        tenant_id=_ITK_TENANT_ID,
+        source=source,
+        export_name="itk_pool_echo",
+        args={"value": "after"},
+        param_names=["value"],
+        network_allowlist=(),
+    )
+    assert result.success, result.error
+    assert result.result == {"echoed": "after"}
+    (replacement,) = pool._workers.values()
+    assert replacement is not hung_worker

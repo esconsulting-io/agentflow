@@ -38,23 +38,35 @@ _TOOL_DEPENDENCIES: tuple[IntegrationToolDependency, ...] = (
 _CUSTOMER_TOOL_DEPENDENCIES: dict[str, tuple[IntegrationToolDependency, ...]] = {}
 
 
-def register_customer_tool_integration_dependencies(tool_name: str, deps: list[dict[str, str]]) -> None:
-    """Register DB-backed integration dependencies for one customer tool."""
+def parse_tool_integration_dependencies(tool_name: str, entries: object) -> tuple[IntegrationToolDependency, ...]:
+    """Parse persisted ``[{"integration_id": ..., "mode": ...}]`` entries; malformed entries raise ``ValueError``."""
+    if not isinstance(entries, list):
+        raise ValueError(f"Tool {tool_name!r} integration_dependencies must be a list, got {type(entries).__name__}")
     parsed: list[IntegrationToolDependency] = []
-    for entry in deps:
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise ValueError(f"Tool {tool_name!r} integration_dependencies entries must be objects, got {entry!r}")
         integration_id = entry.get("integration_id")
         mode_raw = entry.get("mode")
-        if not integration_id or not mode_raw:
-            raise ValueError("integration_dependencies entries require integration_id and mode")
-        parsed.append(
-            IntegrationToolDependency(
-                integration_id=str(integration_id),
-                tool_name=tool_name,
-                mode=IntegrationDependencyMode(str(mode_raw)),
-            )
-        )
+        if not isinstance(integration_id, str) or not integration_id or integration_id != integration_id.strip():
+            raise ValueError(f"Tool {tool_name!r} integration dependency has an invalid integration_id: {entry!r}")
+        try:
+            mode = IntegrationDependencyMode(mode_raw)
+        except ValueError:
+            allowed = ", ".join(mode.value for mode in IntegrationDependencyMode)
+            raise ValueError(
+                f"Tool {tool_name!r} integration dependency {integration_id!r} has invalid mode {mode_raw!r}; "
+                f"expected one of: {allowed}"
+            ) from None
+        parsed.append(IntegrationToolDependency(integration_id=integration_id, tool_name=tool_name, mode=mode))
+    return tuple(parsed)
+
+
+def register_customer_tool_integration_dependencies(tool_name: str, deps: list[dict[str, str]]) -> None:
+    """Register DB-backed integration dependencies for one customer tool."""
+    parsed = parse_tool_integration_dependencies(tool_name, deps)
     if parsed:
-        _CUSTOMER_TOOL_DEPENDENCIES[tool_name] = tuple(parsed)
+        _CUSTOMER_TOOL_DEPENDENCIES[tool_name] = parsed
     else:
         _CUSTOMER_TOOL_DEPENDENCIES.pop(tool_name, None)
 
@@ -108,5 +120,6 @@ __all__ = [
     "get_tool_integration_dependencies",
     "get_tool_names_for_integration",
     "integration_dependency_payload",
+    "parse_tool_integration_dependencies",
     "register_customer_tool_integration_dependencies",
 ]

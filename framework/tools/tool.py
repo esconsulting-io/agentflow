@@ -18,7 +18,6 @@ import inspect
 import json
 import math
 import os
-import re
 import time
 from typing import Any, Literal, Optional, Protocol, TypeGuard, cast, get_type_hints, runtime_checkable
 import uuid
@@ -1458,14 +1457,17 @@ class Tool(Executable):
 
         from framework.tools.sandbox.module_source import load_module_source
 
-        metadata = self.persistent_metadata
         configuration = self.runtime_configuration
-        export_name = configuration.get("export_name") or metadata.get("export_name")
-        if not export_name and self.function_code:
-            export_name = self._extract_js_export_name(self.function_code)
-        if not export_name:
+        export_name = configuration.get("export_name")
+        param_names = configuration.get("param_names")
+        if (
+            not isinstance(export_name, str)
+            or not export_name
+            or not isinstance(param_names, list)
+            or not all(isinstance(param_name, str) for param_name in param_names)
+        ):
             raise ToolExecutionError(
-                message="Deno tool is missing export_name configuration",
+                message="Deno tool configuration requires export_name (string) and param_names (list of strings)",
                 tool_name=self.name,
                 inputs=redact_value(validated_args),
                 execution_id=f"secure_execute_{self.name}",
@@ -1473,15 +1475,8 @@ class Tool(Executable):
                 error_type="CONFIGURATION_ERROR",
             )
 
-        source = self.function_code or await load_module_source(metadata)
+        source = self.function_code or await load_module_source(self.persistent_metadata)
         network_allowlist = list(configuration.get("network_allowlist") or [])
-        param_names = list(configuration.get("param_names") or [])
-        if not param_names:
-            args_schema = configuration.get("args_schema") or self.args_schema
-            if isinstance(args_schema, dict):
-                properties = args_schema.get("properties")
-                if isinstance(properties, dict):
-                    param_names = list(properties.keys())
 
         tenant_id = get_tenant_id()
         if not tenant_id:
@@ -1504,7 +1499,7 @@ class Tool(Executable):
             return self._deno_executor.execute_export(
                 tenant_id=tenant_id,
                 source=source,
-                export_name=str(export_name),
+                export_name=export_name,
                 args=dict(validated_args),
                 param_names=param_names,
                 network_allowlist=network_allowlist,
@@ -1566,13 +1561,6 @@ class Tool(Executable):
             duration_seconds=result.execution_time or (time.monotonic() - outer_start),
         )
         return result.result
-
-    @staticmethod
-    def _extract_js_export_name(code: str) -> str:
-        match = re.search(r"export\s+(?:async\s+)?function\s+([A-Za-z_][A-Za-z0-9_]*)", code)
-        if not match:
-            raise ValueError("No exported function found in Deno function_code")
-        return match.group(1)
 
     def _observe_custom_secure_tool_execution(
         self,

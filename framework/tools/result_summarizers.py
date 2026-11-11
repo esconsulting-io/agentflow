@@ -188,7 +188,6 @@ _REGISTRY: dict[str, _CacheConfig] = {
 
 _ARTIFACT_SUMMARIZERS_INIT_LOCK = threading.Lock()
 _ARTIFACT_SUMMARIZERS_INITIALIZED = False
-_ARTIFACT_SUMMARIZERS_INIT_WARNING_EMITTED = False
 
 
 def _cached_result_description(description: str) -> str:
@@ -327,9 +326,11 @@ _register_cached_result_description_hook()
 
 
 def ensure_artifact_result_summarizers_initialized() -> None:
-    """Import artifact defaults so ARTIFACT.py files can register cached-tool summarizers."""
+    """Import artifact defaults so ARTIFACT.py files register their cached-tool summarizers.
+
+    An import failure propagates to the caller; initialization is attempted again on the next call.
+    """
     global _ARTIFACT_SUMMARIZERS_INITIALIZED
-    global _ARTIFACT_SUMMARIZERS_INIT_WARNING_EMITTED
 
     if _ARTIFACT_SUMMARIZERS_INITIALIZED:
         return
@@ -337,18 +338,9 @@ def ensure_artifact_result_summarizers_initialized() -> None:
     with _ARTIFACT_SUMMARIZERS_INIT_LOCK:
         if _ARTIFACT_SUMMARIZERS_INITIALIZED:
             return
-        try:
-            from framework.artifacts.defaults import load_artifact_defaults
+        from framework.artifacts.defaults import load_artifact_defaults
 
-            load_artifact_defaults()
-        except Exception as exc:  # noqa: BLE001 — result caching must never block tool execution
-            if not _ARTIFACT_SUMMARIZERS_INIT_WARNING_EMITTED:
-                logger.warning(
-                    f"Failed to initialize artifact result summarizers; result caching will be best-effort: {exc}",
-                    exc_info=True,
-                )
-                _ARTIFACT_SUMMARIZERS_INIT_WARNING_EMITTED = True
-            return
+        load_artifact_defaults()
         _ARTIFACT_SUMMARIZERS_INITIALIZED = True
 
 

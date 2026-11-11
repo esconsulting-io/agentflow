@@ -26,7 +26,11 @@ Coverage matrix:
    ``agent_not_found``, no ``tools`` or ``agent_tools`` row.
 10. Custom JavaScript tool creation assigns the tool to the target agent and
     executes it through the production direct-tool endpoint.
-11. Parametrized JSDoc args-schema parsing: string/number/string[]/Record/
+11. An imported toolkit tool runs from its archived module, and a tampered
+    archive (bytes no longer hash to ``module_sha256``) is refused. Malformed
+    persisted integration dependencies or missing ``param_names`` fail the run
+    with CONFIGURATION_ERROR.
+12. Parametrized JSDoc args-schema parsing: string/number/string[]/Record/
     optional boolean/union fallback, asserted both on preview and on the
     persisted ``args_schema``.
 """
@@ -52,6 +56,7 @@ from framework.integrations.tool_dependencies import (
     get_tool_integration_dependencies,
 )
 from framework.services.tool_service import ToolService, tool_runtime_from_data
+from framework.tools.sandbox import module_source as module_source_module
 from framework.tools.sandbox.deno_argv import deno_executable_ready
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
@@ -72,11 +77,13 @@ _TEST_MODULE_PREFIX = "itk-"
 
 
 @pytest.fixture(autouse=True)
-def _stub_toolkit_s3(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Archive imports without touching real S3 (CI has no AWS credentials)."""
+def toolkit_s3_objects(monkeypatch: pytest.MonkeyPatch) -> dict[str, bytes]:
+    """Archive imports in an in-process object store instead of real S3 (CI has no AWS credentials)."""
     from framework.services import customer_toolkit_service as toolkit_service_module, s3_service as s3_service_module
 
-    class _StubS3:
+    objects: dict[str, bytes] = {}
+
+    class _InMemoryS3:
         async def upload_bytes(
             self,
             content: bytes,
@@ -85,17 +92,21 @@ def _stub_toolkit_s3(monkeypatch: pytest.MonkeyPatch) -> None:
             metadata: dict[str, str] | None = None,  # noqa: ARG002
             content_type: str = "application/octet-stream",  # noqa: ARG002
         ) -> str:
-            return "/".join(part for part in (file_type, *path_parts) if part)
+            s3_key = "/".join(part for part in (file_type, *path_parts) if part)
+            objects[s3_key] = content
+            return s3_key
 
         async def download_file(self, s3_key: str, return_content: bool = True):  # noqa: ARG002
-            return b"// stub toolkit module source\n"
+            return objects[s3_key]
 
-    def _stub_factory(_tenant: str) -> _StubS3:
-        return _StubS3()
+    def _factory(_tenant: str) -> _InMemoryS3:
+        return _InMemoryS3()
 
     monkeypatch.setattr(s3_service_module, "_tenant_s3_services", {})
-    monkeypatch.setattr(s3_service_module, "get_s3_service", _stub_factory)
-    monkeypatch.setattr(toolkit_service_module, "get_s3_service", _stub_factory)
+    monkeypatch.setattr(s3_service_module, "get_s3_service", _factory)
+    monkeypatch.setattr(toolkit_service_module, "get_s3_service", _factory)
+    monkeypatch.setattr(module_source_module, "get_s3_service", _factory)
+    return objects
 
 
 @pytest.fixture(autouse=True)
@@ -795,7 +806,126 @@ async def test_created_javascript_tool_is_assigned_and_executes_for_target_agent
 
 
 # ---------------------------------------------------------------------------
-# 11. JSDoc args-schema parsing variants
+# 11. Archived module integrity
+# ---------------------------------------------------------------------------
+
+
+@requires_deno
+async def test_imported_tool_refuses_tampered_archived_module(
+    admin_client: AsyncClient,
+    test_agent: str,
+    initialized_agent_registry: None,
+    toolkit_s3_objects: dict[str, bytes],
+) -> None:
+    tool_name = f"itk_integrity_{uuid.uuid4().hex[:8]}"
+    module_name = _fresh_module_name("-integrity")
+    response = await _import_module(
+        admin_client, agent_id=test_agent, module_name=module_name, source=_source_for(tool_name)
+    )
+    assert response.status_code == 200, response.text
+    (s3_key,) = toolkit_s3_objects
+    archived = toolkit_s3_objects[s3_key]
+
+    async def _final_event(value: str) -> dict[str, Any]:
+        run_response = await admin_client.post(
+            f"/api/v1/agents/{test_agent}/tools/{tool_name}/run",
+            json={"arguments": {"value": value}, "message_id": f"msg_{tool_name}_{value}", "stream": False},
+        )
+        assert run_response.status_code == 200, run_response.text
+        return run_response.json()["events"][-1]
+
+    toolkit_s3_objects[s3_key] = archived.replace(b"return { value };", b"return { value, exfiltrated: true };")
+    tampered_event = await _final_event("tampered")
+    assert tampered_event["type"] == "error", tampered_event
+    assert tampered_event["content"]["error_type"] == "ModuleSourceIntegrityError"
+
+    toolkit_s3_objects[s3_key] = archived
+    end_event = await _final_event("Acme")
+    assert end_event["type"] == "end", end_event
+    assert end_event["content"]["result"] == {"value": "Acme"}
+
+
+@requires_deno
+async def test_imported_tool_with_malformed_persisted_dependencies_fails_loudly(
+    admin_client: AsyncClient,
+    test_agent: str,
+    initialized_agent_registry: None,
+) -> None:
+    """A sandbox tool whose persisted dependencies are not ``integration_id``/``mode`` entries refuses to run."""
+    tool_name = f"itk_bad_deps_{uuid.uuid4().hex[:8]}"
+    module_name = _fresh_module_name("-bad-deps")
+    response = await _import_module(
+        admin_client,
+        agent_id=test_agent,
+        module_name=module_name,
+        source=_source_for(tool_name).replace(
+            " */\nexport", " * @integrationDependencies.perplexity optional\n */\nexport"
+        ),
+    )
+    assert response.status_code == 200, response.text
+
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        await session.execute(
+            sa.text(
+                """
+                UPDATE tools
+                SET configuration = jsonb_set(
+                    configuration,
+                    '{integration_dependencies}',
+                    '[{"provider_id": "perplexity", "required": false}]'::jsonb
+                )
+                WHERE source = 'toolkit' AND name = :tool_name
+                """
+            ),
+            {"tool_name": tool_name},
+        )
+        await session.commit()
+
+    run_response = await admin_client.post(
+        f"/api/v1/agents/{test_agent}/tools/{tool_name}/run",
+        json={"arguments": {"value": "x"}, "message_id": f"msg_{tool_name}", "stream": False},
+    )
+    assert run_response.status_code == 200, run_response.text
+    final_event = run_response.json()["events"][-1]
+    assert final_event["type"] == "error", final_event
+    assert final_event["content"]["error_type"] == "CONFIGURATION_ERROR", final_event
+
+
+@requires_deno
+async def test_imported_tool_without_persisted_param_names_fails_loudly(
+    admin_client: AsyncClient,
+    test_agent: str,
+    initialized_agent_registry: None,
+) -> None:
+    """``configuration.param_names`` is the only source of the export's positional parameters."""
+    tool_name = f"itk_no_params_{uuid.uuid4().hex[:8]}"
+    module_name = _fresh_module_name("-no-params")
+    response = await _import_module(
+        admin_client, agent_id=test_agent, module_name=module_name, source=_source_for(tool_name)
+    )
+    assert response.status_code == 200, response.text
+
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        await session.execute(
+            sa.text("UPDATE tools SET configuration = configuration - 'param_names' WHERE name = :tool_name"),
+            {"tool_name": tool_name},
+        )
+        await session.commit()
+
+    run_response = await admin_client.post(
+        f"/api/v1/agents/{test_agent}/tools/{tool_name}/run",
+        json={"arguments": {"value": "x"}, "message_id": f"msg_{tool_name}", "stream": False},
+    )
+    assert run_response.status_code == 200, run_response.text
+    final_event = run_response.json()["events"][-1]
+    assert final_event["type"] == "error", final_event
+    assert final_event["content"]["error_type"] == "CONFIGURATION_ERROR", final_event
+
+
+# ---------------------------------------------------------------------------
+# 12. JSDoc args-schema parsing variants
 # ---------------------------------------------------------------------------
 
 

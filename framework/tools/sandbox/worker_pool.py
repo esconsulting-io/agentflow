@@ -7,6 +7,7 @@ import contextlib
 from dataclasses import dataclass
 import json
 import os
+import selectors
 import shutil
 import subprocess
 import tempfile
@@ -26,6 +27,12 @@ logger = get_logger()
 _POOL_LOCK = threading.Lock()
 _POOL: SandboxWorkerPool | None = None
 _TERMINATE_TIMEOUT_SECONDS = 2.0
+_SHUTDOWN_RPC_TIMEOUT_SECONDS = 1.0
+_STDOUT_READ_CHUNK_BYTES = 65536
+
+
+class SandboxWorkerTimeoutError(TimeoutError):
+    """A sandbox worker RPC exceeded its deadline; the worker process was killed."""
 
 
 @dataclass(frozen=True)
@@ -41,36 +48,53 @@ class SandboxWorker:
     def __init__(self, *, bundle_dir: str, network_allowlist: tuple[str, ...]) -> None:
         self.bundle_dir = bundle_dir
         self.network_allowlist = network_allowlist
-        self._process: subprocess.Popen[str] | None = None
         self._lock = threading.Lock()
+        self._stdout_buffer = bytearray()
         self.last_used = time.monotonic()
-        self._start()
-
-    def _start(self) -> None:
         argv = build_deno_run_argv(bundle_dir=self.bundle_dir, network_allowlist=self.network_allowlist, daemon=True)
-        self._process = subprocess.Popen(
+        process = subprocess.Popen(
             argv,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            text=True,
-            bufsize=1,
+            bufsize=0,
         )
+        if process.stdout is None:
+            raise RuntimeError("Sandbox worker stdout pipe was not created")
+        self._process: subprocess.Popen[bytes] | None = process
+        self._stdout_selector = selectors.DefaultSelector()
+        self._stdout_selector.register(process.stdout, selectors.EVENT_READ)
 
     def close(self) -> None:
+        """Ask the worker to exit, then terminate (and finally kill) the process."""
         with self._lock:
             process = self._process
+            if process is not None and process.poll() is None:
+                with contextlib.suppress(OSError):
+                    self._write_message({"method": "shutdown", "id": str(uuid.uuid4())})
             self._process = None
+            self._stdout_selector.close()
         if process is None:
             return
-        if process.poll() is None:
-            with contextlib.suppress(Exception):
-                self._rpc({"method": "shutdown"}, timeout=1.0)
+        try:
+            process.wait(timeout=_SHUTDOWN_RPC_TIMEOUT_SECONDS)
+        except subprocess.TimeoutExpired:
             process.terminate()
             try:
                 process.wait(timeout=_TERMINATE_TIMEOUT_SECONDS)
             except subprocess.TimeoutExpired:
                 process.kill()
+                process.wait()
+
+    def _kill(self) -> None:
+        """Kill the worker process; the caller holds ``_lock``."""
+        process = self._process
+        self._process = None
+        self._stdout_selector.close()
+        if process is None:
+            return
+        process.kill()
+        process.wait()
 
     def is_running(self) -> bool:
         return self._process is not None and self._process.poll() is None
@@ -79,22 +103,33 @@ class SandboxWorker:
         process = self._process
         if process is None or process.stdin is None:
             raise RuntimeError("Sandbox worker stdio is unavailable")
-        process.stdin.write(json.dumps(payload, separators=(",", ":")) + "\n")
+        process.stdin.write((json.dumps(payload, separators=(",", ":")) + "\n").encode("utf-8"))
         process.stdin.flush()
 
-    def _read_message(self, *, timeout: float) -> dict[str, Any]:
+    def _read_message(self, *, deadline: float) -> dict[str, Any]:
+        """Return the next JSON object line from the worker, waiting no later than ``deadline``."""
         process = self._process
         if process is None or process.stdout is None:
             raise RuntimeError("Sandbox worker stdio is unavailable")
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            line = process.stdout.readline()
-            if not line:
-                raise RuntimeError("Sandbox worker closed stdout")
-            data = json.loads(line)
-            if isinstance(data, dict):
+        stdout_fd = process.stdout.fileno()
+        while True:
+            newline_index = self._stdout_buffer.find(b"\n")
+            if newline_index >= 0:
+                line = bytes(self._stdout_buffer[:newline_index])
+                del self._stdout_buffer[: newline_index + 1]
+                if not line.strip():
+                    continue
+                data = json.loads(line)
+                if not isinstance(data, dict):
+                    raise RuntimeError(f"Sandbox worker sent a non-object message: {line[:200]!r}")
                 return data
-        raise TimeoutError("Sandbox worker RPC timed out")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not self._stdout_selector.select(timeout=remaining):
+                raise SandboxWorkerTimeoutError("Sandbox worker RPC timed out")
+            chunk = os.read(stdout_fd, _STDOUT_READ_CHUNK_BYTES)
+            if not chunk:
+                raise RuntimeError("Sandbox worker closed stdout")
+            self._stdout_buffer.extend(chunk)
 
     def _handle_host_message(self, message: dict[str, Any], host_bridge: SandboxHostBridge) -> None:
         host_id = message.get("host_id")
@@ -122,28 +157,30 @@ class SandboxWorker:
         timeout: float,
         host_bridge: SandboxHostBridge | None = None,
     ) -> dict[str, Any]:
-        process = self._process
-        if process is None or process.poll() is not None:
-            raise RuntimeError("Sandbox worker is not running")
-        if process.stdin is None or process.stdout is None:
-            raise RuntimeError("Sandbox worker stdio is unavailable")
+        """Send one request and wait for its response; a missed deadline kills the worker."""
         request_id = str(uuid.uuid4())
         message = {**payload, "id": request_id}
         with self._lock:
-            self._write_message(message)
             deadline = time.monotonic() + timeout
-            while time.monotonic() < deadline:
-                data = self._read_message(timeout=deadline - time.monotonic())
-                if data.get("type") == "host" and host_bridge is not None:
-                    self._handle_host_message(data, host_bridge)
-                    continue
-                if data.get("id") != request_id:
-                    continue
-                if not data.get("ok", False):
-                    error = data.get("error") or "Sandbox worker request failed"
-                    raise RuntimeError(str(error))
-                return data
-        raise TimeoutError("Sandbox worker RPC timed out")
+            process = self._process
+            if process is None or process.poll() is not None:
+                raise RuntimeError("Sandbox worker is not running")
+            try:
+                self._write_message(message)
+                while True:
+                    data = self._read_message(deadline=deadline)
+                    if data.get("type") == "host" and host_bridge is not None:
+                        self._handle_host_message(data, host_bridge)
+                        continue
+                    if data.get("id") != request_id:
+                        continue
+                    if not data.get("ok", False):
+                        error = data.get("error") or "Sandbox worker request failed"
+                        raise RuntimeError(str(error))
+                    return data
+            except SandboxWorkerTimeoutError:
+                self._kill()
+                raise SandboxWorkerTimeoutError(f"Sandbox worker RPC timed out after {timeout} seconds") from None
 
     def invoke(
         self,
@@ -297,6 +334,8 @@ class SandboxWorkerPool:
         finally:
             with self._active_condition:
                 self._mark_inactive(key)
+                if self._workers.get(key) is worker and not worker.is_running():
+                    del self._workers[key]
 
     def shutdown(self) -> None:
         with self._active_condition:
@@ -340,4 +379,4 @@ async def shutdown_sandbox_worker_pool() -> None:
         await asyncio.to_thread(pool.shutdown)
 
 
-__all__ = ["SandboxWorkerPool", "get_sandbox_worker_pool", "shutdown_sandbox_worker_pool"]
+__all__ = ["SandboxWorkerPool", "SandboxWorkerTimeoutError", "get_sandbox_worker_pool", "shutdown_sandbox_worker_pool"]

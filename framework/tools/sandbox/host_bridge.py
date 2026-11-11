@@ -10,10 +10,7 @@ from typing import Any
 from framework.exceptions import ToolError
 from framework.integrations.availability import get_integration_availability
 from framework.integrations.custom_api_identity import is_custom_api_reference
-from framework.integrations.tool_dependencies import (
-    IntegrationDependencyMode,
-    IntegrationToolDependency,
-)
+from framework.integrations.tool_dependencies import IntegrationToolDependency, parse_tool_integration_dependencies
 from framework.services.tenant_external_api_key_service import (
     INTEGRATION_SPECS,
     resolve_integration_credentials,
@@ -199,23 +196,18 @@ def integration_dependencies_from_configuration(
     tool_name: str,
     configuration: dict[str, Any],
 ) -> tuple[IntegrationToolDependency, ...]:
-    """Parse persisted tool configuration into integration dependency tuples."""
-    parsed: list[IntegrationToolDependency] = []
-    for entry in configuration.get("integration_dependencies") or []:
-        if not isinstance(entry, dict):
-            continue
-        integration_id = entry.get("integration_id")
-        mode_raw = entry.get("mode")
-        if not integration_id or not mode_raw:
-            continue
-        parsed.append(
-            IntegrationToolDependency(
-                integration_id=str(integration_id),
-                tool_name=tool_name,
-                mode=IntegrationDependencyMode(str(mode_raw)),
-            )
-        )
-    return tuple(parsed)
+    """Parse the persisted ``integration_dependencies`` of a sandbox tool; malformed entries raise ``ToolError``."""
+    if "integration_dependencies" not in configuration:
+        return ()
+    try:
+        return parse_tool_integration_dependencies(tool_name, configuration["integration_dependencies"])
+    except ValueError as exc:
+        raise ToolError(
+            str(exc),
+            tool_name=tool_name,
+            is_retryable=False,
+            error_type="CONFIGURATION_ERROR",
+        ) from exc
 
 
 __all__ = [

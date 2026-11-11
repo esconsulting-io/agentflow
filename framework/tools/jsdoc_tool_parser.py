@@ -19,6 +19,9 @@ from framework.tools.sandbox.network_allowlist import validate_sandbox_network_a
 
 _CUSTOMER_TOOL_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
 _MODULE_NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{0,62}$")
+_UNSUPPORTED_INTEGRATION_DEPENDENCY_TAGS = frozenset(
+    {"integrationDependencies.integration_id", "integrationDependencies.mode"}
+)
 _ALLOW_NET_JSON_RE = re.compile(r"@allowNet\s+\{string\[\]\}\s*(\[[\s\S]*?\])", re.MULTILINE)
 
 
@@ -232,27 +235,18 @@ def _parse_jsdoc_metadata(jsdoc: dict[str, Any], tool_name: str) -> dict[str, An
             require_approval = (tag_value or "false").lower() == "true"
         elif tag_name == "allowNet":
             network_allowlist.extend(_parse_allow_net_value(tag_value or "", tool_name))
+        elif tag_name.startswith("integration.") or tag_name in _UNSUPPORTED_INTEGRATION_DEPENDENCY_TAGS:
+            raise JSDocToolParserError(
+                f"Tool {tool_name!r} uses unsupported JSDoc tag @{tag_name}; "
+                "declare dependencies as @integrationDependencies.<integration_id> <mode>"
+            )
         elif tag_name.startswith("integrationDependencies."):
             integration_id = tag_name.split(".", 1)[1]
-            if integration_id in {"integration_id", "mode"}:
-                continue
             if not tag_value:
                 raise JSDocToolParserError(
                     f"Tool {tool_name!r} integration dependency {integration_id!r} is missing mode"
                 )
             integration_dependencies.append(_parse_integration_dependency(integration_id, tag_value, tool_name))
-
-    if not integration_dependencies:
-        integration_id = _unsupported_tag_value(
-            tags, "integrationDependencies.integration_id"
-        ) or _unsupported_tag_value(tags, "integration.integration_id")
-        mode_raw = _unsupported_tag_value(tags, "integrationDependencies.mode") or _unsupported_tag_value(
-            tags, "integration.mode"
-        )
-        if integration_id:
-            if not mode_raw:
-                raise JSDocToolParserError(f"Tool {tool_name!r} declares integration_id without mode")
-            integration_dependencies.append(_parse_integration_dependency(integration_id, mode_raw, tool_name))
 
     return {
         "name": custom_name,
@@ -266,19 +260,6 @@ def _parse_jsdoc_metadata(jsdoc: dict[str, Any], tool_name: str) -> dict[str, An
         "require_approval": require_approval,
         "param_descriptions": param_descriptions,
     }
-
-
-def _unsupported_tag_value(tags: list[dict[str, Any]], full_tag: str) -> str | None:
-    for tag in tags:
-        if not isinstance(tag, dict) or tag.get("kind") != "unsupported":
-            continue
-        value = tag.get("value")
-        if not isinstance(value, str):
-            continue
-        tag_name, tag_value = parse_unsupported_jsdoc_tag(value)
-        if tag_name == full_tag and tag_value:
-            return tag_value
-    return None
 
 
 def _parse_params_from_discovered(

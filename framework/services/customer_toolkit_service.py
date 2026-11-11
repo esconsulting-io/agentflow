@@ -24,6 +24,7 @@ from framework.tools.jsdoc_tool_parser import (
     parse_sandbox_tools_from_source,
     validate_module_name,
 )
+from framework.tools.sandbox.module_source import load_module_source
 
 logger = get_logger()
 
@@ -120,7 +121,6 @@ async def import_customer_toolkit(
                 module_name=module_name,
                 digest=digest,
                 s3_key=s3_key,
-                export_name=tool_spec.export_name,
                 imported_by=user_id,
             )
             if existing is not None:
@@ -206,7 +206,8 @@ async def list_customer_toolkits() -> list[dict[str, Any]]:
     async with db.async_session_factory() as session:
         result = await session.execute(
             sa.text(
-                "SELECT id::text AS id, name, extra_metadata AS metadata FROM tools "
+                "SELECT id::text AS id, name, extra_metadata AS metadata, "
+                "configuration->>'export_name' AS export_name FROM tools "
                 "WHERE source = :source AND archived_at IS NULL ORDER BY created_at DESC"
             ),
             {"source": TOOLKIT_TOOL_SOURCE},
@@ -239,7 +240,7 @@ async def list_customer_toolkits() -> list[dict[str, Any]]:
                 {
                     "name": tool["name"],
                     "id": tool["id"],
-                    "export_name": metadata.get("export_name"),
+                    "export_name": tool["export_name"],
                     "revision": int(metadata.get("version") or 1),
                 }
             )
@@ -254,12 +255,7 @@ async def export_customer_toolkit(module_name: str) -> dict[str, Any]:
         raise CustomerToolkitError(f"Module '{module_name}' is not installed")
     _require_catalog_exposed_installed_toolkit(module_name, tools)
     first_metadata = tools[0].metadata or {}
-    s3_key = first_metadata.get("module_s3_key")
-    if not isinstance(s3_key, str) or not s3_key:
-        raise CustomerToolkitError(f"Module '{module_name}' is missing archived source metadata")
-    tenant_id = _current_tenant_id()
-    source_bytes = await get_s3_service(tenant_id).download_file(s3_key, return_content=True)
-    source = source_bytes.decode("utf-8")
+    source = await load_module_source(first_metadata)
     return {
         "module_name": module_name,
         "sha256": first_metadata.get("module_sha256"),
@@ -323,9 +319,8 @@ def _preview_tool(tool: ParsedSandboxTool) -> dict[str, Any]:
 
 def _preview_tool_from_row(tool: ToolData) -> dict[str, Any]:
     config = tool.configuration or {}
-    metadata = tool.metadata or {}
     return {
-        "export_name": config.get("export_name") or metadata.get("export_name"),
+        "export_name": config["export_name"],
         "name": tool.name,
         "description": tool.description,
         "args_schema": config.get("args_schema"),
@@ -366,7 +361,6 @@ def _metadata_for_tool(
     module_name: str,
     digest: str,
     s3_key: str,
-    export_name: str,
     imported_by: str,
 ) -> dict[str, Any]:
     return {
@@ -375,7 +369,6 @@ def _metadata_for_tool(
         "module_name": module_name,
         "module_sha256": digest,
         "module_s3_key": s3_key,
-        "export_name": export_name,
         "imported_by_user_id": imported_by,
     }
 
@@ -507,12 +500,3 @@ async def _reject_conflicting_tool_name(session: AsyncSession, name: str, module
         raise CustomerToolkitError(f"Tool name '{name}' already exists in the {row.source} catalog")
     if row.module_name != module_name:
         raise CustomerToolkitError(f"Tool name '{name}' already exists and is not owned by module '{module_name}'")
-
-
-def _current_tenant_id() -> str:
-    from framework.database.connection import get_current_tenant
-
-    tenant_id = get_current_tenant()
-    if not tenant_id:
-        raise CustomerToolkitError("Tenant context is required")
-    return tenant_id

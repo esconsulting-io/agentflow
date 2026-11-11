@@ -58,6 +58,7 @@ export async function scoped_read() {{
                 "secure_execution": True,
                 "sandbox_mode": "deno",
                 "export_name": "scoped_read",
+                "param_names": [],
                 "args_schema": {"type": "object", "properties": {}},
                 "integration_dependencies": [{"integration_id": reference, "mode": "required"}],
             },
