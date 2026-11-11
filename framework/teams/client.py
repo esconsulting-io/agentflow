@@ -52,7 +52,7 @@ class TeamsConnector:
         secret = get_encryption_service().decrypt(self.bot.encrypted_client_secret)
         async with httpx.AsyncClient(timeout=15, follow_redirects=False) as client:
             token_response = await client.post(
-                "https://login.microsoftonline.com/botframework.com/oauth2/v2.0/token",
+                f"https://login.microsoftonline.com/{self.bot.microsoft_tenant_id}/oauth2/v2.0/token",
                 data={
                     "grant_type": "client_credentials",
                     "client_id": str(self.bot.client_id),
