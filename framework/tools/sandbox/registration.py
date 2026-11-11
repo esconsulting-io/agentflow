@@ -12,7 +12,6 @@ from jsonschema import Draft202012Validator, SchemaError
 from framework.security.redaction import redact_text
 from framework.tools.jsdoc_tool_parser import (
     JSDocToolParserError,
-    ParsedSandboxTool,
     infer_single_export_from_source,
 )
 
@@ -91,7 +90,10 @@ def resolve_deno_tool_registration(
     if sandbox_mode != "deno":
         raise DenoToolRegistrationError(f"Unsupported sandbox_mode {sandbox_mode!r}; use 'deno'")
 
-    inferred = _parse_inline_deno_tool(function_code, tool_name=name, description=description)
+    try:
+        inferred = infer_single_export_from_source(function_code, tool_name=name, fallback_description=description)
+    except JSDocToolParserError as exc:
+        raise DenoToolRegistrationError(f"function_code must be valid JavaScript/TypeScript: {exc}") from exc
 
     resolved_export = export_name or inferred.export_name
     if export_name and export_name != inferred.export_name:
@@ -128,10 +130,6 @@ def resolve_deno_tool_registration(
         raise DenoToolRegistrationError("network_allowlist conflicts with JSDoc-derived @allowNet hosts")
     resolved_network = api_network or inferred_network
 
-    # JavaScript async controls Promise completion, not permission to run the
-    # tool as a background job. Background capability is explicitly declared.
-    resolved_supports_async = supports_async
-
     return ResolvedDenoToolRegistration(
         sandbox_mode="deno",
         export_name=resolved_export,
@@ -140,15 +138,9 @@ def resolve_deno_tool_registration(
         param_descriptions=merged_param_descriptions,
         integration_dependencies=resolved_integration_deps,
         network_allowlist=resolved_network,
-        supports_async=resolved_supports_async,
+        # JavaScript async controls Promise completion, not permission to run the tool as a background job.
+        supports_async=supports_async,
     )
-
-
-def _parse_inline_deno_tool(source: str, *, tool_name: str, description: str) -> ParsedSandboxTool:
-    try:
-        return infer_single_export_from_source(source, tool_name=tool_name, fallback_description=description)
-    except JSDocToolParserError as exc:
-        raise DenoToolRegistrationError(f"function_code must be valid JavaScript/TypeScript: {exc}") from exc
 
 
 def _validate_args_schema_contract(

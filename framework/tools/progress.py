@@ -1,6 +1,7 @@
 """Helpers for publishing live tool/artifact stream payloads into timelines."""
 
 import asyncio
+import contextlib
 import random
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -35,6 +36,13 @@ LIVE_STREAM_CONTENT_TYPES = frozenset(
         _ARTIFACT_DRAFT_CONTENT_TYPE,
     }
 )
+_PERSISTED_LIVE_STREAM_LABELS = {
+    TOOL_PROGRESS_CONTENT_TYPE: "progress",
+    TOOL_RESULT_DELTA_CONTENT_TYPE: "result delta",
+    _ARTIFACT_PROGRESS_CONTENT_TYPE: "artifact progress",
+    _ARTIFACT_RESULT_DELTA_CONTENT_TYPE: "artifact result delta",
+    _ARTIFACT_DRAFT_CONTENT_TYPE: "artifact draft",
+}
 
 
 class ToolProgress(BaseModel):
@@ -102,19 +110,7 @@ async def persist_live_stream_delta(
     tool_name: str | None = None,
 ) -> bool:
     """Persist a supported live stream delta for replay from the execution timeline."""
-    label = (
-        "progress"
-        if content_type == TOOL_PROGRESS_CONTENT_TYPE
-        else "result delta"
-        if content_type == TOOL_RESULT_DELTA_CONTENT_TYPE
-        else "artifact progress"
-        if content_type == _ARTIFACT_PROGRESS_CONTENT_TYPE
-        else "artifact result delta"
-        if content_type == _ARTIFACT_RESULT_DELTA_CONTENT_TYPE
-        else "artifact draft"
-        if content_type == _ARTIFACT_DRAFT_CONTENT_TYPE
-        else None
-    )
+    label = _PERSISTED_LIVE_STREAM_LABELS.get(content_type)
     if label is None:
         return False
     if not call_id or not conversation_id:
@@ -209,17 +205,14 @@ class DeclarativeProgressEmitter:
 
     async def _run(self, first_index: int) -> None:
         index = first_index
-        try:
-            while True:
-                await asyncio.sleep(self._interval_seconds)
-                index = self._pick_random_index() if self._randomize else min(index + 1, len(self._phrases) - 1)
-                try:
-                    self._queue.put_nowait(self._build_payload(index))
-                except asyncio.QueueFull:
-                    # Consumer is behind; drop this tick rather than blocking.
-                    continue
-        except asyncio.CancelledError:
-            raise
+        while True:
+            await asyncio.sleep(self._interval_seconds)
+            index = self._pick_random_index() if self._randomize else min(index + 1, len(self._phrases) - 1)
+            try:
+                self._queue.put_nowait(self._build_payload(index))
+            except asyncio.QueueFull:
+                # Consumer is behind; drop this tick rather than blocking.
+                continue
 
     async def stop(self) -> None:
         """Cancel the timer task. Safe to call multiple times."""
@@ -228,13 +221,5 @@ class DeclarativeProgressEmitter:
         if task is None or task.done():
             return
         task.cancel()
-        try:
+        with contextlib.suppress(asyncio.CancelledError):
             await task
-        except asyncio.CancelledError:
-            pass
-        except Exception:  # noqa: BLE001 — defensive; never propagate emitter teardown failures
-            logger.warning(
-                "DeclarativeProgressEmitter task raised on cancel",
-                event="progress_emitter.cancel_error",
-                exc_info=True,
-            )

@@ -34,8 +34,8 @@ from framework.models.executable import Event, EventType
 from framework.services.approval_manager import get_approval_manager
 from framework.services.conversation_service import ConversationService
 from framework.services.settings_service import get_settings_service
-from framework.tools.result_serialization import tool_result_to_jsonable
 from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
+from framework.utils.sse import safe_json_serialize
 from tests.fixtures.principals import (
     authenticated_principal_fixture,
     canonical_test_user_id,
@@ -154,17 +154,17 @@ def _approval_events(events: list[Event]) -> list[EventType]:
 
 
 def _result(events: list[Event]) -> Any:
-    errors = [tool_result_to_jsonable(event.content) for event in events if event.type == EventType.ERROR]
+    errors = [safe_json_serialize(event.content) for event in events if event.type == EventType.ERROR]
     assert errors == []
     [end] = [event for event in events if event.type == EventType.END]
-    result = tool_result_to_jsonable(end.content)
+    result = safe_json_serialize(end.content)
     return result["result"] if isinstance(result, dict) and "result" in result else result
 
 
 def _error(events: list[Event]) -> dict[str, Any]:
     assert [event for event in events if event.type == EventType.END] == []
     [error] = [event.content for event in events if event.type == EventType.ERROR]
-    return tool_result_to_jsonable(error)
+    return safe_json_serialize(error)
 
 
 @pytest_asyncio.fixture(loop_scope="module")

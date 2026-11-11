@@ -216,12 +216,6 @@ def apply_cached_result_description_hint(tool: Any) -> None:
         invalidate()
 
 
-def _apply_cached_result_description_hint_to_registered_tool(tool_name: str) -> None:
-    from framework.registry import tool_registry
-
-    tool_registry.replay_tool_registration_hooks(tool_name)
-
-
 def register_cached_tool(
     *,
     tool_name: str,
@@ -269,7 +263,10 @@ def register_cached_tool(
         or dataset_note_key is not None
         or dataset_forecast_levels_key is not None
     ) and dataset_columns_key is None:
-        raise ValueError("dataset_truncated_key, dataset_periods and dataset_note_key require dataset_columns_key")
+        raise ValueError(
+            "dataset_truncated_key, dataset_periods, dataset_note_key and dataset_forecast_levels_key "
+            "require dataset_columns_key"
+        )
     if minimum_items is not None and (type(minimum_items) is not int or minimum_items < 1):
         raise ValueError("minimum_items must be a positive integer when provided")
     if tool_name in _REGISTRY:
@@ -289,7 +286,6 @@ def register_cached_tool(
         note_key=dataset_note_key,
         forecast_levels_key=dataset_forecast_levels_key,
     )
-    _apply_cached_result_description_hint_to_registered_tool(tool_name)
 
 
 def dataset_declaration(tool_name: str) -> DatasetDeclaration | None:
@@ -402,7 +398,7 @@ async def cache_large_result(
         return None
     try:
         # Serialize the result exactly once for the whole cache path: the
-        # threshold check below and ``ResultCache.store`` both consume this
+        # threshold check below and ``ResultCache.store_ref`` both consume this
         # single string, so the size we gate on is the size we persist (no
         # divergence, no second/third json.dumps). ``asyncio.to_thread`` moves
         # the multi-MB JSON encoding off the event loop, so other chats are not
@@ -412,7 +408,6 @@ async def cache_large_result(
         encoded = await asyncio.to_thread(
             json.dumps, full_result, ensure_ascii=False, separators=(",", ":"), default=str
         )
-        encoded_byte_length = len(encoded.encode("utf-8"))
         if threshold > 0 and len(encoded) < threshold:
             return None
         summary = config.summarizer(full_result)
@@ -428,7 +423,6 @@ async def cache_large_result(
         cache_ref = await cache.store_ref(
             conversation_id,
             encoded,
-            encoded_byte_length,
             tool_name=tool_name,
             tool_call_id=tool_call_id,
             items_key=config.items_key,

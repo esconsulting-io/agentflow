@@ -20,7 +20,7 @@ from framework.context.tool_context import get_tenant_id
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 
-# Existing response-outbox apply window, shared by single and batched readers.
+# How long a reader waits for the response outbox to apply a just-finished tool response.
 OUTBOX_READY_WAIT_SECONDS = 1.5
 
 logger = get_logger()
@@ -125,7 +125,6 @@ class ResultCache:
         self,
         conversation_id: str,
         encoded_data: str,
-        encoded_byte_length: int,  # noqa: ARG002 - preserve the caller-supplied serialized-size contract
         *,
         tool_name: str,
         tool_call_id: str,
@@ -134,9 +133,8 @@ class ResultCache:
     ) -> CachedResultRef | None:
         """Store an already-serialized result in Postgres, return cache ref metadata.
 
-        ``encoded_data`` is the JSON the caller already produced and
-        ``encoded_byte_length`` its UTF-8 size, so the payload is
-        serialized exactly once across the cache path. The text is cast
+        ``encoded_data`` is the JSON the caller already produced, so the payload
+        is serialized exactly once across the cache path. The text is cast
         to JSONB in SQL (PostgreSQL parses it server-side) instead of
         being handed back to SQLAlchemy as a dict, which would re-run
         ``json.dumps`` at bind time.
@@ -180,29 +178,6 @@ class ResultCache:
             )
             await session.commit()
         return CachedResultRef(cache_id=cache_id, cached_at=cached_at, expires_at=expires_at)
-
-    async def store(
-        self,
-        conversation_id: str,
-        encoded_data: str,
-        encoded_byte_length: int,
-        *,
-        tool_name: str,
-        tool_call_id: str,
-        items_key: str | None = None,
-        ttl_seconds: int,
-    ) -> str | None:
-        """Store an already-serialized result in Postgres, return cache_id (``cr_<uuid12>``)."""
-        cache_ref = await self.store_ref(
-            conversation_id,
-            encoded_data,
-            encoded_byte_length,
-            tool_name=tool_name,
-            tool_call_id=tool_call_id,
-            items_key=items_key,
-            ttl_seconds=ttl_seconds,
-        )
-        return cache_ref.cache_id if cache_ref is not None else None
 
     async def get(self, conversation_id: str, cache_id: str) -> dict | None:
         """Retrieve full cached result dict. Returns None if expired or missing."""

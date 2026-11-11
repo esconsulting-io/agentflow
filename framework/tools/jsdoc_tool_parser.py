@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, replace
 import json
 import re
 from typing import Any
@@ -80,13 +80,6 @@ class ParsedSandboxTool:
         return [{"integration_id": dep.integration_id, "mode": dep.mode.value} for dep in self.integration_dependencies]
 
 
-@dataclass
-class ParsedToolModule:
-    module_name: str
-    tools: list[ParsedSandboxTool] = field(default_factory=list)
-    sha256: str | None = None
-
-
 def validate_module_name(module_name: str) -> str:
     if not _MODULE_NAME_RE.fullmatch(module_name):
         raise JSDocToolParserError(
@@ -133,33 +126,29 @@ def infer_single_export_from_source(
     """Infer a single exported function contract for Path A inline tools."""
     tools = parse_sandbox_tools_from_source(source)
     by_name = [tool for tool in tools if tool.name == tool_name or tool.export_name == tool_name]
-    if len(by_name) == 1:
-        tool = by_name[0]
-        if tool.description == _default_description(tool.export_name) and fallback_description.strip():
-            return _with_description(tool, fallback_description.strip())
-        return tool
-    if len(tools) == 1:
-        only = tools[0]
-        if only.export_name != tool_name and only.name != tool_name:
-            raise JSDocToolParserError(f"exported function {only.export_name!r} does not match tool name {tool_name!r}")
-        if only.description == _default_description(only.export_name) and fallback_description.strip():
-            return _with_description(only, fallback_description.strip())
-        return only
-    raise JSDocToolParserError(
-        "function_code exports multiple functions; use toolkit import or ensure one export matches tool name"
-    )
+    if len(by_name) != 1:
+        if len(tools) == 1:
+            raise JSDocToolParserError(
+                f"exported function {tools[0].export_name!r} does not match tool name {tool_name!r}"
+            )
+        raise JSDocToolParserError(
+            "function_code exports multiple functions; use toolkit import or ensure one export matches tool name"
+        )
+    tool = by_name[0]
+    if tool.description == _default_description(tool.export_name) and fallback_description.strip():
+        return replace(tool, description=fallback_description.strip())
+    return tool
 
 
 def _parsed_tool_from_discovered(entry: dict[str, Any]) -> ParsedSandboxTool:
-    export_name = str(entry["export_name"])
-    jsdoc = entry.get("jsdoc") if isinstance(entry.get("jsdoc"), dict) else {}
-    metadata = _parse_jsdoc_metadata(jsdoc, export_name)
+    export_name = entry["export_name"]
+    metadata = _parse_jsdoc_metadata(entry["jsdoc"], export_name)
     tool_name = metadata["name"] or export_name
     if not _CUSTOMER_TOOL_NAME_RE.fullmatch(tool_name):
         raise JSDocToolParserError(f"Invalid tool name {tool_name!r} for export {export_name!r}")
 
     description = metadata["description"] or _default_description(export_name)
-    params = _parse_params_from_discovered(entry.get("params"), jsdoc, tool_name)
+    params = _parse_params_from_discovered(entry["params"], metadata["param_descriptions"], tool_name)
 
     return ParsedSandboxTool(
         export_name=export_name,
@@ -173,24 +162,7 @@ def _parsed_tool_from_discovered(entry: dict[str, Any]) -> ParsedSandboxTool:
         icon=metadata["icon"],
         timeline_source=metadata["timeline_source"],
         require_approval=metadata["require_approval"],
-        is_async=bool(entry.get("is_async")),
-    )
-
-
-def _with_description(tool: ParsedSandboxTool, description: str) -> ParsedSandboxTool:
-    return ParsedSandboxTool(
-        export_name=tool.export_name,
-        name=tool.name,
-        description=description,
-        params=tool.params,
-        integration_dependencies=tool.integration_dependencies,
-        network_allowlist=tool.network_allowlist,
-        tags=tool.tags,
-        group=tool.group,
-        icon=tool.icon,
-        timeline_source=tool.timeline_source,
-        require_approval=tool.require_approval,
-        is_async=tool.is_async,
+        is_async=entry["is_async"],
     )
 
 
@@ -269,8 +241,6 @@ def _parse_jsdoc_metadata(jsdoc: dict[str, Any], tool_name: str) -> dict[str, An
                     f"Tool {tool_name!r} integration dependency {integration_id!r} is missing mode"
                 )
             integration_dependencies.append(_parse_integration_dependency(integration_id, tag_value, tool_name))
-        elif tag_name == "integrationDependencies.integration_id" or tag_name == "integrationDependencies.mode":
-            continue
 
     if not integration_dependencies:
         integration_id = _unsupported_tag_value(
@@ -312,15 +282,10 @@ def _unsupported_tag_value(tags: list[dict[str, Any]], full_tag: str) -> str | N
 
 
 def _parse_params_from_discovered(
-    raw_params: Any,
-    jsdoc: dict[str, Any],
+    raw_params: list[Any],
+    param_descriptions: dict[str, str],
     tool_name: str,
 ) -> tuple[ParsedToolParam, ...]:
-    metadata = _parse_jsdoc_metadata(jsdoc, tool_name)
-    param_descriptions = metadata["param_descriptions"]
-    if not isinstance(raw_params, list):
-        return ()
-
     params: list[ParsedToolParam] = []
     for raw in raw_params:
         if not isinstance(raw, dict):
@@ -454,7 +419,6 @@ __all__ = [
     "JSDocToolParserError",
     "ParsedIntegrationDependency",
     "ParsedSandboxTool",
-    "ParsedToolModule",
     "infer_single_export_from_source",
     "parse_sandbox_tools_from_source",
     "validate_module_name",

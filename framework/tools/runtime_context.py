@@ -12,10 +12,10 @@ from typing import Any, Iterator, Mapping
 from framework.artifacts.child_drafts import ArtifactAuthoringScope, artifact_authoring_scope
 from framework.budget import BudgetContext, budget_context_scope
 from framework.context.tool_context import (
+    bind_tool_runtime_scopes,
     current_agent_id,
     current_conversation_id,
     current_interactive_client,
-    current_request_cache,
     get_agent_id,
     get_auth_principal,
     get_knowledge_base_scope,
@@ -242,10 +242,6 @@ def _exact_id(value: str, field_name: str) -> str:
     return validated
 
 
-def is_tool_runtime_annotation(annotation: Any) -> bool:
-    return annotation is ToolRuntimeContext
-
-
 def require_runtime_user_id(runtime: ToolRuntimeContext, tool_name: str) -> str:
     """Return the authenticated user a tool acts for, from its runtime; there is no ambient fallback."""
     user_id = runtime.identity.user_id
@@ -413,57 +409,34 @@ def _tool_artifact_authoring_scope(runtime: ToolRuntimeContext) -> ArtifactAutho
 def tool_runtime_scope(runtime: ToolRuntimeContext) -> Iterator[None]:
     """Bind and reliably restore the ContextVars used by lower-level services."""
 
-    original_request_cache = current_request_cache.get()
-    request_cache = original_request_cache if original_request_cache is not None else {}
-    scoped_keys = frozenset(
-        {
-            "scoped_knowledge_bases",
-            "knowledge_base_scope_authority",
-            "scoped_skills",
-            "scoped_artifacts",
-            "tool_approval_policies",
-            "goal_mode_active",
-        }
-    )
-    original_scoped_values = {key: (key in request_cache, request_cache.get(key)) for key in scoped_keys}
-    for key in scoped_keys:
-        request_cache.pop(key, None)
-    if runtime.resources.knowledge_bases is not None:
-        request_cache["scoped_knowledge_bases"] = list(runtime.resources.knowledge_bases)
-    if runtime.resources.knowledge_base_scope is not None:
-        request_cache["knowledge_base_scope_authority"] = runtime.resources.knowledge_base_scope
-    if runtime.resources.skills is not None:
-        request_cache["scoped_skills"] = list(runtime.resources.skills)
-    if runtime.resources.artifacts is not None:
-        request_cache["scoped_artifacts"] = list(runtime.resources.artifacts)
+    resources = runtime.resources
     policies = runtime.client.tool_approval_policies
-    if policies is not None:
-        request_cache["tool_approval_policies"] = (
-            {key: list(values) for key, values in policies.items()} if isinstance(policies, Mapping) else policies
-        )
-
-    request_cache["goal_mode_active"] = runtime.client.goal_mode_active
-    cache_token = current_request_cache.set(request_cache)
     interactive_token = current_interactive_client.set(runtime.client.interactive)
     agent_token = current_agent_id.set(runtime.identity.agent_id)
     conversation_token = current_conversation_id.set(runtime.conversation.conversation_id)
     try:
         with (
+            bind_tool_runtime_scopes(
+                knowledge_bases=list(resources.knowledge_bases) if resources.knowledge_bases is not None else None,
+                knowledge_base_scope=resources.knowledge_base_scope,
+                skills=list(resources.skills) if resources.skills is not None else None,
+                artifacts=list(resources.artifacts) if resources.artifacts is not None else None,
+                tool_approval_policies=(
+                    {key: list(values) for key, values in policies.items()}
+                    if isinstance(policies, Mapping)
+                    else policies
+                ),
+                goal_mode_active=runtime.client.goal_mode_active,
+            ),
             budget_context_scope(runtime.budget_context),
             eval_environment_scope(runtime.client.eval_environment),
             artifact_authoring_scope(_tool_artifact_authoring_scope(runtime)),
         ):
             yield
     finally:
-        for key, (was_present, value) in original_scoped_values.items():
-            if was_present:
-                request_cache[key] = value
-            else:
-                request_cache.pop(key, None)
         current_conversation_id.reset(conversation_token)
         current_agent_id.reset(agent_token)
         current_interactive_client.reset(interactive_token)
-        current_request_cache.reset(cache_token)
 
 
 __all__ = [
@@ -475,7 +448,6 @@ __all__ = [
     "ToolRuntimeContext",
     "ToolRuntimeSnapshot",
     "build_tool_runtime_context",
-    "is_tool_runtime_annotation",
     "require_runtime_user_id",
     "tool_runtime_scope",
 ]

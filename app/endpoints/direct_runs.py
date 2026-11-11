@@ -124,13 +124,12 @@ from framework.services.outbox_service import enqueue_outbox
 from framework.services.prompt_config_service import PromptConfigReadTimeout
 from framework.streaming.artifact_parsers import prime_tenant_artifact_types_best_effort
 from framework.tools.auth import require_tool_runtime_policy
-from framework.tools.result_serialization import tool_result_to_jsonable
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils.conversation_serializer import RootTurnBusy, hold_root_turn
 from framework.utils.datetime_utils import utc_now_naive
 from framework.utils.kwargs_utils import build_call_id, extract_client_continuation_ids
 from framework.utils.request_dedup import RequestLockUnavailable
-from framework.utils.sse import DEFAULT_SSE_CONNECTION_TIMEOUT
+from framework.utils.sse import DEFAULT_SSE_CONNECTION_TIMEOUT, safe_json_serialize
 
 
 def _direct_tool_idempotency_key(request: ToolCallRequest, idempotency_key_header: str | None) -> str | None:
@@ -179,7 +178,7 @@ def _direct_tool_approval_policy_context(policy: Any) -> str | dict[str, list[st
 
 
 def _execution_output_data(result: Any) -> dict[str, Any] | None:
-    serialized = tool_result_to_jsonable(result)
+    serialized = safe_json_serialize(result)
     if isinstance(serialized, dict):
         return serialized
     if isinstance(serialized, str):

@@ -453,15 +453,8 @@ class Application:
         # Only load code-based tools. Tenant-specific tool assignments and
         # user-created tools are loaded lazily via TenantToolState.
         try:
-            from framework.tools.discovery import (
-                import_internal_tool_modules,
-                import_tool_modules,
-            )
+            from framework.tools.discovery import import_tool_modules
 
-            # Import core catalog tools deterministically first.
-            import_internal_tool_modules(raise_on_failure=AGENTFLOW_STRICT_DISCOVERY)
-
-            # Best-effort import of the rest of the tools package.
             discovery = import_tool_modules("tools", raise_on_failure=AGENTFLOW_STRICT_DISCOVERY)
             logger.info(f"Loaded {discovery.loaded_count} code-based tool modules")
             if discovery.failed_count:

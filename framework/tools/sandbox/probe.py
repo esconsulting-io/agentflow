@@ -8,10 +8,10 @@ import os
 from framework.tools.sandbox.deno_executor import DenoSandboxExecutor, deno_runtime_available
 
 _TRUTHY_ENV_VALUES = {"1", "true", "yes", "on"}
-_RESTRICTED_PYTHON_DEV_ENVIRONMENTS = {"dev", "development", "test", "testing", "local"}
+DEVELOPMENT_ENVIRONMENTS = frozenset({"dev", "development", "test", "testing", "local"})
 
 
-def _env_truthy(name: str) -> bool:
+def env_flag_enabled(name: str) -> bool:
     return os.getenv(name, "").strip().lower() in _TRUTHY_ENV_VALUES
 
 
@@ -47,7 +47,7 @@ def customer_sandbox_required() -> bool:
     if raw is not None:
         return raw.strip().lower() in _TRUTHY_ENV_VALUES
     environment = os.getenv("ENVIRONMENT", "").strip().lower()
-    return bool(environment and environment not in _RESTRICTED_PYTHON_DEV_ENVIRONMENTS)
+    return bool(environment and environment not in DEVELOPMENT_ENVIRONMENTS)
 
 
 def probe_sandbox_runner() -> SandboxProbeResult:
@@ -72,7 +72,9 @@ def probe_sandbox_runner() -> SandboxProbeResult:
 
 
 __all__ = [
+    "DEVELOPMENT_ENVIRONMENTS",
     "SandboxProbeResult",
+    "env_flag_enabled",
     "customer_sandbox_required",
     "customer_toolkits_enabled",
     "probe_sandbox_runner",

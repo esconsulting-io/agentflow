@@ -10,7 +10,7 @@ from framework.services.tool_service import (
 from framework.tools import tool as tool_module
 from framework.tools.integration_dependencies import ToolIntegrationDependency
 from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
-from framework.tools.tool import MAX_TOOL_EVENT_CONTENT_CHARS, Tool, _bounded_tool_result_to_jsonable
+from framework.tools.tool import MAX_TOOL_EVENT_CONTENT_CHARS, Tool, bounded_tool_result_to_jsonable
 from framework.utils.encryption import get_encryption_service
 
 pytestmark = pytest.mark.unit
@@ -328,14 +328,14 @@ def test_bounded_jsonable_short_delta_skips_full_json_dumps(monkeypatch, delta):
 
     monkeypatch.setattr(tool_module.json, "dumps", exploding_json_dumps)
 
-    assert _bounded_tool_result_to_jsonable(delta) == delta
+    assert bounded_tool_result_to_jsonable(delta) == delta
 
 
 def test_bounded_jsonable_oversized_string_is_still_capped():
     """Genuinely oversized content is truncated exactly as before the fast path."""
     oversized = "z" * (MAX_TOOL_EVENT_CONTENT_CHARS + 25)
 
-    bounded = _bounded_tool_result_to_jsonable(oversized)
+    bounded = bounded_tool_result_to_jsonable(oversized)
 
     assert isinstance(bounded, dict)
     assert bounded["truncated"] is True
@@ -349,7 +349,7 @@ def test_bounded_jsonable_oversized_container_is_still_capped():
     """A large non-scalar payload bypasses the fast path and is truncated."""
     oversized = {"chunk": "q" * (MAX_TOOL_EVENT_CONTENT_CHARS + 10)}
 
-    bounded = _bounded_tool_result_to_jsonable(oversized)
+    bounded = bounded_tool_result_to_jsonable(oversized)
 
     assert isinstance(bounded, dict)
     assert bounded["truncated"] is True
@@ -362,7 +362,7 @@ def test_bounded_jsonable_small_container_still_serialized():
     """Small containers stay on the full path but pass through unchanged."""
     payload = {"a": 1, "b": ["x", "y"], "c": None}
 
-    assert _bounded_tool_result_to_jsonable(payload) == payload
+    assert bounded_tool_result_to_jsonable(payload) == payload
 
 
 @pytest.mark.asyncio

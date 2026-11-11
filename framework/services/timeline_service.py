@@ -58,7 +58,7 @@ from framework.services.system_events import (
 )
 from framework.tools.progress import get_live_stream_content_type
 from framework.tools.result_serialization import tool_result_from_storage
-from framework.tools.tool import _bounded_tool_result_to_jsonable
+from framework.tools.tool import bounded_tool_result_to_jsonable
 
 logger = get_logger()
 
@@ -144,10 +144,10 @@ def _cap_output_for_timeline(output_data: Any, extra_metadata: dict[str, Any], *
         output_data = tool_result_from_storage(output_data, metadata=extra_metadata)
     cached = extra_metadata.get(CACHED_TOOL_RESULT_KEY)
     if not cached or not isinstance(cached, dict):
-        return _bounded_tool_result_to_jsonable(output_data, retain_full_result=False)
+        return bounded_tool_result_to_jsonable(output_data, retain_full_result=False)
     summary = cached.get("summary")
     if not summary or not isinstance(summary, dict):
-        return _bounded_tool_result_to_jsonable(output_data, retain_full_result=False)
+        return bounded_tool_result_to_jsonable(output_data, retain_full_result=False)
     cache_id = cached.get("cache_id")
     return {**summary, **({"cache_id": cache_id} if cache_id else {})}
 

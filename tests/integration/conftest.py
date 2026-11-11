@@ -37,9 +37,8 @@ _TENANT_TEMPLATE_PREFIX = "tenant-template-"
 async def processing_tool_catalog(processing_tenant):
     """Seed the production catalog for tests that converge agent resource grants."""
     from framework.registry import TenantToolState
-    from framework.tools.discovery import import_internal_tool_modules, import_tool_modules
+    from framework.tools.discovery import import_tool_modules
 
-    import_internal_tool_modules()
     import_tool_modules()
     await TenantToolState().sync_system_tools_to_db(await get_database())
 

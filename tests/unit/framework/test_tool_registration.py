@@ -1245,7 +1245,7 @@ class TestGlobalToolRegistry:
         assert llm_name.startswith("Customer_Success_Renewal_Room_")
         assert manager.resolve_tool_name(llm_name) == instance.name
         assert manager.get_tool(llm_name) is instance
-        assert manager.list_tools(format="api")[0]["name"] == instance.name
+        assert manager.list_tools(format="names") == [instance.name]
 
     def test_filtered_openai_tool_definitions_use_safe_aliases(self):
         manager = ToolManager(agent_name="FilteredAliasAgent")
@@ -1282,57 +1282,6 @@ class TestGlobalToolRegistry:
 
         assert llm_name != instance.name
         assert agent._tool_names_from_definitions([definition]) == {instance.name}
-
-    def test_api_dict_parameters_are_defensive_copies(self):
-        """``list_tools(format='api')`` must not expose the cached schema by
-        reference: a downstream mutation of ``parameters`` would otherwise
-        corrupt the tool's cached ``_openai_parameters_schema``.
-        """
-        manager = ToolManager(agent_name="ApiCopyAgent")
-        instance = Tool(name="api_copy_tool", description="copy", func=lambda x: x)
-        manager.register_tool(instance)
-
-        first = manager.list_tools(format="api")
-        first[0]["parameters"]["properties"]["mutated"] = {"type": "string"}
-
-        second = manager.list_tools(format="api")
-        assert "mutated" not in second[0]["parameters"]["properties"]
-        # And the underlying cached schema is intact.
-        assert "mutated" not in instance.input_schema_openai["properties"]
-
-    def test_api_dict_includes_execution_and_dependency_metadata(self):
-        """Tool availability payloads must expose non-secret dependency metadata."""
-        manager = ToolManager(agent_name="DependencyMetadataAgent")
-        instance = Tool(
-            name="dependency_metadata_tool",
-            description="metadata",
-            func=lambda x: x,
-            auth="service",
-            supports_async=True,
-            client_dependencies=["graphql", "youtube"],
-        )
-        manager.register_tool(instance)
-
-        [payload] = manager.list_tools(format="api")
-
-        assert payload["auth"] == "service"
-        assert payload["supports_async"] is True
-        assert payload["client_dependencies"] == ["graphql", "youtube"]
-        assert "credentials" not in payload
-
-    def test_internal_format_input_schema_is_defensive_copy(self):
-        """``list_tools(format='internal')`` must not expose the cached schema
-        by reference for the same reason as ``format='api'``."""
-        manager = ToolManager(agent_name="InternalCopyAgent")
-        instance = Tool(name="internal_copy_tool", description="copy", func=lambda x: x)
-        manager.register_tool(instance)
-
-        first = manager.list_tools(format="internal")
-        first[0]["input_schema_openai"]["properties"]["mutated"] = {"type": "string"}
-
-        second = manager.list_tools(format="internal")
-        assert "mutated" not in second[0]["input_schema_openai"]["properties"]
-        assert "mutated" not in instance.input_schema_openai["properties"]
 
     def test_tool_retrieval_from_registry(self, isolated_service_registry):  # noqa: ARG002
         """Test retrieving tools from global registry."""
@@ -1478,21 +1427,3 @@ class TestAgentToolRegistration:
         tool_objects = agent.get_tools()
         tool_names_from_objects = [t.name for t in tool_objects if hasattr(t, "name")]
         assert tool_instance.name in tool_names_from_objects
-
-
-class TestToolIntegration:
-    """Test tool integration and advanced scenarios."""
-
-    def test_tool_registers_through_agent_contract(self, full_test_environment):  # noqa: ARG002
-        """The SDK helper uses the same registration contract as runtime agents."""
-
-        @tool(name="integration_registration_tool")
-        async def integration_registration_function():
-            return "registered"
-
-        agent = Agent(name="IntegrationRegistrationAgent")
-        tool_instance = create_unique_tool_copy(integration_registration_function)
-
-        tool_instance.register_with_agent(agent)
-
-        assert agent.tool_manager.has_tool_id(tool_instance.id)

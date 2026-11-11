@@ -41,8 +41,8 @@ from framework.database.migration_models import Agent
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.models.executable import Event, EventType
 from framework.services.s3_service import get_s3_service
-from framework.tools.result_serialization import tool_result_to_jsonable
 from framework.tools.runtime_context import build_tool_runtime_context
+from framework.utils.sse import safe_json_serialize
 from tests.fixtures.principals import set_full_context_fixture
 from tests.utils.real_data_factory import RealTestDataFactory
 
@@ -214,14 +214,14 @@ def tool_result(events: list[Event]) -> Any:
     errors = [event.content for event in events if event.type == EventType.ERROR]
     assert errors == []
     [end] = [event for event in events if event.type == EventType.END]
-    result = tool_result_to_jsonable(end.content)
+    result = safe_json_serialize(end.content)
     return result["result"] if isinstance(result, dict) and "result" in result else result
 
 
 def tool_error(events: list[Event]) -> dict[str, Any]:
     errors = [event.content for event in events if event.type == EventType.ERROR]
     assert len(errors) == 1
-    return tool_result_to_jsonable(errors[0])
+    return safe_json_serialize(errors[0])
 
 
 @pytest.fixture

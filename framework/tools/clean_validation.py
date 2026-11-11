@@ -285,9 +285,9 @@ def _json_schema_to_python_type(
     enum_values = prop_schema.get("enum")
     if isinstance(enum_values, list) and enum_values:
         try:
-            # Build Literal[value1, value2, ...] dynamically.
+            # Build Literal[value1, value2, ...] dynamically; unhashable values cannot be Literal arguments.
             return Literal.__getitem__(tuple(enum_values))
-        except (json.JSONDecodeError, KeyError, TypeError):
+        except TypeError:
             logger.warning(f"Failed to apply enum constraint for '{prop_name}', falling back to basic type mapping.")
 
     json_type = prop_schema.get("type")
@@ -299,10 +299,7 @@ def _json_schema_to_python_type(
                 item_schema,
                 strict_primitives=strict_primitives,
             )
-            try:
-                return list[item_type]
-            except (json.JSONDecodeError, KeyError, TypeError):
-                return list[Any]
+            return list[item_type]
         return list[Any]
 
     if json_type == "object":
@@ -350,13 +347,10 @@ def _field_description_from_annotation(annotation: Any) -> str | None:
             for arg in get_args(annotation)
             if arg is not type(None) and (description := _field_description_from_annotation(arg))
         }
-        if len(descriptions) == 1:
-            return next(iter(descriptions))
-        if len(descriptions) == 0:
-            return None
         if len(descriptions) > 1:
             joined = ", ".join(repr(description) for description in sorted(descriptions))
             raise ValueError(f"Conflicting Field descriptions in union annotation: {joined}")
+        return next(iter(descriptions), None)
 
     return None
 
@@ -492,6 +486,7 @@ def create_model_from_signature(
         func: Function to analyze
         func_name: Name of the function
         param_descriptions: Optional parameter descriptions
+        exclude_parameters: Parameter names the framework supplies, left out of the model
 
     Returns:
         Pydantic model class or None if no parameters

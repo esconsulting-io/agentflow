@@ -3,16 +3,17 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-import logging
 from types import NoneType, UnionType
 from typing import Annotated, Any, ForwardRef, Union, get_args, get_origin, get_type_hints
 
 from pydantic import BaseModel
 from typing_extensions import NotRequired, Required, is_typeddict
 
+from framework.logging.enhanced_logger import get_logger
+
 _LIST_ORIGINS = {list, Sequence}
 _SET_ORIGINS = {set, frozenset}
-logger = logging.getLogger(__name__)
+logger = get_logger()
 
 
 def _unwrap_annotation(annotation: Any) -> Any:
@@ -91,14 +92,15 @@ def _model_fields_for(annotation: Any) -> dict[str, Any] | None:
         try:
             return get_type_hints(annotation, include_extras=True)
         except (NameError, TypeError, ValueError) as exc:
-            logger.warning("Failed to resolve type hints for TypedDict %r: %s", annotation, exc)
+            logger.warning(
+                f"Failed to resolve type hints for TypedDict {annotation!r}: {exc}",
+                event="tool.parameter_type_hints_unresolved",
+            )
             return dict(getattr(annotation, "__annotations__", {}) or {})
 
     if isinstance(annotation, type) and issubclass(annotation, BaseModel):
         return {
-            name: field.annotation
-            for name, field in annotation.model_fields.items()
-            if getattr(field, "annotation", None) is not None
+            name: field.annotation for name, field in annotation.model_fields.items() if field.annotation is not None
         }
 
     return None
@@ -153,13 +155,9 @@ def build_parameter_type_hints(param_model: type[BaseModel] | None) -> dict[str,
     if param_model is None:
         return {}
 
-    model_fields = getattr(param_model, "model_fields", None)
-    if not isinstance(model_fields, dict):
-        return {}
-
     output: dict[str, str] = {}
-    for field_name, field in model_fields.items():
-        annotation = getattr(field, "annotation", None)
+    for field_name, field in param_model.model_fields.items():
+        annotation = field.annotation
         if annotation is None:
             continue
         output[field_name] = format_type_hint(annotation)

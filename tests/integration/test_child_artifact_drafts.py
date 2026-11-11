@@ -718,14 +718,14 @@ async def test_private_child_snapshot_pages_keep_their_source_but_published_arti
         artifact.id, {"title": "Plan", "content": current_text}, "part_user_current", _OWNER
     )
     encoded = json.dumps(historical, ensure_ascii=False, separators=(",", ":"))
-    cache_id = await get_result_cache().store(
+    cache_id_ref = await get_result_cache().store_ref(
         calls.conversation_id,
         encoded,
-        len(encoded.encode()),
         tool_name="ResearchAgent",
         tool_call_id=calls.child.agent_call_id,
         ttl_seconds=300,
     )
+    cache_id = cache_id_ref.cache_id if cache_id_ref is not None else None
     assert cache_id is not None
     agent = await (await AgentFactory.create_from_db(main.id)).with_runtime_tool_catalog()
     request_context = RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT, interactive_client=True)

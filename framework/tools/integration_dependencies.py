@@ -194,22 +194,12 @@ def catalog_visible_integration_dependencies(
 
 
 def integration_dependencies_to_dicts(
-    dependencies: Iterable[ToolIntegrationDependency] | None,
+    dependencies: Iterable[ToolIntegrationDependency],
     *,
     include_runtime_only: bool = False,
 ) -> list[dict[str, Any]]:
-    if dependencies is None or isinstance(dependencies, (str, bytes)) or not isinstance(dependencies, Iterable):
-        return []
-    try:
-        normalized_dependencies = tuple(dependencies)
-    except TypeError:
-        return []
-    if not all(isinstance(dependency, ToolIntegrationDependency) for dependency in normalized_dependencies):
-        return []
     visible_dependencies = (
-        normalized_dependencies
-        if include_runtime_only
-        else catalog_visible_integration_dependencies(normalized_dependencies)
+        tuple(dependencies) if include_runtime_only else catalog_visible_integration_dependencies(dependencies)
     )
     return [dependency.to_dict() for dependency in visible_dependencies]
 

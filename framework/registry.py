@@ -579,17 +579,6 @@ class GlobalToolRegistry:
         for tool in existing_tools:
             hook(tool)
 
-    def replay_tool_registration_hooks(self, tool_name: str) -> None:
-        """Re-run registered hooks for one already-registered tool."""
-        with self._lock:
-            tool = self._tools_by_name.get(tool_name)
-            hooks = tuple(self._tool_registration_hooks)
-
-        if tool is None:
-            return
-        for hook in hooks:
-            hook(tool)
-
     def _run_tool_registration_hooks(self, tool: Tool) -> None:
         with self._lock:
             hooks = tuple(self._tool_registration_hooks)

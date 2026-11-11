@@ -127,10 +127,6 @@ def _resolve_named_path(value: Any, path: str) -> tuple[Any, list[ResultPathInde
     return current, indices
 
 
-def resolve_result_path(value: Any, path: str) -> Any:
-    return _resolve_named_path(value, path)[0]
-
-
 def _resolve_index_path(value: Any, indices: list[ResultPathIndex]) -> Any:
     current = value
     selected_key: str | None = None

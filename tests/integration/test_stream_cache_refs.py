@@ -93,14 +93,14 @@ async def conversation_id(requires_database: str) -> AsyncIterator[str]:  # noqa
 async def _cache(conversation_id: str, payload: dict[str, Any], *, tool_name: str) -> str:
     encoded = json.dumps(payload)
     call_id = RealTestDataFactory.create_unique_id("call")
-    cache_id = await get_result_cache().store(
+    cache_id_ref = await get_result_cache().store_ref(
         conversation_id,
         encoded,
-        len(encoded),
         tool_name=tool_name,
         tool_call_id=call_id,
         ttl_seconds=300,
     )
+    cache_id = cache_id_ref.cache_id if cache_id_ref is not None else None
     assert cache_id is not None
     seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=1)
     await insert_historical_conversation_parts(

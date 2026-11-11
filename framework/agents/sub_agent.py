@@ -245,12 +245,11 @@ class SubAgent(Agent):
 
     _default_icon = "group"
 
-    # Display-surface parity with ``Tool`` so ``ToolManager._tool_to_api_dict``
-    # (and the ``"internal"`` formatter) can use direct attribute access on
-    # any entry in the unified tool registry instead of ``getattr(tool, X,
-    # None)`` fallbacks. These are the Tool-specific UI fields that have no
-    # SubAgent analogue; expose them as ``None`` where the field's type is
-    # nullable downstream, or as an empty collection where it isn't.
+    # Display-surface parity with ``Tool`` so readers of the unified tool
+    # registry can use direct attribute access on any entry. These are the
+    # Tool-specific UI fields that have no SubAgent analogue; expose them as
+    # ``None`` where the field's type is nullable downstream, or as an empty
+    # collection where it isn't.
     # ``label`` already lives on ``Executable``.
     group: str | None = None
     icon_variant: str | None = None

@@ -204,7 +204,6 @@ async def test_reviewed_calculator_runs_with_registration_parameter_order(calcul
             export_name=resolved.export_name,
             args=args,
             param_names=resolved.param_names,
-            network_allowlist=(),
             timeout=5,
         )
 
@@ -255,7 +254,6 @@ async def test_defaulted_parameters_survive_draft_registration_and_invocation(ca
                 export_name=resolved.export_name,
                 args=args,
                 param_names=resolved.param_names,
-                network_allowlist=(),
                 timeout=5,
             ) == {"final_price": expected}
     finally:

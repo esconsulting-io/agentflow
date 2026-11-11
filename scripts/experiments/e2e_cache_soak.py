@@ -564,10 +564,9 @@ async def drop_tenant(tenant: str, dsn: str) -> None:
 def load_runtime_modules() -> None:
     """Import agent implementations and tool modules, as a worker would."""
     from agents import register_agent_implementations
-    from framework.tools.discovery import import_internal_tool_modules, import_tool_modules
+    from framework.tools.discovery import import_tool_modules
 
     register_agent_implementations()
-    import_internal_tool_modules()
     import_tool_modules("tools")
 
 

@@ -31,8 +31,8 @@ from framework.models.executable import Event, EventType
 from framework.models.memory_policy import MemoryPolicy
 from framework.services.approval_manager import get_approval_manager
 from framework.services.conversation_service import ConversationService
-from framework.tools.result_serialization import tool_result_to_jsonable
 from framework.tools.runtime_context import build_tool_runtime_context
+from framework.utils.sse import safe_json_serialize
 from tests.fixtures.principals import set_full_context_fixture
 from tests.utils.real_data_factory import RealTestDataFactory
 
@@ -242,16 +242,16 @@ class Tenant:
 
 def tool_result(events: list[Event]) -> Any:
     errors = [event.content for event in events if event.type == EventType.ERROR]
-    assert errors == [], [tool_result_to_jsonable(error) for error in errors]
+    assert errors == [], [safe_json_serialize(error) for error in errors]
     [end] = [event for event in events if event.type == EventType.END]
-    result = tool_result_to_jsonable(end.content)
+    result = safe_json_serialize(end.content)
     return result["result"] if isinstance(result, dict) and "result" in result else result
 
 
 def tool_error(events: list[Event]) -> dict[str, Any]:
     assert [event for event in events if event.type == EventType.END] == []
     [error] = [event.content for event in events if event.type == EventType.ERROR]
-    return tool_result_to_jsonable(error)
+    return safe_json_serialize(error)
 
 
 def error_summary(error: dict[str, Any]) -> tuple[str, str, bool]:

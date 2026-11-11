@@ -2,7 +2,7 @@
 
 from framework.exceptions import ToolError
 
-# read_file shipped with evictable payloads; removing its catalog entry must not pin old results in history.
+# Stored results of these tools stay evictable from history although the tools are no longer in the catalog.
 RETIRED_TOOLS = frozenset({"read_file"})
 TOOL_RETIRED_ERROR_TYPE = "TOOL_RETIRED"
 

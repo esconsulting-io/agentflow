@@ -72,18 +72,15 @@ class SandboxWorker:
             except subprocess.TimeoutExpired:
                 process.kill()
 
-    @staticmethod
-    def _write_process_message(process: subprocess.Popen[str], payload: dict[str, Any]) -> None:
-        if process.stdin is None:
-            raise RuntimeError("Sandbox worker stdin is unavailable")
-        process.stdin.write(json.dumps(payload, separators=(",", ":")) + "\n")
-        process.stdin.flush()
+    def is_running(self) -> bool:
+        return self._process is not None and self._process.poll() is None
 
     def _write_message(self, payload: dict[str, Any]) -> None:
         process = self._process
-        if process is None:
+        if process is None or process.stdin is None:
             raise RuntimeError("Sandbox worker stdio is unavailable")
-        self._write_process_message(process, payload)
+        process.stdin.write(json.dumps(payload, separators=(",", ":")) + "\n")
+        process.stdin.flush()
 
     def _read_message(self, *, timeout: float) -> dict[str, Any]:
         process = self._process
@@ -154,7 +151,6 @@ class SandboxWorker:
         export_name: str,
         args: dict[str, Any],
         param_names: list[str],
-        network_allowlist: tuple[str, ...],
         timeout: float,
         host_bridge: SandboxHostBridge | None = None,
     ) -> Any:
@@ -166,7 +162,7 @@ class SandboxWorker:
                     "export_name": export_name,
                     "args": args,
                     "param_names": param_names,
-                    "network_allowlist": list(network_allowlist),
+                    "network_allowlist": list(self.network_allowlist),
                 },
             },
             timeout=timeout,
@@ -239,7 +235,7 @@ class SandboxWorkerPool:
     ) -> SandboxWorker:
         self._evict_idle_workers()
         worker = self._workers.get(key)
-        if worker is not None and worker._process is not None and worker._process.poll() is None:
+        if worker is not None and worker.is_running():
             return worker
         if len(self._workers) >= self._max_workers:
             evictable = [item for item in self._workers if item not in self._active_workers]
@@ -295,7 +291,6 @@ class SandboxWorkerPool:
                 export_name=export_name,
                 args=args,
                 param_names=param_names,
-                network_allowlist=hosts,
                 timeout=timeout,
                 host_bridge=host_bridge,
             )

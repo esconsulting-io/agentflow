@@ -18,7 +18,7 @@ from framework.models.agent_models import AgentConfig
 from framework.registry import TenantToolState
 from framework.services import subagent_service, tenant_llm_service
 from framework.services.tenant_llm_service import ModelAccessReferenced, TenantLLMService
-from framework.tools.discovery import import_internal_tool_modules, import_tool_modules
+from framework.tools.discovery import import_tool_modules
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -34,7 +34,6 @@ async def model_access_database(owned_database_url, monkeypatch):
         factory = async_sessionmaker(engine, expire_on_commit=False)
         db = PostgreSQLDatabase(DatabaseConfig(database_type="postgresql", connection_string=owned_database_url))
         db.install_session_factory(factory)
-        import_internal_tool_modules()
         import_tool_modules()
         await TenantToolState().sync_system_tools_to_db(db)
         service = TenantLLMService()

@@ -280,20 +280,16 @@ async def test_cache_large_result_is_best_effort_when_summarizer_fails(monkeypat
 
 async def test_large_result_serialized_exactly_once_and_size_matches_stored_bytes(monkeypatch):
     """``cache_large_result`` must json.dumps the payload exactly once and hand
-    ``ResultCache.store`` an ``encoded``/``encoded_byte_length`` pair that is
-    self-consistent and equals a single canonical encode of that payload."""
+    ``ResultCache.store_ref`` the single canonical encode of that payload."""
     # ~1.5 MB result so it clears the threshold and exercises the real cache path.
     large_result = {"items": [{"id": i, "blob": "x" * 256} for i in range(6000)]}
 
     captured: dict[str, object] = {}
 
     class _RecordingCache:
-        async def store_ref(
-            self, conversation_id, encoded_data, encoded_byte_length, *, tool_name, tool_call_id, items_key, ttl_seconds
-        ):
+        async def store_ref(self, conversation_id, encoded_data, *, tool_name, tool_call_id, items_key, ttl_seconds):
             captured["conversation_id"] = conversation_id
             captured["encoded_data"] = encoded_data
-            captured["encoded_byte_length"] = encoded_byte_length
             captured["items_key"] = items_key
             captured["ttl_seconds"] = ttl_seconds
             return CachedResultRef(cache_id="cr_abc123def456", cached_at=_CACHED_AT, expires_at=_EXPIRES_AT)
@@ -332,9 +328,6 @@ async def test_large_result_serialized_exactly_once_and_size_matches_stored_byte
 
     canonical = real_dumps(large_result, ensure_ascii=False, separators=(",", ":"), default=str)
     assert captured["encoded_data"] == canonical
-    # The size gate and the persisted bytes come from the SAME serialization.
-    assert captured["encoded_byte_length"] == len(canonical.encode("utf-8"))
-    assert captured["encoded_byte_length"] == len(captured["encoded_data"].encode("utf-8"))
     # Existing cache semantics (key/TTL/summary) are preserved.
     assert captured["items_key"] == "items"
     assert captured["ttl_seconds"] == result_summarizers.TTL_CRM
@@ -392,9 +385,7 @@ async def test_cache_large_result_recovers_full_value_behind_client_bounded_prev
     captured: dict[str, object] = {}
 
     class _RecordingCache:
-        async def store_ref(
-            self, conversation_id, encoded_data, encoded_byte_length, *, tool_name, tool_call_id, items_key, ttl_seconds
-        ):
+        async def store_ref(self, conversation_id, encoded_data, *, tool_name, tool_call_id, items_key, ttl_seconds):
             captured["encoded_data"] = encoded_data
             return CachedResultRef(cache_id="cr_123456abcdef", cached_at=_CACHED_AT, expires_at=_EXPIRES_AT)
 

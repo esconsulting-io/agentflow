@@ -159,11 +159,6 @@ def _is_compact_error_result(result: Any) -> bool:
     )
 
 
-def tool_result_to_jsonable(result: Any) -> Any:
-    """Convert a tool result to a JSON-serializable Python structure."""
-    return safe_json_serialize(result)
-
-
 def tool_result_to_storage(result: Any) -> dict[str, Any] | None:
     """Encode a natural result in the execution row's object-valued output column."""
     if isinstance(result, dict):
@@ -171,7 +166,7 @@ def tool_result_to_storage(result: Any) -> dict[str, Any] | None:
     if isinstance(result, str):
         return {"result": result, "type": "string"}
     if result is not None:
-        return {"result": tool_result_to_jsonable(result), "type": "other"}
+        return {"result": safe_json_serialize(result), "type": "other"}
     return None
 
 
@@ -214,7 +209,7 @@ def model_visible_tool_result(result: Any, *, tool_name: str | None) -> Any:
     search result -- the completed-without-output marker, a cancellation, a
     denial, a size-capped preview -- passes through unchanged, as does a search
     result the view cannot project, so the model reads the raw bounded result
-    it read before the view existed rather than a serialization failure. Both
+    rather than a serialization failure. Both
     decisions depend only on the result, so a live turn and its replay render
     the same bytes. Callers pass only successful results: a failed call's error
     payload reaches the model as the error it is.
@@ -223,7 +218,7 @@ def model_visible_tool_result(result: Any, *, tool_name: str | None) -> Any:
         return result
     # The JSON form is what persists and replays; rendering from it keeps the
     # live message and the rebuilt one on the same path.
-    jsonable = tool_result_to_jsonable(result)
+    jsonable = safe_json_serialize(result)
     if tool_name == "search_web":
         if not (
             isinstance(jsonable, dict)

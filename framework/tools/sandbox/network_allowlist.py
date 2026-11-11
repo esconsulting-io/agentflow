@@ -12,15 +12,14 @@ def validate_sandbox_network_allowlist(
     hosts: list[str],
     *,
     field_name: str = "network_allowlist",
-    max_hosts: int = MAX_SANDBOX_NETWORK_ALLOWLIST_HOSTS,
 ) -> list[str]:
     """Validate and normalize sandbox ``--allow-net`` host entries.
 
     Rejects wildcards, localhost, numeric/private-looking hosts, URLs with
     paths, and hostnames that do not look like public DNS names.
     """
-    if len(hosts) > max_hosts:
-        raise ValueError(f"'{field_name}' cannot contain more than {max_hosts} entries")
+    if len(hosts) > MAX_SANDBOX_NETWORK_ALLOWLIST_HOSTS:
+        raise ValueError(f"'{field_name}' cannot contain more than {MAX_SANDBOX_NETWORK_ALLOWLIST_HOSTS} entries")
 
     normalized: list[str] = []
     for host in hosts:

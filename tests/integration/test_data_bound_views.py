@@ -708,7 +708,7 @@ async def test_dataset_endpoint_and_validation_survive_result_cache_deletion(har
     # either dataset reader, even when a contradictory live cache copy survives.
     from framework.artifacts.child_drafts import ARTIFACT_PRIVATE_RESULT_METADATA_KEY
     from framework.services.dataset_service import DatasetUnavailableError, resolve_datasets
-    from framework.tools.tool import MAX_TOOL_EVENT_CONTENT_CHARS, _bounded_tool_result_to_jsonable
+    from framework.tools.tool import MAX_TOOL_EVENT_CONTENT_CHARS, bounded_tool_result_to_jsonable
     from tests.fixtures.conversation_history import insert_historical_conversation_parts
 
     parts = await ConversationService.get_conversation_parts(conversation_id, part_type="tool_response")
@@ -761,7 +761,7 @@ async def test_dataset_endpoint_and_validation_survive_result_cache_deletion(har
         ),
         (
             {
-                "output_data": _bounded_tool_result_to_jsonable(
+                "output_data": bounded_tool_result_to_jsonable(
                     {"oversize": "x" * (MAX_TOOL_EVENT_CONTENT_CHARS + 1)}, retain_full_result=False
                 )
             },
@@ -881,20 +881,25 @@ async def test_undeclared_or_malformed_datasets_are_unprocessable(harness):
     set_tenant_context(os.environ["TENANT"])
     cache = get_result_cache()
     encoded = json.dumps({"items": [{"id": 1}]})
-    undeclared = await cache.store(
-        conversation_id, encoded, len(encoded), tool_name="list_records", tool_call_id="call_plain", ttl_seconds=60
+    undeclared_ref = await cache.store_ref(
+        conversation_id,
+        encoded,
+        tool_name="list_records",
+        tool_call_id="call_plain",
+        ttl_seconds=60,
     )
+    undeclared = undeclared_ref.cache_id if undeclared_ref is not None else None
 
     # A declared dataset tool whose output violates its own schema is a 422, never a 500.
     malformed = json.dumps({"columns": [{"name": "order_id", "type_family": "string"}]})
-    broken = await cache.store(
+    broken_ref = await cache.store_ref(
         conversation_id,
         malformed,
-        len(malformed),
         tool_name="get_sales_orders",
         tool_call_id="call_broken",
         ttl_seconds=60,
     )
+    broken = broken_ref.cache_id if broken_ref is not None else None
     # These cache copies represent completed owned outputs, not source-less
     # data. Preserve the schema-negative boundary behind real source authority.
     from framework.database.base import ConversationPartData
@@ -1519,14 +1524,14 @@ async def test_cache_ref_artifact_type_rejects_another_tools_cache_id(
     # A public raw renderer cannot publish a still-running request's cache copy.
     pending_call = "legacy_pending_" + uuid4().hex
     encoded = json.dumps({"trajectory": [99, 100], "records": [{"name": "pending-secret"}]})
-    pending_id = await get_result_cache().store(
+    pending_id_ref = await get_result_cache().store_ref(
         conversation_id,
         encoded,
-        len(encoded.encode()),
         tool_name="execute_sql",
         tool_call_id=pending_call,
         ttl_seconds=60,
     )
+    pending_id = pending_id_ref.cache_id if pending_id_ref is not None else None
     seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=1)
     await insert_historical_conversation_parts(
         ConversationPartData(
@@ -3644,14 +3649,14 @@ async def test_layered_map_shared_refs_snapshot_identity_and_bounded_source_read
             "columns": [{"name": key, "type_family": None} for key in ("id", "name", "lat", "lng", "value")],
         }
         encoded = json.dumps(result)
-        cache_id = await get_result_cache().store(
+        cache_id_ref = await get_result_cache().store_ref(
             conversation_id,
             encoded,
-            len(encoded),
             tool_name="get_sales_orders",
             tool_call_id=f"call_map_fixture_{index}",
             ttl_seconds=60,
         )
+        cache_id = cache_id_ref.cache_id if cache_id_ref is not None else None
         assert cache_id is not None
         cache_ids.append(cache_id)
     from framework.database.base import ConversationPartData

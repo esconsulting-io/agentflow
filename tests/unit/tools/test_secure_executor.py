@@ -94,7 +94,7 @@ def test_probe_sandbox_runner_success(monkeypatch):
     monkeypatch.setattr(probe_module.DenoSandboxExecutor, "__init__", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(probe_module.DenoSandboxExecutor, "probe_once", lambda *_args, **_kwargs: FakeResult())
 
-    result = secure_executor_module.probe_sandbox_runner()
+    result = probe_module.probe_sandbox_runner()
 
     assert result.ready is True
     assert result.mode == "deno"
@@ -105,7 +105,7 @@ def test_probe_sandbox_runner_returns_not_ready_when_deno_missing(monkeypatch):
 
     monkeypatch.setattr(probe_module, "deno_runtime_available", lambda: False)
 
-    result = secure_executor_module.probe_sandbox_runner()
+    result = probe_module.probe_sandbox_runner()
 
     assert result.ready is False
     assert result.mode == "deno"

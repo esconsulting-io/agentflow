@@ -31,9 +31,9 @@ from framework.database.tenant_provisioning import TenantProvisioner
 from framework.knowledge.kb_persistence import build_kb_config_dict
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.models.executable import Event, EventType
-from framework.tools.result_serialization import tool_result_to_jsonable
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils.datetime_utils import iso_or_none
+from framework.utils.sse import safe_json_serialize
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.utils.real_data_factory import RealTestDataFactory
 from tools.mentions.mention_tools import get_mention_context
@@ -176,14 +176,14 @@ async def _run(seeded: Seeded, mention_type: str, mention_id: str, *, user_id: s
 def _result(events: list[Event]) -> str:
     assert [event.content for event in events if event.type == EventType.ERROR] == []
     [end] = [event for event in events if event.type == EventType.END]
-    result = tool_result_to_jsonable(end.content)
+    result = safe_json_serialize(end.content)
     return result["result"] if isinstance(result, dict) and "result" in result else result
 
 
 def _error(events: list[Event]) -> dict[str, Any]:
     errors = [event.content for event in events if event.type == EventType.ERROR]
     assert len(errors) == 1
-    error = tool_result_to_jsonable(errors[0])
+    error = safe_json_serialize(errors[0])
     return {
         "error_type": error["error_type"],
         "error_message": error["error_message"],

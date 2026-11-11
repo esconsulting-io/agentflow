@@ -1484,7 +1484,7 @@ async def test_process_async_job_runs_queued_tool_in_the_queuing_conversation_pa
 @pytest.mark.parametrize("shape", ["object", "text", "array"])
 async def test_background_completion_retains_full_client_bounded_result(shape):
     from framework.batch.background_follow_up import background_result_output_data
-    from framework.tools.tool import _bounded_tool_result_to_jsonable
+    from framework.tools.tool import bounded_tool_result_to_jsonable
 
     document = "x" * 600_000 + "END_OF_DOCUMENT"
     if shape == "object":
@@ -1498,7 +1498,7 @@ async def test_background_completion_retains_full_client_bounded_result(shape):
         expected_output = {"result": payload, "type": "other"}
 
     async def runner():
-        yield Event.end(call_id="background_large", result=_bounded_tool_result_to_jsonable(payload))
+        yield Event.end(call_id="background_large", result=bounded_tool_result_to_jsonable(payload))
 
     result, status = await _consume_background_runner_events(
         runner=runner(),

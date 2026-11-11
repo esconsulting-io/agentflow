@@ -1,4 +1,4 @@
-# agent-server/framework/tools/tool_manager.py
+"""Per-agent registry of tools and sub-agents, their approval/timeout overrides and LLM-facing definitions."""
 
 from __future__ import annotations
 
@@ -6,12 +6,10 @@ import copy
 import re
 from typing import TYPE_CHECKING, Any
 
-from framework.integrations.tool_dependencies import integration_dependency_payload
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import validate_approval_timeout_seconds
 from framework.models.enums import ExecutionType
 from framework.models.executable import Executable
-from framework.tools.integration_dependencies import integration_dependencies_to_dicts
 
 if TYPE_CHECKING:
     from framework.models.approval_models import ApprovalConfig
@@ -67,25 +65,29 @@ class ToolManager:
         manager._llm_tool_name_aliases = None
         return manager
 
-    def apply_catalog_policies(self, agent_id: str, rows) -> None:
+    def _apply_approval_setting(self, tool_name: str, cfg: dict[str, Any]) -> None:
+        """Apply a config's ``require_approval`` / ``approval_timeout`` as this agent's approval override."""
         from framework.models.approval_models import ApprovalConfig
 
+        if "require_approval" not in cfg:
+            return
+        require_approval = cfg["require_approval"]
+        if not isinstance(require_approval, bool):
+            raise ValueError("require_approval must be a boolean")
+        if require_approval:
+            timeout = validate_approval_timeout_seconds(cfg.get("approval_timeout"))
+            self.set_approval_override(tool_name, ApprovalConfig(enabled=True, timeout_seconds=timeout))
+        else:
+            self.set_approval_override(tool_name, None)
+
+    def apply_catalog_policies(self, agent_id: str, rows) -> None:
         for row in rows:
             tool_name = str(row.name)
             try:
                 cfg = {} if row.configuration is None else row.configuration
                 if not isinstance(cfg, dict):
                     raise ValueError("tool catalog configuration must be an object")
-                if "require_approval" not in cfg:
-                    continue
-                require_approval = cfg["require_approval"]
-                if not isinstance(require_approval, bool):
-                    raise ValueError("require_approval must be a boolean")
-                if require_approval:
-                    timeout = validate_approval_timeout_seconds(cfg.get("approval_timeout"))
-                    self.set_approval_override(tool_name, ApprovalConfig(enabled=True, timeout_seconds=timeout))
-                else:
-                    self.set_approval_override(tool_name, None)
+                self._apply_approval_setting(tool_name, cfg)
             except Exception as e:  # noqa: BLE001 — invalid policy data must fail closed per tool.
                 self.remove_tool(tool_name)
                 self.logger.error(
@@ -93,29 +95,17 @@ class ToolManager:
                 )
 
     def apply_assignment_policies(self, agent_id: str, tool_configs: dict[str, Any]) -> None:
-        from framework.models.approval_models import ApprovalConfig
-
         for tool_name, cfg in tool_configs.items():
             try:
                 if not isinstance(cfg, dict):
                     raise ValueError("tool config must be an object")
-                if "require_approval" in cfg:
-                    require_approval = cfg["require_approval"]
-                    if not isinstance(require_approval, bool):
-                        raise ValueError("require_approval must be a boolean")
-                    if require_approval:
-                        timeout = validate_approval_timeout_seconds(cfg.get("approval_timeout"))
-                        self.set_approval_override(tool_name, ApprovalConfig(enabled=True, timeout_seconds=timeout))
-                    else:
-                        self.set_approval_override(tool_name, None)
+                self._apply_approval_setting(tool_name, cfg)
                 if "execution_timeout" in cfg:
                     timeout = cfg["execution_timeout"]
                     if timeout is None:
                         self.clear_execution_timeout_override(tool_name)
-                    elif isinstance(timeout, bool) or not isinstance(timeout, int | float) or timeout <= 0:
-                        raise ValueError("execution_timeout must be a positive number")
                     else:
-                        self.set_execution_timeout_override(tool_name, float(timeout))
+                        self.set_execution_timeout_override(tool_name, timeout)
             except Exception as e:  # noqa: BLE001 — invalid policy data must fail closed per tool
                 self.remove_tool(tool_name)
                 self.logger.error(
@@ -183,48 +173,6 @@ class ToolManager:
             return None
         return float(raw_timeout)
 
-    def _tool_to_api_dict(self, tool: Executable, *, include_role: bool) -> dict[str, Any]:
-        # Deepcopy the cached schema before exposing it to API consumers so a
-        # downstream mutation of ``parameters`` cannot corrupt the tool's
-        # cached ``_openai_parameters_schema`` (shared via ``_tool_definition``
-        # and ``self._tools_cache``).
-        raw_parameters = getattr(tool, "input_schema_openai", None) or {}
-        # ``display_name`` here is the unresolved (decorator-only) value;
-        # HTTP layers that want the humanized fallback should compute it
-        # via :func:`framework.agents.display_name.resolve_tool_display_name`.
-        # We keep it inline here because ``list_tools(format="api")`` is
-        # called from synchronous code paths that can't await the resolver.
-        approval_config = self.get_effective_approval_config(tool.name)
-        result: dict[str, Any] = {
-            "id": getattr(tool, "id", None),
-            "name": tool.name,
-            "display_name": tool.label or tool.name,
-            "description": tool.description or "",
-            "parameters": copy.deepcopy(raw_parameters),
-            "group": getattr(tool, "group", None),
-            # SubAgent now initializes ``self.tags = []`` at __init__, so a
-            # future refactor that misses that guarantee would be the only
-            # way tags could be None here. ``or []`` keeps this defense in
-            # depth — missing attr *or* None both resolve to [].
-            "tags": getattr(tool, "tags", None) or [],
-            "icon": tool.icon,
-            "icon_variant": getattr(tool, "icon_variant", None),
-            "icon_color": getattr(tool, "icon_color", None),
-            "animation_type": getattr(tool, "animation_type", None),
-            "runtime_visibility": getattr(tool, "runtime_visibility", "always"),
-            "requires_approval": approval_config is not None and approval_config.enabled,
-            "auth": getattr(tool, "auth", None),
-            "supports_async": getattr(tool, "supports_async", False),
-            "client_dependencies": list(getattr(tool, "client_dependencies", ()) or []),
-            "integration_dependencies": (
-                integration_dependencies_to_dicts(getattr(tool, "integration_dependencies", ()) or ())
-                or integration_dependency_payload(tool.name)
-            ),
-        }
-        if include_role:
-            result["role"] = tool.role.value
-        return result
-
     def register_tool(self, tool_instance: Executable):
         """
         Registers a pre-instantiated tool or sub-agent for the agent.
@@ -232,8 +180,7 @@ class ToolManager:
         Accepts any ``Executable`` that exposes the tool-protocol surface
         (``id``, ``name``, ``description``, ``role``, ``get_tool_definition``,
         ``input_schema_openai``, ``run``). Both ``Tool`` and ``SubAgent``
-        satisfy this; registering a sub-agent here replaces the legacy
-        fake-Tool wrapper pattern.
+        satisfy this.
 
         Uniqueness check should be performed by the caller (e.g., Agent).
         """
@@ -346,6 +293,11 @@ class ToolManager:
     def _is_valid_llm_tool_name(name: str) -> bool:
         return _LLM_TOOL_NAME_PATTERN.fullmatch(name) is not None and len(name) <= _MAX_LLM_TOOL_NAME_LENGTH
 
+    @staticmethod
+    def _llm_alias_suffix(tool: Executable) -> str:
+        suffix_source = str(getattr(tool, "id", "") or tool.name)
+        return _LLM_TOOL_NAME_INVALID_CHARS.sub("_", suffix_source).strip("_")[:8] or "alias"
+
     @classmethod
     def _candidate_llm_tool_name(cls, tool: Executable) -> str:
         """Return a provider-valid function name for LLM tool schemas."""
@@ -354,8 +306,7 @@ class ToolManager:
             return name
 
         safe_base = _LLM_TOOL_NAME_INVALID_CHARS.sub("_", name).strip("_") or "tool"
-        suffix_source = str(getattr(tool, "id", "") or name)
-        suffix = _LLM_TOOL_NAME_INVALID_CHARS.sub("_", suffix_source).strip("_")[:8] or "alias"
+        suffix = cls._llm_alias_suffix(tool)
         max_base_length = _MAX_LLM_TOOL_NAME_LENGTH - len(suffix) - 1
         return f"{safe_base[:max_base_length].strip('_') or 'tool'}_{suffix}"
 
@@ -405,8 +356,7 @@ class ToolManager:
         for tool in tools:
             alias = self._candidate_llm_tool_name(tool)
             if alias in mapping and mapping[alias] != tool.name:
-                suffix_source = str(getattr(tool, "id", "") or tool.name)
-                suffix = _LLM_TOOL_NAME_INVALID_CHARS.sub("_", suffix_source).strip("_")[:8] or "alias"
+                suffix = self._llm_alias_suffix(tool)
                 base = alias[: _MAX_LLM_TOOL_NAME_LENGTH - len(suffix) - 1].strip("_") or "tool"
                 alias = f"{base}_{suffix}"
                 counter = 2
@@ -422,9 +372,8 @@ class ToolManager:
 
     def _llm_tool_alias_for_tool(self, tool: Executable) -> str:
         self._build_llm_tool_name_map()
-        if self._llm_tool_name_aliases is None:
-            return tool.name
-        return self._llm_tool_name_aliases.get(tool.name, tool.name)
+        assert self._llm_tool_name_aliases is not None
+        return self._llm_tool_name_aliases[tool.name]
 
     def resolve_tool_name(self, tool_name: str) -> str:
         """Resolve a model-facing function name back to the registered tool name."""
@@ -455,7 +404,7 @@ class ToolManager:
 
         Args:
             tool_filter: List of tool names or IDs to include. If None, returns all tools.
-            format: Format to return tools in ("openai", "internal", "api", "names", "objects")
+            format: Format to return tools in ("openai", "names", "objects")
 
         Returns:
             List of filtered tools in the specified format
@@ -507,27 +456,6 @@ class ToolManager:
         """
         if format == "openai":
             return [self._tool_definition_for_cache(tool) for tool in self._sorted_tool_list(tools)]
-        if format == "internal":
-            return [
-                {
-                    "id": getattr(tool, "id", None),
-                    "name": tool.name,
-                    "display_name": tool.label or tool.name,
-                    "description": tool.description,
-                    # Deepcopy the cached schema; see ``_tool_to_api_dict``.
-                    "input_schema_openai": copy.deepcopy(getattr(tool, "input_schema_openai", None)),
-                    "callable_type": tool.role,
-                    # Defense in depth — see _tool_to_api_dict for rationale.
-                    "tags": getattr(tool, "tags", None) or [],
-                    "group": getattr(tool, "group", None),
-                    "icon": tool.icon,
-                    "runtime_visibility": getattr(tool, "runtime_visibility", "always"),
-                    "integration_dependencies": integration_dependency_payload(tool.name),
-                }
-                for tool in tools
-            ]
-        if format == "api":
-            return [self._tool_to_api_dict(tool, include_role=True) for tool in tools]
         if format == "names":
             return [tool.name for tool in tools]
         if format == "objects":

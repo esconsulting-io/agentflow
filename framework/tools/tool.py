@@ -18,6 +18,7 @@ import inspect
 import json
 import math
 import os
+import re
 import time
 from typing import Any, Literal, Optional, Protocol, TypeGuard, cast, get_type_hints, runtime_checkable
 import uuid
@@ -89,14 +90,10 @@ from framework.tools.progress import (
     persist_live_stream_delta,
     validate_live_stream_content_type,
 )
-from framework.tools.result_serialization import tool_result_to_jsonable
-from framework.tools.runtime_context import (
-    ToolRuntimeContext,
-    is_tool_runtime_annotation,
-    tool_runtime_scope,
-)
+from framework.tools.runtime_context import ToolRuntimeContext, tool_runtime_scope
 from framework.tools.secure_executor import SecureExecutor
 from framework.tools.tool_pool import get_sandbox_tool_executor, get_tool_executor
+from framework.utils.sse import safe_json_serialize
 from framework.utils.timeout_utils import run_with_timeout
 
 logger = get_logger()
@@ -272,13 +269,13 @@ def is_client_bounded_preview(value: Any) -> bool:
     )
 
 
-def _bounded_tool_result_to_jsonable(value: Any, *, retain_full_result: bool = True) -> Any:
+def bounded_tool_result_to_jsonable(value: Any, *, retain_full_result: bool = True) -> Any:
     """Build a public size-limited value, optionally carrying the original for executor persistence."""
     if isinstance(value, _ClientBoundedToolResult):
         return value if retain_full_result else dict(value)
     if _definitely_within_cap(value):
-        return tool_result_to_jsonable(value)
-    jsonable = tool_result_to_jsonable(value)
+        return safe_json_serialize(value)
+    jsonable = safe_json_serialize(value)
     try:
         encoded = json.dumps(jsonable, ensure_ascii=False, separators=(",", ":"), default=str)
     except (TypeError, ValueError):
@@ -299,7 +296,7 @@ def _bounded_tool_result_to_jsonable(value: Any, *, retain_full_result: bool = T
 def _bounded_live_payload_to_jsonable(value: Any, content_type: str | None) -> Any:
     if content_type and isinstance(value, BaseModel):
         value = value.model_dump(mode="json", exclude_none=True)
-    return _bounded_tool_result_to_jsonable(value)
+    return bounded_tool_result_to_jsonable(value)
 
 
 def _reserved_param_error(tool_name: str, param_name: str) -> ValueError:
@@ -409,7 +406,7 @@ class Tool(Executable):
         - AsyncGenerator yielding Event objects (forwarded directly as typed events)
         - Pydantic BaseModel (automatically serialized via model_dump)
 
-        All returns are serialized via tool_result_to_jsonable() before
+        All returns are serialized via safe_json_serialize() before
         being emitted as Event.delta content.
 
         ``ToolProgress`` chunks yielded from an async generator are persisted
@@ -643,7 +640,7 @@ class Tool(Executable):
 
             self._deno_executor = DenoSandboxExecutor(timeout=self.execution_timeout)
         elif self.secure_execution and self.function_code:
-            self._secure_executor = SecureExecutor(timeout=self.execution_timeout, mode=self.sandbox_mode)
+            self._secure_executor = SecureExecutor(mode=self.sandbox_mode)
 
         # Analyze function if provided
         if self.func:
@@ -672,14 +669,8 @@ class Tool(Executable):
                 self.args_schema = provided_schema
         else:
             if self.sandbox_mode == "deno":
-                schema = provided_schema if isinstance(provided_schema, dict) else {"type": "object", "properties": {}}
-                _validate_schema_has_no_reserved_execution_params(self.name, schema)
-                public_schema = _strip_reserved_params_from_schema(
-                    schema,
-                    reserved_param_names=self._reserved_param_names,
-                )
                 self.args_schema = create_model_from_openai_schema(
-                    public_schema,
+                    {"type": "object", "properties": {}},
                     model_name=f"{name}ParametersFromSchema",
                 )
             else:
@@ -784,7 +775,7 @@ class Tool(Executable):
             if param.name not in ("self", "cls") and param.kind not in (param.VAR_POSITIONAL, param.VAR_KEYWORD)
         ]
         self._param_names = [param.name for param in params]
-        runtime_params = [param for param in params if is_tool_runtime_annotation(type_hints.get(param.name))]
+        runtime_params = [param for param in params if type_hints.get(param.name) is ToolRuntimeContext]
         if len(runtime_params) > 1:
             raise MalformedSchemaError(f"Tool '{self.name}' declares more than one ToolRuntimeContext parameter")
         if runtime_params:
@@ -901,7 +892,7 @@ class Tool(Executable):
 
     def validate_parameters(self, args: dict[str, Any]) -> dict[str, Any]:
         """
-        Validate tool parameters using AISuite-style clean validation.
+        Validate tool parameters against the tool's parameter model.
 
         Args:
             args: Dictionary of arguments to validate
@@ -921,71 +912,17 @@ class Tool(Executable):
 
         try:
             return validate_parameters_clean(args=args, param_model=self.args_schema, tool_name=self.name)
-
-        except Exception as validation_error:
+        except ToolValidationError as validation_error:
             logger.error(
                 f"Parameter validation failed for tool '{self.name}'",
-                extra={
+                event="tool.parameter_validation_failed",
+                data={
                     "tool_name": self.name,
                     "provided_args": redact_value(args),
-                    "error_type": type(validation_error).__name__,
                     "error_message": redact_text(str(validation_error)),
                 },
             )
-
-            # Wrap in ToolValidationError if not already a ToolError
-            if isinstance(validation_error, ToolError):
-                raise validation_error
-
-            enhanced_error = ToolValidationError(
-                message=str(validation_error),
-                tool_name=self.name,
-                details={"inputs": redact_value(args)},
-                execution_id=f"validate_{self.name}",
-            )
-            enhanced_error.__cause__ = validation_error
-
-            raise enhanced_error from validation_error
-
-    def get_parameter_info(self) -> dict[str, Any]:
-        """
-        Get detailed information about tool parameters for debugging.
-
-        Returns:
-            Dictionary with parameter information including types, defaults, and requirements
-        """
-        if not self.args_schema:
-            return {"error": "No schema available"}
-
-        param_info = {
-            name: {
-                "type": (str(field.annotation) if hasattr(field, "annotation") else "unknown"),
-                "required": field.is_required(),
-                "default": field.default if not field.is_required() else None,
-                "description": field.description or "",
-            }
-            for name, field in self.args_schema.model_fields.items()
-        }
-
-        return {
-            "tool_name": self.name,
-            "function_name": self.func.__name__ if self.func else "unknown",
-            "parameters": param_info,
-            "total_params": len(param_info),
-            "required_params": sum(1 for info in param_info.values() if info["required"]),
-            "retry_config": {
-                "strategy": (self.retry_strategy.value if self.retry_strategy else "none"),
-                "max_retries": self.max_retries,
-                "retry_enabled": self._retry_config["retry_enabled"],
-            },
-            "security": {
-                "secure_execution": self.secure_execution,
-                "has_function_code": self.function_code is not None,
-                "execution_timeout": self.execution_timeout,
-                "auth": self.auth,
-                "supports_async": self.supports_async,
-            },
-        }
+            raise
 
     @cached_property
     def parameter_type_hints(self) -> dict[str, str]:
@@ -1055,13 +992,6 @@ class Tool(Executable):
     def input_schema_openai(self) -> dict[str, Any]:
         """Get OpenAI parameters schema for compatibility."""
         return self._openai_parameters_schema
-
-    def register_with_agent(self, agent: Any) -> None:
-        """Register this tool with an agent-like object that exposes ``register_tool``."""
-        register_tool = getattr(agent, "register_tool", None)
-        if not callable(register_tool):
-            raise ValueError("Agent does not support tool registration")
-        register_tool(self)
 
     async def run(
         self,
@@ -1191,11 +1121,6 @@ class Tool(Executable):
                 event = replace(event, _withhold_artifact_snapshots=private_artifact_output)
             yield event
 
-    def register_with_agents(self, agents: list[Any]) -> None:
-        """Register this tool with multiple agent-like objects."""
-        for agent in agents:
-            self.register_with_agent(agent)
-
     @property
     def id(self) -> str:
         """Get the unique identifier for this tool."""
@@ -1305,7 +1230,6 @@ class Tool(Executable):
             ):
                 return await self._execute_securely(
                     validated_args,
-                    context,
                     execution_timeout=self._effective_execution_timeout(execution_timeout_override),
                 )
             elif self.func:
@@ -1362,22 +1286,12 @@ class Tool(Executable):
                     else:
                         execution_error = e
                 else:
-                    # The original exception type is the error_type the classifier maps (budget, model policy,
-                    # provider failures); a generic wrapper type would hide it.
-                    error_type = "TIMEOUT" if isinstance(e, asyncio.TimeoutError) else type(e).__name__
-                    execution_error = ToolExecutionError(
-                        message=redact_text(str(e)),
-                        tool_name=self.name,
-                        inputs=redact_value(validated_args),
-                        execution_id=f"execute_{self.name}",
-                        is_retryable=False,
-                        error_type=error_type,
-                    )
-                    execution_error.__cause__ = e
+                    execution_error = self._execution_error(e, validated_args)
 
                 logger.error(
                     f"Tool '{self.name}' failed after retries",
-                    extra={
+                    event="tool.retries_exhausted",
+                    data={
                         "tool_name": self.name,
                         "function_name": self.func.__name__ if self.func else "unknown",
                         "retry_attempts": self._retry_config.get("max_attempts", 1) - 1,
@@ -1392,24 +1306,27 @@ class Tool(Executable):
         else:
             try:
                 return await execute_with_timeout()
-            except OperationCancelled:
-                raise
-            except asyncio.CancelledError:
-                raise
-            except ToolError:
+            except (OperationCancelled, asyncio.CancelledError, ToolError):
                 raise
             except Exception as e:
-                error_type = "TIMEOUT" if isinstance(e, asyncio.TimeoutError) else type(e).__name__
-                execution_error = ToolExecutionError(
-                    message=redact_text(str(e)),
-                    tool_name=self.name,
-                    inputs=redact_value(validated_args),
-                    execution_id=f"execute_{self.name}",
-                    is_retryable=False,
-                    error_type=error_type,
-                )
-                execution_error.__cause__ = e
-                raise execution_error from e
+                raise self._execution_error(e, validated_args) from e
+
+    def _execution_error(self, error: Exception, validated_args: dict[str, Any]) -> ToolExecutionError:
+        """Wrap a non-tool failure, keeping its exception type as ``error_type``.
+
+        The original exception type is the error_type the classifier maps (budget, model policy, provider
+        failures); a generic wrapper type would hide it.
+        """
+        execution_error = ToolExecutionError(
+            message=redact_text(str(error)),
+            tool_name=self.name,
+            inputs=redact_value(validated_args),
+            execution_id=f"execute_{self.name}",
+            is_retryable=False,
+            error_type="TIMEOUT" if isinstance(error, asyncio.TimeoutError) else type(error).__name__,
+        )
+        execution_error.__cause__ = error
+        return execution_error
 
     def _effective_execution_timeout(self, execution_timeout_override: float | None | _Sentinel = _UNSET) -> float:
         if isinstance(execution_timeout_override, _Sentinel) or execution_timeout_override is None:
@@ -1429,14 +1346,9 @@ class Tool(Executable):
             )
         return float(execution_timeout_override)
 
-    async def _execute_securely(
-        self,
-        validated_args: dict[str, Any],
-        _context: ExecutionContext,
-        execution_timeout: float | None = None,
-    ) -> Any:
+    async def _execute_securely(self, validated_args: dict[str, Any], *, execution_timeout: float) -> Any:
         """Execute function code securely in sandbox."""
-        effective_timeout = float(execution_timeout if execution_timeout is not None else self.execution_timeout)
+        effective_timeout = execution_timeout
         outer_start = time.monotonic()
 
         if self.sandbox_mode == "deno":
@@ -1546,8 +1458,8 @@ class Tool(Executable):
 
         from framework.tools.sandbox.module_source import load_module_source
 
-        metadata = self.persistent_metadata or {}
-        configuration = self.runtime_configuration or {}
+        metadata = self.persistent_metadata
+        configuration = self.runtime_configuration
         export_name = configuration.get("export_name") or metadata.get("export_name")
         if not export_name and self.function_code:
             export_name = self._extract_js_export_name(self.function_code)
@@ -1657,15 +1569,10 @@ class Tool(Executable):
 
     @staticmethod
     def _extract_js_export_name(code: str) -> str:
-        import re
-
         match = re.search(r"export\s+(?:async\s+)?function\s+([A-Za-z_][A-Za-z0-9_]*)", code)
         if not match:
             raise ValueError("No exported function found in Deno function_code")
         return match.group(1)
-
-    def _is_custom_secure_tool(self) -> bool:
-        return self.source in {"custom", "toolkit"}
 
     def _observe_custom_secure_tool_execution(
         self,
@@ -1676,10 +1583,10 @@ class Tool(Executable):
         error_message: str | None = None,
     ) -> None:
         """Emit redacted telemetry for tenant-owned sandboxed tools."""
-        if not self._is_custom_secure_tool():
+        if self.source not in {"custom", "toolkit"}:
             return
 
-        metadata = self.persistent_metadata or {}
+        metadata = self.persistent_metadata
         data = {
             "tenant": get_current_tenant(),
             "tool_name": self.name,
@@ -2181,7 +2088,7 @@ class Tool(Executable):
                     is_retryable=False,
                     error_type="DatasetContractError",
                 ) from exc
-        return _bounded_tool_result_to_jsonable(value)
+        return bounded_tool_result_to_jsonable(value)
 
     async def _persist_live_output_delta(self, event: Event, context: ExecutionContext) -> None:
         if event.type != EventType.DELTA or event.call_id != context.call_id:
@@ -2189,7 +2096,7 @@ class Tool(Executable):
         if not context.conversation_id or not context.call_id:
             return
 
-        output_data = tool_result_to_jsonable(event.content)
+        output_data = safe_json_serialize(event.content)
         if not isinstance(output_data, dict):
             return
         live_content_type = validate_live_stream_content_type(output_data)

@@ -54,8 +54,8 @@ from framework.knowledge.search_models import SearchParams
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import RetrievalResult
 from framework.security.redaction import redact_text
-from framework.tools.result_serialization import tool_result_to_jsonable
 from framework.tools.tool import MAX_TOOL_EVENT_CONTENT_CHARS
+from framework.utils.sse import safe_json_serialize
 
 SearchType = Literal["semantic", "keyword", "hybrid"]
 RetrievalQuery = Annotated[str, Field(min_length=1, max_length=1000)]
@@ -220,7 +220,7 @@ async def _resolve_searchable_knowledge_bases(
 
 def _encoded_chars(value: Any) -> int:
     """Length of ``value`` as the tool-event cap measures it."""
-    return len(json.dumps(tool_result_to_jsonable(value), ensure_ascii=False, separators=(",", ":"), default=str))
+    return len(json.dumps(safe_json_serialize(value), ensure_ascii=False, separators=(",", ":"), default=str))
 
 
 # Room for the omitted counts to grow from the provisional zeros they are measured with.

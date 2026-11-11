@@ -563,7 +563,7 @@ async def test_secure_function_code_receives_hidden_credentials(monkeypatch):
     assert "credentials" not in tool.input_schema_openai["properties"]
     assert "credentials" not in tool.input_schema_openai.get("required", [])
 
-    result = await tool._execute_securely({"query": "acme"}, None)  # type: ignore[arg-type]
+    result = await tool._execute_securely({"query": "acme"}, execution_timeout=tool.execution_timeout)
 
     assert result == {"query": "acme", "token": "secure-token"}
 
@@ -651,24 +651,23 @@ def test_ask_question_tool_is_scoped_to_user_facing_agents():
 async def test_always_cache_serializes_once_off_loop(monkeypatch):
     """cache='always' tools serialize the payload exactly once, that single
     encode is offloaded via ``asyncio.to_thread`` (H2: keep multi-MB
-    json.dumps off the event loop), and ``ResultCache.store`` receives the
-    pre-encoded string plus its byte length without re-serializing."""
+    json.dumps off the event loop), and ``ResultCache.store_ref`` receives the
+    pre-encoded string without re-serializing."""
     result = {"items": [1, 2, 3]}
-    store_calls: list[tuple[str, int]] = []
+    store_calls: list[str] = []
     cached_at = datetime(2026, 5, 31, 12, 0, 0, tzinfo=timezone.utc)
     expires_at = cached_at + timedelta(hours=1)
 
     async def _store_ref(
         conversation_id,
         encoded_data,
-        encoded_byte_length,
         *,
         tool_name=None,
         items_key=None,
         tool_call_id=None,
         ttl_seconds=None,
     ):  # noqa: ARG001
-        store_calls.append((encoded_data, encoded_byte_length))
+        store_calls.append(encoded_data)
         return CachedResultRef(cache_id="cr_000000abcdef", cached_at=cached_at, expires_at=expires_at)
 
     class _Cache:
@@ -717,7 +716,7 @@ async def test_always_cache_serializes_once_off_loop(monkeypatch):
         assert to_thread_calls == [json.dumps]
         # store got the same single serialization, with a consistent byte length.
         canonical = real_dumps(result, ensure_ascii=False, separators=(",", ":"), default=str)
-        assert store_calls == [(canonical, len(canonical.encode("utf-8")))]
+        assert store_calls == [canonical]
     finally:
         # register_cached_tool writes the module-global _REGISTRY; a leaked
         # uuid-named entry fails the registry sweep in

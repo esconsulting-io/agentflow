@@ -39,14 +39,14 @@ def test_require_deno_executable_raises_when_missing(monkeypatch: pytest.MonkeyP
         require_deno_executable()
 
 
-def test_build_deno_run_argv_allowlists_hosts(tmp_path) -> None:
+def test_build_deno_run_argv_allowlists_hosts(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    monkeypatch.setenv("AGENTFLOW_SANDBOX_RUNNER_ENTRY", "/opt/agentflow/runner/main.ts")
     bundle_dir = str(tmp_path)
     (tmp_path / "deno.json").write_text('{"imports": {}}', encoding="utf-8")
     argv = build_deno_run_argv(
         bundle_dir=bundle_dir,
-        network_allowlist=["api.example.com", "API.Other.COM"],
+        network_allowlist=["api.example.com", "api.other.com"],
         daemon=True,
-        runner_entry="/opt/agentflow/runner/main.ts",
     )
     assert "--allow-net=api.example.com,api.other.com" in argv
     config_index = argv.index("--config")

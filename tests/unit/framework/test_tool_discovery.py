@@ -4,7 +4,7 @@ import pytest
 
 from framework.registry import tool_registry
 from framework.toolkits.discovery import import_toolkit_modules
-from framework.tools.discovery import ToolDiscoveryError, import_internal_tool_modules, import_tool_modules
+from framework.tools.discovery import ToolDiscoveryError, import_tool_modules
 
 pytestmark = pytest.mark.unit
 
@@ -126,15 +126,3 @@ def test_production_toolkits_do_not_register_syncly_ping(isolated_service_regist
     finally:
         _restore_tool_registry(tool_registry, registry_snapshot)
         _assert_tool_registry_matches_snapshot(tool_registry, registry_snapshot)
-        _remove_modules("toolkits")
-
-
-def test_import_internal_tool_modules_does_not_register_internal_capabilities():
-    result = import_internal_tool_modules()
-
-    assert "tools.internal.plan_update" in result.loaded_modules
-    assert "tools.internal.validate_artifact" in result.loaded_modules
-    assert tool_registry.get_tool("validate_artifact") is not None
-    assert "tools.internal.goal_progress" not in result.loaded_modules
-    assert tool_registry.get_tool("update_goal_progress") is None
-    assert tool_registry.get_tool("reflection") is None

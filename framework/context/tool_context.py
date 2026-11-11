@@ -383,23 +383,17 @@ def _tool_approval_policy_names(policy: dict[str, Any], key: ToolApprovalPolicy)
     return tool_names
 
 
-def set_tool_approval_policies(policy: str | dict[str, Any] | None) -> None:
-    """Set run-scoped tool approval policy overrides; ``None`` removes them.
+def _validated_tool_approval_policy(policy: str | dict[str, Any]) -> str | dict[str, list[str]]:
+    """Validate a run approval policy in the request contract shape.
 
-    The accepted shape is the request contract after endpoint validation has resolved tool ids/names to runtime
-    tool names:
+    The shape is the request contract after endpoint validation has resolved tool ids/names to runtime tool names:
     - "always" / "never" for every enabled tool.
     - {"always": [...], "never": [...]} for per-tool overrides.
     """
-    if policy is None:
-        _clear_request_cache_value(_REQUEST_CACHE_TOOL_APPROVAL_POLICIES_KEY)
-        return
-
     if isinstance(policy, str):
         if policy not in _TOOL_APPROVAL_POLICIES:
             raise ValueError("tool approval policy must be 'always' or 'never'")
-        _set_request_cache_value(_REQUEST_CACHE_TOOL_APPROVAL_POLICIES_KEY, policy)
-        return
+        return policy
 
     if not isinstance(policy, dict):
         raise ValueError("tool approval policy must be a string, object, or None")
@@ -421,7 +415,80 @@ def set_tool_approval_policies(policy: str | dict[str, Any] | None) -> None:
         context_policy["always"] = always_require_approval
     if never_require_approval:
         context_policy["never"] = never_require_approval
-    _set_request_cache_value(_REQUEST_CACHE_TOOL_APPROVAL_POLICIES_KEY, context_policy)
+    return context_policy
+
+
+def set_tool_approval_policies(policy: str | dict[str, Any] | None) -> None:
+    """Set run-scoped tool approval policy overrides; ``None`` removes them."""
+    if policy is None:
+        _clear_request_cache_value(_REQUEST_CACHE_TOOL_APPROVAL_POLICIES_KEY)
+        return
+    _set_request_cache_value(_REQUEST_CACHE_TOOL_APPROVAL_POLICIES_KEY, _validated_tool_approval_policy(policy))
+
+
+_TOOL_RUNTIME_SCOPE_KEYS = (
+    _REQUEST_CACHE_KNOWLEDGE_BASES_KEY,
+    _REQUEST_CACHE_KNOWLEDGE_BASE_SCOPE_KEY,
+    _REQUEST_CACHE_SKILLS_KEY,
+    _REQUEST_CACHE_ARTIFACTS_KEY,
+    _REQUEST_CACHE_TOOL_APPROVAL_POLICIES_KEY,
+    _REQUEST_CACHE_GOAL_MODE_ACTIVE_KEY,
+)
+
+
+@contextmanager
+def bind_tool_runtime_scopes(
+    *,
+    knowledge_bases: list[str] | None,
+    knowledge_base_scope: KnowledgeBaseScopeProjection | None,
+    skills: list[str] | None,
+    artifacts: list[str] | None,
+    tool_approval_policies: str | dict[str, Any] | None,
+    goal_mode_active: bool,
+) -> Iterator[None]:
+    """Bind one tool call's resource allowlists, approval policies and goal mode, then restore the previous values.
+
+    Values pass the same validation as their setters; ``None`` leaves a scope unset for the call. They are written
+    into the request cache in place (one is created when the call has none), so request-scoped state that services
+    memoize in that cache during the call stays shared with the request.
+    """
+    from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
+
+    scoped: dict[str, Any] = {
+        _REQUEST_CACHE_GOAL_MODE_ACTIVE_KEY: _validate_context_bool(goal_mode_active, "goal_mode_active")
+    }
+    for key, ids, field_name in (
+        (_REQUEST_CACHE_KNOWLEDGE_BASES_KEY, knowledge_bases, "knowledge_base_ids"),
+        (_REQUEST_CACHE_SKILLS_KEY, skills, "skill_ids"),
+        (_REQUEST_CACHE_ARTIFACTS_KEY, artifacts, "artifact_ids"),
+    ):
+        if ids is not None:
+            scoped[key] = _validate_context_string_list(ids, field_name)
+    if knowledge_base_scope is not None:
+        if not isinstance(knowledge_base_scope, KnowledgeBaseScopeProjection):
+            raise ValueError("knowledge_base_scope must be a KnowledgeBaseScopeProjection")
+        scoped[_REQUEST_CACHE_KNOWLEDGE_BASE_SCOPE_KEY] = knowledge_base_scope
+    if tool_approval_policies is not None:
+        scoped[_REQUEST_CACHE_TOOL_APPROVAL_POLICIES_KEY] = _validated_tool_approval_policy(tool_approval_policies)
+
+    original_cache = current_request_cache.get()
+    cache = original_cache if original_cache is not None else {}
+    with _REQUEST_CACHE_UPDATE_LOCK:
+        previous = {key: (key in cache, cache.get(key)) for key in _TOOL_RUNTIME_SCOPE_KEYS}
+        for key in _TOOL_RUNTIME_SCOPE_KEYS:
+            cache.pop(key, None)
+        cache.update(scoped)
+    token = current_request_cache.set(cache)
+    try:
+        yield
+    finally:
+        with _REQUEST_CACHE_UPDATE_LOCK:
+            for key, (was_present, value) in previous.items():
+                if was_present:
+                    cache[key] = value
+                else:
+                    cache.pop(key, None)
+        current_request_cache.reset(token)
 
 
 def bind_tool_approval_policies_from_request_context(request_context: RuntimeContext | None) -> None:

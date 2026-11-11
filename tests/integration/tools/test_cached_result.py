@@ -117,7 +117,7 @@ async def test_cr_prefix_round_trips_cached_result(monkeypatch, disposable_proce
     from framework.models.enums import CACHED_TOOL_RESULT_KEY
     from framework.tools import result_summarizers
     from framework.tools.result_cache import CACHED_RESULTS_TABLE
-    from framework.tools.tool import _bounded_tool_result_to_jsonable, is_private_artifact_read_result
+    from framework.tools.tool import bounded_tool_result_to_jsonable, is_private_artifact_read_result
     from tests.fixtures.principals import authenticated_principal_fixture
     from tools.attachments.save_as_file import _build_from_cache
     from tools.internal import cached_result as cached_result_module
@@ -137,9 +137,14 @@ async def test_cr_prefix_round_trips_cached_result(monkeypatch, disposable_proce
     legacy = {"records": [{"index": 0, "company": "Acme"}], "fields": ["index", "company"], "total": 1}
     cache = get_result_cache()
     encoded, size = _encode_payload(legacy)
-    cache_id = await cache.store(
-        conversation_id, encoded, size, tool_name=tool_name, tool_call_id=call_id, ttl_seconds=300
+    cache_id_ref = await cache.store_ref(
+        conversation_id,
+        encoded,
+        tool_name=tool_name,
+        tool_call_id=call_id,
+        ttl_seconds=300,
     )
+    cache_id = cache_id_ref.cache_id if cache_id_ref is not None else None
     assert cache_id is not None
     await insert_historical_conversation_parts(
         ConversationPartData(
@@ -280,7 +285,7 @@ async def test_cr_prefix_round_trips_cached_result(monkeypatch, disposable_proce
             assert (await client.get(url + "/items")).status_code == 404
             assert (await client.get(url)).json()["data"] == payload
             monkeypatch.setitem(result_summarizers._REGISTRY, tool_name, config)
-            truncated = _bounded_tool_result_to_jsonable(payload, retain_full_result=False)
+            truncated = bounded_tool_result_to_jsonable(payload, retain_full_result=False)
             assert truncated["truncated"] is True
             await stored_state(response_id, {"output_data": truncated})
             with pytest.raises(ToolError, match="stored truncated"):
@@ -377,14 +382,14 @@ async def test_cr_cache_id_does_not_resolve_under_other_tenant():
     conversation_id = conv.id
     cache = get_result_cache()
     encoded, encoded_byte_length = _encode_payload(payload)
-    cache_id = await cache.store(
+    cache_id_ref = await cache.store_ref(
         conversation_id,
         encoded,
-        encoded_byte_length,
         tool_name="list_records",
         tool_call_id="call_list",
         ttl_seconds=300,
     )
+    cache_id = cache_id_ref.cache_id if cache_id_ref is not None else None
     assert cache_id is not None
 
     try:
@@ -418,9 +423,14 @@ async def test_store_without_tenant_context_skips_cache():
     try:
         payload = {"items": [1]}
         encoded, encoded_byte_length = _encode_payload(payload)
-        cache_id = await get_result_cache().store(
-            conv_id, encoded, encoded_byte_length, tool_name="list_records", tool_call_id="call_list", ttl_seconds=300
+        cache_id_ref = await get_result_cache().store_ref(
+            conv_id,
+            encoded,
+            tool_name="list_records",
+            tool_call_id="call_list",
+            ttl_seconds=300,
         )
+        cache_id = cache_id_ref.cache_id if cache_id_ref is not None else None
         assert cache_id is None
     finally:
         set_tenant_context(_env_tenant())
@@ -447,15 +457,15 @@ async def test_principal_tenant_binding_resolves_cached_result():
     conv = await _conversation(title="principal bind")
     conversation_id = conv.id
     encoded, encoded_byte_length = _encode_payload(payload)
-    cache_id = await get_result_cache().store(
+    cache_id_ref = await get_result_cache().store_ref(
         conversation_id,
         encoded,
-        encoded_byte_length,
         tool_name="list_records",
         tool_call_id="call_list",
         items_key="items",
         ttl_seconds=300,
     )
+    cache_id = cache_id_ref.cache_id if cache_id_ref is not None else None
     assert cache_id is not None
 
     try:
@@ -588,14 +598,14 @@ async def test_oversized_value_pages_back_completely_for_every_source_class(repo
 
     try:
         encoded, encoded_byte_length = _encode_payload(payload)
-        cache_id = await cache.store(
+        cache_id_ref = await cache.store_ref(
             conversation_id,
             encoded,
-            encoded_byte_length,
             tool_name="large_operation",
             tool_call_id=call_id,
             ttl_seconds=300,
         )
+        cache_id = cache_id_ref.cache_id if cache_id_ref is not None else None
         assert cache_id is not None
 
         await insert_historical_conversation_parts(
@@ -721,14 +731,14 @@ async def test_query_finds_every_text_offset_and_list_item_for_every_source_clas
 
     try:
         encoded, encoded_byte_length = _encode_payload(payload)
-        cache_id = await cache.store(
+        cache_id_ref = await cache.store_ref(
             conversation_id,
             encoded,
-            encoded_byte_length,
             tool_name="large_operation",
             tool_call_id=call_id,
             ttl_seconds=300,
         )
+        cache_id = cache_id_ref.cache_id if cache_id_ref is not None else None
         assert cache_id is not None
 
         await insert_historical_conversation_parts(

@@ -28,7 +28,7 @@ from framework.services.conversation_service import ConversationService
 from framework.services.goal_service import GoalService
 from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.services.run_tool_catalog import require_active_run_tools
-from framework.tools.discovery import import_internal_tool_modules, import_tool_modules
+from framework.tools.discovery import import_tool_modules
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]
@@ -36,7 +36,6 @@ pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio
 
 @pytest.fixture
 async def custom_agent(requires_database):
-    import_internal_tool_modules()
     import_tool_modules()
     db = await get_database()
     await TenantToolState().sync_system_tools_to_db(db)

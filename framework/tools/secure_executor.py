@@ -7,7 +7,6 @@ Customer JavaScript/TypeScript tools use the Deno sandbox instead.
 
 import ast
 import builtins
-import contextlib
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from functools import lru_cache
@@ -19,15 +18,7 @@ import sys
 import time
 from typing import Any
 
-from framework.logging.enhanced_logger import get_logger
-from framework.tools.sandbox.probe import (
-    SandboxProbeResult,
-    customer_sandbox_required,
-    customer_toolkits_enabled,
-    probe_sandbox_runner,
-)
-
-logger = get_logger()
+from framework.tools.sandbox.probe import DEVELOPMENT_ENVIRONMENTS, env_flag_enabled
 
 _ALLOWED_IMPORTS: dict[str, Any] = {
     "json": json,
@@ -35,19 +26,13 @@ _ALLOWED_IMPORTS: dict[str, Any] = {
     "statistics": statistics,
     "datetime": sys.modules["datetime"],
 }
-_TRUTHY_ENV_VALUES = {"1", "true", "yes", "on"}
-_RESTRICTED_PYTHON_DEV_ENVIRONMENTS = {"dev", "development", "test", "testing", "local"}
-
-
-def _env_truthy(name: str) -> bool:
-    return os.getenv(name, "").strip().lower() in _TRUTHY_ENV_VALUES
 
 
 def _restricted_python_fallback_allowed() -> bool:
-    if _env_truthy("AGENTFLOW_ALLOW_RESTRICTEDPYTHON_TOOL_FALLBACK"):
+    if env_flag_enabled("AGENTFLOW_ALLOW_RESTRICTEDPYTHON_TOOL_FALLBACK"):
         return True
     environment = os.getenv("ENVIRONMENT")
-    return bool(environment and environment.strip().lower() in _RESTRICTED_PYTHON_DEV_ENVIRONMENTS)
+    return bool(environment and environment.strip().lower() in DEVELOPMENT_ENVIRONMENTS)
 
 
 def _restricted_import(name: str, _globals=None, _locals=None, _fromlist=(), level: int = 0):
@@ -99,8 +84,7 @@ class SecureExecutionResult:
 class SecureExecutor:
     """RestrictedPython secure executor for legacy Python function_code tools."""
 
-    def __init__(self, timeout: float = 10.0, *, mode: str = "auto"):
-        self.timeout = timeout
+    def __init__(self, *, mode: str = "auto"):
         if mode in {"wasm", "deno"}:
             raise RuntimeError(f"SecureExecutor does not support sandbox_mode={mode!r}")
         if mode == "restricted" and not _restricted_python_fallback_allowed():
@@ -108,7 +92,6 @@ class SecureExecutor:
                 "RestrictedPython tool execution is disabled outside development/test. "
                 "Use sandbox_mode='deno' for customer tools."
             )
-        self.mode = mode
 
     def execute_securely(self, code: str, function_name: str, args: tuple, kwargs: dict) -> SecureExecutionResult:
         if not _restricted_python_fallback_allowed():
@@ -127,14 +110,7 @@ class SecureExecutor:
                 error="Async Python function_code is not supported; use sandbox_mode='deno' for async tools",
                 execution_time=time.monotonic() - start_time,
             )
-        execution_code = self._prepare_execution_code(
-            code,
-            function_name,
-            args,
-            kwargs,
-            support_awaitable=False,
-            emit_result_print=False,
-        )
+        execution_code = self._prepare_execution_code(code, function_name, args, kwargs)
         return self._execute_with_restricted_python(execution_code, start_time)
 
     @staticmethod
@@ -145,16 +121,8 @@ class SecureExecutor:
             return False
         return any(isinstance(node, ast.AsyncFunctionDef) for node in tree.body)
 
-    def _prepare_execution_code(
-        self,
-        code: str,
-        function_name: str,
-        args: tuple,
-        kwargs: dict,
-        *,
-        support_awaitable: bool,  # noqa: ARG002
-        emit_result_print: bool,
-    ) -> str:
+    @staticmethod
+    def _prepare_execution_code(code: str, function_name: str, args: tuple, kwargs: dict) -> str:
         try:
             args_json = json.dumps(list(args))
             kwargs_json = json.dumps(kwargs)
@@ -166,8 +134,6 @@ class SecureExecutor:
         execution_code += f"args = json.loads({args_json!r})\n"
         execution_code += f"kwargs = json.loads({kwargs_json!r})\n"
         execution_code += f"result = {function_name}(*args, **kwargs)\n"
-        if emit_result_print:
-            execution_code += "print(json.dumps(result, default=str) if result is not None else 'null')\n"
         return execution_code
 
     def _execute_with_restricted_python(self, code: str, start_time: float) -> SecureExecutionResult:
@@ -196,9 +162,6 @@ class SecureExecutor:
                 collector_output = ""
             output = collector_output
             result = restricted_globals.get("result")
-            if result is None and "execute_analysis" in restricted_globals:
-                with contextlib.suppress(Exception):
-                    result = restricted_globals["execute_analysis"]()
 
             try:
                 json_tail = json.dumps(result, default=str) if result is not None else "null"
@@ -287,11 +250,4 @@ class SecureExecutor:
         return restricted_globals
 
 
-__all__ = [
-    "SandboxProbeResult",
-    "SecureExecutionResult",
-    "SecureExecutor",
-    "customer_sandbox_required",
-    "customer_toolkits_enabled",
-    "probe_sandbox_runner",
-]
+__all__ = ["SecureExecutionResult", "SecureExecutor"]

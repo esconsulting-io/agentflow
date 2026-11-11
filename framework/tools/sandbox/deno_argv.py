@@ -6,6 +6,7 @@ import os
 import shutil
 from typing import Sequence
 
+from framework.tools.sandbox.bundle import sandbox_bundle_config_path
 from framework.tools.sandbox.import_policy import sandbox_import_restriction_flags
 
 _DEFAULT_DENO_PATH = "/opt/agentflow/bin/deno"
@@ -38,9 +39,8 @@ def resolve_runner_entry() -> str:
     configured = os.getenv("AGENTFLOW_SANDBOX_RUNNER_ENTRY", "").strip()
     if configured:
         return configured
-    bundled = "/opt/agentflow/runner/main.bundle.js"
-    if os.path.isfile(bundled):
-        return bundled
+    if os.path.isfile(_DEFAULT_RUNNER_ENTRY):
+        return _DEFAULT_RUNNER_ENTRY
     raw = "/opt/agentflow/runner/main.ts"
     if os.path.isfile(raw):
         return raw
@@ -53,16 +53,12 @@ def resolve_runner_entry() -> str:
 def build_deno_run_argv(
     *,
     bundle_dir: str,
-    network_allowlist: Sequence[str] | None = None,
-    runner_entry: str | None = None,
-    deno_path: str | None = None,
-    daemon: bool = True,
+    network_allowlist: Sequence[str],
+    daemon: bool,
 ) -> list[str]:
-    """Build a ``deno run`` argv for the sandbox runner."""
-    resolved_deno = deno_path or resolve_deno_path()
-    resolved_runner = runner_entry or resolve_runner_entry()
+    """Build a ``deno run`` argv for the sandbox runner; ``network_allowlist`` holds validated hostnames."""
     argv = [
-        resolved_deno,
+        resolve_deno_path(),
         "run",
         "--no-prompt",
         "--deny-read",
@@ -73,15 +69,14 @@ def build_deno_run_argv(
         *sandbox_import_restriction_flags(),
         "--v8-flags=--max-old-space-size=128",
     ]
-    hosts = [host.strip().lower() for host in (network_allowlist or []) if host.strip()]
-    if hosts:
-        argv.append(f"--allow-net={','.join(hosts)}")
+    if network_allowlist:
+        argv.append(f"--allow-net={','.join(network_allowlist)}")
     else:
         argv.append("--deny-net")
-    bundle_config = os.path.join(bundle_dir, "deno.json")
-    if os.path.isfile(bundle_config):
+    bundle_config = sandbox_bundle_config_path(bundle_dir)
+    if bundle_config is not None:
         argv.extend(["--config", bundle_config])
-    argv.append(resolved_runner)
+    argv.append(resolve_runner_entry())
     if daemon:
         argv.append("--daemon")
     argv.extend(["--bundle-dir", bundle_dir])

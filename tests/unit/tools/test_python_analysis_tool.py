@@ -13,8 +13,7 @@ pytestmark = [pytest.mark.smoke, pytest.mark.unit]
 class _FakeSecureExecutor:
     last_mode = None
 
-    def __init__(self, timeout, mode):
-        self.timeout = timeout
+    def __init__(self, *, mode):
         self.mode = mode
         type(self).last_mode = mode
 
@@ -28,8 +27,7 @@ class _FakeSecureExecutor:
 
 
 class _FailingSecureExecutor:
-    def __init__(self, timeout, mode):
-        self.timeout = timeout
+    def __init__(self, *, mode):
         self.mode = mode
 
     def execute_securely(self, code, function_name, args, kwargs):
@@ -42,8 +40,7 @@ class _FailingSecureExecutor:
 
 
 class _RaisingSecureExecutor:
-    def __init__(self, timeout, mode):
-        self.timeout = timeout
+    def __init__(self, *, mode):
         self.mode = mode
 
     def execute_securely(self, code, function_name, args, kwargs):
@@ -51,8 +48,7 @@ class _RaisingSecureExecutor:
 
 
 class _ResultFieldSecureExecutor:
-    def __init__(self, timeout, mode):
-        self.timeout = timeout
+    def __init__(self, *, mode):
         self.mode = mode
 
     def execute_securely(self, code, function_name, args, kwargs):
@@ -66,8 +62,7 @@ class _ResultFieldSecureExecutor:
 
 
 class _WasmStyleSecureExecutor:
-    def __init__(self, timeout, mode):
-        self.timeout = timeout
+    def __init__(self, *, mode):
         self.mode = mode
 
     def execute_securely(self, code, function_name, args, kwargs):
@@ -182,8 +177,7 @@ def test_python_analysis_rejects_filesystem_and_dynamic_execution_escape_pattern
 
 def test_python_analysis_redacts_and_bounds_executor_output(monkeypatch):
     class _SecretOutputExecutor:
-        def __init__(self, timeout, mode):
-            self.timeout = timeout
+        def __init__(self, *, mode):
             self.mode = mode
 
         def execute_securely(self, code, function_name, args, kwargs):
@@ -212,8 +206,7 @@ def test_python_analysis_rejects_invalid_output_limit():
 
 def test_python_analysis_bounds_structured_result(monkeypatch):
     class _LargeResultExecutor:
-        def __init__(self, timeout, mode):
-            self.timeout = timeout
+        def __init__(self, *, mode):
             self.mode = mode
 
         def execute_securely(self, code, function_name, args, kwargs):

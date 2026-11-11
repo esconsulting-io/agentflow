@@ -93,29 +93,3 @@ def import_tool_modules(package: str = "tools", *, raise_on_failure: bool = True
         result.raise_for_failures()
 
     return result
-
-
-def import_internal_tool_modules(*, raise_on_failure: bool = True) -> ToolDiscoveryResult:
-    """
-    Import core catalog tool modules in a deterministic order.
-
-    This reduces reliance on lazy side-effect imports in `Agent` initialization.
-    """
-    _load_tool_registration_hooks()
-    result = ToolDiscoveryResult()
-    for module in (
-        "tools.internal.retrieval",
-        "tools.internal.planning",
-        "tools.internal.plan_update",
-        "tools.internal.ask_question",
-        "tools.internal.load_skill",
-        "tools.internal.load_artifact_spec",
-        "tools.internal.validate_artifact",
-        "tools.internal.cached_result",
-    ):
-        _import_module(module, result)
-
-    if raise_on_failure:
-        result.raise_for_failures()
-
-    return result

@@ -68,13 +68,13 @@ from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.models.executable import Event, EventType
 from framework.services.conversation_service import ConversationService
 from framework.services.s3_service import get_s3_service
-from framework.tools.result_serialization import tool_result_to_jsonable
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool import (
     MAX_TOOL_EVENT_CONTENT_CHARS,
-    _bounded_tool_result_to_jsonable,
     _ClientBoundedToolResult,
+    bounded_tool_result_to_jsonable,
 )
+from framework.utils.sse import safe_json_serialize
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.utils.real_data_factory import RealTestDataFactory
 from tools.internal.retrieval import (
@@ -503,14 +503,14 @@ def _result(events: list[Event]) -> dict[str, Any]:
     errors = [event.content for event in events if event.type == EventType.ERROR]
     assert errors == []
     [end] = [event for event in events if event.type == EventType.END]
-    result = tool_result_to_jsonable(end.content)
+    result = safe_json_serialize(end.content)
     return result["result"] if isinstance(result, dict) and "result" in result else result
 
 
 def _error(events: list[Event]) -> dict[str, Any]:
     errors = [event.content for event in events if event.type == EventType.ERROR]
     assert len(errors) == 1
-    return tool_result_to_jsonable(errors[0])
+    return safe_json_serialize(errors[0])
 
 
 async def _stored_chunks(seeded: Seeded, kb_id: str) -> list[tuple[str, int, str]]:
@@ -873,7 +873,7 @@ async def test_the_searched_query_leaves_out_only_the_title_of_a_selected_kb(
 def _within_the_tool_event_cap(result: dict[str, Any]) -> None:
     encoded = json.dumps(result, ensure_ascii=False, separators=(",", ":"), default=str)
     assert len(encoded) <= MAX_TOOL_EVENT_CONTENT_CHARS - _TOOL_EVENT_HEADROOM_CHARS
-    assert not isinstance(_bounded_tool_result_to_jsonable(result), _ClientBoundedToolResult)
+    assert not isinstance(bounded_tool_result_to_jsonable(result), _ClientBoundedToolResult)
 
 
 async def test_a_search_over_the_output_cap_drops_every_neighbour_then_the_lowest_ranked_hits(seeded: Seeded) -> None:

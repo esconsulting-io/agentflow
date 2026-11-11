@@ -19,9 +19,9 @@ They are separate so a sandbox storm can't starve native tools and vice
 versa. The pools are created once at application startup and shut down at
 teardown (see ``app.lifespan``); ``init_tool_pools`` is idempotent.
 
-The finite bound is also the only available err#3 mitigation: sync tools
-run on threads that cannot be cancelled, so when a tool call is
-cancelled/times out the worker keeps running until the underlying function
+The finite bound also limits abandoned threads: sync tools run on threads
+that cannot be cancelled, so when a tool call is cancelled or times out the
+worker keeps running until the underlying function
 returns. A bounded pool caps how many such leaked/abandoned threads can
 accumulate. This is best-effort backpressure only — threads are never
 forcibly killed.

@@ -21,7 +21,6 @@ from tools.data.load_data import quote_duckdb_identifier, require_duckdb_identif
 logger = get_logger()
 
 # Security settings
-MAX_EXECUTION_TIME = 30  # seconds
 MAX_CODE_CHARS = 200_000
 MAX_OUTPUT_CHARS = 100_000
 MAX_RESULT_CHARS = 100_000
@@ -212,7 +211,7 @@ def python_analysis(
 
         # Use the production sandbox when available; RestrictedPython remains
         # the dev/test fallback configured by SecureExecutor.
-        executor = SecureExecutor(timeout=MAX_EXECUTION_TIME, mode="auto")
+        executor = SecureExecutor(mode="auto")
 
         # Execute code securely
         logger.info(f"Executing Python analysis code{(' with table ' + table_name) if table_name else ''}")
