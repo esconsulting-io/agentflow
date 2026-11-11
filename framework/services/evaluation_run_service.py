@@ -310,6 +310,8 @@ def _attempt_measures_select(run_ids: Sequence[str]) -> Select[Any]:
         .join(EvaluationQuestion, EvaluationQuestion.id == EvaluationCandidateAttempt.question_id)
         .where(EvaluationQuestion.run_id.in_(run_ids)),
     ).cte("evaluation_attempts")
+    # Inlined, so the planner estimates every lookup below from the attempt tables' statistics, not a CTE's defaults.
+    attempts = attempts.prefix_with("NOT MATERIALIZED")
     conversation_ids = select(attempts.c.conversation_id).where(attempts.c.conversation_id.is_not(None))
     ledger = conversation_spend_select(conversation_ids).cte("evaluation_attempt_ledger")
     executions = _execution_metrics_select(conversation_ids).cte("evaluation_attempt_executions")

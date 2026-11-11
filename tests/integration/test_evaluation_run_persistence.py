@@ -1006,10 +1006,12 @@ async def test_evaluation_runs_list_query_count_is_constant_as_attempts_grow(mon
     run_ids: list[str] = []
     listener_installed = False
     query_count = 0
+    statements: list[str] = []
 
     def count_queries(connection, cursor, statement, parameters, context, executemany) -> None:  # noqa: ARG001
         nonlocal query_count
         query_count += 1
+        statements.append(statement)
 
     try:
         # The list is tenant-wide, so rows other tests left in this tenant stay in the total.
@@ -1059,6 +1061,9 @@ async def test_evaluation_runs_list_query_count_is_constant_as_attempts_grow(mon
         listener_installed = True
         await EvaluationRunService.list_runs(limit=1, offset=0)
         assert query_count == 3
+        # A materialized attempts CTE hides the attempt tables' statistics from the ledger lookups, and the planner
+        # then scans the tenant's whole ledger.
+        assert sum("WITH evaluation_attempts AS NOT MATERIALIZED" in statement for statement in statements) == 1
         query_count = 0
         runs, total = await EvaluationRunService.list_runs(limit=50, offset=0)
 
@@ -1098,6 +1103,29 @@ async def test_evaluation_runs_list_query_count_is_constant_as_attempts_grow(mon
                     {"question_set_id": question_set_id},
                 )
         await database.close()
+
+
+async def test_ledger_conversation_lookups_have_planner_statistics_on_the_indexed_expression() -> None:
+    """Fails when the ledger's conversation key has no planner statistics, or they cover another expression than its
+    index: the partial index keeps none of its own, so every evaluation measures query is then estimated from
+    defaults and scans the tenant's whole ledger."""
+    database = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
+    await database.initialize()
+    try:
+        async with database.async_session_factory() as session:
+            statistics_expressions, index_expression = (
+                await session.execute(
+                    text(
+                        "SELECT pg_get_statisticsobjdef_expressions(s.oid), pg_get_indexdef(i.indexrelid, 1, true) "
+                        "FROM pg_statistic_ext s, pg_index i "
+                        "WHERE s.stxname = 'provider_attempt_conversation_stats' "
+                        "AND i.indexrelid = 'provider_attempt_conversation_idx'::regclass"
+                    )
+                )
+            ).one()
+    finally:
+        await database.close()
+    assert statistics_expressions == [index_expression]
 
 
 async def test_evaluation_failure_updates_job_items_and_run_atomically(monkeypatch) -> None:

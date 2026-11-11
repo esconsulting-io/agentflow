@@ -19,7 +19,7 @@ from sqlalchemy import Select, func, select
 
 from framework.database.migration_models import LLMUsageAdjustment, LLMUsageEvent, provider_attempt_evidence
 
-# Must stay textually identical to provider_attempt_conversation_idx.
+# Must stay textually identical to provider_attempt_conversation_idx and provider_attempt_conversation_stats.
 _ATTEMPT_CONVERSATION_ID = provider_attempt_evidence.c.evidence.op("#>>")(
     sa.literal_column("'{dispatch_evidence,conversation_id}'")
 )
