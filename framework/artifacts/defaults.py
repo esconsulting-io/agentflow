@@ -26,7 +26,7 @@ from dataclasses import dataclass, field, replace
 import importlib.util
 from pathlib import Path
 import sys
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 import uuid
 
 from framework.content_paths import base_artifact_roots, extension_artifact_roots
@@ -59,38 +59,29 @@ class ProgressPhrase:
 
 
 def normalize_progress_phrases(raw: Iterable[Any] | None, *, owner_label: str) -> tuple[ProgressPhrase, ...]:
-    """Coerce a decorator ``progress_updates`` value into ``tuple[ProgressPhrase, ...]``.
+    """Build ``tuple[ProgressPhrase, ...]`` from a decorator ``progress_updates`` value.
 
-    Accepts ``ProgressPhrase``, ``(phase, status)`` tuples, or
-    ``{"phase": ..., "status": ...}`` dicts. Shared by ``@artifact``,
-    ``@tool``, and ``@sub_agent`` so the three surfaces present one
-    author-facing shape with one validation path.
-
-    ``owner_label`` is prefixed onto the raised error so a malformed entry
-    points back at the specific decorator that loaded it.
+    Entries are ``ProgressPhrase`` instances or exact ``(phase, status)`` string pairs. Shared by ``@artifact``,
+    ``@tool``, and ``@sub_agent`` so the three surfaces present one author-facing shape with one validation path.
+    ``owner_label`` prefixes the raised error so a malformed entry points back at the decorator that loaded it.
     """
     if not raw:
         return ()
-    normalized: list[ProgressPhrase] = []
+    phrases: list[ProgressPhrase] = []
     for entry in raw:
         if isinstance(entry, ProgressPhrase):
             phrase = entry
-        elif isinstance(entry, tuple) and len(entry) == 2:
-            phrase = ProgressPhrase(phase=str(entry[0]), status=str(entry[1]))
-        elif isinstance(entry, dict):
-            phrase = ProgressPhrase(
-                phase=str(entry.get("phase") or ""),
-                status=str(entry.get("status") or ""),
-            )
+        elif isinstance(entry, tuple) and len(entry) == 2 and all(isinstance(part, str) for part in entry):
+            phrase = ProgressPhrase(phase=entry[0], status=entry[1])
         else:
             raise TypeError(
-                f"{owner_label} progress_updates entries must be ProgressPhrase, "
-                f"(phase, status), or {{'phase': ..., 'status': ...}}; got {type(entry).__name__}"
+                f"{owner_label} progress_updates entries must be ProgressPhrase or (phase, status) strings; "
+                f"got {entry!r}"
             )
         if not phrase.phase or not phrase.status:
             raise ValueError(f"{owner_label} progress_updates entries require non-empty phase and status.")
-        normalized.append(phrase)
-    return tuple(normalized)
+        phrases.append(phrase)
+    return tuple(phrases)
 
 
 ArtifactAutoOpen = Literal["never", "on_start", "on_progress", "on_output", "on_complete"]
@@ -107,7 +98,7 @@ class ArtifactBackendActionRoute:
     path: str
 
     def __post_init__(self) -> None:
-        if self.method not in {"DELETE", "GET", "PATCH", "POST", "PUT"}:
+        if self.method not in get_args(ArtifactBackendActionMethod):
             raise ValueError(f"Unsupported artifact backend action method: {self.method!r}")
         if not isinstance(self.path, str) or not self.path.startswith("/artifacts/{artifact_id}/"):
             raise ValueError("Artifact backend action paths must start with '/artifacts/{artifact_id}/'")
@@ -178,10 +169,7 @@ _DISCOVERED_ROOTS: tuple[tuple[Path, str], ...] | None = None
 
 
 def _default_artifacts_root() -> Path:
-    """Repo-root ``artifacts/`` directory scanned for ``<type>/ARTIFACT.py`` files.
-
-    Mirrors ``framework.skills.defaults._default_skills_root``.
-    """
+    """Repo-root ``artifacts/`` directory scanned for ``<type>/ARTIFACT.py`` files."""
     return Path(__file__).resolve().parents[2] / "artifacts"
 
 

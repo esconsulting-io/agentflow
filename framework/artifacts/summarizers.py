@@ -1,16 +1,10 @@
-"""
-Centralized artifact summarizer registry.
+"""Artifact summarizer registry.
 
-Each artifact type has a summarizer ``content -> dict`` that extracts preview
-fields for the context writer, streaming middleware, and cache-ref expansion.
-Summarizers are registered by name; the ``artifacts.summarizer_name`` column
-on each row points to the function to invoke.
-
-``@artifact`` in ``framework.artifacts.specs`` is the sole registration path.
-Each ``artifacts/<type>/ARTIFACT.py`` file bundles metadata + teaching prompt
-+ summarizer in one declaration and writes into ``_SUMMARIZERS`` and
-``_STRICT_TYPES`` atomically. ``_STRICT_TYPES`` makes a missing lookup raise
-instead of silently falling back to passthrough.
+Each artifact type has a summarizer ``content -> dict`` that extracts preview fields for the context writer,
+streaming middleware, and cache-ref expansion. ``@artifact`` (``framework.artifacts.specs``) registers it under the
+type name, which the ``artifacts.summarizer_name`` column points to, and adds the name to ``_STRICT_TYPES`` so a
+missing lookup for a registered type raises. Names never registered (tenant-created types) get a bounded
+passthrough summary.
 """
 
 from __future__ import annotations
@@ -27,9 +21,7 @@ Summarizer = Callable[[dict[str, Any]], dict[str, Any]]
 
 _SUMMARIZERS: dict[str, Summarizer] = {}
 
-# Types whose summarizer MUST be registered. Every registration path adds
-# here; a missing lookup raises KeyError instead of silently falling back to
-# passthrough.
+# Types whose summarizer must be registered; a missing lookup raises KeyError.
 _STRICT_TYPES: set[str] = set()
 _MAX_FALLBACK_SUMMARY_CHARS = 2000
 _MAX_FALLBACK_FIELDS = 20
@@ -78,11 +70,7 @@ def get_summarizer(name: str | None) -> Summarizer:
 
 
 def is_registered(name: str) -> bool:
-    """Public predicate for registration status — lets callers like
-    ``compute_artifact_preview`` short-circuit unknown types without
-    importing the private ``_SUMMARIZERS`` dict or routing through the
-    passthrough path in ``get_summarizer``.
-    """
+    """Whether ``name`` has a registered summarizer (no passthrough fallback)."""
     return name in _SUMMARIZERS
 
 

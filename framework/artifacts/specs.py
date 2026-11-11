@@ -1,31 +1,16 @@
-"""
-`@artifact` decorator — filesystem-discovered registration analog of
-`@prompt_block` / `SKILL.md` for artifact types.
+"""``@artifact``: code-owned registration of an artifact type.
 
-Each `artifacts/<type>/ARTIFACT.py` file defines one `@artifact`-decorated
-summarizer function. The decorator:
+Each ``artifacts/<type>/ARTIFACT.py`` defines one ``@artifact``-decorated summarizer function:
 
-  - **Level-1 summary** (``ArtifactDefault.description``) is a required 1–2
-    sentence blurb — what the artifact is and when to use it. Only this is
-    injected into every request's ``available_artifacts`` system block,
-    mirroring how ``available_skills`` injects only name + description.
-  - **Level-2 teaching prompt** (``ArtifactDefault.body``) carries the full
-    tag contract. It comes from a sibling ``PROMPT.md`` if present, otherwise
-    from the decorated function's docstring, and is loaded on demand via the
-    ``load_artifact_spec`` tool rather than injected into the cached prefix.
-    File-based prompts are recommended for anything longer than a line or
-    two — editors give them syntax highlighting and avoid the Python
-    indent-hygiene dance.
-  - **function body** becomes the summarizer, registered into
-    ``_SUMMARIZERS`` under the same name as the type.
-  - **kwargs** carry the metadata (label, icon, actions, status labels, etc.)
-    that the bootstrap upserts into the tenant ``artifacts`` table.
-
-Registering a type via ``@artifact`` also adds its name to ``_STRICT_TYPES``
-so a missing-summarizer lookup raises instead of silently falling back to
-passthrough — matching the fail-loud behavior skills picked up in #288.
-
-Framework-shipped types each live in ``artifacts/<type>/ARTIFACT.py``.
+- ``description`` (``ArtifactDefault.description``) is the required 1-2 sentence catalog summary: what the
+  artifact is and when to use it. Only this text is injected into every request's ``<available_artifacts>`` block.
+- The teaching body (``ArtifactDefault.body``) carries the full tag contract. It comes from a sibling ``PROMPT.md``
+  when present, otherwise from the decorated function's docstring, and ``load_artifact_spec`` serves it on demand.
+- The function itself is the summarizer, registered in ``_SUMMARIZERS`` under the type name. Registration also adds
+  the name to ``_STRICT_TYPES`` so a missing summarizer lookup raises.
+- The keyword arguments carry the metadata (label, icon, actions, status labels, ...) that bootstrap upserts into
+  the tenant ``artifacts`` table, plus code-owned contracts (content/state schemas, event and tool actions) held
+  in the in-memory registries below.
 """
 
 from __future__ import annotations
@@ -34,7 +19,7 @@ from collections.abc import Callable, Mapping, Sequence
 import inspect
 from pathlib import Path
 import re
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, get_args
 
 from pydantic import ValidationError
 from pydantic_core import ErrorDetails
@@ -71,7 +56,8 @@ _POLICY_KEY_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 # first tag (``load_artifact_spec``), so it is capped where it is produced
 # rather than paged where it is read. The largest bundled spec is ~4k chars.
 MAX_ARTIFACT_SPEC_BODY_CHARS = 32_000
-_AUTO_OPEN_VALUES = {"never", "on_start", "on_progress", "on_output", "on_complete"}
+_AUTO_OPEN_VALUES = frozenset(get_args(ArtifactAutoOpen))
+_EXPORT_FORMAT_VALUES = frozenset(get_args(ArtifactExportFormat))
 _DISPLAY_MODE_VALUES = {"panel", "inline"}
 
 # In-memory registries populated at import time by ``@artifact``. These are
@@ -183,11 +169,10 @@ def is_tool_backed_artifact_type(name: str) -> bool:
 
 
 def normalize_artifact_state(name: str, state: dict) -> dict:
-    """Validate and normalize an artifact state dict through its declared schema.
+    """Validate an artifact state dict through its declared schema and return the schema's JSON dump.
 
-    Unknown artifact types, or types without a state schema, pass through unchanged.
-    Schema-owning artifacts get one place to define defaults, accepted literals,
-    aliases, and legacy-field compatibility.
+    Unknown artifact types, or types without a state schema, pass through unchanged. The schema is the one place
+    that defines the state's defaults and accepted values.
     """
     schema = get_state_schema(name)
     if schema is None:
@@ -204,9 +189,8 @@ PREVIOUS_CONTENT_CONTEXT_KEY = "previous_content"
 def normalize_artifact_content(name: str, content: dict, *, previous: dict | None = None) -> dict:
     """Validate and normalize artifact content through its declared schema.
 
-    Unknown artifact types, or types without a content schema, pass through unchanged.
-    This mirrors ``normalize_artifact_state`` so persistence paths can enforce
-    the contracts that manifests already publish.
+    Unknown artifact types, or types without a content schema, pass through unchanged, as in
+    ``normalize_artifact_state``; persistence paths enforce the contracts the generated manifests publish.
 
     ``previous`` is the saved content this content replaces (``None`` for new content). Schemas
     read it from the validation context under ``PREVIOUS_CONTENT_CONTEXT_KEY`` so parts a save
@@ -289,10 +273,9 @@ def artifact(
     action names in ``review_resolves_on`` is recorded.
 
     ``content_schema`` optionally declares a Pydantic model describing the
-    artifact's ``content`` dict. When set, the schema is published via the
-    ``/artifacts/schemas`` endpoint so frontends can generate types or
-    runtime guards, and backends can validate content before calling the
-    summarizer.
+    artifact's ``content`` dict. When set, persistence validates content
+    through it (``normalize_artifact_content``) and the generated artifact
+    manifests publish its JSON schema.
 
     The required ``name`` is the definition identifier. Other metadata mirrors
     ``ArtifactDefault`` except ``body`` (resolved from PROMPT.md or docstring)
@@ -364,67 +347,22 @@ def artifact(
         raise ValueError(f"@artifact(name={name!r}) display_mode must be one of {sorted(_DISPLAY_MODE_VALUES)!r}.")
     if progress_update_interval_bytes <= 0:
         raise ValueError(f"@artifact(name={name!r}) progress_update_interval_bytes must be greater than zero.")
-    if content_edit_action is not None and not _ACTION_NAME_PATTERN.match(content_edit_action.action_name):
+    if content_edit_action is not None and not _ACTION_NAME_PATTERN.fullmatch(content_edit_action.action_name):
         raise ValueError(
             f"@artifact(name={name!r}) content_edit_action.action_name must match {_ACTION_NAME_PATTERN.pattern}."
         )
 
-    # Split the unified ``actions`` dict into the two concrete trigger modes.
-    # State actions land in ``ArtifactDefault.actions`` (the DB-persisted
-    # flat dict the state-diff path reads). Event actions land in the
-    # in-memory registries; the ``/action`` endpoint consults both paths.
-    state_actions: dict[str, str | None] = {}
-    event_action_names: set[str] = set()
-    event_schemas: dict[str, type[BaseModel]] = {}
-    event_follow_up_actions: set[str] = set()
-    for action_name, spec in (actions or {}).items():
-        if not _ACTION_NAME_PATTERN.match(action_name):
-            raise ValueError(
-                f"@artifact(name={name!r}) actions[{action_name!r}] must match {_ACTION_NAME_PATTERN.pattern}."
-            )
-        if isinstance(spec, StateAction):
-            state_actions[action_name] = spec.timestamp_key
-        elif isinstance(spec, EventAction):
-            event_action_names.add(action_name)
-            if spec.summary_schema is not None:
-                event_schemas[action_name] = spec.summary_schema
-            if spec.triggers_follow_up:
-                event_follow_up_actions.add(action_name)
-        else:
-            raise TypeError(
-                f"@artifact(name={name!r}) actions[{action_name!r}] must be StateAction(...) or "
-                f"EventAction(...); got {spec.__class__.__name__}."
-            )
-    review_action_names = tuple(review_resolves_on)
-    if requires_review and not review_action_names:
-        raise ValueError(
-            f"@artifact(name={name!r}) requires_review=True requires at least one review_resolves_on action."
-        )
-    known_action_names = set(state_actions) | event_action_names
-    for action_name in review_action_names:
-        if not _ACTION_NAME_PATTERN.match(action_name):
-            raise ValueError(
-                f"@artifact(name={name!r}) review_resolves_on entry {action_name!r} must match "
-                f"{_ACTION_NAME_PATTERN.pattern}."
-            )
-        if action_name not in known_action_names:
-            raise ValueError(
-                f"@artifact(name={name!r}) review_resolves_on entry {action_name!r} must also be declared in actions."
-            )
+    state_actions, event_action_names, event_schemas, event_follow_up_actions = _split_actions(name, actions)
+    review_action_names = _validate_review_actions(
+        name,
+        requires_review,
+        review_resolves_on,
+        known_action_names=set(state_actions) | event_action_names,
+    )
 
     default_agents = _validate_default_agents(name, agent)
-    dependencies = {}
-    for field_name, names in (
-        ("required_tools", required_tools),
-        ("required_skills", required_skills),
-    ):
-        if isinstance(names, str) or not isinstance(names, Sequence):
-            raise TypeError(f"@artifact {field_name} must be a sequence of exact resource names")
-        if any(not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", name) for name in names):
-            raise ValueError(f"@artifact {field_name} contains an invalid resource name")
-        if len(names) != len(set(names)):
-            raise ValueError(f"@artifact {field_name} cannot contain duplicates")
-        dependencies[field_name] = tuple(names)
+    validated_required_tools = _validate_required_resource_names("required_tools", required_tools)
+    validated_required_skills = _validate_required_resource_names("required_skills", required_skills)
     normalized_progress_updates = normalize_progress_phrases(progress_updates, owner_label=f"@artifact(name={name!r})")
     validated_backend_actions = tuple(
         _validate_action_name(name, action, field_name="backend_actions") for action in backend_actions
@@ -449,20 +387,13 @@ def artifact(
     validated_derived_content_keys = _validate_policy_keys(
         name, derived_content_keys, field_name="derived_content_keys"
     )
-    if content_preparer is not None and not inspect.iscoroutinefunction(content_preparer):
-        raise TypeError("Artifact content_preparer must be an async function.")
-    if validated_derived_content_keys and (content_preparer is None or supports_streaming):
-        raise ValueError("Derived artifact content requires a content_preparer and supports_streaming=False.")
-    if validated_derived_content_keys & validated_managed_content_keys:
-        raise ValueError("Derived and immutable artifact content keys must be disjoint.")
-    if validated_derived_content_keys:
-        if content_schema is None:
-            raise ValueError("Derived artifact content requires a content_schema.")
-        if any(
-            key not in content_schema.model_fields or content_schema.model_fields[key].is_required()
-            for key in validated_derived_content_keys
-        ):
-            raise ValueError("Derived content fields must be declared in content_schema with defaults.")
+    _validate_derived_content(
+        validated_derived_content_keys,
+        managed_content_keys=validated_managed_content_keys,
+        content_preparer=content_preparer,
+        content_schema=content_schema,
+        supports_streaming=supports_streaming,
+    )
     validated_content_attributes = _validate_policy_keys(
         name,
         content_attributes,
@@ -483,101 +414,13 @@ def artifact(
         isinstance(source, str) and source for source in cache_ref_sources
     ):
         raise TypeError(f"@artifact(name={name!r}) cache_ref_sources must be a sequence of tool names.")
-    validated_tool_actions: dict[str, ArtifactToolActionConfig] = {}
-    managed_state_owners: dict[str, str] = {}
-    for action_name, tool_action in (tool_actions or {}).items():
-        validated_action_name = _validate_action_name(name, action_name, field_name="tool_actions")
-        if validated_action_name not in validated_backend_actions:
-            raise ValueError(
-                f"@artifact(name={name!r}) tool_actions[{action_name!r}] must also be declared in backend_actions."
-            )
-        if not isinstance(tool_action, ToolAction):
-            raise TypeError(
-                f"@artifact(name={name!r}) tool_actions[{action_name!r}] must be ToolAction(...); "
-                f"got {tool_action.__class__.__name__}."
-            )
-        if not tool_action.tool_names:
-            raise ValueError(f"@artifact(name={name!r}) tool_actions[{action_name!r}].tool_names cannot be empty.")
-        validated_tool_names: list[str] = []
-        for tool_name in tool_action.tool_names:
-            if (
-                not isinstance(tool_name, str)
-                or not _ACTION_NAME_PATTERN.match(tool_name)
-                or tool_name != tool_name.strip()
-            ):
-                raise ValueError(
-                    f"@artifact(name={name!r}) tool_actions[{action_name!r}] contains invalid tool name {tool_name!r}."
-                )
-            if tool_name in validated_tool_names:
-                raise ValueError(
-                    f"@artifact(name={name!r}) tool_actions[{action_name!r}] contains duplicate "
-                    f"tool name {tool_name!r}."
-                )
-            validated_tool_names.append(tool_name)
-        state_names = {
-            "completed_state": tool_action.completed_state,
-            "in_progress_state": tool_action.in_progress_state,
-            "discarded_state": tool_action.discarded_state,
-        }
-        for field_name, state_name in state_names.items():
-            if state_name is None and field_name == "discarded_state":
-                continue
-            _validate_action_name(
-                name,
-                state_name,
-                field_name=f"tool_actions[{action_name!r}].{field_name}",
-            )
-        if (
-            isinstance(tool_action.lease_timeout_seconds, bool)
-            or not isinstance(tool_action.lease_timeout_seconds, int)
-            or tool_action.lease_timeout_seconds <= 0
-        ):
-            raise ValueError(
-                f"@artifact(name={name!r}) "
-                f"tool_actions[{action_name!r}].lease_timeout_seconds must be a positive integer."
-            )
-        if tool_action.completed_state not in state_actions:
-            raise ValueError(
-                f"@artifact(name={name!r}) tool_actions[{action_name!r}].completed_state must also "
-                "be declared as a StateAction."
-            )
-        if tool_action.discarded_state is not None and tool_action.discarded_state not in state_actions:
-            raise ValueError(
-                f"@artifact(name={name!r}) tool_actions[{action_name!r}].discarded_state must also "
-                "be declared as a StateAction."
-            )
-        config = ArtifactToolActionConfig(
-            artifact_type=name,
-            action_name=action_name,
-            tool_names=tuple(validated_tool_names),
-            completed_state=tool_action.completed_state,
-            in_progress_state=tool_action.in_progress_state,
-            discarded_state=tool_action.discarded_state,
-            lease_timeout_seconds=tool_action.lease_timeout_seconds,
-        )
-        local_state_owners: dict[str, str] = {}
-        for field_name, state_key in config.managed_state_fields:
-            existing_field = local_state_owners.get(state_key)
-            if existing_field is not None:
-                raise ValueError(
-                    f"@artifact(name={name!r}) tool_actions[{action_name!r}] derives state key "
-                    f"{state_key!r} from both {existing_field} and {field_name}."
-                )
-            local_state_owners[state_key] = field_name
-        for state_key in config.managed_state_keys:
-            existing_owner = managed_state_owners.get(state_key)
-            if existing_owner is not None:
-                raise ValueError(
-                    f"@artifact(name={name!r}) tool actions {existing_owner!r} and "
-                    f"{action_name!r} both manage state key {state_key!r}."
-                )
-            managed_state_owners[state_key] = action_name
-        validated_tool_actions[action_name] = config
-    if validated_tool_actions and content_schema is None:
-        raise ValueError(
-            f"@artifact(name={name!r}) tool_actions requires a content_schema so reviewed "
-            "snapshots have an exact contract."
-        )
+    validated_tool_actions = _validate_tool_actions(
+        name,
+        tool_actions,
+        backend_actions=validated_backend_actions,
+        state_actions=state_actions,
+        content_schema=content_schema,
+    )
 
     def decorator(fn: Summarizer) -> Summarizer:
         existing = _SUMMARIZERS.get(name)
@@ -649,8 +492,8 @@ def artifact(
                 export_formats=validated_export_formats,
                 default_export_format=default_export_format,
                 new_agent_order=new_agent_order,
-                required_tools=dependencies["required_tools"],
-                required_skills=dependencies["required_skills"],
+                required_tools=validated_required_tools,
+                required_skills=validated_required_skills,
                 cache_ref_normalizer=cache_ref_normalizer,
                 cache_ref_sources=frozenset(cache_ref_sources),
                 content_attributes=validated_content_attributes,
@@ -661,8 +504,180 @@ def artifact(
     return decorator
 
 
+def _split_actions(
+    name: str, actions: dict[str, ActionSpec] | None
+) -> tuple[dict[str, str | None], set[str], dict[str, type[BaseModel]], set[str]]:
+    """Split the unified ``actions`` dict into its two trigger modes.
+
+    State actions become ``ArtifactDefault.actions`` (the DB-persisted flat dict the state-diff path reads); event
+    actions, their summary schemas and follow-up flags go to the in-memory registries.
+    """
+    state_actions: dict[str, str | None] = {}
+    event_action_names: set[str] = set()
+    event_schemas: dict[str, type[BaseModel]] = {}
+    event_follow_up_actions: set[str] = set()
+    for action_name, spec in (actions or {}).items():
+        if not isinstance(action_name, str) or not _ACTION_NAME_PATTERN.fullmatch(action_name):
+            raise ValueError(
+                f"@artifact(name={name!r}) actions[{action_name!r}] must match {_ACTION_NAME_PATTERN.pattern}."
+            )
+        if isinstance(spec, StateAction):
+            state_actions[action_name] = spec.timestamp_key
+        elif isinstance(spec, EventAction):
+            event_action_names.add(action_name)
+            if spec.summary_schema is not None:
+                event_schemas[action_name] = spec.summary_schema
+            if spec.triggers_follow_up:
+                event_follow_up_actions.add(action_name)
+        else:
+            raise TypeError(
+                f"@artifact(name={name!r}) actions[{action_name!r}] must be StateAction(...) or "
+                f"EventAction(...); got {spec.__class__.__name__}."
+            )
+    return state_actions, event_action_names, event_schemas, event_follow_up_actions
+
+
+def _validate_review_actions(
+    name: str, requires_review: bool, review_resolves_on: Sequence[str], *, known_action_names: set[str]
+) -> tuple[str, ...]:
+    review_action_names = tuple(review_resolves_on)
+    if requires_review and not review_action_names:
+        raise ValueError(
+            f"@artifact(name={name!r}) requires_review=True requires at least one review_resolves_on action."
+        )
+    for action_name in review_action_names:
+        _validate_action_name(name, action_name, field_name="review_resolves_on")
+        if action_name not in known_action_names:
+            raise ValueError(
+                f"@artifact(name={name!r}) review_resolves_on entry {action_name!r} must also be declared in actions."
+            )
+    return review_action_names
+
+
+def _validate_required_resource_names(field_name: str, names: Sequence[str]) -> tuple[str, ...]:
+    if isinstance(names, str) or not isinstance(names, Sequence):
+        raise TypeError(f"@artifact {field_name} must be a sequence of exact resource names")
+    if any(not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", name) for name in names):
+        raise ValueError(f"@artifact {field_name} contains an invalid resource name")
+    if len(names) != len(set(names)):
+        raise ValueError(f"@artifact {field_name} cannot contain duplicates")
+    return tuple(names)
+
+
+def _validate_derived_content(
+    derived_content_keys: frozenset[str],
+    *,
+    managed_content_keys: frozenset[str],
+    content_preparer: ArtifactContentPreparer | None,
+    content_schema: type[BaseModel] | None,
+    supports_streaming: bool,
+) -> None:
+    if content_preparer is not None and not inspect.iscoroutinefunction(content_preparer):
+        raise TypeError("Artifact content_preparer must be an async function.")
+    if not derived_content_keys:
+        return
+    if content_preparer is None or supports_streaming:
+        raise ValueError("Derived artifact content requires a content_preparer and supports_streaming=False.")
+    if derived_content_keys & managed_content_keys:
+        raise ValueError("Derived and immutable artifact content keys must be disjoint.")
+    if content_schema is None:
+        raise ValueError("Derived artifact content requires a content_schema.")
+    if any(
+        key not in content_schema.model_fields or content_schema.model_fields[key].is_required()
+        for key in derived_content_keys
+    ):
+        raise ValueError("Derived content fields must be declared in content_schema with defaults.")
+
+
+def _validate_tool_actions(
+    name: str,
+    tool_actions: dict[str, ToolAction] | None,
+    *,
+    backend_actions: tuple[str, ...],
+    state_actions: dict[str, str | None],
+    content_schema: type[BaseModel] | None,
+) -> dict[str, ArtifactToolActionConfig]:
+    """Build each declared ``ToolAction`` into its artifact-qualified config; managed state keys never overlap."""
+    validated_tool_actions: dict[str, ArtifactToolActionConfig] = {}
+    managed_state_owners: dict[str, str] = {}
+    for action_name, tool_action in (tool_actions or {}).items():
+        _validate_action_name(name, action_name, field_name="tool_actions")
+        if action_name not in backend_actions:
+            raise ValueError(
+                f"@artifact(name={name!r}) tool_actions[{action_name!r}] must also be declared in backend_actions."
+            )
+        if not isinstance(tool_action, ToolAction):
+            raise TypeError(
+                f"@artifact(name={name!r}) tool_actions[{action_name!r}] must be ToolAction(...); "
+                f"got {tool_action.__class__.__name__}."
+            )
+        if not tool_action.tool_names:
+            raise ValueError(f"@artifact(name={name!r}) tool_actions[{action_name!r}].tool_names cannot be empty.")
+        for tool_name in tool_action.tool_names:
+            if not isinstance(tool_name, str) or not _ACTION_NAME_PATTERN.fullmatch(tool_name):
+                raise ValueError(
+                    f"@artifact(name={name!r}) tool_actions[{action_name!r}] contains invalid tool name {tool_name!r}."
+                )
+        if len(set(tool_action.tool_names)) != len(tool_action.tool_names):
+            raise ValueError(f"@artifact(name={name!r}) tool_actions[{action_name!r}] contains duplicate tool names.")
+        for field_name in ("completed_state", "in_progress_state", "discarded_state"):
+            state_name = getattr(tool_action, field_name)
+            if state_name is None and field_name == "discarded_state":
+                continue
+            _validate_action_name(name, state_name, field_name=f"tool_actions[{action_name!r}].{field_name}")
+        if (
+            isinstance(tool_action.lease_timeout_seconds, bool)
+            or not isinstance(tool_action.lease_timeout_seconds, int)
+            or tool_action.lease_timeout_seconds <= 0
+        ):
+            raise ValueError(
+                f"@artifact(name={name!r}) "
+                f"tool_actions[{action_name!r}].lease_timeout_seconds must be a positive integer."
+            )
+        for field_name in ("completed_state", "discarded_state"):
+            state_name = getattr(tool_action, field_name)
+            if state_name is not None and state_name not in state_actions:
+                raise ValueError(
+                    f"@artifact(name={name!r}) tool_actions[{action_name!r}].{field_name} must also "
+                    "be declared as a StateAction."
+                )
+        config = ArtifactToolActionConfig(
+            artifact_type=name,
+            action_name=action_name,
+            tool_names=tuple(tool_action.tool_names),
+            completed_state=tool_action.completed_state,
+            in_progress_state=tool_action.in_progress_state,
+            discarded_state=tool_action.discarded_state,
+            lease_timeout_seconds=tool_action.lease_timeout_seconds,
+        )
+        local_state_owners: dict[str, str] = {}
+        for field_name, state_key in config.managed_state_fields:
+            existing_field = local_state_owners.get(state_key)
+            if existing_field is not None:
+                raise ValueError(
+                    f"@artifact(name={name!r}) tool_actions[{action_name!r}] derives state key "
+                    f"{state_key!r} from both {existing_field} and {field_name}."
+                )
+            local_state_owners[state_key] = field_name
+        for state_key in config.managed_state_keys:
+            existing_owner = managed_state_owners.get(state_key)
+            if existing_owner is not None:
+                raise ValueError(
+                    f"@artifact(name={name!r}) tool actions {existing_owner!r} and "
+                    f"{action_name!r} both manage state key {state_key!r}."
+                )
+            managed_state_owners[state_key] = action_name
+        validated_tool_actions[action_name] = config
+    if validated_tool_actions and content_schema is None:
+        raise ValueError(
+            f"@artifact(name={name!r}) tool_actions requires a content_schema so reviewed "
+            "snapshots have an exact contract."
+        )
+    return validated_tool_actions
+
+
 def _validate_action_name(name: str, action_name: str, *, field_name: str) -> str:
-    if not isinstance(action_name, str) or not _ACTION_NAME_PATTERN.match(action_name):
+    if not isinstance(action_name, str) or not _ACTION_NAME_PATTERN.fullmatch(action_name):
         raise ValueError(
             f"@artifact(name={name!r}) {field_name} entry {action_name!r} must match {_ACTION_NAME_PATTERN.pattern}."
         )
@@ -716,13 +731,12 @@ def _validate_export_formats(
     formats: Sequence[ArtifactExportFormat],
     default_format: ArtifactExportFormat | None,
 ) -> frozenset[ArtifactExportFormat]:
-    supported = {"csv", "docx", "html", "mp3", "pdf", "xlsx"}
     if isinstance(formats, str):
         raise TypeError(f"@artifact(name={name!r}) export_formats must be a sequence of formats.")
     values = tuple(formats)
     if len(values) != len(set(values)):
         raise ValueError(f"@artifact(name={name!r}) export_formats cannot contain duplicates.")
-    invalid = sorted(format for format in values if format not in supported)
+    invalid = sorted(format for format in values if format not in _EXPORT_FORMAT_VALUES)
     if invalid:
         raise ValueError(f"@artifact(name={name!r}) export_formats contains unsupported formats: {invalid}.")
     if default_format is not None and default_format not in values:

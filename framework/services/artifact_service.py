@@ -21,7 +21,7 @@ from framework.artifacts.assets import validate_a2mdx_assets
 from framework.artifacts.catalog import get_artifact_labels
 from framework.artifacts.child_drafts import ArtifactAuthoringScope, current_artifact_authoring_scope
 from framework.artifacts.context_writer import (
-    _artifact_id_hint,
+    artifact_id_hint,
     build_artifact_action_event_payload,
     build_artifact_summary_event_payload,
 )
@@ -377,7 +377,7 @@ def _build_artifact_summary_events_from_spec(
     if not summary_dict:
         return []
 
-    summary = f"{_artifact_id_hint(artifact.id)}\n{_serialize_replay_summary(summary_dict)}"
+    summary = f"{artifact_id_hint(artifact.id)}\n{_serialize_replay_summary(summary_dict)}"
     return [
         build_artifact_summary_event_payload(
             artifact_id=artifact.id,

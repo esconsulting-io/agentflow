@@ -12,9 +12,12 @@ from framework.artifacts.chart_specs import validate_structured_chart_spec
 # Versioned with browser renderers so corrected drawings replace older captures.
 HTML_CHART_RENDERER_VERSION = 5
 MAX_CANVAS_CHARTS = 8
+MAX_NATIVE_CHART_CATEGORIES = 2000
+MAX_NATIVE_CHART_SERIES = 8
 MAX_RENDERED_HTML_BYTES = 4 * 1024 * 1024
 
-HTML_CHART_GUIDANCE = """For numeric charts, use native charts rather than drawing axes, labels or marks yourself.
+HTML_CHART_GUIDANCE = (
+    """For numeric charts, use native charts rather than drawing axes, labels or marks yourself.
 Place an empty figure anywhere in your HTML layout. Its data-chart attribute contains a report chart JSON spec:
 <figure data-chart='{"type":"bar","title":"Revenue (USD)","categories":["Q1","Q2"],
 "series":[{"name":"Revenue","data":[100000,150000]}]}'></figure>
@@ -36,10 +39,15 @@ Use value_format="percent" for fraction values (0.6 displays as 60%).
 Use an optional chart title for its heading; do not add a second heading to that chart card.
 Captions and notes may add distinct context. No Apex options or scripts.
 Keep each figure empty; the app renders native charts and includes their images in downloaded HTML.
-At most 8 charts, with at most 2000 categories or rows and 8 series per chart. Aggregate larger datasets first.
-Layout, typography, illustrations and surrounding HTML/CSS remain flexible within the sandbox.
+"""
+    + (
+        f"At most {MAX_CANVAS_CHARTS} charts, with at most {MAX_NATIVE_CHART_CATEGORIES} categories or rows and "
+        f"{MAX_NATIVE_CHART_SERIES} series per chart. Aggregate larger datasets first.\n"
+    )
+    + """Layout, typography, illustrations and surrounding HTML/CSS remain flexible within the sandbox.
 To edit a chart, update its data-chart JSON with the existing artifact edit tools; preserve the artifact ID.
 """
+)
 
 
 def html_chart_source_hash(html: str) -> str:
@@ -104,10 +112,10 @@ def validate_native_chart_spec(spec: Any) -> None:
         raise ValueError("Native chart categories must be a non-empty string array")
     if not isinstance(series, list) or not series:
         raise ValueError("Native chart series must be a non-empty array")
-    if len(categories) > 2000:
-        raise ValueError("Native charts support at most 2000 categories")
-    if len(series) > 8:
-        raise ValueError("Native charts support at most 8 series")
+    if len(categories) > MAX_NATIVE_CHART_CATEGORIES:
+        raise ValueError(f"Native charts support at most {MAX_NATIVE_CHART_CATEGORIES} categories")
+    if len(series) > MAX_NATIVE_CHART_SERIES:
+        raise ValueError(f"Native charts support at most {MAX_NATIVE_CHART_SERIES} series")
     for item in series:
         if not isinstance(item, dict) or not isinstance(item.get("name"), str):
             raise ValueError("Native chart series require a name and data array")

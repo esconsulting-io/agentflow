@@ -13,7 +13,6 @@ from framework.artifacts.specs import (
     get_event_actions,
 )
 
-ArtifactActionRoute = Literal["state", "event", "backend"]
 BackendActionMode = Literal["append", "replace"]
 BackendRouteMetadata = dict[str, dict[str, Any]]
 ARTIFACT_REVIEW_APPROVAL_SOURCE = "artifact_review"
@@ -116,7 +115,6 @@ def backend_action_route_metadata_for(name: str) -> BackendRouteMetadata:
 
 __all__ = [
     "ARTIFACT_REVIEW_APPROVAL_SOURCE",
-    "ArtifactActionRoute",
     "ArtifactActionSurface",
     "BackendActionMode",
     "BackendRouteMetadata",

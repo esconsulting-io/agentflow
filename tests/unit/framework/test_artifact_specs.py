@@ -237,7 +237,6 @@ def test_custom_instance_title_is_in_the_live_artifact_preview():
 
 
 def test_artifact_result_delta_payload_logs_preview_validation_errors(monkeypatch):
-    import framework.artifacts.preview as preview_module
     import framework.artifacts.progress as progress_module
 
     warnings = []
@@ -248,7 +247,7 @@ def test_artifact_result_delta_payload_logs_preview_validation_errors(monkeypatc
     def _capture_warning(message, *, event=None, data=None):
         warnings.append({"message": message, "event": event, "data": data})
 
-    monkeypatch.setattr(preview_module, "compute_artifact_preview", _raise_preview_error)
+    monkeypatch.setattr(progress_module, "compute_artifact_preview", _raise_preview_error)
     monkeypatch.setattr(progress_module.logger, "warning", _capture_warning)
 
     payload = artifact_result_delta_payload(

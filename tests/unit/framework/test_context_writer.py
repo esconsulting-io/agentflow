@@ -1,7 +1,7 @@
 """Unit tests for ``framework.artifacts.context_writer``.
 
 Covers:
-* ``_artifact_id_hint`` — the single-line handle + reuse pointer inlined above
+* ``artifact_id_hint`` — the single-line handle + reuse pointer inlined above
   each replayed artifact summary; the artifact/cached-result prompt blocks own
   the export and fetch tool contracts.
 * ``unique_suffix`` — multi-event artifacts (e.g. a tasks table where the
@@ -54,11 +54,11 @@ def recorder(monkeypatch: pytest.MonkeyPatch) -> _RecordingDatabase:
     return database
 
 
-# ----- _artifact_id_hint -----------------------------------------------------
+# ----- artifact_id_hint -----------------------------------------------------
 
 
-def test_artifact_id_hint_is_handle_plus_reuse_pointer_only():
-    hint = context_writer._artifact_id_hint("art_report_42")
+def testartifact_id_hint_is_handle_plus_reuse_pointer_only():
+    hint = context_writer.artifact_id_hint("art_report_42")
 
     assert "artifact_id=art_report_42" in hint
     assert "reuse this id" in hint

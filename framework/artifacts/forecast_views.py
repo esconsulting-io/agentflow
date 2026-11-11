@@ -112,7 +112,6 @@ def forecast_view_issue(levels: list[int], spec: dict[str, Any], *, grouped: boo
 
 __all__ = [
     "ACTUAL_COLUMN",
-    "CACHE_ID_TOKEN",
     "DATE_COLUMN",
     "FORECAST_COLUMN",
     "GROUP_COLUMN",

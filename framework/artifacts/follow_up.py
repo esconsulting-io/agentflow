@@ -12,6 +12,7 @@ import hashlib
 import json
 from typing import Any
 
+from framework.artifacts.context_writer import ARTIFACT_ACTION_PART_ID_PREFIX
 from framework.batch.job_store import JobMetadata, create_job
 from framework.budget.context import BudgetContext
 from framework.database.connection import get_current_tenant
@@ -23,7 +24,7 @@ from framework.knowledge.scope_policy import KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY, K
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import error_payload_from_exception, redact_text, redact_value
 from framework.services.goal_background_run_guard import GoalBackgroundRunInFlightError
-from framework.services.goal_follow_up_context import GoalFollowUpContext, load_goal_follow_up_context
+from framework.services.goal_follow_up_context import load_goal_follow_up_context
 from framework.services.goal_progress_follow_up import record_goal_progress_busy_failure, run_goal_progress_follow_up
 from framework.services.goal_service import GoalService
 from framework.services.goal_turn_contract import enforce_goal_turn_contract
@@ -60,16 +61,20 @@ def artifact_action_follow_up_part_id(*, artifact_id: str, action_name: str, eve
     return f"msg_art_{artifact_id}_{action_name}_{event_id}"
 
 
+def _artifact_action_event_digest(*, artifact_id: str, action_name: str, event_id: str) -> str:
+    return hashlib.sha256(f"{artifact_id}|{action_name}|{event_id}".encode()).hexdigest()[:32]
+
+
 def artifact_action_follow_up_call_id(*, artifact_id: str, action_name: str, event_id: str) -> str:
     """Deterministic root call id for one artifact action follow-up run."""
-    digest = hashlib.sha256(f"{artifact_id}|{action_name}|{event_id}".encode()).hexdigest()
-    return f"artifact_follow_up_{digest[:32]}"
+    digest = _artifact_action_event_digest(artifact_id=artifact_id, action_name=action_name, event_id=event_id)
+    return f"artifact_follow_up_{digest}"
 
 
 def artifact_action_follow_up_job_id(*, artifact_id: str, action_name: str, event_id: str) -> str:
     """Deterministic batch job id for one artifact action follow-up."""
-    digest = hashlib.sha256(f"{artifact_id}|{action_name}|{event_id}".encode()).hexdigest()
-    return f"artifact_goal_follow_up_{digest[:32]}"
+    digest = _artifact_action_event_digest(artifact_id=artifact_id, action_name=action_name, event_id=event_id)
+    return f"artifact_goal_follow_up_{digest}"
 
 
 def goal_progress_after_artifact_action_job_id(*, conversation_id: str, artifact_action_part_id: str) -> str:
@@ -84,16 +89,41 @@ def artifact_action_follow_up_display(*, label: str, action_name: str) -> str:
     return f"{label}: {action_label}"
 
 
-async def _create_artifact_goal_job(*, job_id: str, user_id: str, metadata: JobMetadata) -> None:
+async def _enqueue_artifact_goal_job(
+    *,
+    operation: str,
+    job_id: str,
+    user_id: str,
+    config: dict[str, Any],
+    knowledge_base_scope: KnowledgeBaseScopeProjection | None,
+    model_policy_overlay: RuntimeModelPolicyOverlay | None,
+    runtime_scope_snapshot: RuntimeScopeSnapshot | None,
+    budget_context: BudgetContext,
+) -> str:
+    tenant_id = get_current_tenant()
+    if not tenant_id:
+        raise ValueError(f"{operation} job requires tenant context")
+    if knowledge_base_scope is not None:
+        config = {**config, KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY: knowledge_base_scope.to_payload()}
+    metadata = JobMetadata(
+        operation=operation,
+        tenant_id=tenant_id,
+        config=config,
+        budget_context=budget_context.model_dump(mode="json", by_alias=True),
+        model_policy_overlay=model_policy_overlay,
+        runtime_scope_snapshot=runtime_scope_snapshot,
+    )
     try:
         await create_job(job_id, user_id, [], metadata)
     except Exception as exc:
         logger.error(
             f"Failed to enqueue artifact goal batch job {job_id}: {redact_text(str(exc))}",
             exc_info=True,
-            data={"job_id": job_id, "operation": metadata.operation},
+            event="artifact.follow_up.enqueue_failed",
+            data={"job_id": job_id, "operation": operation},
         )
         raise
+    return job_id
 
 
 async def enqueue_artifact_action_follow_up_job(
@@ -114,40 +144,26 @@ async def enqueue_artifact_action_follow_up_job(
     budget_context: BudgetContext,
 ) -> str:
     """Durably enqueue the long-running root-agent follow-up for an artifact action."""
-    tenant_id = get_current_tenant()
-    if not tenant_id:
-        raise ValueError("Artifact action follow-up job requires tenant context")
-    job_id = artifact_action_follow_up_job_id(
-        artifact_id=artifact_id,
-        action_name=action_name,
-        event_id=event_id,
-    )
-    config: dict[str, Any] = {
-        "conversation_id": conversation_id,
-        "artifact_id": artifact_id,
-        "artifact_type": artifact_type,
-        "label": label,
-        "action_name": action_name,
-        "event_id": event_id,
-        ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY: artifact_action_part_id,
-        "summary": summary,
-        "seed_part_id": seed_part_id,
-    }
-    if knowledge_base_scope is not None:
-        config[KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY] = knowledge_base_scope.to_payload()
-    await _create_artifact_goal_job(
-        job_id=job_id,
+    return await _enqueue_artifact_goal_job(
+        operation=ARTIFACT_ACTION_FOLLOW_UP_OPERATION,
+        job_id=artifact_action_follow_up_job_id(artifact_id=artifact_id, action_name=action_name, event_id=event_id),
         user_id=user_id,
-        metadata=JobMetadata(
-            operation=ARTIFACT_ACTION_FOLLOW_UP_OPERATION,
-            tenant_id=tenant_id,
-            config=config,
-            budget_context=budget_context.model_dump(mode="json", by_alias=True),
-            model_policy_overlay=model_policy_overlay,
-            runtime_scope_snapshot=runtime_scope_snapshot,
-        ),
+        config={
+            "conversation_id": conversation_id,
+            "artifact_id": artifact_id,
+            "artifact_type": artifact_type,
+            "label": label,
+            "action_name": action_name,
+            "event_id": event_id,
+            ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY: artifact_action_part_id,
+            "summary": summary,
+            "seed_part_id": seed_part_id,
+        },
+        knowledge_base_scope=knowledge_base_scope,
+        model_policy_overlay=model_policy_overlay,
+        runtime_scope_snapshot=runtime_scope_snapshot,
+        budget_context=budget_context,
     )
-    return job_id
 
 
 async def enqueue_goal_progress_after_artifact_action_job(
@@ -161,32 +177,18 @@ async def enqueue_goal_progress_after_artifact_action_job(
     budget_context: BudgetContext,
 ) -> str:
     """Durably enqueue goal progress after a persisted artifact action."""
-    tenant_id = get_current_tenant()
-    if not tenant_id:
-        raise ValueError("Artifact goal progress job requires tenant context")
-    job_id = goal_progress_after_artifact_action_job_id(
-        conversation_id=conversation_id,
-        artifact_action_part_id=artifact_action_part_id,
-    )
-    config: dict[str, Any] = {
-        "conversation_id": conversation_id,
-        ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY: artifact_action_part_id,
-    }
-    if knowledge_base_scope is not None:
-        config[KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY] = knowledge_base_scope.to_payload()
-    await _create_artifact_goal_job(
-        job_id=job_id,
-        user_id=user_id,
-        metadata=JobMetadata(
-            operation=GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION,
-            tenant_id=tenant_id,
-            config=config,
-            budget_context=budget_context.model_dump(mode="json", by_alias=True),
-            model_policy_overlay=model_policy_overlay,
-            runtime_scope_snapshot=runtime_scope_snapshot,
+    return await _enqueue_artifact_goal_job(
+        operation=GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION,
+        job_id=goal_progress_after_artifact_action_job_id(
+            conversation_id=conversation_id, artifact_action_part_id=artifact_action_part_id
         ),
+        user_id=user_id,
+        config={"conversation_id": conversation_id, ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY: artifact_action_part_id},
+        knowledge_base_scope=knowledge_base_scope,
+        model_policy_overlay=model_policy_overlay,
+        runtime_scope_snapshot=runtime_scope_snapshot,
+        budget_context=budget_context,
     )
-    return job_id
 
 
 def build_artifact_action_follow_up_prompt(
@@ -248,7 +250,7 @@ async def trigger_artifact_action_follow_up(
         artifact_action_part_id=artifact_action_part_id,
         summary=summary,
     )
-    goal_context = await _goal_follow_up_context(conversation_id)
+    goal_context = await load_goal_follow_up_context(conversation_id=conversation_id)
     if goal_context is not None:
         request_context = goal_context.request_context
         if request_context.knowledge_base_scope is None:
@@ -300,6 +302,7 @@ async def trigger_artifact_action_follow_up(
             )
         logger.error(
             "Artifact action follow-up run failed",
+            event="artifact.follow_up.run_failed",
             data={
                 "conversation_id": conversation_id,
                 "artifact_id": artifact_id,
@@ -385,10 +388,6 @@ async def record_artifact_goal_progress_busy_failure(
     )
 
 
-async def _goal_follow_up_context(conversation_id: str) -> GoalFollowUpContext | None:
-    return await load_goal_follow_up_context(conversation_id=conversation_id)
-
-
 def _artifact_action_matches_waiting_goal(snapshot: GoalSnapshot, artifact_action_part_id: str) -> bool:
     waiting_on_artifact = snapshot.goal.extra_metadata.get("waiting_on_artifact")
     if not isinstance(waiting_on_artifact, dict):
@@ -396,7 +395,7 @@ def _artifact_action_matches_waiting_goal(snapshot: GoalSnapshot, artifact_actio
     artifact_id = waiting_on_artifact.get("artifact_id")
     if not isinstance(artifact_id, str) or not artifact_id:
         return False
-    return artifact_action_part_id.startswith(f"ctx_action_{artifact_id}_")
+    return artifact_action_part_id.startswith(f"{ARTIFACT_ACTION_PART_ID_PREFIX}{artifact_id}_")
 
 
 async def _review_goal_after_artifact_follow_up(

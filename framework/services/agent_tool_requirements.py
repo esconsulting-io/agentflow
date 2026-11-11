@@ -171,13 +171,10 @@ async def get_agent_tool_requirements(
     """Read explicit owners, including inactive ones; tenant scans target active agents."""
     if agent_ids is not None and not agent_ids:
         return {}
-    from framework.artifacts.catalog import NON_LLM_AUTHORED_ARTIFACT_TYPES
     from framework.artifacts.defaults import get_artifact_defaults
     from framework.services.resource_dependencies import dependency_rows
 
-    non_authored = NON_LLM_AUTHORED_ARTIFACT_TYPES | {
-        spec.name for spec in get_artifact_defaults() if not spec.llm_authored
-    }
+    non_authored = {spec.name for spec in get_artifact_defaults() if not spec.llm_authored}
     rows = await session.execute(
         text("""
             WITH RECURSIVE targets AS (

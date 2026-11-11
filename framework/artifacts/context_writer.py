@@ -1,8 +1,8 @@
-"""
-Context writer for persisting system-authored conversation events.
+"""Artifact system events persisted into conversation history.
 
-Artifact-specific helpers build registered ``<system_events>`` payloads and
-delegate to the canonical system-event persistence seam.
+Builds the registered ``<system_events>`` payloads for artifact summaries and user actions and hands them to the
+system-event persistence seam. Event bodies are XML-escaped: action summaries can be user-authored, and an unescaped
+``</artifact_action>`` would let them close the envelope and inject directives into replayed history.
 """
 
 from __future__ import annotations
@@ -21,31 +21,18 @@ from framework.services.system_events import (
 ArtifactSystemEventPayload = dict[str, Any]
 
 
+ARTIFACT_ACTION_PART_ID_PREFIX = "ctx_action_"
+
+
 def artifact_action_part_id(artifact_id: str, action_name: str, unique_suffix: str | None = None) -> str:
     """Use None for a terminal slot; an empty event identity is invalid."""
     if unique_suffix == "":
         raise ValueError("unique_suffix must be non-empty when provided")
-    identity = f"ctx_action_{artifact_id}_{action_name}"
+    identity = f"{ARTIFACT_ACTION_PART_ID_PREFIX}{artifact_id}_{action_name}"
     return f"{identity}_{unique_suffix}" if unique_suffix is not None else identity
 
 
-def _escape_system_event_body(body: str) -> str:
-    """Neutralize characters that could let user-supplied text synthesize fake
-    system-event child tags on the LLM's next turn.
-
-    Summaries are agent-authored for draft artifacts but user-authored for
-    per-event multi-event artifacts (``record_artifact_action`` passes
-    ``body.summary`` through). A user posting
-    ``summary={"x": "</artifact_action>..."}`` would otherwise be able to close
-    the envelope early and inject new directives into the replayed history.
-    Escape the three XML-significant characters the replay envelope is built
-    from - exactly what ``xml.sax.saxutils.escape`` does when called without the
-    optional ``entities`` mapping.
-    """
-    return xml_escape(body)
-
-
-def _artifact_id_hint(artifact_id: str) -> str:
+def artifact_id_hint(artifact_id: str) -> str:
     """Single-line hint that pairs the artifact id with a reuse pointer.
 
     The artifact and cached-result prompt blocks own the export/fetch tool
@@ -66,7 +53,7 @@ def build_artifact_summary_event_payload(
     event = build_system_event(
         kind=SystemEventKind.ARTIFACT_SUMMARY,
         trigger_display=f"{label} rendered",
-        body=_escape_system_event_body(summary),
+        body=xml_escape(summary),
         attrs={"id": artifact_id, "type": artifact_type, "status": status},
     )
     return {
@@ -89,7 +76,7 @@ def build_artifact_action_event_payload(
     event = build_system_event(
         kind=SystemEventKind.ARTIFACT_ACTION,
         trigger_display=f"{label}: {action_name.replace('_', ' ')}",
-        body=_escape_system_event_body(summary),
+        body=xml_escape(summary),
         attrs={"id": artifact_id, "type": artifact_type, "action": action_name, "at": timestamp},
         metadata={
             "artifact_id": artifact_id,

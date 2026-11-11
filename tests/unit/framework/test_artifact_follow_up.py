@@ -256,7 +256,7 @@ async def test_trigger_artifact_action_follow_up_delegates_to_shared_runner():
             ),
         ) as runner_mock,
         patch(
-            "framework.artifacts.follow_up._goal_follow_up_context",
+            "framework.artifacts.follow_up.load_goal_follow_up_context",
             new=AsyncMock(return_value=_follow_up_context(snapshot)),
         ),
         patch(
@@ -319,7 +319,7 @@ async def test_artifact_action_follow_up_without_goal_runs_as_direct_agent():
                 return_value=AgentFollowUpResult(seed_part_id="msg_seed", skipped=False, root_call_id="root_1")
             ),
         ) as runner_mock,
-        patch("framework.artifacts.follow_up._goal_follow_up_context", new=AsyncMock(return_value=None)),
+        patch("framework.artifacts.follow_up.load_goal_follow_up_context", new=AsyncMock(return_value=None)),
     ):
         await trigger_artifact_action_follow_up(
             conversation_id="conv_123",
@@ -357,7 +357,7 @@ async def test_trigger_artifact_action_follow_up_checkpoints_active_goal():
             ),
         ),
         patch(
-            "framework.artifacts.follow_up._goal_follow_up_context",
+            "framework.artifacts.follow_up.load_goal_follow_up_context",
             new=AsyncMock(return_value=_follow_up_context(snapshot)),
         ),
         patch(
@@ -403,7 +403,7 @@ async def test_trigger_artifact_action_follow_up_propagates_run_failure():
             new=AsyncMock(return_value=AgentFollowUpResult(seed_part_id=seed_part_id, skipped=False, error=error)),
         ),
         patch(
-            "framework.artifacts.follow_up._goal_follow_up_context",
+            "framework.artifacts.follow_up.load_goal_follow_up_context",
             new=AsyncMock(return_value=None),
         ),
     ):
@@ -436,7 +436,7 @@ async def test_trigger_artifact_action_follow_up_blocks_active_goal_on_run_failu
             new=AsyncMock(return_value=AgentFollowUpResult(seed_part_id=seed_part_id, skipped=False, error=error)),
         ),
         patch(
-            "framework.artifacts.follow_up._goal_follow_up_context",
+            "framework.artifacts.follow_up.load_goal_follow_up_context",
             new=AsyncMock(return_value=_follow_up_context(snapshot)),
         ),
         patch(
@@ -477,7 +477,7 @@ async def test_trigger_artifact_action_follow_up_raises_when_failure_checkpoint_
             new=AsyncMock(return_value=AgentFollowUpResult(seed_part_id=seed_part_id, skipped=False, error=error)),
         ),
         patch(
-            "framework.artifacts.follow_up._goal_follow_up_context",
+            "framework.artifacts.follow_up.load_goal_follow_up_context",
             new=AsyncMock(return_value=_follow_up_context(snapshot)),
         ),
         patch(

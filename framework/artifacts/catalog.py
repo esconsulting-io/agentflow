@@ -1,9 +1,7 @@
-"""
-Artifact catalog — DB-backed.
+"""Tenant artifact-type catalog reads.
 
-Artifact metadata lives in the ``artifacts`` table; the per-conversation
-runtime instances live in ``artifact_instances``. Each artifact carries a
-``summarizer_name`` referencing a function in
+Artifact-type metadata lives in the ``artifacts`` table (per-conversation instances live in
+``artifact_instances``). Each type's ``summarizer_name`` names a function registered in
 ``framework.artifacts.summarizers``.
 """
 
@@ -23,17 +21,6 @@ from framework.services.catalog_scope_policy import can_read_catalog_owner
 from framework.utils.db_session import session_scope
 
 logger = get_logger()
-
-NON_LLM_AUTHORED_ARTIFACT_TYPES = frozenset(
-    {
-        "automation",
-        "draft_plan",
-        "model_council",
-        "model_election",
-        "podcast_episode",
-        "python_execution_result",
-    }
-)
 
 
 @dataclass(slots=True, frozen=True)
@@ -79,7 +66,7 @@ def _row_to_artifact(row, *, owner_scope: ScopeRef | None) -> Artifact:
     if (
         is_generated_custom_artifact_type(values["name"])
         and body
-        and values.get("mdx_source") is not None
+        and values["mdx_source"] is not None
         and CUSTOM_ARTIFACT_TITLE_GUIDANCE not in body
     ):
         body = f"{body}\n\n{CUSTOM_ARTIFACT_TITLE_GUIDANCE}"
@@ -98,12 +85,12 @@ def _row_to_artifact(row, *, owner_scope: ScopeRef | None) -> Artifact:
         supports_streaming=values["supports_streaming"],
         display_mode=values["display_mode"],
         summarizer_name=values["summarizer_name"],
-        render_spec=dict(values["render_spec"]) if values.get("render_spec") is not None else None,
-        example_content=dict(values["example_content"]) if values.get("example_content") is not None else None,
-        mdx_source=values.get("mdx_source"),
-        example_data=dict(values["example_data"]) if values.get("example_data") is not None else None,
+        render_spec=dict(values["render_spec"]) if values["render_spec"] is not None else None,
+        example_content=dict(values["example_content"]) if values["example_content"] is not None else None,
+        mdx_source=values["mdx_source"],
+        example_data=dict(values["example_data"]) if values["example_data"] is not None else None,
         available=values["available"],
-        is_active=values.get("is_active", True),
+        is_active=values["is_active"],
         created_by_user_id=values["created_by_user_id"],
         created_at=values["created_at"],
         updated_at=values["updated_at"],
@@ -111,14 +98,42 @@ def _row_to_artifact(row, *, owner_scope: ScopeRef | None) -> Artifact:
     )
 
 
-_SELECT = (
-    "SELECT id, name, description, label, icon, body, default_status, "
-    "in_progress_status, actions, requires_review, review_resolves_on, "
-    "supports_streaming, display_mode, summarizer_name, render_spec, example_content, mdx_source, example_data, "
-    "available, is_active, "
-    "created_by_user_id, created_at, updated_at, owner_scope "
-    "FROM artifacts"
+_COLUMNS = (
+    "id",
+    "name",
+    "description",
+    "label",
+    "icon",
+    "body",
+    "default_status",
+    "in_progress_status",
+    "actions",
+    "requires_review",
+    "review_resolves_on",
+    "supports_streaming",
+    "display_mode",
+    "summarizer_name",
+    "render_spec",
+    "example_content",
+    "mdx_source",
+    "example_data",
+    "available",
+    "is_active",
+    "created_by_user_id",
+    "created_at",
+    "updated_at",
+    "owner_scope",
 )
+
+
+def _projection(*, prefix: str = "", include_body: bool = True) -> str:
+    """Catalog column list; ``include_body=False`` selects an empty teaching body."""
+    return ", ".join(
+        "'' AS body" if column == "body" and not include_body else f"{prefix}{column}" for column in _COLUMNS
+    )
+
+
+_SELECT = f"SELECT {_projection()} FROM artifacts"
 
 
 async def list_artifacts(
@@ -153,13 +168,7 @@ async def list_artifacts(
             availability_filter = "" if include_unavailable else "AND a.available = true"
             name_filter = "" if names is None else "AND a.name = ANY(CAST(:names AS text[]))"
             sql = (
-                "SELECT a.id, a.name, a.description, a.label, a.icon, "
-                + ("a.body, " if include_body else "'' AS body, ")
-                + "a.default_status, a.in_progress_status, a.actions, a.requires_review, "
-                "a.review_resolves_on, a.supports_streaming, a.display_mode, a.summarizer_name, "
-                "a.render_spec, a.example_content, a.mdx_source, a.example_data, "
-                "a.available, a.is_active, "
-                "a.created_by_user_id, a.created_at, a.updated_at, a.owner_scope "
+                f"SELECT {_projection(prefix='a.', include_body=include_body)} "
                 "FROM artifacts a "
                 "JOIN agent_artifacts j ON a.id = j.artifact_id "
                 "WHERE j.agent_id = :agent_id AND j.is_active = true AND a.is_active = true "
@@ -171,9 +180,12 @@ async def list_artifacts(
             availability_filter = "" if include_unavailable else "AND available = true"
             active_filter = "true" if include_archived else "is_active = true"
             name_filter = "" if names is None else "AND name = ANY(CAST(:names AS text[]))"
-            projection = _SELECT if include_body else _SELECT.replace("icon, body,", "icon, '' AS body,")
             result = await scoped_session.execute(
-                sa_text(f"{projection} WHERE {active_filter} {availability_filter} {name_filter} ORDER BY name"), params
+                sa_text(
+                    f"SELECT {_projection(include_body=include_body)} FROM artifacts "
+                    f"WHERE {active_filter} {availability_filter} {name_filter} ORDER BY name"
+                ),
+                params,
             )
         rows = result.all()
         owners = await catalog_owners(scoped_session, "artifact_type", [str(row._mapping["id"]) for row in rows])
@@ -196,7 +208,7 @@ async def get_artifact_labels(db, names: list[str]) -> dict[str, str]:
     """
     if not names:
         return {}
-    async with db.async_session_factory() as session:
+    async with session_scope(db, None) as session:
         result = await session.execute(
             sa_text("""
                 SELECT DISTINCT ON (name) id::text AS id, name, label
@@ -223,7 +235,7 @@ async def get_artifact(
     include_archived: bool = False,
 ) -> Artifact | None:
     """Look up an artifact by id (UUID) or name, optionally including archives."""
-    async with db.async_session_factory() as session:
+    async with session_scope(db, None) as session:
         availability_filter = "" if include_unavailable else "AND available = true"
         active_filter = "true" if include_archived else "is_active = true"
         row = await session.execute(

@@ -17,8 +17,7 @@ dict is fine and expected; an artifact can declare both a terminal state
 transition and per-event mutations.
 
 ``EventAction`` accepts an optional Pydantic ``summary_schema`` that the
-``/action`` endpoint uses to validate incoming payloads, and the
-``/artifacts/schemas`` endpoint emits for frontend consumption. It can also
+``/action`` endpoint uses to validate incoming payloads. It can also
 declare ``triggers_follow_up=True`` when recording the event should cause the
 backend to start a follow-up agent message.
 
@@ -57,15 +56,13 @@ class EventAction:
 
     ``summary_schema`` is the Pydantic model callers must match for the
     ``summary`` payload. When declared, the endpoint validates incoming
-    summaries against it (400 on mismatch) and ``/artifacts/schemas``
-    publishes it so frontends can generate types or runtime guards. Leaving
-    it unset accepts any JSON-serializable dict — useful for rapid
-    prototyping but gives up the type contract.
+    summaries against it (400 on mismatch). Leaving it unset accepts any
+    JSON-serializable dict and gives up the type contract.
 
     ``triggers_follow_up`` is the wake-up contract: the event is still
     recorded as durable conversation context, and the backend also starts a
-    follow-up agent message after the action succeeds. Existing artifacts
-    default to context-only behavior.
+    follow-up agent message after the action succeeds. The default records
+    context only.
     """
 
     summary_schema: type[BaseModel] | None = None

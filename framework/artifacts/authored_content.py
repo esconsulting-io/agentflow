@@ -10,6 +10,7 @@ from framework.artifacts.data_views import VIEW_COMPONENTS, validate_view_spec
 from framework.artifacts.generation_errors import ArtifactDataRecoveryRequired, AuthoredArtifactValidationError
 from framework.artifacts.inline_visuals import VisualDataset
 from framework.artifacts.json_contract import json_values_equal
+from framework.artifacts.map_geography import geography_snapshot
 from framework.artifacts.markers import ARTIFACT_ID_PATTERN
 from framework.artifacts.report_charts import ReportChartError, prepare_report_charts
 from framework.attachments import search_attachment_files
@@ -36,10 +37,35 @@ def coalesce_draft_email_content(content: dict[str, Any]) -> dict[str, Any]:
     return coalesced
 
 
+def _validate_dataset_ref(cache_id: Any) -> str:
+    if not isinstance(cache_id, str) or not cache_id.startswith("cr_") or cache_id != cache_id.strip():
+        raise AuthoredArtifactValidationError("ref must be an exact cr_ dataset identifier")
+    return cache_id
+
+
+def _inline_rows_dataset(rows: Any) -> dict[str, Any]:
+    """Snapshot authored inline rows; columns follow first appearance across rows."""
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        raise AuthoredArtifactValidationError("rows must be an array of objects")
+    return {
+        "rows": rows,
+        "columns": [
+            DatasetColumn(name=key, type_family=None).model_dump(mode="json")
+            for key in dict.fromkeys(key for row in rows for key in row)
+        ],
+        "total_rows": len(rows),
+        "truncated": False,
+    }
+
+
 class AuthoredArtifactContent:
+    """Per-stream preparation of authored artifact content; caches dataset, attachment and format lookups."""
+
     def __init__(self, conversation_id: str):
         self.conversation_id = conversation_id
         self._visual_datasets: dict[str, ResolvedDataset] = {}
+        self._conversation_attachments: list[dict[str, Any]] | None = None
+        self._art_id_formats: dict[str, str | None] = {}
 
     @staticmethod
     def normalize(name: str, content: dict[str, Any]) -> dict[str, Any]:
@@ -52,7 +78,7 @@ class AuthoredArtifactContent:
         if name in VIEW_COMPONENTS:
             try:
                 return await self._prepare_visual(name, content, previous=previous)
-            except ArtifactDataRecoveryRequired:
+            except AuthoredArtifactValidationError:
                 raise
             except ValueError as exc:
                 raise AuthoredArtifactValidationError(str(exc)) from exc
@@ -124,19 +150,15 @@ class AuthoredArtifactContent:
                 raise ArtifactDataRecoveryRequired(str(exc)) from exc
             dataset = self._snapshot_resolved_dataset(resolved)
         else:
-            rows = presentation.pop("rows")
-            if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
-                raise AuthoredArtifactValidationError("rows must be an array of objects")
-            columns = [
-                DatasetColumn(name=key, type_family=None) for key in dict.fromkeys(key for row in rows for key in row)
-            ]
-            validate_view_spec(name, title, presentation, rows, columns, bound_by_ref=False)
-            dataset = {
-                "rows": rows,
-                "columns": [column.model_dump(mode="json") for column in columns],
-                "total_rows": len(rows),
-                "truncated": False,
-            }
+            dataset = _inline_rows_dataset(presentation.pop("rows"))
+            validate_view_spec(
+                name,
+                title,
+                presentation,
+                dataset["rows"],
+                [DatasetColumn.model_validate(column) for column in dataset["columns"]],
+                bound_by_ref=False,
+            )
         return {
             "title": title,
             **presentation,
@@ -166,8 +188,7 @@ class AuthoredArtifactContent:
         }
 
     async def _resolve_visual_ref(self, cache_id: Any) -> ResolvedDataset:
-        if not isinstance(cache_id, str) or not cache_id.startswith("cr_") or cache_id != cache_id.strip():
-            raise AuthoredArtifactValidationError("ref must be an exact cr_ dataset identifier")
+        cache_id = _validate_dataset_ref(cache_id)
         resolved = self._visual_datasets.get(cache_id)
         if resolved is None:
             try:
@@ -189,9 +210,7 @@ class AuthoredArtifactContent:
         refs = []
         for source in submitted.values():
             if isinstance(source, dict) and set(source) == {"ref"}:
-                cache_id = source["ref"]
-                if not isinstance(cache_id, str) or not cache_id.startswith("cr_") or cache_id != cache_id.strip():
-                    raise AuthoredArtifactValidationError("ref must be an exact cr_ dataset identifier")
+                cache_id = _validate_dataset_ref(source["ref"])
                 if cache_id not in self._visual_datasets:
                     refs.append(cache_id)
         if refs:
@@ -210,23 +229,10 @@ class AuthoredArtifactContent:
                 resolved = await self._resolve_visual_ref(source["ref"])
                 snapshot = self._snapshot_resolved_dataset(resolved)
             elif set(source) == {"rows"}:
-                rows = source["rows"]
-                if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
-                    raise AuthoredArtifactValidationError("rows must be an array of objects")
-                snapshot = {
-                    "rows": rows,
-                    "columns": [
-                        DatasetColumn(name=key, type_family=None).model_dump(mode="json")
-                        for key in dict.fromkeys(key for row in rows for key in row)
-                    ],
-                    "total_rows": len(rows),
-                    "truncated": False,
-                }
+                snapshot = _inline_rows_dataset(source["rows"])
             else:
                 raise AuthoredArtifactValidationError("Use exactly rows or ref; map snapshots cannot be authored")
             snapshots[name] = VisualDataset.model_validate(snapshot).model_dump(mode="json")
-        from framework.artifacts.map_geography import geography_snapshot
-
         if "geography_snapshot" in content and (
             previous is None or not json_values_equal(content["geography_snapshot"], previous.get("geography_snapshot"))
         ):
@@ -285,15 +291,13 @@ class AuthoredArtifactContent:
             )
         attachments = await self._auto_materialize_art_id_attachments(attachments, name)
 
-        # Look up conversation attachments to get file metadata.
-        # Cache the result for the lifetime of this stream so repeated
-        # draft artifacts don't each fire a DB round-trip.
-        if not hasattr(self, "_conv_attachments_cache"):
-            self._conv_attachments_cache = await search_attachment_files(
+        # One conversation-attachment read per stream, shared by every draft that carries attachments.
+        if self._conversation_attachments is None:
+            self._conversation_attachments = await search_attachment_files(
                 conversation_id=self.conversation_id,
                 limit=100,
             )
-        conv_attachments = self._conv_attachments_cache
+        conv_attachments = self._conversation_attachments
         # Create lookup by filename for size and type
         metadata_lookup = {
             att["original_name"]: {
@@ -412,9 +416,7 @@ class AuthoredArtifactContent:
         """
         from tools.attachments.save_as_file import infer_default_format
 
-        if not hasattr(self, "_art_id_format_cache"):
-            self._art_id_format_cache: dict[str, str | None] = {}
-        cache = self._art_id_format_cache
+        cache = self._art_id_formats
         if art_id in cache:
             return cache[art_id]
 

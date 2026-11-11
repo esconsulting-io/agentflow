@@ -82,11 +82,6 @@ class ArtifactToolActionCompletion:
     resolved_review_marker_id: str | None = None
 
 
-def canonical_artifact_content_hash(content: dict[str, Any]) -> str:
-    """Return a stable hash for the exact reviewed artifact content."""
-    return canonical_json_hash(content)
-
-
 def _lease_is_stale(timestamp: Any, *, lease_timeout_seconds: int) -> bool:
     if not isinstance(timestamp, str) or not timestamp:
         return True
@@ -330,7 +325,7 @@ async def complete_artifact_tool_action(
         config.completed_state: True,
         config.completed_at_state: datetime.now(timezone.utc).isoformat(),
         config.in_progress_state: False,
-        config.content_hash_state: canonical_artifact_content_hash(expected_content),
+        config.content_hash_state: canonical_json_hash(expected_content),
         config.tool_name_state: tool_name,
         config.approval_source_state: ARTIFACT_REVIEW_APPROVAL_SOURCE,
         **result_state,
@@ -601,7 +596,6 @@ __all__ = [
     "ArtifactToolInputValidationError",
     "ArtifactToolPreparationError",
     "ArtifactToolUnavailableError",
-    "canonical_artifact_content_hash",
     "claim_artifact_tool_action",
     "complete_artifact_tool_action",
     "discard_artifact_tool_action",

@@ -14,7 +14,7 @@ pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
 
 async def test_tool_decorator_normalizes_progress_phrases() -> None:
-    """Decorator accepts ProgressPhrase, tuple, and dict shapes and normalizes them."""
+    """Decorator accepts ProgressPhrase and (phase, status) tuple entries."""
     from framework import tool
     from framework.artifacts import ProgressPhrase
 
@@ -23,17 +23,15 @@ async def test_tool_decorator_normalizes_progress_phrases() -> None:
         progress_updates=(
             ProgressPhrase(phase="a", status="alpha"),
             ("b", "beta"),
-            {"phase": "c", "status": "gamma"},
         ),
     )
     async def _tool() -> str:
         return "ok"
 
     tool_instance = _tool.get()
-    assert len(tool_instance.progress_updates) == 3
+    assert len(tool_instance.progress_updates) == 2
     assert tool_instance.progress_updates[0].phase == "a"
     assert tool_instance.progress_updates[1].status == "beta"
-    assert tool_instance.progress_updates[2].phase == "c"
     assert tool_instance.progress_update_interval_seconds == 4.0
     assert tool_instance.randomize_progress is False
 

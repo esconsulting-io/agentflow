@@ -10,7 +10,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from framework.artifacts.defaults import ArtifactDefault, ProgressPhrase, get_artifact_default
 from framework.artifacts.json_contract import canonical_json_hash
 from framework.artifacts.markers import ARTIFACT_ID_PATTERN
-from framework.artifacts.specs import ARTIFACT_TYPE_MAX_LENGTH, ARTIFACT_TYPE_PATTERN
+from framework.artifacts.preview import compute_artifact_preview
+from framework.artifacts.type_names import ARTIFACT_TYPE_MAX_LENGTH, ARTIFACT_TYPE_PATTERN
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.datetime_utils import iso_or_none
@@ -54,7 +55,7 @@ class ArtifactResultDelta(_ArtifactLivePayload):
         default=None,
         strict=True,
         pattern=r"^[0-9a-f]{64}$",
-        description="Canonical SHA-256 of this content snapshot; absent on older stored events.",
+        description="Canonical SHA-256 of this content snapshot; stored events may omit it.",
     )
     state: dict[str, Any] | None = None
     preview: dict[str, Any] | None = None
@@ -104,30 +105,17 @@ def artifact_uses_progress_stream(
     return bool(resolved and resolved.stream_progress and resolved.progress_updates)
 
 
-def artifact_progress_update(
-    name: str | None = None,
-    *,
-    index: int = 0,
-    artifact_default: ArtifactDefault | None = None,
-) -> ProgressPhrase | None:
-    """Return a clamped progress update from an artifact's default metadata."""
-    resolved = _resolve_artifact_default(name, artifact_default)
-    if resolved is None or not artifact_uses_progress_stream(artifact_default=resolved):
-        return None
-    safe_index = max(0, min(index, len(resolved.progress_updates) - 1))
-    return resolved.progress_updates[safe_index]
-
-
 def artifact_progress_state(
     name: str | None = None,
     *,
     index: int = 0,
     artifact_default: ArtifactDefault | None = None,
 ) -> dict[str, str]:
-    """Return artifact state fields consumed by registered artifact renderers."""
-    update = artifact_progress_update(name, index=index, artifact_default=artifact_default)
-    if update is None:
+    """Return the renderer state fields for a clamped progress index, or ``{}`` without progress copy."""
+    resolved = _resolve_artifact_default(name, artifact_default)
+    if resolved is None or not artifact_uses_progress_stream(artifact_default=resolved):
         return {}
+    update = resolved.progress_updates[max(0, min(index, len(resolved.progress_updates) - 1))]
     return {
         "progress_phase": update.phase,
         "status_label": update.status,
@@ -217,6 +205,18 @@ def artifact_progress_payload_from_updates(
     ).model_dump(exclude_none=True)
 
 
+def _require_progress_updates(
+    name: str, progress_updates: Sequence[ProgressPhrase] | None, *, owner_label: str
+) -> Sequence[ProgressPhrase]:
+    """The explicit tool-owned sequence, or the artifact type's declared progress copy."""
+    if progress_updates is not None:
+        return progress_updates
+    resolved = get_artifact_default(name)
+    if resolved is None or not artifact_uses_progress_stream(artifact_default=resolved):
+        raise _missing_artifact_progress_contract(name, owner_label=owner_label)
+    return resolved.progress_updates
+
+
 def require_artifact_progress_state(
     name: str,
     *,
@@ -225,13 +225,11 @@ def require_artifact_progress_state(
     owner_label: str = "Artifact producer",
 ) -> dict[str, str]:
     """Return artifact progress state, requiring registered artifact progress metadata."""
-    if progress_updates is not None:
-        return artifact_progress_state_from_updates(progress_updates, index=index, owner_label=owner_label)
-    resolved = _resolve_artifact_default(name)
-    if not artifact_uses_progress_stream(artifact_default=resolved):
-        raise _missing_artifact_progress_contract(name, owner_label=owner_label)
-    assert resolved is not None
-    return artifact_progress_state_from_updates(resolved.progress_updates, index=index, owner_label=owner_label)
+    return artifact_progress_state_from_updates(
+        _require_progress_updates(name, progress_updates, owner_label=owner_label),
+        index=index,
+        owner_label=owner_label,
+    )
 
 
 def require_artifact_progress_payload(
@@ -243,22 +241,10 @@ def require_artifact_progress_payload(
     owner_label: str = "Artifact producer",
 ) -> dict[str, Any]:
     """Build an artifact progress payload, requiring registered artifact progress metadata."""
-    if progress_updates is not None:
-        return artifact_progress_payload_from_updates(
-            artifact_id,
-            name,
-            progress_updates,
-            index=index,
-            owner_label=owner_label,
-        )
-    resolved = _resolve_artifact_default(name)
-    if not artifact_uses_progress_stream(artifact_default=resolved):
-        raise _missing_artifact_progress_contract(name, owner_label=owner_label)
-    assert resolved is not None
     return artifact_progress_payload_from_updates(
         artifact_id,
         name,
-        resolved.progress_updates,
+        _require_progress_updates(name, progress_updates, owner_label=owner_label),
         index=index,
         owner_label=owner_label,
     )
@@ -308,19 +294,13 @@ async def mark_artifact_cancelled(artifact_id: str) -> None:
 def truncate_artifact_text(value: str | None, limit: int) -> str:
     """Strip and truncate optional artifact helper text.
 
-    ``None`` means the optional text was omitted. Other non-string values are
-    caller contract bugs and raise instead of silently becoming blank context.
-    This intentionally tightens the old per-tool helpers: canvas and podcast
-    tools pass typed ``str | None`` fields, so repairing malformed values here
-    would hide the upstream contract violation. ``limit`` is the returned
-    string cap, including the truncation marker when one is appended.
+    ``None`` means the optional text was omitted; any other non-string value is a caller contract bug and raises.
+    ``limit`` is the returned string cap, including the truncation marker when one is appended.
     """
     validate_artifact_text_limit(limit, owner_label="artifact helper text")
     if value is None:
         return ""
     if not isinstance(value, str):
-        # This helper is intentionally strict: malformed tool-owned text should
-        # be rejected at the contract boundary instead of repaired into silence.
         raise ArtifactProgressContractError("artifact helper text must be a string or None.")
     text = value.strip()
     if len(text) <= limit:
@@ -359,12 +339,9 @@ def artifact_result_delta_payload(
         **_artifact_state(artifact),
         **(state or {}),
     }
-    preview = None
     try:
-        from framework.artifacts.preview import compute_artifact_preview
-
         preview = compute_artifact_preview(artifact_type, content)
-    except (ImportError, TypeError, ValueError) as e:
+    except (TypeError, ValueError) as e:
         logger.warning(
             "Failed to compute artifact live preview",
             event="artifact.result_delta_preview_failed",
@@ -375,7 +352,6 @@ def artifact_result_delta_payload(
             },
         )
         preview = None
-
     return ArtifactResultDelta(
         artifact_id=artifact_id,
         artifact_type=artifact_type,
@@ -399,9 +375,6 @@ def terminal_artifact_state(name: str, stream_status: str) -> dict[str, Any]:
     exact patch the streaming finalize/rescue paths write.
     """
     state: dict[str, Any] = {"stream_status": stream_status}
-    if stream_status in {"complete", "error", "cancelled"} and artifact_uses_progress_stream(
-        name,
-        artifact_default=get_artifact_default(name),
-    ):
+    if stream_status in {"complete", "error", "cancelled"} and artifact_uses_progress_stream(name):
         state.update({"status_label": None, "progress_phase": None})
     return state
