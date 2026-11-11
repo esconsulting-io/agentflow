@@ -1,476 +1,343 @@
-"""
-Python Analysis Helper
+"""Python data-analysis tools that run model-written code on Pyodide inside the Deno sandbox.
 
-Execute Python data-analysis code through ``SecureExecutor`` (RestrictedPython). RestrictedPython is not an
-isolation boundary, so ``SecureExecutor`` refuses to run outside development/test unless
-``AGENTFLOW_ALLOW_RESTRICTEDPYTHON_TOOL_FALLBACK`` is set; this helper is not registered as an agent tool.
+Each call runs on the tenant's warm sandbox worker (``SandboxWorkerPool.run_python``): a Deno process that may read
+only the vendored Pyodide assets and has no network, environment, subprocess, write, sys or FFI access. A cached
+dataset named by ``dataset`` (a ``cr_`` id from the conversation) is sent to the sandbox as CSV, bounded by
+``MAX_TABLE_ROWS`` and ``MAX_TABLE_CSV_BYTES``, and loaded as the pandas DataFrame ``df``. Every python_analysis
+run that reaches the sandbox is recorded as a ``python_execution_result`` artifact the user can open.
 """
 
-import ast
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass
 import json
-import re
-import sys
-from typing import Any
+import time
+from typing import Annotated, Any
 
+import pandas as pd
+from pydantic import Field
+
+from artifacts.python_execution_result.content import PythonExecutionResult
+from framework import ToolRuntimeContext
+from framework.decorators import tool
 from framework.exceptions import ToolError
-from framework.logging.enhanced_logger import get_logger
-from framework.security.redaction import redact_text, truncate_text
-from framework.tools.secure_executor import SecureExecutor
-from framework.utils.validation import require_int_range
-from tools.data.load_data import quote_duckdb_identifier, require_duckdb_identifier
+from framework.security.redaction import redact_text
+from framework.services.artifact_service import ArtifactService
+from framework.services.dataset_service import DatasetUnavailableError, ResolvedDataset, resolve_dataset
+from framework.tools.sandbox.worker_pool import SandboxWorkerTimeoutError, get_sandbox_worker_pool
 
-logger = get_logger()
-
-# Security settings
+PYTHON_ANALYSIS_TOOL_NAME = "python_analysis"
+PYTHON_STATS_TOOL_NAME = "python_stats"
+PYTHON_RESULT_ARTIFACT_TYPE = "python_execution_result"
 MAX_CODE_CHARS = 200_000
-MAX_OUTPUT_CHARS = 100_000
-MAX_RESULT_CHARS = 100_000
-ALLOWED_IMPORTS: tuple[str, ...] = (
-    "pandas",
-    "numpy",
-    "math",
-    "statistics",
-    "datetime",
-    "json",
-    "random",
-    "re",
-    "collections",
-    "functools",
-    "itertools",
-    "operator",
-    "decimal",
-    "fractions",
-    "string",
-)
+MAX_STDOUT_CHARS = 100_000
+MAX_TABLE_ROWS = 500_000
+MAX_TABLE_CSV_BYTES = 16 * 1024 * 1024
+EXECUTION_TIMEOUT_SECONDS = 60.0
+WORKER_STARTUP_TIMEOUT_SECONDS = 60.0
+
+CacheId = Annotated[str, Field(pattern=r"^cr_[a-f0-9]{12}$")]
+AnalysisCode = Annotated[str, Field(min_length=1, max_length=MAX_CODE_CHARS)]
+StatsColumns = Annotated[list[str], Field(min_length=1)]
 
 
-def _raise_tool_error(message: str) -> None:
-    raise ToolError(redact_text(message, max_chars=1000), tool_name="python_analysis")
+@dataclass(frozen=True, slots=True)
+class _TableInput:
+    cache_id: str
+    csv: str
+    rows: int
+    truncated: bool
 
 
-def _validate_output_limit(value: int) -> int:
-    return require_int_range(value, minimum=1, maximum=MAX_OUTPUT_CHARS, field_name="max_output_chars")
-
-
-def _validate_table_name(table_name: str | None) -> str | None:
-    if table_name is None:
-        return None
+async def _resolve_table(runtime: ToolRuntimeContext, cache_id: str) -> ResolvedDataset:
+    conversation_id = runtime.conversation.conversation_id
+    if not conversation_id:
+        raise ToolError(
+            "python_analysis needs a conversation to read a cached dataset",
+            tool_name=PYTHON_ANALYSIS_TOOL_NAME,
+            error_type="PythonAnalysisNoConversation",
+        )
     try:
-        return require_duckdb_identifier(table_name, field_name="table_name")
-    except ValueError as exc:
-        if "must be a string" in str(exc):
-            raise ValueError("table_name must be a string") from exc
-        if "unpadded" in str(exc):
-            raise ValueError("table_name must be a canonical, unpadded DuckDB identifier created by load_data") from exc
-        if "bare DuckDB identifier" in str(exc):
-            raise ValueError("table_name must be a bare DuckDB identifier created by load_data") from exc
-        raise ValueError("table_name must be a canonical, unpadded DuckDB identifier created by load_data") from exc
+        resolved = await resolve_dataset(conversation_id, cache_id)
+    except DatasetUnavailableError as exc:
+        raise ToolError(
+            str(exc), tool_name=PYTHON_ANALYSIS_TOOL_NAME, error_type="PythonAnalysisDatasetUnavailable"
+        ) from exc
+    if resolved is None:
+        raise ToolError(
+            f"{cache_id} is not a cached dataset issued in this conversation",
+            tool_name=PYTHON_ANALYSIS_TOOL_NAME,
+            error_type="PythonAnalysisDatasetNotFound",
+        )
+    return resolved
 
 
-def _bound_output(text: str, max_output_chars: int) -> tuple[str, bool]:
-    truncated = len(text) > max_output_chars
-    return redact_text(text, max_chars=max_output_chars), truncated
+def _export_table(resolved: ResolvedDataset) -> _TableInput:
+    """Encode a cached dataset as CSV, rejecting datasets over the row or byte limit."""
+    rows = len(resolved.dataset.rows)
+    if rows > MAX_TABLE_ROWS:
+        raise ToolError(
+            f"Dataset {resolved.cache_id} has {rows:,} rows; python_analysis accepts at most {MAX_TABLE_ROWS:,}. "
+            "Aggregate or filter it first.",
+            tool_name=PYTHON_ANALYSIS_TOOL_NAME,
+            error_type="PythonAnalysisInputTooLarge",
+        )
+    frame = pd.DataFrame(resolved.dataset.rows, columns=resolved.dataset.column_names)
+    csv_text = frame.to_csv(index=False)
+    csv_bytes = len(csv_text.encode("utf-8"))
+    if csv_bytes > MAX_TABLE_CSV_BYTES:
+        raise ToolError(
+            f"Dataset {resolved.cache_id} is {csv_bytes:,} bytes as CSV; python_analysis accepts at most "
+            f"{MAX_TABLE_CSV_BYTES:,}. Select fewer columns or rows first.",
+            tool_name=PYTHON_ANALYSIS_TOOL_NAME,
+            error_type="PythonAnalysisInputTooLarge",
+        )
+    return _TableInput(cache_id=resolved.cache_id, csv=csv_text, rows=rows, truncated=resolved.truncated)
 
 
-def _bound_result(value: Any) -> Any:
-    if isinstance(value, dict) and value.get("truncated") is True:
-        return value
-    try:
-        encoded = json.dumps(value, ensure_ascii=False, default=str, separators=(",", ":"))
-    except (TypeError, ValueError):
-        encoded = str(value)
-    if len(encoded) <= MAX_RESULT_CHARS:
-        return value
-    return _truncated_result(type(value).__name__, encoded)
+@dataclass(frozen=True, slots=True)
+class _SandboxRun:
+    status: str
+    result: Any
+    error: str | None
+    stdout: str
+    stdout_truncated: bool
+    execution_time: float
 
 
-def _truncated_result(original_type: str, encoded: str) -> dict[str, Any]:
-    preview, omitted_chars = truncate_text(redact_text(encoded, max_chars=sys.maxsize), max_chars=MAX_RESULT_CHARS)
-    return {
-        "truncated": True,
-        "original_type": original_type,
-        "preview": preview,
-        "omitted_chars": omitted_chars,
+def _run_in_sandbox(*, tenant_id: str, code: str, table: _TableInput | None) -> _SandboxRun:
+    params = {
+        "code": code,
+        "table_csv": table.csv if table is not None else None,
+        "max_output_chars": MAX_STDOUT_CHARS,
     }
+    start = time.monotonic()
+    try:
+        outcome = get_sandbox_worker_pool().run_python(
+            tenant_id=tenant_id,
+            params=params,
+            timeout=EXECUTION_TIMEOUT_SECONDS,
+            startup_timeout=WORKER_STARTUP_TIMEOUT_SECONDS,
+        )
+    except SandboxWorkerTimeoutError as exc:
+        raise ToolError(
+            f"Python analysis stopped: {exc}. The sandbox worker was terminated.",
+            tool_name=PYTHON_ANALYSIS_TOOL_NAME,
+            error_type="PythonAnalysisTimeout",
+        ) from exc
+    elapsed = time.monotonic() - start
+    if not isinstance(outcome, dict) or outcome.get("status") not in {"success", "error"}:
+        raise RuntimeError(
+            f"Python sandbox returned an unexpected payload: {redact_text(repr(outcome), max_chars=500)}"
+        )
+    failed = outcome["status"] == "error"
+    return _SandboxRun(
+        status=outcome["status"],
+        result=None if failed else outcome["result"],
+        error=outcome["error"] if failed else None,
+        stdout=outcome["stdout"],
+        stdout_truncated=outcome["stdout_truncated"],
+        execution_time=elapsed,
+    )
 
 
-def _stdout_fields(stdout: str, *, truncated: bool, max_output_chars: int) -> dict[str, Any]:
-    if not stdout and not truncated:
-        return {}
-    payload: dict[str, Any] = {"stdout": stdout}
-    if truncated:
-        payload["stdout_truncated"] = True
-        payload["stdout_char_limit"] = max_output_chars
+def _stdout_fields(run: _SandboxRun) -> dict[str, Any]:
+    fields: dict[str, Any] = {"stdout": run.stdout} if run.stdout else {}
+    if run.stdout_truncated:
+        fields["stdout_truncated"] = True
+        fields["stdout_char_limit"] = MAX_STDOUT_CHARS
+    return fields
+
+
+def _execution_error(run: _SandboxRun, details: dict[str, Any]) -> ToolError:
+    return ToolError(
+        redact_text(f"Python execution failed:\n{run.error}", max_chars=4000),
+        tool_name=PYTHON_ANALYSIS_TOOL_NAME,
+        error_type="PythonAnalysisError",
+        details={"execution_time": run.execution_time, **_stdout_fields(run), **details},
+    )
+
+
+def _success_payload(run: _SandboxRun, table: _TableInput | None) -> dict[str, Any]:
+    payload: dict[str, Any] = {"status": "success", "result": run.result, "execution_time": run.execution_time}
+    if table is not None:
+        payload["dataset"] = table.cache_id
+        payload["dataset_rows"] = table.rows
+        payload["dataset_truncated"] = table.truncated
+    payload.update(_stdout_fields(run))
     return payload
 
 
-def _execution_output_text(execution_result: Any) -> str:
-    output = getattr(execution_result, "output", "") or ""
-    if output:
-        return output
-    returned = getattr(execution_result, "result", None)
-    if isinstance(returned, str):
-        return returned
-    if returned is not None:
-        return json.dumps(returned, ensure_ascii=False, default=str)
-    return ""
+@dataclass(frozen=True, slots=True)
+class _ResultOwner:
+    conversation_id: str
+    message_id: str
 
 
-def python_analysis(
-    code: str,
-    table_name: str | None = None,
-    max_output_chars: int = 50_000,
+def _require_result_owner(runtime: ToolRuntimeContext) -> _ResultOwner:
+    conversation_id = runtime.conversation.conversation_id
+    message_id = runtime.conversation.message_id
+    if not conversation_id or not message_id:
+        raise ToolError(
+            "python_analysis needs a conversation message to record its result",
+            tool_name=PYTHON_ANALYSIS_TOOL_NAME,
+            error_type="PythonAnalysisNoConversation",
+        )
+    return _ResultOwner(conversation_id=conversation_id, message_id=message_id)
+
+
+async def _record_run(owner: _ResultOwner, *, code: str, run: _SandboxRun, table: _TableInput | None) -> str:
+    """Persist the run as a python_execution_result artifact and return its id."""
+    content = PythonExecutionResult(
+        status=run.status,
+        code=code,
+        result=run.result,
+        error=run.error,
+        stdout=run.stdout,
+        stdout_truncated=run.stdout_truncated,
+        stdout_char_limit=MAX_STDOUT_CHARS,
+        execution_time=run.execution_time,
+        dataset=(
+            None if table is None else {"cache_id": table.cache_id, "rows": table.rows, "truncated": table.truncated}
+        ),
+    ).model_dump()
+    artifact = await ArtifactService.create_artifact(
+        conversation_id=owner.conversation_id,
+        artifact_type=PYTHON_RESULT_ARTIFACT_TYPE,
+        content=content,
+        created_by_part_id=owner.message_id,
+    )
+    return artifact.id
+
+
+def _require_tenant_id(runtime: ToolRuntimeContext) -> str:
+    tenant_id = runtime.identity.tenant_id
+    if not tenant_id:
+        raise ToolError(
+            "python_analysis requires a tenant context",
+            tool_name=PYTHON_ANALYSIS_TOOL_NAME,
+            error_type="PythonAnalysisNoTenant",
+        )
+    return tenant_id
+
+
+@tool(
+    name=PYTHON_ANALYSIS_TOOL_NAME,
+    label="Python Analysis",
+    description=(
+        "Run Python 3 code with pandas and numpy in an isolated sandbox for calculations and data analysis. "
+        "Pass dataset (a cr_ cache id of a dataset from this conversation) to load it as the pandas DataFrame "
+        "`df`; date and time columns arrive as ISO strings. Assign the answer "
+        "to `result` (numbers, strings, lists, dicts, DataFrames and Series are returned as JSON); print() output "
+        "is returned as stdout. The sandbox has no network, files, environment or subprocesses; only the "
+        "Python standard library, numpy and pandas are installed. Each call starts with fresh variables and "
+        f"must finish within {int(EXECUTION_TIMEOUT_SECONDS)} seconds. Every run, including one whose code raised, "
+        "returns artifact_ids; to show the user the code and its output, present that exact reference with "
+        '<artifact ref="art_xxx" />.'
+    ),
+    tags=["python", "pandas", "numpy", "analysis", "statistics"],
+    group="Data Processing",
+    icon="code_bracket",
+    auth=None,
+    supports_async=False,
+    cache="never",
+    required_artifacts=(PYTHON_RESULT_ARTIFACT_TYPE,),
+)
+async def python_analysis(
+    code: AnalysisCode,
+    dataset: CacheId | None = None,
+    *,
+    runtime: ToolRuntimeContext,
 ) -> dict[str, Any]:
-    """
-    Execute Python code for data analysis in a secure environment.
+    """Run analysis code in the Python sandbox.
 
     Args:
-        code: Python code to execute (must be valid Python)
-        table_name: Name of DuckDB table to load as 'df' variable (optional)
-        max_output_chars: Maximum stdout characters to return.
-
-    Returns:
-        Dictionary with status, structured result, stdout, and execution metadata.
-
-    Examples:
-        >>> python_analysis('''
-        ... import pandas as pd
-        ... result = df.describe()
-        ... print(result)
-        ... ''', table_name="data_1")
-        {
-            "status": "success",
-            "stdout": "...",
-            "result": {...}
-        }
-
-        >>> python_analysis('''
-        ... result = {"columns": list(df.columns), "rows": len(df)}
-        ... ''', table_name="data_1")
+        code: Python source to run. Assign the answer to `result`.
+        dataset: Optional cache_id (cr_...) of a dataset from this conversation, loaded as the DataFrame `df`.
     """
-    try:
-        max_output_chars = _validate_output_limit(max_output_chars)
-        if not isinstance(code, str) or not code.strip():
-            _raise_tool_error("code must be a non-empty Python string")
-        if len(code) > MAX_CODE_CHARS:
-            _raise_tool_error(f"code exceeds the {MAX_CODE_CHARS} character limit")
-        table_name = _validate_table_name(table_name)
-
-        # Validate imports from AST to prevent import bypasses.
-        try:
-            parsed_tree = ast.parse(code)
-        except SyntaxError:
-            parsed_tree = None
-
-        if parsed_tree is not None:
-            for node in ast.walk(parsed_tree):
-                if isinstance(node, ast.Import):
-                    for alias in node.names:
-                        if not _is_allowed_import(alias.name):
-                            _raise_tool_error(f"Import '{alias.name}' is not allowed in python_analysis.")
-                elif isinstance(node, ast.ImportFrom):
-                    if node.level and node.level > 0:
-                        _raise_tool_error("Relative imports are not allowed in python_analysis.")
-                    module_name = node.module or ""
-                    if not _is_allowed_import(module_name):
-                        module_label = module_name or "<empty module>"
-                        _raise_tool_error(f"Import '{module_label}' is not allowed in python_analysis.")
-
-        # Remove comments and strings to avoid false positives
-        code_clean = re.sub(r"#.*?$", "", code, flags=re.MULTILINE)  # Remove comments
-        code_clean = re.sub(r'(["\']).*?\1', "", code_clean)  # Remove string literals
-        code_clean = code_clean.lower()
-
-        # Comprehensive dangerous patterns - using regex for better detection
-        dangerous_patterns = [
-            r"\bimport\s+os\b",
-            r"\bimport\s+sys\b",
-            r"\bimport\s+subprocess\b",
-            r"\bfrom\s+os\b",
-            r"\bfrom\s+sys\b",
-            r"\bfrom\s+subprocess\b",
-            r"\bexec\s*\(",
-            r"\beval\s*\(",
-            r"\b__import__\s*\(",
-            r"\bopen\s*\(",
-            r"\bfile\s*\(",
-            r"\b__builtins__\b",
-            r"\b__globals__\b",
-            r"\b__locals__\b",
-        ]
-
-        # Check for dangerous patterns
-        for pattern in dangerous_patterns:
-            if re.search(pattern, code_clean):
-                _raise_tool_error(
-                    "Potentially unsafe code detected. Only safe data analysis "
-                    f"imports ({', '.join(ALLOWED_IMPORTS)}) are allowed."
-                )
-
-        # Prepare execution environment
-        execution_code = _prepare_python_execution_code(code, table_name)
-
-        # SecureExecutor runs RestrictedPython only in development/test and returns a failed result elsewhere.
-        executor = SecureExecutor(mode="auto")
-
-        # Execute code securely
-        logger.info(f"Executing Python analysis code{(' with table ' + table_name) if table_name else ''}")
-
-        try:
-            result = executor.execute_securely(
-                code=execution_code, function_name="execute_analysis", args=(), kwargs={}
-            )
-        except Exception as exc:  # noqa: BLE001 - sandbox backends raise package-specific execution errors
-            safe_error = redact_text(str(exc), max_chars=1000)
-            raise ToolError(f"Python execution failed: {safe_error}", tool_name="python_analysis") from exc
-
-        if not result.success:
-            output_text, truncated = _bound_output(result.output or "", max_output_chars)
-            details = {
-                "execution_time": result.execution_time,
-            }
-            details.update(_stdout_fields(output_text, truncated=truncated, max_output_chars=max_output_chars))
-            raise ToolError(
-                redact_text(f"Python execution failed: {result.error}", max_chars=1000),
-                tool_name="python_analysis",
-                details=details,
-            )
-
-        # Try to parse the last line as JSON result
-        final_result = None
-        raw_output = _execution_output_text(result).strip()
-        output_lines = raw_output.split("\n") if raw_output else []
-        if output_lines:
-            # Parse last JSON blob (SecureExecutor already prints json.dumps(result))
-            json_tail = output_lines[-1]
-            if len(json_tail) > MAX_RESULT_CHARS:
-                final_result = _truncated_result("json", json_tail)
-            else:
-                try:
-                    final_result = json.loads(json_tail)
-                except (json.JSONDecodeError, ValueError):
-                    final_result = None
-
-        # If the returned object indicates error, reflect that in status
-        if isinstance(final_result, dict) and final_result.get("error"):
-            stdout_text = "\n".join(list(output_lines[:-1]))
-            stdout_text, truncated = _bound_output(stdout_text, max_output_chars)
-            details = {"execution_time": result.execution_time}
-            if table_name:
-                details["table_used"] = table_name
-            details.update(_stdout_fields(stdout_text, truncated=truncated, max_output_chars=max_output_chars))
-            raise ToolError(
-                redact_text(
-                    f"Analysis execution failed: {final_result.get('error')}",
-                    max_chars=1000,
-                ),
-                tool_name="python_analysis",
-                details=details,
-            )
-
-        # Build success payload
-        stdout_text = "\n".join(list(output_lines[:-1])) if len(output_lines) > 1 else ""
-        stdout_text, truncated = _bound_output(stdout_text, max_output_chars)
-
-        payload = {
-            "status": "success",
-            "result": _bound_result(final_result),
-            "execution_time": result.execution_time,
-            "message": f"Python analysis completed successfully in {result.execution_time:.3f}s",
-        }
-        if table_name:
-            payload["table_used"] = table_name
-        payload.update(_stdout_fields(stdout_text, truncated=truncated, max_output_chars=max_output_chars))
-
-        return payload
-
-    except (RuntimeError, ValueError, OSError) as e:
-        safe_error = redact_text(str(e), max_chars=1000)
-        logger.error(f"Error in python_analysis: {safe_error}")
-        raise ToolError(f"Analysis execution failed: {safe_error}", tool_name="python_analysis") from e
+    tenant_id = _require_tenant_id(runtime)
+    owner = _require_result_owner(runtime)
+    table = _export_table(await _resolve_table(runtime, dataset)) if dataset is not None else None
+    run = await asyncio.to_thread(_run_in_sandbox, tenant_id=tenant_id, code=code, table=table)
+    artifact_id = await _record_run(owner, code=code, run=run, table=table)
+    if run.status == "error":
+        raise _execution_error(run, {"artifact_ids": [artifact_id]})
+    return {**_success_payload(run, table), "artifact_ids": [artifact_id]}
 
 
-def _is_allowed_import(module_name: str) -> bool:
-    if not module_name:
-        return False
-    return module_name in ALLOWED_IMPORTS
-
-
-def _prepare_python_execution_code(code: str, table_name: str | None) -> str:
-    """
-    Prepare Python code for secure execution with proper setup.
-    """
-    setup_code = """
+def _stats_code(columns: list[str] | None, include_correlations: bool) -> str:
+    return f"""
 import json
-import math
-import statistics
-from datetime import datetime, timedelta
+import numpy as np
 
-def execute_analysis():
-    try:
-        # Global variables for user code
-        result = None
-        df = None
-        output = None
-        output_data = {}
-
+columns = json.loads({json.dumps(columns)!r})
+include_correlations = {include_correlations!r}
+if columns is None:
+    frame = df.select_dtypes(include=[np.number])
+    if frame.columns.empty:
+        raise ValueError("The dataset has no numeric columns; pass columns to analyze explicitly.")
+else:
+    missing = [name for name in columns if name not in df.columns]
+    if missing:
+        raise KeyError(f"Unknown columns {{missing}}; the dataset has {{list(df.columns)}}")
+    frame = df[columns]
+if frame.empty:
+    raise ValueError("The dataset has no rows to analyze.")
+missing_values = frame.isnull().sum()
+result = {{
+    "descriptive_stats": frame.describe(include="all").to_dict(),
+    "data_info": {{
+        "dtypes": frame.dtypes.astype(str).to_dict(),
+        "missing_values": missing_values.to_dict(),
+        "missing_percentages": (missing_values / len(frame) * 100).to_dict(),
+    }},
+    "shape": {{"rows": len(frame), "columns": len(frame.columns)}},
+}}
+if include_correlations:
+    numeric = frame.select_dtypes(include=[np.number])
+    result["correlations"] = numeric.corr().to_dict() if len(numeric.columns) > 1 else {{}}
 """
 
-    # Add table loading if specified
-    if table_name:
-        table_identifier = quote_duckdb_identifier(table_name)
-        setup_code += f"""
-        # Load table from DuckDB as DataFrame using shared connection
-        try:
-            from tools.data.load_data import get_duckdb_connection
-            conn_shared = get_duckdb_connection()
-            df = conn_shared.execute("SELECT * FROM {table_identifier}").fetchdf()
-            print(f"Loaded table '{table_name}': {{len(df):,}} rows, {{len(df.columns)}} columns")
-        except Exception as e:
-            print(f"Error loading table '{table_name}': {{e}}")
-            return {{"error": f"Could not load table '{table_name}': {{str(e)}}"}}
 
-"""
-
-    # Add user code (indented)
-    user_code_lines = code.strip().split("\n")
-    indented_user_code = "\n".join("        " + line for line in user_code_lines)
-
-    setup_code += f"""
-        # User analysis code
-{indented_user_code}
-
-        # Capture any variables named 'result' or 'output'
-        if result is None:
-            try:
-                result = out
-            except NameError:
-                pass
-        if result is not None:
-            output_data['result'] = result
-        if output is not None:
-            output_data['output'] = output
-        if df is not None and hasattr(df, 'to_dict'):
-            # Include basic info about the DataFrame
-            output_data['dataframe_info'] = {{
-                'shape': df.shape,
-                'columns': list(df.columns),
-                'dtypes': df.dtypes.astype(str).to_dict()
-            }}
-
-        # Return structured output
-        return output_data
-
-    except Exception as e:
-        import traceback
-        # Use simple string representation to avoid RestrictedPython restrictions
-        error_str = str(e)
-        if "KeyError" in traceback.format_exc():
-            error_msg = f"KeyError: {{error_str}}"
-        else:
-            error_msg = f"Error: {{error_str}}"
-        stack_trace = traceback.format_exc()
-        print(f"Error during analysis: {{error_msg}}")
-        print(f"Stack trace: {{stack_trace}}")
-        return {{"error": error_msg, "traceback": stack_trace}}
-
-"""
-
-    return setup_code
-
-
-def python_stats(
-    table_name: str, columns: list[str] | None = None, include_correlations: bool = True
+@tool(
+    name=PYTHON_STATS_TOOL_NAME,
+    label="Python Statistics",
+    description=(
+        "Summarize a cached dataset from this conversation (a cr_ cache id) with pandas in the isolated Python "
+        "sandbox: descriptive statistics, dtypes, missing values, shape and (optionally) pairwise correlations of "
+        "numeric columns. Without columns, every numeric column is analyzed; naming a column the dataset lacks "
+        "is an error."
+    ),
+    tags=["python", "pandas", "statistics", "analysis"],
+    group="Data Processing",
+    icon="bar_chart",
+    auth=None,
+    supports_async=False,
+    cache="never",
+)
+async def python_stats(
+    dataset: CacheId,
+    columns: StatsColumns | None = None,
+    include_correlations: bool = True,
+    *,
+    runtime: ToolRuntimeContext,
 ) -> dict[str, Any]:
-    """
-    Generate comprehensive statistical analysis of a dataset.
+    """Compute descriptive statistics for a table in the Python sandbox.
 
     Args:
-        table_name: Name of the table to analyze
-        columns: Specific columns to analyze (default: all numeric columns)
-        include_correlations: Whether to include correlation analysis
-
-    Returns:
-        Dictionary with comprehensive statistical analysis
-
-    Examples:
-        >>> python_stats("data_1", columns=["price", "quantity"])
-        {
-            "descriptive_stats": {...},
-            "correlations": {...}
-        }
+        dataset: cache_id (cr_...) of a dataset from this conversation.
+        columns: Columns to analyze; every numeric column when omitted.
+        include_correlations: Include pairwise correlations of the numeric columns.
     """
-
-    # Build analysis code
-    analysis_code = "import numpy as np\n\n"
-    if columns:
-        columns_filter = f"[{', '.join(repr(col) for col in columns)}]"
-        analysis_code += f"""
-# Filter to specified columns
-if df is not None:
-    available_cols = [col for col in {columns_filter} if col in df.columns]
-    df_analysis = df[available_cols]
-else:
-    df_analysis = df
-"""
-    else:
-        analysis_code += """
-# Use all numeric columns
-if df is not None:
-    numeric_cols = df.select_dtypes(include=[np.number]).columns.tolist()
-    df_analysis = df[numeric_cols] if numeric_cols else df
-else:
-    df_analysis = df
-"""
-
-    analysis_code += """
-# Generate comprehensive statistics
-if df_analysis is not None and not df_analysis.empty:
-    stats_result = {}
-
-    # Basic descriptive statistics
-    stats_result['descriptive_stats'] = df_analysis.describe().to_dict()
-
-    # Data types and missing values
-    stats_result['data_info'] = {
-        'dtypes': df_analysis.dtypes.astype(str).to_dict(),
-        'missing_values': df_analysis.isnull().sum().to_dict(),
-        'missing_percentages': (df_analysis.isnull().sum() / len(df_analysis) * 100).to_dict()
-    }
-
-    # Shape information
-    stats_result['shape'] = {
-        'rows': len(df_analysis),
-        'columns': len(df_analysis.columns),
-        'total_cells': len(df_analysis) * len(df_analysis.columns)
-    }
-"""
-
-    if include_correlations:
-        analysis_code += """
-    # Correlation analysis (only for numeric columns)
-    numeric_df = df_analysis.select_dtypes(include=[np.number])
-    if len(numeric_df.columns) > 1:
-        stats_result['correlations'] = numeric_df.corr().to_dict()
-    else:
-        stats_result['correlations'] = "Not enough numeric columns for correlation analysis"
-"""
-
-    analysis_code += """
-    # Ensure correlations key present for downstream consumers
-    if 'correlations' not in stats_result:
-        try:
-            numeric_df2 = df_analysis.select_dtypes(include=[np.number])
-            if len(numeric_df2.columns) > 1:
-                stats_result['correlations'] = numeric_df2.corr().to_dict()
-            else:
-                stats_result['correlations'] = {}
-        except Exception:
-            stats_result['correlations'] = {}
-
-    result = stats_result
-else:
-    result = {"error": "No data available for analysis"}
-"""
-
-    return python_analysis(code=analysis_code, table_name=table_name)
+    tenant_id = _require_tenant_id(runtime)
+    table = _export_table(await _resolve_table(runtime, dataset))
+    run = await asyncio.to_thread(
+        _run_in_sandbox,
+        tenant_id=tenant_id,
+        code=_stats_code(columns, include_correlations),
+        table=table,
+    )
+    if run.status == "error":
+        raise _execution_error(run, {})
+    return _success_payload(run, table)

@@ -540,35 +540,6 @@ async def test_injected_credentials_never_appear_in_error_inputs():
 
 
 @pytest.mark.asyncio
-async def test_secure_function_code_receives_hidden_credentials(monkeypatch):
-    monkeypatch.setenv("ENVIRONMENT", "test")
-    tool = Tool(
-        name=f"secure_credential_probe_{uuid.uuid4().hex}",
-        description="secure credential probe",
-        function_code=(
-            "def secure_credential_probe(query: str, credentials: dict) -> dict:\n"
-            "    return {'query': query, 'token': credentials['token']}\n"
-        ),
-        credentials={"token": "secure-token"},
-        args_schema={
-            "type": "object",
-            "properties": {
-                "query": {"type": "string"},
-                "credentials": {"type": "object"},
-            },
-            "required": ["query", "credentials"],
-        },
-    )
-
-    assert "credentials" not in tool.input_schema_openai["properties"]
-    assert "credentials" not in tool.input_schema_openai.get("required", [])
-
-    result = await tool._execute_securely({"query": "acme"}, execution_timeout=tool.execution_timeout)
-
-    assert result == {"query": "acme", "token": "secure-token"}
-
-
-@pytest.mark.asyncio
 async def test_credentials_only_tool_runs_without_public_schema():
     def credential_only(credentials: dict) -> str:
         return credentials["token"]

@@ -12,8 +12,8 @@ This module owns two dedicated, generously-sized executors and exposes a
 single accessor for each so the sizing/lifecycle lives in exactly one place:
 
 - ``get_tool_executor()``  — native sync tools (``Tool._execute_function_directly``)
-- ``get_sandbox_tool_executor()`` — sandboxed/secure tools
-  (``Tool._execute_securely`` → ``SecureExecutor.execute_securely``)
+- ``get_sandbox_tool_executor()`` — JavaScript tools run in the Deno sandbox
+  (``Tool._execute_securely`` → ``DenoSandboxExecutor.execute_export``)
 
 They are separate so a sandbox storm can't starve native tools and vice
 versa. The pools are created once at application startup and shut down at
@@ -78,7 +78,7 @@ def get_tool_executor() -> ThreadPoolExecutor:
 
 
 def get_sandbox_tool_executor() -> ThreadPoolExecutor:
-    """Return the shared executor for sandboxed/secure tool execution."""
+    """Return the shared executor for Deno sandbox tool execution."""
     global _sandbox_tool_executor
     if _sandbox_tool_executor is None:
         with _executor_lock:

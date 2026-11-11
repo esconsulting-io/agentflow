@@ -68,6 +68,14 @@ RUN deno cache main.ts \
     && deno bundle -o main.bundle.js main.ts \
     && deno compile --allow-read --deny-net --output /build/agentflow-sandbox-smoke main.ts
 
+# Pinned Pyodide runtime plus the numpy/pandas wheels for the Python analysis
+# sandbox; every file is checked against sandbox/pyodide/assets.json.
+FROM base AS pyodide-assets
+
+COPY sandbox/pyodide/assets.json sandbox/pyodide/assets.json
+COPY scripts/fetch_pyodide_assets.py scripts/fetch_pyodide_assets.py
+RUN python -I scripts/fetch_pyodide_assets.py /build/pyodide
+
 FROM build AS production-dependencies
 
 RUN uv sync --locked --no-default-groups --no-install-project
@@ -98,6 +106,7 @@ RUN groupadd --gid 1000 agentflow \
 COPY --from=production-dependencies /opt/venv /opt/venv
 COPY --from=denoland/deno:bin-2.8.3 /deno /opt/agentflow/bin/deno
 COPY --from=sandbox-builder /build/main.bundle.js /opt/agentflow/runner/main.bundle.js
+COPY --from=pyodide-assets /build/pyodide /opt/agentflow/pyodide
 COPY --chown=agentflow:agentflow . .
 
 # Bake the pinned semantic-chunking boundary model into the image so runtime

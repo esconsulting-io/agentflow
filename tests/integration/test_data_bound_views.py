@@ -69,6 +69,9 @@ from framework.services.pdf_export import prepare_report_pdf, render_report_pdf
 from framework.streaming.artifact_middleware import ArtifactMiddleware
 from framework.tools.datasets import series_entry
 from framework.tools.result_cache import CACHED_RESULTS_TABLE, get_result_cache
+from framework.tools.sandbox.deno_executor import deno_runtime_available
+from framework.tools.sandbox.pyodide_assets import pyodide_assets_available
+from framework.tools.sandbox.worker_pool import shutdown_sandbox_worker_pool
 from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.utils.mock_services import MockLLMService
@@ -3924,3 +3927,66 @@ async def test_layered_map_shared_refs_snapshot_identity_and_bounded_source_read
     ]
     with pytest.raises(AuthoredArtifactValidationError, match="not a dataset issued"):
         await AuthoredArtifactContent(foreign).prepare("map", authored)
+
+
+# ---------------------------------------------------------------------------
+# python_analysis over a dataset cached by a real tool call
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def main_agent_runs_python(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Assign python_analysis to MainAgent for this test's tenant bootstrap (it is not a bundled default)."""
+    from config.settings import MAIN_AGENT_NAME
+
+    monkeypatch.setitem(
+        tool_defaults.SYSTEM_AGENT_TOOL_DEFAULTS,
+        MAIN_AGENT_NAME,
+        tool_defaults.SYSTEM_AGENT_TOOL_DEFAULTS[MAIN_AGENT_NAME] | {"python_analysis"},
+    )
+
+
+@pytest.mark.skipif(not deno_runtime_available(), reason="Deno runtime not available")
+@pytest.mark.skipif(not pyodide_assets_available(), reason="Pyodide assets not provisioned (AGENTFLOW_PYODIDE_DIR)")
+async def test_python_analysis_reads_a_dataset_cached_by_an_earlier_tool_call(main_agent_runs_python, harness):
+    conversation_id = await harness.new_conversation()
+    expected_rows = sales_timeseries("month", "2025-01-01", "2025-12-31", "none", False)["rows"]
+    results: list[dict[str, Any]] = []
+
+    def analyse(messages):
+        return None, tool_call(
+            "python_analysis",
+            {
+                "dataset": latest_cache_id(messages),
+                "code": "result = {'rows': len(df), 'revenue': int(df['revenue'].sum()), 'first': df['period'][0]}",
+            },
+        )
+
+    def report(messages):
+        results.append(json.loads(tool_messages(messages)[-1]))
+        return "Done.", None
+
+    try:
+        await harness.turn(
+            conversation_id,
+            "Total 2025 revenue, please.",
+            fetch("get_sales_timeseries", grain="month", start="2025-01-01", end="2025-12-31"),
+            analyse,
+            report,
+        )
+    finally:
+        await shutdown_sandbox_worker_pool()
+
+    assert results[0]["status"] == "success"
+    assert results[0]["dataset_rows"] == len(expected_rows)
+    assert results[0]["result"] == {
+        "rows": len(expected_rows),
+        "revenue": sum(row["revenue"] for row in expected_rows),
+        "first": expected_rows[0]["period"],
+    }
+    [artifact_id] = results[0]["artifact_ids"]
+    artifact = await ArtifactService.get_artifact(artifact_id)
+    assert artifact is not None
+    assert (artifact.artifact_type, artifact.conversation_id) == ("python_execution_result", conversation_id)
+    assert artifact.content["result"] == results[0]["result"]
+    assert artifact.content["dataset"]["rows"] == len(expected_rows)

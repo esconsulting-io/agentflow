@@ -1,0 +1,366 @@
+"""python_analysis / python_stats run real Python on Pyodide inside the Deno sandbox worker pool.
+
+Every test drives the registered tool functions through the real ``SandboxWorkerPool`` and a real Deno process
+loading the vendored Pyodide assets, in a real tenant database where python_analysis saves each run as a
+``python_execution_result`` artifact. Cached datasets are served by replacing only the dataset read
+(``resolve_dataset``) with in-memory ``ResolvedDataset`` values; ``tests/integration/test_data_bound_views.py``
+covers a dataset cached by a real agent turn.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import UTC, datetime
+import math
+import os
+from pathlib import Path
+import shutil
+import uuid
+
+import pytest
+
+from framework.artifacts.defaults import get_artifact_default, load_artifact_defaults
+from framework.bootstrap.resource_catalog import sync_resource_defaults
+from framework.context.tool_context import clear_context
+from framework.database.connection import get_database
+from framework.exceptions import ToolError
+from framework.services.artifact_service import ArtifactService
+from framework.services.conversation_service import ConversationService
+from framework.services.dataset_service import ResolvedDataset
+from framework.tools.datasets import Dataset, DatasetColumn
+from framework.tools.runtime_context import (
+    ToolConversationContext,
+    ToolExecutionContext,
+    ToolPrincipalContext,
+    ToolRuntimeContext,
+)
+from framework.tools.sandbox.deno_executor import deno_runtime_available
+from framework.tools.sandbox.pyodide_assets import PyodideAssetError, pyodide_assets_available, resolve_pyodide_dir
+from framework.tools.sandbox.worker_pool import get_sandbox_worker_pool, shutdown_sandbox_worker_pool
+from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
+from tools.data import python_analysis as python_analysis_module
+from tools.data.python_analysis import python_analysis, python_stats
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.database,
+    pytest.mark.skipif(not deno_runtime_available(), reason="Deno runtime not available"),
+    pytest.mark.skipif(not pyodide_assets_available(), reason="Pyodide assets not provisioned (AGENTFLOW_PYODIDE_DIR)"),
+]
+
+
+@dataclass(frozen=True)
+class SandboxTenant:
+    id: str
+    conversation_id: str
+
+
+@pytest.fixture
+async def tenant(processing_tenant):
+    """A fresh tenant, so a fresh sandbox worker, with a conversation that owns its Python results."""
+    user_id = canonical_test_user_id("auth0|pyodide-analyst")
+    set_full_context_fixture(bearer_token=None, tenant_id=processing_tenant, user_id=user_id)
+    try:
+        load_artifact_defaults()
+        result_type = get_artifact_default("python_execution_result")
+        assert result_type is not None
+        await sync_resource_defaults(await get_database(), [], [result_type], {})
+        conversation = await ConversationService.create_conversation(owner_user_id=user_id, title="Python analysis")
+        yield SandboxTenant(id=processing_tenant, conversation_id=conversation.id)
+    finally:
+        clear_context()
+        await shutdown_sandbox_worker_pool()
+
+
+@pytest.fixture
+def cache(monkeypatch, tenant):
+    """Datasets this conversation has cached, keyed by cache id."""
+    datasets: dict[str, ResolvedDataset] = {}
+
+    async def resolve(conversation_id: str, cache_id: str) -> ResolvedDataset | None:
+        assert conversation_id == tenant.conversation_id
+        return datasets.get(cache_id)
+
+    monkeypatch.setattr(python_analysis_module, "resolve_dataset", resolve)
+    return datasets
+
+
+def _cached(datasets, cache_id: str, rows: list[dict], families: dict[str, str]) -> str:
+    datasets[cache_id] = ResolvedDataset(
+        cache_id=cache_id,
+        tool_name="get_sales_orders",
+        tool_call_id="call_source",
+        created_at=datetime.now(UTC),
+        dataset=Dataset(
+            rows=rows,
+            columns=[DatasetColumn(name=name, type_family=family) for name, family in families.items()],
+        ),
+        truncated=False,
+        partial_periods=None,
+        note=None,
+        forecast_levels=None,
+    )
+    return cache_id
+
+
+def _runtime(tenant: SandboxTenant, *, worker_tenant_id: str | None = None) -> ToolRuntimeContext:
+    """A call in the tenant's conversation; ``worker_tenant_id`` names a different sandbox worker owner."""
+    return ToolRuntimeContext(
+        execution=ToolExecutionContext(call_id=f"call_{uuid.uuid4().hex[:8]}"),
+        conversation=ToolConversationContext(
+            conversation_id=tenant.conversation_id, message_id=f"msg_{uuid.uuid4().hex[:8]}"
+        ),
+        identity=ToolPrincipalContext(tenant_id=worker_tenant_id or tenant.id, user_id="pyodide-analyst"),
+    )
+
+
+def _spare_process(tenant_id: str):
+    """The process of the tenant's pre-warmed spare, which serves its next run."""
+    spare = get_sandbox_worker_pool()._python_spares.get(tenant_id)
+    return None if spare is None else spare._process
+
+
+async def test_pandas_numpy_analysis_over_a_cached_dataset_returns_correct_results(tenant, cache):
+    dataset = _cached(
+        cache,
+        "cr_00000000a001",
+        [
+            {"region": "north", "amount": 10.5, "sold_on": "2026-01-03"},
+            {"region": "south", "amount": 4.0, "sold_on": "2026-02-10"},
+            {"region": "north", "amount": 2.5, "sold_on": "2026-03-15"},
+            {"region": "south", "amount": 7.0, "sold_on": "2026-01-20"},
+        ],
+        {"region": "string", "amount": "numeric", "sold_on": "temporal"},
+    )
+
+    response = await python_analysis(
+        code=(
+            "import numpy as np\n"
+            "import pandas as pd\n"
+            "by_region = df.groupby('region')['amount'].sum()\n"
+            "print(len(df))\n"
+            "result = {\n"
+            "    'by_region': by_region,\n"
+            "    'std': float(np.std(df['amount'].to_numpy())),\n"
+            "    'latest': df['sold_on'].max(),\n"
+            "    'months': sorted(pd.to_datetime(df['sold_on']).dt.month.unique()),\n"
+            "}\n"
+        ),
+        dataset=dataset,
+        runtime=_runtime(tenant),
+    )
+
+    assert response["status"] == "success"
+    assert (response["dataset"], response["dataset_rows"], response["dataset_truncated"]) == (dataset, 4, False)
+    assert response["stdout"] == "4\n"
+    assert response["result"] == {
+        "by_region": {"north": 13.0, "south": 11.0},
+        "std": pytest.approx(math.sqrt(9.375)),
+        "latest": "2026-03-15",
+        "months": [1, 2, 3],
+    }
+    [artifact_id] = response["artifact_ids"]
+    artifact = await ArtifactService.get_artifact(artifact_id)
+    assert artifact is not None
+    assert (artifact.artifact_type, artifact.conversation_id) == ("python_execution_result", tenant.conversation_id)
+    assert artifact.content["status"] == "success"
+    assert artifact.content["code"].startswith("import numpy as np\n")
+    assert (artifact.content["result"], artifact.content["error"]) == (response["result"], None)
+    assert (artifact.content["stdout"], artifact.content["stdout_truncated"]) == ("4\n", False)
+    assert artifact.content["dataset"] == {"cache_id": dataset, "rows": 4, "truncated": False}
+    assert artifact.content["execution_time"] == response["execution_time"]
+
+
+async def test_code_that_raises_is_saved_as_a_failed_python_result(tenant):
+    with pytest.raises(ToolError, match="ZeroDivisionError") as exc_info:
+        await python_analysis(code="print('before')\nresult = 1 / 0", runtime=_runtime(tenant))
+
+    assert exc_info.value.error_type == "PythonAnalysisError"
+    assert exc_info.value.details["stdout"] == "before\n"
+    [artifact_id] = exc_info.value.details["artifact_ids"]
+    artifact = await ArtifactService.get_artifact(artifact_id)
+    assert artifact is not None
+    assert artifact.content["status"] == "error"
+    assert artifact.content["result"] is None
+    assert artifact.content["error"].endswith("ZeroDivisionError: division by zero")
+    assert artifact.content["stdout"] == "before\n"
+    assert artifact.content["dataset"] is None
+
+
+async def test_python_stats_describes_the_dataset_and_rejects_unknown_columns(tenant, cache):
+    dataset = _cached(
+        cache,
+        "cr_00000000a002",
+        [{"x": x, "y": x * 2, "label": "k"} for x in range(1, 5)],
+        {"x": "numeric", "y": "numeric", "label": "string"},
+    )
+
+    stats = await python_stats(dataset=dataset, runtime=_runtime(tenant))
+
+    assert stats["result"]["shape"] == {"rows": 4, "columns": 2}
+    assert stats["result"]["descriptive_stats"]["x"]["mean"] == 2.5
+    assert stats["result"]["descriptive_stats"]["y"]["max"] == 8.0
+    assert stats["result"]["correlations"]["x"]["y"] == pytest.approx(1.0)
+    assert stats["result"]["data_info"]["missing_values"] == {"x": 0, "y": 0}
+    assert "artifact_ids" not in stats
+
+    with pytest.raises(ToolError, match=r"Unknown columns \['missing'\]"):
+        await python_stats(dataset=dataset, columns=["x", "missing"], runtime=_runtime(tenant))
+
+
+@pytest.mark.parametrize(
+    ("capability", "code", "expected"),
+    [
+        (
+            "read",
+            "import js\nresult = js.Deno.readTextFileSync({host_file!r})",
+            'NotCapable: Requires read access to "{host_file}"',
+        ),
+        ("read", "result = open({host_file!r}).read()", "FileNotFoundError"),
+        (
+            "write",
+            "import js\njs.Deno.writeTextFileSync({written_file!r}, 'escaped')",
+            'NotCapable: Requires write access to "{written_file}"',
+        ),
+        (
+            "net",
+            "import js\nawait js.fetch('https://example.com/')",
+            'NotCapable: Requires net access to "example.com:443"',
+        ),
+        (
+            "env",
+            "import js\nresult = js.Deno.env.get('PYODIDE_SANDBOX_TEST_SECRET')",
+            'NotCapable: Requires env access to "PYODIDE_SANDBOX_TEST_SECRET"',
+        ),
+        (
+            "run",
+            "import js\nresult = js.Deno.Command.new('/bin/echo').outputSync()",
+            'NotCapable: Requires run access to "/bin/echo"',
+        ),
+        ("run", "import subprocess\nsubprocess.run(['/bin/echo', 'escaped'])", "OSError"),
+    ],
+)
+async def test_sandbox_denies_host_capabilities(tenant, tmp_path, monkeypatch, capability, code, expected):
+    host_file = tmp_path / "host-secret.txt"
+    host_file.write_text("host secret")
+    written_file = tmp_path / "written.txt"
+    monkeypatch.setenv("PYODIDE_SANDBOX_TEST_SECRET", "env secret")
+    # CI runners export loader variables; a worker that inherited one would be refused for it instead of for run.
+    monkeypatch.setenv("LD_LIBRARY_PATH", str(tmp_path))
+    paths = {"host_file": str(host_file), "written_file": str(written_file)}
+
+    with pytest.raises(ToolError) as exc_info:
+        await python_analysis(code=code.format(**paths), runtime=_runtime(tenant))
+
+    assert expected.format(**paths) in exc_info.value.message, capability
+    assert not written_file.exists()
+
+
+async def test_sandbox_environment_does_not_expose_host_variables(tenant, monkeypatch):
+    monkeypatch.setenv("PYODIDE_SANDBOX_TEST_SECRET", "env secret")
+
+    response = await python_analysis(code="import os\nresult = dict(os.environ)", runtime=_runtime(tenant))
+
+    assert "PYODIDE_SANDBOX_TEST_SECRET" not in response["result"]
+    assert "env secret" not in str(response["result"])
+
+
+async def test_hung_script_times_out_and_its_worker_is_killed(tenant, monkeypatch):
+    await python_analysis(code="result = 1", runtime=_runtime(tenant))
+    hung_process = _spare_process(tenant.id)
+    assert hung_process is not None and hung_process.poll() is None
+    monkeypatch.setattr(python_analysis_module, "EXECUTION_TIMEOUT_SECONDS", 2.0)
+
+    with pytest.raises(ToolError, match="timed out after 2.0 seconds") as exc_info:
+        await python_analysis(code="while True:\n    pass", runtime=_runtime(tenant))
+
+    assert exc_info.value.error_type == "PythonAnalysisTimeout"
+    assert hung_process.poll() is not None
+    response = await python_analysis(code="result = 6 * 7", runtime=_runtime(tenant))
+    assert response["result"] == 42
+
+
+async def test_every_run_gets_a_fresh_interpreter_and_a_new_spare_is_warmed(tenant):
+    await python_analysis(
+        code="import pandas\npandas.DataFrame.sum = lambda self, *a, **k: 'patched'\nresult = 1",
+        runtime=_runtime(tenant),
+    )
+    used_process = _spare_process(tenant.id)
+    assert used_process is not None
+
+    response = await python_analysis(
+        code="import pandas\nresult = pandas.DataFrame({'a': [1, 2]}).sum().to_dict()",
+        runtime=_runtime(tenant),
+    )
+
+    assert response["result"] == {"a": 3}
+    assert used_process.poll() is not None
+    replacement = _spare_process(tenant.id)
+    assert replacement is not None and replacement is not used_process and replacement.poll() is None
+
+
+async def test_memory_beyond_the_sandbox_limit_raises_memory_error(tenant):
+    with pytest.raises(ToolError, match="MemoryError"):
+        await python_analysis(code="block = bytearray(1536 * 1024 * 1024)", runtime=_runtime(tenant))
+
+    assert (await python_analysis(code="result = 'still serving'", runtime=_runtime(tenant)))["result"] == (
+        "still serving"
+    )
+
+
+async def test_datasets_over_the_row_limit_are_rejected(tenant, cache):
+    rows = [{"i": index} for index in range(python_analysis_module.MAX_TABLE_ROWS + 1)]
+    dataset = _cached(cache, "cr_00000000a003", rows, {"i": "numeric"})
+
+    with pytest.raises(ToolError, match="has 500,001 rows") as exc_info:
+        await python_analysis(code="result = len(df)", dataset=dataset, runtime=_runtime(tenant))
+
+    assert exc_info.value.error_type == "PythonAnalysisInputTooLarge"
+    assert _spare_process(tenant.id) is None
+
+
+async def test_datasets_over_the_csv_byte_limit_are_rejected(tenant, cache):
+    rows = [{"i": index, "padding": "x" * 200} for index in range(100_000)]
+    dataset = _cached(cache, "cr_00000000a004", rows, {"i": "numeric", "padding": "string"})
+
+    with pytest.raises(ToolError, match="bytes as CSV; python_analysis accepts at most 16,777,216") as exc_info:
+        await python_analysis(code="result = len(df)", dataset=dataset, runtime=_runtime(tenant))
+
+    assert exc_info.value.error_type == "PythonAnalysisInputTooLarge"
+
+
+async def test_unknown_cache_ids_are_rejected(tenant, cache):
+    with pytest.raises(ToolError, match="cr_00000000dead is not a cached dataset") as exc_info:
+        await python_analysis(code="result = len(df)", dataset="cr_00000000dead", runtime=_runtime(tenant))
+
+    assert exc_info.value.error_type == "PythonAnalysisDatasetNotFound"
+
+
+async def test_workers_are_not_shared_between_tenants(tenant):
+    other_tenant = f"{tenant.id}-other"
+    await python_analysis(code="import pandas\npandas.shared_marker = 'tenant-a'", runtime=_runtime(tenant))
+
+    response = await python_analysis(
+        code="import pandas\nresult = getattr(pandas, 'shared_marker', None)",
+        runtime=_runtime(tenant, worker_tenant_id=other_tenant),
+    )
+
+    assert response["result"] is None
+    assert _spare_process(tenant.id) is not _spare_process(other_tenant)
+
+
+async def test_altered_pyodide_assets_are_refused(tenant, tmp_path, monkeypatch):
+    altered = tmp_path / "pyodide"
+    shutil.copytree(resolve_pyodide_dir(), altered)
+    Path(altered, "extra.js").write_text("globalThis.injected = true;")
+    monkeypatch.setenv("AGENTFLOW_PYODIDE_DIR", str(altered))
+
+    with pytest.raises(PyodideAssetError, match=r"unexpected \['extra.js'\]"):
+        await python_analysis(code="result = 1", runtime=_runtime(tenant))
+
+    os.remove(altered / "extra.js")
+    with Path(altered, "pyodide.mjs").open("a") as handle:
+        handle.write("\n")
+
+    with pytest.raises(PyodideAssetError, match="'pyodide.mjs' failed its integrity check"):
+        await python_analysis(code="result = 1", runtime=_runtime(tenant))

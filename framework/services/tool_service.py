@@ -90,6 +90,26 @@ class UnencryptedToolCredentialsError(ValueError):
     """
 
 
+class UnsupportedPythonToolError(ValueError):
+    """Raised when a tool row holds Python ``function_code``, which no runtime executes.
+
+    Migration ``0337_archive_python_function_code_tools`` archives every saved Python row, so loading one is a bug.
+    """
+
+    def __init__(self, tool_name: str) -> None:
+        self.tool_name = tool_name
+        super().__init__(
+            f"Tool {tool_name!r} is a saved Python function-code tool. Python function-code tools are no longer "
+            "supported; recreate it as a JavaScript tool with sandbox_mode='deno'."
+        )
+
+
+def _is_python_function_code_row(function_code: Any, configuration: dict[str, Any]) -> bool:
+    return (
+        isinstance(function_code, str) and bool(function_code.strip()) and configuration.get("sandbox_mode") != "deno"
+    )
+
+
 def _is_encrypted_tool_credentials(value: Any) -> bool:
     return isinstance(value, dict) and value.get("__type") == _ENCRYPTED_CREDENTIALS_MARKER
 
@@ -287,6 +307,9 @@ def tool_runtime_from_data(tool_data: "ToolData"):
         mcp_tool.persistent_metadata = dict(tool_data.metadata or {})
         return mcp_tool
 
+    if _is_python_function_code_row(tool_data.function_code, config):
+        raise UnsupportedPythonToolError(tool_data.name)
+
     from framework.models.approval_models import ApprovalConfig
 
     require_approval = config.get("require_approval", False)
@@ -421,8 +444,8 @@ def _validate_tool_runtime_contract(
         if configuration.get("sandbox_mode") != "deno":
             raise ValueError("customer_toolkit tools require sandbox_mode='deno'")
         return
-    if source == CUSTOM_TOOL_SOURCE and function_code and configuration.get("sandbox_mode") != "deno":
-        raise ValueError("User-created tools require sandbox_mode='deno'")
+    if _is_python_function_code_row(function_code, configuration):
+        raise UnsupportedPythonToolError(name)
     if configuration.get("sandbox_mode") == "deno" and (function_code or "").strip():
         if not configuration.get("export_name"):
             raise ValueError("JavaScript tools require configuration.export_name")
@@ -443,25 +466,7 @@ def _validate_tool_runtime_contract(
         return
     if function_code is None:
         raise ValueError("Only remote-backed tools may persist function_code=NULL")
-
-    require_approval = configuration.get("require_approval", False)
-    if not isinstance(require_approval, bool):
-        raise ValueError("configuration.require_approval must be a boolean")
-    _approval_timeout_from_config(configuration)
-    execution_timeout = configuration.get("execution_timeout")
-    Tool(
-        name=name,
-        description=description or "",
-        function_code=function_code,
-        args_schema=configuration.get("args_schema"),
-        param_descriptions=configuration.get("param_descriptions"),
-        secure_execution=configuration.get("secure_execution", True),
-        sandbox_mode=configuration.get("sandbox_mode", "auto"),
-        execution_timeout=10.0 if execution_timeout is None else execution_timeout,
-        auth=configuration.get("auth"),
-        supports_async=configuration.get("supports_async", False),
-        integration_dependencies=configuration.get("integration_dependencies", []),
-    )
+    raise ValueError("Tools with function_code require JavaScript source and sandbox_mode='deno'")
 
 
 class ToolService:

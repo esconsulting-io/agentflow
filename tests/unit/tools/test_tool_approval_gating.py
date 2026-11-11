@@ -119,8 +119,13 @@ async def test_persisted_custom_tool_uses_structured_approval_before_sandbox_exe
         created_by_user_id=APPROVAL_TEST_USER_ID,
         name="custom_lookup",
         description="No approval is required for this tool.",
-        function_code="def custom_lookup():\n    return {'ok': True}\n",
-        configuration={"secure_execution": True, "require_approval": True},
+        function_code="export function custom_lookup() {\n  return { ok: true };\n}\n",
+        configuration={
+            "secure_execution": True,
+            "require_approval": True,
+            "sandbox_mode": "deno",
+            "export_name": "custom_lookup",
+        },
         source="custom",
     )
     runtime_tool = tool_runtime_from_data(persisted)

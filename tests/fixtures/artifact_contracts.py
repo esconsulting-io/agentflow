@@ -106,7 +106,17 @@ MINIMAL_CONTENT_BY_TYPE: dict[str, dict] = {
             },
         ],
     },
-    "python_execution_result": {"status": "success", "stdout": "hello\n", "code_executed": "print('hello')"},
+    "python_execution_result": {
+        "status": "success",
+        "code": "print('hello')\nresult = 1",
+        "result": 1,
+        "error": None,
+        "stdout": "hello\n",
+        "stdout_truncated": False,
+        "stdout_char_limit": 100_000,
+        "execution_time": 0.12,
+        "dataset": None,
+    },
     "model_council": {"question": "Should we?", "cast": [], "turns": []},
     "model_election": {
         "question": "Which path should win?",

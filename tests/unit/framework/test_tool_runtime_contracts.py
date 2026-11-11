@@ -100,9 +100,11 @@ def test_persisted_tool_runtime_restores_credentials_without_exposing_secret(mon
             id="tool-runtime-credentials",
             name="persisted_credential_tool",
             description="Persisted credential probe",
-            function_code="def persisted_credential_tool() -> dict:\n    return {'ok': True}\n",
+            function_code="export function persisted_credential_tool() {\n  return { ok: true };\n}\n",
             configuration={
                 "secure_execution": False,
+                "sandbox_mode": "deno",
+                "export_name": "persisted_credential_tool",
                 "credentials": encrypted_credentials,
                 "client_dependencies": ["example_crm"],
             },
@@ -123,9 +125,11 @@ def test_persisted_tool_runtime_restores_integration_dependencies() -> None:
         id="tool-runtime-integration-dependencies",
         name="persisted_integration_tool",
         description="Persisted integration dependency probe",
-        function_code="def persisted_integration_tool() -> dict:\n    return {'ok': True}\n",
+        function_code="export function persisted_integration_tool() {\n  return { ok: true };\n}\n",
         configuration={
             "secure_execution": False,
+            "sandbox_mode": "deno",
+            "export_name": "persisted_integration_tool",
             "integration_dependencies": [
                 {"provider_id": "perplexity", "capability": "web_search"},
             ],
@@ -152,9 +156,11 @@ def test_persisted_tool_runtime_rejects_malformed_integration_dependency() -> No
         id="tool-runtime-invalid-integration-dependencies",
         name="persisted_invalid_integration_tool",
         description="Persisted integration dependency probe",
-        function_code="def persisted_invalid_integration_tool() -> dict:\n    return {'ok': True}\n",
+        function_code="export function persisted_invalid_integration_tool() {\n  return { ok: true };\n}\n",
         configuration={
             "secure_execution": False,
+            "sandbox_mode": "deno",
+            "export_name": "persisted_invalid_integration_tool",
             "integration_dependencies": [{"provider_id": "not/a/provider"}],
         },
     )
@@ -201,9 +207,11 @@ def test_persisted_function_code_tool_validates_provided_args_schema():
             id="tool-runtime-schema",
             name="customer_echo",
             description="Customer echo probe",
-            function_code="def customer_echo(value: str) -> dict:\n    return {'value': value}\n",
+            function_code="export function customer_echo(value) {\n  return { value };\n}\n",
             configuration={
                 "secure_execution": False,
+                "sandbox_mode": "deno",
+                "export_name": "customer_echo",
                 "args_schema": {
                     "type": "object",
                     "properties": {"value": {"type": "string"}},
@@ -225,9 +233,11 @@ def test_persisted_function_code_tool_preserves_primitive_union_validation() -> 
             id="tool-runtime-union-schema",
             name="customer_union_echo",
             description="Customer union validation probe",
-            function_code="def customer_union_echo(value):\n    return {'value': value}\n",
+            function_code="export function customer_union_echo(value) {\n  return { value };\n}\n",
             configuration={
                 "secure_execution": False,
+                "sandbox_mode": "deno",
+                "export_name": "customer_union_echo",
                 "args_schema": {
                     "type": "object",
                     "properties": {
@@ -276,9 +286,11 @@ def test_persisted_function_code_tool_rejects_nested_unsupported_union_schema(
                 id="tool-runtime-invalid-nested-union-schema",
                 name="customer_invalid_union_echo",
                 description="Invalid nested union validation probe",
-                function_code="def customer_invalid_union_echo(value):\n    return {'value': value}\n",
+                function_code="export function customer_invalid_union_echo(value) {\n  return { value };\n}\n",
                 configuration={
                     "secure_execution": False,
+                    "sandbox_mode": "deno",
+                    "export_name": "customer_invalid_union_echo",
                     "args_schema": {
                         "type": "object",
                         "properties": {

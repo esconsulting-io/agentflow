@@ -385,6 +385,7 @@ jobs:
           set -euo pipefail
           docker run --rm agentflow-production:ci test -s /opt/agentflow/runner/main.bundle.js
           docker run --rm agentflow-production:ci test -x /opt/agentflow/bin/deno
+          docker run --rm agentflow-production:ci python -c "from framework.tools.sandbox.pyodide_assets import require_pyodide_dir; require_pyodide_dir()"
 
   test-unit:
     needs: lockfiles
@@ -432,6 +433,17 @@ jobs:
 
       - name: Export Deno runtime path
         run: echo "AGENTFLOW_DENO_PATH=$(command -v deno)" >> "$GITHUB_ENV"
+
+      - name: Cache Pyodide sandbox assets
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/agentflow-pyodide
+          key: pyodide-${{ hashFiles('sandbox/pyodide/assets.json') }}
+
+      - name: Provision Pyodide sandbox assets
+        run: |
+          python3 -I scripts/fetch_pyodide_assets.py "$HOME/.cache/agentflow-pyodide/assets"
+          echo "AGENTFLOW_PYODIDE_DIR=$HOME/.cache/agentflow-pyodide/assets" >> "$GITHUB_ENV"
 
       # Semantic chunking loads its pinned boundary model with
       # local_files_only=True (indexing never downloads), so CI must provision
@@ -534,6 +546,17 @@ jobs:
       - name: Export Deno runtime path
         run: echo "AGENTFLOW_DENO_PATH=$(command -v deno)" >> "$GITHUB_ENV"
 
+      - name: Cache Pyodide sandbox assets
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/agentflow-pyodide
+          key: pyodide-${{ hashFiles('sandbox/pyodide/assets.json') }}
+
+      - name: Provision Pyodide sandbox assets
+        run: |
+          python3 -I scripts/fetch_pyodide_assets.py "$HOME/.cache/agentflow-pyodide/assets"
+          echo "AGENTFLOW_PYODIDE_DIR=$HOME/.cache/agentflow-pyodide/assets" >> "$GITHUB_ENV"
+
       - name: Check application import
         run: |
           timeout 30s uv run python -c "
@@ -627,6 +650,17 @@ jobs:
 
       - name: Export Deno runtime path
         run: echo "AGENTFLOW_DENO_PATH=$(command -v deno)" >> "$GITHUB_ENV"
+
+      - name: Cache Pyodide sandbox assets
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/agentflow-pyodide
+          key: pyodide-${{ hashFiles('sandbox/pyodide/assets.json') }}
+
+      - name: Provision Pyodide sandbox assets
+        run: |
+          python3 -I scripts/fetch_pyodide_assets.py "$HOME/.cache/agentflow-pyodide/assets"
+          echo "AGENTFLOW_PYODIDE_DIR=$HOME/.cache/agentflow-pyodide/assets" >> "$GITHUB_ENV"
 
       - name: Run mutation gate
         run: uv run python scripts/mutation_gate.py

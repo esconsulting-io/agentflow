@@ -1,6 +1,7 @@
 import { installFetchShim } from "./src/fetch_shim.ts";
 import { bindHostRpc, clearHostRpc } from "./src/host_bridge.ts";
 import { callExport } from "./src/invoke.ts";
+import { type PythonRunParams, PythonRuntime } from "./src/python_runtime.ts";
 import { loadUserModule } from "./src/runner.ts";
 
 type RpcRequest = {
@@ -28,10 +29,20 @@ type IncomingMessage = RpcRequest | HostResponse;
 
 const hostResponseWaiters = new Map<string, (response: HostResponse) => void>();
 
-function parseArgs(argv: string[]): { bundleDir: string; exportName?: string; daemon: boolean } {
+type RunnerArgs = {
+  bundleDir: string;
+  exportName?: string;
+  daemon: boolean;
+  pyodideDir: string;
+  memoryLimitBytes: number;
+};
+
+function parseArgs(argv: string[]): RunnerArgs {
   let bundleDir = "";
   let exportName: string | undefined;
   let daemon = false;
+  let pyodideDir = "";
+  let memoryLimitBytes = 0;
   for (let index = 0; index < argv.length; index += 1) {
     const token = argv[index];
     if (token === "--daemon") {
@@ -46,12 +57,31 @@ function parseArgs(argv: string[]): { bundleDir: string; exportName?: string; da
     if (token === "--export") {
       exportName = argv[index + 1];
       index += 1;
+      continue;
     }
+    if (token === "--python-pyodide-dir") {
+      pyodideDir = argv[index + 1] ?? "";
+      index += 1;
+      continue;
+    }
+    if (token === "--python-memory-limit-bytes") {
+      memoryLimitBytes = Number(argv[index + 1]);
+      index += 1;
+    }
+  }
+  if (pyodideDir) {
+    if (!daemon || bundleDir || exportName) {
+      throw new Error("--python-pyodide-dir runs only as a daemon without --bundle-dir or --export");
+    }
+    if (!Number.isSafeInteger(memoryLimitBytes) || memoryLimitBytes <= 0) {
+      throw new Error("--python-memory-limit-bytes must be a positive integer");
+    }
+    return { bundleDir, exportName, daemon, pyodideDir, memoryLimitBytes };
   }
   if (!bundleDir) {
     throw new Error("--bundle-dir is required");
   }
-  return { bundleDir, exportName, daemon };
+  return { bundleDir, exportName, daemon, pyodideDir, memoryLimitBytes };
 }
 
 async function readAllStdin(): Promise<string> {
@@ -132,6 +162,23 @@ async function invokeExport(
   }
 }
 
+type RequestHandler = (request: RpcRequest) => Promise<RpcResponse>;
+
+async function handlePythonRequest(runtime: PythonRuntime, request: RpcRequest): Promise<RpcResponse> {
+  if (request.method === "shutdown") {
+    Deno.exit(0);
+  }
+  if (request.method !== "run_python") {
+    return { id: request.id, ok: false, error: `Unknown method ${request.method}` };
+  }
+  try {
+    const result = await runtime.execute((request.params ?? {}) as PythonRunParams);
+    return { id: request.id, ok: true, result };
+  } catch (error) {
+    return { id: request.id, ok: false, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
 async function handleRequest(bundleDir: string, request: RpcRequest, defaultExport?: string): Promise<RpcResponse> {
   if (request.method === "shutdown") {
     Deno.exit(0);
@@ -189,7 +236,7 @@ async function runOnce(bundleDir: string, exportName?: string): Promise<void> {
   writeResponse(response);
 }
 
-async function runDaemon(bundleDir: string): Promise<void> {
+async function runDaemon(handle: RequestHandler): Promise<void> {
   const decoder = new TextDecoder();
   const reader = Deno.stdin.readable.getReader();
   let buffer = "";
@@ -223,8 +270,12 @@ async function runDaemon(bundleDir: string): Promise<void> {
       if (done) {
         return;
       }
-      buffer += decoder.decode(value);
-      let newlineIndex = buffer.indexOf("\n");
+      const chunk = decoder.decode(value, { stream: true });
+      let newlineIndex = chunk.indexOf("\n");
+      if (newlineIndex >= 0) {
+        newlineIndex += buffer.length;
+      }
+      buffer += chunk;
       while (newlineIndex >= 0) {
         const line = buffer.slice(0, newlineIndex).trim();
         buffer = buffer.slice(newlineIndex + 1);
@@ -245,7 +296,7 @@ async function runDaemon(bundleDir: string): Promise<void> {
   const processLoop = (async () => {
     while (true) {
       const request = await waitForRequest();
-      const response = await handleRequest(bundleDir, request);
+      const response = await handle(request);
       writeResponse(response);
     }
   })();
@@ -254,9 +305,13 @@ async function runDaemon(bundleDir: string): Promise<void> {
 }
 
 if (import.meta.main) {
-  const { bundleDir, exportName, daemon } = parseArgs(Deno.args);
-  if (daemon) {
-    await runDaemon(bundleDir);
+  const { bundleDir, exportName, daemon, pyodideDir, memoryLimitBytes } = parseArgs(Deno.args);
+  if (pyodideDir) {
+    const runtime = await PythonRuntime.load(pyodideDir, memoryLimitBytes);
+    writeStdout({ type: "ready" });
+    await runDaemon((request) => handlePythonRequest(runtime, request));
+  } else if (daemon) {
+    await runDaemon((request) => handleRequest(bundleDir, request));
   } else {
     await runOnce(bundleDir, exportName);
   }

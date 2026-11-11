@@ -1147,7 +1147,8 @@ class TestGlobalToolRegistry:
             Tool(
                 name="invalid_blocking_schema",
                 description="schema",
-                function_code="def run(query):\n    return query\n",
+                function_code="export function invalid_blocking_schema(query) {\n  return query;\n}\n",
+                sandbox_mode="deno",
                 args_schema={
                     "type": "object",
                     "properties": {"blocking": {"type": "boolean"}},
@@ -1157,25 +1158,10 @@ class TestGlobalToolRegistry:
 
         with pytest.raises(ValueError, match="parameter 'blocking' is reserved"):
             Tool(
-                name="invalid_blocking_code",
-                description="schema",
-                function_code="def run(query, blocking):\n    return query\n",
-                args_schema={"type": "object", "properties": {"query": {"type": "string"}}},
-            )
-
-        with pytest.raises(ValueError, match="parameter 'blocking' is reserved"):
-            Tool(
-                name="invalid_positional_only_blocking_code",
-                description="schema",
-                function_code="def run(blocking, /):\n    return blocking\n",
-                args_schema={"type": "object", "properties": {}},
-            )
-
-        with pytest.raises(ValueError, match="parameter 'blocking' is reserved"):
-            Tool(
                 name="invalid_blocking_model",
                 description="schema",
-                function_code="def run(query):\n    return query\n",
+                function_code="export function invalid_blocking_model(query) {\n  return query;\n}\n",
+                sandbox_mode="deno",
                 args_schema=InvalidArgsSchema,
             )
 

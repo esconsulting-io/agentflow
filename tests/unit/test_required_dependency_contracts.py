@@ -24,7 +24,6 @@ def _project_dependencies() -> set[str]:
         "litellm",
         "numpy",
         "pandas",
-        "restrictedpython",
     ],
 )
 def test_imported_runtime_packages_are_required_dependencies(dependency: str) -> None:

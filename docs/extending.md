@@ -290,10 +290,11 @@ attachment policies. New source tools need an explicit disposition before adding
 | Wiki | `load_wiki`, `write_wiki`, `edit_wiki`, `move_wiki`, `delete_wiki` | Optional; existence of wiki content does not grant write operations. |
 | Research/web | `search_web`, `get_url_context`, `deep_research` | Optional; no automatic network capability from an input URL. |
 | Creation/models | `create_html_canvas`, `create_motion_html_canvas`, `create_podcast_episode`, `model_council`, `model_election` | Optional, retaining artifact and delegation contracts. |
+| Data analysis | `python_analysis`, `python_stats` | Optional; code runs on Pyodide in the Deno sandbox with no host file, network, environment or subprocess access. |
 | General utilities | `calculator`, `convert_text_to_structured_data`, `get_user_location`, `get_current_weather`, `get_weather_forecast`, `search_youtube_videos`, `list_youtube_videos`, `get_youtube_transcript`, `ask_question`, `get_current_conversation_link`, `read_settings`, `edit_settings`, `read_budget_status` | Optional; interactive/client/auth rules remain enforced. |
 
-Internal reflection stays flag-gated outside the catalog. `load_data`, `list_tables`, `python_analysis`,
-`python_stats`, and `python_runner` are unregistered helpers in this checkout, so they are not attachable.
+Internal reflection stays flag-gated outside the catalog. `load_data`, `list_tables`, and `python_runner` are
+unregistered helpers in this checkout, so they are not attachable.
 Tenant-created tools, imported MCP tools, toolkits, and extension tools retain their own catalogs;
 no tenant-specific tool was automatically promoted to Standard. External tenant catalogs were not enumerated.
 
@@ -403,6 +404,13 @@ Operational checks:
   either makes startup/readiness fail closed when the Deno sandbox runner is
   unavailable.
 - Customer toolkit JavaScript/TypeScript always uses the Deno sandbox runner.
+- Tenant-created tools with `function_code` are JavaScript modules with
+  `sandbox_mode="deno"`; no runtime executes Python `function_code`. Migration
+  `0337_archive_python_function_code_tools` archived every saved Python
+  function-code tool (`available = false`, `archived_at` set,
+  `configuration.disabled_reason = "python_function_code_retired"`) and deleted
+  its agent assignments. Recreate such a tool as a JavaScript tool, or use
+  `python_analysis` for Python analysis.
 - `AGENTFLOW_DENO_PATH` selects the Deno binary when it is not on `PATH`, and
   `AGENTFLOW_SANDBOX_RUNNER_ENTRY` overrides the bundled runner entrypoint.
   `SANDBOX_MAX_WORKERS`, `SANDBOX_WORKER_IDLE_TTL_SECONDS`, and
@@ -412,11 +420,15 @@ Operational checks:
   `S3_ENDPOINT_URL` (or `AWS_ENDPOINT_URL_S3`) for S3rver, LocalStack, or MinIO
   during local development, then provision the tenant bucket with
   `make s3-create-bucket TENANT=<tenant> S3_ENDPOINT_URL=<endpoint>`.
-- The legacy RestrictedPython path is used by Python `function_code` tools and
-  `python_analysis` only in development/test environments. The explicit
-  `AGENTFLOW_ALLOW_RESTRICTEDPYTHON_TOOL_FALLBACK=true` override can enable it in
-  another environment, but it is a compatibility/testing escape hatch and must
-  not be treated as a production isolation boundary.
+- `python_analysis` and `python_stats` run on Pyodide inside the same runner. Each
+  run uses a single-use Python worker that may read only the vendored assets in
+  `AGENTFLOW_PYODIDE_DIR` (default `/opt/agentflow/pyodide`, pinned with sha256 in
+  `sandbox/pyodide/assets.json` and provisioned by `scripts/fetch_pyodide_assets.py`);
+  the worker is discarded afterwards and one pre-warmed spare per tenant serves the
+  next run. `SANDBOX_MAX_PYTHON_WORKERS` (default `2`) caps running workers plus spares
+  per API replica, and `SANDBOX_PYTHON_MEMORY_LIMIT_MB` (default `1024`) caps each
+  worker's WebAssembly memory. A warm worker holds about 480 MB RSS and one at the
+  1024 MB WebAssembly cap about 1.5 GB, so budget about 3 GB per replica at the defaults.
 - Validate the release image, not only a developer shell:
 
 ```bash

@@ -10,7 +10,7 @@ import pytest
 from framework.streaming.artifact_middleware import ArtifactMiddleware, ArtifactService
 from framework.tools.draft import ToolDraftValidationUnavailableError
 from framework.tools.sandbox.bundle import materialize_sandbox_bundle
-from framework.tools.sandbox.deno_argv import deno_executable_ready
+from framework.tools.sandbox.deno_argv import build_deno_run_argv, deno_executable_ready
 from framework.tools.sandbox.registration import resolve_deno_tool_registration
 from framework.tools.sandbox.worker_pool import SandboxWorker
 
@@ -197,7 +197,11 @@ async def test_reviewed_calculator_runs_with_registration_parameter_order(calcul
         args_schema=draft["args_schema"],
     )
     materialize_sandbox_bundle(bundle_dir=str(tmp_path), source=draft["function_code"])
-    worker = SandboxWorker(bundle_dir=str(tmp_path), network_allowlist=())
+    worker = SandboxWorker(
+        argv=build_deno_run_argv(bundle_dir=str(tmp_path), network_allowlist=(), daemon=True),
+        network_allowlist=(),
+        announces_ready=False,
+    )
 
     def invoke(args):
         return worker.invoke(
@@ -243,7 +247,11 @@ async def test_defaulted_parameters_survive_draft_registration_and_invocation(ca
     )
     assert resolved.param_names == ["price", "discount_percent"]
     materialize_sandbox_bundle(bundle_dir=str(tmp_path), source=draft["function_code"])
-    worker = SandboxWorker(bundle_dir=str(tmp_path), network_allowlist=())
+    worker = SandboxWorker(
+        argv=build_deno_run_argv(bundle_dir=str(tmp_path), network_allowlist=(), daemon=True),
+        network_allowlist=(),
+        announces_ready=False,
+    )
     try:
         for args, expected in [
             ({"price": 100}, 80),

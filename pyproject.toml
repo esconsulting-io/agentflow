@@ -74,7 +74,6 @@ dependencies = [
     "redis[hiredis]>=5.0.0",
     "reportlab>=4.4.0",
     "requests",
-    "restrictedpython>=8.5",
     "slack-bolt>=1.23.0",
     "sqlalchemy[asyncio]>=2.0.0",
     "statsmodels==0.15.0",

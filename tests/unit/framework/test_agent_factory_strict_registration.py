@@ -425,7 +425,7 @@ async def test_create_from_db_registers_new_customer_tool_from_tenant_registry(m
             id="tool-new-customer",
             name="customer_lookup",
             description="Look up a customer value.",
-            function_code="def customer_lookup(value: str) -> dict:\n    return {'value': value}\n",
+            function_code="export function customer_lookup(value) {\n  return { value };\n}\n",
             configuration={
                 "secure_execution": True,
                 "sandbox_mode": "deno",

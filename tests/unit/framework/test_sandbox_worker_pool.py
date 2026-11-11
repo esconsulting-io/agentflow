@@ -52,7 +52,6 @@ class _TerminableProcess:
 
 def _worker_for_process(process) -> SandboxWorker:
     worker = object.__new__(SandboxWorker)
-    worker.bundle_dir = "/tmp/fake"
     worker.network_allowlist = ()
     worker._process = process
     worker._lock = threading.Lock()

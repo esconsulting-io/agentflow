@@ -1,0 +1,98 @@
+"""Migration 0337 archives saved Python function_code tools so tenant tool catalogs load without them."""
+
+from __future__ import annotations
+
+from datetime import datetime
+import importlib
+import uuid
+
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
+import pytest
+import sqlalchemy as sa
+
+from framework import registry as registry_module
+from framework.database.connection import get_database
+from framework.database.migration_models import Agent, AgentTools, ToolModel
+from framework.registry import TenantToolState
+from framework.services.tool_service import ToolService, UnsupportedPythonToolError, tool_runtime_from_data
+
+pytestmark = [pytest.mark.integration, pytest.mark.database]
+
+
+async def test_migration_archives_python_function_code_tools_and_the_catalog_loads(processing_tenant, monkeypatch):
+    monkeypatch.setattr(registry_module, "AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED", False)
+    migration = importlib.import_module("migrations.versions.0337_archive_python_function_code_tools")
+    suffix = uuid.uuid4().hex[:8]
+    agent_id = f"agent-{suffix}"
+    python_id, javascript_id = uuid.uuid4(), uuid.uuid4()
+    python_name, javascript_name = f"legacy_python_{suffix}", f"javascript_echo_{suffix}"
+    saved_at = datetime(2026, 1, 1)
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        session.add(Agent(id=agent_id, name=agent_id, is_system_agent=False))
+        session.add_all(
+            [
+                ToolModel(
+                    id=python_id,
+                    name=python_name,
+                    description="Saved before Python function-code tools were retired.",
+                    source="custom",
+                    function_code="def legacy_python(value: str) -> dict:\n    return {'value': value}\n",
+                    configuration={"sandbox_mode": "auto", "parameters": {}},
+                    created_at=saved_at,
+                    updated_at=saved_at,
+                ),
+                ToolModel(
+                    id=javascript_id,
+                    name=javascript_name,
+                    description="Echo a value.",
+                    source="custom",
+                    function_code=f"export function {javascript_name}(value) {{\n  return {{ value }};\n}}\n",
+                    configuration={"sandbox_mode": "deno", "export_name": javascript_name, "parameters": {}},
+                    created_at=saved_at,
+                    updated_at=saved_at,
+                ),
+            ]
+        )
+        await session.flush()
+        session.add_all(
+            [
+                AgentTools(agent_id=agent_id, tool_id=python_id, is_active=True),
+                AgentTools(agent_id=agent_id, tool_id=javascript_id, is_active=True),
+            ]
+        )
+        await session.commit()
+
+    async with db.engine.begin() as connection:
+
+        def upgrade(bind):
+            monkeypatch.setattr(migration, "op", Operations(MigrationContext.configure(bind)))
+            migration.upgrade()
+
+        await connection.run_sync(upgrade)
+
+    archived = await ToolService.get_tool(str(python_id))
+    assert archived is not None
+    assert archived.available is False
+    assert archived.archived_at is not None
+    assert archived.configuration["disabled_reason"] == "python_function_code_retired"
+    with pytest.raises(UnsupportedPythonToolError, match=f"Tool '{python_name}' is a saved Python function-code tool"):
+        tool_runtime_from_data(archived)
+
+    kept = await ToolService.get_tool(str(javascript_id))
+    assert kept is not None
+    assert (kept.available, kept.archived_at) == (True, None)
+    assert "disabled_reason" not in kept.configuration
+
+    async with db.async_session_factory() as session:
+        assigned = (
+            await session.execute(sa.text("SELECT tool_id FROM agent_tools WHERE agent_id = :id"), {"id": agent_id})
+        ).scalars()
+        assert {str(tool_id) for tool_id in assigned} == {str(javascript_id)}
+
+    state = TenantToolState()
+    await state.ensure_loaded()
+    assert state.get_user_tool(python_name) is None
+    loaded = state.get_user_tool(javascript_name)
+    assert loaded is not None and loaded.sandbox_mode == "deno"

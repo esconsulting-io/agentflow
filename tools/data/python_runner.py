@@ -5,7 +5,7 @@ Execute arbitrary Python code in a controlled subprocess, scoped to a workspace 
 
 Notes:
 - This tool is intended for file I/O workflows (read/write within a workspace).
-- It is separate from the RestrictedPython-based `python_analysis` tool.
+- It is separate from `python_analysis`, which runs Python on Pyodide inside the Deno sandbox.
 """
 
 from __future__ import annotations

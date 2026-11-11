@@ -50,6 +50,24 @@ def resolve_runner_entry() -> str:
     return repo_runner if os.path.isfile(repo_runner) else _DEFAULT_RUNNER_ENTRY
 
 
+def _permission_argv(*, readable_dir: str) -> list[str]:
+    """``deno run`` prefix that denies every capability except reading ``readable_dir``."""
+    return [
+        resolve_deno_path(),
+        "run",
+        "--no-prompt",
+        "--deny-read",
+        f"--allow-read={readable_dir}",
+        "--deny-write",
+        "--deny-run",
+        "--deny-env",
+        "--deny-sys",
+        "--deny-ffi",
+        *sandbox_import_restriction_flags(),
+        "--v8-flags=--max-old-space-size=128",
+    ]
+
+
 def build_deno_run_argv(
     *,
     bundle_dir: str,
@@ -57,18 +75,7 @@ def build_deno_run_argv(
     daemon: bool,
 ) -> list[str]:
     """Build a ``deno run`` argv for the sandbox runner; ``network_allowlist`` holds validated hostnames."""
-    argv = [
-        resolve_deno_path(),
-        "run",
-        "--no-prompt",
-        "--deny-read",
-        f"--allow-read={bundle_dir}",
-        "--deny-write",
-        "--deny-run",
-        "--deny-env",
-        *sandbox_import_restriction_flags(),
-        "--v8-flags=--max-old-space-size=128",
-    ]
+    argv = _permission_argv(readable_dir=bundle_dir)
     if network_allowlist:
         argv.append(f"--allow-net={','.join(network_allowlist)}")
     else:
@@ -83,7 +90,25 @@ def build_deno_run_argv(
     return argv
 
 
+def build_deno_python_argv(*, pyodide_dir: str, memory_limit_bytes: int) -> list[str]:
+    """Build the ``deno run`` argv for a Python analysis daemon.
+
+    The worker may read only the verified Pyodide asset directory and has no network access.
+    """
+    return [
+        *_permission_argv(readable_dir=pyodide_dir),
+        "--deny-net",
+        resolve_runner_entry(),
+        "--daemon",
+        "--python-pyodide-dir",
+        pyodide_dir,
+        "--python-memory-limit-bytes",
+        str(memory_limit_bytes),
+    ]
+
+
 __all__ = [
+    "build_deno_python_argv",
     "build_deno_run_argv",
     "deno_executable_ready",
     "require_deno_executable",

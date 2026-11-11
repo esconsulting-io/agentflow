@@ -1,61 +1,41 @@
 import pytest
 
+from framework.agents.new_agent_template import NEW_AGENT_DEFAULT_ARTIFACT_TYPES
 from framework.artifacts import compute_artifact_preview
 from framework.artifacts.defaults import get_artifact_default, load_artifact_defaults
-from framework.tools.result_summarizers import _REGISTRY as RESULT_SUMMARIZER_REGISTRY
+from framework.tools.catalog import is_default_for_new_agent
+from tests.fixtures.artifact_contracts import MINIMAL_CONTENT_BY_TYPE
+from tools.data.python_analysis import python_analysis
 
 pytestmark = [pytest.mark.unit, pytest.mark.smoke]
 
 load_artifact_defaults()
 
 
-def test_python_execution_result_preview_includes_code_and_output():
-    preview = compute_artifact_preview(
-        "python_execution_result",
-        {
-            "status": "success",
-            "code_executed": "print('hello')",
-            "stdout": "hello\n",
-            "result": {"rows": 3},
-            "execution_time": 0.12,
-            "filename": "analysis.py",
-        },
-    )
+def test_python_execution_result_preview_names_outcome_and_dataset():
+    content = {
+        **MINIMAL_CONTENT_BY_TYPE["python_execution_result"],
+        "status": "error",
+        "result": None,
+        "error": "Traceback (most recent call last):\n  File \"<analysis>\", line 1\nKeyError: 'amount'",
+        "execution_time": 1.5,
+        "dataset": {"cache_id": "cr_0123456789ab", "rows": 1200, "truncated": False},
+    }
 
-    assert preview is not None
-    assert preview["title"] == "Python completed"
-    assert preview["status"] == "success"
-    assert preview["has_code"] is True
-    assert preview["has_output"] is True
-    assert preview["stdout_preview"] == "hello"
-    assert preview["code_preview"] == "print('hello')"
-    assert preview["filename"] == "analysis.py"
-
-
-def test_python_execution_result_preview_marks_errors():
-    preview = compute_artifact_preview(
-        "python_execution_result",
-        {
-            "status": "error",
-            "code_executed": "raise RuntimeError('boom')",
-            "stderr": "RuntimeError: boom",
-            "return_code": 1,
-        },
-    )
+    preview = compute_artifact_preview("python_execution_result", content)
 
     assert preview is not None
     assert preview["title"] == "Python failed"
-    assert preview["has_error"] is True
-    assert preview["has_output"] is True
-    assert preview["stderr_preview"] == "RuntimeError: boom"
+    assert preview["subtitle"] == "1,200 rows from cr_0123456789ab · 1.50 s"
+    assert preview["error_preview"].endswith("KeyError: 'amount'")
+    assert preview["result_preview"] is None
 
 
-def test_python_execution_result_is_not_live_until_sandboxed_tools_are_enabled():
+def test_python_execution_result_follows_the_python_analysis_assignment():
     default = get_artifact_default("python_execution_result")
 
     assert default is not None
     assert default.default_agents == []
-    assert default.auto_open == "on_complete"
-    assert "python_runner" not in RESULT_SUMMARIZER_REGISTRY
-    assert "python_analysis" not in RESULT_SUMMARIZER_REGISTRY
-    assert "python_stats" not in RESULT_SUMMARIZER_REGISTRY
+    assert "python_execution_result" not in NEW_AGENT_DEFAULT_ARTIFACT_TYPES
+    assert not is_default_for_new_agent("python_analysis")
+    assert python_analysis.get().required_artifacts == frozenset({"python_execution_result"})

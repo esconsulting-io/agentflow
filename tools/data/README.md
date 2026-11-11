@@ -1,69 +1,43 @@
 # Data Helper Modules
 
-This package contains Python and DuckDB helpers used by tests and experimental
-data-analysis workflows. The functions in this package are not currently
-registered with `@tool`, so they are not exposed in agent manifests.
+This package holds the data-analysis tools and the DuckDB helpers they read.
 
-Do not assume these helpers are available to an agent unless a future change
-explicitly re-enables the decorators and adds manifest/contract coverage.
+## Registered Tools
 
-## Current Helpers
+`python_analysis(code, dataset=None)` and `python_stats(dataset, columns=None, include_correlations=True)`
 
-`load_data(file_ids, table_prefix="data")`
+Run Python with pandas and numpy on Pyodide inside the Deno sandbox worker pool
+(`SandboxWorkerPool.run_python`). Every run uses a single-use worker (a fresh
+interpreter) that is discarded afterwards; one pre-warmed spare per tenant serves
+the next run. The worker may read only the vendored Pyodide assets
+and has no network, environment, subprocess, write, sys or FFI access. A
+`dataset` is a `cr_` cache id of a dataset cached earlier in the conversation; it
+is sent as CSV (at most 500,000 rows and 16 MiB) and loaded as the DataFrame `df`. Calls
+over the limits, past the 60 second deadline, or beyond the worker's WebAssembly
+memory cap fail with a `ToolError`; a timed-out worker is killed.
 
-Loads uploaded CSV, JSON, or Excel attachments into DuckDB tables. Table names
-are generated as validated `<prefix>_<n>` identifiers. Attachment lookups are
-async, and callers must `await load_data(...)`.
+Every `python_analysis` run that reaches the sandbox, including one whose code
+raised, is saved as a `python_execution_result` artifact (code, stdout, result or
+traceback, dataset and runtime). Its id is returned in `artifact_ids`, or in the
+`ToolError` details when the code raised, for the agent to present with
+`<artifact ref="art_xxx" />`. `python_stats` returns its statistics without an artifact.
 
-`list_tables()`
+## Unregistered Helpers
 
-Lists tables currently available in the shared DuckDB database, including
-columns and row counts.
+`load_data(file_ids, table_prefix="data")` loads uploaded CSV, JSON, or Excel
+attachments into DuckDB tables named `<prefix>_<n>`. `list_tables()` lists them.
+Neither is registered with `@tool`.
 
-`python_analysis(code, table_name=None, max_output_chars=50000)`
-
-Runs analysis code through `SecureExecutor`. Stdout and diagnostics are bounded
-and redacted. Table names must be bare DuckDB identifiers created by `load_data`.
-Imports are an exact allowlist for installed/basic analysis modules: pandas,
-numpy, math/statistics/datetime/json, and small stdlib helpers such as
-collections, itertools, functools, decimal, fractions, random, re, and string.
-
-`python_stats(table_name, columns=None, include_correlations=True)`
-
-Builds a statistical-analysis program and delegates execution to
-`python_analysis`.
-
-`python_runner(code, workspace_dir=None, filename="analysis.py", ...)`
-
-Runs host Python in a workspace directory for local file-I/O workflows. It
-materializes optional input files inside the selected workspace, executes a
-single script with a wall-clock timeout, bounds stdout/stderr, redacts obvious
-secrets, and enumerates generated file metadata.
-
-## Important Safety Notes
-
-`python_runner` is a host subprocess helper, not a security sandbox. It should
-remain unregistered until it runs in a real container/OS sandbox with scrubbed
-environment, network policy, resource limits, and tenant-scoped opaque
-workspace IDs.
-
-`python_analysis` relies on `SecureExecutor` and the legacy RestrictedPython
-execution path in development/test environments. Customer JavaScript/TypeScript
-toolkits use the Deno sandbox runner instead. The explicit
-`AGENTFLOW_ALLOW_RESTRICTEDPYTHON_TOOL_FALLBACK=true` override can enable the
-compatibility path elsewhere, but RestrictedPython must not be treated as a
-full isolation boundary for arbitrary production code.
+`python_runner(code, workspace_dir=None, filename="analysis.py", ...)` runs host
+Python in a workspace directory. It is a host subprocess helper, not a security
+sandbox, and must stay unregistered until it runs in a real container/OS sandbox.
 
 ## Tests
 
-Focused unit coverage lives in:
-
-- `tests/unit/tools/test_load_data_contract.py`
-- `tests/unit/tools/test_python_analysis_tool.py`
-- `tests/unit/tools/test_python_runner.py`
-
-Run the focused slice with:
-
-```bash
-uv run pytest tests/unit/tools/test_load_data_contract.py tests/unit/tools/test_python_analysis_tool.py tests/unit/tools/test_python_runner.py -q --no-cov
-```
+- `tests/integration/tools/test_python_analysis_sandbox.py` runs real Python in the sandbox
+  (needs Deno and `AGENTFLOW_PYODIDE_DIR`).
+- `tests/integration/test_data_bound_views.py::test_python_analysis_reads_a_dataset_cached_by_an_earlier_tool_call`
+  reads a dataset cached by a real agent turn.
+- `tests/unit/tools/test_python_analysis_tool.py` covers the registered tool contracts.
+- `tests/unit/tools/test_load_data_contract.py` and `tests/unit/tools/test_python_runner.py`
+  cover the helpers.

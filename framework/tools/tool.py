@@ -5,7 +5,6 @@ This module provides a Tool class that inherits from Executable with tool-specif
 functionality for function wrapping, schema generation, OpenAI integration, and secure execution.
 """
 
-import ast
 import asyncio
 from collections.abc import AsyncGenerator, AsyncIterable, AsyncIterator, Awaitable, Callable, Mapping, Sequence
 import contextlib
@@ -90,7 +89,6 @@ from framework.tools.progress import (
     validate_live_stream_content_type,
 )
 from framework.tools.runtime_context import ToolRuntimeContext, tool_runtime_scope
-from framework.tools.secure_executor import SecureExecutor
 from framework.tools.tool_pool import get_sandbox_tool_executor, get_tool_executor
 from framework.utils.sse import safe_json_serialize
 from framework.utils.timeout_utils import run_with_timeout
@@ -337,21 +335,6 @@ def _validate_model_has_no_reserved_params(tool_name: str, schema: Any) -> None:
             raise _reserved_param_error(tool_name, param_name)
 
 
-def _validate_function_code_has_no_reserved_params(tool_name: str, code: str) -> None:
-    try:
-        tree = ast.parse(code)
-    except SyntaxError:
-        return
-    for node in tree.body:
-        if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-            continue
-        explicit_params = [*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs]
-        for arg in explicit_params:
-            if arg.arg in RESERVED_TOOL_EXECUTION_PARAM_NAMES:
-                raise _reserved_param_error(tool_name, arg.arg)
-        return
-
-
 def _strip_reserved_params_from_schema(
     schema: dict[str, Any],
     *,
@@ -396,7 +379,7 @@ class Tool(Executable):
     - Tool registration with agents
     - Parameter validation and parsing
     - Retry logic and error handling
-    - Secure execution with Deno sandboxing or RestrictedPython
+    - Secure execution of JavaScript function code in the Deno sandbox
 
     Return Type Contract:
         Tools may return any of these types:
@@ -506,7 +489,7 @@ class Tool(Executable):
             label: UI-friendly display label (defaults to name)
             description: Tool description
             func: Function to wrap (sync or async)
-            function_code: Source code for secure execution (optional)
+            function_code: JavaScript module source executed in the Deno sandbox (optional)
             tags: Tags for categorization
             group: Group for organization
             icon: Icon identifier for UI display
@@ -516,7 +499,7 @@ class Tool(Executable):
             animation_type: Optional animation type for the icon
             param_descriptions: Parameter descriptions for schema generation
             secure_execution: Whether to use secure sandboxed execution
-            sandbox_mode: Secure executor mode ("auto", "restricted", or "deno")
+            sandbox_mode: "deno" for JavaScript function code run in the Deno sandbox; "auto" for in-process functions
             execution_timeout: Timeout for secure execution
             retry_strategy: Retry strategy (NONE, FIXED, EXPONENTIAL)
             max_retries: Maximum number of retry attempts
@@ -562,12 +545,11 @@ class Tool(Executable):
         self.param_descriptions = param_descriptions or {}
 
         # Security configuration
-        if sandbox_mode not in {"auto", "restricted", "deno"}:
-            raise ValueError(f"Tool {name!r} sandbox_mode must be 'auto', 'restricted', or 'deno'")
+        if sandbox_mode not in {"auto", "deno"}:
+            raise ValueError(f"Tool {name!r} sandbox_mode must be 'auto' or 'deno'")
         self.secure_execution = secure_execution
         self.sandbox_mode = sandbox_mode
         self.execution_timeout = execution_timeout
-        self._secure_executor = None
         self._deno_executor = None
         self.runtime_configuration: dict[str, Any] = {}
 
@@ -631,15 +613,12 @@ class Tool(Executable):
         if self.func is None and self.function_code is None and self.sandbox_mode != "deno":
             raise ValueError("Tool requires either a function or function_code")
         if self.function_code and self.sandbox_mode != "deno":
-            _validate_function_code_has_no_reserved_params(self.name, self.function_code)
+            raise ValueError(f"Tool {name!r} function_code runs only in the Deno sandbox; set sandbox_mode='deno'")
 
-        # Initialize secure executor if needed
         if self.secure_execution and self.sandbox_mode == "deno":
             from framework.tools.sandbox.deno_executor import DenoSandboxExecutor
 
             self._deno_executor = DenoSandboxExecutor(timeout=self.execution_timeout)
-        elif self.secure_execution and self.function_code:
-            self._secure_executor = SecureExecutor(mode=self.sandbox_mode)
 
         # Analyze function if provided
         if self.func:
@@ -1222,11 +1201,7 @@ class Tool(Executable):
         async def execute_function():
             await self._initialize_client_dependencies()
             # Use secure execution if configured and function code is available
-            if (
-                self.secure_execution
-                and (self.function_code or self.sandbox_mode == "deno")
-                and (self._secure_executor or self._deno_executor)
-            ):
+            if self._deno_executor:
                 return await self._execute_securely(
                     validated_args,
                     execution_timeout=self._effective_execution_timeout(execution_timeout_override),
@@ -1346,112 +1321,8 @@ class Tool(Executable):
         return float(execution_timeout_override)
 
     async def _execute_securely(self, validated_args: dict[str, Any], *, execution_timeout: float) -> Any:
-        """Execute function code securely in sandbox."""
-        effective_timeout = execution_timeout
+        """Execute the tool's JavaScript module in the Deno sandbox."""
         outer_start = time.monotonic()
-
-        if self.sandbox_mode == "deno":
-            return await self._execute_securely_deno(
-                validated_args,
-                execution_timeout=effective_timeout,
-                outer_start=outer_start,
-            )
-
-        if not self.function_code:
-            raise ValueError("No function code available for secure execution")
-
-        if not self._secure_executor:
-            raise ValueError("No secure executor available for secure execution")
-
-        # Extract function name from code
-        function_name = self._extract_function_name(self.function_code)
-
-        # Convert args to tuple and kwargs
-        args = ()
-        kwargs = dict(validated_args)
-        accepts_credentials, accepts_var_kwargs = self._function_code_accepts_hidden_kwarg(
-            self.function_code,
-            function_name,
-            "credentials",
-        )
-        if accepts_credentials or (self.credentials is not None and accepts_var_kwargs):
-            kwargs["credentials"] = self._credentials_for_injection()
-
-        def execute_sync():
-            # Type assertion - we've already checked these are not None above
-            assert self._secure_executor is not None
-            assert self.function_code is not None
-            return self._secure_executor.execute_securely(self.function_code, function_name, args, kwargs)
-
-        # Execute in thread pool with proper cleanup
-        try:
-            result = await run_with_timeout(
-                execute_sync,
-                timeout=effective_timeout,
-                timeout_type="general",
-                wrap_errors=False,
-                _executor=get_sandbox_tool_executor(),
-            )
-
-            if not result.success:
-                self._observe_custom_secure_tool_execution(
-                    success=False,
-                    duration_seconds=result.execution_time or (time.monotonic() - outer_start),
-                    error_type="SECURE_EXECUTION_ERROR",
-                    error_message=result.error,
-                )
-                raise ToolExecutionError(
-                    message=f"Secure execution failed: {redact_text(str(result.error))}",
-                    tool_name=self.name,
-                    inputs=redact_value(validated_args),
-                    execution_id=f"secure_execute_{self.name}",
-                    is_retryable=False,
-                    error_type="SECURE_EXECUTION_ERROR",
-                )
-
-            logger.debug(f"Tool '{self.name}' executed securely in {result.execution_time:.3f}s")
-            self._observe_custom_secure_tool_execution(
-                success=True,
-                duration_seconds=result.execution_time or (time.monotonic() - outer_start),
-            )
-            return result.result
-
-        except asyncio.TimeoutError as e:
-            self._observe_custom_secure_tool_execution(
-                success=False,
-                duration_seconds=time.monotonic() - outer_start,
-                error_type="TIMEOUT",
-                error_message=str(e),
-            )
-            raise ToolExecutionError(
-                message=f"Tool execution timed out after {effective_timeout} seconds",
-                tool_name=self.name,
-                inputs=redact_value(validated_args),
-                execution_id=f"secure_execute_{self.name}",
-                is_retryable=False,
-                error_type="TIMEOUT",
-                details={"timeout_seconds": effective_timeout},
-            ) from e
-        except asyncio.CancelledError:
-            raise
-        except ToolExecutionError:
-            raise
-        except Exception as e:
-            self._observe_custom_secure_tool_execution(
-                success=False,
-                duration_seconds=time.monotonic() - outer_start,
-                error_type=type(e).__name__,
-                error_message=str(e),
-            )
-            raise
-
-    async def _execute_securely_deno(
-        self,
-        validated_args: dict[str, Any],
-        *,
-        execution_timeout: float,
-        outer_start: float,
-    ) -> Any:
         if not self._deno_executor:
             raise ValueError("No Deno sandbox executor available for secure execution")
 
@@ -1685,17 +1556,6 @@ class Tool(Executable):
         ctx = contextvars.copy_context()
         return await loop.run_in_executor(get_tool_executor(), ctx.run, _call_sync_tool)
 
-    def _extract_function_name(self, code: str) -> str:
-        """Extract the first top-level function exposed by secure tool code."""
-        try:
-            tree = ast.parse(code)
-            for node in tree.body:
-                if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-                    return node.name
-            raise ValueError("No top-level function definition found in code")
-        except Exception as e:
-            raise ValueError(f"Failed to extract function name: {e}") from e
-
     def _credentials_for_injection(self) -> dict[str, Any]:
         """Return a defensive copy of stored credentials for hidden kwarg injection."""
         return copy.deepcopy(self.credentials) if isinstance(self.credentials, dict) else {}
@@ -1715,21 +1575,6 @@ class Tool(Executable):
                     f"Failed to initialize client dependency '{client_name}' "
                     f"for tool '{self.name}': {redact_text(str(e))}"
                 )
-
-    def _function_code_accepts_hidden_kwarg(self, code: str, function_name: str, param_name: str) -> tuple[bool, bool]:
-        """Return (explicit_param, **kwargs) for a top-level function in code."""
-        try:
-            tree = ast.parse(code)
-        except SyntaxError:
-            return False, False
-        for node in tree.body:
-            if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) or node.name != function_name:
-                continue
-            explicit_params = [*node.args.args, *node.args.kwonlyargs]
-            accepts_param = any(arg.arg == param_name for arg in explicit_params)
-            accepts_var_kwargs = node.args.kwarg is not None
-            return accepts_param, accepts_var_kwargs
-        return False, False
 
     def requires_approval(self) -> bool:
         """Check if this tool requires approval."""
