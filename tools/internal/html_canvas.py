@@ -7,7 +7,7 @@ from collections.abc import AsyncGenerator
 from pathlib import Path
 from typing import Annotated, Any, Literal, cast
 
-from pydantic import Field
+from pydantic import Field, StrictInt
 
 from artifacts.html_canvas.progress import HTML_CANVAS_PROGRESS_UPDATES as _HTML_CANVAS_PROGRESS_UPDATES
 from artifacts.motion_html_canvas.progress import (
@@ -51,7 +51,7 @@ logger = get_logger()
 
 AspectRatio = Literal["16:9", "1:1", "9:16"]
 MotionDurationSeconds = Annotated[
-    int,
+    StrictInt,
     Field(
         ge=1,
         le=MAX_MOTION_DURATION_SECONDS,
@@ -620,17 +620,6 @@ async def create_motion_html_canvas(
         title: Optional artifact title.
     """
     brief = _require_brief(brief, tool_name="create_motion_html_canvas")
-    if isinstance(duration_seconds, bool) or not isinstance(duration_seconds, int):
-        raise ToolError(
-            f"duration_seconds must be an integer between 1 and {MAX_MOTION_DURATION_SECONDS}.",
-            tool_name="create_motion_html_canvas",
-        )
-    if duration_seconds < 1 or duration_seconds > MAX_MOTION_DURATION_SECONDS:
-        raise ToolError(
-            f"duration_seconds must be between 1 and {MAX_MOTION_DURATION_SECONDS}.",
-            tool_name="create_motion_html_canvas",
-        )
-    target_duration = duration_seconds
     target_aspect_ratio = _require_aspect_ratio(aspect_ratio, tool_name="create_motion_html_canvas")
     async for item in _create_canvas_artifact(
         artifact_type=_MOTION_HTML_CANVAS_TYPE,
@@ -640,7 +629,7 @@ async def create_motion_html_canvas(
         style_hint=style_hint,
         title=title,
         html=html,
-        duration_seconds=target_duration,
+        duration_seconds=duration_seconds,
         aspect_ratio=target_aspect_ratio,
         progress_updates=_MOTION_HTML_CANVAS_PROGRESS_UPDATES,
         runtime=runtime,

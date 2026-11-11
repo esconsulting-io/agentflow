@@ -17,6 +17,8 @@ import pytest
 import pytest_asyncio
 from sqlalchemy import text as sa_text
 
+from framework.artifacts.html_charts import HTML_CHART_GUIDANCE
+from framework.artifacts.html_safety import HTML_SANDBOX_CONTRACT
 from framework.context.tool_context import current_agent_id, current_tools, set_runtime_resources
 from framework.database.connection import get_database
 from framework.services.runtime_resource_catalog import runtime_resource_catalog
@@ -371,6 +373,18 @@ async def test_load_artifact_spec_returns_the_contract_and_names_each_failure(ch
     assert no_agent.failed("MISSING_CONTEXT")["error_message"] == (
         "load_artifact_spec requires an authenticated agent execution context."
     )
+    harness.assert_clean()
+
+
+async def test_html_canvas_spec_states_the_rules_its_validator_enforces(children) -> None:
+    """Fails when the html_canvas spec the model loads drifts from the enforced sandbox, size and chart limits."""
+    cues = CallOnCue()
+    harness: BackgroundChildren = await children(cues)
+
+    body = _text(await _call(harness, cues, ToolUse("load_artifact_spec", {"name": "html_canvas"})))
+
+    assert f"Sandbox contract (the canvas is rejected when it is violated):\n{HTML_SANDBOX_CONTRACT}\n" in body
+    assert f"Native chart contract:\n{HTML_CHART_GUIDANCE}" in body
     harness.assert_clean()
 
 

@@ -69,7 +69,7 @@ The `style_hint` should include:
 - When `motion_html_canvas` is available and chosen, adapt slide/deck language into timed frames instead.
 - Remove or rewrite upstream `<deck-stage>`, navigation scripts, script tags,
   externally loaded CSS files, external images, iframes, forms, and unsupported HTML.
-- Google Fonts stylesheet links are allowed by the canvas validator; other remote assets are not.
+- Keep only the external links the sandbox contract in the `html_canvas` artifact spec allows; drop every other remote asset.
 - If a template's upstream runtime is mentioned, ignore it and rely on the AgentFlow canvas runtime.
 
 ## Practical Defaults

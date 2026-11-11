@@ -4,8 +4,9 @@ Each ``artifacts/<type>/ARTIFACT.py`` defines one ``@artifact``-decorated summar
 
 - ``description`` (``ArtifactDefault.description``) is the required 1-2 sentence catalog summary: what the
   artifact is and when to use it. Only this text is injected into every request's ``<available_artifacts>`` block.
-- The teaching body (``ArtifactDefault.body``) carries the full tag contract. It comes from a sibling ``PROMPT.md``
-  when present, otherwise from the decorated function's docstring, and ``load_artifact_spec`` serves it on demand.
+- The teaching body (``ArtifactDefault.body``) carries the full tag contract. It comes from exactly one of the
+  ``spec=`` argument (text built from the constants the code enforces), a sibling ``PROMPT.md``, or the decorated
+  function's docstring, and ``load_artifact_spec`` serves it on demand.
 - The function itself is the summarizer, registered in ``_SUMMARIZERS`` under the type name. Registration also adds
   the name to ``_STRICT_TYPES`` so a missing summarizer lookup raises.
 - The keyword arguments carry the metadata (label, icon, actions, status labels, ...) that bootstrap upserts into
@@ -241,6 +242,7 @@ def artifact(
     cache_ref_sources: Sequence[str] = (),
     content_attributes: Sequence[str] = (),
     description: str,
+    spec: str | None = None,
     agent: str | list[str] | None = None,
 ) -> Callable[[Summarizer], Summarizer]:
     """Register an artifact type: metadata + teaching prompt + summarizer.
@@ -250,9 +252,14 @@ def artifact(
         non-empty ``title``, facts about the content, and a short verbatim
         ``preview`` excerpt when the artifact has previewable content.
       - Its teaching prompt — the Level-2 full tag contract loaded on demand
-        via ``load_artifact_spec`` — comes from a sibling ``PROMPT.md`` in the
-        same folder as the ARTIFACT.py if present, otherwise from the
-        decorated function's docstring.
+        via ``load_artifact_spec`` — comes from ``spec`` when given, else from a
+        sibling ``PROMPT.md`` in the same folder as the ARTIFACT.py, else from
+        the decorated function's docstring.
+
+    ``spec`` is the teaching body as text built in code, for types whose
+    contract is enforced by code constants: the model then reads exactly the
+    limits and rule sets the validator applies. A type that passes ``spec``
+    may not also have a ``PROMPT.md`` or a summarizer docstring.
 
     ``description`` is the required Level-1 catalog summary: a 1–2 sentence
     statement of what the artifact is and when to emit it, and the only
@@ -277,7 +284,7 @@ def artifact(
     manifests publish its JSON schema.
 
     The required ``name`` is the definition identifier. Other metadata mirrors
-    ``ArtifactDefault`` except ``body`` (resolved from PROMPT.md or docstring)
+    ``ArtifactDefault`` except ``body`` (``spec``, PROMPT.md or docstring)
     and ``summarizer_name`` (derived from ``name`` for a stable dict lookup).
     ``content_schema`` and each ``EventAction.summary_schema`` are in-memory
     only (not persisted) because their contract is code-owned, not
@@ -423,13 +430,13 @@ def artifact(
                 f"Duplicate @artifact registration for type {name!r}: a different summarizer "
                 "is already registered. Rename the type or remove the conflicting registration."
             )
-        teaching = _resolve_teaching_body(fn)
+        teaching = _resolve_teaching_body(name, fn, spec)
         body_problem = artifact_spec_body_problem(teaching) if llm_authored else None
         if body_problem is not None:
             raise ValueError(
                 f"@artifact(name={name!r}) teaching body {body_problem}. An authored type needs its "
-                "tag contract in a sibling PROMPT.md or the summarizer's docstring; load_artifact_spec serves it "
-                "whole."
+                "tag contract in spec=, a sibling PROMPT.md, or the summarizer's docstring; load_artifact_spec "
+                "serves it whole."
             )
         _SUMMARIZERS[name] = fn
         _STRICT_TYPES.add(name)
@@ -773,19 +780,30 @@ def artifact_spec_body_problem(body: str) -> str | None:
     return None
 
 
-def _resolve_teaching_body(fn: Summarizer) -> str:
+def _resolve_teaching_body(name: str, fn: Summarizer, spec: str | None) -> str:
     """Return the teaching body for an ``@artifact`` function.
 
-    A sibling ``PROMPT.md`` in the same folder as the ARTIFACT.py wins when
-    present — easier to author than a Python docstring for content that
-    includes XML tags, backticks, and multi-paragraph guidance. Fallback is
-    the decorated function's docstring (``inspect.cleandoc`` strips the
+    ``spec`` is the code-built body and must be the type's only body source.
+    Otherwise a sibling ``PROMPT.md`` in the same folder as the ARTIFACT.py
+    wins when present — easier to author than a Python docstring for content
+    that includes XML tags, backticks, and multi-paragraph guidance. Fallback
+    is the decorated function's docstring (``inspect.cleandoc`` strips the
     common indent left by the source layout).
 
-    Returns an empty string when neither is available, which registration
+    Returns an empty string when none is available, which registration
     rejects for an authored (``llm_authored``) type.
     """
     prompt_path = _sibling_prompt_md(fn)
+    if spec is not None:
+        if not isinstance(spec, str):
+            raise TypeError(f"@artifact(name={name!r}) spec must be str.")
+        if prompt_path is not None or fn.__doc__:
+            raise ValueError(
+                f"@artifact(name={name!r}) passes spec= and also has a "
+                f"{'sibling PROMPT.md' if prompt_path is not None else 'summarizer docstring'}; "
+                "declare the teaching body in exactly one place."
+            )
+        return spec.strip()
     if prompt_path is not None:
         return prompt_path.read_text(encoding="utf-8").strip()
     return inspect.cleandoc(fn.__doc__ or "")
