@@ -1,0 +1,328 @@
+"""Teams channel replies reuse the saved chat visible to the linked owner."""
+
+from dataclasses import replace
+from uuid import uuid4
+
+import pytest
+
+from app.endpoints.conversations import list_all_conversations
+from framework.database.connection import get_database
+from framework.models.agent_models import AgentConfig
+from framework.teams.conversations import resolve_teams_conversation
+from framework.teams.events import TeamsChannelMessage
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+from tests.integration.test_conversation_read_efficiency import endpoint_kwargs
+
+pytestmark = [pytest.mark.integration, pytest.mark.database]
+
+
+async def test_unmentioned_reply_uses_the_same_owned_conversation(processing_tenant):
+    owner = canonical_test_user_id("teams-linked-owner")
+    other_owner = canonical_test_user_id("teams-other-owner")
+    agent_id = "teams-test-agent"
+    await (await get_database()).create_agent(AgentConfig(id=agent_id, name=agent_id, is_system_agent=False))
+    opening = TeamsChannelMessage(
+        tenant_id=uuid4(),
+        bot_account_id="28:teams-test-bot",
+        team_id="teams-test-team",
+        channel_id="19:teams-test-channel@thread.tacv2",
+        root_message_id="100",
+        activity_id="100",
+        sender_id=uuid4(),
+        text="Remember the teal otter",
+        mentions_bot=True,
+    )
+    reply = replace(opening, activity_id="101", text="What did I ask you to remember?", mentions_bot=False)
+    options = {"owner_user_id": owner, "agent_id": agent_id, "thread_replies_enabled": True}
+    assert await resolve_teams_conversation(reply, **options) is None
+
+    conversation = await resolve_teams_conversation(opening, **options)
+    assert conversation is not None
+    assert conversation.title == "Remember the teal otter"
+    continued = await resolve_teams_conversation(reply, **options)
+    assert continued is not None
+    assert continued.id == conversation.id
+    shared = await resolve_teams_conversation(reply, **{**options, "owner_user_id": other_owner})
+    assert shared is not None and shared.id == conversation.id
+    assert await resolve_teams_conversation(reply, **{**options, "thread_replies_enabled": False}) is None
+
+    principal = authenticated_principal_fixture(user_id=owner, tenant_name=processing_tenant)
+    listed = await list_all_conversations(
+        **endpoint_kwargs(
+            list_all_conversations, current_user=principal, origin_type="user_chat,slack_thread,teams_thread"
+        )
+    )
+    assert [(row.id, row.origin_type) for row in listed.conversations] == [(conversation.id, "teams_thread")]
+
+
+async def test_durable_teams_reply_keeps_history_and_deduplicates_delivery(funded_agent_runtime, monkeypatch):
+    import secrets
+
+    import sqlalchemy as sa
+
+    from framework.agents.database_registry import DatabaseBackedRegistry
+    from framework.agents.shared_registry import set_agent_registry
+    from framework.database.migration_models import BatchJob, TeamsBot
+    from framework.teams.jobs import TeamsTurnJob, process_teams_turn_job, queue_teams_turn
+    from framework.teams.models import TeamsBotSettings
+    from framework.teams.service import enroll_current_user, save_bot
+    from framework.utils.encryption import get_encryption_service
+
+    state = funded_agent_runtime
+    set_agent_registry(DatabaseBackedRegistry(cache_enabled=False))
+    state.replies.extend(["I will remember the teal otter.", "You asked me to remember the teal otter."])
+    monkeypatch.setenv("ENCRYPTION_KEY", secrets.token_hex(32))
+    get_encryption_service.cache_clear()
+    tenant_id, client_id, sender_id = uuid4(), uuid4(), uuid4()
+    bot_id = await save_bot(
+        TeamsBotSettings(
+            agent_id=state.agent_id,
+            name="Test agent",
+            microsoft_tenant_id=tenant_id,
+            client_id=client_id,
+            client_secret="disposable-test-secret",
+        )
+    )
+    await enroll_current_user(bot_id=bot_id, principal_id=state.owner, email="teams-owner@example.test")
+    delivered = []
+
+    class Connector:
+        def __init__(self, _bot, _service_url):
+            pass
+
+        async def member(self, _conversation_id, _user_id):
+            return {"aadObjectId": str(sender_id), "email": "teams-owner@example.test"}
+
+        async def send(self, conversation_id, root_message_id, text):
+            delivered.append((conversation_id, root_message_id, text))
+            return str(len(delivered))
+
+    monkeypatch.setattr("framework.teams.jobs.TeamsConnector", Connector)
+    channel_id = "19:qa-channel@thread.tacv2"
+    activity = {
+        "type": "message",
+        "channelId": "msteams",
+        "id": "100",
+        "recipient": {"id": f"28:{client_id}"},
+        "from": {"id": "29:linked-owner", "aadObjectId": str(sender_id)},
+        "channelData": {"tenant": {"id": str(tenant_id)}, "team": {"id": "qa-team"}, "channel": {"id": channel_id}},
+        "conversation": {"id": f"{channel_id};messageid=100"},
+        "serviceUrl": "https://smba.trafficmanager.net/amer/",
+        "text": "<at>Test agent</at> Remember the teal otter.",
+        "entities": [{"type": "mention", "mentioned": {"id": f"28:{client_id}"}, "text": "<at>Test agent</at>"}],
+    }
+    try:
+        first = TeamsTurnJob(bot_id=bot_id, activity=activity)
+        first_id = await queue_teams_turn(tenant_id=state.tenant, request=first)
+        assert first_id is not None
+        reply = TeamsTurnJob(
+            bot_id=bot_id,
+            activity={
+                **activity,
+                "id": "101",
+                "replyToId": "100",
+                "text": "What did I ask you to remember?",
+                "entities": [],
+            },
+        )
+        reply_id = await queue_teams_turn(tenant_id=state.tenant, request=reply)
+        assert reply_id is not None
+        await process_teams_turn_job(
+            job_id=reply_id,
+            tenant_id=state.tenant,
+            request_payload=reply.model_dump(mode="json"),
+        )
+        assert delivered == []
+        await process_teams_turn_job(
+            job_id=first_id,
+            tenant_id=state.tenant,
+            request_payload=first.model_dump(mode="json"),
+        )
+        duplicate_id = await queue_teams_turn(tenant_id=state.tenant, request=first)
+        assert duplicate_id == first_id
+        await process_teams_turn_job(
+            job_id=duplicate_id,
+            tenant_id=state.tenant,
+            request_payload=first.model_dump(mode="json"),
+        )
+        assert len(delivered) == 1
+        # Advance the deferred job deterministically after the earlier turn completes.
+        async with (await get_database()).async_session_factory() as session:
+            await session.execute(sa.update(BatchJob).where(BatchJob.id == reply_id).values(run_after=sa.func.now()))
+            await session.commit()
+        await process_teams_turn_job(
+            job_id=reply_id,
+            tenant_id=state.tenant,
+            request_payload=reply.model_dump(mode="json"),
+        )
+        assert delivered == [
+            (activity["conversation"]["id"], "100", "I will remember the teal otter."),
+            (activity["conversation"]["id"], "100", "You asked me to remember the teal otter."),
+        ]
+        assert state.provider_calls[1]["previous_response_id"] == state.provider_response_ids[0]
+        principal = authenticated_principal_fixture(user_id=state.owner, tenant_name=state.tenant)
+        listed = await list_all_conversations(
+            **endpoint_kwargs(list_all_conversations, current_user=principal, origin_type="teams_thread")
+        )
+        assert len(listed.conversations) == 1
+        chat = listed.conversations[0]
+        assert chat.title == "Remember the teal otter."
+        from framework.services.conversation_service import ConversationService
+
+        parts, _ = await ConversationService.list_conversation_message_parts(chat.id)
+        assert [(part.part_type, part.content) for part in parts] == [
+            ("user", "Remember the teal otter."),
+            ("agent_text", "I will remember the teal otter."),
+            ("user", "What did I ask you to remember?"),
+            ("agent_text", "You asked me to remember the teal otter."),
+        ]
+        async with (await get_database()).async_session_factory() as session:
+            statuses = (
+                await session.execute(
+                    sa.select(BatchJob.id, BatchJob.status).where(BatchJob.id.in_([first_id, reply_id]))
+                )
+            ).all()
+        assert dict(statuses) == {first_id: "completed", reply_id: "completed"}
+    finally:
+        async with (await get_database()).async_session_factory() as session:
+            await session.execute(sa.delete(TeamsBot).where(TeamsBot.id == bot_id))
+            await session.commit()
+        set_agent_registry(None)
+        get_encryption_service.cache_clear()
+
+
+async def test_authenticated_callback_queues_once_and_ignores_unrelated_messages(processing_tenant, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    import secrets
+    from types import SimpleNamespace
+
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from fastapi import FastAPI
+    import httpx
+    import jwt
+    import sqlalchemy as sa
+
+    from app.endpoints.teams import router
+    from framework.database.migration_models import BatchJob
+    from framework.teams.client import activity_validator
+    from framework.teams.models import TeamsBotSettings
+    from framework.teams.service import save_bot
+    from framework.utils.encryption import get_encryption_service
+
+    monkeypatch.setenv("ENCRYPTION_KEY", secrets.token_hex(32))
+    get_encryption_service.cache_clear()
+    agent_id = "teams-auth-test-agent"
+    await (await get_database()).create_agent(AgentConfig(id=agent_id, name=agent_id, is_system_agent=False))
+    tenant_id, app_id = uuid4(), uuid4()
+    bot_id = await save_bot(
+        TeamsBotSettings(
+            agent_id=agent_id,
+            name="QA",
+            microsoft_tenant_id=tenant_id,
+            client_id=app_id,
+            client_secret="disposable-test-secret",
+        )
+    )
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    validator = activity_validator(app_id)
+    monkeypatch.setattr(
+        validator._service_validator._jwks_client,
+        "get_signing_key_from_jwt",
+        lambda _token: SimpleNamespace(key=key.public_key()),
+    )
+    url = "https://smba.trafficmanager.net/amer/"
+    claims = {
+        "iss": "https://api.botframework.com",
+        "aud": str(app_id),
+        "serviceurl": url,
+        "iat": datetime.now(timezone.utc),
+        "exp": datetime.now(timezone.utc) + timedelta(minutes=5),
+    }
+    authorization = {"Authorization": f"Bearer {jwt.encode(claims, key, algorithm='RS256')}"}
+    channel = "19:test-channel@thread.tacv2"
+    payload = {
+        "type": "message",
+        "channelId": "msteams",
+        "id": "100",
+        "serviceUrl": url,
+        "recipient": {"id": f"28:{app_id}"},
+        "from": {"id": "29:member", "aadObjectId": str(uuid4())},
+        "conversation": {"id": f"{channel};messageid=100"},
+        "channelData": {"tenant": {"id": str(tenant_id)}, "team": {"id": "team"}, "channel": {"id": channel}},
+        "text": "<at>QA</at> Hello",
+        "entities": [{"type": "mention", "mentioned": {"id": f"28:{app_id}"}, "text": "<at>QA</at>"}],
+    }
+    app = FastAPI()
+    app.include_router(router, prefix="/api/v1")
+    path = f"/api/v1/teams/tenants/{processing_tenant}/bots/{bot_id}/messages"
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="https://agent.example"
+        ) as client:
+            assert (await client.post(path, json=payload)).status_code == 401
+            unrelated = {**payload, "text": "Team discussion", "entities": []}
+            assert (await client.post(path, json=unrelated, headers=authorization)).status_code == 202
+            wrong_tenant = {**payload, "channelData": {**payload["channelData"], "tenant": {"id": str(uuid4())}}}
+            assert (await client.post(path, json=wrong_tenant, headers=authorization)).status_code == 403
+            for _ in range(2):
+                response = await client.post(path, json=payload, headers=authorization)
+                assert response.status_code == 202, response.text
+        async with (await get_database()).async_session_factory() as session:
+            jobs = (
+                await session.scalars(
+                    sa.select(BatchJob).where(BatchJob.job_metadata["operation"].astext == "teams_turn")
+                )
+            ).all()
+        assert len(jobs) == 1
+        assert jobs[0].job_metadata["config"]["activity"]["text"] == payload["text"]
+    finally:
+        get_encryption_service.cache_clear()
+
+
+async def test_account_enrollment_respects_agent_access_and_admin_identity_mapping(processing_tenant, monkeypatch):
+    import secrets
+
+    from fastapi import HTTPException
+    import sqlalchemy as sa
+
+    from app.endpoints.teams import connect_account
+    from framework.context.tool_context import get_auth_principal, set_auth_principal
+    from framework.database.migration_models import TeamsUserLink
+    from framework.teams.models import TeamsAccountConnection, TeamsBotSettings
+    from framework.teams.service import enroll_current_user, save_bot
+    from framework.utils.encryption import get_encryption_service
+
+    monkeypatch.setenv("ENCRYPTION_KEY", secrets.token_hex(32))
+    get_encryption_service.cache_clear()
+    db = await get_database()
+    agent_id = "teams-restricted-agent"
+    await db.create_agent(AgentConfig(id=agent_id, name="ArtifactAuthorAgent", is_system_agent=False))
+    bot_id = await save_bot(
+        TeamsBotSettings(
+            agent_id=agent_id,
+            name="Restricted",
+            microsoft_tenant_id=uuid4(),
+            client_id=uuid4(),
+            client_secret="disposable-test-secret",
+        )
+    )
+    principal = authenticated_principal_fixture(user_id="teams-non-admin", tenant_name=processing_tenant)
+    previous = get_auth_principal()
+    set_auth_principal(principal)
+    try:
+        with pytest.raises(HTTPException) as restricted:
+            await enroll_current_user(bot_id=bot_id, principal_id=principal.user_id, email="member@example.test")
+        assert restricted.value.status_code == 403
+        with pytest.raises(HTTPException) as mapping:
+            await connect_account(
+                bot_id=bot_id,
+                payload=TeamsAccountConnection(teams_email="other@example.test"),
+                credentials=None,
+                current_user=principal,
+            )
+        assert mapping.value.status_code == 403
+        async with db.async_session_factory() as session:
+            assert await session.scalar(sa.select(sa.func.count()).select_from(TeamsUserLink)) == 0
+    finally:
+        set_auth_principal(previous)
+        get_encryption_service.cache_clear()

@@ -106,6 +106,7 @@ from framework.database.base import (
     CONVERSATION_STREAMING_TEXT_SIGNATURE_FIELD_SEPARATOR,
     CONVERSATION_STREAMING_TEXT_SIGNATURE_ROW_SEPARATOR,
     EXPERIMENT_ORIGIN_TYPE,
+    TEAMS_THREAD_ORIGIN_TYPE,
     ConversationData,
     ConversationGrantData,
     ConversationMarkerData,
@@ -454,6 +455,8 @@ class ConversationCreateRequest(BaseModel):
             raise ValueError(f"'origin_type' must be one of: {', '.join(sorted(CONVERSATION_ORIGIN_TYPES))}")
         if v == AGENT_LAB_ORIGIN_TYPE:
             raise ValueError("'origin_type' is reserved for Agent Lab endpoints")
+        if v == TEAMS_THREAD_ORIGIN_TYPE:
+            raise ValueError("'teams_thread' origin is reserved for the Teams integration.")
         if v == EXPERIMENT_ORIGIN_TYPE:
             raise ValueError("'origin_type' is reserved for internal experiments")
         # Agent Lab-owned metadata keys are rejected for metadata and origin_metadata below.

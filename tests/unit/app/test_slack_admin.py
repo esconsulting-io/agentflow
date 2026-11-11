@@ -693,6 +693,8 @@ def test_mention_only_bot_creation_preserves_canonical_slack_scope_and_rejects_s
     save = AsyncMock(return_value=SimpleNamespace(id=uuid4(), **payload))
     factory = Mock(return_value=SimpleNamespace(save_bot=save))
     monkeypatch.setattr(slack_admin, "get_slack_integration_service", factory)
+    appearance = AsyncMock(return_value=SimpleNamespace(display_name="Mention assistant"))
+    monkeypatch.setattr(slack_admin.SlackAppProvisioningService, "get_bot_appearance", appearance)
     response = _api_client(_admin_user()).post("/api/v1/admin/slack/bots", json=payload)
     assert response.status_code == expected_status
     if expected_status == 201:

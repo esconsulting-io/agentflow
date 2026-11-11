@@ -125,7 +125,7 @@ class ResultCache:
         self,
         conversation_id: str,
         encoded_data: str,
-        encoded_byte_length: int,
+        encoded_byte_length: int,  # noqa: ARG002 - preserve the caller-supplied serialized-size contract
         *,
         tool_name: str,
         tool_call_id: str,

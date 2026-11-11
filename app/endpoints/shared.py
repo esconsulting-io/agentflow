@@ -66,6 +66,7 @@ from framework.database.base import (
     CONVERSATION_ORIGIN_TYPES,
     CONVERSATION_RUN_TERMINAL_STATUSES,
     EXPERIMENT_ORIGIN_TYPE,
+    TEAMS_THREAD_ORIGIN_TYPE,
     ConversationPartData,
     ConversationRunData,
     validate_conversation_grant_values,
@@ -1180,6 +1181,8 @@ class BaseAgentRequest(AgentRuntimeOverrides):
     def validate_origin_type(cls, v: str | None):
         if v is not None and v not in CONVERSATION_ORIGIN_TYPES:
             raise ValueError(f"'origin_type' must be one of: {', '.join(sorted(CONVERSATION_ORIGIN_TYPES))}")
+        if v == TEAMS_THREAD_ORIGIN_TYPE:
+            raise ValueError("'teams_thread' origin is reserved for the Teams integration.")
         if v == EXPERIMENT_ORIGIN_TYPE:
             raise ValueError("'experiment' origin is reserved for internal experiments.")
         return v
@@ -1379,6 +1382,8 @@ class ToolCallRequest(BaseModel):
     def validate_origin_type(cls, v: str | None):
         if v is not None and v not in CONVERSATION_ORIGIN_TYPES:
             raise ValueError(f"'origin_type' must be one of: {', '.join(sorted(CONVERSATION_ORIGIN_TYPES))}")
+        if v == TEAMS_THREAD_ORIGIN_TYPE:
+            raise ValueError("'teams_thread' origin is reserved for the Teams integration.")
         if v == EXPERIMENT_ORIGIN_TYPE:
             raise ValueError("'experiment' origin is reserved for internal experiments.")
         return v

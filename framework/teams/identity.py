@@ -1,0 +1,46 @@
+"""Resolve the signed-in user's verified email when an access token omits it."""
+
+from urllib.parse import urlsplit
+
+from fastapi import HTTPException
+import httpx
+
+from framework.identity.principal import AuthenticatedPrincipal
+
+
+async def current_user_email(principal: AuthenticatedPrincipal, bearer: str | None) -> str:
+    if principal.email and principal.token_claims.get("email_verified") is True:
+        return principal.email
+    identity = principal.credential_identity or principal.identity
+    issuer = urlsplit(identity.issuer)
+    if (
+        identity != principal.identity
+        or identity.provider != "auth0"
+        or bearer is None
+        or issuer.scheme != "https"
+        or not issuer.hostname
+        or issuer.username
+        or issuer.password
+        or issuer.query
+        or issuer.fragment
+    ):
+        raise HTTPException(409, "Your identity provider must supply a verified email to connect Teams.")
+    try:
+        async with httpx.AsyncClient(timeout=10, follow_redirects=False) as client:
+            response = await client.get(
+                f"{identity.issuer.rstrip('/')}/userinfo",
+                headers={"Authorization": f"Bearer {bearer}"},
+            )
+            response.raise_for_status()
+            profile = response.json()
+    except (httpx.HTTPError, ValueError) as exc:
+        raise HTTPException(503, "Your account email could not be verified. Please try connecting again.") from exc
+    if (
+        not isinstance(profile, dict)
+        or profile.get("sub") != identity.subject
+        or profile.get("email_verified") is not True
+        or not isinstance(profile.get("email"), str)
+        or not profile["email"].strip()
+    ):
+        raise HTTPException(409, "Your identity provider did not return a matching verified email.")
+    return profile["email"]

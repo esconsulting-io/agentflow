@@ -30,7 +30,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.orm import declarative_base, deferred, relationship as orm_relationship
+from sqlalchemy.orm import Mapped, declarative_base, deferred, mapped_column, relationship as orm_relationship
 from sqlalchemy.sql import func
 
 from config.settings import (
@@ -628,6 +628,7 @@ class Conversation(Base):
             "'direct_tool_chat', "
             "'direct_sub_agent_chat', "
             "'slack_thread', "
+            "'teams_thread', "
             "'agent_lab', "
             "'experiment'"
             ")",
@@ -658,6 +659,12 @@ class Conversation(Base):
         Index("idx_conversations_owner_user_id", "owner_user_id"),
         Index("idx_conversations_owner_updated", "owner_user_id", "updated_at"),
         Index("idx_conversations_origin_type", "origin_type"),
+        Index(
+            "uq_teams_thread_origin",
+            "origin_id",
+            unique=True,
+            postgresql_where=sa.text("origin_type = 'teams_thread'"),
+        ),
         Index(
             "idx_conversations_scope_partition_key",
             "scope_partition_key",
@@ -1352,6 +1359,44 @@ class SlackThreadBinding(Base):
             postgresql_where=sa.text("archived_at IS NULL"),
         ),
         Index("idx_slack_thread_bindings_conversation", "conversation_id"),
+    )
+
+
+class TeamsBot(Base):
+    __tablename__ = "teams_bots"
+
+    id: Mapped[uuid.UUID] = mapped_column(postgresql.UUID(as_uuid=True), primary_key=True)
+    agent_id: Mapped[str] = mapped_column(String(255), ForeignKey("agents.id"), nullable=False, unique=True)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    microsoft_tenant_id: Mapped[uuid.UUID] = mapped_column(postgresql.UUID(as_uuid=True), nullable=False)
+    client_id: Mapped[uuid.UUID] = mapped_column(postgresql.UUID(as_uuid=True), nullable=False, unique=True)
+    encrypted_client_secret: Mapped[str] = mapped_column(Text, nullable=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sa.text("true"))
+    thread_replies_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sa.text("true"))
+
+
+class TeamsThread(Base):
+    __tablename__ = "teams_threads"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    bot_id: Mapped[uuid.UUID] = mapped_column(
+        postgresql.UUID(as_uuid=True), ForeignKey("teams_bots.id", ondelete="CASCADE"), nullable=False
+    )
+    active_job_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+
+
+class TeamsUserLink(Base):
+    __tablename__ = "teams_user_links"
+
+    bot_id: Mapped[uuid.UUID] = mapped_column(
+        postgresql.UUID(as_uuid=True), ForeignKey("teams_bots.id", ondelete="CASCADE"), primary_key=True
+    )
+    principal_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    email: Mapped[str] = mapped_column(String(320), nullable=False)
+    microsoft_user_id: Mapped[uuid.UUID | None] = mapped_column(postgresql.UUID(as_uuid=True), nullable=True)
+    __table_args__ = (
+        UniqueConstraint("bot_id", "email", name="uq_teams_user_link_email"),
+        UniqueConstraint("bot_id", "microsoft_user_id", name="uq_teams_user_link_microsoft_user"),
     )
 
 
@@ -3750,6 +3795,13 @@ class BatchJob(Base):
     __table_args__ = (
         Index("idx_batch_jobs_status", "status"),
         Index("idx_batch_jobs_created_at", "created_at"),
+        Index(
+            "idx_teams_turn_pending_thread",
+            sa.text("(metadata->'config'->>'thread_id')"),
+            "created_at",
+            "id",
+            postgresql_where=sa.text("metadata->>'operation' = 'teams_turn' AND status IN ('queued', 'processing')"),
+        ),
         Index(
             "idx_batch_jobs_processing_lease_expiry",
             "lease_expires_at",

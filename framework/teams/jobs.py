@@ -1,0 +1,199 @@
+"""Teams messages use existing durable jobs and processing leases."""
+
+from typing import Any, Literal
+from uuid import NAMESPACE_URL, UUID, uuid5
+
+from pydantic import BaseModel, ConfigDict
+import sqlalchemy as sa
+from sqlalchemy.dialects.postgresql import insert
+
+from framework.batch.job_store import (
+    FAIL_ON_STALE_RECOVERY_POLICY,
+    JobMetadata,
+    create_job_in_session,
+    defer_processing_job,
+    mark_completed,
+    mark_failed,
+    mark_processing,
+    run_with_processing_lease,
+)
+from framework.database.connection import get_database, tenant_context
+from framework.database.migration_models import BatchJob, TeamsThread
+from framework.security.redaction import redact_text
+from framework.teams.client import TeamsConnector
+from framework.teams.conversations import resolve_teams_conversation, teams_origin_id
+from framework.teams.events import normalize_teams_channel_message
+from framework.teams.service import get_bot, resolve_linked_user
+
+
+class TeamsTurnJob(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    bot_id: UUID
+    activity: dict[str, Any]
+    thread_id: str | None = None
+    stale_recovery_policy: Literal["fail"] = FAIL_ON_STALE_RECOVERY_POLICY
+
+
+async def queue_teams_turn(*, tenant_id: str, request: TeamsTurnJob) -> str | None:
+    job_id = str(
+        uuid5(
+            NAMESPACE_URL,
+            f"teams:{tenant_id}:{request.bot_id}:{request.activity['conversation']['id']}:{request.activity['id']}",
+        )
+    )
+    async with tenant_context(tenant_id):
+        bot = await get_bot(request.bot_id)
+        message = normalize_teams_channel_message(
+            request.activity,
+            tenant_id=bot.microsoft_tenant_id,
+            bot_account_id=f"28:{bot.client_id}",
+        )
+        if message is None:
+            raise ValueError("The Teams job has an invalid channel message")
+        request.thread_id = teams_origin_id(message)
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            if message.mentions_bot:
+                await session.execute(
+                    insert(TeamsThread)
+                    .values(id=request.thread_id, bot_id=request.bot_id)
+                    .on_conflict_do_nothing(index_elements=["id"])
+                )
+            elif not bot.thread_replies_enabled or await session.get(TeamsThread, request.thread_id) is None:
+                return None
+            await create_job_in_session(
+                session,
+                job_id=job_id,
+                user_id=None,
+                items=[],
+                metadata=JobMetadata(
+                    operation="teams_turn", tenant_id=tenant_id, config=request.model_dump(mode="json")
+                ),
+            )
+            await session.commit()
+    return job_id
+
+
+async def process_teams_turn_job(*, job_id: str, tenant_id: str, request_payload: dict[str, Any]) -> None:
+    async with tenant_context(tenant_id):
+        ownership = await mark_processing(job_id)
+        if ownership is None:
+            return
+        try:
+            request = TeamsTurnJob.model_validate(request_payload)
+        except ValueError as exc:
+            await mark_failed(ownership, redact_text(str(exc), max_chars=512))
+            raise
+        if request.thread_id is None:
+            await mark_failed(ownership, "Teams job is missing its thread identity")
+            return
+        if not await _claim_thread(request.thread_id, job_id):
+            await defer_processing_job(ownership, "Waiting for the earlier Teams turn", delay_seconds=2)
+            return
+        try:
+            await run_with_processing_lease(_run(request=request, tenant_id=tenant_id, job_id=job_id), ownership)
+            await mark_completed(ownership)
+        except Exception as exc:
+            await mark_failed(ownership, redact_text(str(exc), max_chars=512))
+            raise
+        finally:
+            db = await get_database()
+            async with db.async_session_factory() as session:
+                await session.execute(
+                    sa.update(TeamsThread)
+                    .where(
+                        TeamsThread.id == request.thread_id,
+                        TeamsThread.active_job_id == job_id,
+                    )
+                    .values(active_job_id=None)
+                )
+                await session.commit()
+
+
+async def _claim_thread(thread_id: str, job_id: str) -> bool:
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        current_created_at = sa.select(BatchJob.created_at).where(BatchJob.id == job_id).scalar_subquery()
+        earlier = sa.exists(
+            sa.select(BatchJob.id).where(
+                BatchJob.job_metadata["operation"].astext == "teams_turn",
+                BatchJob.job_metadata["config"]["thread_id"].astext == thread_id,
+                BatchJob.status.in_(["queued", "processing"]),
+                sa.or_(
+                    BatchJob.created_at < current_created_at,
+                    sa.and_(BatchJob.created_at == current_created_at, BatchJob.id < job_id),
+                ),
+            )
+        )
+        active = sa.exists(
+            sa.select(BatchJob.id)
+            .where(
+                BatchJob.id == TeamsThread.active_job_id,
+                BatchJob.status == "processing",
+            )
+            .correlate(TeamsThread)
+        )
+        claimed = await session.scalar(
+            sa.update(TeamsThread)
+            .where(
+                TeamsThread.id == thread_id,
+                ~earlier,
+                sa.or_(TeamsThread.active_job_id.is_(None), TeamsThread.active_job_id == job_id, ~active),
+            )
+            .values(active_job_id=job_id)
+            .returning(TeamsThread.id)
+        )
+        await session.commit()
+        return claimed is not None
+
+
+async def _run(*, request: TeamsTurnJob, tenant_id: str, job_id: str) -> None:
+    from app.teams_runtime import run_teams_turn
+
+    bot = await get_bot(request.bot_id)
+    activity = request.activity
+    message = normalize_teams_channel_message(
+        activity,
+        tenant_id=bot.microsoft_tenant_id,
+        bot_account_id=f"28:{bot.client_id}",
+    )
+    if message is None or teams_origin_id(message) != request.thread_id:
+        raise ValueError("Teams job thread identity does not match its activity")
+    connector = TeamsConnector(bot, activity["serviceUrl"])
+    member = await connector.member(activity["conversation"]["id"], activity["from"]["id"])
+    if UUID(member["aadObjectId"]) != message.sender_id:
+        raise ValueError("Teams member identity does not match the activity sender")
+    email = member.get("email") or member.get("userPrincipalName")
+    if not isinstance(email, str) or not email:
+        raise ValueError("Teams member does not have a verified email address")
+    principal_id = await resolve_linked_user(bot_id=bot.id, microsoft_user_id=message.sender_id, verified_email=email)
+    if principal_id is None:
+        if message.mentions_bot:
+            await connector.send(
+                activity["conversation"]["id"],
+                message.root_message_id,
+                "Connect your Teams account in this agent’s Integrations tab, then try again.",
+            )
+        return
+    conversation = await resolve_teams_conversation(
+        message,
+        owner_user_id=principal_id,
+        agent_id=bot.agent_id,
+        thread_replies_enabled=bot.thread_replies_enabled,
+    )
+    if conversation is None:
+        return
+    if conversation.agent_id is None:
+        raise ValueError("The Teams conversation has no assigned agent")
+    text = await run_teams_turn(
+        tenant_id=tenant_id,
+        principal_id=principal_id,
+        email=email,
+        agent_id=conversation.agent_id,
+        conversation_id=conversation.id,
+        message_id=f"teams_{job_id}",
+        message=message,
+    )
+    # Connector activity bodies have a byte limit; 6,000 Unicode characters fit below it.
+    for offset in range(0, len(text), 6000):
+        await connector.send(activity["conversation"]["id"], message.root_message_id, text[offset : offset + 6000])

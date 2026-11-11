@@ -49,6 +49,7 @@ from app.endpoints.skills import router as skills_router
 from app.endpoints.slack_admin import router as slack_admin_router
 from app.endpoints.slack_events import router as slack_events_router
 from app.endpoints.slack_user_links import router as slack_user_links_router
+from app.endpoints.teams import router as teams_router
 from app.endpoints.tenant_provisioning import router as tenant_provisioning_router
 from app.endpoints.tenant_settings import router as tenant_settings_router
 from app.endpoints.toolkits import router as toolkits_router
@@ -89,6 +90,7 @@ __all__ = [
     "settings_router",
     "slack_admin_router",
     "slack_events_router",
+    "teams_router",
     "slack_user_links_router",
     "tenant_provisioning_router",
     "usage_router",

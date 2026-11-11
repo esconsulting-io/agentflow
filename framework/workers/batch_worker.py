@@ -76,6 +76,7 @@ _BACKGROUND_OPERATIONS = (
             "agent_lab_recommendation",
             "evaluation_run",
             "slack_turn",
+            "teams_turn",
         }
     )
     | _KB_INDEX_OPERATIONS
@@ -498,6 +499,12 @@ class BatchJobWorker:
                 tenant_id=self.tenant,
                 user_id=user_id,
             )
+        if operation == "teams_turn":
+            from framework.teams.jobs import process_teams_turn_job
+
+            teams_payload = dict(request_payload)
+            teams_payload.pop("runtime_scope_snapshot", None)
+            return lambda: process_teams_turn_job(job_id=job_id, tenant_id=self.tenant, request_payload=teams_payload)
         if operation == "slack_turn":
             from framework.slack.jobs import process_slack_turn_job
 
