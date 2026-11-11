@@ -39,12 +39,15 @@ def test_schema_contains_exact_catalog_and_enforces_creation_policy():
     assert schema["strict"] is True
     assert schema["schema"]["additionalProperties"] is False
     selection = schema["schema"]["properties"]["existing_topic_ids"]
-    assert selection["items"]["enum"] == ["other", "support"]
+    assert selection["items"]["enum"] == ["support"]
     assert "support: Support — Product support questions." in selection["description"]
     result = Classification(existing_topic_ids=["other"], new_topic=None)
     with pytest.raises(ValueError, match="Create a topic"):
         result.validate_catalog(catalog(), TopicSettings())
-    result.validate_catalog(catalog(), TopicSettings(max_topics=2))
+    full = TopicSettings(max_topics=2)
+    result.validate_catalog(catalog(), full)
+    full_props = classification_format(catalog(), full)["json_schema"]["schema"]["properties"]
+    assert full_props["existing_topic_ids"]["items"]["enum"] == ["other", "support"]
     assert classification_format(catalog(), TopicSettings(allow_creation=False))["json_schema"]["schema"]["properties"][
         "new_topic"
     ] == {"type": "null"}

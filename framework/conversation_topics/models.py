@@ -95,8 +95,9 @@ class Classification(BaseModel):
 
 def classification_format(topics: list[Topic], settings: TopicSettings) -> dict:
     active = [topic for topic in topics if topic.active]
-    catalog = "\n".join(f"{t.id}: {t.name} — {t.description}" for t in active)
     can_create = settings.allow_creation and len(active) < settings.max_topics
+    selectable = [topic for topic in active if not can_create or topic.id != OTHER_ID]
+    catalog = "\n".join(f"{t.id}: {t.name} — {t.description}" for t in selectable)
     new_schema = (
         {
             "anyOf": [
@@ -117,11 +118,13 @@ def classification_format(topics: list[Topic], settings: TopicSettings) -> dict:
         {
             "existing_topic_ids": {
                 "type": "array",
-                "maxItems": 3,
-                "items": {"type": "string", "enum": [t.id for t in active]},
-                "description": "Select relevant IDs from this catalog:\n"
-                + catalog
-                + "\nOther is exclusive and allowed only if no topic fits and creation is unavailable.",
+                "maxItems": 3 if selectable else 0,
+                "items": {"type": "string", **({"enum": [t.id for t in selectable]} if selectable else {})},
+                "description": (
+                    "Select relevant IDs from this catalog:\n" + catalog
+                    if selectable
+                    else "No existing topics are available. Propose a new topic."
+                ),
             },
             "new_topic": new_schema,
         },

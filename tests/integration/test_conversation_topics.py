@@ -276,18 +276,20 @@ async def test_replicas_drain_all_batches_and_each_call_sees_committed_topics(
     async def provider(**kwargs):
         kwargs["_on_provider_dispatch"]()
         props = kwargs["response_format"]["json_schema"]["schema"]["properties"]
-        ids = props["existing_topic_ids"]["items"]["enum"]
+        selection = props["existing_topic_ids"]
+        ids = selection["items"].get("enum", [])
         calls.append(ids)
         if len(calls) == 1:
-            assert ids == ["other"]
+            assert ids == []
+            assert selection["maxItems"] == 0
             result = {
                 "existing_topic_ids": [],
                 "new_topic": {"name": "Login", "description": "Signing in and passwords"},
             }
         else:
-            assert len(ids) == 2
+            assert len(ids) == 1 and "other" not in ids
             assert "Login — Signing in and passwords" in props["existing_topic_ids"]["description"]
-            result = {"existing_topic_ids": [i for i in ids if i != "other"], "new_topic": None}
+            result = {"existing_topic_ids": ids, "new_topic": None}
         return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(result)))])
 
     service = SimpleNamespace(create_chat_completion=AsyncMock(side_effect=provider))
