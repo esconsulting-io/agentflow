@@ -10,6 +10,7 @@ import pytest
 from framework.llm.response_formats import validate_response_format
 from framework.models.agent_lab_recommendations import (
     AgentLabAutoState,
+    AgentLabEffectiveConfig,
     AgentLabFeedback,
     AgentLabRecommendationResult,
 )
@@ -21,6 +22,7 @@ from framework.services.agent_lab_recommendations import (
     recommend_agent_lab_configurations,
     recommendation_response_format,
     update_agent_lab_auto_state,
+    validate_recommendation_configuration,
 )
 
 
@@ -388,6 +390,29 @@ def test_evaluation_evidence_compacts_a_large_resource_catalog_without_losing_so
     assert [block["id"] for block in bounded_blocks] == [block["id"] for block in prompt_blocks]
     assert "<truncated " in bounded_blocks[-1]["body"]
     assert snapshot.source_trace == {"calls": [{"call_id": "call-1"}]}
+
+
+def test_recommendation_ignores_only_inherited_sampling_the_model_cannot_use() -> None:
+    model = "openai/gpt-6-luna"
+    snapshot = build_evidence_snapshot(
+        session_id="lab",
+        source_conversation_id="conversation",
+        source_agent_id="agent",
+        source_agent_name="Agent",
+        source_user_part_id="prompt",
+        source_assistant_part_id="answer",
+        source_assistant_call_id=None,
+        current_agent_config={"llm_config": {"model": model, "temperature": 1.0}},
+        source_trace={},
+        feedback=AgentLabFeedback(),
+        messages=[],
+        available_options={"models": [model]},
+    )
+
+    validate_recommendation_configuration(AgentLabEffectiveConfig(), snapshot)
+
+    with pytest.raises(ValueError, match="does not support sampling parameters: temperature"):
+        validate_recommendation_configuration(AgentLabEffectiveConfig(runtime_overrides={"temperature": 1.0}), snapshot)
 
 
 @pytest.mark.parametrize(

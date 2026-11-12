@@ -1525,6 +1525,7 @@ async def _build_agent_lab_recommendation_evidence(
             "min_temperature": spec.min_temperature,
             "max_temperature": spec.max_temperature,
             "supports_top_p": spec.supports_top_p,
+            "supported_sampling_parameters": sorted(spec.supported_sampling_params),
             "supported_reasoning_efforts": supported_reasoning_efforts_payload(spec.reasoning),
             "supports_tools": spec.supports_tools,
             "supports_json_object_response_format": spec.supports_json_object_response_format,

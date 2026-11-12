@@ -14,6 +14,7 @@ from framework.database.base import ConversationData
 from framework.llm.litellm_service import LiteLLMService
 from framework.llm.model_registry import (
     LLM_CONFIG_KEYS,
+    SAMPLING_PARAMETER_NAMES,
     LLMGenerationConfig,
     background_reasoning_for_model,
     build_llm_config,
@@ -138,7 +139,8 @@ available_options:
 - temperature or top_p: these are alternative sampling controls. Change at
   most one unless the evidence specifically justifies both, and do not use
   top_p unless the selected model advertises support for it. Respect the selected
-  model's min_temperature and max_temperature, including fixed temperatures.
+  model's supported_sampling_parameters, min_temperature, and max_temperature.
+  Leave every unsupported sampling field null.
   Omit unchanged sampling settings when changing models. Lower randomness
   for repeatability/instruction fidelity; use higher randomness only when
   variety is the actual goal.
@@ -306,14 +308,14 @@ def recommendation_response_format(
                 (
                     spec.min_temperature,
                     spec.max_temperature,
-                    spec.supports_top_p,
+                    spec.supported_sampling_params,
                     tuple(efforts or []),
                     spec.reasoning.state,
                     spec.max_tokens,
                     spec.supports_json_object_response_format,
                 )
                 if spec
-                else (None, None, True, (), None, None, None)
+                else (None, None, None, (), None, None, None)
             )
             if key in variants:
                 variants[key]["properties"]["model"]["enum"].append(model)
@@ -326,8 +328,9 @@ def recommendation_response_format(
                 if spec.max_temperature is not None:
                     temperature["maximum"] = spec.max_temperature
                 properties["temperature"] = temperature
-                if not spec.supports_top_p:
-                    properties["top_p"] = {"type": "null"}
+                for parameter in SAMPLING_PARAMETER_NAMES:
+                    if parameter not in spec.supported_sampling_params:
+                        properties[parameter] = {"type": "null"}
                 if efforts is not None:
                     properties["reasoning_effort"] = {"type": ["string", "null"], "enum": [None, *efforts]}
                 elif spec.reasoning.state == "unsupported":
@@ -655,6 +658,14 @@ def validate_recommendation_configuration(config: AgentLabEffectiveConfig, snaps
         baseline.pop("reasoning", None)
     elif "reasoning" in changes:
         baseline.pop("reasoning_effort", None)
+    model = changes.get("model", baseline.get("model"))
+    spec = get_model_spec(model) if isinstance(model, str) else None
+    if spec is not None:
+        # Dispatch already omits inherited settings that this model cannot use.
+        # Explicit proposals still go through strict execution validation.
+        for parameter in SAMPLING_PARAMETER_NAMES:
+            if parameter not in spec.supported_sampling_params:
+                baseline.pop(parameter, None)
     merged = {key: value for key, value in {**baseline, **changes}.items() if key in LLM_CONFIG_KEYS}
     build_llm_config(merged)
     LLMGenerationConfig.model_validate({key: value for key, value in merged.items() if key != "response_format"})
