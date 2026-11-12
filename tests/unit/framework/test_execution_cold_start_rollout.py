@@ -50,7 +50,7 @@ def _without_completion_instant(payloads: list[tuple[str, dict]]) -> list[tuple[
 TEST_USER = authenticated_principal_fixture(
     user_id="test-user",
     email="prompt.tester@example.com",
-    tenant_name="syncly",
+    tenant_name="contoso",
     name="Prompt Tester",
 )
 
@@ -1009,8 +1009,8 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
     # exists (right after ``start_conversation_run`` in the detached task); the
     # per-turn dedup lock is released only when the stream finishes.
     assert release_calls == [
-        ("syncly", "conv_test", exec_mod._CONVERSATION_TURN_LOCK_MESSAGE),
-        ("syncly", "conv-stream-dedup:agent:AnyAgent", "msg-stream-dedup"),
+        ("contoso", "conv_test", exec_mod._CONVERSATION_TURN_LOCK_MESSAGE),
+        ("contoso", "conv-stream-dedup:agent:AnyAgent", "msg-stream-dedup"),
     ]
 
 

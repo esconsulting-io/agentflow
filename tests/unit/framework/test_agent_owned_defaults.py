@@ -54,7 +54,7 @@ def test_explicit_memory_policy_overrides_agent_default() -> None:
 
 def test_delegated_agent_inherits_kb_authority_without_root_assignment_selection() -> None:
     projection = KnowledgeBaseScopeProjection(
-        authority=KnowledgeBaseScopeAuthority((ScopeRef(provider="xplor", scope_type="hq", scope_id="north"),))
+        authority=KnowledgeBaseScopeAuthority((ScopeRef(provider="fabrikam", scope_type="hq", scope_id="north"),))
     )
     root_context = RuntimeContext(knowledge_bases=None, knowledge_base_scope=projection)
 

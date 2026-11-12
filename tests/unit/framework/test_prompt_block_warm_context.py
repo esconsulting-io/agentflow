@@ -496,7 +496,7 @@ async def test_evaluation_excludes_enrichment_before_cache_and_partitions_suppor
     assert "HUMAN_PRIVATE_CANARY" in ordinary["private_context"]
     assert "Catalog for None" in ordinary["catalog"]
 
-    for environment in ("core", "other-world", None):
+    for environment in ("generic", "other-world", None):
         with eval_environment_prompt_catalog_scope(environment, is_evaluation=True):
             rendered = await registry.build_blocks(
                 "Agent",
@@ -508,5 +508,5 @@ async def test_evaluation_excludes_enrichment_before_cache_and_partitions_suppor
             )
             assert rendered == {"catalog": f"<catalog>\nCatalog for {environment}\n</catalog>"}
             assert await registry.build_blocks("Agent") == rendered
-    assert Counter(calls) == {"private": 1, "catalog:None": 2, "catalog:core": 1, "catalog:other-world": 1}
+    assert Counter(calls) == {"private": 1, "catalog:None": 2, "catalog:generic": 1, "catalog:other-world": 1}
     assert await registry.build_blocks("Agent") == ordinary

@@ -53,7 +53,7 @@ def test_catalog_and_current_main_upgrade_preserves_populated_state(installed: t
     initial_activation = None
     initial_profile = None
     tenant_name = "migration-test"
-    profile_scope_path = [{"provider": "xplor", "scopeType": "account", "scopeId": "migration-account"}]
+    profile_scope_path = [{"provider": "fabrikam", "scopeType": "account", "scopeId": "migration-account"}]
     profile_scope_partition = canonical_scope_partition(tenant_name, profile_scope_path)
     creation_scope = {
         "version": 1,

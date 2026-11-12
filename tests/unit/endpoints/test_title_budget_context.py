@@ -25,9 +25,9 @@ async def test_title_llm_uses_resolved_funder_at_provider_boundary(
     monkeypatch: pytest.MonkeyPatch, funding: str
 ) -> None:
     context = BudgetContext(
-        provider="xplor",
+        provider="fabrikam",
         funderSubject=BudgetSubject(
-            provider="xplor", subjectType="tenant" if funding == "tenant" else "hq_pool", subjectId=funding
+            provider="fabrikam", subjectType="tenant" if funding == "tenant" else "hq_pool", subjectId=funding
         ),
     )
     monkeypatch.setattr("framework.services.conversation_title_service.get_tenant_id", lambda: "tenant-a")

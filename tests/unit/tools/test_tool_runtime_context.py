@@ -236,7 +236,9 @@ def test_tool_runtime_scope_restores_scoped_values_and_preserves_other_cache_mut
 def test_tool_runtime_scope_binds_kb_authority_independently_of_selection() -> None:
     clear_context()
     projection = KnowledgeBaseScopeProjection(
-        authority=KnowledgeBaseScopeAuthority((ScopeRef(provider="xplor", scope_type="account", scope_id="downtown"),))
+        authority=KnowledgeBaseScopeAuthority(
+            (ScopeRef(provider="fabrikam", scope_type="account", scope_id="downtown"),)
+        )
     )
     runtime = build_tool_runtime_context(
         call_id="scope_kb_authority",

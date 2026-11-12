@@ -54,20 +54,20 @@ def test_maintenance_discovers_extension_tools(tmp_path: Path, monkeypatch: pyte
 
 
 def test_resolve_tenant_name_prefers_tenant_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("TENANT", "syncly")
+    monkeypatch.setenv("TENANT", "contoso")
 
-    assert sync_system_catalog._resolve_tenant_name("postgresql://user:pass@localhost/ignored") == "syncly"
+    assert sync_system_catalog._resolve_tenant_name("postgresql://user:pass@localhost/ignored") == "contoso"
 
 
 def test_resolve_tenant_name_falls_back_to_database_url_path(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("TENANT", raising=False)
 
-    assert sync_system_catalog._resolve_tenant_name("postgresql://user:pass@localhost/syncly") == "syncly"
+    assert sync_system_catalog._resolve_tenant_name("postgresql://user:pass@localhost/contoso") == "contoso"
 
 
 @pytest.mark.asyncio
 async def test_sync_system_catalog_binds_tenant_context(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("TENANT", "syncly")
+    monkeypatch.setenv("TENANT", "contoso")
     set_current_tenant(None)
     observed: dict[str, str | None] = {}
     db = object()
@@ -88,8 +88,8 @@ async def test_sync_system_catalog_binds_tenant_context(monkeypatch: pytest.Monk
 
     assert result.errors == []
     assert observed == {
-        "get_database_tenant": "syncly",
-        "bootstrap_tenant": "syncly",
+        "get_database_tenant": "contoso",
+        "bootstrap_tenant": "contoso",
         "received_expected_db": "yes",
     }
     assert get_current_tenant() is None
@@ -107,7 +107,7 @@ async def test_sync_system_catalog_main_handles_sync_errors(
     monkeypatch: pytest.MonkeyPatch,
     error: Exception,
 ) -> None:
-    monkeypatch.setenv("DATABASE_URL", "postgresql://user:pass@localhost/syncly")
+    monkeypatch.setenv("DATABASE_URL", "postgresql://user:pass@localhost/contoso")
     monkeypatch.setattr(sync_system_catalog, "register_runtime_catalog_modules", lambda: None)
 
     async def sync_system_catalog_failure(_database_url: str):
@@ -120,7 +120,7 @@ async def test_sync_system_catalog_main_handles_sync_errors(
 
 @pytest.mark.asyncio
 async def test_sync_system_catalog_main_fails_on_deferred_convergence(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("DATABASE_URL", "postgresql://user:pass@localhost/syncly")
+    monkeypatch.setenv("DATABASE_URL", "postgresql://user:pass@localhost/contoso")
     monkeypatch.setattr(sync_system_catalog, "register_runtime_catalog_modules", lambda: None)
 
     async def deferred(_database_url: str):

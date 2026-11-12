@@ -14,7 +14,6 @@ from framework.utils.datetime_utils import utc_now_aware
 
 CORE_EVAL_REFERENCE_DATETIME = datetime(2026, 7, 15, 12, 0, 0, tzinfo=timezone.utc)
 CORE_EVAL_TIMEZONE = "America/New_York"
-MISDIRECTION_EVAL_REFERENCE_DATETIME = CORE_EVAL_REFERENCE_DATETIME
 
 
 def _guidance(eval_environment: str | None):
@@ -66,7 +65,6 @@ def eval_environment_guidance(eval_environment: str | None) -> str | None:
 __all__ = [
     "CORE_EVAL_REFERENCE_DATETIME",
     "CORE_EVAL_TIMEZONE",
-    "MISDIRECTION_EVAL_REFERENCE_DATETIME",
     "eval_environment_guidance",
     "eval_environment_now",
     "eval_environment_reference_datetime",

@@ -88,11 +88,11 @@ async def test_platform_openai_probe_allows_environment_credentials_without_expl
     await model_probe.probe_guardrail_model(
         guardrail_id="pii_detection",
         model="openai/gpt-5.4-mini",
-        tenant="syncly",
+        tenant="contoso",
         policy="Policy text.",
     )
 
-    assert tenant_service.calls == [("syncly", "openai/gpt-5.4-mini")]
+    assert tenant_service.calls == [("contoso", "openai/gpt-5.4-mini")]
     assert "api_key" not in call
     assert call["num_retries"] == 0
     assert call["response_format"]["type"] == "json_schema"
@@ -108,7 +108,7 @@ async def test_platform_openai_probe_allows_environment_credentials_without_expl
     capture_order = _budgeted_probe_boundary["capture"].await_args
     assert capture_order.kwargs["model"] == "openai/gpt-5.4-mini"
     assert capture_order.kwargs["operation"] == "chat_completion"
-    assert capture_order.kwargs["tenant_id"] == "syncly"
+    assert capture_order.kwargs["tenant_id"] == "contoso"
 
 
 @pytest.mark.asyncio
@@ -132,7 +132,7 @@ async def test_probe_passes_managed_secret_without_logging_it(
     await model_probe.probe_guardrail_model(
         guardrail_id="pii_detection",
         model="openai/gpt-5.4-mini",
-        tenant="syncly",
+        tenant="contoso",
         policy="Policy text.",
     )
 
@@ -163,7 +163,7 @@ async def test_openrouter_probe_uses_canonical_litellm_params(monkeypatch: pytes
     await model_probe.probe_guardrail_model(
         guardrail_id="roost_open_safety",
         model="openrouter/openai/gpt-oss-safeguard-20b",
-        tenant="syncly",
+        tenant="contoso",
         policy="Policy text.",
     )
 
@@ -212,7 +212,7 @@ async def test_bedrock_probe_uses_canonical_litellm_params(
     await model_probe.probe_guardrail_model(
         guardrail_id="pii_detection",
         model=bedrock_model,
-        tenant="syncly",
+        tenant="contoso",
         policy="Policy text.",
     )
 
@@ -232,7 +232,7 @@ async def test_bedrock_probe_uses_canonical_litellm_params(
 async def test_byo_missing_key_fails_closed_before_probe(monkeypatch: pytest.MonkeyPatch) -> None:
     tenant_service = _TenantService(
         error=RuntimeError(
-            "Tenant 'syncly' is configured to use custom API keys but no key was found for provider 'openai'."
+            "Tenant 'contoso' is configured to use custom API keys but no key was found for provider 'openai'."
         )
     )
     completion = AsyncMock()
@@ -243,7 +243,7 @@ async def test_byo_missing_key_fails_closed_before_probe(monkeypatch: pytest.Mon
         await model_probe.probe_guardrail_model(
             guardrail_id="pii_detection",
             model="openai/gpt-5.4-mini",
-            tenant="syncly",
+            tenant="contoso",
             policy="Policy text.",
         )
 
@@ -265,7 +265,7 @@ async def test_probe_fails_before_dispatch_when_exact_charge_plan_is_unavailable
         await model_probe.probe_guardrail_model(
             guardrail_id="pii_detection",
             model="openai/gpt-5.4-mini",
-            tenant="syncly",
+            tenant="contoso",
             policy="Policy text.",
         )
 
@@ -309,7 +309,7 @@ async def test_probe_validates_the_active_policy_verdict(
 
     async def probe() -> None:
         await model_probe.probe_guardrail_model(
-            guardrail_id="pii_detection", model=model, tenant="syncly", policy="Policy text."
+            guardrail_id="pii_detection", model=model, tenant="contoso", policy="Policy text."
         )
 
     if accepted:
@@ -353,7 +353,7 @@ async def test_authentication_error_is_clear_and_redacts_provider_detail(
         await model_probe.probe_guardrail_model(
             guardrail_id="pii_detection",
             model="openai/gpt-5.4-mini",
-            tenant="syncly",
+            tenant="contoso",
             policy="Policy text.",
         )
 

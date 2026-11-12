@@ -62,7 +62,7 @@ class _Database(_ContentCatalogMixin):
             "name": "Support",
             "available": False,
             "changed": True,
-            "owner_provider": "xplor",
+            "owner_provider": "fabrikam",
             "owner_scope_type": "account",
             "owner_scope_id": "downtown",
         },
@@ -71,7 +71,7 @@ class _Database(_ContentCatalogMixin):
             "name": "Support",
             "available": False,
             "changed": False,
-            "owner_provider": "xplor",
+            "owner_provider": "fabrikam",
             "owner_scope_type": "account",
             "owner_scope_id": "downtown",
         },
@@ -105,7 +105,7 @@ async def test_set_knowledge_base_availability_commits_and_reports_change_state(
     assert result == expected
     assert session.committed is True
     if row and row["changed"] and row["owner_provider"]:
-        revoke.assert_awaited_once_with(session, provider="xplor", scope_type="account", scope_id="downtown")
+        revoke.assert_awaited_once_with(session, provider="fabrikam", scope_type="account", scope_id="downtown")
     else:
         revoke.assert_not_awaited()
 
@@ -118,7 +118,7 @@ async def test_partial_owner_tuple_fails_closed_before_commit() -> None:
             "name": "Corrupt owner",
             "available": False,
             "changed": True,
-            "owner_provider": "xplor",
+            "owner_provider": "fabrikam",
             "owner_scope_type": "account",
             "owner_scope_id": None,
         }

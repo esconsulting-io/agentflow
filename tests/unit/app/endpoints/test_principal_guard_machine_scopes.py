@@ -15,7 +15,7 @@ pytestmark = [pytest.mark.unit, pytest.mark.fast]
 def _machine(scopes: list[str]) -> AuthenticatedPrincipal:
     return authenticated_principal_fixture(
         user_id=canonical_test_user_id("svc|eval-runner"),
-        tenant_name="syncly",
+        tenant_name="contoso",
         principal_type="machine",
         token_scopes=scopes,
     )

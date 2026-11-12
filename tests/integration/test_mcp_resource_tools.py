@@ -41,7 +41,7 @@ pytestmark = [
     pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
 ]
 
-TENANT = os.getenv("TENANT", "syncly")
+TENANT = os.getenv("TENANT", "contoso")
 TENANT_HEADER = "X-AgentFlow-Tenant"
 MEMORY_DOC = "# Memory\n\nNotion pages can store durable notes."
 HANDBOOK_DOC = "Handbook section.\n" * 1200

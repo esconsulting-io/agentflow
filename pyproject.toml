@@ -176,7 +176,13 @@ exclude = ["tests*"]
 [tool.setuptools.package-data]
 config = ["*.json", "*.yaml"]
 content_packs = ["**/*.md", "**/*.yaml", "**/*.j2"]
-eval_datasets = ["local/core.json", "local/demo_smoke.json", "local/misdirection_15.json"]
+eval_datasets = [
+    "local/demo_smoke.json",
+    "local/goal_behavior.json",
+    "local/goal_unattended_self_test.json",
+    "local/harness_scorecard.json",
+    "local/memory_shorthand.json",
+]
 eval_environments = ["*/ENVIRONMENT.json"]
 artifacts = ["**/*.md", "**/*.py"]
 knowledge_bases = ["**/*.md", "**/*.txt", "**/*.yaml", "**/*.yml"]
@@ -274,8 +280,6 @@ dummy-variable-rgx = "^(_+|(_[a-zA-Z0-9_]*[a-zA-Z0-9]+?))$"
 "framework/prompts/blocks/__init__.py" = ["E402"]
 "tests/**/*.py" = ["ARG001", "ARG002"]
 "artifacts/**/ARTIFACT.py" = ["E501"]
-"scripts/eval/generate_core.py" = ["E501"]
-"scripts/eval/generate_misdirection.py" = ["E501"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["framework", "app", "tools", "agents", "config"]

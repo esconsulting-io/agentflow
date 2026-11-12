@@ -186,7 +186,7 @@ async def test_stop_during_usage_write_finishes_run_before_accounting(monkeypatc
             sink=sink,
             conversation_id="conv",
             user_id=None,
-            tenant_name="syncly",
+            tenant_name="contoso",
             agent_id=None,
             root_call_id="root",
             lock_lease=None,

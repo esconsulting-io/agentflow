@@ -31,12 +31,12 @@ pytestmark = [pytest.mark.integration, pytest.mark.database]
 async def test_authenticated_execution_records_the_verified_profile_after_tenant_binding(
     processing_tenant, monkeypatch
 ):
-    path = [{"provider": "xplor", "scopeType": "account", "scopeId": str(uuid4())}]
+    path = [{"provider": "fabrikam", "scopeType": "account", "scopeId": str(uuid4())}]
     principal = authenticated_principal_fixture(
         user_id=str(uuid4()),
         tenant_name=processing_tenant,
         name="Verified Execution User",
-        runtime_provider="xplor",
+        runtime_provider="fabrikam",
         runtime_scope_path=tuple(path),
     )
     monkeypatch.setattr(execution, "_load_user_settings", AsyncMock(return_value={}))
@@ -62,7 +62,7 @@ async def test_authenticated_execution_records_the_verified_profile_after_tenant
 async def test_auth_observation_survives_session_cleanup_and_backfill_is_idempotent(processing_tenant):
     tenant = processing_tenant
     db = await get_database()
-    identity = PrincipalRef(provider="xplor", issuer="bms", subject=str(uuid4()), kind="human")
+    identity = PrincipalRef(provider="fabrikam", issuer="bms", subject=str(uuid4()), kind="human")
     now = datetime.now(timezone.utc)
     context = {
         "scopePath": [],
@@ -85,7 +85,7 @@ async def test_auth_observation_survives_session_cleanup_and_backfill_is_idempot
         tenant_name=tenant,
         principal_ref=identity,
         principal_type="user",
-        provider="xplor",
+        provider="fabrikam",
         session_family=uuid4(),
         snapshot_document={"name": "Fresh Name", "runtime": context},
         scoped_context=context,
@@ -98,7 +98,7 @@ async def test_auth_observation_survives_session_cleanup_and_backfill_is_idempot
         tenant_name=tenant,
         principal_ref=identity,
         principal_type="user",
-        provider="xplor",
+        provider="fabrikam",
         session_family=snapshot.session_family,
         snapshot_document={"name": "Old Session Name", "runtime": context},
         scoped_context=context,
@@ -110,7 +110,7 @@ async def test_auth_observation_survives_session_cleanup_and_backfill_is_idempot
         tenant_name=tenant,
         principal_ref=identity,
         principal_type="user",
-        provider="xplor",
+        provider="fabrikam",
         session_family=uuid4(),
         snapshot_document={"name": "Stale Snapshot Name", "runtime": historical_context},
         scoped_context=historical_context,
@@ -148,7 +148,7 @@ async def test_auth_observation_survives_session_cleanup_and_backfill_is_idempot
 async def test_historical_backfill_does_not_treat_an_old_session_refresh_as_a_new_name(processing_tenant):
     tenant = processing_tenant
     db = await get_database()
-    identity = PrincipalRef(provider="xplor", issuer="bms", subject=str(uuid4()), kind="human")
+    identity = PrincipalRef(provider="fabrikam", issuer="bms", subject=str(uuid4()), kind="human")
     budget = BudgetContext(
         provider="default", funder_subject=BudgetSubject(provider="default", subject_type="tenant", subject_id=tenant)
     )
@@ -168,7 +168,7 @@ async def test_historical_backfill_does_not_treat_an_old_session_refresh_as_a_ne
             tenant_name=tenant,
             principal_ref=identity,
             principal_type="user",
-            provider="xplor",
+            provider="fabrikam",
             session_family=family,
             snapshot_document={"name": name, "runtime": context},
             scoped_context=context,
@@ -206,9 +206,11 @@ def observation(tenant, identity, partition, name, instant, source="verified_aut
 async def test_profiles_are_batched_scoped_and_cannot_be_rolled_back_by_old_sessions(processing_tenant):
     tenant = processing_tenant
     db = await get_database()
-    a = canonical_scope_partition(tenant, [{"provider": "xplor", "scopeType": "account", "scopeId": "a"}])
-    b = canonical_scope_partition(tenant, [{"provider": "xplor", "scopeType": "account", "scopeId": "b"}])
-    identities = [PrincipalRef(provider="xplor", issuer="bms", subject=str(uuid4()), kind="human") for _ in range(100)]
+    a = canonical_scope_partition(tenant, [{"provider": "fabrikam", "scopeType": "account", "scopeId": "a"}])
+    b = canonical_scope_partition(tenant, [{"provider": "fabrikam", "scopeType": "account", "scopeId": "b"}])
+    identities = [
+        PrincipalRef(provider="fabrikam", issuer="bms", subject=str(uuid4()), kind="human") for _ in range(100)
+    ]
     now = datetime.now(timezone.utc)
     async with db.async_session_factory() as session, session.begin():
         await record_profiles(session, [observation(tenant, identity, a, "Same Name", now) for identity in identities])
@@ -262,19 +264,19 @@ async def test_profiles_are_batched_scoped_and_cannot_be_rolled_back_by_old_sess
 async def test_conversations_and_usage_show_the_record_owner_not_the_admin(processing_tenant, monkeypatch):
     tenant = processing_tenant
     db = await get_database()
-    path = [{"provider": "xplor", "scopeType": "account", "scopeId": str(uuid4())}]
+    path = [{"provider": "fabrikam", "scopeType": "account", "scopeId": str(uuid4())}]
     partition = canonical_scope_partition(tenant, path)
     other_partition = canonical_scope_partition(tenant, [{**path[0], "scopeId": str(uuid4())}])
-    owner = PrincipalRef(provider="xplor", issuer="customer-bms", subject=str(uuid4()), kind="human")
+    owner = PrincipalRef(provider="fabrikam", issuer="customer-bms", subject=str(uuid4()), kind="human")
     admin = authenticated_principal_fixture(
         user_id=str(uuid4()),
         tenant_name=tenant,
         name="Signed In Administrator",
         token_scopes=("agentflow:admin",),
         runtime_budget_context=BudgetContext(
-            provider="xplor",
+            provider="fabrikam",
             funder_subject=BudgetSubject(
-                provider="xplor",
+                provider="fabrikam",
                 subject_type="account",
                 subject_id=path[0]["scopeId"],
             ),
@@ -315,7 +317,7 @@ async def test_conversations_and_usage_show_the_record_owner_not_the_admin(proce
 
     async def entitlement(*_args):
         return BudgetReportingEntitlement.for_attribution_subjects(
-            (BudgetSubject(provider="xplor", subject_type="account", subject_id=path[0]["scopeId"]),),
+            (BudgetSubject(provider="fabrikam", subject_type="account", subject_id=path[0]["scopeId"]),),
             conversation_scope_partition_keys=(partition,),
         )
 

@@ -155,9 +155,9 @@ async def test_tenant_funder_accepts_product_context_for_unscoped_or_scoped_enro
     )
     from framework.plugins.contracts import ScopeRef
 
-    owner = ScopeRef(provider="xplor", scope_type="product", scope_id="qa-product")
-    subject = BudgetSubject(provider="xplor", subject_type="tenant", subject_id="es268-disposable")
-    context = BudgetContext(provider="xplor", funder_subject=subject, override_path=(owner,))
+    owner = ScopeRef(provider="fabrikam", scope_type="product", scope_id="qa-product")
+    subject = BudgetSubject(provider="fabrikam", subject_type="tenant", subject_id="es268-disposable")
+    context = BudgetContext(provider="fabrikam", funder_subject=subject, override_path=(owner,))
     snapshot = snapshot_budget_contributions()
     try:
         async with cutover_stack(monkeypatch) as (sessions, database, _, fence, authority):
@@ -169,7 +169,7 @@ async def test_tenant_funder_accepts_product_context_for_unscoped_or_scoped_enro
                 assert document == {}
                 return ScopedBudgetFundingDefinition((subject,), "default", None)
 
-            register_scoped_budget_funding_resolver("xplor", resolve)
+            register_scoped_budget_funding_resolver("fabrikam", resolve)
             target = await cutover_funder(
                 sessions,
                 authority,
@@ -178,7 +178,7 @@ async def test_tenant_funder_accepts_product_context_for_unscoped_or_scoped_enro
                 reason="tenant funding reached through product scope",
                 writers_quiesced=True,
                 include_unscoped=True,
-                unscoped_provider="xplor",
+                unscoped_provider="fabrikam",
                 cap_scope=owner if scoped_enrollment else None,
             )
             try:
@@ -192,7 +192,9 @@ async def test_tenant_funder_accepts_product_context_for_unscoped_or_scoped_enro
                 assert (status.ready, status.reason) == (True, "ready")
                 if scoped_enrollment:
                     wrong = context.model_copy(
-                        update={"override_path": (ScopeRef(provider="xplor", scope_type="product", scope_id="other"),)}
+                        update={
+                            "override_path": (ScopeRef(provider="fabrikam", scope_type="product", scope_id="other"),)
+                        }
                     )
                     status = await inspect_budget_initialization(
                         sessions,

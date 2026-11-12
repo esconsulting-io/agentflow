@@ -111,10 +111,10 @@ def _runtime_scoped_principal(
         user_id=canonical_test_user_id("auth0|test-user"),
         email="test@example.com",
         tenant_name="test-tenant",
-        runtime_provider="xplor",
+        runtime_provider="fabrikam",
         runtime_scope_path=(
-            {"provider": "xplor", "scopeType": "product", "scopeId": "agentflow"},
-            {"provider": "xplor", "scopeType": "account", "scopeId": "account-1"},
+            {"provider": "fabrikam", "scopeType": "product", "scopeId": "agentflow"},
+            {"provider": "fabrikam", "scopeType": "account", "scopeId": "account-1"},
         ),
         runtime_effective_config=effective_config or {},
         runtime_context={
@@ -1894,7 +1894,7 @@ async def test_tool_run_aggregated_events_returns_events_key(
     if selected_scope:
         headers.update(
             {
-                "x-agentflow-scope-provider": "xplor",
+                "x-agentflow-scope-provider": "fabrikam",
                 "x-agentflow-scope-type": "account",
                 "x-agentflow-scope-id": "account-1",
             }
@@ -2023,7 +2023,7 @@ async def test_tool_run_direct_rejects_runtime_scope_denial(
     else:
         headers.update(
             {
-                "x-agentflow-scope-provider": "xplor",
+                "x-agentflow-scope-provider": "fabrikam",
                 "x-agentflow-scope-type": "account",
                 "x-agentflow-scope-id": "account-1",
             }
@@ -2152,7 +2152,7 @@ async def test_subagent_run_direct_rejects_runtime_scope_denial(test_registry, m
     else:
         headers.update(
             {
-                "x-agentflow-scope-provider": "xplor",
+                "x-agentflow-scope-provider": "fabrikam",
                 "x-agentflow-scope-type": "account",
                 "x-agentflow-scope-id": "account-1",
             }
@@ -2204,7 +2204,7 @@ async def test_direct_runs_reject_scope_override_on_sealed_runtime_session(test_
             json=body,
             headers={
                 "Authorization": "Bearer test-token",
-                "x-agentflow-scope-provider": "xplor",
+                "x-agentflow-scope-provider": "fabrikam",
                 "x-agentflow-scope-type": "account",
                 "x-agentflow-scope-id": "another-account",
             },

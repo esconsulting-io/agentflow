@@ -21,19 +21,19 @@ from framework.wiki import wiki_service
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
-_PRODUCT = {"provider": "xplor", "scopeType": "product", "scopeId": "mariana-tek"}
-_HQ = {"provider": "xplor", "scopeType": "hq", "scopeId": "mt-xplor-studios-hq"}
-_EAST_RIVER = (_PRODUCT, _HQ, {"provider": "xplor", "scopeType": "account", "scopeId": "mt-east-river-studio"})
-_NORTH_LOOP = (_PRODUCT, _HQ, {"provider": "xplor", "scopeType": "account", "scopeId": "mt-north-loop-studio"})
+_PRODUCT = {"provider": "fabrikam", "scopeType": "product", "scopeId": "mariana-tek"}
+_HQ = {"provider": "fabrikam", "scopeType": "hq", "scopeId": "mt-fabrikam-studios-hq"}
+_EAST_RIVER = (_PRODUCT, _HQ, {"provider": "fabrikam", "scopeType": "account", "scopeId": "mt-east-river-studio"})
+_NORTH_LOOP = (_PRODUCT, _HQ, {"provider": "fabrikam", "scopeType": "account", "scopeId": "mt-north-loop-studio"})
 
 
 def _admin(scope_path: tuple[dict[str, str], ...] = (), *, token_use: str | None = None) -> AuthenticatedPrincipal:
     """An admin bearer principal as ``principal_with_verified_scope`` leaves it for chat."""
     return AuthenticatedPrincipal(
-        identity=PrincipalRef(provider="xplor-admin", issuer="https://issuer.test", subject="admin-1", kind="human"),
+        identity=PrincipalRef(provider="fabrikam-admin", issuer="https://issuer.test", subject="admin-1", kind="human"),
         tenant_name="mariana_tek",
         token_use=token_use,
-        runtime_provider="xplor" if scope_path else None,
+        runtime_provider="fabrikam" if scope_path else None,
         runtime_scope_path=scope_path,
     )
 
@@ -186,7 +186,7 @@ def test_request_selected_scope_survives_reauthentication_but_not_other_principa
     other = _admin().model_copy(
         update={
             "identity": PrincipalRef(
-                provider="xplor-admin", issuer="https://issuer.test", subject="admin-2", kind="human"
+                provider="fabrikam-admin", issuer="https://issuer.test", subject="admin-2", kind="human"
             )
         }
     )

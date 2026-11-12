@@ -37,16 +37,16 @@ async def _machine_principal() -> AuthenticatedPrincipal:
     identity = PrincipalRef(
         provider="auth0",
         issuer="https://tenant.auth0.test",
-        subject="syncly-api-client@clients",
+        subject="contoso-api-client@clients",
         kind="service",
     )
     return authenticated_principal_fixture(
         identity=identity,
         credential_identity=identity,
         email="service-user",
-        tenant_name="syncly",
-        name="syncly-api",
-        auth0_client_id="syncly-api-client",
+        tenant_name="contoso",
+        name="contoso-api",
+        auth0_client_id="contoso-api-client",
         token_scopes=[MACHINE_CONVERSATIONS_SCOPE, MACHINE_EVAL_CHAT_SCOPE, MACHINE_EVAL_AGENTS_SCOPE],
     )
 
@@ -55,7 +55,7 @@ async def _user_principal() -> AuthenticatedPrincipal:
     return authenticated_principal_fixture(
         user_id=canonical_test_user_id("auth0|user_123"),
         email="user@example.com",
-        tenant_name="syncly",
+        tenant_name="contoso",
         name="Example User",
         principal_type="user",
     )
@@ -89,7 +89,7 @@ def test_internal_eval_chat_allows_machine_principal(monkeypatch):
     assert UUID(kwargs["experiment_id"]).version == 4
 
 
-def test_internal_eval_chat_accepts_core_environment_header(monkeypatch):
+def test_internal_eval_chat_accepts_registered_environment_header(monkeypatch):
     app = _build_test_app()
     app.dependency_overrides[execution.get_current_principal] = _machine_principal
     client = TestClient(app)
@@ -98,12 +98,12 @@ def test_internal_eval_chat_accepts_core_environment_header(monkeypatch):
 
     response = client.post(
         "/internal/evals/agent-123/chat",
-        headers={"X-AgentFlow-Eval-Environment": "core"},
-        json={"message": "environment turn", "message_id": "msg-environment-core", "stream": False},
+        headers={"X-AgentFlow-Eval-Environment": "generic"},
+        json={"message": "environment turn", "message_id": "msg-environment-generic", "stream": False},
     )
 
     assert response.status_code == 200
-    assert chat_mock.await_args.kwargs["eval_environment"] == "core"
+    assert chat_mock.await_args.kwargs["eval_environment"] == "generic"
 
 
 def test_internal_eval_chat_accepts_validated_environment_header(monkeypatch):
@@ -184,7 +184,7 @@ def test_internal_eval_chat_rejects_user_principal(monkeypatch):
 @pytest.mark.parametrize(
     ("principal_factory", "headers", "expected_status"),
     [
-        (_user_principal, {"X-AgentFlow-Eval-Environment": "core"}, 403),
+        (_user_principal, {"X-AgentFlow-Eval-Environment": "generic"}, 403),
         (_machine_principal, {}, 400),
     ],
 )
@@ -238,7 +238,7 @@ def test_internal_eval_goal_turn_rejects_invalid_payload(monkeypatch, payload: d
 
     response = client.post(
         "/internal/evals/agent-123/goal-turn",
-        headers={"X-AgentFlow-Eval-Environment": "core"},
+        headers={"X-AgentFlow-Eval-Environment": "generic"},
         json=payload,
     )
 
@@ -333,7 +333,7 @@ async def test_internal_eval_goal_turn_passes_recorded_callback_to_continuation_
         ),
         agent_id="agent-123",
         current_principal=principal,
-        eval_environment="core",
+        eval_environment="generic",
     )
 
     assert response.root_call_id == root_call_id

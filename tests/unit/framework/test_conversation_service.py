@@ -139,14 +139,14 @@ def test_build_context_ref_rows_merges_duplicate_db_keys():
         "conv_1",
         [
             {
-                "ref_system": "syncly",
+                "ref_system": "contoso",
                 "ref_type": "contact",
                 "ref_id": "003123",
                 "relationship": "primary",
                 "metadata": {"account_id": "001123"},
             },
             {
-                "ref_system": "syncly",
+                "ref_system": "contoso",
                 "ref_type": "contact",
                 "ref_id": "003123",
                 "relationship": "primary",
@@ -154,7 +154,7 @@ def test_build_context_ref_rows_merges_duplicate_db_keys():
                 "metadata": {"account_name": "Acme"},
             },
             {
-                "ref_system": "syncly",
+                "ref_system": "contoso",
                 "ref_type": "contact",
                 "ref_id": "003123",
                 "relationship": "related",
@@ -174,7 +174,7 @@ def test_build_context_ref_rows_treats_explicit_null_metadata_as_omitted():
         "conv_1",
         [
             {
-                "ref_system": "syncly",
+                "ref_system": "contoso",
                 "ref_type": "account",
                 "ref_id": "001123",
                 "metadata": None,
@@ -191,7 +191,7 @@ def test_build_context_ref_rows_rejects_non_object_metadata():
             "conv_1",
             [
                 {
-                    "ref_system": "syncly",
+                    "ref_system": "contoso",
                     "ref_type": "account",
                     "ref_id": "001123",
                     "metadata": [],
@@ -221,7 +221,7 @@ def test_build_rows_reject_unsupported_mapping_keys():
             [
                 {
                     "id": "caller_supplied_id",
-                    "ref_system": "syncly",
+                    "ref_system": "contoso",
                     "ref_type": "account",
                     "ref_id": "acc_1",
                 }
@@ -338,14 +338,14 @@ async def test_sync_context_refs_replaces_with_deduped_refs():
             context_refs=[
                 ConversationContextRefData(
                     conversation_id="ignored",
-                    ref_system="syncly",
+                    ref_system="contoso",
                     ref_type="account",
                     ref_id="acc_1",
                     relationship="account",
                     metadata={"source": "first"},
                 ),
                 {
-                    "ref_system": "syncly",
+                    "ref_system": "contoso",
                     "ref_type": "account",
                     "ref_id": "acc_1",
                     "relationship": "account",
@@ -374,13 +374,13 @@ async def test_sync_context_refs_keeps_empty_deduped_metadata_as_object():
             conversation_id="conv_1",
             context_refs=[
                 {
-                    "ref_system": "syncly",
+                    "ref_system": "contoso",
                     "ref_type": "account",
                     "ref_id": "acc_1",
                     "relationship": "account",
                 },
                 {
-                    "ref_system": "syncly",
+                    "ref_system": "contoso",
                     "ref_type": "account",
                     "ref_id": "acc_1",
                     "relationship": "account",

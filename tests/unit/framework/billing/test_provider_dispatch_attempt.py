@@ -136,9 +136,9 @@ async def test_dispatch_arm_admits_attempt_with_redacted_evidence(
         },
         context=LLMUsageContext(
             budget_context=BudgetContext(
-                provider="xplor",
-                funder_subject=BudgetSubject(provider="xplor", subject_type="hq_pool", subject_id="hq-a"),
-                attribution_subject=BudgetSubject(provider="xplor", subject_type="account", subject_id="account-a"),
+                provider="fabrikam",
+                funder_subject=BudgetSubject(provider="fabrikam", subject_type="hq_pool", subject_id="hq-a"),
+                attribution_subject=BudgetSubject(provider="fabrikam", subject_type="account", subject_id="account-a"),
             )
         ),
     )

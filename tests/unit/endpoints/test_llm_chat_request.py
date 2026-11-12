@@ -116,7 +116,7 @@ def test_llm_chat_request_rejects_non_boolean_reasoning_visibility() -> None:
         )
 
 
-def test_llm_chat_request_rejects_syncly_specific_helper() -> None:
+def test_llm_chat_request_rejects_unknown_helper() -> None:
     with pytest.raises(ValidationError, match="Input should be"):
         LLMChatRequest.model_validate(
             {

@@ -319,7 +319,7 @@ def test_is_dev_bypass_principal_accepts_agentflow_dev_provider(monkeypatch):
     principal = authenticated_principal_fixture(
         user_id=canonical_test_user_id("user-alex-001"),
         email="alex.morgan@example.com",
-        tenant_name="syncly",
+        tenant_name="contoso",
         name="Alex Morgan",
     )
     principal = principal.model_copy(
@@ -341,7 +341,7 @@ def test_is_dev_bypass_principal_rejects_agentflow_dev_from_foreign_issuer(monke
     principal = authenticated_principal_fixture(
         user_id=canonical_test_user_id("user-alex-001"),
         email="alex.morgan@example.com",
-        tenant_name="syncly",
+        tenant_name="contoso",
         name="Alex Morgan",
         identity=PrincipalRef(
             provider="agentflow-dev",

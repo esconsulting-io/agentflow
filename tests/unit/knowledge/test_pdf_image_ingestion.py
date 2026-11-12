@@ -68,7 +68,7 @@ def _source(path: Path, *, policy: ImageTextConfig | None = None) -> FileKnowled
         paths=[str(path)],
         chunking_overrides=ChunkingOverrides(chunk_size=4000, overlap=0.15),
         image_text=PdfRegionImageTextConfig(model="openai/gpt-5.4-mini") if policy is None else policy,
-        tenant_id="syncly",
+        tenant_id="contoso",
     )
 
 
@@ -91,7 +91,7 @@ async def test_pdf_images_are_complete_page_scoped_evidence_and_duplicate_pages_
     assert service.create_chat_completion.await_count == 2  # Mixed page differs; two scanned pages are identical.
     for call in service.create_chat_completion.await_args_list:
         request = call.kwargs
-        assert request["model"] == "openai/gpt-5.4-mini" and request["tenant_id"] == "syncly"
+        assert request["model"] == "openai/gpt-5.4-mini" and request["tenant_id"] == "contoso"
         assert request["allow_model_policy_fallback"] is False and request["require_vision_model"] is True
         assert request["usage_event_key"].startswith("llm_usage_")
         image_url = request["messages"][0]["content"][1]["image_url"]["url"]

@@ -154,24 +154,24 @@ def test_discover_tenants_from_postgres_does_not_exclude_healthcheck_database() 
         existing=True,
         rows=[
             ("postgres",),
-            ("syncly",),
+            ("contoso",),
             ("tenant_a",),
         ],
     )
 
     tenants = migrate_tenants.discover_tenants_from_postgres(
-        env={**_aurora_env(), "DB_HEALTHCHECK_DATABASE": "syncly"},
+        env={**_aurora_env(), "DB_HEALTHCHECK_DATABASE": "contoso"},
         connector=connector,
     )
 
-    assert tenants == ["syncly", "tenant_a"]
+    assert tenants == ["contoso", "tenant_a"]
 
 
 def test_business_tenant_resolution_excludes_healthcheck_database() -> None:
     tenants = migrate_tenants.resolve_business_tenants(
         env={
-            "TENANT_NAMES": "syncly tenant_a tenant_b",
-            "DB_HEALTHCHECK_DATABASE": "syncly",
+            "TENANT_NAMES": "contoso tenant_a tenant_b",
+            "DB_HEALTHCHECK_DATABASE": "contoso",
         }
     )
 
@@ -183,7 +183,7 @@ def test_discover_tenants_from_postgres_respects_explicit_exclusions() -> None:
         existing=True,
         rows=[
             ("postgres",),
-            ("syncly",),
+            ("contoso",),
             ("healthcheck",),
         ],
     )
@@ -193,7 +193,7 @@ def test_discover_tenants_from_postgres_respects_explicit_exclusions() -> None:
         connector=connector,
     )
 
-    assert tenants == ["syncly"]
+    assert tenants == ["contoso"]
 
 
 @pytest.mark.parametrize(

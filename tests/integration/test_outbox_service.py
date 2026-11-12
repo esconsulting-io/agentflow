@@ -219,7 +219,7 @@ class TestDrainOutbox:
         llm_payload = {
             "usage_event_key": "usage_slow_reconciliation",
             "created_at": "2026-08-21T12:00:00+00:00",
-            "tenant_name": os.getenv("TENANT", "syncly"),
+            "tenant_name": os.getenv("TENANT", "contoso"),
             "provider": "openrouter",
             "model_name": "openrouter/poolside/laguna-s-2.1",
             "pricing_version": "lease-concurrency-test",

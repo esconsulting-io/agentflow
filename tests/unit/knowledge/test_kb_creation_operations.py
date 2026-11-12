@@ -78,7 +78,7 @@ def _operation(*, status: str = "queued", version: int = 2, terminal_intent: str
         name="Enterprise KB",
         source_type="file",
         owner_protocol_version=1,
-        owner_provider="xplor",
+        owner_provider="fabrikam",
         owner_scope_type="product",
         owner_scope_id="product-1",
         status=status,
@@ -229,7 +229,7 @@ async def test_list_operations_applies_owner_scope_before_paging(monkeypatch) ->
 
     await creation.list_operations(
         "tenant-1",
-        owner_scope=("xplor", "hq", "hq-1"),
+        owner_scope=("fabrikam", "hq", "hq-1"),
         enforce_owner_scope=True,
     )
 
@@ -237,7 +237,7 @@ async def test_list_operations_applies_owner_scope_before_paging(monkeypatch) ->
     assert "owner_provider" in where_sql
     assert "owner_scope_type" in where_sql
     assert "owner_scope_id" in where_sql
-    assert "'xplor'" in where_sql
+    assert "'fabrikam'" in where_sql
     assert "'hq-1'" in where_sql
 
 
@@ -1241,7 +1241,7 @@ def test_operation_envelope_hides_provisional_id_and_server_authors_actions() ->
     assert payload["owner_protocol_version"] == 1
     assert payload["owner_intent"] == "product_global"
     assert payload["owner_scope"] == {
-        "provider": "xplor",
+        "provider": "fabrikam",
         "scope_type": "product",
         "scope_id": "product-1",
     }
@@ -1430,7 +1430,7 @@ async def test_begin_operation_maps_an_active_name_conflict_raised_during_flush(
             manifests=[_manifest("temp/op/sources/0000_notes.txt")],
             runtime_context={
                 "knowledge_base_binding": {
-                    "provider": "xplor",
+                    "provider": "fabrikam",
                     "scope_type": "account",
                     "scope_id": "downtown",
                 }
@@ -1540,12 +1540,12 @@ async def test_replay_rejects_a_different_scoped_binding_target(monkeypatch: pyt
     }
 
     await creation.begin_operation(
-        runtime_context={"knowledge_base_binding": {"provider": "xplor", "scope_type": "hq", "scope_id": "hq-1"}},
+        runtime_context={"knowledge_base_binding": {"provider": "fabrikam", "scope_type": "hq", "scope_id": "hq-1"}},
         **common,
     )
     assert session.existing.owner_protocol_version == 1
     assert (session.existing.owner_provider, session.existing.owner_scope_type, session.existing.owner_scope_id) == (
-        "xplor",
+        "fabrikam",
         "hq",
         "hq-1",
     )
@@ -1553,7 +1553,7 @@ async def test_replay_rejects_a_different_scoped_binding_target(monkeypatch: pyt
         await creation.begin_operation(
             runtime_context={
                 "knowledge_base_binding": {
-                    "provider": "xplor",
+                    "provider": "fabrikam",
                     "scope_type": "account",
                     "scope_id": "location-1",
                 }
@@ -1577,7 +1577,7 @@ async def test_begin_operation_rejects_an_incomplete_binding_target(monkeypatch:
             source_type="files",
             settings={},
             manifests=[_manifest("temp/op/sources/0000_notes.txt")],
-            runtime_context={"knowledge_base_binding": {"provider": "xplor", "scope_type": "account"}},
+            runtime_context={"knowledge_base_binding": {"provider": "fabrikam", "scope_type": "account"}},
         )
 
 
@@ -1587,7 +1587,7 @@ async def test_publish_creates_scope_binding_in_the_publication_transaction(
 ) -> None:
     operation = _operation(status="publishing")
     operation.runtime_context = {
-        "knowledge_base_binding": {"provider": "xplor", "scope_type": "account", "scope_id": "location-1"}
+        "knowledge_base_binding": {"provider": "fabrikam", "scope_type": "account", "scope_id": "location-1"}
     }
     attempt = _attempt(status="publishing")
     attempt.lease_token = "lease-1"
@@ -1624,7 +1624,7 @@ async def test_publish_creates_scope_binding_in_the_publication_transaction(
 
     binding_upsert.assert_awaited_once_with(
         session,
-        provider="xplor",
+        provider="fabrikam",
         scope_type="account",
         scope_id="location-1",
         resource_type="knowledge_base",

@@ -43,7 +43,7 @@ async def test_rerank_picker_returns_actual_tenant_availability_without_bedrock_
     app = FastAPI()
     app.include_router(llm.router)
     app.dependency_overrides[get_current_principal] = lambda: authenticated_principal_fixture(
-        tenant_name="syncly", user_id=canonical_test_user_id("rerank-picker-admin")
+        tenant_name="contoso", user_id=canonical_test_user_id("rerank-picker-admin")
     )
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         response = await client.get("/llm/config/model-options?category=rerank")
@@ -61,7 +61,7 @@ async def test_reviewed_reranker_resolves_exactly_and_disabled_provider_cannot_r
     monkeypatch.setattr(service, "_require_provider_model_entitlement", AsyncMock())
     policy = TenantModelPolicy("platform", SUPPORTED_PROVIDER_IDS, frozenset())
     monkeypatch.setattr(service, "get_model_policy", AsyncMock(return_value=policy))
-    resolved = await service.resolve_model("syncly", MODEL, allow_fallback=False)
+    resolved = await service.resolve_model("contoso", MODEL, allow_fallback=False)
     assert resolved.model == MODEL
     assert resolved.was_remapped is False
     disabled = TenantModelPolicy(
@@ -69,4 +69,4 @@ async def test_reviewed_reranker_resolves_exactly_and_disabled_provider_cannot_r
     )
     monkeypatch.setattr(service, "get_model_policy", AsyncMock(return_value=disabled))
     with pytest.raises(TenantModelPolicyError, match="disabled"):
-        await service.resolve_model("syncly", MODEL, allow_fallback=False)
+        await service.resolve_model("contoso", MODEL, allow_fallback=False)

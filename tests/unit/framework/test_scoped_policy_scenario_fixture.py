@@ -13,7 +13,7 @@ from framework.services.scoped_resource_binding_service import ScopedResourceBin
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 _FIXTURE = Path("tests/fixtures/scoped_policy_scenarios.v1.json")
-_EXPECTED_SHA256 = "a8db52a5ec7f4db88aae97010ebf86d506daa6f29a28acc424d79cc3c94b759c"
+_EXPECTED_SHA256 = "a54e05935426c08faf33c48ec98d1473a3f871e0622492fec39cfd6d869ac88c"
 
 
 def _binding(
@@ -26,7 +26,7 @@ def _binding(
 ) -> ScopedResourceBinding:
     return ScopedResourceBinding(
         id=f"{scope_id}-{action}",
-        provider="xplor",
+        provider="fabrikam",
         scope_type=scope_type,
         scope_id=scope_id,
         resource_type=resource_type,
@@ -95,15 +95,15 @@ def test_every_registered_resource_uses_product_hq_account_precedence(
 
     inherited = compute_effective_resource_decisions(
         [product, hq_remove],
-        leaf_scope=ScopeRef(provider="xplor", scope_type="account", scope_id="account-athens"),
+        leaf_scope=ScopeRef(provider="fabrikam", scope_type="account", scope_id="account-athens"),
     )[0]
     overridden = compute_effective_resource_decisions(
         [product, hq_remove, account_add],
-        leaf_scope=ScopeRef(provider="xplor", scope_type="account", scope_id="account-athens"),
+        leaf_scope=ScopeRef(provider="fabrikam", scope_type="account", scope_id="account-athens"),
     )[0]
     sibling = compute_effective_resource_decisions(
         [product, hq_remove],
-        leaf_scope=ScopeRef(provider="xplor", scope_type="account", scope_id="account-tokyo"),
+        leaf_scope=ScopeRef(provider="fabrikam", scope_type="account", scope_id="account-tokyo"),
     )[0]
 
     assert inherited.strategy == strategy

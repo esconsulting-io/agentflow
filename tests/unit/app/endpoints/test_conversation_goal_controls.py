@@ -47,13 +47,13 @@ async def test_cancels_waiting_user_runs_without_touching_terminal_or_other_orig
     monkeypatch.setattr(cancellation, "wait_for_call_inactive", AsyncMock(return_value=True))
 
     result = await cancellation.cancel_active_runs_for_conversation(
-        CONVERSATION_ID, tenant="syncly", user_id=USER_ID, origin_type=origin_type
+        CONVERSATION_ID, tenant="contoso", user_id=USER_ID, origin_type=origin_type
     )
 
     assert root in result
     assert terminal_root not in result
     assert (other_root in result) is (origin_type is None)
-    cancel.assert_any_await(root, tenant="syncly", user_id=USER_ID)
+    cancel.assert_any_await(root, tenant="contoso", user_id=USER_ID)
 
 
 @pytest.mark.parametrize("delivered", [True, False])
@@ -76,7 +76,7 @@ async def test_replacement_requires_confirmed_cancellation_settlement(
     with pytest.raises(HTTPException) as error:
         await cancellation.cancel_active_runs_for_conversation(
             CONVERSATION_ID,
-            tenant="syncly",
+            tenant="contoso",
             user_id=USER_ID,
             require_settled=True,
         )
@@ -87,9 +87,9 @@ async def test_replacement_requires_confirmed_cancellation_settlement(
 def _user() -> AuthenticatedPrincipal:
     principal = authenticated_principal_fixture(
         user_id=USER_ID,
-        tenant_name="syncly",
+        tenant_name="contoso",
     )
-    return principal.model_copy(update={"runtime_budget_context": tenant_budget_context("syncly")})
+    return principal.model_copy(update={"runtime_budget_context": tenant_budget_context("contoso")})
 
 
 def _http_request() -> Request:
@@ -146,7 +146,7 @@ async def test_cancel_conversation_goal_uses_user_checkpoint_action(monkeypatch:
     )
     cancel_runs.assert_awaited_once_with(
         CONVERSATION_ID,
-        tenant="syncly",
+        tenant="contoso",
         user_id=_user().user_id,
         origin_type="goal_progress",
     )
@@ -179,15 +179,15 @@ async def test_goal_cancel_targets_only_hidden_goal_progress_runs(monkeypatch: p
 
     cancelled = await cancellation.cancel_active_runs_for_conversation(
         CONVERSATION_ID,
-        tenant="syncly",
+        tenant="contoso",
         user_id=USER_ID,
         origin_type="goal_progress",
         settle_timeout_seconds=0,
     )
 
     assert cancelled == [goal_root_call_id]
-    cancel_call.assert_awaited_once_with(goal_root_call_id, tenant="syncly", user_id=USER_ID)
-    mark_children.assert_awaited_once_with(CONVERSATION_ID, goal_root_call_id, tenant="syncly", user_id=USER_ID)
+    cancel_call.assert_awaited_once_with(goal_root_call_id, tenant="contoso", user_id=USER_ID)
+    mark_children.assert_awaited_once_with(CONVERSATION_ID, goal_root_call_id, tenant="contoso", user_id=USER_ID)
 
 
 async def test_check_now_enqueues_waiting_goal_reassessment(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -210,7 +210,7 @@ async def test_check_now_enqueues_waiting_goal_reassessment(monkeypatch: pytest.
         snapshot=snapshot,
         user_id=_user().user_id,
         model_policy_overlay=None,
-        budget_context=tenant_budget_context("syncly"),
+        budget_context=tenant_budget_context("contoso"),
     )
 
 

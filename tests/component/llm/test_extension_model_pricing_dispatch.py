@@ -40,9 +40,9 @@ def _charge_plan() -> ProviderChargePlan:
         )
     )
     return ProviderChargePlan(
-        installation_id="installation-xplor",
-        billing_scope_id="scope-xplor",
-        credential_version_id="credential-xplor",
+        installation_id="installation-fabrikam",
+        billing_scope_id="scope-fabrikam",
+        credential_version_id="credential-fabrikam",
         provider="bedrock",
         operation="chat_completion",
         effective_at=effective_at,
@@ -51,8 +51,8 @@ def _charge_plan() -> ProviderChargePlan:
             rate_card_id=f"extension-model-spec:{digest}",
             billing_scope_id=None,
             provider="bedrock",
-            source="extension_model_spec:xplor-bedrock:model_policy.py",
-            source_version="xplor-bedrock-2026-08-01",
+            source="extension_model_spec:fabrikam-bedrock:model_policy.py",
+            source_version="fabrikam-bedrock-2026-08-01",
             currency="USD",
             effective_from=effective_at,
             entries=entries,
@@ -76,9 +76,9 @@ async def test_paid_provider_entry_follows_durable_snapshot_and_dispatchable_mar
         assert snapshot.conservative is False
         assert snapshot.source_reference == _charge_plan().rate_card_id
         return ProviderDispatchAttempt(
-            attempt_id="attempt-xplor",
-            tenant_id="tenant-xplor",
-            usage_event_key="event-xplor",
+            attempt_id="attempt-fabrikam",
+            tenant_id="tenant-fabrikam",
+            usage_event_key="event-fabrikam",
             price_snapshot=snapshot,
         )
 
@@ -96,16 +96,18 @@ async def test_paid_provider_entry_follows_durable_snapshot_and_dispatchable_mar
     monkeypatch.setattr(litellm_service, "arm_provider_dispatch_attempt", persist_pre_dispatch)
 
     attempt = await real_arm_provider_dispatch_accounting(
-        tenant_id="tenant-xplor",
+        tenant_id="tenant-fabrikam",
         model=_MODEL,
-        usage_event_key="event-xplor",
+        usage_event_key="event-fabrikam",
         charge_plan=_charge_plan(),
         request_params={"messages": [{"role": "user", "content": "Hello"}], "max_tokens": 100},
         context=LLMUsageContext(
             budget_context=BudgetContext(
-                provider="xplor",
-                funder_subject=BudgetSubject(provider="xplor", subject_type="hq_pool", subject_id="hq-test"),
-                attribution_subject=BudgetSubject(provider="xplor", subject_type="account", subject_id="account-test"),
+                provider="fabrikam",
+                funder_subject=BudgetSubject(provider="fabrikam", subject_type="hq_pool", subject_id="hq-test"),
+                attribution_subject=BudgetSubject(
+                    provider="fabrikam", subject_type="account", subject_id="account-test"
+                ),
             )
         ),
     )

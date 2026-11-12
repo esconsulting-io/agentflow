@@ -8,8 +8,7 @@ from types import ModuleType
 import pytest
 
 from app.endpoints import internal_evals
-from app.endpoints.internal_evals import _validate_eval_environment_header
-from app.endpoints.shared import BaseAgentRequest
+from app.endpoints.shared import BaseAgentRequest, validate_eval_environment_header
 from framework.evals import dispatcher
 from framework.extensions import (
     AgentFlowExtension,
@@ -124,7 +123,7 @@ async def test_registered_eval_environment_drives_endpoint_runner_and_dispatch(t
     contribution = _packaged_eval_environment(tmp_path)
     register_eval_environment(contribution)
 
-    assert _validate_eval_environment_header("customer") == "customer"
+    assert validate_eval_environment_header("customer") == "customer"
     job = local_runner.EvalJob(
         id="job",
         batch_id="batch",
@@ -171,7 +170,7 @@ async def test_internal_chat_endpoint_forwards_registered_extension_environment(
 
 def test_unknown_eval_environment_is_rejected_at_endpoint_boundary() -> None:
     with pytest.raises(Exception) as exc_info:
-        _validate_eval_environment_header("missing")
+        validate_eval_environment_header("missing")
     assert getattr(exc_info.value, "status_code", None) == 422
 
 

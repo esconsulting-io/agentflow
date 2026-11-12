@@ -830,7 +830,7 @@ async def test_preview_data_object_mention_returns_options_and_exact_context(mon
         assert kwargs == {"current_user": current_user, "credentials": None}
 
     async def search(definition, **kwargs):
-        assert definition.provider_key == "syncly_data_object"
+        assert definition.provider_key == "contoso_data_object"
         assert definition.key == "support_case"
         assert definition.icon == "building_office"
         assert definition.icon_color == "blue"
@@ -855,7 +855,7 @@ async def test_preview_data_object_mention_returns_options_and_exact_context(mon
     monkeypatch.setattr("app.endpoints.mention_types.set_request_tool_context", set_context)
     monkeypatch.setattr(
         "app.endpoints.mention_types._get_data_object_provider",
-        lambda: SimpleNamespace(key="syncly_data_object"),
+        lambda: SimpleNamespace(key="contoso_data_object"),
     )
     monkeypatch.setattr("app.endpoints.mention_types.search_mentions", search)
     monkeypatch.setattr("app.endpoints.mention_types.hydrate_mention_context", hydrate)
@@ -911,7 +911,7 @@ async def test_preview_data_object_mention_returns_structured_client_error(monke
     monkeypatch.setattr("app.endpoints.mention_types.set_request_tool_context", set_context)
     monkeypatch.setattr(
         "app.endpoints.mention_types._get_data_object_provider",
-        lambda: SimpleNamespace(key="syncly_data_object"),
+        lambda: SimpleNamespace(key="contoso_data_object"),
     )
     monkeypatch.setattr("app.endpoints.mention_types.search_mentions", search)
 

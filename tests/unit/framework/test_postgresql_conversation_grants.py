@@ -131,7 +131,7 @@ async def test_replace_conversation_context_refs_exactly_replaces_existing_set()
     kept_ref = ConversationContextRef(
         id="ccr_keep",
         conversation_id="conv_1",
-        ref_system="syncly",
+        ref_system="contoso",
         ref_type="account",
         ref_id="acc_1",
         relationship="primary",
@@ -143,7 +143,7 @@ async def test_replace_conversation_context_refs_exactly_replaces_existing_set()
     dropped_ref = ConversationContextRef(
         id="ccr_drop",
         conversation_id="conv_1",
-        ref_system="syncly",
+        ref_system="contoso",
         ref_type="opportunity",
         ref_id="opp_1",
         relationship="related",
@@ -160,7 +160,7 @@ async def test_replace_conversation_context_refs_exactly_replaces_existing_set()
         [
             ConversationContextRefData(
                 conversation_id="conv_1",
-                ref_system="syncly",
+                ref_system="contoso",
                 ref_type="account",
                 ref_id="acc_1",
                 relationship="primary",
@@ -169,7 +169,7 @@ async def test_replace_conversation_context_refs_exactly_replaces_existing_set()
             ),
             ConversationContextRefData(
                 conversation_id="conv_1",
-                ref_system="syncly",
+                ref_system="contoso",
                 ref_type="contact",
                 ref_id="contact_1",
                 label="Ada",
@@ -193,7 +193,7 @@ async def test_replace_conversation_context_refs_normalizes_legacy_none_metadata
     db._async_session_factory = _ContextRefSessionFactory([], captured)
     legacy_ref = ConversationContextRefData.model_construct(
         conversation_id="conv_1",
-        ref_system="syncly",
+        ref_system="contoso",
         ref_type="schedule",
         ref_id="schedule-run-4b1f44a1-9b29-42c6-8e16-01c0fa2593ab",
         relationship="primary",

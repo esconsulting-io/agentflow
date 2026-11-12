@@ -119,7 +119,7 @@ async def test_provision_tenant_invokes_bootstrap_tenant():
     bootstrap_mock = AsyncMock(return_value=BootstrapResult(agents_upserted=3))
 
     with (
-        patch.object(provisioner, "provision_s3_bucket", AsyncMock(return_value=("syncly-dev-acme-pipeline", True))),
+        patch.object(provisioner, "provision_s3_bucket", AsyncMock(return_value=("contoso-dev-acme-pipeline", True))),
         patch.object(provisioner, "create_database", AsyncMock(return_value=True)),
         patch.object(provisioner, "run_migrations", AsyncMock(return_value=None)),
         patch("framework.database.connection.get_database", AsyncMock(return_value=fake_db)),
@@ -132,7 +132,7 @@ async def test_provision_tenant_invokes_bootstrap_tenant():
     assert result["database_created"] is True
     assert result["migrations_run"] is True
     assert result["data_seeded"] is True
-    assert result["s3_bucket"] == "syncly-dev-acme-pipeline"
+    assert result["s3_bucket"] == "contoso-dev-acme-pipeline"
     assert result["s3_bucket_created"] is True
     assert result["errors"] == []
     assert get_current_tenant() is None, "contextvar must be restored to its pre-call value"
@@ -144,7 +144,7 @@ async def test_provision_tenant_canonicalizes_tenant_before_each_step():
     create_database = AsyncMock(return_value=True)
     run_migrations = AsyncMock(return_value=None)
     seed_default_data = AsyncMock(return_value=None)
-    provision_s3_bucket = AsyncMock(return_value=("syncly-dev-acme-corp-pipeline", True))
+    provision_s3_bucket = AsyncMock(return_value=("contoso-dev-acme-corp-pipeline", True))
 
     with (
         patch.object(provisioner, "provision_s3_bucket", provision_s3_bucket),
@@ -180,7 +180,7 @@ async def test_provision_tenant_propagates_bootstrap_failure(boom):
     fake_db = SimpleNamespace()
 
     with (
-        patch.object(provisioner, "provision_s3_bucket", AsyncMock(return_value=("syncly-dev-acme-pipeline", False))),
+        patch.object(provisioner, "provision_s3_bucket", AsyncMock(return_value=("contoso-dev-acme-pipeline", False))),
         patch.object(provisioner, "create_database", AsyncMock(return_value=True)),
         patch.object(provisioner, "run_migrations", AsyncMock(return_value=None)),
         patch("framework.database.connection.get_database", AsyncMock(return_value=fake_db)),
@@ -268,7 +268,7 @@ async def test_deprovision_force_parameterizes_connection_termination(monkeypatc
         patch.object(
             provisioner,
             "deprovision_s3_bucket",
-            AsyncMock(return_value=("syncly-dev-acme-pipeline", True)),
+            AsyncMock(return_value=("contoso-dev-acme-pipeline", True)),
         ),
     ):
         result = await provisioner.deprovision_tenant("Acme", force=True)
@@ -279,7 +279,7 @@ async def test_deprovision_force_parameterizes_connection_termination(monkeypatc
     assert terminate_call[1:] == (("acme",),)
     assert drop_call[0].as_string() == 'DROP DATABASE "acme"'
     assert result.database_dropped is True
-    assert result.s3_bucket == "syncly-dev-acme-pipeline"
+    assert result.s3_bucket == "contoso-dev-acme-pipeline"
     assert result.s3_bucket_deleted is True
 
 
@@ -290,7 +290,7 @@ async def test_deprovision_tenant_deletes_s3_before_database(monkeypatch):
 
     async def _deprovision_s3_bucket(_tenant: str) -> tuple[str, bool]:
         calls.append("s3")
-        return "syncly-dev-acme-pipeline", True
+        return "contoso-dev-acme-pipeline", True
 
     class FakeConnection:
         async def execute(self, *_args):
@@ -352,8 +352,8 @@ async def test_deprovision_tenant_retries_database_after_bucket_was_deleted(monk
     )
     deprovision_s3_bucket = AsyncMock(
         side_effect=[
-            ("syncly-dev-acme-pipeline", True),
-            ("syncly-dev-acme-pipeline", False),
+            ("contoso-dev-acme-pipeline", True),
+            ("contoso-dev-acme-pipeline", False),
         ]
     )
 
@@ -381,7 +381,7 @@ async def test_deprovision_tenant_removes_orphan_bucket_when_database_is_absent(
         patch.object(
             provisioner,
             "deprovision_s3_bucket",
-            AsyncMock(return_value=("syncly-dev-acme-pipeline", True)),
+            AsyncMock(return_value=("contoso-dev-acme-pipeline", True)),
         ),
     ):
         result = await provisioner.deprovision_tenant("acme")
@@ -545,7 +545,7 @@ async def test_provision_tenant_restores_previous_tenant_on_bootstrap_failure():
     assert get_current_tenant() == "incumbent"
 
     with (
-        patch.object(provisioner, "provision_s3_bucket", AsyncMock(return_value=("syncly-dev-acme-pipeline", False))),
+        patch.object(provisioner, "provision_s3_bucket", AsyncMock(return_value=("contoso-dev-acme-pipeline", False))),
         patch.object(provisioner, "create_database", AsyncMock(return_value=True)),
         patch.object(provisioner, "run_migrations", AsyncMock(return_value=None)),
         patch("framework.database.connection.get_database", AsyncMock(return_value=fake_db)),
@@ -564,7 +564,7 @@ async def test_provision_tenant_provisions_s3_before_database():
 
     async def _provision_s3_bucket(_tenant: str) -> tuple[str, bool]:
         calls.append("s3")
-        return "syncly-dev-acme-pipeline", True
+        return "contoso-dev-acme-pipeline", True
 
     async def _create_database(_tenant: str) -> bool:
         calls.append("database")
@@ -579,7 +579,7 @@ async def test_provision_tenant_provisions_s3_before_database():
         result = await provisioner.provision_tenant("acme")
 
     assert calls == ["s3", "database"]
-    assert result["s3_bucket"] == "syncly-dev-acme-pipeline"
+    assert result["s3_bucket"] == "contoso-dev-acme-pipeline"
     assert result["s3_bucket_created"] is True
 
 

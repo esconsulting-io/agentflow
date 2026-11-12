@@ -423,8 +423,8 @@ async def test_extract_profile_preserves_deterministic_web_enrichment_when_llm_o
 async def test_extract_profile_uses_web_context_as_llm_input_when_page_text_is_empty() -> None:
     """Search context should let the structured call build identity fields when homepage text is thin."""
     payload = {
-        "company_name": "Syncly",
-        "overview": "Syncly helps customer success teams understand account health and revenue signals.",
+        "company_name": "Contoso",
+        "overview": "Contoso helps customer success teams understand account health and revenue signals.",
         "colors": [],
         "color_blends": [],
         "color_usage_rules": [],
@@ -443,10 +443,10 @@ async def test_extract_profile_uses_web_context_as_llm_input_when_page_text_is_e
         suggestion = await _extract_profile_with_llm(
             "",
             [],
-            web_context="Syncly is a customer success revenue intelligence platform for post-sales teams.",
+            web_context="Contoso is a customer success revenue intelligence platform for post-sales teams.",
         )
 
-    assert suggestion.company_name == "Syncly"
+    assert suggestion.company_name == "Contoso"
     assert "customer success teams" in suggestion.overview
     messages = mock_service_cls.return_value.create_chat_completion.await_args.kwargs["messages"]
     assert "External web-search context for identity/overview/official links only" in messages[1]["content"]
@@ -540,9 +540,9 @@ def test_extract_company_information_prefers_schema_org_organization() -> None:
 
 
 def test_extract_company_information_uses_title_segment_matching_domain() -> None:
-    html = "<title>Customer Success Revenue Intelligence | Syncly</title>"
+    html = "<title>Customer Success Revenue Intelligence | Contoso</title>"
 
-    assert _extract_company_information(html, "https://syncly.us/").company_name_candidate == "Syncly"
+    assert _extract_company_information(html, "https://contoso.com/").company_name_candidate == "Contoso"
 
 
 def test_extract_company_information_removes_logo_label_from_alt_text() -> None:
@@ -582,20 +582,20 @@ def test_extract_typography_hints_from_webfont_and_css() -> None:
 
 def test_extract_site_links_splits_social_and_company_links() -> None:
     html = """
-    <a href="https://www.linkedin.com/company/syncly">LinkedIn</a>
-    <a href="https://twitter.com/share?url=https://syncly.us">Share</a>
-    <a href="/about">About Syncly</a>
+    <a href="https://www.linkedin.com/company/contoso">LinkedIn</a>
+    <a href="https://twitter.com/share?url=https://contoso.com">Share</a>
+    <a href="/about">About Contoso</a>
     <a href="/security">Security</a>
-    <a href="mailto:hello@syncly.us">Email</a>
+    <a href="mailto:hello@contoso.com">Email</a>
     """
 
-    social_links, company_links = _extract_site_links(html, "https://syncly.us/")
+    social_links, company_links = _extract_site_links(html, "https://contoso.com/")
 
     assert [link.model_dump() for link in social_links] == [
-        {"label": "LinkedIn", "url": "https://www.linkedin.com/company/syncly"},
+        {"label": "LinkedIn", "url": "https://www.linkedin.com/company/contoso"},
     ]
-    assert [link.label for link in company_links] == ["About Syncly", "Security"]
-    assert [link.url for link in company_links] == ["https://syncly.us/about", "https://syncly.us/security"]
+    assert [link.label for link in company_links] == ["About Contoso", "Security"]
+    assert [link.url for link in company_links] == ["https://contoso.com/about", "https://contoso.com/security"]
 
 
 def test_extract_site_links_includes_schema_same_as_social_links() -> None:
@@ -604,26 +604,26 @@ def test_extract_site_links_includes_schema_same_as_social_links() -> None:
       {
         "@context": "https://schema.org",
         "@type": "Organization",
-        "name": "Syncly",
+        "name": "Contoso",
         "sameAs": [
-          "https://www.linkedin.com/company/syncly",
-          "https://twitter.com/share?url=https://syncly.us"
+          "https://www.linkedin.com/company/contoso",
+          "https://twitter.com/share?url=https://contoso.com"
         ]
       }
     </script>
-    <a href="https://www.instagram.com/syncly">Instagram</a>
+    <a href="https://www.instagram.com/contoso">Instagram</a>
     """
-    metadata = _extract_semantic_metadata(html, "https://syncly.us/")
+    metadata = _extract_semantic_metadata(html, "https://contoso.com/")
 
     social_links, company_links = _extract_site_links(
         html,
-        "https://syncly.us/",
+        "https://contoso.com/",
         semantic_metadata=metadata,
     )
 
     assert [link.model_dump() for link in social_links] == [
-        {"label": "LinkedIn", "url": "https://www.linkedin.com/company/syncly"},
-        {"label": "Instagram", "url": "https://www.instagram.com/syncly"},
+        {"label": "LinkedIn", "url": "https://www.linkedin.com/company/contoso"},
+        {"label": "Instagram", "url": "https://www.instagram.com/contoso"},
     ]
     assert company_links == []
 
@@ -632,12 +632,12 @@ def test_extract_site_links_filters_share_actions_without_false_positive_profile
     html = """
     <a href="https://www.linkedin.com/company/sharepoint">LinkedIn SharePoint</a>
     <a href="https://x.com/sweettweet">X SweetTweet</a>
-    <a href="https://twitter.com/intent/tweet?url=https://syncly.us">Tweet this</a>
-    <a href="https://www.linkedin.com/shareArticle?url=https://syncly.us">Share Article</a>
-    <a href="https://www.facebook.com/sharer.php?u=https://syncly.us">Facebook Share</a>
+    <a href="https://twitter.com/intent/tweet?url=https://contoso.com">Tweet this</a>
+    <a href="https://www.linkedin.com/shareArticle?url=https://contoso.com">Share Article</a>
+    <a href="https://www.facebook.com/sharer.php?u=https://contoso.com">Facebook Share</a>
     """
 
-    social_links, company_links = _extract_site_links(html, "https://syncly.us/")
+    social_links, company_links = _extract_site_links(html, "https://contoso.com/")
 
     assert [link.model_dump() for link in social_links] == [
         {"label": "LinkedIn", "url": "https://www.linkedin.com/company/sharepoint"},
@@ -649,11 +649,11 @@ def test_extract_site_links_filters_share_actions_without_false_positive_profile
 def test_extract_hero_image_prefers_og_image_and_does_not_use_logo() -> None:
     html = """
     <meta property="og:image" content="/share-card.png">
-    <img alt="Syncly logo" src="/logo.svg">
+    <img alt="Contoso logo" src="/logo.svg">
     <section class="hero"><img src="/hero.png"></section>
     """
 
-    assert _extract_hero_image_url(html, "https://syncly.us/") == "https://syncly.us/share-card.png"
+    assert _extract_hero_image_url(html, "https://contoso.com/") == "https://contoso.com/share-card.png"
 
 
 def test_extract_hero_image_uses_schema_image_when_open_graph_is_missing() -> None:
@@ -662,21 +662,21 @@ def test_extract_hero_image_uses_schema_image_when_open_graph_is_missing() -> No
       {
         "@context": "https://schema.org",
         "@type": "Organization",
-        "name": "Syncly",
+        "name": "Contoso",
         "logo": "/logo.svg",
         "image": { "url": "/hero.png" }
       }
     </script>
     """
-    metadata = _extract_semantic_metadata(html, "https://syncly.us/")
+    metadata = _extract_semantic_metadata(html, "https://contoso.com/")
 
     assert (
         _extract_hero_image_url(
             html,
-            "https://syncly.us/",
+            "https://contoso.com/",
             semantic_metadata=metadata,
         )
-        == "https://syncly.us/hero.png"
+        == "https://contoso.com/hero.png"
     )
 
 
@@ -684,13 +684,13 @@ def test_extract_assets_ignores_non_http_logo_and_icon_urls() -> None:
     html = """
     <link rel="icon" href="data:image/png;base64,abc">
     <meta property="og:logo" content="javascript:alert(1)">
-    <img alt="Syncly logo" src="/logo.svg">
+    <img alt="Contoso logo" src="/logo.svg">
     """
 
-    assets = _extract_assets(html, "https://syncly.us/")
+    assets = _extract_assets(html, "https://contoso.com/")
 
-    assert assets.favicon_url == "https://syncly.us/favicon.ico"
-    assert assets.logo_url == "https://syncly.us/logo.svg"
+    assert assets.favicon_url == "https://contoso.com/favicon.ico"
+    assert assets.logo_url == "https://contoso.com/logo.svg"
 
 
 def test_extract_design_tokens_from_css() -> None:
@@ -767,7 +767,7 @@ async def test_suggest_brand_profile_passes_website_identity_without_forcing_com
     html = """
     <html>
       <head>
-        <title>Syncly - Customer Success Revenue Intelligence</title>
+        <title>Contoso - Customer Success Revenue Intelligence</title>
         <meta name="description" content="Customer success insights.">
       </head>
       <body>Customer Success Ops and Revenue Intelligence Platform</body>
@@ -775,12 +775,12 @@ async def test_suggest_brand_profile_passes_website_identity_without_forcing_com
     """
 
     async def fake_fetch(_session: Any, _url: str, **_kwargs: Any) -> _FakeResponse:
-        return _FakeResponse(html, "https://syncly.us/")
+        return _FakeResponse(html, "https://contoso.com/")
 
     with (
         patch(
             "framework.services.website_to_brand.assert_url_fetch_allowed",
-            new=AsyncMock(return_value="https://syncly.us/"),
+            new=AsyncMock(return_value="https://contoso.com/"),
         ),
         patch("framework.services.website_to_brand.fetch_text_with_safe_redirects", side_effect=fake_fetch),
         patch(
@@ -799,7 +799,7 @@ async def test_suggest_brand_profile_passes_website_identity_without_forcing_com
             return_value=_fake_llm_response(
                 {
                     "company_name": None,
-                    "overview": "Syncly helps customer success teams understand revenue signals.",
+                    "overview": "Contoso helps customer success teams understand revenue signals.",
                     "colors": [],
                     "color_blends": [],
                     "color_usage_rules": [],
@@ -808,13 +808,13 @@ async def test_suggest_brand_profile_passes_website_identity_without_forcing_com
                 }
             )
         )
-        suggestion = await suggest_brand_profile_from_url("https://syncly.us/")
+        suggestion = await suggest_brand_profile_from_url("https://contoso.com/")
 
     assert suggestion.profile.company_name is None
     messages = mock_service_cls.return_value.create_chat_completion.await_args.kwargs["messages"]
-    assert '"source_url":"https://syncly.us/"' in messages[1]["content"]
-    assert '"domain":"syncly.us"' in messages[1]["content"]
-    assert '"company_name_candidate":"Syncly"' in messages[1]["content"]
+    assert '"source_url":"https://contoso.com/"' in messages[1]["content"]
+    assert '"domain":"contoso.com"' in messages[1]["content"]
+    assert '"company_name_candidate":"Contoso"' in messages[1]["content"]
 
 
 @pytest.mark.asyncio
@@ -823,14 +823,14 @@ async def test_suggest_brand_profile_passes_typography_hints_from_page_and_style
     html = """
     <html>
       <head>
-        <title>Syncly - Customer Success Revenue Intelligence</title>
+        <title>Contoso - Customer Success Revenue Intelligence</title>
         <meta property="og:image" content="/hero.png">
         <link rel="stylesheet" href="/site.css">
         <script>WebFont.load({ google: { families: ["Open Sans:300,400,700"] } });</script>
       </head>
       <body>
-        <a href="https://www.linkedin.com/company/syncly">LinkedIn</a>
-        <a href="/about">About Syncly</a>
+        <a href="https://www.linkedin.com/company/contoso">LinkedIn</a>
+        <a href="/about">About Contoso</a>
         Customer Success Ops and Revenue Intelligence Platform
       </body>
     </html>
@@ -842,12 +842,12 @@ async def test_suggest_brand_profile_passes_typography_hints_from_page_and_style
                 'body { font-family: "Open Sans", sans-serif; --radius-md: 8px; --space-4: 16px; }',
                 url,
             )
-        return _FakeResponse(html, "https://syncly.us/")
+        return _FakeResponse(html, "https://contoso.com/")
 
     with (
         patch(
             "framework.services.website_to_brand.assert_url_fetch_allowed",
-            new=AsyncMock(return_value="https://syncly.us/"),
+            new=AsyncMock(return_value="https://contoso.com/"),
         ),
         patch("framework.services.website_to_brand.fetch_text_with_safe_redirects", side_effect=fake_fetch),
         patch(
@@ -859,16 +859,16 @@ async def test_suggest_brand_profile_passes_typography_hints_from_page_and_style
             new=AsyncMock(return_value=BrandSuggestion()),
         ) as mock_llm,
     ):
-        await suggest_brand_profile_from_url("https://syncly.us/")
+        await suggest_brand_profile_from_url("https://contoso.com/")
 
     hints = mock_llm.await_args.kwargs["typography_hints"]
     assert hints[0].family == "Open Sans"
     assert hints[0].weights == ["300", "400", "700"]
     assert [link.model_dump() for link in mock_llm.await_args.kwargs["social_links"]] == [
-        {"label": "LinkedIn", "url": "https://www.linkedin.com/company/syncly"},
+        {"label": "LinkedIn", "url": "https://www.linkedin.com/company/contoso"},
     ]
-    assert [link.label for link in mock_llm.await_args.kwargs["company_links"]] == ["About Syncly"]
-    assert mock_llm.await_args.kwargs["hero_image_url"] == "https://syncly.us/hero.png"
+    assert [link.label for link in mock_llm.await_args.kwargs["company_links"]] == ["About Contoso"]
+    assert mock_llm.await_args.kwargs["hero_image_url"] == "https://contoso.com/hero.png"
     assert mock_llm.await_args.kwargs["design_tokens"].radius_px == [8]
     assert mock_llm.await_args.kwargs["design_tokens"].spacing_px == [16]
 
@@ -878,39 +878,39 @@ async def test_suggest_brand_profile_passes_search_context_to_llm() -> None:
     """The full scrape path should enrich the LLM call with optional search_web context."""
     html = """
     <html>
-      <head><title>Syncly - Customer Success Revenue Intelligence</title></head>
+      <head><title>Contoso - Customer Success Revenue Intelligence</title></head>
       <body>Customer Success Ops and Revenue Intelligence Platform</body>
     </html>
     """
 
     async def fake_fetch(_session: Any, _url: str, **_kwargs: Any) -> _FakeResponse:
-        return _FakeResponse(html, "https://syncly.us/")
+        return _FakeResponse(html, "https://contoso.com/")
 
     with (
         patch(
             "framework.services.website_to_brand.assert_url_fetch_allowed",
-            new=AsyncMock(return_value="https://syncly.us/"),
+            new=AsyncMock(return_value="https://contoso.com/"),
         ),
         patch("framework.services.website_to_brand.fetch_text_with_safe_redirects", side_effect=fake_fetch),
         patch(
             "framework.services.website_to_brand._fetch_brand_search_context",
-            new=AsyncMock(return_value="Search says Syncly helps post-sales teams."),
+            new=AsyncMock(return_value="Search says Contoso helps post-sales teams."),
         ) as mock_search,
         patch(
             "framework.services.website_to_brand._extract_profile_with_llm",
-            new=AsyncMock(return_value=BrandSuggestion(company_name="Syncly")),
+            new=AsyncMock(return_value=BrandSuggestion(company_name="Contoso")),
         ) as mock_llm,
     ):
-        await suggest_brand_profile_from_url("https://syncly.us/")
+        await suggest_brand_profile_from_url("https://contoso.com/")
 
     mock_search.assert_awaited_once_with(
         company_information=CompanyInformation(
-            source_url="https://syncly.us/",
-            domain="syncly.us",
-            company_name_candidate="Syncly",
+            source_url="https://contoso.com/",
+            domain="contoso.com",
+            company_name_candidate="Contoso",
         )
     )
-    assert mock_llm.await_args.kwargs["web_context"] == "Search says Syncly helps post-sales teams."
+    assert mock_llm.await_args.kwargs["web_context"] == "Search says Contoso helps post-sales teams."
 
 
 # ---------------------------------------------------------------------------

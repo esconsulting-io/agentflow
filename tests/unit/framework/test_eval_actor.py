@@ -44,7 +44,7 @@ def test_principal_for_eval_environment_leaves_non_eval_principal_unchanged():
 
 def test_principal_for_eval_environment_preserves_human_approval_ownership():
     principal = _dev_principal()
-    actor = principal_for_eval_environment(principal, eval_environment="core")
+    actor = principal_for_eval_environment(principal, eval_environment="generic")
 
     assert actor is principal
     assert actor.user_id == principal.user_id
@@ -52,7 +52,7 @@ def test_principal_for_eval_environment_preserves_human_approval_ownership():
 
 def test_principal_for_eval_environment_delegates_machine_tokens_to_eval_actor():
     principal = _machine_principal()
-    actor = principal_for_eval_environment(principal, eval_environment="core")
+    actor = principal_for_eval_environment(principal, eval_environment="generic")
 
     assert actor.identity.subject == DEFAULT_EVAL_ACTOR_SUBJECT
     assert actor.name == DEFAULT_EVAL_ACTOR_NAME
@@ -71,23 +71,23 @@ def test_eval_actor_request_headers_are_empty():
 
 def test_eval_environment_from_headers():
     assert eval_environment_from_headers({}) is None
-    assert eval_environment_from_headers({EVAL_ENVIRONMENT_HEADER: "core"}) == "core"
+    assert eval_environment_from_headers({EVAL_ENVIRONMENT_HEADER: "generic"}) == "generic"
     assert eval_environment_from_headers({}) is None
 
 
 def test_eval_guardrails_enabled_from_headers_defaults_off_for_eval_environment():
     assert eval_guardrails_enabled_from_headers({}) is None
-    assert eval_guardrails_enabled_from_headers({EVAL_ENVIRONMENT_HEADER: "core"}) is False
+    assert eval_guardrails_enabled_from_headers({EVAL_ENVIRONMENT_HEADER: "generic"}) is False
     assert (
-        eval_guardrails_enabled_from_headers({EVAL_ENVIRONMENT_HEADER: "core", EVAL_GUARDRAILS_HEADER: "enabled"})
+        eval_guardrails_enabled_from_headers({EVAL_ENVIRONMENT_HEADER: "generic", EVAL_GUARDRAILS_HEADER: "enabled"})
         is True
     )
-    assert eval_guardrails_enabled_from_header("disabled", eval_environment="core") is False
+    assert eval_guardrails_enabled_from_header("disabled", eval_environment="generic") is False
 
 
 def test_principal_for_eval_environment_request_applies_environment_header():
     principal = _dev_principal()
-    request = SimpleNamespace(headers={EVAL_ENVIRONMENT_HEADER: "core"})
+    request = SimpleNamespace(headers={EVAL_ENVIRONMENT_HEADER: "generic"})
     actor = principal_for_eval_environment_request(principal, request)
 
     assert actor is principal

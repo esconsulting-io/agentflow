@@ -142,7 +142,7 @@ async def test_evaluation_run_queues_matrix_and_reruns_single_attempts(monkeypat
                 questions=[
                     EvaluationQuestionInput(
                         scenario_id="release-change",
-                        eval_environment="core",
+                        eval_environment="generic",
                         turns=[
                             QuestionTurn(
                                 turn_id="read-release",
@@ -196,7 +196,7 @@ async def test_evaluation_run_queues_matrix_and_reruns_single_attempts(monkeypat
             [{"question": "What is next?", "expected_answer": "Review the new flow."}],
         ]
         assert [(question.scenario_id, question.eval_environment) for question in run.questions] == [
-            ("release-change", "core"),
+            ("release-change", "generic"),
             (None, "demo"),
         ]
         original_snapshot = [
@@ -205,13 +205,13 @@ async def test_evaluation_run_queues_matrix_and_reruns_single_attempts(monkeypat
         saved = await EvaluationRunService.get_question_set(question_set_id=question_set_id)
         assert saved is not None
         assert saved.questions[0].scenario_id == "release-change"
-        assert saved.questions[0].eval_environment == "core"
+        assert saved.questions[0].eval_environment == "generic"
         assert saved.questions[0].turns == run.questions[0].turns
         assert await EvaluationRunService.replace_question_set(
             question_set_id=question_set_id,
             question_set=EvaluationQuestionSetInput(
                 name="Edited release review",
-                eval_environment="core",
+                eval_environment="generic",
                 questions=[
                     EvaluationQuestionInput(
                         scenario_id="new-scenario",
@@ -223,7 +223,7 @@ async def test_evaluation_run_queues_matrix_and_reruns_single_attempts(monkeypat
         )
         edited = await EvaluationRunService.get_question_set(question_set_id=question_set_id)
         assert edited is not None
-        assert edited.eval_environment == "core"
+        assert edited.eval_environment == "generic"
         assert edited.questions[0].scenario_id == "new-scenario"
         frozen = await EvaluationRunService.get_run(run_id=run_id)
         assert frozen is not None
@@ -3179,7 +3179,7 @@ async def test_evaluations_are_shared_by_every_user_of_the_tenant(
             control_id = control.json()["conversation"]["id"]
             question_set_ids = []
             for eval_environment, question, expected in (
-                ("core", _LINK_QUESTION, "A conversation link."),
+                ("generic", _LINK_QUESTION, "A conversation link."),
                 (None, _SEARCH_QUESTION, "ready"),
             ):
                 response = await client.post(
@@ -3596,7 +3596,7 @@ async def test_cancelled_run_stops_dispatch_keeps_results_and_survives_worker_re
         question_set_ids = []
         for eval_environment, questions in (
             (None, ["Q1: what is six times seven?", "Q2: answer slowly, what is six times seven?"]),
-            ("core", ["Q3: answer slowly, what is six times seven?", "Q4: what is six times seven?"]),
+            ("generic", ["Q3: answer slowly, what is six times seven?", "Q4: what is six times seven?"]),
         ):
             response = await client.post(
                 "/api/v1/evals/question-sets",

@@ -15,7 +15,7 @@ from tests.fixtures.principals import authenticated_principal_fixture, canonical
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
-def _auth_user(tenant_name: str = "syncly") -> AuthenticatedPrincipal:
+def _auth_user(tenant_name: str = "contoso") -> AuthenticatedPrincipal:
     return authenticated_principal_fixture(
         user_id=canonical_test_user_id("auth0|test"), email="test@example.com", tenant_name=tenant_name
     )

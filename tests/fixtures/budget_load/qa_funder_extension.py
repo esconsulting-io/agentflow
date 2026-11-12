@@ -1,6 +1,6 @@
-"""Minimal non-Syncly extension whose tenant funder is owned by the extension.
+"""Minimal extension whose tenant funder is owned by the extension.
 
-Modelled on Xplor's budget contributions: runtime-session principals are
+Modelled on Fabrikam's budget contributions: runtime-session principals are
 authenticated by the extension, the unscoped tenant is funded by an
 extension-provider tenant subject under an extension policy template, and the
 extension advertises no user/team guardrails. The runtime token is

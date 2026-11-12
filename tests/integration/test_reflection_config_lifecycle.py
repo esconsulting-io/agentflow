@@ -42,7 +42,7 @@ pytestmark = [
     ),
 ]
 
-TENANT = os.getenv("TENANT", "syncly")
+TENANT = os.getenv("TENANT", "contoso")
 _TEST_USER = "reflection-config-integration-test"
 
 

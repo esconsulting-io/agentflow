@@ -19,8 +19,8 @@ from framework.exceptions import ToolError
 
 def test_eval_environment_tool_catalog_scope_is_exact_and_resets_after_exception() -> None:
     with eval_environment_scope("outer"):
-        with pytest.raises(ValueError, match="boom"), eval_environment_tool_catalog_scope("core"):
-            assert active_eval_tool_catalog() == "core"
+        with pytest.raises(ValueError, match="boom"), eval_environment_tool_catalog_scope("generic"):
+            assert active_eval_tool_catalog() == "generic"
             assert active_eval_environment() == "outer"
             raise ValueError("boom")
         assert active_eval_tool_catalog() is None
@@ -34,8 +34,8 @@ def test_eval_environment_prompt_catalog_scope_is_independent_and_resets() -> No
     assert active_prompt_eval_environment() is None
     assert active_eval_environment() is None
 
-    with eval_environment_prompt_catalog_scope("core"):
-        assert active_prompt_eval_environment() == "core"
+    with eval_environment_prompt_catalog_scope("generic"):
+        assert active_prompt_eval_environment() == "generic"
         assert evaluation_prompt_active() is True
         assert active_eval_environment() is None
 
@@ -43,7 +43,7 @@ def test_eval_environment_prompt_catalog_scope_is_independent_and_resets() -> No
     assert evaluation_prompt_active() is False
 
 
-@pytest.mark.parametrize("environment", ["core", None], ids=["candidate", "judge"])
+@pytest.mark.parametrize("environment", ["generic", None], ids=["candidate", "judge"])
 def test_evaluation_prompt_builders_cannot_read_live_business_data(environment):
     with eval_environment_prompt_catalog_scope(environment, is_evaluation=True):
         with pytest.raises(ToolError) as exc:

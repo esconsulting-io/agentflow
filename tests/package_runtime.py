@@ -42,7 +42,7 @@ async def verify(*, source: bool) -> None:
     assert skills["brand"].is_templated, "The installed brand skill must retain its Jinja template"
     assert "html-template-registry" in skills
     register_builtin_eval_environments()
-    assert eval_environment_registry.names() == ("core", "demo", "misdirection")
+    assert eval_environment_registry.names() == ("demo", "generic")
 
     with tempfile.TemporaryDirectory() as directory:
         materialize_sandbox_bundle(bundle_dir=directory, source="export function ping() { return 'ok'; }")

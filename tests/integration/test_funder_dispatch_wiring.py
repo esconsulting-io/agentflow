@@ -407,13 +407,13 @@ async def test_concurrent_pooled_chats_share_one_cap_without_blocking_independen
     monkeypatch.setattr(config, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
     async with recovery_stack(monkeypatch) as (sessions, _, independent, independent_fence, authority):
         monkeypatch.setattr(llm.litellm, "token_counter", lambda **_: 1000)
-        hq = BudgetSubject(provider="xplor", subjectType="hq_pool", subjectId=uuid.uuid4().hex)
+        hq = BudgetSubject(provider="fabrikam", subjectType="hq_pool", subjectId=uuid.uuid4().hex)
         pooled = [
             independent.model_copy(
                 update={
                     "funder_subject": hq,
                     "attribution_subject": BudgetSubject(
-                        provider="xplor", subjectType="account", subjectId=uuid.uuid4().hex
+                        provider="fabrikam", subjectType="account", subjectId=uuid.uuid4().hex
                     ),
                 }
             )

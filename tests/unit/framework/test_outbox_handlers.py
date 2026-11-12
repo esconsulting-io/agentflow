@@ -139,7 +139,7 @@ async def test_artifact_action_follow_up_handler_enqueues_batch_job(monkeypatch)
 
     knowledge_base_scope = KnowledgeBaseScopeProjection(
         authority=KnowledgeBaseScopeAuthority(
-            selected_path=(ScopeRef(provider="xplor", scope_type="account", scope_id="account-a"),)
+            selected_path=(ScopeRef(provider="fabrikam", scope_type="account", scope_id="account-a"),)
         )
     )
     budget_context = tenant_budget_context("tenant")
@@ -204,7 +204,7 @@ async def test_goal_progress_artifact_action_handler_enqueues_batch_job(monkeypa
 
     knowledge_base_scope = KnowledgeBaseScopeProjection(
         authority=KnowledgeBaseScopeAuthority(
-            selected_path=(ScopeRef(provider="xplor", scope_type="account", scope_id="account-a"),)
+            selected_path=(ScopeRef(provider="fabrikam", scope_type="account", scope_id="account-a"),)
         )
     )
     budget_context = tenant_budget_context("tenant")

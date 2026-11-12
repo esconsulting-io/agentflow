@@ -15,11 +15,11 @@ def test_runtime_availability_response_preserves_shared_source() -> None:
             configured=True,
             source="shared",
             status="configured",
-            reason="Slack is available through syncly.",
+            reason="Slack is available through contoso.",
         )
     )
 
     assert response.configured is True
     assert response.state == "available"
     assert response.source == "shared"
-    assert response.message == "Slack is available through syncly."
+    assert response.message == "Slack is available through contoso."

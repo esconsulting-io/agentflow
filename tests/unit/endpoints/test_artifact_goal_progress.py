@@ -48,7 +48,7 @@ async def test_artifact_action_wakes_active_goal_progress(monkeypatch: pytest.Mo
     run_goal_progress = AsyncMock()
     projection = KnowledgeBaseScopeProjection(
         authority=KnowledgeBaseScopeAuthority(
-            selected_path=(ScopeRef(provider="xplor", scope_type="account", scope_id="account-a"),)
+            selected_path=(ScopeRef(provider="fabrikam", scope_type="account", scope_id="account-a"),)
         )
     )
     monkeypatch.setattr(follow_up.GoalService, "get_active_goal", AsyncMock(return_value=_snapshot()))
@@ -126,7 +126,7 @@ async def test_artifact_action_goal_progress_queue_uses_outbox(monkeypatch: pyte
     monkeypatch.setattr(action_helpers, "enqueue_outbox", enqueue_outbox)
     projection = KnowledgeBaseScopeProjection(
         authority=KnowledgeBaseScopeAuthority(
-            selected_path=(ScopeRef(provider="xplor", scope_type="account", scope_id="account-a"),)
+            selected_path=(ScopeRef(provider="fabrikam", scope_type="account", scope_id="account-a"),)
         )
     )
 
@@ -162,14 +162,14 @@ async def test_artifact_action_resolves_scope_before_committing_follow_up_event(
     scoped_user = authenticated_principal_fixture(
         user_id="auth0|user_1",
         tenant_name="tenant_1",
-        runtime_provider="xplor",
-        runtime_scope_path=({"provider": "xplor", "scopeType": "account", "scopeId": "account-a"},),
+        runtime_provider="fabrikam",
+        runtime_scope_path=({"provider": "fabrikam", "scopeType": "account", "scopeId": "account-a"},),
         runtime_effective_config=effective_config,
-        runtime_context={"provider": "xplor"},
+        runtime_context={"provider": "fabrikam"},
     )
     projection = KnowledgeBaseScopeProjection(
         authority=KnowledgeBaseScopeAuthority(
-            selected_path=(ScopeRef(provider="xplor", scope_type="account", scope_id="account-a"),)
+            selected_path=(ScopeRef(provider="fabrikam", scope_type="account", scope_id="account-a"),)
         )
     )
     write_action = AsyncMock(return_value=("ctx_action_art_1_choice_selected_evt_1", True))
@@ -222,10 +222,10 @@ async def test_artifact_action_resolves_scope_before_committing_follow_up_event(
             "knowledge_base_scope": projection.to_payload(),
             "model_policy_overlay": None,
             "runtime_scope_snapshot": {
-                "runtime_provider": "xplor",
-                "runtime_scope_path": [{"provider": "xplor", "scopeType": "account", "scopeId": "account-a"}],
+                "runtime_provider": "fabrikam",
+                "runtime_scope_path": [{"provider": "fabrikam", "scopeType": "account", "scopeId": "account-a"}],
                 "runtime_effective_config": effective_config,
-                "runtime_context": {"provider": "xplor"},
+                "runtime_context": {"provider": "fabrikam"},
             },
             "budget_context": tenant_budget_context("tenant_1").model_dump(mode="json", by_alias=True),
         },

@@ -177,7 +177,7 @@ async def test_scoped_creation_fails_closed_without_durable_operations(
     monkeypatch.setattr(creation, "creation_operations_enabled", lambda: False)
 
     async def _selected_creation_scope(_request, principal):
-        return (ScopeRef(provider="xplor", scope_type="account", scope_id="location-1"),), principal
+        return (ScopeRef(provider="fabrikam", scope_type="account", scope_id="location-1"),), principal
 
     monkeypatch.setattr(module, "selected_knowledge_base_operation_scope", _selected_creation_scope)
 

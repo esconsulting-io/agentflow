@@ -370,7 +370,7 @@ async def test_eval_environment_run_stamps_the_same_bytes_live_and_on_rebuild(mo
         message_id="msg_1",
         content="what is the status?",
         log_label="test",
-        eval_environment="core",
+        eval_environment="generic",
     )
 
     # The row carries the environment moment, so the live stamp and the rebuild

@@ -145,17 +145,12 @@ eval_datasets/*
 !eval_datasets/local/
 eval_datasets/local/*
 !eval_datasets/local/demo_smoke.json
-!eval_datasets/local/core.json
-!eval_datasets/local/misdirection_15.json
 !eval_datasets/local/goal_unattended_self_test.json
 !eval_datasets/local/goal_behavior.json
-!eval_datasets/local/memory_archival_recall.json
 !eval_datasets/local/memory_shorthand.json
 !eval_datasets/local/harness_scorecard.json
 !eval_datasets/scheduled/
 eval_datasets/scheduled/*
-!eval_datasets/scheduled/dataset_core.json
-!eval_datasets/scheduled/dataset_misdirection_15.json
 results.tsv
 scored_results.tsv
 results*.log

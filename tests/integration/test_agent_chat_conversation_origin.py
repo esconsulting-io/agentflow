@@ -1,6 +1,6 @@
 """Real-PG contract for the ``agent_chat`` conversation origin type.
 
-A headless agent run (the Syncly recommendations run service is the first
+A headless agent run (the Contoso recommendations run service is the first
 consumer) owns a conversation so its turn, parts and run row persist. Those
 conversations must not reach a human inbox: before ``agent_chat`` existed the
 runs borrowed ``system_chat``, which the inbox lists by design, so the server

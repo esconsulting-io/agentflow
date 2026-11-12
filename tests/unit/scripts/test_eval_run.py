@@ -326,7 +326,7 @@ def test_trace_record_includes_run_and_goal_state() -> None:
 
 def test_goal_behavior_dataset_matches_environment_turns() -> None:
     datasets = eval_run.load_local_eval_scenarios(str(PROJECT_ROOT / "eval_datasets" / "local" / "goal_behavior.json"))
-    goal_turns = eval_run.get_eval_environment_initial_state_value("core", "goal_turns")
+    goal_turns = eval_run.get_eval_environment_initial_state_value("generic", "goal_turns")
     dataset_turn_counts = {dataset.id: len(dataset.turns) for dataset in datasets}
     environment_turn_counts = {
         scenario_id: len(turns)
@@ -454,7 +454,7 @@ async def test_local_goal_mode_dataset_replays_environment_turns_through_unatten
         auth_context=eval_run.AuthContext(
             mode="m2m",
             endpoint_prefix="/internal/evals",
-            headers={eval_run.EVAL_ENVIRONMENT_HEADER: "core"},
+            headers={eval_run.EVAL_ENVIRONMENT_HEADER: "generic"},
         ),
         by_id={root_target.id: root_target},
         by_name={root_target.name.casefold(): root_target},
@@ -488,7 +488,7 @@ async def test_local_goal_mode_dataset_replays_environment_turns_through_unatten
         "trigger": "start",
         "conversation_id": conversation_id,
     }
-    assert client.post.await_args_list[1].kwargs["headers"][eval_run.EVAL_ENVIRONMENT_HEADER] == "core"
+    assert client.post.await_args_list[1].kwargs["headers"][eval_run.EVAL_ENVIRONMENT_HEADER] == "generic"
     assert client.post.await_args_list[1].kwargs["json"].get("autonomy") is None
     trace = json.loads(trace_path.read_text(encoding="utf-8"))
     assert trace["final_response"] == "I prepared the next step and am waiting for review."
@@ -517,7 +517,7 @@ async def test_autonomous_goal_eval_grants_autonomy_only_through_public_goal_see
         auth_context=eval_run.AuthContext(
             mode="m2m",
             endpoint_prefix="/internal/evals",
-            headers={eval_run.EVAL_ENVIRONMENT_HEADER: "core"},
+            headers={eval_run.EVAL_ENVIRONMENT_HEADER: "generic"},
         ),
         agent_id="agent-123",
         agent_name="MainAgent",
@@ -562,7 +562,7 @@ async def test_replay_unattended_goal_turn_rejects_malformed_server_response() -
         auth_context=eval_run.AuthContext(
             mode="m2m",
             endpoint_prefix="/internal/evals",
-            headers={eval_run.EVAL_ENVIRONMENT_HEADER: "core"},
+            headers={eval_run.EVAL_ENVIRONMENT_HEADER: "generic"},
         ),
         agent_id="agent-123",
         agent_name="MainAgent",
@@ -603,7 +603,7 @@ async def test_replay_unattended_goal_turn_does_not_mutate_shared_environment_tu
         auth_context=eval_run.AuthContext(
             mode="m2m",
             endpoint_prefix="/internal/evals",
-            headers={eval_run.EVAL_ENVIRONMENT_HEADER: "core"},
+            headers={eval_run.EVAL_ENVIRONMENT_HEADER: "generic"},
         ),
         agent_id="agent-123",
         agent_name="MainAgent",

@@ -40,7 +40,7 @@ kind: knowledge_base_template
 id: c3d4e5f6-a7b8-4012-9cde-234567890123
 name: Seed KB
 description: Seed docs
-tenants: [syncly]
+tenants: [contoso]
 agents: [MainAgent]
 source:
   type: file
@@ -53,7 +53,7 @@ defaults:
     )
 
     [template] = scan_kb_template_root(root)
-    kwargs = template.to_system_kb_kwargs("syncly")
+    kwargs = template.to_system_kb_kwargs("contoso")
 
     assert kwargs is not None
     assert kwargs["name"] == "Seed KB"
@@ -93,7 +93,7 @@ defaults:
     [template] = scan_kb_template_root(root)
 
     assert template.template_only is True
-    assert template.to_system_kb_kwargs("syncly") is None
+    assert template.to_system_kb_kwargs("contoso") is None
     assert template.source_type == "website"
 
 
@@ -108,7 +108,7 @@ kind: knowledge_base_template
 template_only: true
 name: Tenant Website
 description: Tenant website recipe
-tenants: [syncly]
+tenants: [contoso]
 agents: [MainAgent]
 source:
   type: website
@@ -119,7 +119,7 @@ source:
 
     [template] = scan_kb_template_root(root)
 
-    assert template.applies_to_tenant("syncly") is True
+    assert template.applies_to_tenant("contoso") is True
     assert template.applies_to_tenant("other") is False
 
 
@@ -143,10 +143,10 @@ async def test_templates_endpoint_filters_template_only_recipes_by_tenant(monkey
     monkeypatch.setattr(
         templates_endpoint,
         "load_kb_templates",
-        lambda: [Template("visible", {"syncly"}), Template("hidden", {"other"})],
+        lambda: [Template("visible", {"contoso"}), Template("hidden", {"other"})],
     )
 
-    response = await templates_endpoint.list_knowledge_base_templates(current_user=_auth_user("syncly"))
+    response = await templates_endpoint.list_knowledge_base_templates(current_user=_auth_user("contoso"))
 
     assert [template["key"] for template in response] == ["visible"]
 
@@ -182,7 +182,7 @@ kind: knowledge_base_template
 name: Bad Types
 description: Bad manifest
 is_public: "false"
-tenants: [syncly]
+tenants: [contoso]
 source:
   type: file
 """,
@@ -198,7 +198,7 @@ schema_version: 1
 kind: knowledge_base_template
 name: Bad Types
 description: Bad manifest
-tenants: [syncly, 123]
+tenants: [contoso, 123]
 source:
   type: file
 """,
@@ -219,7 +219,7 @@ kind: knowledge_base_template
 id: c3d4e5f6-a7b8-4012-9cde-234567890123
 name: Bad Types
 description: Bad manifest
-tenants: syncly
+tenants: contoso
 source:
   type: file
 """,
@@ -233,7 +233,7 @@ kind: knowledge_base_template
 id: c3d4e5f6-a7b8-4012-9cde-234567890123
 name: Bad Types
 description: Bad manifest
-tenants: [' syncly']
+tenants: [' contoso']
 source:
   type: file
 """,
@@ -322,7 +322,7 @@ def test_kb_template_rejects_repaired_manifest_values(
     with pytest.raises(error_type, match=expected):
         templates = scan_kb_template_root(root)
         for template in templates:
-            template.to_system_kb_kwargs("syncly")
+            template.to_system_kb_kwargs("contoso")
 
 
 def test_load_kb_templates_skips_invalid_entries_by_default(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

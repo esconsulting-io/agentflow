@@ -87,7 +87,7 @@ async def test_agent_enforces_structured_tool_approval_when_description_denies_i
     clear_context()
     set_full_context_fixture(
         bearer_token=None,
-        tenant_id="syncly",
+        tenant_id="contoso",
         user_id=approver_id,
     )
     try:

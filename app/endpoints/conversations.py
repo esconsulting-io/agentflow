@@ -61,6 +61,7 @@ from app.endpoints.shared import (
     conversation_access_policy_to_grants,
     require_conversation_agent_scope,
     require_main_agent,
+    validate_eval_environment_header,
 )
 from app.endpoints.sse_event_shapes import (
     CONVERSATION_STREAM_RECOVERY_MODE,
@@ -2864,10 +2865,7 @@ async def start_conversation_goal(
     payload: GoalStartRequest,
     conversation_id: str = Path(..., description="The conversation ID"),
     current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
-    eval_environment: Annotated[
-        Literal["demo", "core", "misdirection"] | None,
-        Header(alias="X-AgentFlow-Eval-Environment"),
-    ] = None,
+    eval_environment: Annotated[str | None, Header(alias="X-AgentFlow-Eval-Environment")] = None,
 ) -> GoalOverviewResponse:
     """Start and activate a goal for the conversation side panel."""
     current_user = await get_execution_principal(http_request, current_user)
@@ -2888,6 +2886,7 @@ async def start_conversation_goal(
             required_scope=MACHINE_EVAL_CHAT_SCOPE,
             detail="Eval-backed goal seed requires a machine eval principal.",
         )
+        validate_eval_environment_header(eval_environment)
 
     await bind_knowledge_base_scope_authority(http_request, current_user)
 

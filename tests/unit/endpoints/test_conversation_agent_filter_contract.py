@@ -20,7 +20,7 @@ from tests.fixtures.principals import authenticated_principal_fixture
 pytestmark = pytest.mark.unit
 
 AGENT_ID = "11111111-1111-1111-1111-111111111111"
-USER = authenticated_principal_fixture(user_id="agent-filter-reader", tenant_name="syncly")
+USER = authenticated_principal_fixture(user_id="agent-filter-reader", tenant_name="contoso")
 LIST_ALL = {
     "request": Request({"type": "http", "headers": [], "query_string": b""}),
     "current_user": USER,

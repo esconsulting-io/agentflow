@@ -19,7 +19,7 @@ async def test_tenant_only_catalog_and_execution_need_no_scope_provider(monkeypa
     monkeypatch.setattr(settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", partition_enabled)
     monkeypatch.setattr(settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "default")
     principal = authenticated_principal_fixture(
-        user_id="auth0|tenant-user", tenant_name="syncly", principal_type="user"
+        user_id="auth0|tenant-user", tenant_name="contoso", principal_type="user"
     )
     agent_id = "19b1e090-434a-432c-85cd-0234ad246fef"
     agent = SimpleNamespace(

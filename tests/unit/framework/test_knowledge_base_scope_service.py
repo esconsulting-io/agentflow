@@ -12,10 +12,10 @@ from framework.services.knowledge_base_scope_service import (
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
-PRODUCT = ScopeRef(provider="xplor", scope_type="product", scope_id="product")
-HQ = ScopeRef(provider="xplor", scope_type="hq", scope_id="hq")
-ACCOUNT = ScopeRef(provider="xplor", scope_type="account", scope_id="account-a")
-SIBLING = ScopeRef(provider="xplor", scope_type="account", scope_id="account-b")
+PRODUCT = ScopeRef(provider="fabrikam", scope_type="product", scope_id="product")
+HQ = ScopeRef(provider="fabrikam", scope_type="hq", scope_id="hq")
+ACCOUNT = ScopeRef(provider="fabrikam", scope_type="account", scope_id="account-a")
+SIBLING = ScopeRef(provider="fabrikam", scope_type="account", scope_id="account-b")
 HQ_KB = "11111111-1111-4111-8111-111111111111"
 ACCOUNT_KB = "22222222-2222-4222-8222-222222222222"
 SIBLING_KB = "33333333-3333-4333-8333-333333333333"
@@ -55,7 +55,7 @@ async def test_delegated_agent_assignments_use_shared_authority_not_root_agent_s
     else:
         set_auth_principal(
             SimpleNamespace(
-                runtime_provider="xplor",
+                runtime_provider="fabrikam",
                 runtime_scope_path=[
                     {"provider": owner.provider, "scopeType": owner.scope_type, "scopeId": owner.scope_id}
                     for owner in (PRODUCT, HQ, ACCOUNT)

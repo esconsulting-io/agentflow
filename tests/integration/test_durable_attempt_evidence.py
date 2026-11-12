@@ -169,14 +169,14 @@ async def isolated_attempts(monkeypatch, *, link=True, pool_size=3, legacy_cutof
 
 
 def scope(account, *, independent=False):
-    subject = BudgetSubject(provider="xplor", subject_type="account", subject_id=account)
+    subject = BudgetSubject(provider="fabrikam", subject_type="account", subject_id=account)
     return BudgetContext(
-        provider="xplor",
+        provider="fabrikam",
         attribution_subject=subject,
         funder_subject=subject
         if independent
-        else BudgetSubject(provider="xplor", subject_type="hq_pool", subject_id="hq"),
-        reporting_lineage=(BudgetLineageRef(provider="xplor", subject_type="hq", subject_id="hq"),),
+        else BudgetSubject(provider="fabrikam", subject_type="hq_pool", subject_id="hq"),
+        reporting_lineage=(BudgetLineageRef(provider="fabrikam", subject_type="hq", subject_id="hq"),),
     )
 
 

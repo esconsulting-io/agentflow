@@ -49,7 +49,7 @@ pytestmark = [
     pytest.mark.regression,
     pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
 ]
-TENANT = os.getenv("TENANT", "syncly")
+TENANT = os.getenv("TENANT", "contoso")
 EXECUTION_MODEL = "anthropic/claude-sonnet-4-5"
 MODEL = EXECUTION_MODEL
 BUDGET = 2_000

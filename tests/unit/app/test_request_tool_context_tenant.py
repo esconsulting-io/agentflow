@@ -16,18 +16,18 @@ async def test_set_request_tool_context_binds_database_tenant_context():
         # Exercise the existing development-only admin bypass.
         user_id=canonical_test_user_id("dev|local-dev-user"),
         email="tester@example.com",
-        tenant_name="syncly",
+        tenant_name="contoso",
     )
 
     try:
         await set_request_tool_context(current_user=user, credentials=None)
-        assert get_current_tenant() == "syncly"
+        assert get_current_tenant() == "contoso"
         principal = get_auth_principal()
         assert principal is not None
         assert principal.principal_type == "user"
         assert principal.identity.subject == "dev|local-dev-user"
         assert principal.user_id == canonical_test_user_id("dev|local-dev-user")
-        assert principal.tenant_name == "syncly"
+        assert principal.tenant_name == "contoso"
         assert principal.token_use is None
     finally:
         clear_context()
@@ -46,7 +46,7 @@ async def test_set_request_tool_context_preserves_auth_service_principal_fields(
         identity=identity,
         credential_identity=identity,
         email="tester@example.com",
-        tenant_name="syncly",
+        tenant_name="contoso",
         token_scopes=["accounts:read"],
         token_use="user_exchange",
         account_id="acct-1",
@@ -94,7 +94,7 @@ def test_delegated_service_token_is_not_forwarded_as_user_bearer():
             kind="service",
         ),
         delegated_actor=DelegatedActor(identity=actor),
-        tenant_name="syncly",
+        tenant_name="contoso",
         token_use="user_exchange",
     )
 

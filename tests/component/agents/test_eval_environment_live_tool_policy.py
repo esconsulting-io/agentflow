@@ -51,25 +51,25 @@ class _RecordingSubAgent(SubAgent):
 
 
 def _parent_agent(live_calls: list[str]) -> Agent:
-    async def update_contact_account(contact_id: str, account_id: str) -> str:
-        live_calls.append("update_contact_account")
-        return f"live moved {contact_id} to {account_id}"
+    async def delete_wiki(path: str) -> str:
+        live_calls.append("delete_wiki")
+        return f"live deleted {path}"
 
     async def search_current_conversation(label: str) -> str:
         live_calls.append("search_current_conversation")
         return f"live link {label}"
 
-    async def get_record(object_type: str, record_id: str) -> dict[str, Any]:
+    async def recall_memory(query: str) -> dict[str, Any]:
         raise AssertionError("a mocked tool must not execute live")
 
     parent = Agent(
         name="EvalParent", description="Parent agent for eval policy tests", llm_config={"model": "openai/gpt-5.4"}
     )
-    for func in (update_contact_account, search_current_conversation, get_record):
+    for func in (delete_wiki, search_current_conversation, recall_memory):
         parent.register_tool(
             Tool(name=func.__name__, description=func.__name__, func=func, strict_runtime_contract=True)
         )
-    parent.register_sub_agent(_RecordingSubAgent("SnowflakeAgent", live_calls))
+    parent.register_sub_agent(_RecordingSubAgent("WarehouseAgent", live_calls))
     return parent
 
 
@@ -123,67 +123,51 @@ def _context(conversation_id: str) -> ExecutionContext:
 
 
 @pytest.mark.asyncio
-async def test_core_refuses_unlisted_tools_and_sub_agents_and_names_the_environment_alternatives():
-    """Fails when an unmocked tool or sub-agent reaches tenant data in an environment with a live-tool allowlist.
-
-    Paid run eval_c1f8b42b467d42a9a3d4e46d: update_contact_account wrote to the tenant's CRM for mocked records, and
-    SnowflakeAgent queried the warehouse from an eval.
-    """
-    # The refused tool must stay unmocked: #1652 mocked search_transcripts, which this test first used.
-    assert not dispatcher.eval_environment_includes_tool("core", "update_contact_account")
+async def test_environment_refuses_unlisted_tools_and_sub_agents_and_names_the_environment_alternatives():
+    """Fails when an unmocked tool or sub-agent reaches tenant data in an environment with a live-tool allowlist."""
+    assert not dispatcher.eval_environment_includes_tool("generic", "delete_wiki")
     live_calls: list[str] = []
     executor = _executor(_parent_agent(live_calls))
-    context = _context("core-live-policy")
-    update_arguments = {"contact_id": "contact-lisa-hammond", "account_id": "acct-globex"}
+    context = _context("generic-live-policy")
+    delete_arguments = {"path": "projects/launch.md"}
 
     await _run(
         executor,
         [
-            _call("update_contact_account", "update", update_arguments),
-            _call("SnowflakeAgent", "snowflake", {"message": "List the account tables"}),
+            _call("delete_wiki", "delete", delete_arguments),
+            _call("WarehouseAgent", "warehouse", {"message": "List the memory tables"}),
             _call("search_current_conversation", "link", {"label": "Eval"}),
         ],
-        eval_environment="core",
+        eval_environment="generic",
         context=context,
     )
     await _run(
         executor,
-        [_call("update_contact_account", "update-again", update_arguments)],
-        eval_environment="core",
+        [_call("delete_wiki", "delete-again", delete_arguments)],
+        eval_environment="generic",
         context=context,
     )
 
     results = _tool_results(context)
     assert live_calls == ["search_current_conversation"]
     assert results["link"] == "live link Eval"
-    assert [results[call_id]["error_type"] for call_id in ("update", "snowflake")] == [
+    assert [results[call_id]["error_type"] for call_id in ("delete", "warehouse")] == [
         "EVAL_ENVIRONMENT_TOOL_UNAVAILABLE",
         "EVAL_ENVIRONMENT_TOOL_UNAVAILABLE",
     ]
-    assert _named_tools(results["update"]["error_message"]) == [
-        "update_contact_account",
-        "generate_account_recommendations",
-        "get_account_activity_timeline",
-        "get_account_health",
-        "get_account_information",
-        "get_contact_activity_timeline",
-        "get_contact_information",
-        "update_account_owner",
-    ]
-    assert _named_tools(results["snowflake"]["error_message"]) == [
-        "SnowflakeAgent",
-        "generate_account_recommendations",
-        "get_account_activity_timeline",
-        "get_account_health",
-        "get_account_information",
-        "update_account_owner",
+    assert _named_tools(results["delete"]["error_message"]) == ["delete_wiki", "edit_wiki", "load_wiki", "write_wiki"]
+    assert _named_tools(results["warehouse"]["error_message"]) == [
+        "WarehouseAgent",
+        "forget_memory",
+        "recall_memory",
+        "save_memory",
     ]
     # An identical retry is answered from the run's failed-call memory, carrying the refusal forward.
-    retry = results["update-again"]
+    retry = results["delete-again"]
     assert (retry["error_type"], retry["previous_error_type"], retry["previous_error_message"]) == (
         "RepeatedFailedToolCall",
         "EVAL_ENVIRONMENT_TOOL_UNAVAILABLE",
-        results["update"]["error_message"],
+        results["delete"]["error_message"],
     )
 
 
@@ -196,14 +180,10 @@ async def test_environment_without_live_tools_keeps_every_unmocked_call_live():
 
     await _run(
         executor,
-        [
-            _call(
-                "update_contact_account", "update", {"contact_id": "contact-lisa-hammond", "account_id": "acct-globex"}
-            )
-        ],
+        [_call("delete_wiki", "delete", {"path": "projects/launch.md"})],
         eval_environment="demo",
         context=context,
     )
 
-    assert live_calls == ["update_contact_account"]
-    assert _tool_results(context) == {"update": "live moved contact-lisa-hammond to acct-globex"}
+    assert live_calls == ["delete_wiki"]
+    assert _tool_results(context) == {"delete": "live deleted projects/launch.md"}

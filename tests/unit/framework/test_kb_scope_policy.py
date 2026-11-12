@@ -16,11 +16,11 @@ from framework.plugins.contracts import ScopeRef
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
-PRODUCT = ScopeRef(provider="xplor", scope_type="product", scope_id="product-1")
-NATIONAL_HQ = ScopeRef(provider="xplor", scope_type="hq", scope_id="national-hq")
-DOWNTOWN = ScopeRef(provider="xplor", scope_type="account", scope_id="downtown")
-AIRPORT = ScopeRef(provider="xplor", scope_type="account", scope_id="airport")
-FRANCHISE_HQ = ScopeRef(provider="xplor", scope_type="hq", scope_id="franchise-hq")
+PRODUCT = ScopeRef(provider="fabrikam", scope_type="product", scope_id="product-1")
+NATIONAL_HQ = ScopeRef(provider="fabrikam", scope_type="hq", scope_id="national-hq")
+DOWNTOWN = ScopeRef(provider="fabrikam", scope_type="account", scope_id="downtown")
+AIRPORT = ScopeRef(provider="fabrikam", scope_type="account", scope_id="airport")
+FRANCHISE_HQ = ScopeRef(provider="fabrikam", scope_type="hq", scope_id="franchise-hq")
 
 
 @pytest.mark.parametrize(
@@ -86,11 +86,11 @@ def test_execution_projection_round_trips_and_separates_owner_from_binding_narro
 
 def test_owner_columns_are_all_or_none_and_trimmed() -> None:
     assert owner_scope_from_columns(None, None, None) is None
-    assert owner_scope_from_columns("xplor", "account", "downtown") == DOWNTOWN
+    assert owner_scope_from_columns("fabrikam", "account", "downtown") == DOWNTOWN
     with pytest.raises(KnowledgeBaseOwnerError, match="incomplete"):
-        owner_scope_from_columns("xplor", None, "downtown")
+        owner_scope_from_columns("fabrikam", None, "downtown")
     with pytest.raises(KnowledgeBaseOwnerError, match="invalid"):
-        owner_scope_from_columns("xplor", "account", " ")
+        owner_scope_from_columns("fabrikam", "account", " ")
 
 
 @pytest.mark.parametrize("runtime", [False, True])
@@ -120,26 +120,28 @@ def test_saved_execution_projection_rejects_operator_inventory_authority() -> No
 def test_signed_runtime_path_parser_denies_invalid_paths() -> None:
     assert scope_refs_from_runtime_path(
         [
-            {"provider": "xplor", "scopeType": "product", "scopeId": "product-1"},
-            {"provider": "xplor", "scopeType": "hq", "scopeId": "national-hq"},
-            {"provider": "xplor", "scopeType": "account", "scopeId": "downtown"},
+            {"provider": "fabrikam", "scopeType": "product", "scopeId": "product-1"},
+            {"provider": "fabrikam", "scopeType": "hq", "scopeId": "national-hq"},
+            {"provider": "fabrikam", "scopeType": "account", "scopeId": "downtown"},
         ]
     ) == (PRODUCT, NATIONAL_HQ, DOWNTOWN)
-    assert scope_refs_from_runtime_path([{"provider": "xplor", "scopeType": "account"}]) == ()
-    assert scope_refs_from_runtime_path([{"provider": "xplor", "scope_type": "account", "scope_id": "downtown"}]) == ()
-    assert scope_refs_from_runtime_path([{"provider": "xplor", "scopeType": "account", "scopeId": 7}]) == ()
+    assert scope_refs_from_runtime_path([{"provider": "fabrikam", "scopeType": "account"}]) == ()
+    assert (
+        scope_refs_from_runtime_path([{"provider": "fabrikam", "scope_type": "account", "scope_id": "downtown"}]) == ()
+    )
+    assert scope_refs_from_runtime_path([{"provider": "fabrikam", "scopeType": "account", "scopeId": 7}]) == ()
     assert scope_refs_from_runtime_path(None) == ()
     assert scope_refs_from_runtime_path("not-a-path") == ()
     assert (
         scope_refs_from_runtime_path(
-            [{"provider": "xplor", "scopeType": "account", "scopeId": "downtown", "unexpected": True}]
+            [{"provider": "fabrikam", "scopeType": "account", "scopeId": "downtown", "unexpected": True}]
         )
         == ()
     )
     assert (
         scope_refs_from_runtime_path(
             [
-                {"provider": "xplor", "scopeType": "product", "scopeId": "product-1"},
+                {"provider": "fabrikam", "scopeType": "product", "scopeId": "product-1"},
                 {"provider": "other", "scopeType": "account", "scopeId": "downtown"},
             ]
         )
@@ -148,8 +150,8 @@ def test_signed_runtime_path_parser_denies_invalid_paths() -> None:
     assert (
         scope_refs_from_runtime_path(
             [
-                {"provider": "xplor", "scopeType": "account", "scopeId": "downtown"},
-                {"provider": "xplor", "scopeType": "account", "scopeId": "downtown"},
+                {"provider": "fabrikam", "scopeType": "account", "scopeId": "downtown"},
+                {"provider": "fabrikam", "scopeType": "account", "scopeId": "downtown"},
             ]
         )
         == ()
@@ -165,11 +167,11 @@ def test_runtime_owner_ceiling_treats_omitted_scope_as_ownerless_only() -> None:
 
 def test_runtime_owner_ceiling_allows_ancestors_and_local_but_not_siblings_or_unknowns() -> None:
     principal = SimpleNamespace(
-        runtime_provider="xplor",
+        runtime_provider="fabrikam",
         runtime_scope_path=(
-            {"provider": "xplor", "scopeType": "product", "scopeId": "product-1"},
-            {"provider": "xplor", "scopeType": "hq", "scopeId": "national-hq"},
-            {"provider": "xplor", "scopeType": "account", "scopeId": "downtown"},
+            {"provider": "fabrikam", "scopeType": "product", "scopeId": "product-1"},
+            {"provider": "fabrikam", "scopeType": "hq", "scopeId": "national-hq"},
+            {"provider": "fabrikam", "scopeType": "account", "scopeId": "downtown"},
         ),
     )
 
@@ -181,8 +183,8 @@ def test_runtime_owner_ceiling_allows_ancestors_and_local_but_not_siblings_or_un
 
 def test_runtime_owner_ceiling_denies_a_malformed_nonempty_path() -> None:
     principal = SimpleNamespace(
-        runtime_provider="xplor",
-        runtime_scope_path=({"provider": "xplor", "scopeType": "account"},),
+        runtime_provider="fabrikam",
+        runtime_scope_path=({"provider": "fabrikam", "scopeType": "account"},),
     )
 
     assert runtime_principal_can_read_owner(principal, DOWNTOWN) is False

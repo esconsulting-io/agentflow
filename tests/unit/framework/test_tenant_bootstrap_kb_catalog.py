@@ -123,7 +123,7 @@ async def test_bootstrap_tenant_syncs_system_kb_catalog_without_reindex(monkeypa
     monkeypatch.setattr(tenant_bootstrap, "_sync_prompt_defaults", AsyncMock(return_value=0))
     monkeypatch.setattr(tenant_bootstrap, "_seed_scheduled_jobs", AsyncMock(return_value=0))
     monkeypatch.setattr(tenant_bootstrap, "load_tenant_system_kb_specs", AsyncMock(return_value=[source_spec]))
-    monkeypatch.setattr("framework.database.connection.get_current_tenant", lambda: "syncly")
+    monkeypatch.setattr("framework.database.connection.get_current_tenant", lambda: "contoso")
 
     async def sync_catalog(received_db: object, *, specs: list[SystemKBSpec]) -> dict[str, int]:
         observed["db"] = received_db
@@ -164,7 +164,7 @@ async def test_bootstrap_tenant_marks_skipped_catalog_convergence_deferred(monke
     monkeypatch.setattr(tenant_bootstrap, "_sync_prompt_defaults", AsyncMock(return_value=0))
     monkeypatch.setattr(tenant_bootstrap, "_seed_scheduled_jobs", AsyncMock(return_value=0))
     monkeypatch.setattr(tenant_bootstrap, "load_tenant_system_kb_specs", AsyncMock(return_value=[]))
-    monkeypatch.setattr("framework.database.connection.get_current_tenant", lambda: "syncly")
+    monkeypatch.setattr("framework.database.connection.get_current_tenant", lambda: "contoso")
     monkeypatch.setattr(
         "framework.knowledge.system_kbs.sync_system_kb_catalog",
         AsyncMock(
@@ -198,7 +198,7 @@ async def test_load_tenant_system_kb_specs_rejects_async_seed_apply(monkeypatch:
     monkeypatch.setattr("framework.bootstrap.seed_kbs.apply_seed_kbs", apply_seed_kbs)
 
     with pytest.raises(RuntimeError, match="apply_seed_kbs must remain synchronous and in-memory"):
-        await tenant_bootstrap.load_tenant_system_kb_specs("syncly")
+        await tenant_bootstrap.load_tenant_system_kb_specs("contoso")
 
 
 @pytest.mark.asyncio

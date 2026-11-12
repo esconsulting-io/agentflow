@@ -159,7 +159,7 @@ async def test_slack_availability_uses_shared_grant_when_native_app_credentials_
             SharedIntegrationGrant(
                 provider_id="slack",
                 scope="user",
-                owner_platform="syncly",
+                owner_platform="contoso",
                 available=True,
                 capabilities=tuple(
                     SharedIntegrationCapabilityGrant(
@@ -169,7 +169,7 @@ async def test_slack_availability_uses_shared_grant_when_native_app_credentials_
                     )
                     for capability in ("channels_read", "users_read", "message_send")
                 ),
-                grant_ref="syncly:integration:123",
+                grant_ref="contoso:integration:123",
                 management_url=None,
                 reason_code=None,
             ),
@@ -186,7 +186,7 @@ async def test_slack_availability_uses_shared_grant_when_native_app_credentials_
     assert availability.integration_id == "slack_agent"
     assert availability.source == "shared"
     assert availability.status == "configured"
-    assert availability.reason == "Slack is available through syncly."
+    assert availability.reason == "Slack is available through contoso."
     service.list_installations.assert_not_awaited()
 
 
@@ -217,10 +217,10 @@ async def test_slack_dependency_availability_projects_exact_shared_capability(
             SharedIntegrationGrant(
                 provider_id="slack",
                 scope="user",
-                owner_platform="syncly",
+                owner_platform="contoso",
                 available=False,
                 capabilities=capability_grants,
-                grant_ref="syncly:integration:123",
+                grant_ref="contoso:integration:123",
                 management_url=None,
                 reason_code="missing_scope",
             ),

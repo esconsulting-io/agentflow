@@ -55,7 +55,7 @@ async def test_website_search_uses_last_published_index_when_refresh_is_needed(m
         _request(),
         KBSearchRequest(query="pricing"),
         id="kb-id",
-        current_user=_auth_user("syncly"),
+        current_user=_auth_user("contoso"),
     )
 
     assert result["total_results"] == 0
@@ -73,7 +73,7 @@ async def test_search_endpoint_does_not_reinterpret_source_processing_state(monk
         _request(),
         KBSearchRequest(query="pricing"),
         id="kb-id",
-        current_user=_auth_user("syncly"),
+        current_user=_auth_user("contoso"),
     )
 
     assert result["total_results"] == 0
@@ -92,7 +92,7 @@ async def test_multi_kb_search_uses_last_published_index_for_stale_website_kb(
     result = await search_endpoint.search_multiple_knowledge_bases(
         _request(),
         MultiKBSearchRequest(query="pricing", kb_ids=["kb-id"]),
-        current_user=_auth_user("syncly"),
+        current_user=_auth_user("contoso"),
     )
 
     assert result["total_results"] == 0
@@ -114,7 +114,7 @@ async def test_multi_kb_search_preserves_single_kb_search_error(monkeypatch: pyt
         await search_endpoint.search_multiple_knowledge_bases(
             _request(),
             MultiKBSearchRequest(query="pricing", kb_ids=["kb-id"]),
-            current_user=_auth_user("syncly"),
+            current_user=_auth_user("contoso"),
         )
 
     assert exc_info.value.status_code == 409

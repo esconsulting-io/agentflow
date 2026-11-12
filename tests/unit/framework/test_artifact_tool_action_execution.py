@@ -71,7 +71,7 @@ async def _validation_error_tool(value: int) -> dict[str, int]:
 async def test_artifact_review_executes_approval_gated_tool_without_second_prompt(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    owner = ScopeRef(provider="xplor", scope_type="account", scope_id="downtown")
+    owner = ScopeRef(provider="fabrikam", scope_type="account", scope_id="downtown")
     projection = KnowledgeBaseScopeProjection(
         authority=KnowledgeBaseScopeAuthority(selected_path=(owner,)),
         effective_kb_ids=frozenset({"kb-downtown"}),

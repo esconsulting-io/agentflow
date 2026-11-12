@@ -79,10 +79,10 @@ async def test_binding_upgrade_canonicalizes_live_aliases_and_removes_orphans() 
                     INSERT INTO knowledge_bases (
                         id, name, config, owner_provider, owner_scope_type, owner_scope_id
                     ) VALUES
-                        (CAST(:legacy_id AS uuid), 'Legacy Policy', '{}'::jsonb, 'xplor', 'account', 'legacy'),
-                        (CAST(:dedupe_id AS uuid), 'Legacy Policy', '{}'::jsonb, 'xplor', 'account', 'dedupe'),
-                        (CAST(:exact_id AS uuid), 'Canonical Policy', '{}'::jsonb, 'xplor', 'account', 'airport'),
-                        (CAST(:owned_id AS uuid), 'Owned Named Policy', '{}'::jsonb, 'xplor', 'account', 'downtown')
+                        (CAST(:legacy_id AS uuid), 'Legacy Policy', '{}'::jsonb, 'fabrikam', 'account', 'legacy'),
+                        (CAST(:dedupe_id AS uuid), 'Legacy Policy', '{}'::jsonb, 'fabrikam', 'account', 'dedupe'),
+                        (CAST(:exact_id AS uuid), 'Canonical Policy', '{}'::jsonb, 'fabrikam', 'account', 'airport'),
+                        (CAST(:owned_id AS uuid), 'Owned Named Policy', '{}'::jsonb, 'fabrikam', 'account', 'downtown')
                     """
                 ),
                 {
@@ -98,12 +98,12 @@ async def test_binding_upgrade_canonicalizes_live_aliases_and_removes_orphans() 
                     INSERT INTO scoped_resource_bindings (
                         provider, scope_type, scope_id, resource_type, resource_id
                     ) VALUES
-                        ('xplor', 'account', 'legacy', 'knowledge-base', 'Legacy Policy'),
-                        ('xplor', 'account', 'owned-name', 'knowledge-base', 'Owned Named Policy'),
-                        ('xplor', 'account', 'exact', 'knowledge-base', :exact_id),
-                        ('xplor', 'account', 'dedupe', 'knowledge-base', 'Legacy Policy'),
-                        ('xplor', 'account', 'dedupe', 'knowledge_base', :dedupe_id),
-                        ('xplor', 'account', 'orphan', 'knowledge_base', 'Deleted Policy')
+                        ('fabrikam', 'account', 'legacy', 'knowledge-base', 'Legacy Policy'),
+                        ('fabrikam', 'account', 'owned-name', 'knowledge-base', 'Owned Named Policy'),
+                        ('fabrikam', 'account', 'exact', 'knowledge-base', :exact_id),
+                        ('fabrikam', 'account', 'dedupe', 'knowledge-base', 'Legacy Policy'),
+                        ('fabrikam', 'account', 'dedupe', 'knowledge_base', :dedupe_id),
+                        ('fabrikam', 'account', 'orphan', 'knowledge_base', 'Deleted Policy')
                     """
                 ),
                 {"exact_id": exact_id, "dedupe_id": dedupe_id},
@@ -149,7 +149,7 @@ async def test_binding_upgrade_reports_and_preserves_conflicting_policy_rows() -
                         id, name, config, owner_provider, owner_scope_type, owner_scope_id
                     ) VALUES (
                         CAST(:kb_id AS uuid), 'Conflicting Policy', '{}'::jsonb,
-                        'xplor', 'account', 'airport'
+                        'fabrikam', 'account', 'airport'
                     )
                     """
                 ),
@@ -161,8 +161,8 @@ async def test_binding_upgrade_reports_and_preserves_conflicting_policy_rows() -
                     INSERT INTO scoped_resource_bindings (
                         provider, scope_type, scope_id, resource_type, resource_id, binding_action
                     ) VALUES
-                        ('xplor', 'account', 'airport', 'knowledge-base', 'Conflicting Policy', 'remove'),
-                        ('xplor', 'account', 'airport', 'knowledge_base', :kb_id, 'add')
+                        ('fabrikam', 'account', 'airport', 'knowledge-base', 'Conflicting Policy', 'remove'),
+                        ('fabrikam', 'account', 'airport', 'knowledge_base', :kb_id, 'add')
                     """
                 ),
                 {"kb_id": kb_id},
@@ -210,8 +210,8 @@ async def test_binding_upgrade_blocks_unresolved_cross_scope_denials() -> None:
                     INSERT INTO knowledge_bases (
                         id, name, config, owner_provider, owner_scope_type, owner_scope_id
                     ) VALUES
-                        (CAST(:first_id AS uuid), 'Shared Policy', '{}'::jsonb, 'xplor', 'account', 'airport'),
-                        (CAST(:second_id AS uuid), 'Shared Policy', '{}'::jsonb, 'xplor', 'account', 'downtown')
+                        (CAST(:first_id AS uuid), 'Shared Policy', '{}'::jsonb, 'fabrikam', 'account', 'airport'),
+                        (CAST(:second_id AS uuid), 'Shared Policy', '{}'::jsonb, 'fabrikam', 'account', 'downtown')
                     """
                 ),
                 {"first_id": first_id, "second_id": second_id},
@@ -222,7 +222,7 @@ async def test_binding_upgrade_blocks_unresolved_cross_scope_denials() -> None:
                     INSERT INTO scoped_resource_bindings (
                         provider, scope_type, scope_id, resource_type, resource_id, binding_action
                     ) VALUES (
-                        'xplor', 'account', 'hq', 'knowledge-base', 'Shared Policy', 'remove'
+                        'fabrikam', 'account', 'hq', 'knowledge-base', 'Shared Policy', 'remove'
                     )
                     """
                 )

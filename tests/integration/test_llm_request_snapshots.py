@@ -170,7 +170,7 @@ async def _fetch_snapshots() -> list[dict]:
 async def _insert_usage_event(*, usage_event_key: str, call_id: str, conversation_id: str) -> None:
     """Seed the ``llm_usage_events`` row the read path joins to for ``conversation_id``."""
     db = await get_database()
-    tenant_name = os.getenv("TENANT", "syncly")
+    tenant_name = os.getenv("TENANT", "contoso")
     async with db.async_session_factory() as session:
         await session.execute(
             sa.text(

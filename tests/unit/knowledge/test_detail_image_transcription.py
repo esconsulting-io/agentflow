@@ -39,7 +39,7 @@ async def test_detail_views_preserve_all_source_pixels_in_one_provider_request(m
     )
     monkeypatch.setattr(ServiceRegistry, "get", lambda *_args: service)
     result = await transcribe_document_image(
-        original, config=PdfDetailRegionImageTextConfig(model="anthropic/claude-sonnet-4-6"), tenant_id="syncly"
+        original, config=PdfDetailRegionImageTextConfig(model="anthropic/claude-sonnet-4-6"), tenant_id="contoso"
     )
     assert service.create_chat_completion.await_count == 1
     request = service.create_chat_completion.await_args.kwargs
@@ -64,7 +64,7 @@ async def test_detail_views_preserve_all_source_pixels_in_one_provider_request(m
         midpoint = full.shape[1] // 2
         assert np.array_equal(decoded[1], full[:, : midpoint + 64])
         assert np.array_equal(decoded[2], full[:, midpoint - 64 :])
-    assert request["model"] == "anthropic/claude-sonnet-4-6" and request["tenant_id"] == "syncly"
+    assert request["model"] == "anthropic/claude-sonnet-4-6" and request["tenant_id"] == "contoso"
     assert request["allow_model_policy_fallback"] is False and request["require_vision_model"] is True
     assert request["request_timeout"] == 60 and request["max_tokens"] == 8192
     assert result.image_sha256 == hashlib.sha256(original).hexdigest()
@@ -81,6 +81,6 @@ async def test_oversized_detail_input_fails_before_provider_work(monkeypatch, di
         await transcribe_document_image(
             buffer.getvalue(),
             config=PdfDetailRegionImageTextConfig(model="anthropic/claude-sonnet-4-6"),
-            tenant_id="syncly",
+            tenant_id="contoso",
         )
     service.create_chat_completion.assert_not_awaited()

@@ -30,7 +30,7 @@ from tests.utils.real_data_factory import RealTestDataFactory
 
 CONVERSATION_ID = RealTestDataFactory.create_unique_id("compare-conversation")
 USER_ID = canonical_test_user_id(f"auth0|{RealTestDataFactory.create_unique_id('compare-selector')}")
-TENANT = "syncly"
+TENANT = "contoso"
 BASE_ROOT_CALL_ID = "agent_compare_root"
 PRODUCER_USER_ID = canonical_test_user_id("compare-original-producer")
 

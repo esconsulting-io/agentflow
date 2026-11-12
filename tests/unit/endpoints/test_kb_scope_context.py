@@ -38,7 +38,7 @@ def _selected_request() -> Request:
             "method": "GET",
             "path": "/",
             "headers": [
-                (b"x-agentflow-scope-provider", b"xplor"),
+                (b"x-agentflow-scope-provider", b"fabrikam"),
                 (b"x-agentflow-scope-type", b"account"),
                 (b"x-agentflow-scope-id", b"downtown"),
             ],
@@ -49,9 +49,9 @@ def _selected_request() -> Request:
 
 def _path() -> tuple[ScopeRef, ...]:
     return (
-        ScopeRef(provider="xplor", scope_type="product", scope_id="demo-bms"),
-        ScopeRef(provider="xplor", scope_type="hq", scope_id="national"),
-        ScopeRef(provider="xplor", scope_type="account", scope_id="downtown"),
+        ScopeRef(provider="fabrikam", scope_type="product", scope_id="demo-bms"),
+        ScopeRef(provider="fabrikam", scope_type="hq", scope_id="national"),
+        ScopeRef(provider="fabrikam", scope_type="account", scope_id="downtown"),
     )
 
 
@@ -140,15 +140,15 @@ async def test_owner_boundary_allows_inheritance_but_denies_sibling_ancestor_unr
     local = SimpleNamespace(id="account-kb", owner_scope=_path()[2])
     sibling = SimpleNamespace(
         id="sibling-kb",
-        owner_scope=ScopeRef(provider="xplor", scope_type="account", scope_id="airport"),
+        owner_scope=ScopeRef(provider="fabrikam", scope_type="account", scope_id="airport"),
     )
     descendant_from_hq = SimpleNamespace(
         id="descendant-kb",
-        owner_scope=ScopeRef(provider="xplor", scope_type="account", scope_id="downtown"),
+        owner_scope=ScopeRef(provider="fabrikam", scope_type="account", scope_id="downtown"),
     )
     unrelated_hq = SimpleNamespace(
         id="unrelated-hq-kb",
-        owner_scope=ScopeRef(provider="xplor", scope_type="hq", scope_id="franchise"),
+        owner_scope=ScopeRef(provider="fabrikam", scope_type="hq", scope_id="franchise"),
     )
     unknown = SimpleNamespace(id="unknown-kb", owner_scope=None)
 
@@ -193,7 +193,7 @@ async def test_binding_on_unrelated_branch_does_not_narrow_owner_or_sibling_path
     )
     airport_context = KnowledgeBaseScopeContext(
         authority=KnowledgeBaseScopeAuthority(
-            selected_path=(*_path()[:2], ScopeRef(provider="xplor", scope_type="account", scope_id="airport"))
+            selected_path=(*_path()[:2], ScopeRef(provider="fabrikam", scope_type="account", scope_id="airport"))
         ),
         bound_kb_ids=frozenset(),
     )
@@ -259,19 +259,19 @@ async def test_bulk_assignment_authorizer_loads_once_and_returns_only_manageable
     inherited_id = str(uuid.uuid4())
     local = SimpleNamespace(
         id=local_id,
-        owner_provider="xplor",
+        owner_provider="fabrikam",
         owner_scope_type="account",
         owner_scope_id="downtown",
     )
     sibling = SimpleNamespace(
         id=sibling_id,
-        owner_provider="xplor",
+        owner_provider="fabrikam",
         owner_scope_type="account",
         owner_scope_id="airport",
     )
     inherited = SimpleNamespace(
         id=inherited_id,
-        owner_provider="xplor",
+        owner_provider="fabrikam",
         owner_scope_type="hq",
         owner_scope_id="national",
     )
@@ -337,7 +337,9 @@ async def test_unscoped_assignment_projection_excludes_classified_owners(
     session = _Session(
         [
             SimpleNamespace(id=legacy_id, owner_provider=None, owner_scope_type=None, owner_scope_id=None),
-            SimpleNamespace(id=scoped_id, owner_provider="xplor", owner_scope_type="account", owner_scope_id="airport"),
+            SimpleNamespace(
+                id=scoped_id, owner_provider="fabrikam", owner_scope_type="account", owner_scope_id="airport"
+            ),
         ]
     )
     monkeypatch.setattr(

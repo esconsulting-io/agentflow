@@ -644,7 +644,7 @@ async def test_wrap_stream_assigns_unidentified_tool_delta_to_single_open_slot()
                     delta=SimpleNamespace(
                         content=None,
                         reasoning_content=None,
-                        tool_calls=[SimpleNamespace(function=SimpleNamespace(name=None, arguments='syncly"}'))],
+                        tool_calls=[SimpleNamespace(function=SimpleNamespace(name=None, arguments='contoso"}'))],
                     ),
                     finish_reason=None,
                 )
@@ -682,7 +682,7 @@ async def test_wrap_stream_assigns_unidentified_tool_delta_to_single_open_slot()
     tool_calls = captured_output[-1][0]["tool_calls"]
     assert len(tool_calls) == 1
     assert tool_calls[0]["name"] == "lookup"
-    assert tool_calls[0]["arguments"] == '{"query":"syncly"}'
+    assert tool_calls[0]["arguments"] == '{"query":"contoso"}'
 
 
 @pytest.mark.asyncio

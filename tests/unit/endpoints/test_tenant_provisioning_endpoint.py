@@ -37,7 +37,7 @@ async def test_provision_tenant_calls_existing_provisioner(monkeypatch):
             "database_created": True,
             "migrations_run": True,
             "data_seeded": True,
-            "s3_bucket": "syncly-dev-tenant-a-pipeline",
+            "s3_bucket": "contoso-dev-tenant-a-pipeline",
             "s3_bucket_created": True,
             "errors": [],
         }
@@ -64,7 +64,7 @@ async def test_provision_tenant_calls_existing_provisioner(monkeypatch):
     assert response.database_created is True
     assert response.migrations_run is True
     assert response.data_seeded is True
-    assert response.s3_bucket == "syncly-dev-tenant-a-pipeline"
+    assert response.s3_bucket == "contoso-dev-tenant-a-pipeline"
     assert response.s3_bucket_created is True
     assert response.errors == []
 
@@ -263,7 +263,7 @@ async def test_deprovision_tenant_reports_database_and_s3_deletion(monkeypatch):
         return_value=TenantDeprovisionResult(
             tenant="tenant-a",
             database_dropped=True,
-            s3_bucket="syncly-dev-tenant-a-pipeline",
+            s3_bucket="contoso-dev-tenant-a-pipeline",
             s3_bucket_deleted=True,
         )
     )
@@ -282,7 +282,7 @@ async def test_deprovision_tenant_reports_database_and_s3_deletion(monkeypatch):
     deprovision_mock.assert_awaited_once_with(tenant="tenant-a", force=True)
     assert response.tenant == "tenant-a"
     assert response.database_dropped is True
-    assert response.s3_bucket == "syncly-dev-tenant-a-pipeline"
+    assert response.s3_bucket == "contoso-dev-tenant-a-pipeline"
     assert response.s3_bucket_deleted is True
 
 
@@ -292,7 +292,7 @@ async def test_deprovision_tenant_returns_success_for_orphan_bucket_cleanup(monk
         return_value=TenantDeprovisionResult(
             tenant="tenant-a",
             database_dropped=False,
-            s3_bucket="syncly-dev-tenant-a-pipeline",
+            s3_bucket="contoso-dev-tenant-a-pipeline",
             s3_bucket_deleted=True,
         )
     )
@@ -318,7 +318,7 @@ async def test_deprovision_tenant_returns_existing_not_found_contract_when_nothi
         return_value=TenantDeprovisionResult(
             tenant="tenant-a",
             database_dropped=False,
-            s3_bucket="syncly-dev-tenant-a-pipeline",
+            s3_bucket="contoso-dev-tenant-a-pipeline",
             s3_bucket_deleted=False,
         )
     )

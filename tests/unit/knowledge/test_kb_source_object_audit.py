@@ -96,7 +96,7 @@ async def test_audit_flags_url_embedded_keys_as_invalid_without_s3(
     record = await source_audit._inspect_source(
         _source(
             source_type="website",
-            s3_key="knowledge_bases/1c5c4f0b-2b6b-4e62-8b35-1d9c7e8a0001/https://syncly.us/contact",
+            s3_key="knowledge_bases/1c5c4f0b-2b6b-4e62-8b35-1d9c7e8a0001/https://contoso.example.com/contact",
         ),
         tenant_id="tenant-one",
     )

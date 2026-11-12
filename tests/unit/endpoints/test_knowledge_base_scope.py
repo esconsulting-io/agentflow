@@ -23,7 +23,7 @@ def _owner_projection(monkeypatch):
 
 
 def _user(user_id: str = canonical_test_user_id("auth0|reader")) -> AuthenticatedPrincipal:
-    return authenticated_principal_fixture(user_id=user_id, email="reader@example.com", tenant_name="syncly")
+    return authenticated_principal_fixture(user_id=user_id, email="reader@example.com", tenant_name="contoso")
 
 
 class _FakeDb:
@@ -126,7 +126,7 @@ async def test_implicit_scope_does_not_copy_root_assignments_to_delegated_agents
     from framework.context.tool_context import clear_context, get_knowledge_base_scope
     from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority
 
-    owner = ScopeRef(provider="xplor", scope_type="hq", scope_id="hq-1")
+    owner = ScopeRef(provider="fabrikam", scope_type="hq", scope_id="hq-1")
     context = KnowledgeBaseScopeContext(authority=KnowledgeBaseScopeAuthority(selected_path=(owner,)))
     monkeypatch.setattr(knowledge_base_scope, "resolve_knowledge_base_scope_context", AsyncMock(return_value=context))
     request = Request({"type": "http", "headers": []})

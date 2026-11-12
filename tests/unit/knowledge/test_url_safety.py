@@ -40,8 +40,8 @@ def test_parse_http_url_rejects_unsafe_shapes(url: str) -> None:
     ("raw", "expected"),
     [
         # Bare hosts get auto-https'd.
-        ("syncly.us", "https://syncly.us"),
-        ("  syncly.us  ", "https://syncly.us"),
+        ("contoso.example.com", "https://contoso.example.com"),
+        ("  contoso.example.com  ", "https://contoso.example.com"),
         ("example.com/path?q=1", "https://example.com/path?q=1"),
         # Already-schemed inputs pass through unchanged.
         ("http://example.com", "http://example.com"),

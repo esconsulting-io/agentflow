@@ -24,16 +24,16 @@ async def _machine_principal() -> AuthenticatedPrincipal:
     identity = PrincipalRef(
         provider="auth0",
         issuer="https://tenant.auth0.test",
-        subject="syncly-api-client@clients",
+        subject="contoso-api-client@clients",
         kind="service",
     )
     return authenticated_principal_fixture(
         identity=identity,
         credential_identity=identity,
         email="service-user",
-        tenant_name="syncly",
-        name="syncly-api",
-        auth0_client_id="syncly-api-client",
+        tenant_name="contoso",
+        name="contoso-api",
+        auth0_client_id="contoso-api-client",
         token_scopes=[MACHINE_SCHEDULED_JOBS_SCOPE],
     )
 
@@ -42,16 +42,16 @@ async def _unscoped_machine_principal() -> AuthenticatedPrincipal:
     identity = PrincipalRef(
         provider="auth0",
         issuer="https://tenant.auth0.test",
-        subject="syncly-api-client@clients",
+        subject="contoso-api-client@clients",
         kind="service",
     )
     return authenticated_principal_fixture(
         identity=identity,
         credential_identity=identity,
         email="service-user",
-        tenant_name="syncly",
-        name="syncly-api",
-        auth0_client_id="syncly-api-client",
+        tenant_name="contoso",
+        name="contoso-api",
+        auth0_client_id="contoso-api-client",
         token_scopes=[],
     )
 
@@ -60,7 +60,7 @@ async def _user_principal() -> AuthenticatedPrincipal:
     return authenticated_principal_fixture(
         user_id=canonical_test_user_id("auth0|user_123"),
         email="user@example.com",
-        tenant_name="syncly",
+        tenant_name="contoso",
         name="Example User",
         principal_type="user",
     )

@@ -428,7 +428,7 @@ async def test_new_chat_uses_prompt_override_owned_by_the_requested_agent(monkey
     )
 
 
-@pytest.mark.parametrize("eval_environment", ["core", None], ids=["fixture-candidate", "judge"])
+@pytest.mark.parametrize("eval_environment", ["generic", None], ids=["fixture-candidate", "judge"])
 @pytest.mark.parametrize("scoped_admission", [False, True], ids=["dedup-first", "scoped-first"])
 async def test_evaluation_retains_native_owner_without_personal_context(
     monkeypatch, eval_environment, scoped_admission
@@ -564,7 +564,7 @@ async def test_direct_custom_agent_chat_uses_own_instructions_and_injects_disclo
     settings_service = await prep_mod.get_settings_service()
     monkeypatch.setattr(settings_service, "capture_client_timezone", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(prep_mod, "get_settings_service", AsyncMock(return_value=settings_service))
-    set_full_context_fixture(bearer_token=None, tenant_id="syncly", user_id=TEST_USER.user_id)
+    set_full_context_fixture(bearer_token=None, tenant_id="contoso", user_id=TEST_USER.user_id)
 
     async def disclosure():
         return "<qa_disclosure>Current assigned resources</qa_disclosure>"

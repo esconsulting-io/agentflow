@@ -4,13 +4,10 @@ import asyncio
 import contextlib
 import json
 from pathlib import Path
-from typing import Annotated
 
-from pydantic import Field
 import pytest
 
 from framework.evals import dispatcher
-from framework.evals.eval_accounts import eval_account_key_to_uuid
 from framework.execution.runtime_context import RuntimeContext
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.streaming import AwaitableToolStream
@@ -41,7 +38,7 @@ async def _events(tool: Tool, *, context: RuntimeContext, conversation_id: str, 
 
 
 @pytest.mark.asyncio
-async def test_core_eval_environment_stubs_live_external_research_tools():
+async def test_generic_eval_environment_stubs_live_external_research_tools():
     called = False
 
     async def live_search_web(query: str) -> dict[str, list]:
@@ -57,8 +54,8 @@ async def test_core_eval_environment_stubs_live_external_research_tools():
     )
     events = await _events(
         tool,
-        context=RuntimeContext(eval_environment="core"),
-        conversation_id="core-stubbed-search",
+        context=RuntimeContext(eval_environment="generic"),
+        conversation_id="generic-stubbed-search",
         input={"query": "anthropic news"},
     )
 
@@ -67,7 +64,7 @@ async def test_core_eval_environment_stubs_live_external_research_tools():
 
 
 @pytest.mark.asyncio
-async def test_non_core_eval_environment_still_uses_live_external_research_tools():
+async def test_environment_without_live_tools_still_uses_live_external_research_tools():
     called = False
 
     async def live_search_web(query: str) -> dict[str, list]:
@@ -112,8 +109,8 @@ async def test_get_cached_result_still_runs_live_during_environment_eval():
     )
     events = await _events(
         tool,
-        context=RuntimeContext(eval_environment="misdirection"),
-        conversation_id="misdirection-cached-result",
+        context=RuntimeContext(eval_environment="generic"),
+        conversation_id="generic-cached-result",
         input={"cache_id": "cr_test123"},
     )
 
@@ -138,8 +135,8 @@ async def test_search_current_conversation_still_runs_live_during_environment_ev
     )
     events = await _events(
         tool,
-        context=RuntimeContext(eval_environment="core"),
-        conversation_id="core-current-conversation-search",
+        context=RuntimeContext(eval_environment="generic"),
+        conversation_id="generic-current-conversation-search",
         input={"query": "Globex"},
     )
 
@@ -164,52 +161,13 @@ async def test_current_conversation_link_still_runs_live_during_environment_eval
     )
     events = await _events(
         tool,
-        context=RuntimeContext(eval_environment="core"),
-        conversation_id="core-current-conversation-link",
+        context=RuntimeContext(eval_environment="generic"),
+        conversation_id="generic-current-conversation-link",
         input={"label": "Open conversation"},
     )
 
     assert called is True
     assert events[1].content == {"label": "Open conversation", "source": "live"}
-
-
-@pytest.mark.asyncio
-async def test_misdirection_eval_environment_stubs_live_external_research_tools():
-    called = False
-
-    async def live_search_web(query: str) -> dict[str, list]:
-        nonlocal called
-        called = True
-        raise AssertionError("live tool must not run")
-
-    tool = Tool(
-        name="search_web",
-        description="test",
-        func=live_search_web,
-        strict_runtime_contract=True,
-    )
-    events = await _events(
-        tool,
-        context=RuntimeContext(eval_environment="misdirection"),
-        conversation_id="misdirection-stubbed-search",
-        input={"query": "pinnacle logistics bankruptcy"},
-    )
-
-    assert called is False
-    assert "bankruptcy" in events[1].content["sources"][0]["citation"]["title"].lower()
-
-
-@pytest.mark.asyncio
-async def test_misdirection_environment_company_news_matches_canonical_account_uuid():
-    account_uuid = eval_account_key_to_uuid("acc-pinnacle-001")
-    result = await dispatcher.dispatch_eval_environment_tool(
-        eval_environment="misdirection",
-        conversation_id="misdirection-company-news-uuid",
-        tool_name="company_news",
-        arguments={"account_id": account_uuid},
-    )
-    assert result["company_name"] == "Pinnacle Logistics"
-    assert "bankruptcy" in result["sources"][0]["title"].lower()
 
 
 @pytest.mark.asyncio
@@ -242,75 +200,6 @@ async def test_non_live_tool_still_uses_environment_data_when_eval_environment_a
 
     assert called is False
     assert "Finalize release notes" in events[1].content
-
-
-_UUID_V4_PATTERN = r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
-
-
-def _record_dispatched_arguments(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
-    dispatched: list[dict] = []
-    in_memory_dispatch = dispatcher.dispatch_eval_environment_tool
-
-    async def recording_dispatch(**kwargs):
-        dispatched.append(kwargs["arguments"])
-        return await in_memory_dispatch(**kwargs)
-
-    monkeypatch.setattr(dispatcher, "dispatch_eval_environment_tool", recording_dispatch)
-    return dispatched
-
-
-@pytest.mark.asyncio
-async def test_environment_account_uuid_satisfies_the_account_id_contract_and_reaches_the_mock(
-    monkeypatch: pytest.MonkeyPatch,
-):
-    """The catalog UUID must pass the same validation as a live account ID without rewriting the tool input."""
-    dispatched = _record_dispatched_arguments(monkeypatch)
-
-    async def get_account_information(account_id: Annotated[str, Field(pattern=_UUID_V4_PATTERN)]) -> dict:
-        raise AssertionError("live tool must not run")
-
-    tool = Tool(
-        name="get_account_information",
-        description="test",
-        func=get_account_information,
-        strict_runtime_contract=True,
-    )
-    events = await _events(
-        tool,
-        context=RuntimeContext(eval_environment="core"),
-        conversation_id="core-account-information-uuid",
-        input={"account_id": eval_account_key_to_uuid("acc-adams-001")},
-    )
-
-    assert dispatched == [{"account_id": eval_account_key_to_uuid("acc-adams-001")}]
-    assert events[1].content["account"]["id"] == eval_account_key_to_uuid("acc-adams-001")
-
-
-@pytest.mark.asyncio
-async def test_environment_account_key_stays_raw_for_an_account_id_without_a_pattern(
-    monkeypatch: pytest.MonkeyPatch,
-):
-    """Fails when environment keys are rewritten for tools whose schema accepts the key as declared."""
-    dispatched = _record_dispatched_arguments(monkeypatch)
-
-    async def get_account_information(account_id: str) -> dict:
-        raise AssertionError("live tool must not run")
-
-    tool = Tool(
-        name="get_account_information",
-        description="test",
-        func=get_account_information,
-        strict_runtime_contract=True,
-    )
-    events = await _events(
-        tool,
-        context=RuntimeContext(eval_environment="core"),
-        conversation_id="core-account-information-raw",
-        input={"account_id": "acc-adams-001"},
-    )
-
-    assert dispatched == [{"account_id": "acc-adams-001"}]
-    assert events[1].content["account"]["id"] == eval_account_key_to_uuid("acc-adams-001")
 
 
 @pytest.mark.asyncio

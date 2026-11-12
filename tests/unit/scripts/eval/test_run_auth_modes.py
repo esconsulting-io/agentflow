@@ -50,12 +50,12 @@ async def test_build_auth_context_m2m_mode_mints_token_and_sets_headers(monkeypa
 
     args = _make_args(
         auth_mode="m2m",
-        m2m_tenant="syncly",
+        m2m_tenant="contoso",
         m2m_user_id="auth0|runner",
-        m2m_auth0_domain="syncly-dev.us.auth0.com",
+        m2m_auth0_domain="contoso-dev.us.auth0.com",
         m2m_client_id="client-id",
         m2m_client_secret="client-secret",
-        m2m_audience="https://agent.next.syncly-dev.net",
+        m2m_audience="https://agent.example.com",
     )
 
     ctx = await run_module._build_auth_context(client=AsyncMock(), args=args)
@@ -63,12 +63,12 @@ async def test_build_auth_context_m2m_mode_mints_token_and_sets_headers(monkeypa
     assert ctx.mode == "m2m"
     assert ctx.endpoint_prefix == "/internal/evals"
     assert ctx.headers["Authorization"] == "Bearer m2m-token"
-    assert ctx.headers[run_module.SNC_TENANT_HEADER] == "syncly"
+    assert ctx.headers[run_module.SNC_TENANT_HEADER] == "contoso"
     assert ctx.headers[run_module.SNC_USERID_HEADER] == "auth0|runner"
     mint_mock.assert_awaited_once()
     kwargs = mint_mock.await_args.kwargs
-    assert kwargs["token_url"] == "https://syncly-dev.us.auth0.com/oauth/token"
-    assert kwargs["extra_payload"] == {"tenant": "syncly"}
+    assert kwargs["token_url"] == "https://contoso-dev.us.auth0.com/oauth/token"
+    assert kwargs["extra_payload"] == {"tenant": "contoso"}
     assert kwargs["encoding"] == "json"
 
 
@@ -125,14 +125,14 @@ async def test_replay_turn_uses_internal_eval_endpoint_for_m2m_mode():
         endpoint_prefix="/internal/evals",
         headers={
             "Authorization": "Bearer m2m-token",
-            run_module.SNC_TENANT_HEADER: "syncly",
+            run_module.SNC_TENANT_HEADER: "contoso",
             run_module.SNC_USERID_HEADER: "auth0|runner",
         },
     )
 
     result = await run_module._replay_turn(
         client=client,
-        base_url="https://agent.next.syncly-dev.net/",
+        base_url="https://agent.example.com/",
         auth_context=ctx,
         agent_id="agent-123",
         agent_name="MainAgent",
@@ -149,12 +149,12 @@ async def test_replay_turn_uses_internal_eval_endpoint_for_m2m_mode():
 
     assert client.last_stream is not None
     assert client.last_stream["method"] == "POST"
-    assert client.last_stream["url"] == "https://agent.next.syncly-dev.net/internal/evals/agent-123/chat"
+    assert client.last_stream["url"] == "https://agent.example.com/internal/evals/agent-123/chat"
     assert client.last_stream["json"]["stream"] is True
     assert client.last_stream["json"]["client_timezone"] == "UTC"
     assert "debug" not in client.last_stream["json"]
     assert client.last_stream["headers"]["Authorization"] == "Bearer m2m-token"
-    assert client.last_stream["headers"][run_module.SNC_TENANT_HEADER] == "syncly"
+    assert client.last_stream["headers"][run_module.SNC_TENANT_HEADER] == "contoso"
     assert client.last_stream["headers"][run_module.SNC_USERID_HEADER] == "auth0|runner"
     assert result.agent_id == "agent-123"
     assert result.agent_name == "MainAgent"
@@ -545,7 +545,7 @@ async def test_replay_turn_records_truncated_sse_stream_as_eval_error():
 
     result = await run_module._replay_turn(
         client=client,
-        base_url="https://agent.next.syncly-dev.net/",
+        base_url="https://agent.example.com/",
         auth_context=ctx,
         agent_id="agent-123",
         agent_name="MainAgent",
@@ -596,15 +596,15 @@ async def test_list_available_agents_uses_internal_endpoint_for_m2m():
     auth_ctx = run_module.AuthContext(
         mode="m2m",
         endpoint_prefix="/internal/evals",
-        headers={"Authorization": "Bearer token", run_module.SNC_TENANT_HEADER: "syncly"},
+        headers={"Authorization": "Bearer token", run_module.SNC_TENANT_HEADER: "contoso"},
     )
 
-    agents = await run_module._list_available_agents(client, "https://agent.next.syncly-dev.net", auth_ctx)
+    agents = await run_module._list_available_agents(client, "https://agent.example.com", auth_ctx)
 
     assert [a.id for a in agents] == ["a-main", "a-records"]
     assert [a.name for a in agents] == ["MainAgent", "RecordsAgent"]
     assert client.last_get is not None
-    assert client.last_get["url"] == "https://agent.next.syncly-dev.net/internal/evals/agents"
+    assert client.last_get["url"] == "https://agent.example.com/internal/evals/agents"
 
 
 @pytest.mark.asyncio
@@ -630,18 +630,18 @@ async def test_list_available_agents_can_include_subagents_for_m2m():
     auth_ctx = run_module.AuthContext(
         mode="m2m",
         endpoint_prefix="/internal/evals",
-        headers={"Authorization": "Bearer token", run_module.SNC_TENANT_HEADER: "syncly"},
+        headers={"Authorization": "Bearer token", run_module.SNC_TENANT_HEADER: "contoso"},
     )
 
     await run_module._list_available_agents(
         client,
-        "https://agent.next.syncly-dev.net",
+        "https://agent.example.com",
         auth_ctx,
         include_subagents=True,
     )
 
     assert client.last_get is not None
-    assert client.last_get["url"] == "https://agent.next.syncly-dev.net/internal/evals/agents?include_subagents=true"
+    assert client.last_get["url"] == "https://agent.example.com/internal/evals/agents?include_subagents=true"
 
 
 @pytest.mark.asyncio
@@ -653,7 +653,7 @@ async def test_resolve_run_targets_all_mode_returns_all_agents():
     datasets = [run_module.EvalDataset(id="eval_1", source_conversation_id="c1", turns=[])]
     all_agents, roots, _, _ = await run_module._resolve_run_targets(
         client=client,
-        base_url="https://agent.next.syncly-dev.net",
+        base_url="https://agent.example.com",
         auth_context=auth_ctx,
         agent_scope="roots",
         selection="all",
@@ -683,7 +683,7 @@ async def test_resolve_run_targets_all_with_no_overrides_falls_back_to_main_agen
     ]
     all_agents, root_targets, by_id, by_name = await run_module._resolve_run_targets(
         client=client,
-        base_url="https://agent.next.syncly-dev.net",
+        base_url="https://agent.example.com",
         auth_context=auth_ctx,
         agent_scope="roots",
         selection="all",
@@ -710,7 +710,7 @@ async def test_resolve_run_targets_single_with_explicit_agent_id_skips_catalog_l
 
     all_agents, root_targets, by_id, by_name = await run_module._resolve_run_targets(
         client=client,
-        base_url="https://agent.next.syncly-dev.net",
+        base_url="https://agent.example.com",
         auth_context=auth_ctx,
         agent_scope="roots",
         selection="single",
@@ -755,7 +755,7 @@ class _FakeMintClient:
         return _FakeMintResponse()
 
 
-_TOKEN_URL = "https://auth.syncly-dev.net/oauth/token"
+_TOKEN_URL = "https://auth.example.com/oauth/token"
 
 
 @pytest.mark.asyncio
@@ -767,7 +767,7 @@ async def test_mint_m2m_token_form_encoded_omits_optional_fields():
         token_url=_TOKEN_URL,
         client_id="cid",
         client_secret="secret",
-        audience="https://agent.next.syncly-dev.net",
+        audience="https://agent.example.com",
     )
 
     assert token == "token-123"
@@ -788,7 +788,7 @@ async def test_mint_m2m_token_form_encoded_forwards_scope():
         token_url=_TOKEN_URL,
         client_id="cid",
         client_secret="secret",
-        audience="https://agent.next.syncly-dev.net",
+        audience="https://agent.example.com",
         scope="agentflow:evals:agents agentflow:evals:chat",
     )
 
@@ -805,14 +805,14 @@ async def test_mint_m2m_token_json_encoding_includes_extra_payload():
         token_url=_TOKEN_URL,
         client_id="cid",
         client_secret="secret",
-        audience="https://agent.next.syncly-dev.net",
-        extra_payload={"tenant": "syncly"},
+        audience="https://agent.example.com",
+        extra_payload={"tenant": "contoso"},
         encoding="json",
     )
 
     assert client.last_post is not None
     assert client.last_post["encoding"] == "json"
-    assert client.last_post["body"]["tenant"] == "syncly"
+    assert client.last_post["body"]["tenant"] == "contoso"
 
 
 @pytest.mark.asyncio

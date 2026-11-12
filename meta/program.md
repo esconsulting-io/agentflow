@@ -10,11 +10,12 @@
 
 ## 1. Directive
 
-AgentFlow is a production AI agent framework for customer success. A roster of
-agents coordinates through a hub-and-spoke architecture: a **MainAgent** routes
-requests to specialized sub-agents (Emails, Meetings, Records, Research, Tasks,
-Model Council, Slack, Snowflake) plus a general-purpose Default sub-agent, each
-with its own tools, prompts, and LLM configuration.
+AgentFlow is a production AI agent framework. A roster of agents coordinates
+through a hub-and-spoke architecture: a **MainAgent** routes requests to
+specialized sub-agents (Research, Model Council, Slack, Artifact Author) plus a
+general-purpose Default sub-agent, each with its own tools, prompts, and LLM
+configuration. Installed extensions may contribute further agents and tools;
+they live in the extension's repository, not on this editable surface.
 
 The meta-agent's objective is to **autonomously iterate on agent configuration
 to maximize quality scores** as measured by the eval harness, subject to:
@@ -45,14 +46,10 @@ touching something outside this list, stop and request human approval.
 | File | Agent | Type |
 |------|-------|------|
 | `agents/main_agent.py` | MainAgent | Hub (routes to sub-agents) |
-| `agents/emails_agent.py` | EmailsAgent | Sub-agent |
-| `agents/meetings_agent.py` | MeetingsAgent | Sub-agent |
-| `agents/records_agent.py` | RecordsAgent | Sub-agent |
 | `agents/research_agent.py` | ResearchAgent | Sub-agent |
-| `agents/tasks_agent.py` | TasksAgent | Sub-agent |
 | `agents/model_council_agent.py` | ModelCouncilAgent | Sub-agent |
 | `agents/slack_agent.py` | SlackAgent | Sub-agent |
-| `agents/snowflake_agent.py` | SnowflakeAgent | Sub-agent |
+| `agents/artifact_author_agent.py` | ArtifactAuthorAgent | Sub-agent |
 | `agents/default_sub_agent.py` | DefaultSubAgent | Sub-agent (general-purpose fallback; inherits parent tools) |
 
 Each agent file contains a `@agent` or `@sub_agent` decorator call with
@@ -88,14 +85,12 @@ canonical name):
 
 **Dynamic blocks** (`prompts/dynamic/<name>/PROMPT.py` with `@prompt_block` on an
 async render function; the folder name is the canonical block name):
-- `crm_context/`, `crm_field_mappings/` -- CRM user/org context via GraphQL
 - `company_context/` -- Tenant company name, website, and overview from brand settings (assigned per agent; MainAgent + user-created by default)
 - `available_knowledge_bases/` -- XML catalog of KBs the agent can search
 - `available_artifacts/` -- XML catalog of artifact types the agent can emit
 - `available_skills/` -- XML catalog of skills the agent can load on demand
 - `available_wiki/` -- Compact map of the user's synthesized memory pages
 - `background_delegation/` -- Background sub-agent delegation guidance for the orchestrator
-- `tasks_overview/` -- Outstanding/overdue task counts
 - `user_memory/` -- Stored profile context; About You identity fields hydrate the direct-only `<current_user>` block
 
 ### 2.3 Skills
@@ -201,30 +196,22 @@ Which tools are available to which agents:
 | `description` | LLM sees this to decide when to call the tool | `wrong_tools` / `missing_tools` — misleading description |
 | `label` | Human-readable display name | `bad_format` — unclear tool name in UI |
 
-**Do NOT modify**: tool function bodies, GraphQL queries, API call logic,
+**Do NOT modify**: tool function bodies, external API queries and call logic,
 parameter schemas, return types. These are core implementation, not configuration.
 
 **Key tool files by agent**:
 
 | Agent | File | Tools |
 |-------|------|-------|
-| MainAgent | `tools/basic/*.py`, `tools/internal/*.py`, `tools/research/account_research/*.py` | calculator, file ops, planning, reflection, retrieval, account_summary, company_news, send_email, create_meeting, create_task, create_linear_issue |
-| EmailsAgent | `tools/emails/emails_tools.py` | emails, get_email, email_threads, manage_email, get_thread_participants |
-| MeetingsAgent | `tools/meetings/meetings_tools.py` | search_meetings, check_availability, update_meeting, delete_meeting, get_transcript, get_transcript_summary |
-| RecordsAgent | `tools/records/records_tools.py` | search_records, list_records, get_record, get_record_fields, update_record_field, create_record, update_record, delete_record |
-| TasksAgent | `tools/tasks/tasks_tools.py` | get_task, update_task, delete_task, toggle_task, list_tasks |
+| MainAgent | `tools/basic/*.py`, `tools/internal/*.py`, `tools/data/*.py`, `tools/goals/*.py` | calculator, weather, location, planning, model_council, model_election, html canvases, podcast episodes, forecasting, goals |
+| All bundled agents | `tools/memory/memory_tools.py`, `tools/wiki/wiki_tools.py`, `tools/conversations/*.py` | save/recall/forget memory, wiki pages, conversation search and reading |
 | ResearchAgent | `tools/research/search_web.py`, `tools/research/url_context.py` | search_web, get_url_context, retrieval |
-| SlackAgent | Native Slack runtime in `framework/slack/` and `app/slack_runtime.py`; customer tools are extension-owned | tenant Slack HTTP/events/socket execution; installed extensions may contribute Slack search and action tools |
-| SnowflakeAgent | `tools/snowflake/snowflake_tools.py` | list_schemas, search_tables, describe_table, validate_sql, execute_sql |
-| Multi-agent | `tools/records/entity_information_tools.py` | get_contact_information, get_account_information, get_opportunity_information (shared: Records, Emails, Meetings) |
+| SlackAgent | Native Slack runtime in `framework/slack/` and `app/slack_runtime.py`; Slack search and action tools are extension-owned | tenant Slack HTTP/events/socket execution |
+
+Bundled default assignments live in `agents/tool_defaults.py`.
 
 To introspect the current tool-agent mapping programmatically, run:
 `uv run python -m scripts.eval.tool_map`
-
-`create_linear_issue` creates a Syncly staging task and exports it through
-Syncly's configured Linear integration. It is scoped to title, description, and
-source/context fields; agents cannot choose Linear teams, projects, statuses,
-sprints, priorities, or labels through this tool.
 
 ### 2.8 LLM Configuration
 
@@ -349,7 +336,7 @@ Apply exactly one logical change per experiment. Do not bundle unrelated
 modifications. Examples of one logical change:
 
 - Rewrite the SOUL block to be more concise
-- Add `enable_planning=True` to RecordsAgent
+- Add `enable_planning=True` to ResearchAgent
 - Move `search_web` tool from ResearchAgent to MainAgent
 - Lower MainAgent temperature from 0.7 to 0.3
 - Add a new few-shot example to the examples context block
@@ -364,8 +351,8 @@ uv run python -m scripts.eval.run \
 ```
 
 The eval runner hits the real `/agent/{id}/chat` endpoint. The server must be
-running. Preflight checks validate connectivity to AgentFlow, GraphQL, and
-OpenAI before proceeding.
+running. Preflight checks validate connectivity to AgentFlow, the configured
+GraphQL API, and the LLM provider before proceeding.
 
 ### Step 4: Score
 
@@ -527,7 +514,7 @@ If the answer is no, DISCARD the change even if scores improved.
 ### Cross-Agent Generalization
 
 Changes must generalize across agent types. If a prompt improvement helps
-RecordsAgent, verify it does not hurt EmailsAgent or MeetingsAgent. Run the
+ResearchAgent, verify it does not hurt MainAgent or DefaultSubAgent. Run the
 full dataset, not just the scenarios you think are affected.
 
 ### Dataset Integrity
@@ -614,14 +601,10 @@ was load-bearing.
 ```
 agents/                          # Agent implementations (EDITABLE)
   main_agent.py                  #   Hub agent
-  emails_agent.py                #   Email operations
-  meetings_agent.py              #   Calendar and meetings
-  records_agent.py               #   CRM records
-  research_agent.py              #   Web and account research
-  tasks_agent.py                 #   Task management
+  research_agent.py              #   Web research
   model_council_agent.py         #   Model Council debater (tool-only)
   slack_agent.py                 #   Slack operations
-  snowflake_agent.py             #   Snowflake warehouse SQL
+  artifact_author_agent.py       #   Artifact authoring
   default_sub_agent.py           #   General-purpose fallback (inherits parent tools)
 
 prompts/                         # Prompt blocks (EDITABLE)
@@ -630,7 +613,7 @@ prompts/                         # Prompt blocks (EDITABLE)
     20-role/PROMPT.md
     ...
   dynamic/                       #   dynamic blocks (@prompt_block async render)
-    crm_context/PROMPT.py
+    company_context/PROMPT.py
     available_knowledge_bases/PROMPT.py
 
 skills/                          # On-demand playbooks — one folder per skill (EDITABLE)

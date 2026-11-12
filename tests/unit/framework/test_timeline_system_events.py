@@ -193,7 +193,7 @@ def test_chat_configuration_system_events_keep_their_relative_order_before_turn(
         _system_event_part(
             part_id="ctx_chat_configuration_msg_1_root_agent",
             trigger_type="chat_configuration_changed",
-            trigger_display="Switched from Sales Agent to Syncly Agent",
+            trigger_display="Switched from Sales Agent to Contoso Agent",
             seq=65537,
             extra_metadata={"chat_change_kind": "root_agent"},
         ),

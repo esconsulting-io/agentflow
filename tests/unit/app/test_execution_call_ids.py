@@ -79,7 +79,9 @@ def test_direct_tool_runtime_context_flattens_request_approval_policies():
 
 def test_direct_tool_runtime_context_carries_kb_authority_without_a_selection_list():
     projection = KnowledgeBaseScopeProjection(
-        authority=KnowledgeBaseScopeAuthority((ScopeRef(provider="xplor", scope_type="account", scope_id="downtown"),))
+        authority=KnowledgeBaseScopeAuthority(
+            (ScopeRef(provider="fabrikam", scope_type="account", scope_id="downtown"),)
+        )
     )
     set_knowledge_base_scope(projection)
     try:

@@ -297,7 +297,7 @@ async def test_cli_inventory_json_and_real_database_binding(monkeypatch, capsys)
 
     async with operator_stack(monkeypatch) as (sessions, engine, _, _, authority, original_target):
         # The shared schema fixture normally binds es268-disposable while CI's
-        # physical DB is syncly. Route this CLI test to the actual physical
+        # physical DB is contoso. Route this CLI test to the actual physical
         # tenant name and its owned schema; do not bypass the binding check.
         tenant = engine.url.database
         assert tenant

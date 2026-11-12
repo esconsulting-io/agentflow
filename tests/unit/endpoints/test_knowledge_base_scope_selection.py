@@ -18,13 +18,13 @@ def _request() -> Request:
             "method": "GET",
             "path": "/api/v1/knowledge-bases",
             "headers": [
-                (b"x-agentflow-scope-provider", b"xplor"),
+                (b"x-agentflow-scope-provider", b"fabrikam"),
                 (b"x-agentflow-scope-type", b"hq"),
                 (b"x-agentflow-scope-id", b"hq-1"),
                 (
                     b"x-agentflow-scope-path",
-                    b'[{"provider":"xplor","scopeType":"product","scopeId":"product-1"},'
-                    b'{"provider":"xplor","scopeType":"hq","scopeId":"hq-1"}]',
+                    b'[{"provider":"fabrikam","scopeType":"product","scopeId":"product-1"},'
+                    b'{"provider":"fabrikam","scopeType":"hq","scopeId":"hq-1"}]',
                 ),
             ],
         }
@@ -54,12 +54,12 @@ def _admin_principal(**updates):
 
 @pytest.mark.asyncio
 async def test_selected_kb_scope_uses_shared_verified_admin_selection(monkeypatch: pytest.MonkeyPatch) -> None:
-    product = ScopeRef(provider="xplor", scope_type="product", scope_id="product-1")
-    hq = ScopeRef(provider="xplor", scope_type="hq", scope_id="hq-1")
+    product = ScopeRef(provider="fabrikam", scope_type="product", scope_id="product-1")
+    hq = ScopeRef(provider="fabrikam", scope_type="hq", scope_id="hq-1")
     scope_path = SimpleNamespace(
         segments=(SimpleNamespace(ref=product), SimpleNamespace(ref=hq)),
     )
-    resolve = AsyncMock(return_value=("xplor", scope_path))
+    resolve = AsyncMock(return_value=("fabrikam", scope_path))
     monkeypatch.setattr(helpers, "resolve_admin_scope_selection", resolve)
     request = _request()
     principal = SimpleNamespace()
@@ -89,23 +89,23 @@ async def test_selected_kb_scope_preserves_unscoped_tenant_requests(monkeypatch:
 @pytest.mark.asyncio
 async def test_verified_execution_principal_remains_kb_scoped_without_headers() -> None:
     principal = _admin_principal(
-        runtime_provider="xplor",
+        runtime_provider="fabrikam",
         runtime_scope_path=(
-            {"provider": "xplor", "scopeType": "product", "scopeId": "product-1"},
-            {"provider": "xplor", "scopeType": "hq", "scopeId": "hq-1"},
+            {"provider": "fabrikam", "scopeType": "product", "scopeId": "product-1"},
+            {"provider": "fabrikam", "scopeType": "hq", "scopeId": "hq-1"},
         ),
     )
 
     assert await helpers.selected_knowledge_base_scope_path(_unscoped_request(), principal) == (
-        ScopeRef(provider="xplor", scope_type="product", scope_id="product-1"),
-        ScopeRef(provider="xplor", scope_type="hq", scope_id="hq-1"),
+        ScopeRef(provider="fabrikam", scope_type="product", scope_id="product-1"),
+        ScopeRef(provider="fabrikam", scope_type="hq", scope_id="hq-1"),
     )
 
 
 @pytest.mark.asyncio
 async def test_verified_execution_principal_rejects_a_scope_segment_without_its_provider() -> None:
     principal = _admin_principal(
-        runtime_provider="xplor",
+        runtime_provider="fabrikam",
         runtime_scope_path=({"scopeType": "account", "scopeId": "account-1"},),
     )
 
@@ -120,11 +120,11 @@ async def test_verified_execution_principal_rejects_a_scope_segment_without_its_
 async def test_runtime_session_owner_boundary_allows_inherited_reads_but_only_local_writes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    product = ScopeRef(provider="xplor", scope_type="product", scope_id="product-1")
-    account = ScopeRef(provider="xplor", scope_type="account", scope_id="account-1")
+    product = ScopeRef(provider="fabrikam", scope_type="product", scope_id="product-1")
+    account = ScopeRef(provider="fabrikam", scope_type="account", scope_id="account-1")
     principal = _admin_principal(
         token_use=RUNTIME_SESSION_TOKEN_USE,
-        runtime_provider="xplor",
+        runtime_provider="fabrikam",
         runtime_scope_path=tuple(
             {"provider": ref.provider, "scopeType": ref.scope_type, "scopeId": ref.scope_id}
             for ref in (product, account)
@@ -143,17 +143,17 @@ async def test_runtime_session_owner_boundary_allows_inherited_reads_but_only_lo
         None,
         principal,
         "kb-sibling",
-        owner_scope=ScopeRef(provider="xplor", scope_type="account", scope_id="account-2"),
+        owner_scope=ScopeRef(provider="fabrikam", scope_type="account", scope_id="account-2"),
     )
     assert not await helpers.selected_scope_allows_knowledge_base(None, principal, "kb-ownerless", owner_scope=None)
 
 
 @pytest.mark.asyncio
 async def test_runtime_session_creation_uses_signed_leaf_owner() -> None:
-    account = ScopeRef(provider="xplor", scope_type="account", scope_id="account-1")
+    account = ScopeRef(provider="fabrikam", scope_type="account", scope_id="account-1")
     principal = _admin_principal(
         token_use=RUNTIME_SESSION_TOKEN_USE,
-        runtime_provider="xplor",
+        runtime_provider="fabrikam",
         runtime_scope_path=(
             {"provider": account.provider, "scopeType": account.scope_type, "scopeId": account.scope_id},
         ),
@@ -167,15 +167,15 @@ async def test_runtime_session_creation_uses_signed_leaf_owner() -> None:
 
 @pytest.mark.asyncio
 async def test_selected_kb_creation_scope_binds_matching_budget_context(monkeypatch: pytest.MonkeyPatch) -> None:
-    product = ScopeRef(provider="xplor", scope_type="product", scope_id="product-1")
-    hq = ScopeRef(provider="xplor", scope_type="hq", scope_id="hq-1")
+    product = ScopeRef(provider="fabrikam", scope_type="product", scope_id="product-1")
+    hq = ScopeRef(provider="fabrikam", scope_type="hq", scope_id="hq-1")
     scope_path = SimpleNamespace(segments=(SimpleNamespace(ref=product), SimpleNamespace(ref=hq)))
     monkeypatch.setattr(
         helpers,
         "resolve_admin_scope_selection",
-        AsyncMock(return_value=("xplor", scope_path)),
+        AsyncMock(return_value=("fabrikam", scope_path)),
     )
-    budget_context = SimpleNamespace(policy_template_id="xplor-unscoped-tenant")
+    budget_context = SimpleNamespace(policy_template_id="fabrikam-unscoped-tenant")
     resolve_budget = AsyncMock(return_value=budget_context)
     monkeypatch.setattr(helpers, "resolve_budget_context", resolve_budget)
     plugin_principal = object()
@@ -183,7 +183,7 @@ async def test_selected_kb_creation_scope_binds_matching_budget_context(monkeypa
     monkeypatch.setattr(
         helpers,
         "principal_with_verified_scope",
-        lambda principal, **_kwargs: principal.model_copy(update={"runtime_provider": "xplor"}),
+        lambda principal, **_kwargs: principal.model_copy(update={"runtime_provider": "fabrikam"}),
     )
 
     class _Principal:
@@ -212,9 +212,9 @@ async def test_selected_kb_creation_scope_binds_matching_budget_context(monkeypa
 @pytest.mark.asyncio
 async def test_selected_scope_rejects_kb_bound_only_outside_effective_path(monkeypatch: pytest.MonkeyPatch) -> None:
     selected_path = (
-        ScopeRef(provider="xplor", scope_type="product", scope_id="product-1"),
-        ScopeRef(provider="xplor", scope_type="hq", scope_id="hq-1"),
-        ScopeRef(provider="xplor", scope_type="account", scope_id="account-b"),
+        ScopeRef(provider="fabrikam", scope_type="product", scope_id="product-1"),
+        ScopeRef(provider="fabrikam", scope_type="hq", scope_id="hq-1"),
+        ScopeRef(provider="fabrikam", scope_type="account", scope_id="account-b"),
     )
     monkeypatch.setattr(
         helpers,
@@ -232,7 +232,7 @@ async def test_selected_scope_rejects_kb_bound_only_outside_effective_path(monke
         _request(),
         SimpleNamespace(),
         "kb-loca",
-        owner_scope=ScopeRef(provider="xplor", scope_type="account", scope_id="account-a"),
+        owner_scope=ScopeRef(provider="fabrikam", scope_type="account", scope_id="account-a"),
     )
 
 
@@ -240,7 +240,7 @@ async def test_selected_scope_rejects_kb_bound_only_outside_effective_path(monke
 async def test_selected_scope_allows_inherited_owner_but_denies_unknown_legacy(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    selected_path = (ScopeRef(provider="xplor", scope_type="account", scope_id="account-b"),)
+    selected_path = (ScopeRef(provider="fabrikam", scope_type="account", scope_id="account-b"),)
     monkeypatch.setattr(
         helpers,
         "selected_knowledge_base_scope_path",
@@ -260,17 +260,17 @@ async def test_selected_scope_allows_inherited_owner_but_denies_unknown_legacy(
 
     effective_bindings.append(
         SimpleNamespace(
-            provider="xplor",
+            provider="fabrikam",
             scope_type="product",
             scope_id="product-1",
             resource_type="knowledge_base",
             resource_id="kb-parent",
         )
     )
-    parent_owner = ScopeRef(provider="xplor", scope_type="product", scope_id="product-1")
+    parent_owner = ScopeRef(provider="fabrikam", scope_type="product", scope_id="product-1")
     selected_path = (
         parent_owner,
-        ScopeRef(provider="xplor", scope_type="account", scope_id="account-b"),
+        ScopeRef(provider="fabrikam", scope_type="account", scope_id="account-b"),
     )
     helpers.selected_knowledge_base_scope_path.return_value = selected_path
     assert await helpers.selected_scope_allows_knowledge_base(  # type: ignore[arg-type]
@@ -322,7 +322,7 @@ async def test_omitted_scope_addresses_only_ownerless_legacy_namespace(
         _unscoped_request(),
         principal,  # type: ignore[arg-type]
         "kb-scoped",
-        owner_scope=ScopeRef(provider="xplor", scope_type="account", scope_id="account-1"),
+        owner_scope=ScopeRef(provider="fabrikam", scope_type="account", scope_id="account-1"),
     )
 
 
@@ -330,7 +330,7 @@ async def test_omitted_scope_addresses_only_ownerless_legacy_namespace(
 async def test_prepared_scope_access_reuses_one_effective_config_for_fanout(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    owner = ScopeRef(provider="xplor", scope_type="hq", scope_id="hq-1")
+    owner = ScopeRef(provider="fabrikam", scope_type="hq", scope_id="hq-1")
     monkeypatch.setattr(
         helpers,
         "selected_knowledge_base_scope_path",
@@ -345,7 +345,7 @@ async def test_prepared_scope_access_reuses_one_effective_config_for_fanout(
             return SimpleNamespace(
                 effective_resource_bindings=[
                     SimpleNamespace(
-                        provider="xplor",
+                        provider="fabrikam",
                         scope_type="hq",
                         scope_id="hq-1",
                         resource_type="knowledge_base",
@@ -376,13 +376,13 @@ async def test_prepared_scope_access_reuses_one_effective_config_for_fanout(
 
 @pytest.mark.asyncio
 async def test_real_authorization_helper_returns_404_for_sibling_bound_kb(monkeypatch: pytest.MonkeyPatch) -> None:
-    product = ScopeRef(provider="xplor", scope_type="product", scope_id="product-1")
-    hq = ScopeRef(provider="xplor", scope_type="hq", scope_id="hq-1")
+    product = ScopeRef(provider="fabrikam", scope_type="product", scope_id="product-1")
+    hq = ScopeRef(provider="fabrikam", scope_type="hq", scope_id="hq-1")
     scope_path = SimpleNamespace(segments=(SimpleNamespace(ref=product), SimpleNamespace(ref=hq)))
     monkeypatch.setattr(
         helpers,
         "resolve_admin_scope_selection",
-        AsyncMock(return_value=("xplor", scope_path)),
+        AsyncMock(return_value=("fabrikam", scope_path)),
     )
     monkeypatch.setattr(
         helpers,
@@ -393,7 +393,7 @@ async def test_real_authorization_helper_returns_404_for_sibling_bound_kb(monkey
                 name="Sibling",
                 available=True,
                 created_by_user_id=None,
-                owner_scope=ScopeRef(provider="xplor", scope_type="hq", scope_id="hq-2"),
+                owner_scope=ScopeRef(provider="fabrikam", scope_type="hq", scope_id="hq-2"),
             )
         ),
     )
@@ -414,11 +414,11 @@ async def test_real_authorization_helper_returns_404_for_sibling_bound_kb(monkey
 async def test_runtime_session_direct_id_enforces_owner_before_public_access(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    account = ScopeRef(provider="xplor", scope_type="account", scope_id="account-1")
+    account = ScopeRef(provider="fabrikam", scope_type="account", scope_id="account-1")
     principal = _admin_principal(
         token_use=RUNTIME_SESSION_TOKEN_USE,
-        runtime_provider="xplor",
-        runtime_scope_path=({"provider": "xplor", "scopeType": "account", "scopeId": "account-1"},),
+        runtime_provider="fabrikam",
+        runtime_scope_path=({"provider": "fabrikam", "scopeType": "account", "scopeId": "account-1"},),
     )
     monkeypatch.setattr(
         helpers,
@@ -430,7 +430,7 @@ async def test_runtime_session_direct_id_enforces_owner_before_public_access(
                 available=True,
                 is_public=True,
                 created_by_user_id=None,
-                owner_scope=ScopeRef(provider="xplor", scope_type="account", scope_id="account-2"),
+                owner_scope=ScopeRef(provider="fabrikam", scope_type="account", scope_id="account-2"),
             )
         ),
     )

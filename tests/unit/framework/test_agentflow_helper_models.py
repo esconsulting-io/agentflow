@@ -283,7 +283,7 @@ async def test_welcome_intro_uses_the_admin_assigned_model(monkeypatch: pytest.M
 
 
 # Shaped like the Bedrock inference-profile specs a platform model policy (for
-# example Xplor's) registers: no ``reasoning=``, so no reasoning controls.
+# example Fabrikam's) registers: no ``reasoning=``, so no reasoning controls.
 _BEDROCK_HAIKU = "bedrock/us.anthropic.claude-haiku-4-5-20251001-v1:0"
 _BEDROCK_HAIKU_SPEC = ModelSpec(
     "Bedrock Claude Haiku 4.5",

@@ -27,7 +27,7 @@ def restore_extensions():
 
 def _register_priced_model() -> None:
     register_extension_platform_model_policy(
-        "xplor-bedrock",
+        "fabrikam-bedrock",
         model_specs={
             _MODEL: ModelSpec(
                 name="Claude Sonnet 4.6",
@@ -50,9 +50,9 @@ def _register_priced_model() -> None:
         platform_model_replacements={},
         production_model_pricing={
             _MODEL: ExtensionModelPricingSource(
-                source_artifact="xplor/model_policy.py@pricing-2026-08-01",
+                source_artifact="fabrikam/model_policy.py@pricing-2026-08-01",
                 effective_at=datetime(2026, 8, 1, tzinfo=UTC),
-                source_version="xplor-bedrock-2026-08-01",
+                source_version="fabrikam-bedrock-2026-08-01",
             )
         },
     )
@@ -61,8 +61,8 @@ def _register_priced_model() -> None:
 def _credentials():
     return SimpleNamespace(
         params={"aws_region_name": "us-west-2"},
-        billing_scope_id="scope-xplor",
-        credential_version_id="credential-xplor",
+        billing_scope_id="scope-fabrikam",
+        credential_version_id="credential-fabrikam",
         billing_scope_kind="platform",
         pricing_authorization="standard_list",
     )
@@ -84,7 +84,7 @@ async def test_extension_pricing_is_primary_and_requires_exact_positive_access(m
     monkeypatch.setattr("sqlalchemy.ext.asyncio.create_async_engine", card_lookup)
 
     plan = await litellm_service.capture_provider_charge_plan(
-        tenant_id="tenant-xplor",
+        tenant_id="tenant-fabrikam",
         model=_MODEL,
         operation="chat_completion",
         credentials=_credentials(),
@@ -95,10 +95,10 @@ async def test_extension_pricing_is_primary_and_requires_exact_positive_access(m
     assert plan.pricing_authority == "extension_model_spec"
     assert plan.rate_card is not None
     assert plan.rate_card_id == f"extension-model-spec:{plan.extension_pricing_digest}"
-    assert plan.rate_card.source.startswith("extension_model_spec:xplor-bedrock:")
+    assert plan.rate_card.source.startswith("extension_model_spec:fabrikam-bedrock:")
     assert {entry.model for entry in plan.rate_card.entries} == {_MODEL}
     discovery.assert_awaited_once_with(
-        "tenant-xplor",
+        "tenant-fabrikam",
         model_ids=[_MODEL],
         credential_mode="platform",
         resolved_credentials=_credentials(),
@@ -119,7 +119,7 @@ async def test_extension_pricing_fails_closed_when_exact_access_is_unknown(monke
 
     with pytest.raises(litellm_service.LLMUsageAccountingError, match="not active or visible"):
         await litellm_service.capture_provider_charge_plan(
-            tenant_id="tenant-xplor",
+            tenant_id="tenant-fabrikam",
             model=_MODEL,
             operation="chat_completion",
             credentials=_credentials(),
@@ -140,7 +140,7 @@ async def test_extension_pricing_accepts_legacy_scope_bound_credentials(monkeypa
     credentials = _credentials()
     credentials.pricing_authorization = "scope_bound"
     plan = await litellm_service.capture_provider_charge_plan(
-        tenant_id="tenant-xplor",
+        tenant_id="tenant-fabrikam",
         model=_MODEL,
         operation="chat_completion",
         credentials=credentials,
@@ -167,7 +167,7 @@ async def test_registered_pricing_digest_rejects_later_schedule_mutation(monkeyp
 
     with pytest.raises(litellm_service.ModelPricingMissingError):
         await litellm_service.capture_provider_charge_plan(
-            tenant_id="tenant-xplor",
+            tenant_id="tenant-fabrikam",
             model=_MODEL,
             operation="chat_completion",
             credentials=_credentials(),
@@ -185,7 +185,7 @@ async def test_catalog_readiness_uses_the_same_explicit_extension_authority(monk
     service.resolve_litellm_credentials = AsyncMock(return_value=_credentials())  # type: ignore[method-assign]
 
     details = await service.resolve_model_pricing_details(
-        "tenant-xplor",
+        "tenant-fabrikam",
         [_MODEL],
         credential_mode="platform",
     )
@@ -194,7 +194,7 @@ async def test_catalog_readiness_uses_the_same_explicit_extension_authority(monk
     assert details[_MODEL].rate_card_id is not None
     assert details[_MODEL].rate_card_id.startswith("extension-model-spec:")
     assert details[_MODEL].rate_card_source is not None
-    assert details[_MODEL].rate_card_source.startswith("extension_model_spec:xplor-bedrock:")
+    assert details[_MODEL].rate_card_source.startswith("extension_model_spec:fabrikam-bedrock:")
     service.resolve_litellm_credentials.assert_not_awaited()
 
 
@@ -209,7 +209,7 @@ async def test_catalog_readiness_ignores_legacy_scope_marker(monkeypatch) -> Non
     service.resolve_litellm_credentials = AsyncMock(return_value=credentials)  # type: ignore[method-assign]
 
     details = await service.resolve_model_pricing_details(
-        "tenant-xplor",
+        "tenant-fabrikam",
         [_MODEL],
         credential_mode="platform",
     )
@@ -231,7 +231,7 @@ async def test_extension_priced_dispatch_builds_matching_snapshot_before_dispatc
         lambda: SimpleNamespace(get_bedrock_accessible_model_ids=AsyncMock(return_value=frozenset({_MODEL}))),
     )
     plan = await litellm_service.capture_provider_charge_plan(
-        tenant_id="tenant-xplor",
+        tenant_id="tenant-fabrikam",
         model=_MODEL,
         operation="chat_completion",
         credentials=_credentials(),
@@ -245,7 +245,7 @@ async def test_extension_priced_dispatch_builds_matching_snapshot_before_dispatc
         snapshot = kwargs["dispatch_evidence"]["price_snapshot"]
         return ProviderDispatchAttempt(
             attempt_id="attempt-1",
-            tenant_id="tenant-xplor",
+            tenant_id="tenant-fabrikam",
             usage_event_key="event-1",
             price_snapshot=litellm_service.AttemptPriceSnapshot.from_payload(snapshot),
         )
@@ -257,16 +257,16 @@ async def test_extension_priced_dispatch_builds_matching_snapshot_before_dispatc
     monkeypatch.setattr("framework.budget.funder_runtime.recover_runtime_authority", AsyncMock(return_value=object()))
     monkeypatch.setattr("framework.budget.funder_first_use.ensure_runtime_fence", AsyncMock(return_value=object()))
     monkeypatch.setattr(litellm_service.litellm, "token_counter", lambda **_: 1000)
-    subject = BudgetSubject(provider="xplor", subject_type="tenant", subject_id="tenant-xplor")
+    subject = BudgetSubject(provider="fabrikam", subject_type="tenant", subject_id="tenant-fabrikam")
 
     attempt = await litellm_service.arm_provider_dispatch_accounting(
-        tenant_id="tenant-xplor",
+        tenant_id="tenant-fabrikam",
         model=_MODEL,
         usage_event_key="event-1",
         charge_plan=plan,
         request_params={"messages": [{"role": "user", "content": "hello"}], "max_tokens": 100},
         context=LLMUsageContext(
-            budget_context=BudgetContext(provider="xplor", attribution_subject=subject, funder_subject=subject)
+            budget_context=BudgetContext(provider="fabrikam", attribution_subject=subject, funder_subject=subject)
         ),
     )
 
@@ -276,7 +276,7 @@ async def test_extension_priced_dispatch_builds_matching_snapshot_before_dispatc
     # Input is bounded at the priciest input-side meter: the card's 1h cache write (2x input).
     assert attempt.price_snapshot.ceiling_usd == Decimal("0.0075")
     assert attempt.price_snapshot.source_reference == plan.rate_card_id
-    assert attempt.price_snapshot.source_version == "xplor-bedrock-2026-08-01"
+    assert attempt.price_snapshot.source_version == "fabrikam-bedrock-2026-08-01"
     assert attempt.price_snapshot.digest
     mark.assert_awaited_once()
     assert mark.await_args.args[2] is attempt
@@ -293,7 +293,7 @@ async def test_success_pricing_uses_captured_schedule_after_registry_becomes_una
         lambda: SimpleNamespace(get_bedrock_accessible_model_ids=AsyncMock(return_value=frozenset({_MODEL}))),
     )
     plan = await litellm_service.capture_provider_charge_plan(
-        tenant_id="tenant-xplor",
+        tenant_id="tenant-fabrikam",
         model=_MODEL,
         operation="chat_completion",
         credentials=_credentials(),
@@ -335,12 +335,12 @@ async def test_future_extension_schedule_is_unavailable_in_listing_and_dispatch(
     future = replace(provenance, effective_at=datetime(2099, 1, 1, tzinfo=UTC))
     monkeypatch.setattr(authority, "get_extension_model_pricing_provenance", lambda _model: future)
     details = await TenantLLMService().resolve_model_pricing_details(
-        "tenant-xplor", [_MODEL], credential_mode="platform"
+        "tenant-fabrikam", [_MODEL], credential_mode="platform"
     )
     assert details[_MODEL].priceable is False
     with pytest.raises(litellm_service.ModelPricingMissingError):
         await litellm_service.capture_provider_charge_plan(
-            tenant_id="tenant-xplor",
+            tenant_id="tenant-fabrikam",
             model=_MODEL,
             operation="chat_completion",
             credentials=_credentials(),

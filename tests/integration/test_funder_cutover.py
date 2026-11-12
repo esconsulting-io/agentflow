@@ -246,7 +246,7 @@ async def test_scoped_cutover_reads_current_override_instead_of_trusting_operato
     snapshot = snapshot_budget_contributions()
     try:
         async with cutover_stack(monkeypatch) as (sessions, database, context, fence, authority):
-            owner = ScopeRef(provider="xplor", scope_type="account", scope_id=context.funder_subject.subject_id)
+            owner = ScopeRef(provider="fabrikam", scope_type="account", scope_id=context.funder_subject.subject_id)
             async with database.begin() as conn:
                 await conn.run_sync(lambda sync: ScopedConfigOverrideModel.__table__.create(sync))
                 await conn.execute(
@@ -262,7 +262,7 @@ async def test_scoped_cutover_reads_current_override_instead_of_trusting_operato
                 assert scope == owner
                 return ScopedBudgetFundingDefinition((context.funder_subject,), "default", Decimal(document["cap"]))
 
-            register_scoped_budget_funding_resolver("xplor", resolve)
+            register_scoped_budget_funding_resolver("fabrikam", resolve)
             call = cutover_funder(
                 sessions,
                 authority,

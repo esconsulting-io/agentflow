@@ -31,10 +31,10 @@ Usage:
         --output tmp/evals/demo_smoke-dev-bypass.tsv
 
     uv run python -m scripts.eval.run \
-        --dataset-file eval_datasets/local/core.json \
-        --eval-environment core \
+        --dataset-file eval_datasets/local/harness_scorecard.json \
+        --eval-environment generic \
         --concurrency 4 \
-        --output tmp/evals/core.tsv
+        --output tmp/evals/harness_scorecard.tsv
 """
 
 from __future__ import annotations
@@ -2103,7 +2103,6 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--eval-environment",
-        choices=["demo", "core", "misdirection"],
         default=None,
         help=(
             "Use a deterministic eval environment through protected /internal/evals chat "

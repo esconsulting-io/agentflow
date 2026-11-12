@@ -59,14 +59,14 @@ def test_only_explicit_quarantine_or_complete_owner_resolves_unknown() -> None:
     assert (
         classify_kb_row(
             _unknown_row(
-                owner_provider="xplor",
+                owner_provider="fabrikam",
                 owner_scope_type="account",
                 owner_scope_id="downtown",
             )
         )
         == "owned"
     )
-    assert classify_kb_row(_unknown_row(owner_provider="xplor")) == "invalid"
+    assert classify_kb_row(_unknown_row(owner_provider="fabrikam")) == "invalid"
     assert (
         classify_kb_row(_unknown_row(available=False, owner_quarantine_receipt={"manifest_digest": "forged"}))
         == "unknown"
@@ -85,7 +85,7 @@ def test_manifest_requires_review_metadata_and_exact_owner_tuple() -> None:
                     "kb_id": "10000000-0000-4000-8000-000000000099",
                     "action": "assign",
                     "owner": {
-                        "provider": "xplor",
+                        "provider": "fabrikam",
                         "scope_type": "product",
                         "scope_id": "demo-bms",
                     },
@@ -105,7 +105,7 @@ def test_manifest_requires_review_metadata_and_exact_owner_tuple() -> None:
                 "classifications": [
                     {
                         **manifest["classifications"][0],
-                        "owner": {"provider": "xplor", "scope_type": "product"},
+                        "owner": {"provider": "fabrikam", "scope_type": "product"},
                     }
                 ],
             }
@@ -295,7 +295,7 @@ def test_manifest_must_cover_every_unknown_exactly_and_accept_matching_replay() 
                 "tenant": "demo_bms",
                 "kb_id": "kb-owned",
                 "action": "assign",
-                "owner": {"provider": "xplor", "scope_type": "account", "scope_id": "downtown"},
+                "owner": {"provider": "fabrikam", "scope_type": "account", "scope_id": "downtown"},
             }
         ]
     }
@@ -325,7 +325,7 @@ def test_manifest_assignment_must_match_active_binding_evidence() -> None:
                 "tenant": "demo_bms",
                 "kb_id": "kb-unknown",
                 "action": "assign",
-                "owner": {"provider": "xplor", "scope_type": "account", "scope_id": "downtown"},
+                "owner": {"provider": "fabrikam", "scope_type": "account", "scope_id": "downtown"},
             }
         ]
     }
@@ -340,7 +340,7 @@ def test_manifest_assignment_must_match_active_binding_evidence() -> None:
                     "evidence": {
                         "binding_scopes": [
                             {
-                                "provider": "xplor",
+                                "provider": "fabrikam",
                                 "scope_type": "account",
                                 "scope_id": "airport",
                                 "binding_action": "add",

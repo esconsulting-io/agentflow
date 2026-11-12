@@ -67,7 +67,7 @@ pytestmark = [
 requires_deno = pytest.mark.skipif(not deno_executable_ready(), reason="Deno executable is not installed")
 
 
-TENANT = os.getenv("TENANT", "syncly")
+TENANT = os.getenv("TENANT", "contoso")
 _TEST_MODULE_PREFIX = "itk-"
 
 

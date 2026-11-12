@@ -129,7 +129,7 @@ async def test_retry_reuses_only_completed_images_and_keeps_their_original_usage
             paths=[str(path)],
             file_sources={str(path): record},
             image_text_kb_id="kb-a",
-            tenant_id="syncly",
+            tenant_id="contoso",
             image_text=policy,
             chunking_overrides=ChunkingOverrides(chunk_size=4000, overlap=0.15),
         )
@@ -180,10 +180,10 @@ async def test_reuse_never_crosses_original_or_processing_identity(tmp_path, mon
     config = PdfRegionImageTextConfig(model="openai/gpt-5.4-mini")
     model = SimpleNamespace(create_chat_completion=AsyncMock(return_value=completion("Supplier requirement")))
     monkeypatch.setattr(ServiceRegistry, "get", lambda *_args: model)
-    cache = ImageTextCache(tenant_id="syncly", kb_id="kb-a", source=record, config=config)
+    cache = ImageTextCache(tenant_id="contoso", kb_id="kb-a", source=record, config=config)
     await cache.load({hashlib.sha256(pixels).hexdigest()})
     await cache.transcribe(pixels)
-    tenant, kb = "syncly", "kb-a"
+    tenant, kb = "contoso", "kb-a"
     if changed == "tenant":
         tenant = "other"
     elif changed == "kb":
@@ -223,7 +223,7 @@ async def test_corrupt_receipt_fails_without_spending_on_a_silent_replacement(
     model = SimpleNamespace(create_chat_completion=AsyncMock(return_value=completion("Supplier requirement")))
     monkeypatch.setattr(ServiceRegistry, "get", lambda *_args: model)
     kwargs = {
-        "tenant_id": "syncly",
+        "tenant_id": "contoso",
         "kb_id": "kb-a",
         "source": source_record(path),
         "config": PdfRegionImageTextConfig(model="openai/gpt-5.4-mini"),
@@ -257,7 +257,7 @@ async def test_concurrent_create_keeps_the_winner_and_its_usage_receipt(tmp_path
     )
     monkeypatch.setattr(ServiceRegistry, "get", lambda *_args: model)
     kwargs = {
-        "tenant_id": "syncly",
+        "tenant_id": "contoso",
         "kb_id": "kb-a",
         "source": source_record(path),
         "config": PdfRegionImageTextConfig(model="openai/gpt-5.4-mini"),
@@ -276,7 +276,7 @@ async def test_warm_retry_lists_once_and_bounds_reads_without_new_model_calls(tm
     model = SimpleNamespace(create_chat_completion=AsyncMock(return_value=completion("Supplier requirement")))
     monkeypatch.setattr(ServiceRegistry, "get", lambda *_args: model)
     kwargs = {
-        "tenant_id": "syncly",
+        "tenant_id": "contoso",
         "kb_id": "kb-a",
         "source": source_record(path),
         "config": PdfRegionImageTextConfig(model="openai/gpt-5.4-mini"),
@@ -309,7 +309,7 @@ async def test_warm_retry_lists_once_and_bounds_reads_without_new_model_calls(tm
 
 @pytest.mark.parametrize("content", [b"x" * 11, b"x"])
 async def test_receipt_read_rejects_oversized_or_truncated_storage_and_closes_stream(storage, content):
-    store = cache_module.get_s3_service("syncly")
+    store = cache_module.get_s3_service("contoso")
     key = "knowledge_bases/kb-a/receipt.json"
     storage.objects[store.bucket_name, key] = content
     if len(content) == 1:

@@ -1,7 +1,7 @@
 """Tests open only databases the pytest session created, never one that already existed.
 
 Production defect caught: ``tests/component/conftest.py`` bound the hard-coded
-tenant ``syncly`` and ``tests/api/conftest.py`` used ``DATABASE_URL`` directly,
+tenant ``contoso`` and ``tests/api/conftest.py`` used ``DATABASE_URL`` directly,
 so running either suite with a developer's shell environment listed and deleted
 ``knowledge_bases`` rows in the live development tenant database.
 

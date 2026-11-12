@@ -72,7 +72,9 @@ from framework.database.base import (
     validate_conversation_grant_values,
 )
 from framework.database.connection import get_current_tenant
+from framework.evals.builtin_environments import register_builtin_eval_environments
 from framework.execution.runtime_context import AgentInvocationMode
+from framework.extensions.eval_environments import eval_environment_registry
 from framework.knowledge.retrieval_mode import RetrievalMode
 from framework.llm.model_registry import (
     ReasoningConfig,
@@ -2508,3 +2510,13 @@ async def _persist_error_assistant_message(
         )
     except Exception as e:  # noqa: BLE001 — must not mask original endpoint failure
         logger.error(f"Failed to persist error for conversation_id={conversation_id}: {e}")
+
+
+def validate_eval_environment_header(eval_environment: str | None) -> str | None:
+    """Return the `X-AgentFlow-Eval-Environment` value when it names a registered eval environment; 422 otherwise."""
+    if eval_environment is None:
+        return None
+    register_builtin_eval_environments()
+    if eval_environment_registry.get(eval_environment) is None:
+        raise HTTPException(status_code=422, detail=f"Unknown eval environment {eval_environment!r}.")
+    return eval_environment

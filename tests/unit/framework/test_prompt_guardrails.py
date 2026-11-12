@@ -94,7 +94,7 @@ def _job(
     agent_id: str | None = "agent_db_1",
 ) -> prompt_guardrails.PromptGuardrailJob:
     return prompt_guardrails.PromptGuardrailJob(
-        tenant="syncly",
+        tenant="contoso",
         user_id="auth0|user",
         agent_id=agent_id,
         conversation_id="conv_1",
@@ -349,7 +349,7 @@ async def test_policy_native_parse_failure_does_not_drop_other_guardrail_block(m
     verdict = await prompt_guardrails.evaluate_guardrail_policies(
         user_text="hello",
         guardrail_settings=settings,
-        tenant="syncly",
+        tenant="contoso",
         conversation_id="conv_1",
         root_call_id="call_1",
         model_policy=None,
@@ -401,7 +401,7 @@ async def test_policy_native_failure_uses_existing_structured_model_fallback(mon
     verdict = await prompt_guardrails.evaluate_guardrail_policies(
         user_text="hello",
         guardrail_settings=settings,
-        tenant="syncly",
+        tenant="contoso",
         conversation_id="conv_1",
         root_call_id="call_1",
         model_policy=None,
@@ -446,7 +446,7 @@ async def test_configured_guardrail_model_is_not_remapped_when_tenant_disables_i
     with pytest.raises(TenantModelPolicyError, match="not available"):
         await prompt_guardrails._require_available_guardrail_models(
             settings,
-            tenant="syncly",
+            tenant="contoso",
             model_policy=policy,
         )
 
@@ -468,7 +468,7 @@ async def test_guardrail_resolution_accepts_strict_schema_model_without_tools(mo
                 model=model,
             )
         },
-        tenant="syncly",
+        tenant="contoso",
         model_policy=policy,
     )
 
@@ -507,7 +507,7 @@ async def test_policy_native_only_guardrail_resolves_policy_compliant_structured
     verdict = await prompt_guardrails.evaluate_guardrail_policies(
         user_text="hello",
         guardrail_settings=settings,
-        tenant="syncly",
+        tenant="contoso",
         conversation_id="conv_1",
         root_call_id="call_1",
         model_policy=policy,
@@ -577,7 +577,7 @@ async def test_policy_native_runtime_fallback_failure_preserves_sibling_verdict(
     verdict = await prompt_guardrails.evaluate_guardrail_policies(
         user_text="hello",
         guardrail_settings=settings,
-        tenant="syncly",
+        tenant="contoso",
         conversation_id="conv_1",
         root_call_id="call_1",
         model_policy=None,
@@ -639,7 +639,7 @@ async def test_policy_native_runtime_fallback_failure_without_sibling_is_typed_a
         await prompt_guardrails.evaluate_guardrail_policies(
             user_text="hello",
             guardrail_settings=settings,
-            tenant="syncly",
+            tenant="contoso",
             conversation_id="conv_1",
             root_call_id="call_1",
             model_policy=policy,
@@ -694,7 +694,7 @@ async def test_policy_native_runtime_fallback_cancellation_propagates_with_sibli
         await prompt_guardrails.evaluate_guardrail_policies(
             user_text="hello",
             guardrail_settings=settings,
-            tenant="syncly",
+            tenant="contoso",
             conversation_id="conv_1",
             root_call_id="call_1",
             model_policy=None,
@@ -784,7 +784,7 @@ async def test_first_target_message_uses_one_bounded_aggregate_query(monkeypatch
 
 @pytest.mark.asyncio
 async def test_run_prompt_guardrails_records_caution_without_blocking(monkeypatch) -> None:
-    prompt_guardrails._failed_open_counts_by_tenant["syncly"] = 4
+    prompt_guardrails._failed_open_counts_by_tenant["contoso"] = 4
     merge_metadata = AsyncMock()
     apply_block = AsyncMock()
     evaluate = AsyncMock(return_value=_verdict(state=GUARDRAIL_CAUTION_STATE, label="NR"))
@@ -820,8 +820,8 @@ async def test_run_prompt_guardrails_records_caution_without_blocking(monkeypatc
 
     apply_block.assert_not_awaited()
     assert merge_metadata.await_args_list[0].kwargs["evaluation"].state == GUARDRAIL_CAUTION_STATE
-    assert "syncly" not in prompt_guardrails._failed_open_counts_by_tenant
-    tenant_llm_service.get_model_policy.assert_awaited_once_with("syncly")
+    assert "contoso" not in prompt_guardrails._failed_open_counts_by_tenant
+    tenant_llm_service.get_model_policy.assert_awaited_once_with("contoso")
     assert evaluate.await_args.kwargs["model_policy"] == TenantModelPolicy(
         "byo",
         frozenset({"bedrock"}),
@@ -903,7 +903,7 @@ async def test_run_prompt_guardrails_records_typed_parse_failure_as_failed_open(
     assert metadata["status"] == "failed_open"
     assert metadata["error_type"] == "PolicyNativeGuardrailVerdictError"
     assert metadata["error_message"] == "invalid verdict"
-    assert prompt_guardrails._failed_open_counts_by_tenant["syncly"] == 1
+    assert prompt_guardrails._failed_open_counts_by_tenant["contoso"] == 1
     metric.assert_called_once_with(
         "prompt_guardrails.failed_open",
         tags=["error_type:PolicyNativeGuardrailVerdictError"],
@@ -931,7 +931,7 @@ async def test_structured_guardrail_schema_requires_nullable_evidence(monkeypatc
             )
         },
         model="openai/gpt-5.4-mini",
-        tenant="syncly",
+        tenant="contoso",
         conversation_id="conv_1",
         root_call_id="call_1",
         content_stage="prompt",
@@ -956,7 +956,7 @@ def test_failed_open_circuit_escalates_after_consecutive_failures(monkeypatch) -
     monkeypatch.setattr(prompt_guardrails.logger, "error", logger_error)
 
     for _ in range(prompt_guardrails._FAILED_OPEN_CIRCUIT_THRESHOLD + 1):
-        count = prompt_guardrails._record_failed_open("syncly", "BadRequestError")
+        count = prompt_guardrails._record_failed_open("contoso", "BadRequestError")
 
     assert count == prompt_guardrails._FAILED_OPEN_CIRCUIT_THRESHOLD + 1
     assert ("prompt_guardrails.failed_open_circuit", ["error_type:BadRequestError"]) in metrics
@@ -996,7 +996,7 @@ async def test_policy_native_live_truncation_shape_retries_and_recovers(monkeypa
         user_text="hello",
         guardrail_settings=settings,
         model="openrouter/openai/gpt-oss-safeguard-20b",
-        tenant="syncly",
+        tenant="contoso",
         conversation_id="conv_1",
         root_call_id="call_1",
         request_timeout=DEFAULT_GUARDRAIL_REQUEST_TIMEOUT,
@@ -1044,7 +1044,7 @@ async def test_policy_native_accepts_valid_clear_and_block_verdicts(
             )
         },
         model="openrouter/openai/gpt-oss-safeguard-20b",
-        tenant="syncly",
+        tenant="contoso",
         conversation_id="conv_1",
         root_call_id="call_1",
         request_timeout=DEFAULT_GUARDRAIL_REQUEST_TIMEOUT,
@@ -1076,7 +1076,7 @@ async def test_policy_native_persistent_malicious_output_raises_redacted_typed_f
                 )
             },
             model="openrouter/openai/gpt-oss-safeguard-20b",
-            tenant="syncly",
+            tenant="contoso",
             conversation_id="conv_1",
             root_call_id="call_1",
             request_timeout=DEFAULT_GUARDRAIL_REQUEST_TIMEOUT,
@@ -1118,7 +1118,7 @@ async def test_policy_native_does_not_retry_timeouts_or_cancellation(monkeypatch
                 )
             },
             model="openrouter/openai/gpt-oss-safeguard-20b",
-            tenant="syncly",
+            tenant="contoso",
             conversation_id="conv_1",
             root_call_id="call_1",
             request_timeout=DEFAULT_GUARDRAIL_REQUEST_TIMEOUT,
@@ -1618,7 +1618,7 @@ def _patch_plan_resolution(monkeypatch, resolver) -> None:
 
 async def _prepare(**overrides):
     kwargs = {
-        "tenant": "syncly",
+        "tenant": "contoso",
         "user_id": "auth0|user",
         "agent_id": "agent_db_1",
         "conversation_id": "conv_1",

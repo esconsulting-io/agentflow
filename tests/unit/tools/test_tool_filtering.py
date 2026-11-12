@@ -428,7 +428,7 @@ class TestAgentSelectedToolResolution:
 
         tools = self.agent._resolve_selected_tool_definitions(
             None,
-            request_context=RuntimeContext(eval_environment="core"),
+            request_context=RuntimeContext(eval_environment="generic"),
         )
 
         assert self.agent._tool_names_from_definitions(tools) == {
@@ -444,7 +444,7 @@ class TestAgentSelectedToolResolution:
 
         tools = self.agent._resolve_selected_tool_definitions(
             None,
-            request_context=RuntimeContext(eval_environment="core"),
+            request_context=RuntimeContext(eval_environment="generic"),
         )
 
         assert "RecordsAgent" in self.agent._tool_names_from_definitions(tools)

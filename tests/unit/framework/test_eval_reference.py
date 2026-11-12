@@ -12,13 +12,13 @@ from framework.evals.reference import (
 )
 
 
-def test_eval_environment_reference_datetime_for_core() -> None:
-    assert eval_environment_reference_datetime("core") == CORE_EVAL_REFERENCE_DATETIME
+def test_eval_environment_reference_datetime_for_generic() -> None:
+    assert eval_environment_reference_datetime("generic") == CORE_EVAL_REFERENCE_DATETIME
     assert eval_environment_reference_datetime("demo") is None
     assert eval_environment_reference_datetime(None) is None
 
 
-@pytest.mark.parametrize("environment", ["core", "misdirection"])
+@pytest.mark.parametrize("environment", ["generic"])
 def test_eval_environment_guidance_supplies_clock_without_coaching_tool_paths(environment) -> None:
     reminder = eval_environment_guidance(environment)
     assert reminder is not None

@@ -1,7 +1,7 @@
 """The real MainAgent's ``<current_user>`` block carries the user's local date, not the UTC date.
 
 Turn anchors are UTC (``<sent_at utc>``). Late evening in the Americas is already the next UTC day, and models then
-dated "tomorrow" / "Friday" a day late (Syncly task journeys, about 50% of runs after midnight UTC). The block now
+dated "tomorrow" / "Friday" a day late (Contoso task journeys, about 50% of runs after midnight UTC). The block now
 states the calendar date in the requester's timezone.
 """
 

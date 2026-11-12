@@ -119,7 +119,7 @@ def test_enabled_user_budget_fails_closed_when_user_identity_is_missing() -> Non
         )
 
 
-def test_xplor_style_context_disables_user_and_team_counters() -> None:
+def test_fabrikam_style_context_disables_user_and_team_counters() -> None:
     policy = BudgetPolicyDocument(
         monthly_cap_usd="1000",
         user_budget_enabled=True,
@@ -166,19 +166,19 @@ async def test_tenant_seeded_context_resolves_a_user_counter_once_identity_is_bo
 
     principal = AuthenticatedPrincipal(
         identity=PrincipalRef(
-            provider="syncly",
+            provider="contoso",
             issuer="https://auth.example.test/",
             subject="auth0|budget-user",
             kind="human",
         ),
-        tenant_name="syncly",
+        tenant_name="contoso",
     )
     policy = BudgetPolicyDocument(
         monthly_cap_usd=Decimal("100.00"),
         user_budget_enabled=True,
         user_monthly_cap_usd=Decimal("25.00"),
     )
-    seeded = tenant_budget_context("syncly")
+    seeded = tenant_budget_context("contoso")
     assert seeded.guardrail_identity is None
 
     with pytest.raises(BudgetPolicyResolutionUnavailable):
@@ -220,7 +220,7 @@ def test_provider_admission_falls_back_to_the_bound_principal_context() -> None:
     from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef
     from framework.llm.litellm_service import _budget_context_for_provider_attempt
 
-    expected = tenant_budget_context("syncly")
+    expected = tenant_budget_context("contoso")
     principal = AuthenticatedPrincipal(
         identity=PrincipalRef(
             provider="agentflow",
@@ -228,7 +228,7 @@ def test_provider_admission_falls_back_to_the_bound_principal_context() -> None:
             subject="background-worker",
             kind="service",
         ),
-        tenant_name="syncly",
+        tenant_name="contoso",
         runtime_budget_context=expected,
     )
 

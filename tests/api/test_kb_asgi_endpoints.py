@@ -645,7 +645,7 @@ def _assert_isolation_status_or_record_known_gap(response, *, operation: str, ma
 
 def _selected_scope_headers(*, scope_id: str) -> dict[str, str]:
     return {
-        "x-agentflow-scope-provider": "xplor",
+        "x-agentflow-scope-provider": "fabrikam",
         "x-agentflow-scope-type": "account",
         "x-agentflow-scope-id": scope_id,
     }
@@ -833,7 +833,7 @@ async def _assert_downtown_owns_local_not_airport(
             airport_kb_id: airport_owner,
         },
     )
-    effective = await service.get_effective_config(provider="xplor", path=_resolved_downtown_path())
+    effective = await service.get_effective_config(provider="fabrikam", path=_resolved_downtown_path())
     visible_ids = {binding.resource_id for binding in effective.effective_resource_bindings}
     assert downtown_kb_id in visible_ids
     assert airport_kb_id not in visible_ids
@@ -841,7 +841,7 @@ async def _assert_downtown_owns_local_not_airport(
     assert [
         binding.resource_id
         for binding in await installed_binding_service.list_bindings(
-            provider="xplor",
+            provider="fabrikam",
             resource_type="knowledge_base",
             resource_id=airport_kb_id,
         )

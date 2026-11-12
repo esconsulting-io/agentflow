@@ -969,7 +969,7 @@ async def test_batch_worker_passes_eval_budget_without_hydrating_work_items(monk
         "metadata": {
             "operation": "evaluation_run",
             "config": {"run_id": "eval_123", "principal": {"user_id": "auth0|user_123"}},
-            "budget_context": {"provider": "syncly"},
+            "budget_context": {"provider": "contoso"},
         },
     }
     dispatched: dict[str, object] = {}
@@ -989,7 +989,7 @@ async def test_batch_worker_passes_eval_budget_without_hydrating_work_items(monk
     process_mock.assert_awaited_once_with(
         job_id="evaluation_job_123",
         request_payload={"run_id": "eval_123", "principal": {"user_id": "auth0|user_123"}},
-        budget_context={"provider": "syncly"},
+        budget_context={"provider": "contoso"},
         tenant_id="tenant_a",
         user_id="auth0|user_123",
     )
@@ -1006,7 +1006,7 @@ async def test_eval_preclaim_failure_is_terminalized_by_the_run_service(monkeypa
         "metadata": {
             "operation": "evaluation_run",
             "config": {"run_id": "eval_456", "principal": {"user_id": "auth0|user_123"}},
-            "budget_context": {"provider": "syncly"},
+            "budget_context": {"provider": "contoso"},
         },
     }
     process_mock = AsyncMock(side_effect=ValueError("invalid persisted payload"))

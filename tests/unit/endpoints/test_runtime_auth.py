@@ -1430,7 +1430,7 @@ async def test_runtime_exchange_does_not_promote_provider_scopes_when_config_is_
 class TestRuntimePrincipalMetadataIsProviderOwned:
     """Core must not know provider scope vocabulary.
 
-    Regression coverage: core previously hardcoded an allowlist of Xplor terms
+    Regression coverage: core previously hardcoded an allowlist of Fabrikam terms
     (hq_id, product_id, product_account_id, xas_account_id) to decide what
     entered a browser session. Providers own their vocabulary; core forwards
     exactly what a provider declares public and interprets none of it.

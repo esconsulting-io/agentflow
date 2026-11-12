@@ -159,11 +159,11 @@ async def test_owner_upgrade_preserves_unknowns_rejects_partial_tuples_and_locks
 
         with pytest.raises(sa.exc.IntegrityError), engine.begin() as connection:
             connection.execute(
-                sa.text("UPDATE knowledge_bases SET owner_provider = 'xplor' WHERE id = CAST(:id AS uuid)"),
+                sa.text("UPDATE knowledge_bases SET owner_provider = 'fabrikam' WHERE id = CAST(:id AS uuid)"),
                 {"id": knowledge_base_id},
             )
 
-        owner = {"provider": "xplor", "scope_type": "account", "scope_id": "downtown"}
+        owner = {"provider": "fabrikam", "scope_type": "account", "scope_id": "downtown"}
         with engine.begin() as connection:
             connection.execute(
                 sa.text(
@@ -359,7 +359,7 @@ async def test_reviewed_manifest_assigns_or_quarantines_every_unknown_without_in
                         "kb_id": assigned_id,
                         "action": "assign",
                         "owner": {
-                            "provider": "xplor",
+                            "provider": "fabrikam",
                             "scope_type": "product",
                             "scope_id": "demo-bms",
                         },
@@ -476,7 +476,7 @@ async def test_reviewed_manifest_assigns_or_quarantines_every_unknown_without_in
                     """
                     INSERT INTO scoped_resource_bindings (
                         provider, scope_type, scope_id, resource_type, resource_id
-                    ) VALUES ('xplor', 'account', 'downtown', 'knowledge_base', :resource_id)
+                    ) VALUES ('fabrikam', 'account', 'downtown', 'knowledge_base', :resource_id)
                     """
                 ),
                 {"resource_id": first_batch_id},
@@ -495,7 +495,7 @@ async def test_reviewed_manifest_assigns_or_quarantines_every_unknown_without_in
                         "kb_id": first_batch_id,
                         "action": "assign",
                         "owner": {
-                            "provider": "xplor",
+                            "provider": "fabrikam",
                             "scope_type": "account",
                             "scope_id": "downtown",
                         },
@@ -621,7 +621,7 @@ async def test_owner_downgrade_refuses_quarantine_only_and_creation_intent_only(
                     ) VALUES (
                         CAST(:id AS uuid), 'tenant-a', CAST(:target_kb_id AS uuid), :name,
                         :name, 'file', 'user-a', :idempotency_key, :fingerprint, 'ready',
-                        1, 'xplor', 'account', 'downtown'
+                        1, 'fabrikam', 'account', 'downtown'
                     )
                     """
                 ),
@@ -667,7 +667,7 @@ async def test_scope_local_name_upgrade_allows_siblings_and_downgrade_refuses_du
                 {
                     "id": str(uuid4()),
                     "name": shared_name,
-                    "provider": "xplor" if scope_id is not None else None,
+                    "provider": "fabrikam" if scope_id is not None else None,
                     "scope_type": "account" if scope_id is not None else None,
                     "scope_id": scope_id,
                 },
@@ -696,7 +696,7 @@ async def test_scope_local_name_upgrade_allows_siblings_and_downgrade_refuses_du
                     "idempotency_key": f"key-{operation_id}",
                     "fingerprint": uuid4().hex + uuid4().hex,
                     "protocol_version": 1 if scope_id is not None else None,
-                    "provider": "xplor" if scope_id is not None else None,
+                    "provider": "fabrikam" if scope_id is not None else None,
                     "scope_type": "account" if scope_id is not None else None,
                     "scope_id": scope_id,
                 },
@@ -830,7 +830,7 @@ async def test_upload_custody_downgrade_requires_explicit_destructive_override()
                     ) VALUES (
                         CAST(:id AS uuid), 'tenant-a', CAST(:target_kb_id AS uuid), :name,
                         :name, 'file', 'user-a', :idempotency_key, :fingerprint, 'ready',
-                        1, 'xplor', 'account', 'downtown'
+                        1, 'fabrikam', 'account', 'downtown'
                     )
                     """
                 ),
@@ -994,7 +994,7 @@ async def test_omitted_scope_catalog_and_assignments_exclude_classified_owners_p
                         {
                             "id": scoped_id,
                             "name": "Scoped secret",
-                            "provider": "xplor",
+                            "provider": "fabrikam",
                             "scope_type": "account",
                             "scope_id": "airport",
                         },

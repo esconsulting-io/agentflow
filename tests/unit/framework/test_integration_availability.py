@@ -138,10 +138,10 @@ def _install_shared_slack_availability(
             SharedIntegrationGrant(
                 provider_id="slack",
                 scope="user",
-                owner_platform="syncly",
+                owner_platform="contoso",
                 available=all(capability.available for capability in capability_grants),
                 capabilities=capability_grants,
-                grant_ref="syncly:integration:123",
+                grant_ref="contoso:integration:123",
                 management_url=None,
                 reason_code=None if all(capability.available for capability in capability_grants) else "missing_scope",
             ),

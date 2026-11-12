@@ -79,7 +79,7 @@ async def _machine_principal() -> AuthenticatedPrincipal:
     identity = PrincipalRef(
         provider="auth0",
         issuer="https://tenant.auth0.test",
-        subject="syncly-api-client@clients",
+        subject="contoso-api-client@clients",
         kind="service",
     )
     principal = authenticated_principal_fixture(
@@ -87,8 +87,8 @@ async def _machine_principal() -> AuthenticatedPrincipal:
         credential_identity=identity,
         email="service-user",
         tenant_name=os.environ["TENANT"],
-        name="syncly-api",
-        auth0_client_id="syncly-api-client",
+        name="contoso-api",
+        auth0_client_id="contoso-api-client",
         token_scopes=[MACHINE_CONVERSATIONS_SCOPE, MACHINE_EVAL_CHAT_SCOPE, MACHINE_EVAL_AGENTS_SCOPE],
     )
     # The test app replaces authentication itself, so retain the context binding
@@ -118,7 +118,7 @@ async def test_internal_eval_goal_turn_persists_real_wait_and_runs_continuation_
     monkeypatch.setattr(
         feature_policy,
         "GOAL_FEATURE_TENANT_ALLOWLIST",
-        frozenset({"syncly", os.environ["TENANT"]}),
+        frozenset({"contoso", os.environ["TENANT"]}),
     )
     register_runtime_catalog_modules()
     monkeypatch.setattr(goal_turn_review, "GOAL_JUDGE_MODE", "off")
@@ -182,7 +182,7 @@ async def test_internal_eval_goal_turn_persists_real_wait_and_runs_continuation_
 
         goal_response = await client.post(
             f"/api/v1/conversations/{conversation_id}/goal",
-            headers={"X-AgentFlow-Eval-Environment": "core"},
+            headers={"X-AgentFlow-Eval-Environment": "generic"},
             json={
                 "objective": (f"Prepare the next Acme renewal step {RealTestDataFactory.create_unique_id('eval')}."),
                 "autonomy": "autonomous",
@@ -194,7 +194,7 @@ async def test_internal_eval_goal_turn_persists_real_wait_and_runs_continuation_
 
         start_response = await client.post(
             f"/internal/evals/{agent.id}/goal-turn",
-            headers={"X-AgentFlow-Eval-Environment": "core"},
+            headers={"X-AgentFlow-Eval-Environment": "generic"},
             json={
                 "trigger": "start",
                 "conversation_id": conversation_id,
@@ -259,7 +259,7 @@ async def test_internal_eval_goal_turn_persists_real_wait_and_runs_continuation_
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         early_response = await client.post(
             f"/internal/evals/{agent.id}/goal-turn",
-            headers={"X-AgentFlow-Eval-Environment": "core"},
+            headers={"X-AgentFlow-Eval-Environment": "generic"},
             json={"trigger": "timer", "conversation_id": start.conversation_id, "branch_id": "delay"},
         )
         assert early_response.status_code == 409
@@ -268,7 +268,7 @@ async def test_internal_eval_goal_turn_persists_real_wait_and_runs_continuation_
         ClaimClock.current = due_at
         resumed_response = await client.post(
             f"/internal/evals/{agent.id}/goal-turn",
-            headers={"X-AgentFlow-Eval-Environment": "core"},
+            headers={"X-AgentFlow-Eval-Environment": "generic"},
             json={
                 "trigger": "timer",
                 "conversation_id": start.conversation_id,
@@ -383,7 +383,7 @@ async def test_internal_eval_goal_turn_creates_review_artifact_before_arming_wai
 
         goal_response = await client.post(
             f"/api/v1/conversations/{conversation_id}/goal",
-            headers={"X-AgentFlow-Eval-Environment": "core"},
+            headers={"X-AgentFlow-Eval-Environment": "generic"},
             json={
                 "objective": "Prepare one renewal follow-up email draft for review.",
                 "criteria": [{"title": "The user reviewed the email draft."}],
@@ -393,7 +393,7 @@ async def test_internal_eval_goal_turn_creates_review_artifact_before_arming_wai
 
         start_response = await client.post(
             f"/internal/evals/{agent.id}/goal-turn",
-            headers={"X-AgentFlow-Eval-Environment": "core"},
+            headers={"X-AgentFlow-Eval-Environment": "generic"},
             json={"trigger": "start", "conversation_id": conversation_id},
         )
         overview_response = await client.get(f"/api/v1/conversations/{conversation_id}/goal")

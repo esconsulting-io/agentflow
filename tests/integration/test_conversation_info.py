@@ -31,7 +31,7 @@ pytestmark = [
 
 @pytest.fixture(autouse=True)
 def _tenant_context():
-    set_current_tenant(os.getenv("TENANT", "syncly"))
+    set_current_tenant(os.getenv("TENANT", "contoso"))
     try:
         yield
     finally:
@@ -110,7 +110,7 @@ async def test_conversation_info_counts_only_active_visible_messages_and_tools()
             ),
             {"id": conversation_id, "content": "{}", "state": "{}"},
         )
-        tenant_name = os.getenv("TENANT", "syncly")
+        tenant_name = os.getenv("TENANT", "contoso")
         landed_params = canonical_usage_params(
             tenant_name=tenant_name,
             created_at=created_at,

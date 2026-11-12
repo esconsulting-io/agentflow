@@ -232,7 +232,7 @@ async def test_preview_endpoint_chunks_semantically() -> None:
         stream=False,
         flatten=False,
         current_user=authenticated_principal_fixture(
-            user_id=canonical_test_user_id("auth0|semantic"), email="semantic@example.com", tenant_name="syncly"
+            user_id=canonical_test_user_id("auth0|semantic"), email="semantic@example.com", tenant_name="contoso"
         ),
     )
 

@@ -277,7 +277,7 @@ async def test_a_workflow_run_signed_for_its_owner_can_carry_the_saved_approval_
         Request({"type": "http", "headers": []}),
         "verified-token",
         claims={
-            "sub": "syncly-api@clients",
+            "sub": "contoso-api@clients",
             "iss": "https://issuer.example/",
             "tenant": processing_tenant,
             "scope": "agentflow:agent:chat agentflow:delegate",
@@ -314,7 +314,7 @@ async def _workflow_principal(tenant: str, actor_subject: str):
         Request({"type": "http", "headers": []}),
         "verified-token",
         claims={
-            "sub": "syncly-api@clients",
+            "sub": "contoso-api@clients",
             "iss": "https://issuer.example/",
             "tenant": tenant,
             "scope": "agentflow:agent:chat agentflow:delegate",

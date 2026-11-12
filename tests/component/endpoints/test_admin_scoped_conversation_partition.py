@@ -43,13 +43,13 @@ pytestmark = [pytest.mark.component]
 
 _TENANT = "mariana_tek"
 _AGENT_ID = "314c9222-0000-4000-8000-000000000001"
-_HQ = ScopeRef(provider="xplor", scope_type="hq", scope_id="mt-xplor-studios-hq")
-_EAST_RIVER = ScopeRef(provider="xplor", scope_type="account", scope_id="mt-east-river-studio")
-_NORTH_LOOP = ScopeRef(provider="xplor", scope_type="account", scope_id="mt-north-loop-studio")
+_HQ = ScopeRef(provider="fabrikam", scope_type="hq", scope_id="mt-fabrikam-studios-hq")
+_EAST_RIVER = ScopeRef(provider="fabrikam", scope_type="account", scope_id="mt-east-river-studio")
+_NORTH_LOOP = ScopeRef(provider="fabrikam", scope_type="account", scope_id="mt-north-loop-studio")
 
 
 def _path(leaf: ScopeRef) -> ScopePath:
-    hq = ScopeOption(ref=_HQ, display_name="Xplor Studios HQ")
+    hq = ScopeOption(ref=_HQ, display_name="Fabrikam Studios HQ")
     if leaf == _HQ:
         return ScopePath(segments=(hq,))
     return ScopePath(segments=(hq, ScopeOption(ref=leaf, display_name=leaf.scope_id, parent_ref=_HQ)))
@@ -75,7 +75,7 @@ def _headers(leaf: ScopeRef) -> dict[str, str]:
 
 def _admin() -> AuthenticatedPrincipal:
     return authenticated_principal_fixture(
-        user_id=canonical_test_user_id("xplor-admin-dev|admin-1"),
+        user_id=canonical_test_user_id("fabrikam-admin-dev|admin-1"),
         tenant_name=_TENANT,
         token_scopes=["agentflow:admin"],
     )
@@ -166,7 +166,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[_PartitionedConversationS
     monkeypatch.setattr(conversations.ConversationService, "get_attention_status", AsyncMock(return_value=None))
 
     # Provider verification and admin checks are outside this test; the fake
-    # resolver returns the HQ ancestry for the requested leaf, as Xplor does.
+    # resolver returns the HQ ancestry for the requested leaf, as Fabrikam does.
     async def _resolve(request: Request, current_user: AuthenticatedPrincipal, **_kwargs: Any):
         leaf = ScopeRef(
             provider=request.headers["x-agentflow-scope-provider"],
@@ -297,7 +297,7 @@ async def test_hq_personal_chat_remains_readable_in_its_own_partition(
 ) -> None:
     from types import SimpleNamespace
 
-    monkeypatch.setattr(conversation_read_scope.settings, "AGENTFLOW_SCOPE_DIRECTORY_PROVIDER", "xplor")
+    monkeypatch.setattr(conversation_read_scope.settings, "AGENTFLOW_SCOPE_DIRECTORY_PROVIDER", "fabrikam")
     monkeypatch.setattr(
         conversation_read_scope.plugin_registry,
         "get_scope_directory_provider",

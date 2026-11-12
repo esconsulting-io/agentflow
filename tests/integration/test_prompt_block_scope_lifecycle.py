@@ -71,7 +71,7 @@ async def test_scope_survives_database_reads_and_delete_rechecks_references(monk
         )
         assert global_row.owner_scope is None
         account = authenticated_principal_fixture(
-            user_id=canonical_test_user_id("auth0|block-scope-test"), tenant_name="syncly"
+            user_id=canonical_test_user_id("auth0|block-scope-test"), tenant_name="contoso"
         ).model_copy(
             update={
                 "runtime_scope_path": (

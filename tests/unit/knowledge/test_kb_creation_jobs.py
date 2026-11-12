@@ -83,7 +83,7 @@ async def test_worker_uses_durable_stages_and_publishes_once(monkeypatch, tmp_pa
     operation = SimpleNamespace(
         id=uuid.UUID(operation_id),
         target_kb_id=target_kb_id,
-        owner_provider="xplor",
+        owner_provider="fabrikam",
         owner_scope_type="hq",
         owner_scope_id="hq-1",
         settings=settings,
@@ -315,7 +315,7 @@ def _patch_worker_happy_path(monkeypatch, tmp_path, settings: dict) -> tuple[str
     operation = SimpleNamespace(
         id=uuid.UUID(operation_id),
         target_kb_id=target_kb_id,
-        owner_provider="xplor",
+        owner_provider="fabrikam",
         owner_scope_type="hq",
         owner_scope_id="hq-1",
         settings=settings,
@@ -408,7 +408,7 @@ async def test_worker_generates_description_for_published_kb_from_original_filen
 
     assert "enable_llm_enrichment" not in create_kwargs
     assert create_kwargs["kb_id"] == str(target_kb_id)
-    assert create_kwargs["owner_scope"] == ScopeRef(provider="xplor", scope_type="hq", scope_id="hq-1")
+    assert create_kwargs["owner_scope"] == ScopeRef(provider="fabrikam", scope_type="hq", scope_id="hq-1")
     assert len(llm_service.calls) == 1
     prompt = llm_service.calls[0]["messages"][0]["content"]
     assert "Quarterly Report.pdf" in prompt
@@ -742,7 +742,7 @@ async def test_legacy_worker_fails_before_rebuild_without_budget_context(monkeyp
         settings={"source_type": "url", "description": ""},
         target_kb_id=uuid.uuid4(),
         owner_protocol_version=1,
-        owner_provider="xplor",
+        owner_provider="fabrikam",
         owner_scope_type="hq",
         owner_scope_id="hq-1",
     )

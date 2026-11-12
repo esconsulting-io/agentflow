@@ -74,7 +74,7 @@ def _extension_with_question_set(content_root: Path) -> AgentFlowExtension:
                 id="checks",
                 name="Customer checks",
                 scenario_file=scenario_file.resolve(),
-                eval_environment="core",
+                eval_environment="generic",
             ),
         ),
     )
@@ -189,7 +189,7 @@ async def test_question_sets_are_tenant_shared_and_run_questions_are_snapshotted
             owner_user_id=owner_user_id,
             question_set=EvaluationQuestionSetInput(
                 name="Safety review",
-                eval_environment="core",
+                eval_environment="generic",
                 questions=[EvaluationQuestionInput(turns=[QuestionTurn(question="Safe?", expected_answer="Yes.")])],
             ),
         )
@@ -286,16 +286,16 @@ async def test_question_sets_are_tenant_shared_and_run_questions_are_snapshotted
         assert run is not None
         assert run.question_set_ids == [second_question_set_id, packaged.id, other_question_set_id, question_set_id]
         assert [(item.turns, item.eval_environment) for item in run.questions] == [
-            ([{"question": "Safe?", "expected_answer": "Yes."}], "core"),
-            ([{"question": "Which region?", "expected_answer": "EMEA."}], "core"),
+            ([{"question": "Safe?", "expected_answer": "Yes."}], "generic"),
+            ([{"question": "Which region?", "expected_answer": "EMEA."}], "generic"),
             (
                 [
                     {"question": "Remember 17.", "expected_answer": "I will remember 17."},
                     {"question": "What number?", "expected_answer": "17."},
                 ],
-                "core",
+                "generic",
             ),
-            ([{"question": "Which quarter?", "expected_answer": "Q3."}], "core"),
+            ([{"question": "Which quarter?", "expected_answer": "Q3."}], "generic"),
             ([{"question": "Shared?", "expected_answer": "Yes."}], None),
             *(([turn.model_dump(exclude_defaults=True) for turn in item.turns], "demo") for item in questions),
         ]

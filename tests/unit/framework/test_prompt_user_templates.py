@@ -50,10 +50,10 @@ def test_user_template_renders_absent_contextual_values_as_empty() -> None:
 def test_user_template_renders_only_declared_values() -> None:
     rendered = render_user_prompt_template(
         "Hello {{ user_name }} from {{ tenant_name }}",
-        {"user_name": "Ada", "tenant_name": "Syncly", "unused": "ignored"},
+        {"user_name": "Ada", "tenant_name": "Contoso", "unused": "ignored"},
     )
 
-    assert rendered == "Hello Ada from Syncly"
+    assert rendered == "Hello Ada from Contoso"
 
 
 def test_prompt_template_values_expose_raw_runtime_scalars_for_single_render_escape(
@@ -64,7 +64,7 @@ def test_prompt_template_values_expose_raw_runtime_scalars_for_single_render_esc
     monkeypatch.setattr(user_templates, "get_user_id", lambda: 'user-<admin>&"')
     request_context = RuntimeContext(
         agent_invocation_mode=AgentInvocationMode.DIRECT,
-        user_company="<Syncly>",
+        user_company="<Contoso>",
         user_timezone='America/New_York"',
         user_name="<script>alert(1)</script>",
         user_email="ada+test@example.com&admin=true",
@@ -74,7 +74,7 @@ def test_prompt_template_values_expose_raw_runtime_scalars_for_single_render_esc
 
     assert values == {
         "agent_name": "<Agent>",
-        "tenant_name": "<Syncly>",
+        "tenant_name": "<Contoso>",
         "user_id": 'user-<admin>&"',
         "client_timezone": 'America/New_York"',
         "user_name": "<script>alert(1)</script>",
@@ -92,7 +92,7 @@ def test_prompt_template_values_hide_user_context_for_delegated_invocations(monk
         agent_name="ChildAgent",
         request_context=RuntimeContext(
             agent_invocation_mode=AgentInvocationMode.DELEGATED,
-            user_company="Syncly",
+            user_company="Contoso",
             user_timezone="America/New_York",
             user_name="Ada",
             user_email="ada@example.com",
@@ -153,7 +153,7 @@ def test_render_runtime_prompt_block_bodies_renders_raw_templates_once_per_agent
 
     request_context = RuntimeContext(
         agent_invocation_mode=AgentInvocationMode.DIRECT,
-        user_company="Syncly",
+        user_company="Contoso",
         user_timezone="UTC",
         user_name="{{ user_id }}",
         user_email="ada@example.com",

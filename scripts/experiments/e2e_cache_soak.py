@@ -57,8 +57,8 @@ Usage
 
 The script provisions its own scratch tenant database, runs, writes
 ``docs/evidence/e2e-cache-soak-<UTC date>.json``, and drops the database. It
-refuses to run against the ``syncly`` tenant. Only digests, token counts and
-timings are recorded -- never prompt content.
+refuses any tenant whose name does not start with ``a1soak_``. Only digests,
+token counts and timings are recorded -- never prompt content.
 """
 
 from __future__ import annotations
@@ -94,7 +94,6 @@ TEMPERATURE = 0.0
 MAX_TOKENS = 320
 DEFAULT_TURNS = 16
 MAIN_AGENT_NAME = "MainAgent"
-FORBIDDEN_TENANTS = frozenset({"syncly"})
 TENANT_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_]{2,48}$")
 
 # Registry rates for the model under test (USD per token). Asserted against
@@ -511,10 +510,8 @@ def documented_boundary_sections(divergence: dict[str, Any] | None) -> bool:
 
 
 def assert_safe_tenant(tenant: str) -> None:
-    """Refuse to touch a protected tenant, and require a scratch-shaped name."""
+    """Require a scratch-shaped tenant name, so the soak never touches a real tenant database."""
     normalized = tenant.strip().lower()
-    if normalized in FORBIDDEN_TENANTS:
-        raise SystemExit(f"refusing to run against protected tenant {tenant!r}")
     if not TENANT_NAME_RE.match(normalized):
         raise SystemExit(f"tenant {tenant!r} is not a valid scratch tenant name")
     if not normalized.startswith("a1soak_"):
@@ -539,7 +536,7 @@ async def provision_tenant(tenant: str) -> None:
 
 
 async def drop_tenant(tenant: str, dsn: str) -> None:
-    """Drop the scratch database. Never reached for a protected tenant."""
+    """Drop the scratch database; `assert_safe_tenant` admits only scratch tenants."""
     assert_safe_tenant(tenant)
     import asyncpg
 

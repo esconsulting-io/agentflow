@@ -21,7 +21,7 @@ pytestmark = [
     ),
 ]
 
-TENANT = os.getenv("TENANT", "syncly")
+TENANT = os.getenv("TENANT", "contoso")
 _DEFAULT_ARTIFACT_IDS = set(default_artifact_ids_for_new_agents())
 
 

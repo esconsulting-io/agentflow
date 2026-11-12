@@ -21,9 +21,11 @@ from framework.database.base import ConversationPartData
 from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.database.migration_models import Agent, Conversation
 from framework.evals.actor import eval_actor_email, eval_actor_name
+from framework.evals.builtin_environments import register_builtin_eval_environments
 from framework.evals.datasets import QuestionTurn
 from framework.evals.judge_input import JUDGE_SECTION_HEADINGS, curated_judge_trace
 from framework.evals.reference import CORE_EVAL_REFERENCE_DATETIME
+from framework.extensions.eval_environments import EvalEnvironmentContribution, eval_environment_registry
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_trace_service import get_conversation_trace
 from framework.services.evaluation_run_service import (
@@ -50,14 +52,37 @@ pytestmark = [
 
 async def test_judge_sees_the_candidates_artifacts_and_the_eval_user_reference_time_and_entity_aliases(
     monkeypatch,
+    tmp_path,
 ) -> None:
     """Defects: a candidate that answered with a draft-email artifact was failed for "no subject or body", because
     the judge saw only the artifact marker and never the persisted artifact; a correct "you own this account" or
     "next week" was failed because the judge knew neither the eval user the candidate acted for nor the eval
-    reference time it treated as now; and a correct "Sarah Chen at Adams Group" citing the account UUID the core
+    reference time it treated as now; and a correct "Sarah Chen at Adams Group" citing the account UUID the
     environment handed out was failed as "b9413571-… instead of the expected acc-adams-001" (run
     eval_f13c5bea50c347a99b93ad39) because the judge had no table of the environment's aliases for a record."""
     tenant = os.environ["TENANT"]
+    environment_root = tmp_path / "judge_aliases"
+    environment_root.mkdir()
+    (environment_root / "ENVIRONMENT.json").write_text(
+        json.dumps(
+            {
+                "format_version": 2,
+                "eval_environment": "judge_aliases",
+                "initial_state": {"accounts": {"acc-adams-001": {"name": "Adams Group"}}},
+                "interactions": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    register_builtin_eval_environments()
+    monkeypatch.setattr(eval_environment_registry, "_environments", dict(eval_environment_registry._environments))
+    eval_environment_registry.register(
+        EvalEnvironmentContribution(
+            name="judge_aliases",
+            environment_root=environment_root,
+            reference_guidance=eval_environment_registry.require("generic").reference_guidance,
+        )
+    )
     set_current_tenant(tenant)
     await close_database()
     database = await get_database()
@@ -131,7 +156,10 @@ async def test_judge_sees_the_candidates_artifacts_and_the_eval_user_reference_t
 
     try:
         core_question = "Draft an email to john.carter@example.com about the Q2 review meeting next week."
-        for question, eval_environment in ((core_question, "core"), (f"Without an environment: {core_question}", None)):
+        for question, eval_environment in (
+            (core_question, "judge_aliases"),
+            (f"Without an environment: {core_question}", None),
+        ):
             question_set_ids.append(
                 await EvaluationRunService.create_question_set(
                     owner_user_id=owner_user_id,
@@ -185,7 +213,7 @@ async def test_judge_sees_the_candidates_artifacts_and_the_eval_user_reference_t
                 for heading in ("Context", JUDGE_SECTION_HEADINGS[-1])
             }
             sections_by_environment[sections["Context"]["eval_environment"]] = sections
-        core, no_environment = sections_by_environment["core"], sections_by_environment[None]
+        core, no_environment = sections_by_environment["judge_aliases"], sections_by_environment[None]
         persisted = await ArtifactService.get_artifact(artifact_ids_by_question[core_question])
         assert persisted is not None
         assert core[JUDGE_SECTION_HEADINGS[-1]]["events"] == [
@@ -196,7 +224,7 @@ async def test_judge_sees_the_candidates_artifacts_and_the_eval_user_reference_t
             {"name": eval_actor_name(), "email": eval_actor_email()},
             CORE_EVAL_REFERENCE_DATETIME.isoformat(),
         )
-        # The UUID the core environment handed candidates for Adams Group in run eval_f13c5bea50c347a99b93ad39.
+        # The UUID the environment hands candidates for Adams Group (run eval_f13c5bea50c347a99b93ad39).
         assert core["Context"]["entity_aliases"]["acc-adams-001"] == "b9413571-3409-407d-a1fc-3cf11087abef"
         assert no_environment["Context"]["entity_aliases"] is None
     finally:

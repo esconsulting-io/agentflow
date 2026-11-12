@@ -24,7 +24,7 @@ pytestmark = pytest.mark.unit
 def test_bedrock_snapshot_uses_base_rate_key_but_retains_dispatch_profile(base_model, prefix, route, price):
     card = ProviderRateCard(
         rate_card_id="bedrock-scoped-card",
-        billing_scope_id="xplor-scope",
+        billing_scope_id="fabrikam-scope",
         provider="bedrock",
         source="aws-price-list",
         source_version="2026-09-01",

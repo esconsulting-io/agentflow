@@ -83,7 +83,7 @@ async def test_artifact_follow_up_job_restores_persisted_kb_authority(
 
     projection = KnowledgeBaseScopeProjection(
         authority=KnowledgeBaseScopeAuthority(
-            selected_path=(ScopeRef(provider="xplor", scope_type="account", scope_id="account-a"),)
+            selected_path=(ScopeRef(provider="fabrikam", scope_type="account", scope_id="account-a"),)
         )
     )
     trigger = AsyncMock()
@@ -129,7 +129,7 @@ async def test_artifact_progress_job_restores_persisted_kb_authority(
 
     projection = KnowledgeBaseScopeProjection(
         authority=KnowledgeBaseScopeAuthority(
-            selected_path=(ScopeRef(provider="xplor", scope_type="account", scope_id="account-a"),)
+            selected_path=(ScopeRef(provider="fabrikam", scope_type="account", scope_id="account-a"),)
         )
     )
     trigger = AsyncMock()

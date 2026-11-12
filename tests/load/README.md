@@ -59,7 +59,7 @@ The runner checks authenticated API access and the owner returned by conversatio
 duplicate identities within a tenant, changed owner/scope bindings, and credentials that cannot last through a stage
 plus its completion/drain window. It refreshes between stages; it does not renew tokens during a stage.
 The required lifetime is the stage duration plus `drain_seconds` plus a 150-second request/completion window.
-With Xplor's five-minute M2M sessions, use 30- or 60-second stages rather than the 300-second default.
+With Fabrikam's five-minute M2M sessions, use 30- or 60-second stages rather than the 300-second default.
 An unsupported duration fails before fixture creation. Long fixture preparation renews sessions independently;
 the runner obtains fresh stage credentials after preparation without changing the authenticated owner or scope.
 No `snc-userid` impersonation header is sent. A local development bypass is not hosted authentication proof.
@@ -77,7 +77,7 @@ uv run python tests/load/campaign.py run /path/to/campaign.json
 uv run python tests/load/campaign.py run /path/to/campaign.json --allow-real-inference
 ```
 
-Use the model that the target tenant actually permits. Xplor's normal Bedrock composition needs its allowed
+Use the model that the target tenant actually permits. Fabrikam's normal Bedrock composition needs its allowed
 Bedrock model and real inference; the Anthropic stand-in is not a per-tenant switch for that composition.
 `max_chat_turns` caps the entire planned matrix, including one warmup per actor and the extra arrival slot in
 each chat stage. The budget is checked before any target request. It is a turn ceiling, not a dollar ceiling.

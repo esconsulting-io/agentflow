@@ -50,14 +50,14 @@ pytestmark = pytest.mark.unit
 TEST_USER = authenticated_principal_fixture(
     user_id="test-user",
     email="prompt.tester@example.com",
-    tenant_name="syncly",
+    tenant_name="contoso",
     name="Prompt Tester",
 )
 
 TEST_MACHINE = authenticated_principal_fixture(
     user_id="test-user",
-    tenant_name="syncly",
-    name="Syncly API",
+    tenant_name="contoso",
+    name="Contoso API",
     principal_type="machine",
     token_scopes=["agentflow:agent:chat"],
 )
@@ -1385,7 +1385,7 @@ async def test_direct_subagent_duplicate_request_returns_409_before_conversation
 
     assert exc_info.value.status_code == 409
     try_lock_mock.assert_awaited_once_with(
-        tenant_id="syncly",
+        tenant_id="contoso",
         conversation_id="conv-lock",
         message_id="msg-lock",
         ttl_sec=30,
@@ -1717,7 +1717,7 @@ async def test_chat_releases_lock_on_http_exception_before_handoff(monkeypatch):
         )
 
     assert exc_info.value.status_code == 400
-    release_lock_mock.assert_awaited_once_with("syncly", "conv-lock:agent:AnyAgent", "msg-lock", owner_token=None)
+    release_lock_mock.assert_awaited_once_with("contoso", "conv-lock:agent:AnyAgent", "msg-lock", owner_token=None)
 
 
 @pytest.mark.asyncio
@@ -1750,7 +1750,7 @@ async def test_chat_preserves_request_lock_unavailability_and_releases_prior_loc
         )
 
     release_lock_mock.assert_awaited_once_with(
-        "syncly",
+        "contoso",
         "conv-lock:agent:AnyAgent",
         "msg-lock",
         owner_token=None,
@@ -1813,7 +1813,7 @@ async def test_chat_prompt_config_timeout_settles_the_admitted_turn_and_releases
     assert _patch_common_chat_dependencies.last_persist_kwargs["message_id"] == "msg-lock"
     start_run_mock.assert_awaited_once()
     release_lock_mock.assert_awaited_once_with(
-        "syncly",
+        "contoso",
         "conv-lock:agent:AnyAgent",
         "msg-lock",
         owner_token=None,
@@ -1882,7 +1882,7 @@ async def test_chat_releases_lock_after_non_stream_completion(monkeypatch):
     )
 
     _assert_non_stream_response(response, conversation_id="conv-lock", message_id="msg-lock")
-    release_lock_mock.assert_awaited_once_with("syncly", "conv-lock:agent:AnyAgent", "msg-lock", owner_token=None)
+    release_lock_mock.assert_awaited_once_with("contoso", "conv-lock:agent:AnyAgent", "msg-lock", owner_token=None)
 
 
 @pytest.mark.asyncio
@@ -1915,7 +1915,7 @@ async def test_chat_overlaps_artifact_prime_with_user_message_persistence(monkey
     events: list[str] = []
 
     async def _blocked_prime_artifacts(tenant_name: str) -> None:
-        assert tenant_name == "syncly"
+        assert tenant_name == "contoso"
         events.append("artifact_start")
         artifact_started.set()
         await release_artifact.wait()
@@ -2095,7 +2095,7 @@ async def test_chat_non_stream_client_disconnect_lets_run_complete(monkeypatch):
         status="completed",
         error_info=None,
     )
-    release_lock_mock.assert_awaited_once_with("syncly", "conv-lock:agent:AnyAgent", "msg-lock", owner_token=None)
+    release_lock_mock.assert_awaited_once_with("contoso", "conv-lock:agent:AnyAgent", "msg-lock", owner_token=None)
 
 
 @pytest.mark.asyncio
@@ -2148,7 +2148,7 @@ async def test_chat_non_stream_orphaned_failure_finalizes_run(monkeypatch):
     assert finish_run_mock.await_args.kwargs["status"] == "failed"
     assert finish_run_mock.await_args.kwargs["error_info"]["error_type"] == "RuntimeError"
     persist_error_mock.assert_awaited_once()
-    release_lock_mock.assert_awaited_once_with("syncly", "conv-lock:agent:AnyAgent", "msg-lock", owner_token=None)
+    release_lock_mock.assert_awaited_once_with("contoso", "conv-lock:agent:AnyAgent", "msg-lock", owner_token=None)
 
 
 @pytest.mark.asyncio
@@ -2736,7 +2736,7 @@ async def test_chat_root_switch_skips_replay_for_previous_agent_turn(monkeypatch
         agent_id="AnyAgent",
         agent_name="TestAgent",
     )
-    invalidate_agent_cache.assert_called_once_with(tenant_id="syncly", agent_name="TestAgent")
+    invalidate_agent_cache.assert_called_once_with(tenant_id="contoso", agent_name="TestAgent")
 
 
 @pytest.mark.asyncio
@@ -2887,7 +2887,7 @@ async def test_chat_stream_duplicate_acceptance_returns_recovery_without_reprepa
     # Existing conversation → the turn-serialization guard also acquires and
     # releases its conversation-scoped lease, so the per-turn request lock
     # release is one of two awaited releases.
-    release_lock_mock.assert_any_await("syncly", "conv-lock:agent:AnyAgent", "msg-lock", owner_token=None)
+    release_lock_mock.assert_any_await("contoso", "conv-lock:agent:AnyAgent", "msg-lock", owner_token=None)
     accept_turn_mock.assert_awaited_once()
     assert accept_turn_mock.await_args.kwargs["message_id"] == "msg-lock"
     gather_attachments_mock.assert_not_awaited()
@@ -3007,7 +3007,7 @@ async def test_chat_stream_duplicate_insert_race_returns_recovery_event(monkeypa
     # turn-serialization guard also acquires its conversation-scoped lock — two
     # acquires total.
     try_lock_mock.assert_any_await(
-        tenant_id="syncly",
+        tenant_id="contoso",
         conversation_id=new_thread_key,
         message_id="msg-lock",
         ttl_sec=exec_mod.DEFAULT_SSE_CONNECTION_TIMEOUT,
@@ -3025,7 +3025,7 @@ async def test_chat_stream_duplicate_insert_race_returns_recovery_event(monkeypa
     # duplicate-recovery stream takes over, freeing the retry slot. The turn guard
     # releases its own conversation-scoped lease too, so this is one of two.
     release_lock_mock.assert_any_await(
-        "syncly",
+        "contoso",
         new_thread_key,
         "msg-lock",
         owner_token=None,
@@ -3189,7 +3189,7 @@ async def test_workflow_chat_origin_titles_but_skips_memory_by_default(monkeypat
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("eval_environment", [None, "core"])
+@pytest.mark.parametrize("eval_environment", [None, "generic"])
 async def test_internal_eval_chat_skips_title_generation_and_memory_side_effects(monkeypatch, eval_environment):
     """Eval conversations keep explicit labels and never seed ordinary user memory."""
     from app.endpoints import execution as exec_mod
@@ -3355,7 +3355,7 @@ async def test_workflow_chat_automated_false_schedules_sleep_time_when_memory_di
     schedule_memory_mock.assert_called_once_with(
         "conv-lock",
         canonical_test_user_id("test-user"),
-        "syncly",
+        "contoso",
         agent_id=None,
     )
 
@@ -3504,7 +3504,7 @@ async def test_existing_conversation_origin_controls_day_at_a_glance_side_effect
     schedule_memory_mock.assert_called_once_with(
         "conv_test",
         canonical_test_user_id("test-user"),
-        "syncly",
+        "contoso",
         agent_id=None,
     )
 
@@ -3588,7 +3588,7 @@ async def test_chat_stream_reports_run_start_failure_without_generated_error_wri
     start_run_mock.assert_awaited_once()
     # The stream was accepted, but run admission failed before any root writer existed.
     persist_error.assert_not_awaited()
-    release_lock_mock.assert_awaited_once_with("syncly", "conv-lock:agent:AnyAgent", "msg-lock", owner_token=None)
+    release_lock_mock.assert_awaited_once_with("contoso", "conv-lock:agent:AnyAgent", "msg-lock", owner_token=None)
 
 
 @pytest.mark.asyncio
@@ -3630,7 +3630,7 @@ async def test_preflight_failure_bounds_persistence_then_settlement_and_releases
     monkeypatch.setattr(request_dedup_module, "release_request_lock", release)
     monkeypatch.setattr(det_mod, "_finish_detached_run_watchdog", finish_watchdog)
     relay = det_mod._DetachedSseRelay()
-    lock = RequestLockLease("syncly", "conv-lock:agent:AnyAgent", "msg-lock", "preflight-owner")
+    lock = RequestLockLease("contoso", "conv-lock:agent:AnyAgent", "msg-lock", "preflight-owner")
 
     with monkeypatch.context() as deadline_clock:
         deadline_clock.setattr(loop, "time", lambda: clock["now"])
@@ -3650,7 +3650,7 @@ async def test_preflight_failure_bounds_persistence_then_settlement_and_releases
     assert persist_error.await_args.kwargs == {"root_call_id": root_call_id}
     settle.assert_awaited_once_with(run_id=run_id, status="failed", error_info=persist_error.await_args.args[3])
     assert lock.released is True
-    release.assert_awaited_once_with("syncly", "conv-lock:agent:AnyAgent", "msg-lock", owner_token="preflight-owner")
+    release.assert_awaited_once_with("contoso", "conv-lock:agent:AnyAgent", "msg-lock", owner_token="preflight-owner")
     finish_watchdog.assert_awaited_once_with(root_call_id)
     events = [event async for event in relay.stream()]
     assert [event["type"] for event in events] == ["error"]
@@ -3723,7 +3723,7 @@ async def test_chat_stream_prompt_config_timeout_settles_unbound_turn_without_ge
     )
     persist_error_mock.assert_not_awaited()
     release_lock_mock.assert_awaited_once_with(
-        "syncly",
+        "contoso",
         "conv-lock:agent:AnyAgent",
         "msg-lock",
         owner_token=None,
@@ -3881,7 +3881,7 @@ async def test_chat_stream_preflight_failure_cancels_setup_tasks_when_fire_and_f
             raise
 
     async def _pending_prime_artifacts(tenant_name: str) -> None:
-        assert tenant_name == "syncly"
+        assert tenant_name == "contoso"
         artifact_started.set()
         try:
             await asyncio.Event().wait()
@@ -3930,7 +3930,7 @@ async def test_chat_stream_preflight_failure_cancels_setup_tasks_when_fire_and_f
 
     assert kb_cancelled.is_set()
     assert artifact_cancelled.is_set()
-    release_lock_mock.assert_awaited_once_with("syncly", "conv-lock:agent:AnyAgent", "msg-lock", owner_token=None)
+    release_lock_mock.assert_awaited_once_with("contoso", "conv-lock:agent:AnyAgent", "msg-lock", owner_token=None)
 
 
 @pytest.mark.asyncio
@@ -4007,7 +4007,7 @@ async def test_chat_stream_shutdown_cancellation_releases_preflight_resources(mo
     )
     assert (
         call(
-            "syncly",
+            "contoso",
             "conv_test",
             exec_mod._CONVERSATION_TURN_LOCK_MESSAGE,
             owner_token=None,
@@ -4016,7 +4016,7 @@ async def test_chat_stream_shutdown_cancellation_releases_preflight_resources(mo
     )
     assert (
         call(
-            "syncly",
+            "contoso",
             f"{exec_mod._NEW_THREAD_LOCK_NAMESPACE}:{TEST_USER.user_id}:agent:AnyAgent",
             "msg-lock",
             owner_token=None,
@@ -4271,7 +4271,7 @@ async def test_chat_kb_search_rejects_mixed_assigned_and_denied_kbs(monkeypatch)
     )
     search_knowledge_bases.assert_not_awaited()
     assert fake_agent.run_kwargs == []
-    release_lock_mock.assert_awaited_once_with("syncly", "conv-lock:agent:AnyAgent", "msg-lock", owner_token=None)
+    release_lock_mock.assert_awaited_once_with("contoso", "conv-lock:agent:AnyAgent", "msg-lock", owner_token=None)
 
 
 @pytest.mark.asyncio
@@ -4540,7 +4540,7 @@ async def test_chat_streaming_rejects_capacity_before_persisting_user_message(mo
     assert exc_info.value.status_code == 503
     acquire_sse_mock.assert_awaited_once()
     persist_user_message_mock.assert_not_awaited()
-    release_lock_mock.assert_awaited_once_with("syncly", "conv-lock:agent:AnyAgent", "msg-lock", owner_token=None)
+    release_lock_mock.assert_awaited_once_with("contoso", "conv-lock:agent:AnyAgent", "msg-lock", owner_token=None)
 
 
 @pytest.mark.asyncio
@@ -4642,11 +4642,11 @@ async def test_detached_consumer_releases_dedup_lock_after_background_completion
         relay=relay,
         conversation_id="conv-lock",
         user_id="test-user",
-        tenant_name="syncly",
+        tenant_name="contoso",
         agent_id="agent-1",
         root_call_id="agent-root",
         lock_lease=RequestLockLease(
-            tenant_id="syncly",
+            tenant_id="contoso",
             conversation_id="conv-lock",
             message_id="msg-lock",
             owner_token="owner-token",
@@ -4659,8 +4659,8 @@ async def test_detached_consumer_releases_dedup_lock_after_background_completion
         status="completed",
         error_info=None,
     )
-    release_lock_mock.assert_awaited_once_with("syncly", "conv-lock", "msg-lock", owner_token="owner-token")
-    schedule_memory_mock.assert_called_once_with("conv-lock", "test-user", "syncly", agent_id="agent-1")
+    release_lock_mock.assert_awaited_once_with("contoso", "conv-lock", "msg-lock", owner_token="owner-token")
+    schedule_memory_mock.assert_called_once_with("conv-lock", "test-user", "contoso", agent_id="agent-1")
 
 
 @pytest.mark.asyncio
@@ -4697,7 +4697,7 @@ async def test_prepared_automated_run_returns_conversation_before_first_agent_ev
     }
     response_builder = AsyncMock(return_value=in_progress_response)
     lifecycle = exec_mod._ExecutionLifecycle(
-        tenant_name="syncly",
+        tenant_name="contoso",
         run_id="run-started",
         runtime_call_id="agent-root",
     )
@@ -4708,7 +4708,7 @@ async def test_prepared_automated_run_returns_conversation_before_first_agent_ev
             conversation_id="conv-started",
             message_id="msg-started",
             user_id="test-user",
-            tenant_name="syncly",
+            tenant_name="contoso",
             agent_id="agent-1",
             stream=False,
             surface="chat",
@@ -4759,7 +4759,7 @@ async def test_prepared_experiment_run_adopts_detached_execution_on_request_time
 
     monkeypatch.setattr(exec_mod, "fire_and_forget", _run_background)
     lifecycle = exec_mod._ExecutionLifecycle(
-        tenant_name="syncly",
+        tenant_name="contoso",
         run_id="run-experiment",
         runtime_call_id="agent-root",
     )
@@ -4770,7 +4770,7 @@ async def test_prepared_experiment_run_adopts_detached_execution_on_request_time
             conversation_id="conv-experiment",
             message_id="msg-experiment",
             user_id="test-user",
-            tenant_name="syncly",
+            tenant_name="contoso",
             agent_id="agent-1",
             stream=False,
             surface="chat",
@@ -4805,7 +4805,7 @@ async def test_lifecycle_releases_request_lock_when_conversation_lock_release_is
     conversation_lock.release.side_effect = asyncio.CancelledError
     request_lock = AsyncMock()
     lifecycle = exec_mod._ExecutionLifecycle(
-        tenant_name="syncly",
+        tenant_name="contoso",
         conversation_turn_lock_lease=conversation_lock,
         lock_lease=request_lock,
     )
@@ -4862,7 +4862,7 @@ async def test_non_stream_run_closes_source_when_marker_projection_is_cancelled(
             conversation_id="conv-approval",
             message_id="msg-approval",
             user_id="test-user",
-            tenant_name="syncly",
+            tenant_name="contoso",
             agent_id="agent-1",
             root_call_id="agent-root",
             run_id=None,
@@ -4949,7 +4949,7 @@ async def test_non_stream_run_response_build_failure_after_finalize_does_not_cor
             conversation_id="conv-finalized",
             message_id="msg-finalized",
             user_id="test-user",
-            tenant_name="syncly",
+            tenant_name="contoso",
             agent_id="agent-1",
             root_call_id="agent-root",
             run_id="run-finalized",
@@ -5012,7 +5012,7 @@ async def test_non_stream_run_event_finalized_failure_persists_error_message(mon
         conversation_id="conv-failed",
         message_id="msg-failed",
         user_id="test-user",
-        tenant_name="syncly",
+        tenant_name="contoso",
         agent_id="agent-1",
         root_call_id="agent-root",
         run_id="run-failed",
@@ -5067,7 +5067,7 @@ async def test_chat_releases_lock_on_unexpected_error_before_handoff(monkeypatch
         assert settlement["error_info"]["error_category"] == (
             "validation_error" if error_class is ReasoningBudgetTooLargeError else "model_policy"
         )
-    release_lock_mock.assert_awaited_once_with("syncly", "conv-lock:agent:AnyAgent", "msg-lock", owner_token=None)
+    release_lock_mock.assert_awaited_once_with("contoso", "conv-lock:agent:AnyAgent", "msg-lock", owner_token=None)
 
 
 @pytest.mark.asyncio
@@ -5173,7 +5173,7 @@ async def test_finish_preflight_detached_stream_does_not_raise_on_lock_release_f
         relay=relay,
         root_call_id="root_preflight_cleanup",
         lock_lease=RequestLockLease(
-            tenant_id="syncly",
+            tenant_id="contoso",
             conversation_id="conv_cleanup",
             message_id="msg_cleanup",
             owner_token="owner-token",
@@ -5181,7 +5181,7 @@ async def test_finish_preflight_detached_stream_does_not_raise_on_lock_release_f
     )
 
     release_lock_mock.assert_awaited_once_with(
-        "syncly",
+        "contoso",
         "conv_cleanup",
         "msg_cleanup",
         owner_token="owner-token",
@@ -5219,7 +5219,7 @@ async def test_chat_finalizes_conversation_run_on_cancellation_before_handoff(mo
             credentials=None,
         )
 
-    release_lock_mock.assert_awaited_once_with("syncly", "conv-lock:agent:AnyAgent", "msg-lock", owner_token=None)
+    release_lock_mock.assert_awaited_once_with("contoso", "conv-lock:agent:AnyAgent", "msg-lock", owner_token=None)
     finish_run_mock.assert_awaited_once_with(
         run_id=start_run_mock.await_args.kwargs["run_id"],
         status="cancelled",
@@ -5457,7 +5457,7 @@ async def test_chat_agent_default_kb_timeout_warns_model_and_client(monkeypatch)
 SECOND_TENANT_USER = authenticated_principal_fixture(
     user_id="other-user",
     email="other.tester@example.com",
-    tenant_name="syncly",
+    tenant_name="contoso",
     name="Other Tester",
 )
 
@@ -5902,7 +5902,7 @@ async def test_direct_subagent_duplicate_retry_returns_replay_payload(monkeypatc
     finish_run_mock.assert_not_awaited()
     # Existing conversation → the turn-serialization guard also releases its
     # conversation-scoped lease, so the per-turn request lock release is one of two.
-    release_lock_mock.assert_any_await("syncly", "conv-subagent", "msg-dup", owner_token=None)
+    release_lock_mock.assert_any_await("contoso", "conv-subagent", "msg-dup", owner_token=None)
 
 
 @pytest.mark.asyncio
@@ -5986,7 +5986,7 @@ async def test_direct_subagent_non_stream_survives_client_disconnect(monkeypatch
     # The conversation-turn lock is released eagerly once the run row exists, but
     # the per-turn dedup lock (msg-sa) must stay held until the shielded run
     # finishes so a fast-follow retry can't double-process the disconnected turn.
-    main_lock_release = call("syncly", "conv-subagent", "msg-sa", owner_token=None)
+    main_lock_release = call("contoso", "conv-subagent", "msg-sa", owner_token=None)
     finish_run_mock.assert_not_awaited()
     assert main_lock_release not in release_lock_mock.await_args_list
 

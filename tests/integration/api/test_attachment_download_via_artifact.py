@@ -30,7 +30,7 @@ pytestmark = [
     ),
 ]
 
-TENANT = os.getenv("TENANT", "syncly")
+TENANT = os.getenv("TENANT", "contoso")
 VIEWER_ID = f"auth0|viewer-{uuid.uuid4().hex[:8]}"
 UPLOADER_ID = f"auth0|uploader-{uuid.uuid4().hex[:8]}"
 

@@ -204,7 +204,7 @@ async def test_user_cannot_enable_fixture_execution_on_goal_seed(monkeypatch: py
             GoalStartRequest(objective="Book a meeting with Contact A"),
             conversation_id="conv_1",
             current_user=_user(),
-            eval_environment="core",
+            eval_environment="generic",
         )
 
     create_goal.assert_not_awaited()
@@ -239,7 +239,7 @@ async def test_fixture_goal_start_records_and_propagates_driver_failure(monkeypa
             GoalStartRequest(objective="Book a meeting with Contact A"),
             conversation_id="conv_1",
             current_user=_user(),
-            eval_environment="core",
+            eval_environment="generic",
         )
 
     assert raised.value is driver_failure

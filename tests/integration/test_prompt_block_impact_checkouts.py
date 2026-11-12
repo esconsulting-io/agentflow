@@ -40,7 +40,7 @@ async def test_impact_uses_one_checkout_at_one_and_twenty_references_and_authori
     app.add_exception_handler(ApiError, api_error_handler)
     app.include_router(endpoints.router, prefix="/api/v1")
     principal = authenticated_principal_fixture(
-        user_id=canonical_test_user_id("auth0|impact-checkout"), tenant_name="syncly", token_scopes=["agentflow:admin"]
+        user_id=canonical_test_user_id("auth0|impact-checkout"), tenant_name="contoso", token_scopes=["agentflow:admin"]
     )
     app.dependency_overrides[endpoints._require_scoped_prompt_block_admin] = lambda: principal
     monkeypatch.setattr(endpoints, "get_database", get_database)

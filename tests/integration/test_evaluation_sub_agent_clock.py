@@ -67,7 +67,7 @@ class _DelegatingLLM(MockLLMService):
         return self._delegate("DefaultSubAgent", self.delegation_ids["child"], _GRANDCHILD_QUERY, tools)
 
 
-@pytest.mark.parametrize("eval_environment", ["core", None])
+@pytest.mark.parametrize("eval_environment", ["generic", None])
 async def test_delegated_agents_share_the_conversation_clock(
     requires_database: str,  # noqa: ARG001 - prerequisite gate
     monkeypatch: pytest.MonkeyPatch,

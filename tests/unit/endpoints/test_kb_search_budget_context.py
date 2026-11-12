@@ -26,16 +26,16 @@ pytestmark = pytest.mark.unit
 async def test_search_provider_uses_verified_funder_not_generic_authentication(
     monkeypatch: pytest.MonkeyPatch, kb_count: int, funding: str
 ) -> None:
-    product = ScopeRef(provider="xplor", scope_type="product", scope_id="product-a")
+    product = ScopeRef(provider="fabrikam", scope_type="product", scope_id="product-a")
     path = ScopePath(segments=(ScopeOption(ref=product, display_name="Product A"),))
-    selected = AsyncMock(return_value=("xplor", path))
+    selected = AsyncMock(return_value=("fabrikam", path))
     monkeypatch.setattr(helpers, "_selected_knowledge_base_scope", selected)
     context = BudgetContext(
-        provider="xplor",
+        provider="fabrikam",
         funderSubject=BudgetSubject(
-            provider="xplor", subjectType="tenant" if funding == "tenant" else "hq_pool", subjectId=funding
+            provider="fabrikam", subjectType="tenant" if funding == "tenant" else "hq_pool", subjectId=funding
         ),
-        policyTemplateId="xplor-unscoped-tenant",
+        policyTemplateId="fabrikam-unscoped-tenant",
         enabledGuardrailKinds=(),
     )
     resolve = AsyncMock(return_value=context)
@@ -107,7 +107,7 @@ async def test_search_scope_rejection_prevents_provider_work(monkeypatch: pytest
 @pytest.mark.asyncio
 async def test_failed_search_restores_callers_budget_context(monkeypatch: pytest.MonkeyPatch) -> None:
     context = BudgetContext(
-        provider="xplor", funderSubject=BudgetSubject(provider="xplor", subjectType="hq_pool", subjectId="hq-a")
+        provider="fabrikam", funderSubject=BudgetSubject(provider="fabrikam", subjectType="hq_pool", subjectId="hq-a")
     )
     principal = authenticated_principal_fixture(
         user_id="search-owner",

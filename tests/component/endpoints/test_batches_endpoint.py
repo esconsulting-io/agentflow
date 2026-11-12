@@ -304,7 +304,7 @@ async def test_get_batch_status_redacts_internal_and_secret_metadata():
 @pytest.mark.asyncio
 async def test_get_batch_status_redacts_internal_knowledge_base_scope_projection():
     scope = {
-        "authority": {"selected_path": [{"provider": "xplor", "scope_type": "account", "scope_id": "a"}]},
+        "authority": {"selected_path": [{"provider": "fabrikam", "scope_type": "account", "scope_id": "a"}]},
         "effective_kb_ids": ["visible-kb", "foreign-kb"],
         "bound_kb_ids": ["hidden-kb"],
     }

@@ -112,7 +112,7 @@ def test_import_toolkit_modules_recurses_into_toolkit_packages(tmp_path, monkeyp
     _remove_modules("sample_toolkits")
 
 
-def test_production_toolkits_do_not_register_syncly_ping(isolated_service_registry):  # noqa: ARG001
+def test_production_toolkits_package_registers_no_tools(isolated_service_registry):  # noqa: ARG001
     registry_snapshot = _snapshot_tool_registry(tool_registry)
 
     _remove_modules("toolkits")
@@ -121,8 +121,8 @@ def test_production_toolkits_do_not_register_syncly_ping(isolated_service_regist
     try:
         result = import_toolkit_modules()
 
-        assert "toolkits.syncly.TOOLKIT" not in result.loaded_modules
-        assert tool_registry.get_tool("syncly_toolkit_ping") is None
+        assert result.loaded_modules == ["toolkits"]
+        assert tool_registry.list_all_tools() == []
     finally:
         _restore_tool_registry(tool_registry, registry_snapshot)
         _assert_tool_registry_matches_snapshot(tool_registry, registry_snapshot)

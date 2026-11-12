@@ -97,7 +97,7 @@ async def test_eval_goal_progress_job_preserves_eval_context(
     monkeypatch.setattr(goal_progress_jobs, "get_current_tenant", lambda: "tenant_a")
     set_full_context_fixture(None, "tenant_a", _USER_ID)
 
-    with eval_environment_scope("core"):
+    with eval_environment_scope("generic"):
         await goal_progress_jobs.enqueue_goal_progress_follow_up(
             snapshot=_snapshot(),
             reason_key="reopened",
@@ -105,7 +105,7 @@ async def test_eval_goal_progress_job_preserves_eval_context(
         )
 
     metadata = create_job.await_args.args[3]
-    assert metadata.config["eval_environment"] == "core"
+    assert metadata.config["eval_environment"] == "generic"
 
     async def _run_progress(
         snapshot: GoalSnapshot,
@@ -113,7 +113,7 @@ async def test_eval_goal_progress_job_preserves_eval_context(
         reason_key: str,
         run_user_id: str,
     ) -> GoalSnapshot:
-        assert active_eval_environment() == "core"
+        assert active_eval_environment() == "generic"
         assert reason_key == "reopened"
         assert run_user_id == _USER_ID
         return snapshot

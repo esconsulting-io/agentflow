@@ -31,7 +31,7 @@ pytestmark = [
     ),
 ]
 
-TENANT = os.getenv("TENANT", "syncly")
+TENANT = os.getenv("TENANT", "contoso")
 _OWNER = "skill-required-tools-integration-test"
 
 

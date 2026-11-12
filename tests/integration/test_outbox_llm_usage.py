@@ -42,7 +42,7 @@ pytestmark = [
     pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
 ]
 
-TEST_TENANT = os.getenv("TENANT", "syncly")
+TEST_TENANT = os.getenv("TENANT", "contoso")
 
 
 @pytest.fixture(autouse=True)

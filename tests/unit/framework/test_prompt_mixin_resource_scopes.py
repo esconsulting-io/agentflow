@@ -36,7 +36,7 @@ async def test_prepare_request_context_binds_resource_scopes_before_dynamic_bloc
 
     try:
         await _PromptHost()._prepare_request_context(
-            RuntimeContext(knowledge_bases=[], skills=["brand"], artifacts=[], eval_environment="core"),
+            RuntimeContext(knowledge_bases=[], skills=["brand"], artifacts=[], eval_environment="generic"),
             ExecutionContext(call_id="call_1"),
         )
     finally:
@@ -46,5 +46,5 @@ async def test_prepare_request_context_binds_resource_scopes_before_dynamic_bloc
         "knowledge_bases": [],
         "skills": ["brand"],
         "artifacts": [],
-        "eval_environment": "core",
+        "eval_environment": "generic",
     }

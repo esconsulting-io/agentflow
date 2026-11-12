@@ -172,13 +172,14 @@ async def test_available_wiki_renders_map() -> None:
 
 
 async def test_eval_environment_catalog_renders_environment_wiki_without_live_storage() -> None:
-    with eval_environment_prompt_catalog_scope("core"):
+    with eval_environment_prompt_catalog_scope("generic"):
         rendered = await available_wiki_prompt.render()
 
     root = ElementTree.fromstring(rendered)
     assert root.tag == "available_wiki"
     assert [directory.attrib for directory in root.findall("top_level_directories/directory")] == [
-        {"name": "projects", "pages": "2"}
+        {"name": "projects", "pages": "2"},
+        {"name": "security", "pages": "1"},
     ]
     assert list(root.find("root_pages")) == []
 

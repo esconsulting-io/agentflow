@@ -517,7 +517,7 @@ async def test_resolve_model_uses_request_scoped_effective_policy() -> None:
     service.get_model_policy = AsyncMock(side_effect=AssertionError("persisted policy should not be reloaded"))
 
     resolved = await service.resolve_model(
-        "xplor",
+        "fabrikam",
         "openai/gpt-5.4-mini",
         require_json_schema=True,
         effective_policy=effective_policy,
@@ -1565,15 +1565,15 @@ async def test_build_model_policy_accepts_openrouter_provider() -> None:
 
 def test_openrouter_litellm_params_are_env_driven(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OPENROUTER_API_BASE", "https://openrouter.example/v1")
-    monkeypatch.setenv("OR_SITE_URL", "https://syncly.example")
-    monkeypatch.setenv("OR_APP_NAME", "Syncly Test")
+    monkeypatch.setenv("OR_SITE_URL", "https://contoso.example")
+    monkeypatch.setenv("OR_APP_NAME", "Contoso Test")
 
     assert openrouter_litellm_params("sk-or-test") == {
         "api_key": "sk-or-test",
         "base_url": "https://openrouter.example/v1",
         "extra_headers": {
-            "HTTP-Referer": "https://syncly.example",
-            "X-OpenRouter-Title": "Syncly Test",
+            "HTTP-Referer": "https://contoso.example",
+            "X-OpenRouter-Title": "Contoso Test",
         },
     }
 

@@ -46,7 +46,7 @@ _JUDGE = EvaluationModelConfig(model_id="openai/gpt-5.4-mini", reasoning=Reasoni
 def _user_principal() -> AuthenticatedPrincipal:
     return authenticated_principal_fixture(
         user_id=canonical_test_user_id("auth0|eval-user"),
-        tenant_name="syncly",
+        tenant_name="contoso",
         name="Eval User",
     )
 
@@ -61,7 +61,7 @@ def _machine_principal() -> AuthenticatedPrincipal:
     return authenticated_principal_fixture(
         identity=identity,
         credential_identity=identity,
-        tenant_name="syncly",
+        tenant_name="contoso",
         principal_type="machine",
     )
 
@@ -411,22 +411,20 @@ def test_eval_environment_list_exposes_registered_names_and_reference_datetimes(
 
     assert response.status_code == 200
     payload = response.json()
-    assert payload["eval_environments"] == ["core", "demo", "misdirection"]
+    assert payload["eval_environments"] == ["demo", "generic"]
     assert [(entry["name"], entry["reference_datetime"]) for entry in payload["environments"]] == [
-        ("core", "2026-07-15T12:00:00Z"),
         ("demo", None),
-        ("misdirection", "2026-07-15T12:00:00Z"),
+        ("generic", "2026-07-15T12:00:00Z"),
     ]
-    core, demo, _ = payload["environments"]
+    demo, generic = payload["environments"]
     assert [(entry["name"], entry["reference_timezone"]) for entry in payload["environments"]] == [
-        ("core", "America/New_York"),
         ("demo", None),
-        ("misdirection", "America/New_York"),
+        ("generic", "America/New_York"),
     ]
-    assert "search_records" in core["mocked_tools"]
-    assert "search_tasks" in core["mocked_tools"]
-    assert "TasksAgent" in core["live_tools"]
-    assert "send_email" not in core["live_tools"]
+    assert "load_wiki" in generic["mocked_tools"]
+    assert "recall_memory" in generic["mocked_tools"]
+    assert "ResearchAgent" in generic["live_tools"]
+    assert "send_email" not in generic["live_tools"]
     assert demo["live_tools"] is None
 
 
@@ -526,7 +524,7 @@ def test_eval_question_set_list_paginates_shared_defaults_before_private_sets(mo
 
 @pytest.mark.parametrize(
     "question_set_id",
-    ["packaged:extension:syncly-agentflow:core_100", "packaged:extension:syncly-agentflow:cross_source"],
+    ["packaged:extension:contoso-agentflow:core_100", "packaged:extension:contoso-agentflow:cross_source"],
 )
 def test_eval_question_set_read_reports_retired_packaged_ids_as_not_found(monkeypatch, question_set_id) -> None:
     """Old runs still store these ids; reading one must answer 404 rather than fail packaged-set resolution."""

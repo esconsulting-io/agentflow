@@ -417,16 +417,16 @@ async def test_pooled_account_registers_reference_data_without_a_new_grant() -> 
         reset_reference_data_cache,
     )
 
-    pool = BudgetSubject(provider="xplor", subjectType="hq_pool", subjectId="hq-1")
-    account = BudgetSubject(provider="xplor", subjectType="account", subjectId="loc-a")
+    pool = BudgetSubject(provider="fabrikam", subjectType="hq_pool", subjectId="hq-1")
+    account = BudgetSubject(provider="fabrikam", subjectType="account", subjectId="loc-a")
     context = BudgetContext(
-        provider="xplor",
+        provider="fabrikam",
         primarySubject=pool,
         attributionSubject=account,
         reportingLineage=(
-            BudgetLineageRef(provider="xplor", subjectType="product", subjectId="prod-1"),
-            BudgetLineageRef(provider="xplor", subjectType="account", subjectId="hq-1"),
-            BudgetLineageRef(provider="xplor", subjectType="account", subjectId="loc-a"),
+            BudgetLineageRef(provider="fabrikam", subjectType="product", subjectId="prod-1"),
+            BudgetLineageRef(provider="fabrikam", subjectType="account", subjectId="hq-1"),
+            BudgetLineageRef(provider="fabrikam", subjectType="account", subjectId="loc-a"),
         ),
         enabledGuardrailKinds=(),
     )
@@ -486,14 +486,14 @@ async def test_reference_data_inserts_are_ordered_for_concurrent_admissions() ->
     )
 
     rows_a = (
-        ("key-c", "xplor", "account", "loc-b"),
-        ("key-a", "xplor", "hq_pool", "hq-1"),
-        ("key-b", "xplor", "account", "loc-a"),
+        ("key-c", "fabrikam", "account", "loc-b"),
+        ("key-a", "fabrikam", "hq_pool", "hq-1"),
+        ("key-b", "fabrikam", "account", "loc-a"),
     )
     rows_b = (
-        ("key-b", "xplor", "account", "loc-a"),
-        ("key-c", "xplor", "account", "loc-b"),
-        ("key-a", "xplor", "hq_pool", "hq-1"),
+        ("key-b", "fabrikam", "account", "loc-a"),
+        ("key-c", "fabrikam", "account", "loc-b"),
+        ("key-a", "fabrikam", "hq_pool", "hq-1"),
     )
 
     async def capture(rows: tuple[tuple[str, str, str, str], ...]) -> list[str]:

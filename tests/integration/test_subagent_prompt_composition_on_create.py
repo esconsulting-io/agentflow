@@ -30,7 +30,7 @@ from tests.utils.real_data_factory import RealTestDataFactory
 
 # Mirror the CI-running integration suites (see tests/integration/api/
 # test_customer_toolkit_endpoints.py): skip only when there is no database at
-# all. CI sets DATABASE_URL to the migrated ``syncly`` database and leaves
+# all. CI sets DATABASE_URL to the migrated ``contoso`` database and leaves
 # TENANT unset, so gating on TENANT silently skipped this suite and left the
 # atomic-composition-on-create behavior unverified.
 pytestmark = [
@@ -38,7 +38,7 @@ pytestmark = [
     pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
 ]
 
-TENANT = os.getenv("TENANT", "syncly")
+TENANT = os.getenv("TENANT", "contoso")
 TEST_USER_ID = RealTestDataFactory.create_unique_id("prompt-composition-user")
 _EMPTY_CREATE_RESOURCES = {
     "tool_ids": [],

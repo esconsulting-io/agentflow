@@ -1508,10 +1508,10 @@ def test_mcp_rejects_unimplemented_auth_types() -> None:
     # "oauth" with a valid payload now validates.
     validate_mcp_credential_payload(auth_type="oauth", payload=_oauth_payload())
 
-    # "syncly_auth_service" and other auth types still reject at the contract boundary.
+    # "contoso_auth_service" and other auth types still reject at the contract boundary.
     with pytest.raises(ValueError, match="Unsupported MCP auth type"):
         validate_mcp_credential_payload(
-            auth_type="syncly_auth_service",
+            auth_type="contoso_auth_service",
             payload={"headers": {"Authorization": "Bearer secret"}},
         )
 

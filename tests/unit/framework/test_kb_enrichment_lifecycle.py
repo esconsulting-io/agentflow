@@ -718,7 +718,7 @@ async def test_save_to_database_marks_kb_as_persisted_only_after_commit(monkeypa
     monkeypatch.setattr(knowledge_base_module, "get_database", AsyncMock(return_value=Database(committed_session)))
     monkeypatch.setattr(knowledge_base_module, "get_tenant_s3_bucket_name", lambda tenant: f"bucket-{tenant}")
 
-    owner = ScopeRef(provider="xplor", scope_type="account", scope_id="downtown")
+    owner = ScopeRef(provider="fabrikam", scope_type="account", scope_id="downtown")
     kb = KnowledgeBase(name="persisted", description="test", tenant="tenant-a", owner_scope=owner)
     await kb.save_to_database()
 
@@ -728,13 +728,13 @@ async def test_save_to_database_marks_kb_as_persisted_only_after_commit(monkeypa
     assert len(committed_session.added) == 1
     added = committed_session.added[0]
     assert (added.owner_provider, added.owner_scope_type, added.owner_scope_id) == (
-        "xplor",
+        "fabrikam",
         "account",
         "downtown",
     )
 
     existing = SimpleNamespace(
-        owner_provider="xplor",
+        owner_provider="fabrikam",
         owner_scope_type="account",
         owner_scope_id="airport",
     )

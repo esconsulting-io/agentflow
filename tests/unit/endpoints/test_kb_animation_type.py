@@ -18,7 +18,7 @@ from tests.fixtures.principals import authenticated_principal_fixture, canonical
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
-def _auth_user(tenant_name: str = "syncly") -> AuthenticatedPrincipal:
+def _auth_user(tenant_name: str = "contoso") -> AuthenticatedPrincipal:
     return authenticated_principal_fixture(
         user_id=canonical_test_user_id("auth0|test"),
         email="test@example.com",
@@ -39,7 +39,7 @@ class _FakeFileKB:
         self.overlap_percentage = 0.15
         self.animation_type = "none"
         self.updated_at = None
-        self._tenant = "syncly"
+        self._tenant = "contoso"
         self.saved = False
 
     async def save_to_database(self) -> None:

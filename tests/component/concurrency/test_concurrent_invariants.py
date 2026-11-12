@@ -313,7 +313,7 @@ class TestOutboxExactlyOnceDrain:
         )
         from framework.utils.async_tasks import drain_background_tasks
 
-        set_current_tenant(os.getenv("TENANT", "syncly"))
+        set_current_tenant(os.getenv("TENANT", "contoso"))
 
         # Drain any fire_and_forget tasks from prior tests so their inline-
         # apply can't race with our drainers. Then truncate to a clean slate

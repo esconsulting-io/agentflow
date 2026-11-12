@@ -353,18 +353,19 @@ async def test_usage_metrics_isolates_hqs_accounts_and_empty_chats(authed_client
     await _insert_agent(agent_id=agent, agent_name="Scoped metrics")
     now = datetime.now(timezone.utc)
     subjects = {
-        account: BudgetSubject(provider="xplor", subjectType="account", subjectId=account)
+        account: BudgetSubject(provider="fabrikam", subjectType="account", subjectId=account)
         for account in ("account-a1", "account-a2", "account-b1")
     }
     hqs = {
-        name: BudgetSubject(provider="xplor", subjectType="hq", subjectId=name) for name in ("hq-a", "hq-b", "hq-empty")
+        name: BudgetSubject(provider="fabrikam", subjectType="hq", subjectId=name)
+        for name in ("hq-a", "hq-b", "hq-empty")
     }
 
     def partition(hq, account):
         return canonical_scope_partition(
             TENANT,
             [
-                {"provider": "xplor", "scopeType": kind, "scopeId": value}
+                {"provider": "fabrikam", "scopeType": kind, "scopeId": value}
                 for kind, value in (("product", "product-1"), ("hq", hq), ("account", account))
             ],
         )
@@ -372,10 +373,10 @@ async def test_usage_metrics_isolates_hqs_accounts_and_empty_chats(authed_client
     contexts = {}
     for account, hq, requests in (("account-a1", "hq-a", 2), ("account-a2", "hq-a", 1), ("account-b1", "hq-b", 3)):
         context = BudgetContext(
-            provider="xplor",
+            provider="fabrikam",
             funderSubject=subjects[account],
             attributionSubject=subjects[account],
-            reportingLineage=(BudgetLineageRef(provider="xplor", subjectType="hq", subjectId=hq),),
+            reportingLineage=(BudgetLineageRef(provider="fabrikam", subjectType="hq", subjectId=hq),),
         )
         contexts[account] = context
         user = canonical_test_user_id(account)

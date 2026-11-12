@@ -354,7 +354,7 @@ async def test_member_turn_inherits_kb_selection_and_owner_authority():
 
     projection = KnowledgeBaseScopeProjection(
         authority=KnowledgeBaseScopeAuthority(
-            selected_path=(ScopeRef(provider="xplor", scope_type="account", scope_id="account-a"),),
+            selected_path=(ScopeRef(provider="fabrikam", scope_type="account", scope_id="account-a"),),
         ),
     )
     captured_contexts = []

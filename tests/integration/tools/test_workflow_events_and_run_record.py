@@ -113,12 +113,12 @@ _CATALOG = {
     "journeyEventCatalog": {
         "sources": [
             {
-                "id": "syncly",
+                "id": "contoso",
                 "label": "Data change",
                 "icon": "keyword-tag",
                 "events": [
                     {
-                        "source": "syncly",
+                        "source": "contoso",
                         "eventType": "field_changed",
                         "label": "Field value changed",
                         "description": "When a tracked field on a record changes, such as a deal's stage or amount",
@@ -143,7 +143,7 @@ _CATALOG = {
                         ],
                         "automationExample": {
                             "kind": "event",
-                            "event_id": "syncly.field_changed",
+                            "event_id": "contoso.field_changed",
                             "filters": [
                                 {"field": "object_type", "operator": "eq", "value": "opportunities"},
                                 {"field": "field", "operator": "eq", "value": "stageName"},
@@ -246,7 +246,7 @@ async def _search(**arguments: Any) -> dict[str, Any]:
 @pytest.mark.asyncio
 async def test_search_workflow_events_serves_automations_and_goal_waits_from_one_catalog(catalog_provider) -> None:
     automation = await _search(surface="automation")
-    assert automation["event_ids"] == ["syncly.field_changed", "mail.email_received"]
+    assert automation["event_ids"] == ["contoso.field_changed", "mail.email_received"]
     [field_changed, email] = automation["events"]
     assert [field["id"] for field in field_changed["filter_fields"]] == ["object_type", "field", "to"]
     assert field_changed["filter_fields"][0] == {
@@ -264,7 +264,7 @@ async def test_search_workflow_events_serves_automations_and_goal_waits_from_one
     assert "required field" in automation["filter_contract"]
 
     goal_wait = await _search(surface="goal_wait")
-    assert goal_wait["event_ids"] == ["syncly.field_changed", "mail.email_received", "mail.goal_only_ping"]
+    assert goal_wait["event_ids"] == ["contoso.field_changed", "mail.email_received", "mail.goal_only_ping"]
     goal_email = goal_wait["events"][1]
     assert [field["id"] for field in goal_email["filter_fields"]] == ["threadId", "direction"]
     # A default filter with template placeholders is never offered to the model.
@@ -286,32 +286,32 @@ async def test_automation_requires_a_ready_example_without_hiding_goal_waits(cat
     assert automation["event_ids"] == ["mail.email_received"]
     assert [event["event_id"] for event in automation["events"]] == ["mail.email_received"]
     goal_wait = await _search(surface="goal_wait")
-    assert goal_wait["event_ids"] == ["syncly.field_changed", "mail.email_received", "mail.goal_only_ping"]
+    assert goal_wait["event_ids"] == ["contoso.field_changed", "mail.email_received", "mail.goal_only_ping"]
 
 
 @pytest.mark.asyncio
 async def test_search_workflow_events_query_and_exact_event(catalog_provider) -> None:
     by_query = await _search(surface="automation", query="when a deal stage changes")
-    assert [event["event_id"] for event in by_query["events"]] == ["syncly.field_changed"]
+    assert [event["event_id"] for event in by_query["events"]] == ["contoso.field_changed"]
     # No match still lists every event on the surface.
     nothing = await _search(surface="automation", query="zebra")
     assert nothing["events"] == []
-    assert nothing["event_ids"] == ["syncly.field_changed", "mail.email_received"]
+    assert nothing["event_ids"] == ["contoso.field_changed", "mail.email_received"]
 
     exact = await _search(surface="goal_wait", event_id="mail.goal_only_ping")
     assert [event["event_id"] for event in exact["events"]] == ["mail.goal_only_ping"]
 
     unknown = _tool_error(await _search_events(surface="automation", event_id="mail.goal_only_ping"))
     assert unknown["error_type"] == "WORKFLOW_EVENT_NOT_FOUND"
-    assert "syncly.field_changed, mail.email_received" in unknown["error_message"]
+    assert "contoso.field_changed, mail.email_received" in unknown["error_message"]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("fault", "message"),
     [
-        ("type_name", "syncly.field_changed.object_type"),
-        ("type_shape", "syncly.field_changed.object_type"),
+        ("type_name", "contoso.field_changed.object_type"),
+        ("type_shape", "contoso.field_changed.object_type"),
         ("surfaces_shape", "event.supportedSurfaces"),
     ],
 )
@@ -331,7 +331,7 @@ async def test_a_malformed_catalog_fails_loudly(catalog_provider, fault, message
     # for a malformed cached response to expire.
     catalog_provider.response = json.loads(json.dumps(_CATALOG))
     recovered = await _search(surface="automation")
-    assert recovered["event_ids"] == ["syncly.field_changed", "mail.email_received"]
+    assert recovered["event_ids"] == ["contoso.field_changed", "mail.email_received"]
     assert len(catalog_provider.reads) == 2
 
 

@@ -222,7 +222,7 @@ async def test_kb_config_checks_duplicate_names_only_within_the_owner_scope(
 ) -> None:
     from framework.plugins.contracts import ScopeRef
 
-    account = ScopeRef(provider="xplor", scope_type="account", scope_id="account-1")
+    account = ScopeRef(provider="fabrikam", scope_type="account", scope_id="account-1")
     lookup = AsyncMock(return_value=None)
     monkeypatch.setattr(
         "app.endpoints.knowledge_bases.helpers.load_knowledge_base_by_name",

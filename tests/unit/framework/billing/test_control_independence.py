@@ -29,6 +29,6 @@ def test_missing_control_url_preserves_paid_execution_requirements(monkeypatch):
     monkeypatch.setattr(settings, "AGENTFLOW_CONTROL_DATABASE_URL", "")
     monkeypatch.setattr(settings, "local_development_features_enabled", lambda: False)
     with pytest.raises(LLMUsageAccountingError):
-        require_provider_execution_accounting(enabled=False, tenant_id="syncly")
+        require_provider_execution_accounting(enabled=False, tenant_id="contoso")
     with pytest.raises(LLMUsageAccountingError):
         require_provider_execution_accounting(enabled=True, tenant_id=None)

@@ -65,7 +65,7 @@ async def test_mode_save_refresh_and_chat_preserve_each_funders_money(monkeypatc
                 return SimpleNamespace(async_session_factory=sessions)
 
             service = ScopedConfigOverrideService(get_database)
-            owner = ScopeRef(provider="xplor", scope_type="account", scope_id=uuid.uuid4().hex)
+            owner = ScopeRef(provider="fabrikam", scope_type="account", scope_id=uuid.uuid4().hex)
             account = BudgetSubject(provider=owner.provider, subject_type=owner.scope_type, subject_id=owner.scope_id)
             pool = BudgetSubject(provider=owner.provider, subject_type="pool", subject_id=uuid.uuid4().hex)
             path = ScopePath(segments=(ScopeOption(ref=owner, display_name="Account"),))

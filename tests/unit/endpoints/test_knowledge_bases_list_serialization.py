@@ -53,7 +53,7 @@ def test_catalog_row_exposes_tenant_wide_availability_and_standard_fields():
             document_count=1,
             file_count=1,
             available=False,
-            owner_provider="xplor",
+            owner_provider="fabrikam",
             owner_scope_type="hq",
             owner_scope_id="hq-1",
         ),
@@ -62,7 +62,7 @@ def test_catalog_row_exposes_tenant_wide_availability_and_standard_fields():
 
     assert summary.available is False
     assert summary.embedding_model == "openai/text-embedding-3-large"
-    assert summary.owner_scope == ScopeRef(provider="xplor", scope_type="hq", scope_id="hq-1")
+    assert summary.owner_scope == ScopeRef(provider="fabrikam", scope_type="hq", scope_id="hq-1")
     assert summary.scope_relation == "unknown"
     assert summary.editable is False
     assert summary.source == "custom"
@@ -85,10 +85,10 @@ def test_ownerless_legacy_catalog_row_is_editable_when_caller_can_write():
 
 
 def test_catalog_row_exposes_local_and_inherited_management_relations():
-    product = ScopeRef(provider="xplor", scope_type="product", scope_id="product-1")
-    account = ScopeRef(provider="xplor", scope_type="account", scope_id="account-1")
+    product = ScopeRef(provider="fabrikam", scope_type="product", scope_id="product-1")
+    account = ScopeRef(provider="fabrikam", scope_type="account", scope_id="account-1")
     authority = KnowledgeBaseScopeAuthority(selected_path=(product, account))
-    base_row = _row(owner_provider="xplor", owner_scope_type="product", owner_scope_id="product-1")
+    base_row = _row(owner_provider="fabrikam", owner_scope_type="product", owner_scope_id="product-1")
 
     inherited = _summary(base_row, scope_authority=authority)
     local = _summary(
@@ -102,11 +102,11 @@ def test_catalog_row_exposes_local_and_inherited_management_relations():
 
 
 def test_catalog_row_is_not_editable_without_write_authority():
-    account = ScopeRef(provider="xplor", scope_type="account", scope_id="account-1")
+    account = ScopeRef(provider="fabrikam", scope_type="account", scope_id="account-1")
     authority = KnowledgeBaseScopeAuthority(selected_path=(account,))
     row = _row(
         created_by_user_id="another-user",
-        owner_provider="xplor",
+        owner_provider="fabrikam",
         owner_scope_type="account",
         owner_scope_id="account-1",
     )

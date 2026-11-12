@@ -15,7 +15,7 @@ from app.endpoints.principal_guards import (
     MACHINE_EVAL_CHAT_SCOPE,
     require_scoped_machine_principal,
 )
-from app.endpoints.shared import BaseAgentRequest, get_agent_registry
+from app.endpoints.shared import BaseAgentRequest, get_agent_registry, validate_eval_environment_header
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, security
 from app.middleware.tracing_middleware import REQUEST_RECEIVED_AT_SCOPE_KEY
 from app.schemas.internal_evals import EvalGoalTurnRequest, EvalGoalTurnResponse
@@ -24,9 +24,7 @@ from framework.batch.job_store import get_status, parse_metadata_dict
 from framework.batch.processor import process_goal_continuation_follow_up_job, process_goal_timer_job
 from framework.database.base import EXPERIMENT_ORIGIN_TYPE
 from framework.evals.actor import eval_guardrails_enabled_from_header, principal_for_eval_environment
-from framework.evals.builtin_environments import register_builtin_eval_environments
 from framework.evals.context import eval_environment_scope
-from framework.extensions.eval_environments import eval_environment_registry
 from framework.services.conversation_service import ConversationService
 from framework.services.goal_continuation_jobs import goal_continuation_follow_up_job_id
 from framework.services.goal_continuation_runner import (
@@ -47,15 +45,6 @@ class EvalConversationRunContextResponse(BaseModel):
     conversation_id: str
     status: str
     guardrails: dict[str, Any] | None = None
-
-
-def _validate_eval_environment_header(eval_environment: str | None) -> str | None:
-    if eval_environment is None:
-        return None
-    register_builtin_eval_environments()
-    if eval_environment_registry.get(eval_environment) is None:
-        raise HTTPException(status_code=422, detail=f"Unknown eval environment {eval_environment!r}.")
-    return eval_environment
 
 
 @internal_router.get("/runs/{run_id}", response_model=EvalConversationRunContextResponse)
@@ -117,7 +106,7 @@ async def chat_with_agent_internal(
         required_scope=MACHINE_EVAL_CHAT_SCOPE,
         detail="Internal eval chat endpoint requires a machine principal.",
     )
-    eval_environment = _validate_eval_environment_header(eval_environment)
+    eval_environment = validate_eval_environment_header(eval_environment)
     return await _chat_with_agent_impl(
         request=request,
         id=agent_id,
@@ -147,7 +136,7 @@ async def run_goal_turn_internal(
         required_scope=MACHINE_EVAL_CHAT_SCOPE,
         detail="Internal eval goal turn endpoint requires a machine principal.",
     )
-    eval_environment = _validate_eval_environment_header(eval_environment)
+    eval_environment = validate_eval_environment_header(eval_environment)
     if eval_environment is None:
         raise HTTPException(status_code=400, detail="Internal eval goal turns require an eval environment.")
 

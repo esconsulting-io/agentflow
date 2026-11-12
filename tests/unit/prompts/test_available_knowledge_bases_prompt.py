@@ -106,7 +106,7 @@ async def test_eval_environment_catalog_renders_environment_kbs_without_live_dat
     set_tools(["retrieval", "read_kb_document"])
     set_knowledge_bases(["kb-product-001"])
 
-    with eval_environment_prompt_catalog_scope("core"):
+    with eval_environment_prompt_catalog_scope("generic"):
         rendered = await render()
 
     assert "<id>kb-product-001</id>" in rendered
@@ -129,7 +129,7 @@ async def test_prompt_catalog_omits_kb_guidance_for_no_assigned_kbs(_clean_conte
     set_tools(["retrieval", "read_kb_document"])
     set_knowledge_bases([])
 
-    with eval_environment_prompt_catalog_scope("core"), pytest.raises(PromptBlockEmpty):
+    with eval_environment_prompt_catalog_scope("generic"), pytest.raises(PromptBlockEmpty):
         await render()
 
     with pytest.raises(PromptBlockEmpty):
@@ -140,7 +140,7 @@ async def test_prompt_catalog_omits_kb_guidance_for_no_assigned_kbs(_clean_conte
 async def test_prompt_catalog_omits_all_kbs_for_signed_empty_projection(_clean_context) -> None:
     principal = authenticated_principal_fixture(
         user_id=canonical_test_user_id("auth0|admin"),
-        tenant_name="syncly",
+        tenant_name="contoso",
         runtime_provider="external",
         runtime_scope_path=[{"provider": "external", "scopeType": "account", "scopeId": "account-1"}],
         runtime_effective_config={},
@@ -154,12 +154,12 @@ async def test_prompt_catalog_omits_all_kbs_for_signed_empty_projection(_clean_c
     )
     set_full_context_fixture(
         bearer_token=None,
-        tenant_id="syncly",
+        tenant_id="contoso",
         user_id=principal.user_id,
         is_tenant_admin=True,
         agent_id="agent-with-kbs",
         auth_principal=principal,
     )
 
-    with eval_environment_prompt_catalog_scope("core"), pytest.raises(PromptBlockEmpty):
+    with eval_environment_prompt_catalog_scope("generic"), pytest.raises(PromptBlockEmpty):
         await render()

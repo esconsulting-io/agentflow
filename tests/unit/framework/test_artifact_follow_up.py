@@ -32,7 +32,7 @@ pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
 def _kb_scope() -> KnowledgeBaseScopeProjection:
     return KnowledgeBaseScopeProjection(
         authority=KnowledgeBaseScopeAuthority(
-            selected_path=(ScopeRef(provider="xplor", scope_type="account", scope_id="account-a"),)
+            selected_path=(ScopeRef(provider="fabrikam", scope_type="account", scope_id="account-a"),)
         )
     )
 

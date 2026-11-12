@@ -99,7 +99,7 @@ async def test_agent_kb_registry_projects_immutable_owner_scope():
             _row(
                 "owned-kb",
                 "Owned KB",
-                owner_provider="xplor",
+                owner_provider="fabrikam",
                 owner_scope_type="account",
                 owner_scope_id="account-1",
             )
@@ -110,7 +110,7 @@ async def test_agent_kb_registry_projects_immutable_owner_scope():
 
     assert result[0].owner_scope is not None
     assert result[0].owner_scope.model_dump() == {
-        "provider": "xplor",
+        "provider": "fabrikam",
         "scope_type": "account",
         "scope_id": "account-1",
     }
@@ -124,14 +124,14 @@ async def test_name_lookup_fails_closed_when_name_is_ambiguous_across_scopes():
             _row(
                 "downtown-kb",
                 "Parking Policy",
-                owner_provider="xplor",
+                owner_provider="fabrikam",
                 owner_scope_type="account",
                 owner_scope_id="downtown",
             ),
             _row(
                 "airport-kb",
                 "Parking Policy",
-                owner_provider="xplor",
+                owner_provider="fabrikam",
                 owner_scope_type="account",
                 owner_scope_id="airport",
             ),
@@ -150,7 +150,7 @@ async def test_name_lookup_prefers_ownerless_legacy_row_over_scoped_duplicate():
             _row(
                 "downtown-kb",
                 "Parking Policy",
-                owner_provider="xplor",
+                owner_provider="fabrikam",
                 owner_scope_type="account",
                 owner_scope_id="downtown",
             ),
@@ -171,7 +171,7 @@ async def test_name_lookup_does_not_return_a_sole_scoped_row_without_scope_conte
             _row(
                 "downtown-kb",
                 "Parking Policy",
-                owner_provider="xplor",
+                owner_provider="fabrikam",
                 owner_scope_type="account",
                 owner_scope_id="downtown",
             )
@@ -189,14 +189,14 @@ async def test_exact_id_lookup_wins_over_a_uuid_shaped_name_collision():
             _row(
                 "airport-kb",
                 target_id,
-                owner_provider="xplor",
+                owner_provider="fabrikam",
                 owner_scope_type="account",
                 owner_scope_id="airport",
             ),
             _row(
                 target_id,
                 "Parking Policy",
-                owner_provider="xplor",
+                owner_provider="fabrikam",
                 owner_scope_type="account",
                 owner_scope_id="downtown",
             ),

@@ -177,12 +177,12 @@ async def test_admin_can_act_on_other_users_operations(monkeypatch: pytest.Monke
 
 async def test_scoped_admin_cannot_read_sibling_creation_operation(monkeypatch: pytest.MonkeyPatch) -> None:
     admin = _principal("auth0|admin", admin=True)
-    selected = (ScopeRef(provider="xplor", scope_type="hq", scope_id="hq-1"),)
+    selected = (ScopeRef(provider="fabrikam", scope_type="hq", scope_id="hq-1"),)
     monkeypatch.setattr(ops, "knowledge_base_owner_scope_path", AsyncMock(return_value=selected))
     monkeypatch.setattr(
         ops,
         "get_operation_binding_targets",
-        AsyncMock(return_value={"operation-2": {"provider": "xplor", "scope_type": "hq", "scope_id": "hq-2"}}),
+        AsyncMock(return_value={"operation-2": {"provider": "fabrikam", "scope_type": "hq", "scope_id": "hq-2"}}),
     )
     get_mock = AsyncMock()
     monkeypatch.setattr(ops, "get_operation", get_mock)
@@ -200,7 +200,7 @@ async def test_unscoped_admin_cannot_read_scoped_creation_operation(monkeypatch:
     monkeypatch.setattr(
         ops,
         "get_operation_binding_targets",
-        AsyncMock(return_value={"operation-2": {"provider": "xplor", "scope_type": "hq", "scope_id": "hq-2"}}),
+        AsyncMock(return_value={"operation-2": {"provider": "fabrikam", "scope_type": "hq", "scope_id": "hq-2"}}),
     )
     get_mock = AsyncMock()
     monkeypatch.setattr(ops, "get_operation", get_mock)
@@ -214,7 +214,7 @@ async def test_unscoped_admin_cannot_read_scoped_creation_operation(monkeypatch:
 
 async def test_scoped_admin_operation_list_keeps_only_selected_leaf(monkeypatch: pytest.MonkeyPatch) -> None:
     admin = _principal("auth0|admin", admin=True)
-    selected = (ScopeRef(provider="xplor", scope_type="hq", scope_id="hq-1"),)
+    selected = (ScopeRef(provider="fabrikam", scope_type="hq", scope_id="hq-1"),)
     monkeypatch.setattr(ops, "knowledge_base_owner_scope_path", AsyncMock(return_value=selected))
     monkeypatch.setattr(
         ops,
@@ -230,7 +230,7 @@ async def test_scoped_admin_operation_list_keeps_only_selected_leaf(monkeypatch:
         cursor=None,
         limit=50,
         created_by_user_id=None,
-        owner_scope=("xplor", "hq", "hq-1"),
+        owner_scope=("fabrikam", "hq", "hq-1"),
         enforce_owner_scope=True,
     )
 
@@ -239,8 +239,8 @@ async def test_runtime_operation_list_uses_signed_owner_leaf(monkeypatch: pytest
     member = _principal("auth0|member").model_copy(
         update={
             "token_use": "runtime_session",
-            "runtime_provider": "xplor",
-            "runtime_scope_path": ({"provider": "xplor", "scopeType": "account", "scopeId": "account-1"},),
+            "runtime_provider": "fabrikam",
+            "runtime_scope_path": ({"provider": "fabrikam", "scopeType": "account", "scopeId": "account-1"},),
         }
     )
     list_mock = AsyncMock(return_value=([], None))
@@ -259,7 +259,7 @@ async def test_runtime_operation_list_uses_signed_owner_leaf(monkeypatch: pytest
         cursor=None,
         limit=50,
         created_by_user_id=member.user_id,
-        owner_scope=("xplor", "account", "account-1"),
+        owner_scope=("fabrikam", "account", "account-1"),
         enforce_owner_scope=True,
     )
 

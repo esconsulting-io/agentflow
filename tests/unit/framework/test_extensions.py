@@ -418,9 +418,9 @@ def test_extension_scheduled_jobs_require_async_handlers() -> None:
 @pytest.mark.parametrize(
     ("kwargs", "message"),
     (
-        ({"id": "Syncly", "version": "1.0.0", "register": lambda: None}, "lowercase kebab-case"),
-        ({"id": "syncly", "version": "latest", "register": lambda: None}, "semantic version"),
-        ({"id": "syncly", "version": "1.0.0"}, "register, content_root, migrations"),
+        ({"id": "Contoso", "version": "1.0.0", "register": lambda: None}, "lowercase kebab-case"),
+        ({"id": "contoso", "version": "latest", "register": lambda: None}, "semantic version"),
+        ({"id": "contoso", "version": "1.0.0"}, "register, content_root, migrations"),
         (
             {"id": "test", "version": "1.0.0", "register": lambda: None, "tenant_chat_settings": "false"},
             "must be a boolean",
@@ -939,9 +939,9 @@ def _priced_extension_spec(
 
 def _pricing_source(*, effective_at: datetime | None = None) -> ExtensionModelPricingSource:
     return ExtensionModelPricingSource(
-        source_artifact="xplor/model_policy.py@pricing-2026-08-01",
+        source_artifact="fabrikam/model_policy.py@pricing-2026-08-01",
         effective_at=effective_at or datetime(2026, 8, 1, tzinfo=UTC),
-        source_version="xplor-bedrock-2026-08-01",
+        source_version="fabrikam-bedrock-2026-08-01",
     )
 
 
@@ -965,9 +965,9 @@ def test_extension_model_pricing_is_default_deny() -> None:
     assert provenance is not None
     assert provenance.policy_id == "customer-bedrock"
     assert provenance.model_id == priced_model_id
-    assert provenance.source_artifact == "xplor/model_policy.py@pricing-2026-08-01"
+    assert provenance.source_artifact == "fabrikam/model_policy.py@pricing-2026-08-01"
     assert provenance.effective_at == datetime(2026, 8, 1, tzinfo=UTC)
-    assert provenance.source_version == "xplor-bedrock-2026-08-01"
+    assert provenance.source_version == "fabrikam-bedrock-2026-08-01"
     assert len(provenance.content_digest) == 64
 
 
@@ -1065,7 +1065,7 @@ def test_extension_model_pricing_rejects_conflicting_provenance_for_one_policy()
             platform_model_replacements={},
             production_model_pricing={
                 model_id: ExtensionModelPricingSource(
-                    source_artifact="xplor/model_policy.py@other-release",
+                    source_artifact="fabrikam/model_policy.py@other-release",
                     effective_at=datetime(2026, 8, 1, tzinfo=UTC),
                     source_version="other-release",
                 )

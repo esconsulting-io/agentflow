@@ -62,7 +62,7 @@ async def test_calculator_sqrt_does_not_require_dummy_operand() -> None:
 @pytest.mark.parametrize(
     "arguments",
     [
-        # Exact arguments GPT-5.4-mini sent on tenant syncly eval runs (2026-09-27).
+        # Exact arguments GPT-5.4-mini sent on tenant contoso eval runs (2026-09-27).
         {"number1": 0, "number2": None, "operator": "*"},
         {"number1": 1, "operator": "/"},
         {"number1": 9, "number2": 2, "operator": "sqrt"},
@@ -154,7 +154,7 @@ class _WeatherClient:
 @pytest.mark.parametrize(
     ("arguments", "error_type"),
     [
-        # Exact arguments GPT-5.4-mini sent on tenant syncly eval runs (2026-09-27) before giving up.
+        # Exact arguments GPT-5.4-mini sent on tenant contoso eval runs (2026-09-27) before giving up.
         ({"action": "read", "path": "projects/launch.md", "limit": 20, "query": "/", "cursor": "/"}, "value_error"),
         ({"action": "read", "cursor": "next-page"}, "value_error"),
         ({"action": "search"}, "value_error"),

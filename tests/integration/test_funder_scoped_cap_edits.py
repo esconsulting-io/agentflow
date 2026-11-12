@@ -60,8 +60,8 @@ async def test_scoped_create_raise_and_remove_cap_preserve_an_existing_reservati
                     Decimal(document["cap"]) if "cap" in document else None,
                 )
 
-            register_scoped_budget_definition_validator("xplor", lambda **_kwargs: None)
-            register_scoped_budget_funding_resolver("xplor", resolve)
+            register_scoped_budget_definition_validator("fabrikam", lambda **_kwargs: None)
+            register_scoped_budget_funding_resolver("fabrikam", resolve)
 
             # Runtime-session revocation is tested separately; finance is real here.
             async def revoke(*args, **kwargs):
@@ -78,7 +78,7 @@ async def test_scoped_create_raise_and_remove_cap_preserve_an_existing_reservati
 
             service = ScopedConfigOverrideService(get_database)
             target = {
-                "provider": "xplor",
+                "provider": "fabrikam",
                 "scope_type": "account",
                 "scope_id": context.funder_subject.subject_id,
                 "user_id": "qa",

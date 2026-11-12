@@ -22,7 +22,7 @@ def _principal(*, token_use: str | None = None, scope_path: tuple[dict, ...] = (
         ),
         tenant_name="tenant-a",
         token_use=token_use,
-        runtime_provider="xplor" if scope_path else None,
+        runtime_provider="fabrikam" if scope_path else None,
         runtime_scope_path=scope_path,
         account_id="downtown",
     )
@@ -34,8 +34,8 @@ def _request() -> Request:
 
 async def test_verified_admin_selection_uses_the_same_canonical_partition_as_runtime_sessions(monkeypatch):
     path = (
-        {"provider": "xplor", "scopeType": "product", "scopeId": "product-a"},
-        {"provider": "xplor", "scopeType": "account", "scopeId": "downtown"},
+        {"provider": "fabrikam", "scopeType": "product", "scopeId": "product-a"},
+        {"provider": "fabrikam", "scopeType": "account", "scopeId": "downtown"},
     )
     resolved = _principal(scope_path=path)
     monkeypatch.setattr(personal_scope, "get_scoped_personal_principal", AsyncMock(return_value=resolved))
@@ -49,7 +49,7 @@ async def test_verified_admin_selection_uses_the_same_canonical_partition_as_run
 
 async def test_admin_selection_stays_on_legacy_partition_while_activation_is_off(monkeypatch):
     current = _principal()
-    resolved = _principal(scope_path=({"provider": "xplor", "scopeType": "account", "scopeId": "downtown"},))
+    resolved = _principal(scope_path=({"provider": "fabrikam", "scopeType": "account", "scopeId": "downtown"},))
     resolve_principal = AsyncMock(return_value=resolved)
     monkeypatch.setattr(personal_scope, "get_scoped_personal_principal", resolve_principal)
     monkeypatch.setattr(personal_scope.settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", False)

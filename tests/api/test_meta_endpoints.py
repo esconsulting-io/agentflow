@@ -106,7 +106,7 @@ def client_with_stub_registry(monkeypatch):
     # reset the tenant registry to None (tests/api/ has no autouse
     # fixture that does this — tests/unit/conftest.py does).
     set_agent_registry(_StubRegistry())
-    set_current_tenant("syncly")
+    set_current_tenant("contoso")
     monkeypatch.setattr("app.endpoints.meta.get_tenant_llm_service", lambda: _StubTenantLLMService())
     from framework.llm.provider_model_access import ProviderModelAccess
 
@@ -118,7 +118,7 @@ def client_with_stub_registry(monkeypatch):
     app.dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
         user_id=canonical_test_user_id("auth0|test"),
         email="test@example.com",
-        tenant_name="syncly",
+        tenant_name="contoso",
     )
     try:
         yield AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
@@ -305,7 +305,7 @@ async def test_bedrock_probe_timeout_returns_retryable_error_then_recovers(
 
 
 @pytest.mark.asyncio
-async def test_xplor_extension_candidates_intersect_exact_bedrock_inventory(
+async def test_fabrikam_extension_candidates_intersect_exact_bedrock_inventory(
     client_with_stub_registry,
     monkeypatch,
 ):
@@ -320,7 +320,7 @@ async def test_xplor_extension_candidates_intersect_exact_bedrock_inventory(
     snapshot = extension_contribution_registry.snapshot()
     try:
         register_extension_platform_model_policy(
-            "xplor-static-catalog-test",
+            "fabrikam-static-catalog-test",
             model_specs={
                 model_id: ModelSpec(
                     name=model_id.rsplit("/", 1)[-1],
@@ -546,7 +546,7 @@ async def test_models_applies_runtime_scoped_availability(client_with_stub_regis
     app.dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
         user_id=canonical_test_user_id("runtime|scoped-user"),
         email="scoped-user@example.com",
-        tenant_name="syncly",
+        tenant_name="contoso",
         runtime_provider="teams",
         runtime_scope_path=[
             {"provider": "teams", "scopeType": "team", "scopeId": "engineering"},

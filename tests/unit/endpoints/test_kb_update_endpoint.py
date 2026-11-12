@@ -17,7 +17,7 @@ from tests.fixtures.principals import authenticated_principal_fixture, canonical
 KB_ID = UUID("00000000-0000-4000-8000-0000000000b1")
 
 
-def _auth_user(tenant_name: str = "syncly") -> AuthenticatedPrincipal:
+def _auth_user(tenant_name: str = "contoso") -> AuthenticatedPrincipal:
     return authenticated_principal_fixture(
         user_id=canonical_test_user_id("auth0|test"), email="test@example.com", tenant_name=tenant_name
     )
@@ -34,7 +34,7 @@ class _FakeUpdateKB:
         self.chunk_size: int | None = 1000
         self.overlap_percentage = 0.15
         self.updated_at = None
-        self._tenant = "syncly"
+        self._tenant = "contoso"
         self.saved = False
         self.saved_description: str | None = None
         self.reranker_model = None
@@ -59,7 +59,7 @@ async def test_reranker_enable_omission_disable_persist_without_rebuilding(monke
     )
     assert enabled["reranker_model"] == "cohere/rerank-v4.0-fast"
     assert enabled["requires_reindex"] is False
-    resolve.assert_awaited_once_with("syncly", "cohere/rerank-v4.0-fast", principal=principal, allow_fallback=False)
+    resolve.assert_awaited_once_with("contoso", "cohere/rerank-v4.0-fast", principal=principal, allow_fallback=False)
     omitted = await _run_update(
         monkeypatch, kb, UpdateKnowledgeBaseRequest(description="New description"), current_user=principal
     )
@@ -384,7 +384,7 @@ async def test_unavailable_explicit_image_model_preserves_existing_configuration
     assert kb.description == "Test knowledge base"
     assert kb.saved is False
     resolve.assert_awaited_once_with(
-        "syncly",
+        "contoso",
         "anthropic/claude-sonnet-4-6",
         principal=principal,
         allow_fallback=False,

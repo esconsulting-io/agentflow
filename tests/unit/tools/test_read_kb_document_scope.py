@@ -24,7 +24,7 @@ def reset_tool_context():
 async def test_an_empty_run_scope_disables_kb_documents():
     set_full_context_fixture(
         bearer_token=None,
-        tenant_id="syncly",
+        tenant_id="contoso",
         user_id=canonical_test_user_id("auth0|reader"),
         agent_id="agent-with-kbs",
     )
@@ -46,7 +46,7 @@ async def test_read_kb_document_denies_empty_signed_projection_before_database_l
     user_id = canonical_test_user_id("auth0|reader")
     principal = authenticated_principal_fixture(
         user_id=user_id,
-        tenant_name="syncly",
+        tenant_name="contoso",
         runtime_provider="external",
         runtime_scope_path=({"provider": "external", "scopeType": "account", "scopeId": "account-1"},),
         runtime_context={
@@ -60,7 +60,7 @@ async def test_read_kb_document_denies_empty_signed_projection_before_database_l
     )
     set_full_context_fixture(
         bearer_token=None,
-        tenant_id="syncly",
+        tenant_id="contoso",
         user_id=user_id,
         agent_id="agent-with-kbs",
         auth_principal=principal,
@@ -84,7 +84,7 @@ async def test_read_kb_document_denies_name_scoped_kb_before_document_lookup(mon
     user_id = canonical_test_user_id("auth0|reader")
     principal = authenticated_principal_fixture(
         user_id=user_id,
-        tenant_name="syncly",
+        tenant_name="contoso",
         runtime_provider="external",
         runtime_scope_path=({"provider": "external", "scopeType": "account", "scopeId": "account-1"},),
         runtime_context={
@@ -106,7 +106,7 @@ async def test_read_kb_document_denies_name_scoped_kb_before_document_lookup(mon
         },
     )
     set_full_context_fixture(
-        bearer_token=None, tenant_id="syncly", user_id=user_id, agent_id="agent-with-kbs", auth_principal=principal
+        bearer_token=None, tenant_id="contoso", user_id=user_id, agent_id="agent-with-kbs", auth_principal=principal
     )
     monkeypatch.setattr(
         kb_document_reader,
@@ -146,12 +146,12 @@ async def test_read_kb_document_denies_sibling_owner_even_when_signed_binding_co
     user_id = canonical_test_user_id("auth0|reader")
     principal = authenticated_principal_fixture(
         user_id=user_id,
-        tenant_name="syncly",
-        runtime_provider="xplor",
-        runtime_scope_path=({"provider": "xplor", "scopeType": "account", "scopeId": "account-1"},),
+        tenant_name="contoso",
+        runtime_provider="fabrikam",
+        runtime_scope_path=({"provider": "fabrikam", "scopeType": "account", "scopeId": "account-1"},),
         runtime_context={
             "effectiveConfigDetail": {
-                "provider": "xplor",
+                "provider": "fabrikam",
                 "effectiveResourceBindings": [{"resourceType": "knowledge_base", "resourceId": kb_id}],
                 "governedResourceTypes": ["knowledge_base"],
                 "resourceDecisions": [],
@@ -160,7 +160,7 @@ async def test_read_kb_document_denies_sibling_owner_even_when_signed_binding_co
     )
     set_full_context_fixture(
         bearer_token=None,
-        tenant_id="syncly",
+        tenant_id="contoso",
         user_id=user_id,
         agent_id="agent-with-kbs",
         auth_principal=principal,
@@ -177,7 +177,7 @@ async def test_read_kb_document_denies_sibling_owner_even_when_signed_binding_co
                 SimpleNamespace(
                     id=kb_id,
                     owner_scope=SimpleNamespace(
-                        provider="xplor",
+                        provider="fabrikam",
                         scope_type="account",
                         scope_id="account-2",
                     ),
@@ -202,7 +202,7 @@ async def test_read_kb_document_denies_scoped_owner_when_runtime_scope_is_omitte
     kb_id = "44444444-4444-4444-8444-444444444444"
     set_full_context_fixture(
         bearer_token=None,
-        tenant_id="syncly",
+        tenant_id="contoso",
         user_id=canonical_test_user_id("auth0|admin"),
         is_tenant_admin=True,
         agent_id="agent-with-kbs",
@@ -218,7 +218,7 @@ async def test_read_kb_document_denies_scoped_owner_when_runtime_scope_is_omitte
                 SimpleNamespace(
                     id=kb_id,
                     owner_scope=SimpleNamespace(
-                        provider="xplor",
+                        provider="fabrikam",
                         scope_type="account",
                         scope_id="downtown",
                     ),
@@ -248,7 +248,7 @@ async def test_read_kb_document_surfaces_source_integrity_failure(monkeypatch: p
     document_id = "document-source-object"
     set_full_context_fixture(
         bearer_token=None,
-        tenant_id="syncly",
+        tenant_id="contoso",
         user_id=canonical_test_user_id("auth0|reader"),
         agent_id="agent-with-kbs",
     )
@@ -285,7 +285,7 @@ async def test_read_kb_document_denies_managed_file_before_storage_read(monkeypa
     document_id = "doc-blocked"
     set_full_context_fixture(
         bearer_token=None,
-        tenant_id="syncly",
+        tenant_id="contoso",
         user_id=canonical_test_user_id("auth0|reader"),
         agent_id="agent-with-kbs",
     )

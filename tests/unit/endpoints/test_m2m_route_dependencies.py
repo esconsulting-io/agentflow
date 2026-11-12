@@ -67,7 +67,7 @@ async def test_direct_subagent_rejects_machine_without_agent_chat_scope() -> Non
     )
     machine_without_chat_scope = authenticated_principal_fixture(
         user_id="service-client",
-        tenant_name="syncly",
+        tenant_name="contoso",
         principal_type="machine",
         token_scopes=["agentflow:conversations"],
     )

@@ -392,11 +392,11 @@ def test_build_healthcheck_url_allows_database_override(monkeypatch):
     monkeypatch.setenv("AURORA_ENDPOINT", "db.example.com")
     monkeypatch.setenv("AURORA_USERNAME", "admin")
     monkeypatch.setenv("AURORA_PASSWORD", "plain")
-    monkeypatch.setenv("DB_HEALTHCHECK_DATABASE", "syncly")
+    monkeypatch.setenv("DB_HEALTHCHECK_DATABASE", "contoso")
 
     parsed = make_url(_build_healthcheck_database_url())
 
-    assert parsed.database == "syncly"
+    assert parsed.database == "contoso"
 
 
 def test_parse_healthcheck_database_config_uses_single_connection_pool(monkeypatch):

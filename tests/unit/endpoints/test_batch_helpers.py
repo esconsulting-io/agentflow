@@ -76,8 +76,8 @@ async def test_idempotent_insert_race_rejects_different_runtime_scope(monkeypatc
             "budget_context": current_context.model_dump(mode="json", by_alias=True),
             "model_policy_overlay": None,
             "runtime_scope_snapshot": {
-                "runtime_provider": "xplor",
-                "runtime_scope_path": [{"provider": "xplor", "scopeType": "account", "scopeId": "account-a"}],
+                "runtime_provider": "fabrikam",
+                "runtime_scope_path": [{"provider": "fabrikam", "scopeType": "account", "scopeId": "account-a"}],
                 "runtime_effective_config": {},
                 "runtime_context": {},
             },

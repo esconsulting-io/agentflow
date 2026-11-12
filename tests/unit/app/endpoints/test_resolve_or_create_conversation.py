@@ -33,7 +33,7 @@ def _user() -> AuthenticatedPrincipal:
     return authenticated_principal_fixture(
         user_id=canonical_test_user_id("auth0|alice"),
         email="alice@example.com",
-        tenant_name="syncly",
+        tenant_name="contoso",
     )
 
 
@@ -1226,7 +1226,7 @@ async def test_origin_dedup_syncs_managed_access_grants_after_editor_check(monke
         ],
         context_refs=[
             {
-                "ref_system": "syncly",
+                "ref_system": "contoso",
                 "ref_type": "account",
                 "ref_id": "acc_1",
                 "relationship": "account",
@@ -1249,7 +1249,7 @@ async def test_origin_dedup_syncs_managed_access_grants_after_editor_check(monke
         conversation_id="conv_dedup123456",
         context_refs=[
             {
-                "ref_system": "syncly",
+                "ref_system": "contoso",
                 "ref_type": "account",
                 "ref_id": "acc_1",
                 "relationship": "account",

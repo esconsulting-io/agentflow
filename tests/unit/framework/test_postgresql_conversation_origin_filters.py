@@ -617,7 +617,7 @@ async def test_list_conversations_filters_by_context_ref() -> None:
 
     await db.list_conversations(
         context_ref_filter={
-            "ref_system": "syncly",
+            "ref_system": "contoso",
             "ref_type": "journey",
             "ref_id": "journey-123",
             "relationship": "workflow",
@@ -626,7 +626,7 @@ async def test_list_conversations_filters_by_context_ref() -> None:
 
     sql = compile_postgresql_sql(session.statement)
     assert "EXISTS" in sql
-    assert "conversation_context_refs.ref_system = 'syncly'" in sql
+    assert "conversation_context_refs.ref_system = 'contoso'" in sql
     assert "conversation_context_refs.ref_type = 'journey'" in sql
     assert "conversation_context_refs.ref_id = 'journey-123'" in sql
     assert "conversation_context_refs.relationship = 'workflow'" in sql

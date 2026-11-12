@@ -18,7 +18,7 @@ def _principal(
     return authenticated_principal_fixture(
         user_id=user_id,
         email="reader@example.com",
-        tenant_name="syncly",
+        tenant_name="contoso",
         principal_type=principal_type,  # type: ignore[arg-type]
         token_scopes=scopes or [],
     )

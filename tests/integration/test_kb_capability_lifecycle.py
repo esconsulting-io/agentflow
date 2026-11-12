@@ -36,7 +36,7 @@ pytestmark = [
     ),
 ]
 
-TENANT = os.getenv("TENANT", "syncly")
+TENANT = os.getenv("TENANT", "contoso")
 
 
 async def _create_lifecycle_agent(db):

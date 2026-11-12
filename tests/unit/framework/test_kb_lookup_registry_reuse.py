@@ -273,7 +273,7 @@ async def test_load_from_database_hydrates_updated_at(monkeypatch):
         enrichment_completed_at=None,
         available=True,
         source_index_empty=False,
-        owner_provider="xplor",
+        owner_provider="fabrikam",
         owner_scope_type="account",
         owner_scope_id="downtown",
     )
@@ -285,7 +285,7 @@ async def test_load_from_database_hydrates_updated_at(monkeypatch):
     assert kb.id == str(record.id)
     assert kb.created_at == created_at
     assert kb.updated_at == updated_at
-    assert kb.owner_scope == ScopeRef(provider="xplor", scope_type="account", scope_id="downtown")
+    assert kb.owner_scope == ScopeRef(provider="fabrikam", scope_type="account", scope_id="downtown")
 
 
 @pytest.mark.asyncio

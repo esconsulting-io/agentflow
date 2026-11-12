@@ -587,7 +587,7 @@ def _by_name() -> dict:
 
 class TestArtifactDefaults:
     def test_calendar_artifact_is_not_registered_in_core(self):
-        # The Syncly meetings/calendar domain lives in the extension repo;
+        # The Contoso meetings/calendar domain lives in the extension repo;
         # core registers no calendar artifact type.
         assert "calendar" not in _by_name()
 

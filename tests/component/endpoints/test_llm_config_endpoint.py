@@ -42,7 +42,7 @@ from tests.fixtures.tenant_model_policy import helper_assignments
 _MACHINE_USER_ID = PrincipalRef(
     provider="auth0",
     issuer="https://tenant.auth0.test",
-    subject="syncly-api-client@clients",
+    subject="contoso-api-client@clients",
     kind="service",
 ).user_id
 _HELPER_MODELS = helper_assignments("openai/gpt-5.4-mini")
@@ -104,7 +104,7 @@ async def _machine_principal() -> AuthenticatedPrincipal:
     identity = PrincipalRef(
         provider="auth0",
         issuer="https://tenant.auth0.test",
-        subject="syncly-api-client@clients",
+        subject="contoso-api-client@clients",
         kind="service",
     )
     return authenticated_principal_fixture(
@@ -112,8 +112,8 @@ async def _machine_principal() -> AuthenticatedPrincipal:
         credential_identity=identity,
         email="service-user",
         tenant_name="tenant-a",
-        name="syncly-api",
-        auth0_client_id="syncly-api-client",
+        name="contoso-api",
+        auth0_client_id="contoso-api-client",
         token_scopes=["agentflow:admin", "agentflow:llm-key:resolve"],
         runtime_budget_context=tenant_budget_context("tenant-a"),
     )

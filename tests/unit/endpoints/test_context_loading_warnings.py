@@ -193,7 +193,7 @@ async def test_prompt_block_build_binds_fixture_catalog_scope(monkeypatch):
     from framework.evals.context import active_prompt_eval_environment
 
     async def _capture_eval_environment_scope(*_args, **_kwargs):
-        assert active_prompt_eval_environment() == "core"
+        assert active_prompt_eval_environment() == "generic"
         return {"available_knowledge_bases": "fixture catalog"}, []
 
     monkeypatch.setattr(exec_mod, "build_registered_prompt_blocks", _capture_eval_environment_scope)
@@ -205,7 +205,7 @@ async def test_prompt_block_build_binds_fixture_catalog_scope(monkeypatch):
         preload_only=False,
         label="prompt_blocks",
         db_prompt_blocks=[],
-        eval_environment="core",
+        eval_environment="generic",
     )
 
     assert snapshot == {"available_knowledge_bases": "fixture catalog"}

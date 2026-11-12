@@ -36,7 +36,7 @@ from tools.research import search_web as search_web_module
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
-_ENVIRONMENT_FILE = Path(__file__).resolve().parents[2] / "eval_environments" / "core" / "ENVIRONMENT.json"
+_ENVIRONMENT_FILE = Path(__file__).resolve().parents[2] / "eval_environments" / "generic" / "ENVIRONMENT.json"
 _MIXED_QUESTION = "Check what we said earlier in this conversation and get the latest Anthropic news."
 _ANSWER_ONLY_QUESTION = "Reply with the word ready."
 _LIVE_ARGUMENTS = {"query": "Anthropic"}
@@ -46,7 +46,7 @@ _LIVE_CALL_ID = f"call_live_recall_{uuid4().hex}"
 _MOCK_CALL_ID = f"call_mocked_search_{uuid4().hex}"
 
 
-def _core_environment_result(tool: str, match_query_contains: str) -> object:
+def _generic_environment_result(tool: str, match_query_contains: str) -> object:
     environment = json.loads(_ENVIRONMENT_FILE.read_text(encoding="utf-8"))
     (interaction,) = [
         item
@@ -137,14 +137,14 @@ async def test_candidate_turn_persists_one_live_and_one_mocked_tool_call(
         tool_id=str(search_tool.id),
         tool_name=search_tool.name,
         contract_hash=tool_contract_hash(search_tool),
-        response=_core_environment_result("search_web", "anthropic"),
+        response=_generic_environment_result("search_web", "anthropic"),
     )
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         question_set_response = await client.post(
             "/api/v1/evals/question-sets",
             json={
                 "name": f"Mixed tools {uuid4().hex}",
-                "eval_environment": None if saved_mock else "core",
+                "eval_environment": None if saved_mock else "generic",
                 "questions": [
                     {
                         "turns": [{"question": _MIXED_QUESTION, "expected_answer": "Context and Anthropic news."}],
@@ -200,11 +200,11 @@ async def test_candidate_turn_persists_one_live_and_one_mocked_tool_call(
     )
     assert question_set["live_tools"] == (None if saved_mock else environment["live_tools"])
     assert [mixed_question["eval_environment"], answer_only_question["eval_environment"]] == (
-        [None, None] if saved_mock else ["core", "core"]
+        [None, None] if saved_mock else ["generic", "generic"]
     )
     assert [mixed_attempt["status"], answer_only_attempt["status"]] == ["completed", "completed"]
 
-    mock_result = _core_environment_result("search_web", "anthropic")
+    mock_result = _generic_environment_result("search_web", "anthropic")
     parts = await ConversationService.get_conversation_parts(mixed_conversation_id, limit=None)
     tool_parts = sorted(
         (

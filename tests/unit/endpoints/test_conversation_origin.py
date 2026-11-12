@@ -76,7 +76,7 @@ def test_creation_payload_uses_explicit_origin_columns() -> None:
         },
         context_refs=[
             {
-                "ref_system": "syncly",
+                "ref_system": "contoso",
                 "ref_type": "opportunity",
                 "ref_id": "006_opportunity",
                 "label": "Big Renewal",
@@ -103,7 +103,7 @@ def test_creation_payload_uses_explicit_origin_columns() -> None:
     assert access_grants == []
     assert context_refs == [
         {
-            "ref_system": "syncly",
+            "ref_system": "contoso",
             "ref_type": "opportunity",
             "ref_id": "006_opportunity",
             "label": "Big Renewal",
@@ -605,7 +605,7 @@ def test_base_agent_request_rejects_context_ref_values_requiring_whitespace_repa
             message="hello",
             conversation_id="conv_1",
             message_id="msg_1",
-            context_refs=[{"ref_system": "syncly", "ref_type": " contact ", "ref_id": "001"}],
+            context_refs=[{"ref_system": "contoso", "ref_type": " contact ", "ref_id": "001"}],
         )
 
 
@@ -707,7 +707,7 @@ def test_base_agent_request_rejects_values_that_exceed_conversation_column_lengt
             message="hello",
             conversation_id="conv_1",
             message_id="msg_1",
-            context_refs=[{"ref_system": "syncly", "ref_type": "x" * 65, "ref_id": "001"}],
+            context_refs=[{"ref_system": "contoso", "ref_type": "x" * 65, "ref_id": "001"}],
         )
 
 

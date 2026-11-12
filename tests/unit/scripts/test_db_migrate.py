@@ -110,9 +110,9 @@ def test_run_code_sync_uses_deploy_safe_catalog_command(monkeypatch):
     def check_call(command, *, cwd, env):
         calls.append(command)
         assert cwd == str(db_migrate.project_root)
-        assert env["TENANT"] == "syncly"
+        assert env["TENANT"] == "contoso"
 
-    monkeypatch.setenv("DATABASE_URL", "postgresql://user:pass@localhost/syncly")
+    monkeypatch.setenv("DATABASE_URL", "postgresql://user:pass@localhost/contoso")
     monkeypatch.delenv("TENANT", raising=False)
     monkeypatch.delenv("SKIP_SEEDING", raising=False)
     monkeypatch.delenv("SKIP_CODE_SYNC", raising=False)

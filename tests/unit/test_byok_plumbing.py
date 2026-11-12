@@ -91,16 +91,16 @@ class TestResolveApiKey:
         result = await service.resolve_api_key("", "openai/gpt-4o")
         assert result is None
 
-    async def test_non_byok_tenant_returns_syncly_key(self, service):
-        """Non-BYOK tenant (uses Syncly keys) -> returns the Syncly default key."""
+    async def test_non_byok_tenant_returns_platform_key(self, service):
+        """Non-BYOK tenant (uses platform keys) -> returns the Contoso default key."""
         service._tenant_uses_custom_keys = AsyncMock(return_value=False)
-        service.secrets_manager.get_api_key = AsyncMock(return_value="sk-syncly-key")
+        service.secrets_manager.get_api_key = AsyncMock(return_value="sk-platform-key")
 
         result = await service.resolve_api_key("tenant-abc", "openai/gpt-4o")
-        assert result == "sk-syncly-key"
+        assert result == "sk-platform-key"
 
-    async def test_non_byok_tenant_no_syncly_key_returns_none(self, service, monkeypatch):
-        """Non-BYOK tenant but no Syncly key available -> returns None."""
+    async def test_non_byok_tenant_no_platform_key_returns_none(self, service, monkeypatch):
+        """Non-BYOK tenant but no platform key available -> returns None."""
         monkeypatch.delenv("OPENAI_API_KEY", raising=False)
         service._tenant_uses_custom_keys = AsyncMock(return_value=False)
         service.secrets_manager.get_api_key = AsyncMock(return_value=None)
@@ -108,7 +108,7 @@ class TestResolveApiKey:
         result = await service.resolve_api_key("tenant-abc", "openai/gpt-4o")
         assert result is None
 
-    async def test_non_byok_google_uses_gemini_env_key_when_syncly_key_missing(self, service):
+    async def test_non_byok_google_uses_gemini_env_key_when_platform_key_missing(self, service):
         """Google platform calls use GEMINI_API_KEY when no platform secret is configured."""
         service._tenant_uses_custom_keys = AsyncMock(return_value=False)
         service.secrets_manager.get_api_key = AsyncMock(return_value=None)
@@ -118,7 +118,7 @@ class TestResolveApiKey:
 
         assert result == "AIza-local-gemini"
 
-    async def test_non_byok_openrouter_uses_env_key_when_syncly_key_missing(self, service, monkeypatch):
+    async def test_non_byok_openrouter_uses_env_key_when_platform_key_missing(self, service, monkeypatch):
         """OpenRouter platform calls use OPENROUTER_API_KEY when no platform secret is configured."""
         service._tenant_uses_custom_keys = AsyncMock(return_value=False)
         service.secrets_manager.get_api_key = AsyncMock(return_value=None)
@@ -145,7 +145,7 @@ class TestResolveApiKey:
         with pytest.raises(RuntimeError, match="no key was found for provider 'openai'"):
             await service.resolve_api_key("tenant-byok", "openai/gpt-4o")
 
-    async def test_unsupported_provider_for_syncly_returns_none(self, service):
+    async def test_unsupported_provider_for_contoso_returns_none(self, service):
         """Unsupported provider (ValueError from SecretsManager) -> returns None."""
         service._tenant_uses_custom_keys = AsyncMock(return_value=False)
         service.secrets_manager.get_api_key = AsyncMock(side_effect=ValueError("Invalid provider"))

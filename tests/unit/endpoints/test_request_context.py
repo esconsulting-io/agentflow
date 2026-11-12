@@ -42,7 +42,7 @@ def _principal(
         identity=identity,
         credential_identity=identity,
         email="principal@example.com",
-        tenant_name="syncly",
+        tenant_name="contoso",
         token_scopes=scopes or [],
         raw_token=raw_token,
     )
@@ -93,7 +93,7 @@ async def test_authenticated_request_binds_context_before_loading_agent(monkeypa
             kind="human",
         ),
         email="principal@example.com",
-        tenant_name="syncly",
+        tenant_name="contoso",
     )
     expected_agent = SimpleNamespace(
         config=SimpleNamespace(available=True), name="MainAgent", role="agent", _db_agent_id="main-agent-id"
@@ -200,7 +200,7 @@ async def test_chat_initialization_shares_integration_reads_with_preparation_but
     monkeypatch.setattr(execution, "_resolve_request_tool_context_admin", AsyncMock(return_value=False))
 
     async def load_agent(_agent_id: str):
-        await availability.get_integration_availability("perplexity", tenant_id="syncly")
+        await availability.get_integration_availability("perplexity", tenant_id="contoso")
         agent = SimpleNamespace(config=SimpleNamespace(available=True), name="MainAgent", _db_agent_id="agent-id")
         agent.with_runtime_tool_catalog = AsyncMock(return_value=agent)
         return agent
@@ -209,7 +209,7 @@ async def test_chat_initialization_shares_integration_reads_with_preparation_but
     for request_number in (1, 2):
         await execution._init_authenticated_request(current_user=_principal(), credentials=None, agent_id="agent-id")
         # Prompt preparation runs in the parent context after gather returns.
-        await availability.get_integration_availability("perplexity", tenant_id="syncly")
+        await availability.get_integration_availability("perplexity", tenant_id="contoso")
         assert provider_read.await_count == request_number
 
 

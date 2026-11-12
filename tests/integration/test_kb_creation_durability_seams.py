@@ -440,7 +440,7 @@ async def test_scoped_binding_intent_survives_persistence_and_idempotent_replay(
     """
     marker = uuid.uuid4().hex[:10]
     binding = {
-        "provider": "xplor",
+        "provider": "fabrikam",
         "scope_type": "account",
         "scope_id": "account-downtown",
     }

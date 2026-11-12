@@ -81,7 +81,7 @@ def _request(
     headers: list[tuple[bytes, bytes]] = []
     if scope_type is not None and scope_id is not None:
         headers = [
-            (b"x-agentflow-scope-provider", b"xplor"),
+            (b"x-agentflow-scope-provider", b"fabrikam"),
             (b"x-agentflow-scope-type", scope_type.encode()),
             (b"x-agentflow-scope-id", scope_id.encode()),
         ]
@@ -97,7 +97,7 @@ class _Resolver:
     async def resolve_scope_path(self, *, principal, scope):
         _ = principal
         product = ScopeOption(
-            ref=ScopeRef(provider="xplor", scope_type="product", scope_id="product-a"),
+            ref=ScopeRef(provider="fabrikam", scope_type="product", scope_id="product-a"),
             display_name="Product A",
         )
         account = ScopeOption(
@@ -120,7 +120,7 @@ class _Resolver:
 
 async def test_selected_admin_scope_resolves_trusted_budget_context(monkeypatch) -> None:
     resolver = _Resolver()
-    monkeypatch.setattr(scope_selection.config_settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "xplor")
+    monkeypatch.setattr(scope_selection.config_settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "fabrikam")
     monkeypatch.setattr(scope_selection.plugin_registry, "get_scope_resolver", lambda _provider: resolver)
 
     async def resolve_context(*, principal, tenant_name, scope_path):
@@ -129,13 +129,13 @@ async def test_selected_admin_scope_resolves_trusted_budget_context(monkeypatch)
         assert scope_path is not None
         assert scope_path.leaf.scope_id == "account-a"
         return BudgetContext(
-            provider="xplor",
+            provider="fabrikam",
             primarySubject=BudgetSubject(
-                provider="xplor",
+                provider="fabrikam",
                 subjectType="account",
                 subjectId="account-a",
             ),
-            policyTemplateId="xplor-independent-account",
+            policyTemplateId="fabrikam-independent-account",
         )
 
     monkeypatch.setattr(budget, "resolve_budget_context", resolve_context)
@@ -166,12 +166,12 @@ async def test_admin_execution_uses_verified_selected_funder_and_policy(
     from app.endpoints import execution_principal
 
     resolver = _Resolver()
-    monkeypatch.setattr(scope_selection.config_settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "xplor")
+    monkeypatch.setattr(scope_selection.config_settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "fabrikam")
     monkeypatch.setattr(scope_selection.plugin_registry, "get_scope_resolver", lambda _provider: resolver)
     context = BudgetContext(
-        provider="xplor",
-        primarySubject=BudgetSubject(provider="xplor", subjectType="account", subjectId="account-a"),
-        policyTemplateId="xplor-independent-account",
+        provider="fabrikam",
+        primarySubject=BudgetSubject(provider="fabrikam", subjectType="account", subjectId="account-a"),
+        policyTemplateId="fabrikam-independent-account",
     )
     monkeypatch.setattr(budget, "resolve_budget_context", AsyncMock(return_value=context))
 
@@ -191,10 +191,10 @@ async def test_admin_execution_uses_verified_selected_funder_and_policy(
     assert len(decisions) == resource_count
     assert all(decision.enabled is False for decision in decisions.values())
     selected_policy_store.assert_awaited_once_with(
-        provider="xplor",
+        provider="fabrikam",
         path=(
-            ScopeRef(provider="xplor", scope_type="product", scope_id="product-a"),
-            ScopeRef(provider="xplor", scope_type="account", scope_id="account-a"),
+            ScopeRef(provider="fabrikam", scope_type="product", scope_id="product-a"),
+            ScopeRef(provider="fabrikam", scope_type="account", scope_id="account-a"),
         ),
     )
 
@@ -206,11 +206,11 @@ async def test_selected_execution_fails_closed_when_policy_cannot_be_loaded(
     from app.endpoints import execution_principal
 
     resolver = _Resolver()
-    monkeypatch.setattr(scope_selection.config_settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "xplor")
+    monkeypatch.setattr(scope_selection.config_settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "fabrikam")
     monkeypatch.setattr(scope_selection.plugin_registry, "get_scope_resolver", lambda _provider: resolver)
     context = BudgetContext(
-        provider="xplor",
-        primarySubject=BudgetSubject(provider="xplor", subjectType="account", subjectId="account-a"),
+        provider="fabrikam",
+        primarySubject=BudgetSubject(provider="fabrikam", subjectType="account", subjectId="account-a"),
     )
     monkeypatch.setattr(budget, "resolve_budget_context", AsyncMock(return_value=context))
     selected_policy_store.side_effect = None if missing_policy else RuntimeError("storage unavailable")
@@ -228,7 +228,7 @@ async def test_admin_personal_scope_verification_does_not_resolve_budget(monkeyp
     from app.endpoints import execution_principal
 
     resolver = _Resolver()
-    monkeypatch.setattr(scope_selection.config_settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "xplor")
+    monkeypatch.setattr(scope_selection.config_settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "fabrikam")
     monkeypatch.setattr(scope_selection.plugin_registry, "get_scope_resolver", lambda _provider: resolver)
     resolve_context = AsyncMock(side_effect=AssertionError("personal resources must not resolve budget context"))
     monkeypatch.setattr(budget, "resolve_budget_context", resolve_context)
@@ -247,7 +247,7 @@ async def test_nonadmin_personal_scope_is_limited_to_signed_account_claim(monkey
     from app.endpoints import execution_principal
 
     resolver = _Resolver()
-    monkeypatch.setattr(scope_selection.config_settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "xplor")
+    monkeypatch.setattr(scope_selection.config_settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "fabrikam")
     monkeypatch.setattr(scope_selection.plugin_registry, "get_scope_resolver", lambda _provider: resolver)
     principal = authenticated_principal_fixture(
         user_id="viewer",
@@ -357,7 +357,7 @@ async def test_admin_personal_scope_errors_do_not_use_budget_wording() -> None:
             "type": "http",
             "method": "GET",
             "path": "/",
-            "headers": [(b"x-agentflow-scope-provider", b"xplor")],
+            "headers": [(b"x-agentflow-scope-provider", b"fabrikam")],
         }
     )
     with pytest.raises(HTTPException) as exc:
@@ -391,17 +391,17 @@ async def test_selected_scope_headers_reject_padded_values_before_provider_looku
 @pytest.mark.parametrize(
     "segment",
     [
-        {"provider": "xplor", "scope_type": "account", "scope_id": "account-a"},
-        {"provider": "xplor", "scopeType": "account", "scopeId": "account-a", "extra": True},
-        {"provider": "xplor", "scopeType": "account", "scopeId": 7},
-        {"provider": "xplor", "scopeType": "account ", "scopeId": "account-a"},
+        {"provider": "fabrikam", "scope_type": "account", "scope_id": "account-a"},
+        {"provider": "fabrikam", "scopeType": "account", "scopeId": "account-a", "extra": True},
+        {"provider": "fabrikam", "scopeType": "account", "scopeId": 7},
+        {"provider": "fabrikam", "scopeType": "account ", "scopeId": "account-a"},
     ],
 )
 async def test_asserted_scope_path_rejects_noncanonical_segments_before_provider_lookup(monkeypatch, segment) -> None:
     from app.endpoints.execution_principal import get_scoped_personal_principal
 
     resolver = _Resolver()
-    monkeypatch.setattr(scope_selection.config_settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "xplor")
+    monkeypatch.setattr(scope_selection.config_settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "fabrikam")
     monkeypatch.setattr(scope_selection.plugin_registry, "get_scope_resolver", lambda _provider: resolver)
 
     with pytest.raises(HTTPException) as exc:
@@ -452,11 +452,11 @@ async def test_admin_chat_http_passes_selected_budget_to_execution(monkeypatch, 
 
     scope_id = "1124771e-bf16-4bad-b00e-a08c21c3ec65"
     resolver = _Resolver()
-    monkeypatch.setattr(scope_selection.config_settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "xplor")
+    monkeypatch.setattr(scope_selection.config_settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "fabrikam")
     monkeypatch.setattr(scope_selection.plugin_registry, "get_scope_resolver", lambda _provider: resolver)
     context = BudgetContext(
-        provider="xplor",
-        primarySubject=BudgetSubject(provider="xplor", subjectType=subject_type, subjectId=scope_id),
+        provider="fabrikam",
+        primarySubject=BudgetSubject(provider="fabrikam", subjectType=subject_type, subjectId=scope_id),
     )
     monkeypatch.setattr(budget, "resolve_budget_context", AsyncMock(return_value=context))
     execute = AsyncMock(return_value={"accepted": True})
@@ -468,7 +468,7 @@ async def test_admin_chat_http_passes_selected_budget_to_execution(monkeypatch, 
         response = await client.post(
             "/api/v1/agents/agent-1/chat",
             headers={
-                "x-agentflow-scope-provider": "xplor",
+                "x-agentflow-scope-provider": "fabrikam",
                 "x-agentflow-scope-type": scope_type,
                 "x-agentflow-scope-id": scope_id,
             },
@@ -507,8 +507,8 @@ async def test_selected_scope_must_map_to_authenticated_tenant(monkeypatch, entr
 
     monkeypatch.setattr(settings, "DEV_AUTH_BYPASS", False)
     resolver = _Resolver()
-    monkeypatch.setattr(scope_selection.config_settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "xplor")
-    monkeypatch.setattr(scope_selection.config_settings, "AGENTFLOW_TENANT_MAPPING_PROVIDER", "xplor")
+    monkeypatch.setattr(scope_selection.config_settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "fabrikam")
+    monkeypatch.setattr(scope_selection.config_settings, "AGENTFLOW_TENANT_MAPPING_PROVIDER", "fabrikam")
     monkeypatch.setattr(scope_selection.plugin_registry, "get_scope_resolver", lambda _provider: resolver)
     mapping = AsyncMock(return_value=None if mapped_tenant is None else SimpleNamespace(tenant_name=mapped_tenant))
     monkeypatch.setattr(
@@ -560,13 +560,13 @@ async def test_selected_scope_must_map_to_authenticated_tenant(monkeypatch, entr
                 _request(scope_type="account", scope_id="account-a"), principal
             )
         return await admin_scopes._require_resolved_scope_leaf(
-            provider_id="xplor",
+            provider_id="fabrikam",
             scope_type="account",
             scope_id="account-a",
             principal=to_plugin_auth_principal(principal),
             asserted_path=[
-                ScopeRef(provider="xplor", scope_type="product", scope_id="product-a"),
-                ScopeRef(provider="xplor", scope_type="account", scope_id="account-a"),
+                ScopeRef(provider="fabrikam", scope_type="product", scope_id="product-a"),
+                ScopeRef(provider="fabrikam", scope_type="account", scope_id="account-a"),
             ]
             if entry == "mutation"
             else None,
@@ -581,4 +581,6 @@ async def test_selected_scope_must_map_to_authenticated_tenant(monkeypatch, entr
         assert exc.value.detail == "Selected scope is not mapped to the authenticated tenant."
         context.assert_not_awaited()
     mapping.assert_awaited_once()
-    assert mapping.await_args.kwargs["scope"] == ScopeRef(provider="xplor", scope_type="product", scope_id="product-a")
+    assert mapping.await_args.kwargs["scope"] == ScopeRef(
+        provider="fabrikam", scope_type="product", scope_id="product-a"
+    )
