@@ -41,6 +41,8 @@ _SUMMARY_FIELDS = {
     "evaluator_type",
     "model",
     "cadence",
+    "cadence_count",
+    "response_violation_action",
     "mandatory",
     "customized",
 }
@@ -55,7 +57,17 @@ _DETAIL_FIELDS = _SUMMARY_FIELDS | {
     "config_schema",
     "available_models",
 }
-_ASSIGNMENT_FIELDS = {"instance_id", "policy", "replacement_message", "model", "config", "cadence", "customized"}
+_ASSIGNMENT_FIELDS = {
+    "instance_id",
+    "policy",
+    "replacement_message",
+    "model",
+    "config",
+    "cadence",
+    "cadence_count",
+    "response_violation_action",
+    "customized",
+}
 _ADMIN_DENIAL = {
     "code": "permission_denied",
     "message": "Tenant admin permission required for guardrail changes.",
@@ -129,7 +141,17 @@ async def restore_tenant_setting(client: AsyncClient) -> AsyncIterator[None]:
         _act_as(_admin())
         restored = await client.patch(
             f"/api/v1/guardrails/{_SLUG}",
-            json={key: before[key] for key in ("replacement_message", "config", "cadence", "available")},
+            json={
+                key: before[key]
+                for key in (
+                    "replacement_message",
+                    "config",
+                    "cadence",
+                    "cadence_count",
+                    "response_violation_action",
+                    "available",
+                )
+            },
         )
         assert restored.status_code == 200, restored.text
 
@@ -254,6 +276,8 @@ async def test_agent_assignment_is_idempotent_assign_or_update(
             "replacement_message": "Agent limit.",
             "config": {"max_characters": 19},
             "cadence": "first_message",
+            "cadence_count": 3,
+            "response_violation_action": "replace",
         },
     )
     assert configured.status_code == 200, configured.text
@@ -265,10 +289,19 @@ async def test_agent_assignment_is_idempotent_assign_or_update(
         "replacement_message": "Agent limit.",
         "config": {"max_characters": 19},
         "cadence": "first_message",
+        "cadence_count": 3,
+        "response_violation_action": "replace",
         "customized": True,
     }
     # The tenant setting is untouched: the instance is agent-owned.
     assert (await client.get(f"/api/v1/guardrails/{_SLUG}")).json()["config"] != {"max_characters": 19}
+
+    legacy_edit = await client.put(
+        url,
+        json={field: assignment[field] for field in ("policy", "model", "replacement_message", "config", "cadence")},
+    )
+    assert legacy_edit.status_code == 200, legacy_edit.text
+    assert legacy_edit.json()["assignment"] == assignment
 
     again = await client.put(url)
     assert again.status_code == 200, again.text

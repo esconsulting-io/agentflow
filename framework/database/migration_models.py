@@ -2238,6 +2238,8 @@ class GuardrailModel(Base):
     config = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
     replacement_message = Column(Text, nullable=False)
     cadence = Column(String(32), nullable=False)
+    cadence_count = Column(Integer, nullable=False, server_default="1")
+    response_violation_action = Column(String(16), nullable=False, server_default="correct")
     available = Column(Boolean, nullable=False, server_default=sa.text("true"))
     is_custom = Column(Boolean, nullable=False, server_default=sa.text("false"))
     default_policy = Column(Text, nullable=True)
@@ -2252,6 +2254,12 @@ class GuardrailModel(Base):
     is_active = Column(Boolean, default=True, nullable=False)
 
     __table_args__ = (
+        CheckConstraint("cadence_count BETWEEN 1 AND 10000", name="check_guardrails_cadence_count"),
+        CheckConstraint(
+            "response_violation_action = 'correct' OR "
+            "(response_violation_action = 'replace' AND stage = 'response' AND execution_mode = 'blocking')",
+            name="check_guardrails_response_violation_action",
+        ),
         CheckConstraint("slug ~ '^[a-z0-9_]+$'", name="check_guardrails_slug"),
         CheckConstraint("cadence IN ('every_turn', 'first_message')", name="check_guardrails_cadence"),
         CheckConstraint(
@@ -3302,6 +3310,8 @@ class AgentGuardrails(Base):
     config = Column(postgresql.JSONB, nullable=False)
     replacement_message = Column(Text, nullable=False)
     cadence = Column(String(32), nullable=False)
+    cadence_count = Column(Integer, nullable=False, server_default="1")
+    response_violation_action = Column(String(16), nullable=False, server_default="correct")
     is_active = Column(Boolean, server_default=sa.text("true"), nullable=False)
     assignment_source = Column(String(32), server_default="user", nullable=False)
     created_by_user_id = Column(String(255), nullable=True)
@@ -3310,6 +3320,12 @@ class AgentGuardrails(Base):
     updated_at = Column(DateTime, server_default=func.now(), nullable=False)
 
     __table_args__ = (
+        CheckConstraint("cadence_count BETWEEN 1 AND 10000", name="check_agent_guardrails_cadence_count"),
+        CheckConstraint(
+            "response_violation_action = 'correct' OR "
+            "(response_violation_action = 'replace' AND stage = 'response' AND execution_mode = 'blocking')",
+            name="check_agent_guardrails_response_violation_action",
+        ),
         CheckConstraint(
             "assignment_source IN ('system_default', 'user')",
             name="check_agent_guardrails_assignment_source",

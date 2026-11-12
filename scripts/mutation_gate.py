@@ -441,16 +441,16 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "M25-ceiling-fallback-removed",
         "framework/llm/litellm_service.py",
-        '    to record and its original error stands.\n    """\n'
+        '    nothing to record and its original error stands.\n    """\n'
         "    if charge_plan is not None and charge_plan.rate_card is not None:",
-        '    to record and its original error stands.\n    """\n'
+        '    nothing to record and its original error stands.\n    """\n'
         "    return None\n"
         "    if charge_plan is not None and charge_plan.rate_card is not None:",
-        "A provider that was paid but returned no usable receipt has its charge dropped entirely "
-        "instead of bounded, so real spend never reaches the ledger.",
+        "A paid response from an unknown served model loses its captured-rate-card charge "
+        "instead of recording an estimated ceiling.",
         (
             "tests/component/llm/test_litellm_service_core.py::"
-            "test_non_stream_exact_provider_missing_receipt_records_a_ceiling_and_returns",
+            "test_non_stream_unknown_served_model_records_a_ceiling_and_returns",
         ),
     ),
     Mutation(

@@ -43,7 +43,7 @@ logger = get_logger()
 _AGENT_GUARDRAIL_INSTANCE_COLUMNS = """
 instance_id, guardrail_id, guardrail_slug, label, description,
 stage, execution_mode, evaluator_type, policy, model, allowed_models,
-config, replacement_message, cadence, is_active, assignment_source,
+config, replacement_message, cadence, cadence_count, response_violation_action, is_active, assignment_source,
 created_by_user_id, updated_by_user_id, created_at, updated_at
 """
 
@@ -1179,13 +1179,14 @@ class _AgentCatalogMixin:
                 INSERT INTO agent_guardrails (
                     agent_id, guardrail_id, instance_id, guardrail_slug, label, description,
                     stage, execution_mode, evaluator_type, policy, model, allowed_models,
-                    config, replacement_message, cadence, is_active, assignment_source,
-                    created_by_user_id, updated_by_user_id
+                    config, replacement_message, cadence, cadence_count, response_violation_action,
+                    is_active, assignment_source, created_by_user_id, updated_by_user_id
                 )
                 SELECT
                     a.agent_id, g.id, gen_random_uuid(), g.slug, g.label, g.description,
                     g.stage, g.execution_mode, g.evaluator_type, g.policy, g.model,
-                    g.allowed_models, g.config, g.replacement_message, g.cadence,
+                    g.allowed_models, g.config, g.replacement_message, g.cadence, g.cadence_count,
+                    g.response_violation_action,
                     :is_active, :assignment_source, NULL, NULL
                 FROM guardrails g CROSS JOIN unnest(CAST(:agent_ids AS text[])) a(agent_id)
                 WHERE g.id = ANY(CAST(:guardrail_ids AS uuid[])) AND g.is_active = true
@@ -1216,13 +1217,14 @@ class _AgentCatalogMixin:
                         INSERT INTO agent_guardrails (
                             agent_id, guardrail_id, instance_id, guardrail_slug, label, description,
                             stage, execution_mode, evaluator_type, policy, model, allowed_models,
-                            config, replacement_message, cadence, is_active, assignment_source,
-                            created_by_user_id, updated_by_user_id
+                            config, replacement_message, cadence, cadence_count, response_violation_action,
+                            is_active, assignment_source, created_by_user_id, updated_by_user_id
                         )
                         SELECT
                             CAST(:agent_id AS varchar(255)), g.id, gen_random_uuid(), g.slug, g.label, g.description,
                             g.stage, g.execution_mode, g.evaluator_type, g.policy, g.model,
-                            g.allowed_models, g.config, g.replacement_message, g.cadence,
+                            g.allowed_models, g.config, g.replacement_message, g.cadence, g.cadence_count,
+                            g.response_violation_action,
                             true, CAST(:assignment_source AS varchar(32)),
                             CAST(:assigned_by AS varchar(255)), CAST(:assigned_by AS varchar(255))
                         FROM guardrails g
@@ -1296,6 +1298,7 @@ class _AgentCatalogMixin:
                     text(
                         "SELECT a.guardrail_slug AS id, a.guardrail_slug AS slug, a.stage, a.execution_mode, "
                         "a.evaluator_type, a.policy, a.model, a.config, a.replacement_message, a.cadence, "
+                        "a.cadence_count, a.response_violation_action, "
                         "COALESCE(g.available, false) AS available "
                         "FROM agent_guardrails a LEFT JOIN guardrails g ON g.slug = a.guardrail_slug "
                         "WHERE a.agent_id = :agent_id AND a.is_active = true "
@@ -1382,6 +1385,8 @@ class _AgentCatalogMixin:
         config: dict[str, object],
         replacement_message: str,
         cadence: str,
+        cadence_count: int,
+        response_violation_action: str,
         updated_by: str,
     ) -> dict[str, Any] | None:
         """Update editable fields on an agent-owned guardrail instance."""
@@ -1396,6 +1401,8 @@ class _AgentCatalogMixin:
                             config = CAST(:config AS jsonb),
                             replacement_message = CAST(:replacement_message AS text),
                             cadence = CAST(:cadence AS text),
+                            cadence_count = :cadence_count,
+                            response_violation_action = :response_violation_action,
                             updated_by_user_id = :updated_by,
                             updated_at = CURRENT_TIMESTAMP
                         WHERE agent_id = :agent_id AND guardrail_slug = :guardrail_slug AND is_active = true
@@ -1410,6 +1417,8 @@ class _AgentCatalogMixin:
                         "config": json.dumps(config),
                         "replacement_message": replacement_message,
                         "cadence": cadence,
+                        "cadence_count": cadence_count,
+                        "response_violation_action": response_violation_action,
                         "updated_by": updated_by,
                     },
                 )

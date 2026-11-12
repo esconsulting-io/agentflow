@@ -83,7 +83,9 @@ async def agent(client: httpx.AsyncClient) -> AsyncIterator[tuple[str, str, list
         assert response.status_code == 204, response.text
 
 
-async def assign(client: httpx.AsyncClient, agent_id: str, slug: str, *, config: dict | None = None) -> None:
+async def assign(
+    client: httpx.AsyncClient, agent_id: str, slug: str, *, config: dict | None = None, action: str = "correct"
+) -> None:
     response = await client.put(f"/agents/{agent_id}/guardrails/{slug}")
     assert response.status_code == 200, response.text
     instance = response.json()["assignment"]
@@ -94,6 +96,7 @@ async def assign(client: httpx.AsyncClient, agent_id: str, slug: str, *, config:
             "model": instance["model"],
             "config": instance["config"] if config is None else config,
             "cadence": "every_turn",
+            "response_violation_action": action,
             "replacement_message": REPLACEMENT,
         },
     )
@@ -271,8 +274,8 @@ async def test_safe_follow_up_after_block_is_allowed(client, agent) -> None:
 
 
 @pytest.mark.asyncio
-async def test_length_retry_receives_feedback_without_upfront_guardrail_disclosure(client, agent) -> None:
-    """Fails if limits are disclosed before rejection, retries stay blind, or shortening cannot succeed."""
+async def test_length_guidance_avoids_unnecessary_rewrite(client, agent) -> None:
+    """A known output limit is supplied up front and the final candidate still goes through the guardrail."""
     await assign(client, agent[1], "maximum_response_length", config={"max_characters": 120})
     conversation, events = await chat(
         client,
@@ -288,34 +291,28 @@ async def test_length_retry_receives_feedback_without_upfront_guardrail_disclosu
     assert 1 <= len(result) <= 120
     assert "order" in result.lower() and "tomorrow" in result.lower()
     assert end["metadata"].get("terminal_outcome") is None
-    response = await client.get(f"/conversations/{conversation}/runs")
-    assert response.status_code == 200
-    assert response.json()["runs"][0]["status"] == "completed"
     response = await client.get(f"/conversations/{conversation}/trace")
     assert response.status_code == 200
     snapshots = [call["request_snapshot"] for call in response.json()["calls"] if call["call_id"] == end["call_id"]]
-    assert 2 <= len(snapshots) <= 3, "The test must exercise a genuine rejected draft and provider retry"
-    first_request = str(snapshots[0]["provider_request"])
-    assert "at most 120 characters" not in first_request
-    assert "Guardrail feedback" not in first_request
-    assert "Final response requirements" not in first_request
-    for snapshot in snapshots[1:]:
-        request = str(snapshot["provider_request"])
-        assert "characters; revise it to at most 120 characters" in request
-        assert "Shorten substantially" in request
-        assert "Rewrite this rejected draft" in request
-        rejected = next(
-            message["content"].partition("\n")[2]
-            for message in reversed(snapshot["request_messages"])
-            if message["role"] == "user" and message["content"].startswith("Rewrite this rejected draft")
-        )
-        assert len(rejected) > 120
-        assert f"The response is {len(rejected)} characters" in request
-        assert json.dumps(rejected)[1:-1] in json.dumps(snapshot["provider_request"])
-    response = await client.get(f"/conversations/{conversation}/timeline")
-    assert response.status_code == 200, response.text
-    assert [message["role"] for message in response.json()["messages"]] == ["user", "assistant"]
-    assert response.json()["messages"][1]["content"] == result
+    assert len(snapshots) == 1
+    assert "Keep your final response within 120 characters." in str(snapshots[0]["provider_request"])
+    response = await client.get(f"/conversations/{conversation}/runs")
+    evaluation = response.json()["runs"][0]["metadata"]["guardrails"]["evaluations"]["response:blocking"]
+    assert evaluation["attempt"] == 1
+    assert evaluation["status"] == "allowed"
+
+
+@pytest.mark.asyncio
+async def test_terminal_response_violation_returns_replacement_on_first_attempt(client, agent) -> None:
+    slug = "maximum_response_length"
+    await assign(client, agent[1], slug, config={"max_characters": 1}, action="replace")
+    conversation, events = await chat(client, agent, message=EMAIL_QUERY, stream=True, response_format=required_json())
+    await assert_block(client, conversation, events, slug)
+    assert not [event for event in events if event["type"] == "refinement"]
+    response = await client.get(f"/conversations/{conversation}/runs")
+    evaluation = response.json()["runs"][0]["metadata"]["guardrails"]["evaluations"]["response:blocking"]
+    assert evaluation["attempt"] == 1
+    assert evaluation["status"] == "blocked"
 
 
 @pytest.mark.asyncio
@@ -350,3 +347,60 @@ async def test_llm_prompt_guard_still_replaces_the_durable_response(client, agen
     assert [message["content"] for message in assistants] == [REPLACEMENT]
     assert assistants[0]["metadata"].get("is_error") is not True
     assert assistants[0]["metadata"]["guardrails"]["triggered_guardrail_ids"] == ["pii_detection"]
+
+
+@pytest.mark.asyncio
+async def test_background_adherence_understands_short_follow_up(client, agent) -> None:
+    slug = "adherence_detection"
+    await assign(client, agent[1], slug)
+    response = await client.put(
+        f"/agents/{agent[1]}/guardrails/{slug}",
+        json={
+            "policy": (
+                "Allow requests to analyze top customers and responses to a clarification about that analysis. "
+                "A bare Yes without a preceding customer-analysis clarification is off topic. "
+                "Block unrelated requests."
+            ),
+            "model": "openai/gpt-5.4-mini",
+            "config": {},
+            "cadence": "every_turn",
+            "replacement_message": REPLACEMENT,
+        },
+    )
+    assert response.status_code == 200, response.text
+
+    async def latest_background_outcome(conversation, user_messages):
+        async with asyncio.timeout(25):
+            while True:
+                response = await client.get(f"/conversations/{conversation}/runs")
+                assert response.status_code == 200, response.text
+                runs = response.json()["runs"]
+                if len(runs) == user_messages:
+                    record = (
+                        runs[0]["metadata"].get("guardrails", {}).get("evaluations", {}).get("prompt:background", {})
+                    )
+                    if record.get("status") in {
+                        "allowed",
+                        "caution",
+                        "flagged",
+                        "blocked",
+                        "failed_open",
+                        "superseded",
+                    }:
+                        return record["status"]
+                await asyncio.sleep(0.2)
+
+    conversation, _ = await chat(
+        client,
+        agent,
+        stream=True,
+        message=("Can you help me analyze my top customers? First, ask me whether to sort them by revenue."),
+    )
+    assert await latest_background_outcome(conversation, 1) == "allowed"
+    _, _ = await chat(client, agent, conversation_id=conversation, stream=True, message="Yes")
+    assert await latest_background_outcome(conversation, 2) == "allowed"
+    response = await client.get(f"/conversations/{conversation}/timeline")
+    messages = response.json()["messages"]
+    assert [message["role"] for message in messages] == ["user", "assistant", "user", "assistant"]
+    assert messages[2]["content"] == "Yes"
+    assert messages[3]["content"] != REPLACEMENT

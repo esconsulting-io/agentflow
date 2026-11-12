@@ -355,6 +355,33 @@ async def test_response_guardrail_retries_structured_candidate_before_publish(mo
 
 
 @pytest.mark.asyncio
+async def test_response_violation_ends_run_without_exposing_draft_or_retrying(monkeypatch):
+    agent = Agent(name="GuardedAgent", enable_reflection=False, max_turns=3, llm_config={"model": "openai/gpt-5.4"})
+    context = _context()
+    run_state = _run_state(max_turns=3)
+    guardrail = dataclasses.replace(_maximum_response_length_guardrail(5), response_violation_action="replace")
+    run_state.guardrail_execution_plan = GuardrailExecutionPlan(response_blocking=(guardrail,))
+    persisted = AsyncMock()
+    monkeypatch.setattr(agent, "_record_agent_text_segment", persisted)
+    model_calls = 0
+
+    async def model_turn(self, context, **_kwargs):  # noqa: ANN001, ARG001
+        nonlocal model_calls
+        model_calls += 1
+        content = "Rejected draft."
+        yield Event.delta(call_id=context.call_id, content=content, seq=context.next_seq()), None
+        yield None, _chat_turn_result(context, content)
+
+    monkeypatch.setattr(Agent, "_process_chat_turn", model_turn)
+    events = [event async for event in agent._run_turn_loop(context=context, run_state=run_state)]
+
+    assert model_calls == 1
+    assert [event.content for event in events if event.type == EventType.DELTA] == [guardrail.replacement_message]
+    assert persisted.await_args.kwargs["content"] == guardrail.replacement_message
+    assert persisted.await_args.kwargs["extra_metadata"]["guardrail_block"] is True
+
+
+@pytest.mark.asyncio
 async def test_email_html_guardrail_retries_before_publishing(monkeypatch, captured_persist):
     agent = Agent(name="EmailAgent", enable_reflection=False, max_turns=1, llm_config={"model": "openai/gpt-5.4"})
     context = _context()
@@ -1074,7 +1101,7 @@ async def test_blocking_prompt_guardrail_stops_before_agent_run_preparation(
             execution_plan=run_state.guardrail_execution_plan,
             prompt_background_job_scheduled=False,
             run_id=None,
-            is_first_message=True,
+            user_message_number=1,
         )
         raise AssertionError("A blocked prompt must not continue preparing the agent run")
 
@@ -1149,7 +1176,7 @@ async def test_user_prompt_only_guardrail_uses_raw_root_prompt_and_skips_delegat
         execution_plan=plan,
         prompt_background_job_scheduled=False,
         run_id=None,
-        is_first_message=True,
+        user_message_number=1,
     )
 
     assert evaluate.await_args.args[0] == "Summarize my tasks."
@@ -1161,7 +1188,7 @@ async def test_user_prompt_only_guardrail_uses_raw_root_prompt_and_skips_delegat
         execution_plan=plan,
         prompt_background_job_scheduled=False,
         run_id=None,
-        is_first_message=True,
+        user_message_number=1,
     )
 
     evaluate.assert_not_awaited()
@@ -1176,7 +1203,7 @@ async def test_user_prompt_only_guardrail_uses_raw_root_prompt_and_skips_delegat
         execution_plan=plan,
         prompt_background_job_scheduled=False,
         run_id=None,
-        is_first_message=True,
+        user_message_number=1,
     )
 
     evaluate.assert_not_awaited()
@@ -1230,7 +1257,7 @@ async def test_mixed_prompt_guardrails_use_their_owned_inputs(monkeypatch):
         "execution_plan": plan,
         "prompt_background_job_scheduled": False,
         "run_id": None,
-        "is_first_message": True,
+        "user_message_number": 1,
     }
 
     await agent._resolve_and_enforce_prompt_guardrails(**kwargs)

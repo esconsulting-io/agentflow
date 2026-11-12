@@ -67,6 +67,9 @@ GuardrailIdPath = Annotated[GuardrailId, Path(description="The guardrail id (its
 GuardrailStage = Literal["prompt", "response"]
 GuardrailExecutionMode = Literal["blocking", "background"]
 GuardrailEvaluatorType = Literal["llm", "deterministic"]
+GuardrailCadenceCount = Annotated[int, Field(strict=True, ge=1, le=10000)]
+GuardrailResponseViolationAction = Literal["correct", "replace"]
+
 GuardrailPolicy = Annotated[str, Field(min_length=1, max_length=GUARDRAIL_POLICY_MAX_LENGTH, pattern=r"\S")]
 GuardrailReplacementMessage = Annotated[
     str, Field(min_length=1, max_length=GUARDRAIL_REPLACEMENT_MESSAGE_MAX_LENGTH, pattern=r"\S")
@@ -82,6 +85,8 @@ class GuardrailSummary(CatalogResourceBase):
     evaluator_type: GuardrailEvaluatorType
     model: str | None = Field(description="The tenant's evaluator model; null for deterministic guardrails.")
     cadence: GuardrailCadence
+    cadence_count: GuardrailCadenceCount = 1
+    response_violation_action: GuardrailResponseViolationAction = "correct"
     mandatory: bool = Field(description="Mandatory guardrails run for every agent that holds them, available or not.")
     customized: bool = Field(description="Whether the tenant's settings differ from the shipped defaults.")
 
@@ -109,10 +114,21 @@ class GuardrailAssignment(BaseModel):
     model: str | None
     config: dict[str, JsonValue]
     cadence: GuardrailCadence
+    cadence_count: GuardrailCadenceCount = 1
+    response_violation_action: GuardrailResponseViolationAction = "correct"
     customized: bool = Field(description="Whether the instance settings differ from the shipped defaults.")
 
 
-_INSTANCE_FIELDS = ("instance_id", "policy", "replacement_message", "model", "config", "cadence")
+_INSTANCE_FIELDS = (
+    "instance_id",
+    "policy",
+    "replacement_message",
+    "model",
+    "config",
+    "cadence",
+    "cadence_count",
+    "response_violation_action",
+)
 
 
 class AgentGuardrail(GuardrailSummary):
@@ -131,6 +147,8 @@ class GuardrailUpdateRequest(BaseModel):
     model: GuardrailModel | None = None
     config: dict[str, JsonValue] | None = None
     cadence: GuardrailCadence | None = None
+    cadence_count: GuardrailCadenceCount = 1
+    response_violation_action: GuardrailResponseViolationAction = "correct"
     available: StrictBool | None = None
 
     @model_validator(mode="after")
@@ -151,6 +169,8 @@ class GuardrailAssignmentSettings(BaseModel):
     model: GuardrailModel | None
     config: dict[str, JsonValue]
     cadence: GuardrailCadence
+    cadence_count: GuardrailCadenceCount = 1
+    response_violation_action: GuardrailResponseViolationAction = "correct"
 
 
 def _invalid(message: str) -> ApiError:
@@ -184,6 +204,8 @@ def _summary_values(setting: Mapping[str, Any], *, agents: list[AgentRef], edita
         "evaluator_type": setting["evaluator_type"],
         "model": setting["model"],
         "cadence": setting["cadence"],
+        "cadence_count": setting.get("cadence_count", 1),
+        "response_violation_action": setting.get("response_violation_action", "correct"),
         "mandatory": setting["mandatory"],
         "customized": setting["is_custom"],
     }
@@ -284,6 +306,8 @@ async def update_guardrail(
             model=merged("model"),
             config=merged("config"),
             cadence=merged("cadence"),
+            cadence_count=merged("cadence_count"),
+            response_violation_action=merged("response_violation_action"),
             available=request.available,
             updated_by=current_user.user_id,
         )
@@ -351,6 +375,10 @@ async def _assign_guardrail(
             model=body.model,
             config=dict(body.config),
             cadence=body.cadence,
+            cadence_count=body.cadence_count if "cadence_count" in body.model_fields_set else None,
+            response_violation_action=(
+                body.response_violation_action if "response_violation_action" in body.model_fields_set else None
+            ),
         )
     try:
         await assign_agent_guardrail(agent.id, guardrail_id, settings=settings, updated_by=current_user.user_id)

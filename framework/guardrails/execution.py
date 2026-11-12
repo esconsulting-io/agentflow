@@ -61,6 +61,8 @@ class GuardrailRuntime:
     user_prompt_only: bool = False
     mandatory: bool = False
     available: bool = True
+    cadence_count: int = 1
+    response_violation_action: str = "correct"
 
     def __post_init__(self) -> None:
         validate_guardrail_evaluator_settings(
@@ -80,24 +82,40 @@ class GuardrailExecutionPlan:
     response_blocking: tuple[GuardrailRuntime, ...] = ()
     response_background: tuple[GuardrailRuntime, ...] = ()
 
-    def for_turn(self, *, is_first_message: bool) -> GuardrailExecutionPlan:
+    def needs_user_message_number(self) -> bool:
+        return any(
+            item.cadence != "every_turn" or item.cadence_count != 1
+            for group in (
+                self.prompt_blocking,
+                self.prompt_background,
+                self.response_blocking,
+                self.response_background,
+            )
+            for item in group
+        )
+
+    def for_turn(self, *, user_message_number: int) -> GuardrailExecutionPlan:
         """Narrow the agent's plan to the guardrails this turn should run.
 
-        Cadence is the only per-turn dimension: ``first_message`` guardrails
-        run on the first message and are dropped afterwards. It is a pure
-        post-filter over an already-resolved plan.
+        The ordinal counts user messages from one.
         """
-        if is_first_message:
-            return self
 
-        def _every_turn(items: tuple[GuardrailRuntime, ...]) -> tuple[GuardrailRuntime, ...]:
-            return tuple(item for item in items if item.cadence == "every_turn")
+        def applicable(items: tuple[GuardrailRuntime, ...]) -> tuple[GuardrailRuntime, ...]:
+            return tuple(
+                item
+                for item in items
+                if (
+                    user_message_number <= item.cadence_count
+                    if item.cadence == "first_message"
+                    else user_message_number % item.cadence_count == 0
+                )
+            )
 
         return GuardrailExecutionPlan(
-            prompt_blocking=_every_turn(self.prompt_blocking),
-            prompt_background=_every_turn(self.prompt_background),
-            response_blocking=_every_turn(self.response_blocking),
-            response_background=_every_turn(self.response_background),
+            prompt_blocking=applicable(self.prompt_blocking),
+            prompt_background=applicable(self.prompt_background),
+            response_blocking=applicable(self.response_blocking),
+            response_background=applicable(self.response_background),
         )
 
 
@@ -110,6 +128,7 @@ class GuardrailEvaluation:
     triggered_guardrail_ids: tuple[str, ...] = ()
     feedback: tuple[str, ...] = ()
     replacement_message: str | None = None
+    end_turn: bool = False
 
 
 def _runtime_from_row(
@@ -152,6 +171,8 @@ def _runtime_from_row(
         execution_mode=cast(GuardrailExecutionMode, execution_mode),
         evaluator_type=cast(GuardrailEvaluatorType, evaluator_type),
         cadence=cast(GuardrailCadence, cadence),
+        cadence_count=cast(int, row.get("cadence_count", 1)),
+        response_violation_action=cast(str, row.get("response_violation_action", "correct")),
         policy=policy,
         model=model,
         config=config,
@@ -236,6 +257,7 @@ async def evaluate_guardrails(
     conversation_id: str | None,
     root_call_id: str | None,
     model_policy: TenantModelPolicy | None,
+    conversation_context: tuple[dict[str, str], ...] = (),
 ) -> GuardrailEvaluation:
     decisions = runtime_resource_decisions(get_auth_principal())
     guardrails = tuple(guardrail for guardrail in guardrails if _guardrail_runs_for_caller(guardrail, decisions))
@@ -245,6 +267,13 @@ async def evaluate_guardrails(
         raise ValueError(f"{stage} evaluation received a guardrail for another stage")
 
     deterministic = [item for item in guardrails if item.evaluator_type == "deterministic"]
+    terminal_rules = {
+        item.slug: item.replacement_message
+        for item in guardrails
+        if item.stage == "response"
+        and item.execution_mode == "blocking"
+        and item.response_violation_action == "replace"
+    }
     llm_guardrails = [item for item in guardrails if item.evaluator_type == "llm"]
     results = [_evaluate_deterministic(content, item) for item in deterministic]
     if llm_guardrails:
@@ -262,6 +291,7 @@ async def evaluate_guardrails(
             root_call_id=root_call_id,
             model_policy=model_policy,
             content_stage=stage,
+            **({"conversation_context": conversation_context} if conversation_context else {}),
             # Native strict-output providers may compile a cold schema before
             # returning anything. Only detached checks get that longer window;
             # a blocking or mixed-mode evaluation keeps the interactive budget.
@@ -304,14 +334,19 @@ async def evaluate_guardrails(
             (result for result in results if result.state == GUARDRAIL_CAUTION_STATE),
             GuardrailEvaluation(passed=True),
         )
+    evidence_result = next((result for result in failed if result.label or result.evidence), failed[0])
+    triggered_ids = tuple(guardrail_id for result in failed for guardrail_id in result.triggered_guardrail_ids)
+    terminal_id = next((slug for slug in sorted(terminal_rules) if slug in triggered_ids), None)
+    replacement = terminal_rules[terminal_id] if terminal_id is not None else failed[0].replacement_message
     return GuardrailEvaluation(
         passed=False,
         state=GUARDRAIL_BLOCK_STATE,
-        triggered_guardrail_ids=tuple(
-            guardrail_id for result in failed for guardrail_id in result.triggered_guardrail_ids
-        ),
+        label=evidence_result.label,
+        evidence=evidence_result.evidence,
+        triggered_guardrail_ids=triggered_ids,
         feedback=tuple(message for result in failed for message in result.feedback),
-        replacement_message=failed[0].replacement_message,
+        replacement_message=replacement,
+        end_turn=terminal_id is not None,
     )
 
 

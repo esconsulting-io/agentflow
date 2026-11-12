@@ -183,6 +183,21 @@ def _validate_guardrail_replacement_message(value: object) -> str:
     return value
 
 
+def _validate_guardrail_execution_controls(
+    definition: GuardrailDefinition, cadence_count: int, response_violation_action: str
+) -> None:
+    if type(cadence_count) is not int or not 1 <= cadence_count <= 10000:
+        raise ValueError("cadence_count must be an integer from 1 to 10000")
+    if response_violation_action == "correct":
+        return
+    if (
+        response_violation_action != "replace"
+        or definition.stage != "response"
+        or definition.execution_mode != "blocking"
+    ):
+        raise ValueError("Ending a run on violation is available only for blocking response guardrails")
+
+
 def _validate_guardrail_cadence(value: object) -> GuardrailCadence:
     if value not in GUARDRAIL_CADENCES:
         raise ValueError(f"cadence must be one of {sorted(GUARDRAIL_CADENCES)}")
@@ -216,6 +231,8 @@ def _guardrail_setting_payload(row: dict[str, object]) -> dict[str, object]:
         "default_config": default_config,
         "config_schema": definition.config_schema,
         "cadence": _validate_guardrail_cadence(row["cadence"]),
+        "cadence_count": row.get("cadence_count", 1),
+        "response_violation_action": row.get("response_violation_action", "correct"),
         "mandatory": definition.mandatory,
         "available": bool(row["available"]),
         "is_custom": bool(row["is_custom"]),
@@ -243,12 +260,16 @@ def agent_guardrail_instance_payload(row: dict[str, object], *, default_model: o
         "model": row["model"],
         "config": config,
         "cadence": _validate_guardrail_cadence(row["cadence"]),
+        "cadence_count": row.get("cadence_count", 1),
+        "response_violation_action": row.get("response_violation_action", "correct"),
         "is_custom": (
             row["policy"] != definition.default_policy
             or row["model"] != default_model
             or row["replacement_message"] != definition.default_replacement_message
             or config != definition.default_config
             or row["cadence"] != definition.cadence
+            or row.get("cadence_count", 1) != 1
+            or row.get("response_violation_action", "correct") != "correct"
         ),
     }
 
@@ -713,6 +734,8 @@ async def set_guardrail_setting(
     cadence: GuardrailCadence,
     updated_by: str,
     available: bool | None = None,
+    cadence_count: int = 1,
+    response_violation_action: str = "correct",
 ) -> dict[str, object]:
     """Set one guardrail setting on the catalog row and return the effective setting.
 
@@ -740,6 +763,7 @@ async def set_guardrail_setting(
     cleaned_config = validate_guardrail_config(definition, config)
     cleaned_replacement_message = _validate_guardrail_replacement_message(replacement_message)
     cleaned_cadence = _validate_guardrail_cadence(cadence)
+    _validate_guardrail_execution_controls(definition, cadence_count, response_violation_action)
     db = await get_database()
     if definition.evaluator_type == "llm":
         assert cleaned_model is not None and cleaned_policy is not None
@@ -767,6 +791,8 @@ async def set_guardrail_setting(
                     replacement_message = CAST(:replacement_message AS text),
                     config = CAST(:config AS jsonb),
                     cadence = CAST(:cadence AS text),
+                    cadence_count = :cadence_count,
+                    response_violation_action = CAST(:response_violation_action AS text),
                     available = COALESCE(CAST(:available AS boolean), available),
                     is_custom = (
                         CAST(:policy AS text) IS DISTINCT FROM default_policy
@@ -774,13 +800,16 @@ async def set_guardrail_setting(
                         OR CAST(:replacement_message AS text) IS DISTINCT FROM default_replacement_message
                         OR CAST(:config AS jsonb) IS DISTINCT FROM default_config
                         OR CAST(:cadence AS text) IS DISTINCT FROM default_cadence
+                        OR :cadence_count <> 1
+                        OR CAST(:response_violation_action AS text) <> 'correct'
                     ),
                     updated_by_user_id = :updated_by,
                     updated_at = CURRENT_TIMESTAMP
                 WHERE slug = :slug AND is_active = true
                 RETURNING slug, label, description, stage, execution_mode, evaluator_type, policy, default_policy,
                     replacement_message,
-                    default_replacement_message, model, default_model, cadence, available,
+                    default_replacement_message, model, default_model, cadence, cadence_count,
+                    response_violation_action, available,
                     allowed_models, config, default_config, is_custom, created_at, updated_at
                 """
             ),
@@ -790,6 +819,8 @@ async def set_guardrail_setting(
                 "replacement_message": cleaned_replacement_message,
                 "config": json.dumps(cleaned_config),
                 "cadence": cleaned_cadence,
+                "cadence_count": cadence_count,
+                "response_violation_action": response_violation_action,
                 "available": available,
                 "updated_by": updated_by,
                 "slug": key,
@@ -820,6 +851,8 @@ class GuardrailInstanceSettings:
     model: str | None
     config: dict[str, object]
     cadence: GuardrailCadence
+    cadence_count: int | None = None
+    response_violation_action: str | None = None
 
 
 class GuardrailUnavailableError(Exception):
@@ -864,14 +897,25 @@ async def assign_agent_guardrail(
                 raise ValueError("Deterministic guardrails do not accept policy or model")
             cleaned_policy = None
             cleaned_model = None
+        snapshot = catalog if current is None else current
+        cadence_count = (
+            settings.cadence_count if settings.cadence_count is not None else snapshot.get("cadence_count", 1)
+        )
+        violation_action = (
+            settings.response_violation_action
+            if settings.response_violation_action is not None
+            else snapshot.get("response_violation_action", "correct")
+        )
+        _validate_guardrail_execution_controls(definition, cadence_count, violation_action)
         cleaned = GuardrailInstanceSettings(
             policy=cleaned_policy,
             replacement_message=_validate_guardrail_replacement_message(settings.replacement_message),
             model=cleaned_model,
             config=validate_guardrail_config(definition, settings.config),
             cadence=_validate_guardrail_cadence(settings.cadence),
+            cadence_count=cadence_count,
+            response_violation_action=violation_action,
         )
-        snapshot = catalog if current is None else current
         if (
             cleaned_model is not None
             and cleaned_policy is not None
@@ -891,6 +935,8 @@ async def assign_agent_guardrail(
         config=cleaned.config,
         replacement_message=cleaned.replacement_message,
         cadence=cleaned.cadence,
+        cadence_count=cast(int, cleaned.cadence_count),
+        response_violation_action=cast(str, cleaned.response_violation_action),
         updated_by=updated_by,
     )
     if updated is None:

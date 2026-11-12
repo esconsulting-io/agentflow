@@ -819,6 +819,8 @@ class _ContentCatalogMixin:
                 "config",
                 "replacement_message",
                 "cadence",
+                "cadence_count",
+                "response_violation_action",
             )
             if previous is not None and any(previous[field] != guardrail[field] for field in snapshot_fields):
                 await self._refresh_system_default_guardrail_instances(id, previous)
@@ -850,6 +852,8 @@ class _ContentCatalogMixin:
                         config = catalog.config,
                         replacement_message = catalog.replacement_message,
                         cadence = catalog.cadence,
+                        cadence_count = catalog.cadence_count,
+                        response_violation_action = catalog.response_violation_action,
                         updated_at = CURRENT_TIMESTAMP
                     FROM guardrails AS catalog
                     WHERE catalog.id = instance.guardrail_id
@@ -868,6 +872,8 @@ class _ContentCatalogMixin:
                       AND instance.config IS NOT DISTINCT FROM CAST(:previous_config AS jsonb)
                       AND instance.replacement_message IS NOT DISTINCT FROM :previous_replacement_message
                       AND instance.cadence IS NOT DISTINCT FROM :previous_cadence
+                      AND instance.cadence_count = :previous_cadence_count
+                      AND instance.response_violation_action = :previous_response_violation_action
                     """
                 ),
                 {
@@ -884,13 +890,15 @@ class _ContentCatalogMixin:
                     "previous_config": json.dumps(previous["config"]),
                     "previous_replacement_message": previous["replacement_message"],
                     "previous_cadence": previous["cadence"],
+                    "previous_cadence_count": previous["cadence_count"],
+                    "previous_response_violation_action": previous["response_violation_action"],
                 },
             )
             await session.commit()
 
     _GUARDRAIL_COLUMNS = (
         "id::text, slug, label, description, stage, execution_mode, evaluator_type, policy, model, allowed_models, "
-        "config, replacement_message, cadence, available, is_custom, "
+        "config, replacement_message, cadence, cadence_count, response_violation_action, available, is_custom, "
         "default_policy, default_model, default_config, default_replacement_message, default_cadence, "
         "created_by_user_id, updated_by_user_id, created_at, updated_at"
     )

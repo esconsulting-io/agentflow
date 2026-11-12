@@ -104,7 +104,7 @@ from framework.execution.background_turn_priority import yield_to_foreground
 from framework.execution.delegation_events import DelegationParked, DelegationResumeState
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
-from framework.guardrails.constants import GuardrailEvaluationStatus
+from framework.guardrails.constants import MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID, GuardrailEvaluationStatus
 from framework.guardrails.execution import (
     GuardrailEvaluation,
     GuardrailExecutionPlan,
@@ -114,6 +114,7 @@ from framework.guardrails.execution import (
     record_guardrail_run_evaluation,
     resolve_guardrail_execution_plan,
 )
+from framework.guardrails.parsing import guardrail_conversation_context
 from framework.knowledge.retrieval_mode import (
     KB_RETRIEVAL_TOOL_NAMES,
     resolve_retrieval_mode,
@@ -3558,6 +3559,17 @@ class Agent(PromptMixin, Executable):
                 raise
             yield await _complete_trace_phase(context, refresh_memory_phase), None
 
+        maximum = context.response_guardrail_max_characters
+        if maximum is not None and system_messages:
+            system_message = system_messages[0]
+            system_messages = [
+                {
+                    **system_message,
+                    "content": system_message["content"] + f"\n\nKeep your final response within {maximum} characters.",
+                },
+                *system_messages[1:],
+            ]
+
         try:
             async with contextlib.aclosing(
                 self.chat(
@@ -4211,10 +4223,10 @@ class Agent(PromptMixin, Executable):
         execution_plan: GuardrailExecutionPlan | None,
         prompt_background_job_scheduled: bool,
         run_id: str | None,
-        is_first_message: bool,
+        user_message_number: int,
     ) -> GuardrailExecutionPlan:
         plan = execution_plan or (await resolve_guardrail_execution_plan(self._db_agent_id)).for_turn(
-            is_first_message=is_first_message
+            user_message_number=user_message_number
         )
         prompt_blocking_groups = _group_prompt_guardrails_by_input(
             plan.prompt_blocking,
@@ -4226,23 +4238,29 @@ class Agent(PromptMixin, Executable):
             guardrail for _evaluation_content, guardrails in prompt_blocking_groups for guardrail in guardrails
         )
         if prompt_blocking:
-            try:
-                evaluations = await asyncio.gather(
-                    *(
-                        evaluate_guardrails(
-                            evaluation_content,
-                            guardrails,
-                            stage="prompt",
-                            tenant=get_tenant_id(),
-                            conversation_id=context.conversation_id or context.call_id,
-                            root_call_id=context.root_call_id,
-                            model_policy=None,
-                        )
-                        for evaluation_content, guardrails in prompt_blocking_groups
+            outcomes = await asyncio.gather(
+                *(
+                    evaluate_guardrails(
+                        evaluation_content,
+                        guardrails,
+                        stage="prompt",
+                        tenant=get_tenant_id(),
+                        conversation_id=context.conversation_id or context.call_id,
+                        root_call_id=context.root_call_id,
+                        model_policy=None,
+                        **({"conversation_context": context.guardrail_dialogue} if context.guardrail_dialogue else {}),
                     )
-                )
-            except Exception as exc:  # noqa: BLE001 - blocking enforcement fails closed
-                logger.exception("Blocking prompt guardrail evaluation failed")
+                    for evaluation_content, guardrails in prompt_blocking_groups
+                ),
+                return_exceptions=True,
+            )
+            for outcome in outcomes:
+                if isinstance(outcome, BaseException) and not isinstance(outcome, Exception):
+                    raise outcome
+            evaluations = [outcome for outcome in outcomes if isinstance(outcome, GuardrailEvaluation)]
+            failure = next((outcome for outcome in outcomes if isinstance(outcome, Exception)), None)
+            if failure is not None and all(evaluation.passed for evaluation in evaluations):
+                logger.error("Blocking prompt guardrail evaluation failed", exc_info=failure)
                 context.add_custom_metric(
                     "prompt_blocking_guardrails",
                     {
@@ -4253,7 +4271,7 @@ class Agent(PromptMixin, Executable):
                 raise _PromptGuardrailError(
                     "PromptGuardrailEvaluationError",
                     "The prompt could not be checked against its assigned guardrails.",
-                ) from exc
+                ) from failure
             failed = [evaluation for evaluation in evaluations if not evaluation.passed]
             blocked = failed[0] if failed else None
             allowed_state = next((evaluation.state for evaluation in evaluations if evaluation.state != 0), 0)
@@ -4296,6 +4314,7 @@ class Agent(PromptMixin, Executable):
                             stage="prompt",
                             context=context,
                             run_id=run_id,
+                            conversation_context=context.guardrail_dialogue,
                         ),
                         description=f"prompt-guardrails:{context.call_id}",
                     )
@@ -4459,9 +4478,17 @@ class Agent(PromptMixin, Executable):
                 )
                 raise RuntimeError(f"Failed to rebuild LLM history for conversation '{context.conversation_id}'") from e
 
+        prior_history = context.conversation_history
+        if recovered_user_seq is not None:
+            prior_history = [
+                message
+                for message in prior_history
+                if isinstance(sequence := message.get(SEQ_KEY), int) and sequence < recovered_user_seq
+            ]
+        context.guardrail_dialogue = guardrail_conversation_context(prior_history)
         user_turn_count = sum(
             1
-            for message in context.conversation_history
+            for message in prior_history
             if message.get("role") in (MessageRole.USER, MessageRole.USER.value)
             and not message.get(INJECTED_CONTINUATION_KEY)
         )
@@ -4478,10 +4505,23 @@ class Agent(PromptMixin, Executable):
                 execution_plan=guardrail_execution_plan,
                 prompt_background_job_scheduled=prompt_background_job_scheduled,
                 run_id=guardrail_run_id,
-                is_first_message=user_turn_count == 0,
+                user_message_number=user_turn_count + 1,
             )
             prompt_guardrail_result["blocking_count"] = len(guardrail_execution_plan.prompt_blocking)
             prompt_guardrail_result["background_count"] = len(guardrail_execution_plan.prompt_background)
+        guardrail_request = guardrail_user_prompt if guardrail_user_prompt is not None else input
+        context.guardrail_dialogue = guardrail_conversation_context(
+            (*context.guardrail_dialogue, {"role": "user", "content": guardrail_request})
+        )
+
+        context.response_guardrail_max_characters = next(
+            (
+                cast(int, guardrail.config["max_characters"])
+                for guardrail in guardrail_execution_plan.response_blocking
+                if guardrail.slug == MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID
+            ),
+            None,
+        )
 
         normalized_model = (
             normalize_supported_model_id(model, field_name="model override") if model is not None else None
@@ -5643,7 +5683,7 @@ class Agent(PromptMixin, Executable):
         )
         response_format = None if is_parent_message_reply else run_state.params.response_format
         has_response_format = response_format is not None
-        response_guardrails = () if is_parent_message_reply else run_state.guardrail_execution_plan.response_blocking
+        response_guardrails = run_state.guardrail_execution_plan.response_blocking
         has_private_final_candidate = has_response_format or bool(response_guardrails)
         will_gate_response = will_reflect or bool(response_guardrails)
         buffered_events: list[Event] = []
@@ -5668,6 +5708,8 @@ class Agent(PromptMixin, Executable):
             if ts.generated_artifact_repair_pending:
                 # Correct the rejected artifact directly. An unrelated tool call
                 # cannot repair emitted XML and may introduce an approval detour.
+                turn_params = dataclasses.replace(turn_params, tool_choice="none")
+            if ts.response_guardrail_attempts:
                 turn_params = dataclasses.replace(turn_params, tool_choice="none")
             # Rejected final candidates must not survive a crash as visible
             # checkpoints. Persist only after response-format and blocking
@@ -5883,6 +5925,11 @@ class Agent(PromptMixin, Executable):
         if turn_result.tool_calls or turn_result.content:
             ts.empty_response_retries = 0
             ts.turn_stream_retries = 0
+
+        if ts.response_guardrail_attempts and turn_result.tool_calls:
+            await run_state.response_chain.record({})
+            yield _response_guardrail_evaluation_error_event(context), TurnOutcome.FAIL
+            return
 
         if ts.generated_artifact_repair_pending and turn_result.tool_calls and turn_result.generation_feedback is None:
             # A provider that ignores tool_choice must never dispatch new actions
@@ -6686,6 +6733,7 @@ class Agent(PromptMixin, Executable):
                     conversation_id=context.conversation_id or context.call_id,
                     root_call_id=context.root_call_id or context.call_id,
                     model_policy=None,
+                    **({"conversation_context": context.guardrail_dialogue} if context.guardrail_dialogue else {}),
                 )
             )
             if response_guardrails
@@ -6863,7 +6911,9 @@ class Agent(PromptMixin, Executable):
             turn_result=turn_result,
             reflection_rejected=reflection_rejected,
         )
-        if guardrail_rejected and response_guardrail_attempts >= run_state.max_response_guardrail_retries:
+        if guardrail_rejected and (
+            evaluation.end_turn or response_guardrail_attempts >= run_state.max_response_guardrail_retries
+        ):
             yield (
                 None,
                 _FinalCandidateAssessment(
@@ -6961,6 +7011,7 @@ class Agent(PromptMixin, Executable):
                     conversation_id=context.conversation_id or context.call_id,
                     root_call_id=context.root_call_id or context.call_id,
                     model_policy=None,
+                    **({"conversation_context": context.guardrail_dialogue} if context.guardrail_dialogue else {}),
                 )
             )
         except Exception as exc:  # noqa: BLE001 - blocking enforcement fails closed
@@ -7028,6 +7079,7 @@ class Agent(PromptMixin, Executable):
         stage: GuardrailStage,
         context: ExecutionContext,
         run_id: str | None,
+        conversation_context: tuple[dict[str, str], ...] = (),
     ) -> None:
         """Run non-blocking guardrails as audit checks without changing output."""
         started = time.perf_counter()
@@ -7040,6 +7092,7 @@ class Agent(PromptMixin, Executable):
                 conversation_id=context.conversation_id or context.call_id,
                 root_call_id=context.root_call_id or context.call_id,
                 model_policy=None,
+                **({"conversation_context": conversation_context} if conversation_context else {}),
             )
         except Exception as exc:  # noqa: BLE001 - background checks fail open by contract
             try:
@@ -7107,6 +7160,7 @@ class Agent(PromptMixin, Executable):
                     stage="response",
                     context=context,
                     run_id=run_state.guardrail_run_id,
+                    conversation_context=context.guardrail_dialogue,
                 ),
                 description=f"response-guardrails:{context.call_id}",
             )

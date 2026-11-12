@@ -93,7 +93,7 @@ async def test_resolve_execution_plan_partitions_stage_and_mode(monkeypatch) -> 
         )
     monkeypatch.setattr(execution, "get_database", AsyncMock(return_value=_GuardrailDB(rows)))
 
-    plan = (await execution.resolve_guardrail_execution_plan("agent-1")).for_turn(is_first_message=False)
+    plan = (await execution.resolve_guardrail_execution_plan("agent-1")).for_turn(user_message_number=2)
 
     assert [item.slug for item in plan.prompt_blocking] == ["prompt_injection_detection"]
     assert [item.slug for item in plan.prompt_background] == ["pii_detection"]
@@ -134,7 +134,7 @@ async def test_resolve_execution_plan_uses_assigned_instance_cadence(monkeypatch
     monkeypatch.setattr(execution, "get_database", AsyncMock(return_value=_GuardrailDB(rows)))
 
     first_message_plan = await execution.resolve_guardrail_execution_plan("agent-1")
-    later_message_plan = (await execution.resolve_guardrail_execution_plan("agent-1")).for_turn(is_first_message=False)
+    later_message_plan = (await execution.resolve_guardrail_execution_plan("agent-1")).for_turn(user_message_number=2)
 
     assert [item.slug for item in first_message_plan.prompt_background] == [
         "pii_detection",
@@ -310,7 +310,7 @@ async def test_non_matching_cadence_is_still_validated(monkeypatch) -> None:
     monkeypatch.setattr(execution, "get_database", AsyncMock(return_value=_GuardrailDB(rows)))
 
     with pytest.raises(ValueError, match="invalid cadence"):
-        (await execution.resolve_guardrail_execution_plan("agent-1")).for_turn(is_first_message=False)
+        (await execution.resolve_guardrail_execution_plan("agent-1")).for_turn(user_message_number=2)
 
 
 @pytest.mark.asyncio

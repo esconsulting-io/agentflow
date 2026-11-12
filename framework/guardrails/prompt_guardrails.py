@@ -21,6 +21,7 @@ from framework.execution.scoped_runtime import (
     apply_runtime_model_policy_overlay,
 )
 from framework.guardrails.constants import (
+    ADHERENCE_GUARDRAIL_ID,
     GUARDRAIL_BLOCK_STATE,
     GUARDRAIL_CAUTION_STATE,
     GUARDRAIL_CLEAR_STATE,
@@ -35,6 +36,7 @@ from framework.guardrails.parsing import (
     build_policy_native_messages,
     build_structured_guardrail_messages,
     extract_json_object,
+    guardrail_conversation_context,
 )
 from framework.guardrails.review import build_guardrail_evaluation_record
 from framework.guardrails.types import GuardrailRuntimeSettings
@@ -186,24 +188,14 @@ async def prepare_prompt_guardrails(
         model_policy_overlay=model_policy_overlay,
         variant_targets=variant_targets,
     )
-    # Two independent reads: the agent's assignments, and the COUNT that decides
-    # whether ``first_message`` guardrails apply. Cadence is applied afterwards
-    # by ``for_turn``, so running them together saves a serial DB round trip on
-    # the TTFT path whenever the assignment read misses its cache.
-    first_message_outcome, plan_outcome = await asyncio.gather(
-        _is_first_target_message(job),
-        resolve_guardrail_execution_plan(agent_id),
-        return_exceptions=True,
-    )
-    if isinstance(first_message_outcome, BaseException):
-        raise first_message_outcome
-    if isinstance(plan_outcome, BaseException):
-        raise plan_outcome
-    if first_message_outcome is None:
-        raise RuntimeError(
-            f"Prompt guardrail target {message_id!r} is not the persisted user message at seq {target_user_seq}"
-        )
-    plan = plan_outcome.for_turn(is_first_message=first_message_outcome)
+    plan = await resolve_guardrail_execution_plan(agent_id)
+    if plan.needs_user_message_number():
+        message_number = await _target_user_message_number(job)
+        if message_number is None:
+            raise RuntimeError(
+                f"Prompt guardrail target {message_id!r} is not the persisted user message at seq {target_user_seq}"
+            )
+        plan = plan.for_turn(user_message_number=message_number)
     _schedule_prompt_guardrails(
         job,
         execution_plan=plan,
@@ -217,6 +209,29 @@ async def _effective_guardrail_model_policy(job: PromptGuardrailJob) -> TenantMo
         return None
     tenant_policy = await get_tenant_llm_service().get_model_policy(job.tenant)
     return apply_runtime_model_policy_overlay(tenant_policy, job.model_policy_overlay)
+
+
+async def _load_guardrail_dialogue(job: PromptGuardrailJob) -> tuple[dict[str, str], ...]:
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        rows = (
+            await session.execute(
+                select(ConversationPart.part_type, func.left(ConversationPart.content, 1500))
+                .where(
+                    ConversationPart.conversation_id == job.conversation_id,
+                    ConversationPart.seq < job.target_user_seq,
+                    *visible_root_message_part_filter(),
+                )
+                .order_by(ConversationPart.seq.desc())
+                .limit(8)
+            )
+        ).all()
+    return guardrail_conversation_context(
+        [
+            {"role": "user" if part_type == "user" else "assistant", "content": content}
+            for part_type, content in reversed(rows)
+        ]
+    )
 
 
 async def _run_prompt_guardrails(
@@ -235,6 +250,11 @@ async def _run_prompt_guardrails(
         started = time.perf_counter()
         try:
             effective_policy = await _effective_guardrail_model_policy(job)
+            dialogue = (
+                await _load_guardrail_dialogue(job)
+                if any(guardrail.slug == ADHERENCE_GUARDRAIL_ID for guardrail in guardrails)
+                else ()
+            )
             evaluation = await evaluate_guardrails(
                 job.user_text,
                 guardrails,
@@ -243,6 +263,7 @@ async def _run_prompt_guardrails(
                 conversation_id=job.conversation_id,
                 root_call_id=job.root_call_id,
                 model_policy=effective_policy,
+                **({"conversation_context": dialogue} if dialogue else {}),
             )
         except Exception as exc:  # noqa: BLE001 - background guardrail failure must fail open
             safe_error_message = redact_text(str(exc), max_chars=512)
@@ -352,10 +373,14 @@ def _record_block_apply_transition(
 
 def _group_guardrails_by_model(
     guardrail_settings: dict[str, GuardrailRuntimeSettings],
-) -> dict[str, dict[str, GuardrailRuntimeSettings]]:
-    grouped: dict[str, dict[str, GuardrailRuntimeSettings]] = {}
+    *,
+    context_rule_ids: set[str],
+) -> dict[tuple[str, bool, str], dict[str, GuardrailRuntimeSettings]]:
+    grouped: dict[tuple[str, bool, str], dict[str, GuardrailRuntimeSettings]] = {}
     for guardrail_id, settings in guardrail_settings.items():
-        grouped.setdefault(settings["model"], {})[guardrail_id] = settings
+        model = settings["model"]
+        native_rule = guardrail_id if model in GUARDRAIL_POLICY_NATIVE_MODELS else ""
+        grouped.setdefault((model, guardrail_id in context_rule_ids, native_rule), {})[guardrail_id] = settings
     return grouped
 
 
@@ -387,6 +412,7 @@ async def evaluate_guardrail_policies(
     model_policy: TenantModelPolicy | None,
     content_stage: Literal["prompt", "response"],
     request_timeout: int,
+    conversation_context: tuple[dict[str, str], ...] = (),
 ) -> GuardrailVerdict:
     resolved_settings = await _require_available_guardrail_models(
         guardrail_settings,
@@ -397,6 +423,7 @@ async def evaluate_guardrail_policies(
     async def evaluate_model_group(
         model: str,
         settings_for_model: dict[str, GuardrailRuntimeSettings],
+        with_context: bool,
     ) -> tuple[
         GuardrailVerdict | None,
         Exception | None,
@@ -413,6 +440,7 @@ async def evaluate_guardrail_policies(
                         conversation_id=conversation_id,
                         root_call_id=root_call_id,
                         request_timeout=request_timeout,
+                        **({"conversation_context": conversation_context} if with_context else {}),
                     ),
                     None,
                     None,
@@ -429,51 +457,70 @@ async def evaluate_guardrail_policies(
                 root_call_id=root_call_id,
                 content_stage=content_stage,
                 request_timeout=request_timeout,
+                **({"conversation_context": conversation_context} if with_context else {}),
             ),
             None,
             None,
         )
 
-    grouped_settings = _group_guardrails_by_model(resolved_settings)
+    context_rule_ids = (
+        (set(resolved_settings) if content_stage == "response" else {ADHERENCE_GUARDRAIL_ID})
+        if conversation_context
+        else set()
+    )
+    grouped_settings = _group_guardrails_by_model(resolved_settings, context_rule_ids=context_rule_ids)
     group_results = await asyncio.gather(
-        *(evaluate_model_group(model, settings) for model, settings in grouped_settings.items()),
+        *(
+            evaluate_model_group(model, settings, with_context)
+            for (model, with_context, _), settings in grouped_settings.items()
+        ),
         return_exceptions=True,
     )
     verdicts: list[GuardrailVerdict] = []
-    policy_native_failure: Exception | None = None
-    policy_native_failed_settings: dict[str, GuardrailRuntimeSettings] | None = None
+    group_failure: Exception | None = None
+    native_failures: list[tuple[Exception, dict[str, GuardrailRuntimeSettings]]] = []
     for result in group_results:
+        if isinstance(result, Exception):
+            if group_failure is None:
+                group_failure = result
+            continue
         if isinstance(result, BaseException):
             raise result
         verdict, failure, failed_settings = result
         if verdict is not None:
             verdicts.append(verdict)
-        if failure is not None:
-            policy_native_failure = failure
-            policy_native_failed_settings = failed_settings
+        if failure is not None and failed_settings is not None:
+            native_failures.append((failure, failed_settings))
     merged = _merge_verdicts(verdicts)
     if merged.state == GUARDRAIL_BLOCK_STATE:
         return merged
-    if policy_native_failure is not None and policy_native_failed_settings is not None:
+    for failure, failed_settings in native_failures:
         try:
             fallback_verdict = await _evaluate_policy_native_runtime_fallback(
                 user_text=user_text,
-                failed_settings=policy_native_failed_settings,
+                failed_settings=failed_settings,
                 resolved_settings=resolved_settings,
-                primary_error=policy_native_failure,
+                primary_error=failure,
                 tenant=tenant,
                 conversation_id=conversation_id,
                 root_call_id=root_call_id,
                 model_policy=model_policy,
                 content_stage=content_stage,
                 request_timeout=request_timeout,
+                **(
+                    {"conversation_context": conversation_context}
+                    if context_rule_ids.intersection(failed_settings)
+                    else {}
+                ),
             )
-        except PolicyNativeGuardrailFallbackError:
-            if verdicts:
-                return merged
-            raise
-        verdicts.append(fallback_verdict)
-        return _merge_verdicts(verdicts)
+        except PolicyNativeGuardrailFallbackError as exc:
+            if group_failure is None:
+                group_failure = exc
+        else:
+            verdicts.append(fallback_verdict)
+    merged = _merge_verdicts(verdicts)
+    if group_failure is not None and merged.state != GUARDRAIL_BLOCK_STATE:
+        raise group_failure
     return merged
 
 
@@ -489,6 +536,7 @@ async def _evaluate_policy_native_runtime_fallback(
     model_policy: TenantModelPolicy | None,
     content_stage: Literal["prompt", "response"],
     request_timeout: int,
+    conversation_context: tuple[dict[str, str], ...] = (),
 ) -> GuardrailVerdict:
     primary_error_type = type(primary_error).__name__
     fallback_model: str | None = next(
@@ -540,6 +588,7 @@ async def _evaluate_policy_native_runtime_fallback(
             root_call_id=root_call_id,
             content_stage=content_stage,
             request_timeout=request_timeout,
+            **({"conversation_context": conversation_context} if conversation_context else {}),
         )
     except Exception as fallback_error:  # noqa: BLE001 - caller records the typed failed-open outcome
         fallback_error_type = type(fallback_error).__name__
@@ -630,12 +679,14 @@ async def _evaluate_structured_guardrails(
     root_call_id: str,
     content_stage: Literal["prompt", "response"],
     request_timeout: int,
+    conversation_context: tuple[dict[str, str], ...] = (),
 ) -> GuardrailVerdict:
     response = await _call_guardrail_model(
         messages=build_structured_guardrail_messages(
             policies={guardrail_id: settings["policy"] for guardrail_id, settings in guardrail_settings.items()},
             content_stage=content_stage,
             user_text=user_text,
+            conversation_context=conversation_context,
         ),
         model=model,
         temperature=None,
@@ -658,11 +709,17 @@ async def _evaluate_policy_native_guardrails(
     conversation_id: str,
     root_call_id: str,
     request_timeout: int,
+    conversation_context: tuple[dict[str, str], ...] = (),
 ) -> GuardrailVerdict:
     if len(guardrail_settings) != 1:
         raise ValueError("Policy-native guardrail models support exactly one guardrail per evaluation call")
     guardrail_id, settings = next(iter(guardrail_settings.items()))
-    messages = build_policy_native_messages(guardrail_id=guardrail_id, policy=settings["policy"], user_text=user_text)
+    messages = build_policy_native_messages(
+        guardrail_id=guardrail_id,
+        policy=settings["policy"],
+        user_text=user_text,
+        conversation_context=conversation_context,
+    )
     response_format = build_guardrail_verdict_response_format()
     last_failure_reason = "invalid_verdict"
     for attempt in range(1, _POLICY_NATIVE_PARSE_ATTEMPTS + 1):
@@ -836,8 +893,8 @@ async def apply_prompt_guardrail_block(
     return GuardrailEvaluationStatus.BLOCKED_NOT_APPLIED
 
 
-async def _is_first_target_message(job: PromptGuardrailJob) -> bool | None:
-    """Return first-message status when the job still targets its persisted user part."""
+async def _target_user_message_number(job: PromptGuardrailJob) -> int | None:
+    """Return the persisted target user message ordinal."""
     db = await get_database()
     async with db.async_session_factory() as session:
         result = await session.execute(
@@ -852,13 +909,14 @@ async def _is_first_target_message(job: PromptGuardrailJob) -> bool | None:
             ).where(
                 ConversationPart.conversation_id == job.conversation_id,
                 ConversationPart.part_type == "user",
+                ConversationPart.seq <= job.target_user_seq,
                 *visible_root_message_part_filter(),
             )
         )
         target_count, earlier_count = result.one()
     if target_count != 1:
         return None
-    return earlier_count == 0
+    return earlier_count + 1
 
 
 async def _target_is_latest_visible_user(job: PromptGuardrailJob) -> bool:
