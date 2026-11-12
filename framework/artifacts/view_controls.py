@@ -3,17 +3,16 @@
 import hashlib
 from typing import Any
 
-from framework.artifacts import list_artifacts
+from framework.artifacts import ArtifactViewDefinition, list_artifacts
 from framework.artifacts.custom_renderer import custom_artifact_maps, custom_artifact_visuals
+from framework.artifacts.defaults import get_artifact_default
 from framework.artifacts.inspection import VisualControls
-from framework.artifacts.json_contract import canonical_json_bytes
 from framework.artifacts.map_controls import MapControls
 from framework.artifacts.view_models import ViewRegistration, ViewTarget
 from framework.database.base import ArtifactData
 from framework.database.connection import get_database
 from framework.prompts.catalog_block import filter_runtime_resource_catalog
 from framework.services.artifact_view_service import get_viewer
-from framework.services.markdown_render import render_markdown_to_html
 from framework.tools.runtime_context import ToolRuntimeContext
 
 VIEW_CONTROLLERS = {"Map": MapControls, "Image": VisualControls, "Chart": VisualControls}
@@ -65,26 +64,23 @@ async def artifact_view_targets(artifact: ArtifactData, runtime: ToolRuntimeCont
     spec = next((item for item in catalog if item.name == artifact.artifact_type), None)
     if not spec:
         return []
-    maps = {}
-    visuals = {}
-    proper_map = artifact.artifact_type == "map" and artifact.content.get("schema_version") == 2
     if spec.mdx_source:
-        source = spec.mdx_source
-        maps = custom_artifact_maps(source, artifact.content)
-        visuals = custom_artifact_visuals(source, artifact.content)
-    elif proper_map:
-        source = canonical_json_bytes(artifact.content).decode("utf-8")
-        maps = {"map": (artifact.content.get("title") or "Map", [])}
-    elif artifact.artifact_type == "report":
-        source = artifact.content["content"]
-        charts, _html = render_markdown_to_html(source)
-        visuals = {
-            f"chart-{index}": ("Chart", chart.get("title") or f"Chart {index + 1}")
-            for index, chart in enumerate(chart for chart in charts if chart is not None)
-        }
+        definition: ArtifactViewDefinition | None = ArtifactViewDefinition(
+            definition=spec.mdx_source,
+            maps=custom_artifact_maps(spec.mdx_source, artifact.content),
+            visuals=custom_artifact_visuals(spec.mdx_source, artifact.content),
+        )
     else:
+        default = get_artifact_default(artifact.artifact_type)
+        definition = (
+            default.view_definition(artifact.content)
+            if default is not None and default.view_definition is not None
+            else None
+        )
+    if definition is None:
         return []
-    digest = hashlib.sha256(source.encode()).hexdigest()
+    maps, visuals, map_content = definition.maps, definition.visuals, definition.map_content
+    digest = hashlib.sha256(definition.definition.encode()).hexdigest()
     result = []
     for raw in viewer["targets"]:
         target = ViewTarget.model_validate(raw)
@@ -117,14 +113,14 @@ async def artifact_view_targets(artifact: ArtifactData, runtime: ToolRuntimeCont
             {
                 **target.model_dump(mode="json"),
                 "title": title,
-                **({"map_content": artifact.content} if proper_map else {}),
+                **({"map_content": map_content} if map_content is not None else {}),
                 "point_ids": [point["id"] for point in markers if "id" in point],
                 "kind": "Map",
                 "operations": [
                     name
                     for name in MapControls.operations
                     if (name != "map.select_point" or any("id" in point for point in markers))
-                    and (name != "map.set_state" or proper_map)
+                    and (name != "map.set_state" or map_content is not None)
                 ],
             }
         )

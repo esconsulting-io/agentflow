@@ -21,7 +21,7 @@ EmailId = Annotated[
 class DraftEmailContent(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    to: str | list[str]
+    to: str | list[str] = ""
     subject: str
     body: str
     cc: str | list[str] | None = None
@@ -43,6 +43,8 @@ class DraftEmailContent(BaseModel):
     icon="email",
     actions={"sent": StateAction(timestamp_key="sent_at")},
     content_schema=DraftEmailContent,
+    accepts_attachments=True,
+    stream_preview_requires=[("subject", "body")],
     requires_review=True,
     review_resolves_on=["sent"],
     in_progress_status="Composing",

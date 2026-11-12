@@ -26,12 +26,15 @@ from dataclasses import dataclass, field, replace
 import importlib.util
 from pathlib import Path
 import sys
-from typing import Any, Literal, get_args
+from typing import TYPE_CHECKING, Any, Literal, get_args
 import uuid
 
 import config.settings as config_settings
 from framework.content_paths import base_artifact_roots, extension_artifact_roots
 from framework.logging.enhanced_logger import get_logger
+
+if TYPE_CHECKING:
+    from framework.artifacts.authored_content import AuthoredArtifactContent
 
 logger = get_logger()
 
@@ -106,6 +109,39 @@ class ArtifactBackendActionRoute:
 
 
 ArtifactContentPreparer = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
+AuthoredContentPreparer = Callable[
+    [dict[str, Any], dict[str, Any] | None, "AuthoredArtifactContent"], Awaitable[dict[str, Any]]
+]
+
+
+@dataclass(slots=True, frozen=True)
+class EditableContentView:
+    """The agent's editable projection of saved content and the map of an edit back onto it.
+
+    ``project(content)`` returns the view ``read_artifact`` / ``update_artifact`` expose;
+    ``restore(saved, edited)`` returns the content to save for an edit of that view.
+    """
+
+    project: Callable[[dict[str, Any]], dict[str, Any]]
+    restore: Callable[[dict[str, Any], dict[str, Any]], dict[str, Any]]
+
+
+@dataclass(slots=True, frozen=True)
+class ArtifactViewDefinition:
+    """View-controllable components of one saved artifact.
+
+    ``definition`` is the text whose hash binds a registered viewer target. ``maps`` maps component ids to
+    ``(title, markers)``; ``visuals`` maps component ids to ``(kind, title)``. ``map_content`` is the full map
+    document when the saved artifact is itself a layered map whose whole state a viewer may set.
+    """
+
+    definition: str
+    maps: dict[str, tuple[str, list[dict[str, Any]]]]
+    visuals: dict[str, tuple[str, str]]
+    map_content: dict[str, Any] | None = None
+
+
+ArtifactViewDefiner = Callable[[dict[str, Any]], ArtifactViewDefinition | None]
 
 
 @dataclass(slots=True)
@@ -141,6 +177,18 @@ class ArtifactDefault:
     server_managed_content_keys: frozenset[str] = field(default_factory=frozenset)
     derived_content_keys: frozenset[str] = field(default_factory=frozenset)
     content_preparer: ArtifactContentPreparer | None = None
+    # Async preparation of model-authored content (streamed tags, create_artifact, update_artifact) before
+    # persistence validation: ``(content, previous, author)`` where ``author`` is the per-stream author.
+    authored_content_preparer: AuthoredContentPreparer | None = None
+    # Authored ``attachments`` are validated, ``art_id`` entries materialized and uploads enriched.
+    accepts_attachments: bool = False
+    # A streamed draft is previewable (and completed if its closing tag never arrives) once any one group of
+    # these fields is all non-blank.
+    stream_preview_requires: tuple[tuple[str, ...], ...] = ()
+    # Author feedback when the tag body does not parse; replaces the generic parse failure message.
+    parse_error_message: str | None = None
+    editable_content_view: EditableContentView | None = None
+    view_definition: ArtifactViewDefiner | None = None
     llm_authored: bool = True
     export_formats: frozenset[ArtifactExportFormat] = field(default_factory=frozenset)
     default_export_format: ArtifactExportFormat | None = None

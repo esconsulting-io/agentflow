@@ -1,9 +1,19 @@
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from framework.artifacts import ContentEditAction, StateAction, artifact
-from framework.tools.draft import ToolDraftContent, ToolDraftState
+from framework.artifacts.authored_content import AuthoredArtifactContent
+from framework.tools.draft import ToolDraftContent, ToolDraftState, validate_generated_tool_draft
+
+
+async def _prepare_authored(
+    content: dict[str, Any], _previous: dict[str, Any] | None, _author: AuthoredArtifactContent
+) -> dict[str, Any]:
+    """Check the generated tool without executing or registering it (Deno discovery blocks)."""
+    await asyncio.to_thread(validate_generated_tool_draft, content)
+    return content
 
 
 @artifact(
@@ -14,6 +24,8 @@ from framework.tools.draft import ToolDraftContent, ToolDraftState
     description="A reviewable, editable JavaScript tool draft awaiting explicit registration from Settings.",
     content_schema=ToolDraftContent,
     state_schema=ToolDraftState,
+    authored_content_preparer=_prepare_authored,
+    parse_error_message="The generated tool details are not valid JSON.",
     content_edit_action=ContentEditAction(
         summarizer=lambda previous, updated: "User edited the tool draft." if previous != updated else None,
     ),

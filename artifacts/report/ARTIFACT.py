@@ -3,10 +3,18 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
 
-from framework.artifacts import StateAction, artifact
-from framework.artifacts.report_charts import validate_report_charts
+from framework.artifacts import ArtifactViewDefinition, EditableContentView, StateAction, artifact
+from framework.artifacts.authored_content import AuthoredArtifactContent
+from framework.artifacts.generation_errors import AuthoredArtifactValidationError
+from framework.artifacts.report_charts import (
+    ReportChartError,
+    elide_chart_rows,
+    prepare_report_charts,
+    restore_chart_rows,
+    validate_report_charts,
+)
 from framework.artifacts.specs import PREVIOUS_CONTENT_CONTEXT_KEY
-from framework.services.markdown_render import render_markdown_to_text
+from framework.services.markdown_render import render_markdown_to_html, render_markdown_to_text
 
 
 class ReportContent(BaseModel):
@@ -26,6 +34,55 @@ class ReportContent(BaseModel):
         return content
 
 
+async def _prepare_authored(
+    content: dict[str, Any], previous: dict[str, Any] | None, author: AuthoredArtifactContent
+) -> dict[str, Any]:
+    """Snapshot each authored chart fence's data into the Markdown body."""
+    if not isinstance(content.get("content"), str):
+        return content
+    previous_markdown = previous.get("content") if previous is not None else None
+    try:
+        return {
+            **content,
+            "content": await prepare_report_charts(
+                author.conversation_id,
+                content["content"],
+                previous_markdown=previous_markdown if isinstance(previous_markdown, str) else None,
+            ),
+        }
+    except ReportChartError as exc:
+        raise AuthoredArtifactValidationError(str(exc)) from exc
+
+
+def _editable_view(content: dict[str, Any]) -> dict[str, Any]:
+    """Chart rows stay in the saved document, out of the agent's context."""
+    body = content.get("content")
+    if isinstance(body, str):
+        return {**content, "content": elide_chart_rows(body)}
+    return content
+
+
+def _restore_edit(saved: dict[str, Any], edited: dict[str, Any]) -> dict[str, Any]:
+    """Restore the chart rows the editable view elided."""
+    saved_body, edited_body = saved.get("content"), edited.get("content")
+    if isinstance(saved_body, str) and isinstance(edited_body, str):
+        return {**edited, "content": restore_chart_rows(saved_body, edited_body)}
+    return edited
+
+
+def _view_definition(content: dict[str, Any]) -> ArtifactViewDefinition:
+    """Each rendered chart in the Markdown body is a view-controllable visual."""
+    charts, _html = render_markdown_to_html(content["content"])
+    return ArtifactViewDefinition(
+        definition=content["content"],
+        maps={},
+        visuals={
+            f"chart-{index}": ("Chart", chart.get("title") or f"Chart {index + 1}")
+            for index, chart in enumerate(chart for chart in charts if chart is not None)
+        },
+    )
+
+
 @artifact(
     required_skills=("report-preparation",),
     name="report",
@@ -38,6 +95,9 @@ class ReportContent(BaseModel):
         "downloaded": StateAction(timestamp_key="downloaded_at"),
     },
     content_schema=ReportContent,
+    authored_content_preparer=_prepare_authored,
+    editable_content_view=EditableContentView(project=_editable_view, restore=_restore_edit),
+    view_definition=_view_definition,
     export_formats=("docx", "pdf"),
     default_export_format="docx",
     description="A standalone Markdown document the user can read, edit, and download. Emit <report> when the user wants a report, analysis, or structured document to review or export — not for short inline answers; load the spec for the Markdown and chart contract.",

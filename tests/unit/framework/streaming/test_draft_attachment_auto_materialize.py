@@ -1,23 +1,23 @@
-"""Tests for the generalized draft-attachment auto-materializer.
+"""Tests for declared message-draft attachments (``accepts_attachments``).
 
-The artifact preparer applies the same ``{art_id: ...}`` resolution + metadata
-enrichment to every draft type that carries an ``attachments`` field
-(``draft_email``, ``draft_slack_message``, ``draft_meeting_invite``). The
-``draft_email``-specific behavior is exercised in
-``test_draft_email_auto_attach.py``; this file covers the slack + meeting variants
-plus the carrier-set gate that lets non-attachment drafts pass through untouched.
+Every type declared with ``accepts_attachments=True`` (``draft_email`` here, and extension message drafts) gets
+the same ``{art_id: ...}`` resolution and metadata enrichment. ``draft_email``
+specifics are exercised in ``test_draft_email_auto_attach.py``; ``MESSAGE_DRAFT`` is a second registered carrier
+that proves the preparer names the authored type in its errors.
 """
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from framework.artifacts import defaults
 from framework.artifacts.authored_content import AuthoredArtifactContent, AuthoredArtifactValidationError
-from framework.artifacts.defaults import load_artifact_defaults
+from framework.artifacts.defaults import get_artifact_default, load_artifact_defaults
 from framework.artifacts.specs import normalize_artifact_content
 from framework.context.tool_context import set_tenant_context
 from framework.database.base import ArtifactData
@@ -27,6 +27,19 @@ from tools.attachments import save_as_file as save_as_file_module
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
 load_artifact_defaults()
+
+MESSAGE_DRAFT = "message_draft_test"
+
+
+@pytest.fixture(autouse=True)
+def _message_draft_type(monkeypatch: pytest.MonkeyPatch) -> None:
+    email = get_artifact_default("draft_email")
+    assert email is not None
+    monkeypatch.setitem(
+        defaults._DEFAULTS,
+        MESSAGE_DRAFT,
+        replace(email, name=MESSAGE_DRAFT, stream_preview_requires=()),
+    )
 
 
 def _artifact(
@@ -84,11 +97,6 @@ def _patch_search_attachments(monkeypatch: pytest.MonkeyPatch) -> None:
             "<draft_email><to>a@example.com</to><subject>Hi</subject><body>Hello</body>"
             '<attachments>[{"file_id":"file-1","name":"brief.pdf"}]</attachments></draft_email>',
         ),
-        (
-            "draft_slack_message",
-            "<draft_slack_message><channel>C123</channel><text>Hello</text>"
-            '<attachments>[{"file_id":"file-1","name":"brief.pdf"}]</attachments></draft_slack_message>',
-        ),
     ],
 )
 async def test_structured_attachment_xml_reaches_canonical_content_validation(
@@ -106,7 +114,7 @@ async def test_structured_attachment_xml_reaches_canonical_content_validation(
     assert normalized["attachments"][0]["name"] == "brief.pdf"
 
 
-@pytest.mark.parametrize("artifact_type", ["draft_email", "draft_slack_message", "draft_meeting_invite"])
+@pytest.mark.parametrize("artifact_type", ["draft_email", MESSAGE_DRAFT])
 @pytest.mark.parametrize(
     "attachments",
     [
@@ -142,14 +150,6 @@ async def test_only_a_structured_attachment_list_is_accepted(
                 "attachments": [{"file_id": None, "name": "missing.pdf"}],
             },
         ),
-        (
-            "draft_slack_message",
-            {
-                "channel": "C123",
-                "text": "Hello",
-                "attachments": [{"file_id": None, "name": "missing.pdf"}],
-            },
-        ),
     ],
 )
 async def test_structured_unresolved_attachment_reaches_content_validation(
@@ -166,85 +166,7 @@ async def test_structured_unresolved_attachment_reaches_content_validation(
     assert normalized["attachments"][0]["name"] == "missing.pdf"
 
 
-async def test_draft_slack_message_auto_materializes_art_id(
-    preparer: AuthoredArtifactContent,
-    _patch_search_attachments: None,
-) -> None:
-    """``draft_slack_message`` resolves a bare ``art_id`` the same way ``draft_email`` does."""
-    artifact = _artifact(artifact_id="art_report_slack", artifact_type="report")
-
-    async def _fake_materialize(**_kwargs: Any) -> dict[str, Any]:
-        return {
-            "file_id": "file-slack-1",
-            "name": "Q1-Report.docx",
-            "size": 9001,
-            "content_type": ("application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
-        }
-
-    with (
-        patch.object(
-            save_as_file_module,
-            "materialize_artifact_attachment",
-            new=AsyncMock(side_effect=_fake_materialize),
-        ),
-        patch(
-            "framework.artifacts.authored_content.ArtifactService.get_artifact",
-            new=AsyncMock(return_value=artifact),
-        ),
-    ):
-        enriched = await preparer.prepare(
-            "draft_slack_message",
-            {"attachments": [{"art_id": "art_report_slack"}]},
-        )
-
-    [att] = enriched["attachments"]
-    assert att["file_id"] == "file-slack-1"
-    assert att["name"] == "Q1-Report.docx"
-    assert att["size"] == 9001
-    assert "art_id" not in att
-    assert "format" not in att
-
-
-async def test_draft_meeting_invite_auto_materializes_art_id(
-    preparer: AuthoredArtifactContent,
-    _patch_search_attachments: None,
-) -> None:
-    """``draft_meeting_invite`` resolves a bare ``art_id`` the same way ``draft_email`` does."""
-    artifact = _artifact(artifact_id="art_magazine_meeting", artifact_type="magazine")
-
-    async def _fake_materialize(**_kwargs: Any) -> dict[str, Any]:
-        return {
-            "file_id": "file-meeting-1",
-            "name": "Kickoff-Brief.html",
-            "size": 2048,
-            "content_type": "text/html",
-        }
-
-    with (
-        patch.object(
-            save_as_file_module,
-            "materialize_artifact_attachment",
-            new=AsyncMock(side_effect=_fake_materialize),
-        ),
-        patch(
-            "framework.artifacts.authored_content.ArtifactService.get_artifact",
-            new=AsyncMock(return_value=artifact),
-        ),
-    ):
-        enriched = await preparer.prepare(
-            "draft_meeting_invite",
-            {"attachments": [{"art_id": "art_magazine_meeting"}]},
-        )
-
-    [att] = enriched["attachments"]
-    assert att["file_id"] == "file-meeting-1"
-    assert att["name"] == "Kickoff-Brief.html"
-    assert att["size"] == 2048
-    assert "art_id" not in att
-    assert "format" not in att
-
-
-@pytest.mark.parametrize("carrier_type", ["draft_email", "draft_slack_message", "draft_meeting_invite"])
+@pytest.mark.parametrize("carrier_type", ["draft_email", MESSAGE_DRAFT])
 async def test_materializer_failure_aborts_every_attachment_carrier(preparer, carrier_type):
     artifact = _artifact(artifact_id="art_failed_export", artifact_type="report")
     boom = RuntimeError("S3 down")
@@ -277,7 +199,7 @@ async def test_invalid_explicit_format_cannot_silently_export_the_default(prepar
 
 @pytest.mark.parametrize(
     "carrier_type",
-    ["draft_email", "draft_slack_message", "draft_meeting_invite"],
+    ["draft_email", MESSAGE_DRAFT],
 )
 async def test_lookup_failed_event_uses_carrier_type(
     preparer: AuthoredArtifactContent,
@@ -302,7 +224,7 @@ async def test_lookup_failed_event_uses_carrier_type(
 
 @pytest.mark.parametrize(
     "carrier_type",
-    ["draft_email", "draft_slack_message", "draft_meeting_invite"],
+    ["draft_email", MESSAGE_DRAFT],
 )
 async def test_cross_conversation_art_id_attachment_fails_before_materialization(
     preparer: AuthoredArtifactContent,

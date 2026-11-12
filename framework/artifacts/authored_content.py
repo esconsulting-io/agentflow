@@ -1,18 +1,18 @@
 """Canonical preparation shared by streamed and tool-created authored artifacts."""
 
-import asyncio
+from __future__ import annotations
+
 from copy import deepcopy
 import json
 from typing import Any
 
 from framework.artifacts.a2mdx_components import ViewRowLimitExceeded
 from framework.artifacts.data_views import VIEW_COMPONENTS, validate_view_spec
+from framework.artifacts.defaults import get_artifact_default
 from framework.artifacts.generation_errors import ArtifactDataRecoveryRequired, AuthoredArtifactValidationError
 from framework.artifacts.inline_visuals import VisualDataset
 from framework.artifacts.json_contract import json_values_equal
-from framework.artifacts.map_geography import geography_snapshot
 from framework.artifacts.markers import ARTIFACT_ID_PATTERN
-from framework.artifacts.report_charts import ReportChartError, prepare_report_charts
 from framework.attachments import search_attachment_files
 from framework.context.tool_context import get_tenant_context
 from framework.services.artifact_service import ArtifactService
@@ -23,18 +23,8 @@ from framework.services.dataset_service import (
     resolve_datasets,
 )
 from framework.tools.datasets import DatasetColumn
-from framework.tools.draft import validate_generated_tool_draft
 
-ATTACHMENT_CARRIER_TYPES = frozenset({"draft_email", "draft_slack_message", "draft_meeting_invite"})
 MAX_ARTIFACT_ATTACHMENTS = 100
-
-
-def coalesce_draft_email_content(content: dict[str, Any]) -> dict[str, Any]:
-    """Fill draft_email fields that may be omitted while the agent is composing."""
-    coalesced = dict(content)
-    if coalesced.get("to") in (None, ""):
-        coalesced["to"] = ""
-    return coalesced
 
 
 def _attachments_shape_error(carrier_type: str) -> str:
@@ -44,13 +34,13 @@ def _attachments_shape_error(carrier_type: str) -> str:
     )
 
 
-def _validate_dataset_ref(cache_id: Any) -> str:
+def validate_dataset_ref(cache_id: Any) -> str:
     if not isinstance(cache_id, str) or not cache_id.startswith("cr_") or cache_id != cache_id.strip():
         raise AuthoredArtifactValidationError("ref must be an exact cr_ dataset identifier")
     return cache_id
 
 
-def _inline_rows_dataset(rows: Any) -> dict[str, Any]:
+def inline_rows_dataset(rows: Any) -> dict[str, Any]:
     """Snapshot authored inline rows; columns follow first appearance across rows."""
     if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
         raise AuthoredArtifactValidationError("rows must be an array of objects")
@@ -74,14 +64,9 @@ class AuthoredArtifactContent:
         self._conversation_attachments: list[dict[str, Any]] | None = None
         self._art_id_formats: dict[str, str | None] = {}
 
-    @staticmethod
-    def normalize(name: str, content: dict[str, Any]) -> dict[str, Any]:
-        return coalesce_draft_email_content(content) if name == "draft_email" else content
-
     async def prepare(
         self, name: str, content: dict[str, Any], *, previous: dict[str, Any] | None = None
     ) -> dict[str, Any]:
-        content = self.normalize(name, content)
         if name in VIEW_COMPONENTS:
             try:
                 return await self._prepare_visual(name, content, previous=previous)
@@ -89,28 +74,13 @@ class AuthoredArtifactContent:
                 raise
             except ValueError as exc:
                 raise AuthoredArtifactValidationError(str(exc)) from exc
-        if name == "map" and content.get("schema_version") == 2:
-            try:
-                return await self._prepare_map(content, previous=previous)
-            except ValueError as exc:
-                raise AuthoredArtifactValidationError(str(exc)) from exc
-        if name == "draft_tool":
-            await asyncio.to_thread(validate_generated_tool_draft, content)
-        if name in ATTACHMENT_CARRIER_TYPES:
-            return await self._enrich_attachments(name, content)
-        if name == "report" and isinstance(content.get("content"), str):
-            try:
-                previous_markdown = previous.get("content") if previous is not None else None
-                return {
-                    **content,
-                    "content": await prepare_report_charts(
-                        self.conversation_id,
-                        content["content"],
-                        previous_markdown=previous_markdown if isinstance(previous_markdown, str) else None,
-                    ),
-                }
-            except ReportChartError as exc:
-                raise AuthoredArtifactValidationError(str(exc)) from exc
+        default = get_artifact_default(name)
+        if default is None:
+            return content
+        if default.accepts_attachments:
+            content = await self._enrich_attachments(name, content)
+        if default.authored_content_preparer is not None:
+            content = await default.authored_content_preparer(content, previous, self)
         return content
 
     async def _prepare_visual(
@@ -142,7 +112,7 @@ class AuthoredArtifactContent:
             )
             return {"title": title, **presentation, "dataset": deepcopy(prior_dataset)}
         if has_ref:
-            resolved = await self._resolve_visual_ref(presentation.pop("ref"))
+            resolved = await self.resolve_dataset_ref(presentation.pop("ref"))
             try:
                 validate_view_spec(
                     name,
@@ -155,9 +125,9 @@ class AuthoredArtifactContent:
                 )
             except ViewRowLimitExceeded as exc:
                 raise ArtifactDataRecoveryRequired(str(exc)) from exc
-            dataset = self._snapshot_resolved_dataset(resolved)
+            dataset = self.snapshot_resolved_dataset(resolved)
         else:
-            dataset = _inline_rows_dataset(presentation.pop("rows"))
+            dataset = inline_rows_dataset(presentation.pop("rows"))
             validate_view_spec(
                 name,
                 title,
@@ -173,7 +143,7 @@ class AuthoredArtifactContent:
         }
 
     @staticmethod
-    def _snapshot_resolved_dataset(resolved: ResolvedDataset) -> dict[str, Any]:
+    def snapshot_resolved_dataset(resolved: ResolvedDataset) -> dict[str, Any]:
         return {
             "rows": resolved.dataset.rows,
             "columns": [column.model_dump(mode="json") for column in resolved.dataset.columns],
@@ -194,8 +164,8 @@ class AuthoredArtifactContent:
             },
         }
 
-    async def _resolve_visual_ref(self, cache_id: Any) -> ResolvedDataset:
-        cache_id = _validate_dataset_ref(cache_id)
+    async def resolve_dataset_ref(self, cache_id: Any) -> ResolvedDataset:
+        cache_id = validate_dataset_ref(cache_id)
         resolved = self._visual_datasets.get(cache_id)
         if resolved is None:
             try:
@@ -209,60 +179,18 @@ class AuthoredArtifactContent:
             self._visual_datasets[cache_id] = resolved
         return resolved
 
-    async def _prepare_map(self, content: dict[str, Any], *, previous: dict[str, Any] | None) -> dict[str, Any]:
-        submitted = content.get("datasets")
-        prior = previous.get("datasets", {}) if previous is not None else {}
-        if not isinstance(submitted, dict) or not submitted:
-            raise AuthoredArtifactValidationError("A layered map needs named datasets")
-        refs = []
-        for source in submitted.values():
-            if isinstance(source, dict) and set(source) == {"ref"}:
-                cache_id = _validate_dataset_ref(source["ref"])
-                if cache_id not in self._visual_datasets:
-                    refs.append(cache_id)
-        if refs:
-            resolved = await resolve_datasets(self.conversation_id, refs)
-            if any(cache_id not in resolved for cache_id in refs):
-                raise AuthoredArtifactValidationError("ref is not a dataset issued in this conversation")
-            self._visual_datasets.update(resolved)
-        snapshots = {}
-        for name, source in submitted.items():
-            if not isinstance(source, dict):
-                raise AuthoredArtifactValidationError("A map dataset must be an object")
-            if name in prior and json_values_equal(source, prior[name]):
-                snapshots[name] = deepcopy(prior[name])
-                continue
-            if set(source) == {"ref"}:
-                resolved = await self._resolve_visual_ref(source["ref"])
-                snapshot = self._snapshot_resolved_dataset(resolved)
-            elif set(source) == {"rows"}:
-                snapshot = _inline_rows_dataset(source["rows"])
-            else:
-                raise AuthoredArtifactValidationError("Use exactly rows or ref; map snapshots cannot be authored")
-            snapshots[name] = VisualDataset.model_validate(snapshot).model_dump(mode="json")
-        if "geography_snapshot" in content and (
-            previous is None or not json_values_equal(content["geography_snapshot"], previous.get("geography_snapshot"))
-        ):
-            raise AuthoredArtifactValidationError("geography_snapshot is server-owned")
-        boundaries = []
-        for layer in content.get("layers", []):
-            boundary = layer.get("boundary") if isinstance(layer, dict) else None
-            if isinstance(boundary, dict) and boundary.get("kind") != "custom":
-                identity = (boundary.get("dataset_id"), boundary.get("version"))
-                if any(not isinstance(value, str) or not value for value in identity):
-                    raise AuthoredArtifactValidationError("Registered boundaries require exact dataset_id/version")
-                boundaries.append(identity)
-        geography = geography_snapshot(boundaries)
-        if previous is not None and isinstance(previous.get("geography_snapshot"), dict):
-            prior_geography = previous["geography_snapshot"]
-            if json_values_equal(prior_geography.get("datasets"), geography["datasets"]):
-                geography = deepcopy(prior_geography)
-        return {**content, "datasets": snapshots, "geography_snapshot": geography}
+    async def resolve_dataset_refs(self, cache_ids: list[str]) -> None:
+        """Resolve every uncached ref in one lookup; ``resolve_dataset_ref`` then reads them from the cache."""
+        missing = [cache_id for cache_id in cache_ids if cache_id not in self._visual_datasets]
+        if not missing:
+            return
+        resolved = await resolve_datasets(self.conversation_id, missing)
+        if any(cache_id not in resolved for cache_id in missing):
+            raise AuthoredArtifactValidationError("ref is not a dataset issued in this conversation")
+        self._visual_datasets.update(resolved)
 
     async def _enrich_attachments(self, name: str, content: dict[str, Any]) -> dict[str, Any]:
-        """Validate, auto-materialize ``art_id``, and enrich ``attachments`` for any
-        draft artifact that carries an ``attachments`` field
-        (``draft_email``, ``draft_slack_message``, ``draft_meeting_invite``).
+        """Validate, auto-materialize ``art_id``, and enrich the ``attachments`` field of a message draft.
 
         Three responsibilities:
           1. Accept only a list of attachment objects, or its JSON text from an XML element; anything else
@@ -323,8 +251,8 @@ class AuthoredArtifactContent:
         """Resolve ``{art_id: "art_..."}`` attachment entries into real attachments.
 
         The agent is allowed to emit ``<{carrier_type} attachments=[{art_id: "art_xxx"}]>``
-        without first calling ``save_as_file`` — applies to any draft artifact that
-        carries ``attachments`` (email, slack message, meeting invite). We splice
+        without first calling ``save_as_file`` — applies to every type declared with
+        ``accepts_attachments=True``. We splice
         in the ``file_id``, ``name``, ``size``, and ``content_type`` produced by
         the same core materializer the tool uses. Entries that already carry
         ``file_id`` skip materialization and shed transport-only ``art_id`` / ``format`` keys.

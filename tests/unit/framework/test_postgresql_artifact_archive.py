@@ -73,7 +73,7 @@ async def test_archive_db_artifact_resolves_review_markers_and_notifies_streams(
     notify = AsyncMock()
     monkeypatch.setattr(db, "_archive_db_artifact_in_session", archive_row)
     monkeypatch.setattr(db, "_resolve_artifact_review_markers_in_session", resolve_markers)
-    monkeypatch.setattr(postgresql_module, "notify_conversation_stream_changed", notify)
+    monkeypatch.setattr(postgresql_module, "notify_conversation_streams_changed", notify)
     archived = await db.archive_db_artifact(
         "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
         "custom_artifact",
@@ -83,7 +83,8 @@ async def test_archive_db_artifact_resolves_review_markers_and_notifies_streams(
     archive_row.assert_awaited_once_with(session, "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")
     resolve_markers.assert_awaited_once_with(session, "custom_artifact")
     assert session.commit_count == 1
-    assert [call.args for call in notify.await_args_list] == [("conv_a",), ("conv_b",)]
+    notify.assert_awaited_once()
+    assert set(notify.await_args.args[0]) == {"conv_a", "conv_b"}
 
 
 @pytest.mark.asyncio
@@ -98,7 +99,7 @@ async def test_archive_db_artifact_does_not_resolve_markers_when_archive_misses(
     notify = AsyncMock()
     monkeypatch.setattr(db, "_archive_db_artifact_in_session", archive_row)
     monkeypatch.setattr(db, "_resolve_artifact_review_markers_in_session", resolve_markers)
-    monkeypatch.setattr(postgresql_module, "notify_conversation_stream_changed", notify)
+    monkeypatch.setattr(postgresql_module, "notify_conversation_streams_changed", notify)
 
     archived = await db.archive_db_artifact(
         "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
@@ -107,5 +108,6 @@ async def test_archive_db_artifact_does_not_resolve_markers_when_archive_misses(
 
     assert archived is False
     resolve_markers.assert_not_awaited()
-    notify.assert_not_awaited()
+    notify.assert_awaited_once()
+    assert list(notify.await_args.args[0]) == []
     assert session.commit_count == 1

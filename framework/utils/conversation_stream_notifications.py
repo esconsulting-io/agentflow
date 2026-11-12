@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import OrderedDict
+from collections.abc import Iterable
 import contextlib
 from dataclasses import dataclass
 import inspect
@@ -133,25 +134,45 @@ async def notify_conversation_stream_changed(
     connections across Redis I/O.
     """
 
-    if not conversation_id:
-        return
+    await notify_conversation_streams_changed([conversation_id], tenant_id=tenant_id)
 
-    key = _wake_key(conversation_id, tenant_id=tenant_id)
-    state = _local_state(key)
-    async with state.condition:
-        state.generation += 1
-        state.condition.notify_all()
+
+async def notify_conversation_streams_changed(
+    conversation_ids: Iterable[str],
+    *,
+    tenant_id: str | None = None,
+) -> None:
+    """Wake the subscribers of several conversations with one Redis round trip, under the same commit rules."""
+
+    keys = sorted(
+        {_wake_key(conversation_id, tenant_id=tenant_id) for conversation_id in conversation_ids if conversation_id}
+    )
+    if not keys:
+        return
+    for key in keys:
+        state = _local_state(key)
+        async with state.condition:
+            state.generation += 1
+            state.condition.notify_all()
 
     redis = await get_shared_redis()
     if redis is None:
         return
     try:
-        await redis.register_script(_WAKE_SCRIPT)(
-            keys=[_redis_counter_key(key), _redis_channel(key)],
-            args=[_REDIS_WAKE_TTL_SECONDS],
-        )
+        wake = redis.register_script(_WAKE_SCRIPT)
+        if len(keys) == 1:
+            await wake(keys=[_redis_counter_key(keys[0]), _redis_channel(keys[0])], args=[_REDIS_WAKE_TTL_SECONDS])
+            return
+        async with redis.pipeline(transaction=False) as pipeline:
+            for key in keys:
+                await wake(
+                    keys=[_redis_counter_key(key), _redis_channel(key)],
+                    args=[_REDIS_WAKE_TTL_SECONDS],
+                    client=pipeline,
+                )
+            await pipeline.execute()
     except Exception as exc:  # noqa: BLE001 - wake delivery should not fail the committed write.
-        logger.debug(f"Conversation stream wake publish failed for {key}: {exc}")
+        logger.debug(f"Conversation stream wake publish failed for {len(keys)} key(s): {exc}")
 
 
 async def wait_for_conversation_stream_change(

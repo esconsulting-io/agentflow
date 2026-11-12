@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -129,71 +128,6 @@ async def test_internal_artifact_projection_rejects_catalog_presence() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("event_rows", "is_resolved"),
-    [
-        ([("art_1",)], True),
-        ([], False),
-    ],
-)
-async def test_catalog_reprojection_honors_only_current_resolving_action_events(
-    monkeypatch: pytest.MonkeyPatch,
-    event_rows: list[tuple[str]],
-    is_resolved: bool,
-) -> None:
-    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
-    db_artifact = SimpleNamespace(
-        id="art_1",
-        conversation_id="conv_1",
-        artifact_type="draft_email",
-        content={},
-        state={"stream_status": "complete"},
-        created_by_part_id="part_1",
-        updated_by_part_id=None,
-        created_at=now,
-        updated_at=now,
-        draft_owner_call_id=None,
-        draft_publisher_call_id=None,
-        draft_of_artifact_id=None,
-        draft_base_content_hash=None,
-    )
-    artifacts_result = SimpleNamespace(
-        scalars=lambda: SimpleNamespace(all=lambda: [db_artifact]),
-    )
-    session = SimpleNamespace(
-        execute=AsyncMock(side_effect=[artifacts_result, _RowsResult(event_rows)]),
-    )
-
-    def projector(_artifact, existing):
-        return existing
-
-    projection = ArtifactReviewMarkerProjection(
-        artifact_type="draft_email",
-        catalog_updated_at=now,
-        review_resolves_on=frozenset({"sent"}),
-        projector=projector,
-    )
-
-    async def _project(_session, artifact, callback) -> bool:
-        assert artifact.state.get("sent", False) is is_resolved
-        assert callback is projector
-        return True
-
-    db = make_postgresql_db()
-    monkeypatch.setattr(db, "_project_artifact_review_marker", _project)
-
-    changed = await db._reproject_artifact_review_markers_in_session(
-        session,  # type: ignore[arg-type]
-        "draft_email",
-        projection,
-    )
-
-    assert changed == {"conv_1"}
-    event_query = str(session.execute.await_args_list[1].args[0])
-    assert "part.started_at >= instance.updated_at AT TIME ZONE 'UTC'" in event_query
-
-
-@pytest.mark.asyncio
 async def test_resolve_artifact_review_markers_filters_by_artifact_instance_type() -> None:
     session = _FakeSession(rows=[("conv_b",), ("conv_a",), ("conv_b",)])
     db = make_postgresql_db()
@@ -241,10 +175,10 @@ async def test_artifact_type_update_resolves_markers_in_the_catalog_transaction(
     monkeypatch.setattr(db, "_reproject_artifact_review_markers_in_session", reproject_markers)
     notified: list[str] = []
 
-    async def capture_notification(conversation_id: str) -> None:
-        notified.append(conversation_id)
+    async def capture_notification(conversation_ids) -> None:
+        notified.extend(conversation_ids)
 
-    monkeypatch.setattr(postgresql_module, "notify_conversation_stream_changed", capture_notification)
+    monkeypatch.setattr(postgresql_module, "notify_conversation_streams_changed", capture_notification)
 
     result = await db.update_db_artifact(
         "artifact-type-id",

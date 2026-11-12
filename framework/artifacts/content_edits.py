@@ -9,9 +9,12 @@ import jsonpatch
 from jsonpointer import JsonPointer, JsonPointerException
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictStr, TypeAdapter
 
-from framework.artifacts.defaults import artifact_read_only_content_keys, is_llm_authored_artifact_type
+from framework.artifacts.defaults import (
+    artifact_read_only_content_keys,
+    get_artifact_default,
+    is_llm_authored_artifact_type,
+)
 from framework.artifacts.json_contract import canonical_json_bytes
-from framework.artifacts.report_charts import elide_chart_rows, restore_chart_rows
 from framework.utils.text_edits import replace_unique_text
 
 ContentPath = Annotated[str, Field(strict=True, max_length=1024, pattern=r"^(?:/(?:[^~/]|~[01])*)*$")]
@@ -109,19 +112,17 @@ def editable_artifact_content(name: str, content: dict[str, JsonValue]) -> dict[
     """Expose only the document the agent may edit; the owner retains managed fields."""
     managed = artifact_read_only_content_keys(name) if is_llm_authored_artifact_type(name) else ()
     editable = {key: value for key, value in content.items() if key not in managed}
-    body = editable.get("content")
-    if name == "report" and isinstance(body, str):
-        # Chart rows stay in the saved document, out of the agent's context.
-        editable["content"] = elide_chart_rows(body)
+    default = get_artifact_default(name)
+    if default is not None and default.editable_content_view is not None:
+        return default.editable_content_view.project(editable)
     return editable
 
 
 def edited_artifact_content(
     name: str, saved: dict[str, JsonValue], edited: dict[str, JsonValue]
 ) -> dict[str, JsonValue]:
-    """Map the agent's edit of the editable view back onto saved content (restoring elided chart rows)."""
-    saved_body = saved.get("content")
-    edited_body = edited.get("content")
-    if name == "report" and isinstance(saved_body, str) and isinstance(edited_body, str):
-        return {**edited, "content": restore_chart_rows(saved_body, edited_body)}
+    """Map the agent's edit of the editable view back onto saved content."""
+    default = get_artifact_default(name)
+    if default is not None and default.editable_content_view is not None:
+        return default.editable_content_view.restore(saved, edited)
     return edited

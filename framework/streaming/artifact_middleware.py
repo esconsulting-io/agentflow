@@ -60,7 +60,7 @@ from framework.artifacts.progress import (
     artifact_uses_progress_stream,
     terminal_artifact_state,
 )
-from framework.artifacts.specs import ArtifactContentValidationError
+from framework.artifacts.specs import ArtifactContentValidationError, get_content_schema
 from framework.cancellation import OperationCancelled
 from framework.citations.egress import CitationInvocation, expand_citation_arguments
 from framework.citations.handles import CitationHandleContractError
@@ -2105,27 +2105,31 @@ class ArtifactMiddleware:
             return any(self._is_non_empty_value(v) for v in value)
         return True
 
-    def _streaming_artifact_is_deliverable(self, artifact_type: str | None, content: dict[str, Any]) -> bool:
-        """Return True when a mid-tag flush still has a user-reviewable draft."""
+    def _partial_draft_content(self, artifact_type: str | None, content: dict[str, Any]) -> dict[str, Any] | None:
+        """Return the content to save for a mid-tag flush that is already a previewable draft.
+
+        A type declares previewability with ``stream_preview_requires``; missing optional fields take their
+        content-schema defaults, as a validated save would give them.
+        """
         if not artifact_type or not isinstance(content, dict) or content.get("parse_error"):
-            return False
-        if artifact_type == "draft_email":
-            subject = content.get("subject")
-            has_subject = isinstance(subject, str) and bool(subject.strip())
-            body = content.get("body")
-            has_body = isinstance(body, str) and bool(body.strip())
-            # ``to`` is required by the schema but may intentionally be blank:
-            # coalesce_draft_email_content() supplies ``to=""`` for drafts
-            # that are still being edited. Subject and body are the fields
-            # needed to avoid exposing an empty/Untitled composer.
-            return has_subject and has_body
-        if artifact_type == "draft_task":
-            title = content.get("title")
-            return isinstance(title, str) and bool(title.strip())
-        if artifact_type == "draft_meeting_invite":
-            title = content.get("title")
-            return (isinstance(title, str) and bool(title.strip())) or bool(content.get("start_time"))
-        return False
+            return None
+        default = get_artifact_default(artifact_type)
+        if default is None or not any(
+            all(isinstance(content.get(key), str) and content[key].strip() for key in group)
+            for group in default.stream_preview_requires
+        ):
+            return None
+        schema = get_content_schema(artifact_type)
+        if schema is None:
+            return content
+        return {
+            **content,
+            **{
+                key: field.get_default(call_default_factory=True)
+                for key, field in schema.model_fields.items()
+                if key not in content and not field.is_required()
+            },
+        }
 
     def _compute_generic_render_meta(self, content: dict[str, Any]) -> tuple[bool, int]:
         if not isinstance(content, dict):
@@ -2142,19 +2146,18 @@ class ArtifactMiddleware:
     ) -> tuple[bool, int]:
         if isinstance(content, dict) and content.get("parse_error"):
             return (False, 0)
-        if artifact_type == "draft_email":
-            is_deliverable = self._streaming_artifact_is_deliverable(artifact_type, content)
+        default = get_artifact_default(artifact_type) if artifact_type else None
+        if default is not None and default.stream_preview_requires:
+            is_deliverable = self._partial_draft_content(artifact_type, content) is not None
             return (is_deliverable, 1 if is_deliverable else 0)
         return self._compute_generic_render_meta(content)
 
     def _raise_if_parse_error(self, artifact_type: str, content: dict[str, Any]) -> None:
         if isinstance(content, dict) and content.get("parse_error"):
-            if artifact_type == "draft_tool":
-                raise ToolDraftGenerationError("The generated tool details are not valid JSON.")
+            default = get_artifact_default(artifact_type)
+            if default is not None and default.parse_error_message is not None:
+                raise AuthoredArtifactValidationError(default.parse_error_message)
             raise AuthoredArtifactValidationError(f"Failed to parse {artifact_type} artifact: {content['parse_error']}")
-
-    def _normalize_parsed_artifact_content(self, artifact_type: str, content: dict[str, Any]) -> dict[str, Any]:
-        return AuthoredArtifactContent.normalize(artifact_type, content)
 
     def _parse_partial_streaming_artifact_content(
         self,
@@ -3145,12 +3148,12 @@ class ArtifactMiddleware:
                 synthetic_xml = self.buffer + self._synthesize_close_tag()
                 try:
                     content = self._parse_partial_streaming_artifact_content(self.tag_type, synthetic_xml)
-                    content = self._normalize_parsed_artifact_content(self.tag_type, content)
+                    deliverable = self._partial_draft_content(self.tag_type, content)
                 except (ValueError, TypeError, RuntimeError):
-                    content = {}
-                if self._streaming_artifact_is_deliverable(self.tag_type, content):
+                    deliverable = None
+                if deliverable is not None:
                     try:
-                        return await self._complete_deliverable_partial_artifact(content)
+                        return await self._complete_deliverable_partial_artifact(deliverable)
                     except (ValueError, TypeError, RuntimeError) as exc:
                         logger.warning(
                             f"Failed to complete deliverable {self.tag_type} on stream end: {exc}",

@@ -424,15 +424,17 @@ def test_parse_draft_email_promotes_opening_tag_attrs_and_plain_text_body() -> N
     assert "#text" not in parsed
 
 
-def test_coalesce_draft_email_content_allows_blank_recipient() -> None:
-    from framework.artifacts.authored_content import coalesce_draft_email_content
+@pytest.mark.asyncio
+async def test_authored_draft_email_allows_blank_recipient() -> None:
+    from framework.artifacts.authored_content import AuthoredArtifactContent
     from framework.artifacts.specs import normalize_artifact_content
 
-    content = coalesce_draft_email_content(
+    content = await AuthoredArtifactContent("conv_blank_recipient").prepare(
+        "draft_email",
         {
             "subject": "Tesla update for the team",
             "body": "Hi team,\n\nRecord Q2 deliveries.\n",
-        }
+        },
     )
     normalized = normalize_artifact_content("draft_email", content)
     assert normalized["to"] == ""

@@ -41,6 +41,9 @@ from framework.artifacts.defaults import (
     ArtifactContentPreparer,
     ArtifactDefault,
     ArtifactExportFormat,
+    ArtifactViewDefiner,
+    AuthoredContentPreparer,
+    EditableContentView,
     ProgressPhrase,
     normalize_progress_phrases,
     register_default,
@@ -233,6 +236,12 @@ def artifact(
     server_managed_content_keys: Sequence[str] = (),
     derived_content_keys: Sequence[str] = (),
     content_preparer: ArtifactContentPreparer | None = None,
+    authored_content_preparer: AuthoredContentPreparer | None = None,
+    accepts_attachments: bool = False,
+    stream_preview_requires: Sequence[Sequence[str]] = (),
+    parse_error_message: str | None = None,
+    editable_content_view: EditableContentView | None = None,
+    view_definition: ArtifactViewDefiner | None = None,
     llm_authored: bool = True,
     export_formats: Sequence[ArtifactExportFormat] = (),
     default_export_format: ArtifactExportFormat | None = None,
@@ -329,6 +338,38 @@ def artifact(
 
     ``content_attributes`` declares XML attributes that belong in the parsed
     artifact content. Undeclared attributes remain transport metadata.
+
+    Shared content behaviour is declared as data and implemented once:
+
+    - ``accepts_attachments`` makes the authored ``attachments`` field a list of
+      message attachments: entries are validated, ``{"art_id": ...}`` entries
+      are materialized into files, and conversation uploads named by an entry
+      supply its ``file_id`` / size / type.
+    - ``stream_preview_requires`` is a tuple of field groups; a streamed draft
+      is previewable once every field of any one group is a non-blank string.
+      Until then it has no renderable payload, and a draft whose closing tag
+      never arrives is completed (missing optional fields take their schema
+      defaults) only when previewable.
+    - ``parse_error_message`` is the author feedback when the tag body does
+      not parse.
+
+    Logic unique to one type uses at most these three hooks:
+
+    - ``authored_content_preparer(content, previous, author)`` (async)
+      prepares model-authored content (streamed tags, ``create_artifact``,
+      ``update_artifact``) before persistence validation. ``previous`` is the
+      saved content a revision replaces; ``author`` is the per-stream
+      ``AuthoredArtifactContent`` whose ``conversation_id`` and dataset
+      lookups (``resolve_dataset_refs``, ``resolve_dataset_ref``) are shared by
+      every artifact of one response. ``content_preparer`` remains the
+      persistence-time derivation for every write of an owned type.
+    - ``editable_content_view`` (``EditableContentView(project, restore)``) is
+      the projection of saved content the agent reads and edits, for content
+      that cannot be expressed as read-only keys, and its restore onto saved
+      content.
+    - ``view_definition(content)`` (sync) returns the ``ArtifactViewDefinition``
+      naming the view-controllable maps and visuals of a saved artifact, or
+      ``None`` when it has none.
     """
     if not name or not ARTIFACT_TYPE_PATTERN.fullmatch(name):
         raise ValueError(
@@ -407,6 +448,21 @@ def artifact(
     if not isinstance(llm_authored, bool):
         raise TypeError(f"@artifact(name={name!r}) llm_authored must be bool.")
     validated_export_formats = _validate_export_formats(name, export_formats, default_export_format)
+    if authored_content_preparer is not None and not inspect.iscoroutinefunction(authored_content_preparer):
+        raise TypeError(f"@artifact(name={name!r}) authored_content_preparer must be an async function.")
+    if view_definition is not None and (not callable(view_definition) or inspect.iscoroutinefunction(view_definition)):
+        raise TypeError(f"@artifact(name={name!r}) view_definition must be a synchronous function.")
+    if not isinstance(accepts_attachments, bool):
+        raise TypeError(f"@artifact(name={name!r}) accepts_attachments must be bool.")
+    if isinstance(stream_preview_requires, str) or any(
+        isinstance(group, str) or not group or not all(isinstance(key, str) and key for key in group)
+        for group in stream_preview_requires
+    ):
+        raise TypeError(f"@artifact(name={name!r}) stream_preview_requires must be a sequence of field-name groups.")
+    if parse_error_message is not None and (not isinstance(parse_error_message, str) or not parse_error_message):
+        raise TypeError(f"@artifact(name={name!r}) parse_error_message must be a non-empty string.")
+    if editable_content_view is not None and not isinstance(editable_content_view, EditableContentView):
+        raise TypeError(f"@artifact(name={name!r}) editable_content_view must be an EditableContentView.")
     if cache_ref_normalizer is not None and not callable(cache_ref_normalizer):
         raise TypeError(f"@artifact(name={name!r}) cache_ref_normalizer must be callable.")
     if cache_ref_normalizer is not None and inspect.iscoroutinefunction(cache_ref_normalizer):
@@ -489,6 +545,12 @@ def artifact(
                 server_managed_content_keys=validated_managed_content_keys,
                 derived_content_keys=validated_derived_content_keys,
                 content_preparer=content_preparer,
+                authored_content_preparer=authored_content_preparer,
+                accepts_attachments=accepts_attachments,
+                stream_preview_requires=tuple(tuple(group) for group in stream_preview_requires),
+                parse_error_message=parse_error_message,
+                editable_content_view=editable_content_view,
+                view_definition=view_definition,
                 llm_authored=llm_authored,
                 export_formats=validated_export_formats,
                 default_export_format=default_export_format,

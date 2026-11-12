@@ -14,6 +14,8 @@ from framework.artifacts.catalog import (
 )
 from framework.artifacts.defaults import (
     ArtifactBackendActionRoute as ArtifactBackendActionRoute,
+    ArtifactViewDefinition as ArtifactViewDefinition,
+    EditableContentView as EditableContentView,
     ProgressPhrase as ProgressPhrase,
     is_llm_authored_artifact_type as is_llm_authored_artifact_type,
 )
