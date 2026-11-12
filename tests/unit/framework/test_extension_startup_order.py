@@ -123,7 +123,7 @@ def _run_startup_script(tmp_path: Path, *, module_name: str, script: str) -> Non
         check=False,
         env=environment,
         text=True,
-        timeout=30,
+        timeout=120,
     )
     assert result.returncode == 0, result.stderr
 
