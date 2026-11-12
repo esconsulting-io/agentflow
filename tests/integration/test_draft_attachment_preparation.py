@@ -17,7 +17,7 @@ async def _conversation() -> str:
     db = await get_database()
     conversation_id = f"conv_{uuid.uuid4().hex[:12]}"
     async with db.async_session_factory() as session:
-        session.add(Conversation(id=conversation_id, title="Draft attachment fixture"))
+        session.add(Conversation(id=conversation_id, origin_type="user_chat", title="Draft attachment fixture"))
         await session.commit()
     return conversation_id
 

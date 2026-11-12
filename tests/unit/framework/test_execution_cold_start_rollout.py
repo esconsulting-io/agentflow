@@ -828,6 +828,7 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
     class _FakeConversation:
         id = "conv_test"
         agent_id = "AnyAgent"
+        origin_type = "user_chat"
         title = "Existing Conversation"
         metadata = {}
 

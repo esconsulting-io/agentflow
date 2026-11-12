@@ -33,7 +33,7 @@ SCHEDULE = "*/5 * * * *"
 # Historical inactive chats stay outside collection; new activity on an old chat can qualify.
 ELIGIBLE = f"""
     c.is_active AND c.owner_user_id IS NOT NULL AND c.scope_partition_key IS NULL
-    AND (c.origin_type IS NULL OR c.origin_type IN ('user_chat', 'embedded_chat', 'slack_thread'))
+    AND c.origin_type IN ('user_chat', 'embedded_chat', 'slack_thread')
     AND c.last_message_at >= (SELECT activity_start_at AT TIME ZONE 'UTC' FROM conversation_topic_settings)
     AND c.last_message_at <= (now() AT TIME ZONE 'UTC') - interval '24 hours'
     AND NOT EXISTS (SELECT 1 FROM conversation_runs r WHERE r.conversation_id = c.id

@@ -144,7 +144,9 @@ async def test_search_feedback_work_does_not_grow_with_unreviewed_history(proces
     principal = authenticated_principal_fixture(user_id=str(uuid4()), tenant_name=get_current_tenant())
     async with db.async_session_factory() as session:
         session.add_all(
-            Conversation(id=id, title=query, owner_user_id=principal.user_id if i < 3 else str(uuid4()))
+            Conversation(
+                id=id, origin_type="user_chat", title=query, owner_user_id=principal.user_id if i < 3 else str(uuid4())
+            )
             for i, id in enumerate(ids)
         )
         await session.flush()

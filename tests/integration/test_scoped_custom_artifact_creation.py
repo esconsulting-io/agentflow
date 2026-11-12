@@ -36,6 +36,7 @@ async def scoped_draft(processing_tenant):
             session.add(
                 Conversation(
                     id=conversation_id,
+                    origin_type="user_chat",
                     owner_user_id="scoped-author",
                     scope_partition_key=canonical_scope_partition(
                         processing_tenant,

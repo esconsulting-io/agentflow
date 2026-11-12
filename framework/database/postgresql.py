@@ -616,19 +616,9 @@ class PostgreSQLDatabase(
             filters.append(exists().where(*ref_conditions))
 
         if len(excluded_origin_types) == 1:
-            filters.append(
-                or_(
-                    Conversation.origin_type.is_(None),
-                    Conversation.origin_type != excluded_origin_types[0],
-                )
-            )
+            filters.append(Conversation.origin_type != excluded_origin_types[0])
         elif excluded_origin_types:
-            filters.append(
-                or_(
-                    Conversation.origin_type.is_(None),
-                    ~Conversation.origin_type.in_(excluded_origin_types),
-                )
-            )
+            filters.append(~Conversation.origin_type.in_(excluded_origin_types))
 
         if attention_status:
             filters.append(

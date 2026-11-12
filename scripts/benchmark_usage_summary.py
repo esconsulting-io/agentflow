@@ -133,9 +133,9 @@ def main() -> None:
             )
             connection.execute(
                 sa.text("""
-                INSERT INTO conversations (id, owner_user_id, title, agent_id, is_active)
+                INSERT INTO conversations (id, owner_user_id, title, agent_id, is_active, origin_type)
                 SELECT 'benchmark-conversation-' || g, 'benchmark-user', 'Synthetic benchmark',
-                       'benchmark-agent-' || (g % 100), TRUE
+                       'benchmark-agent-' || (g % 100), TRUE, 'user_chat'
                 FROM generate_series(0, :conversations) g ON CONFLICT (id) DO NOTHING
             """),
                 {"conversations": event_count // 10},

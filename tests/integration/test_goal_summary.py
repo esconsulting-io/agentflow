@@ -47,6 +47,7 @@ async def _goal_database(
         session.add(
             Conversation(
                 id=conversation_id,
+                origin_type="user_chat",
                 owner_user_id=user_id,
                 title="Goal summary integration test",
                 extra_metadata={},

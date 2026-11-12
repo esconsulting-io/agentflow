@@ -24,7 +24,7 @@ from framework.agents.message_seq import SEQ_KEY
 from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor
 from framework.context.entity_resolvers import ContextRefResolution, ResolvedMention
-from framework.database.base import ConversationData, ConversationPartData
+from framework.database.base import ConversationData, ConversationOriginType, ConversationPartData
 from framework.execution import request_preparation as request_preparation_module
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.guardrails.execution import GuardrailExecutionPlan
@@ -82,7 +82,7 @@ def _conversation_stub(
     conversation_id: str,
     *,
     agent_id: str,
-    origin_type: str | None = None,
+    origin_type: ConversationOriginType = "user_chat",
     metadata: dict[str, object] | None = None,
     access_level: str = "owner",
 ):
@@ -3438,12 +3438,17 @@ async def test_chat_handles_conversation_create_race(test_registry, monkeypatch)
     user_parts: list[dict[str, object]] = []
     background_tasks: list[asyncio.Task[object]] = []
 
+    winner: dict[str, ConversationData] = {}
+
     async def _mock_get_or_create(**kwargs):
         get_or_create_calls["count"] += 1
-        return (
-            _conversation_stub("conv_winner_chat", agent_id=kwargs["agent_id"], origin_type=kwargs.get("origin_type")),
-            False,
+        winner["conversation"] = _conversation_stub(
+            "conv_winner_chat", agent_id=kwargs["agent_id"], origin_type=kwargs["origin_type"]
         )
+        return winner["conversation"], False
+
+    async def _mock_get_conversation(_conversation_id: str, **_kwargs):
+        return winner["conversation"]
 
     async def _mock_require_conversation_access(_conversation_id: str, _user_id: str, **_kwargs):
         return None
@@ -3530,6 +3535,7 @@ async def test_chat_handles_conversation_create_race(test_registry, monkeypatch)
         "find_conversation_by_origin",
         AsyncMock(return_value=None),
     )
+    monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
     monkeypatch.setattr(execution_endpoints, "_generate_title_background", _mock_generate_title_background)
     monkeypatch.setattr(execution_endpoints.ConversationService, "add_user_message_part", _mock_add_user_message_part)

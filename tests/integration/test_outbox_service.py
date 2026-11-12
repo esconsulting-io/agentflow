@@ -385,6 +385,7 @@ class TestDrainOutbox:
                 session.add(
                     Conversation(
                         id=conversation_id,
+                        origin_type="user_chat",
                         owner_user_id=payload["user_id"],
                         agent_id=agent_id,
                         scope_partition_key=scope_partition_key,

@@ -41,7 +41,7 @@ async def test_action_follow_up_is_atomic_idempotent_and_snapshot_guarded(monkey
     async with db.async_session_factory() as session:
         catalog = ArtifactModel(id=uuid.uuid4(), name=type_name, description="Owned form fixture", label="Review")
         session.add(catalog)
-        session.add(Conversation(id=conversation_id, title="Owned form durability fixture"))
+        session.add(Conversation(id=conversation_id, origin_type="user_chat", title="Owned form durability fixture"))
         await session.flush()
         instance = ArtifactInstance(
             id=artifact_id,
@@ -174,7 +174,7 @@ async def test_content_snapshot_guard_serializes_competing_board_edits():
     async with db.async_session_factory() as session:
         catalog = ArtifactModel(id=uuid.uuid4(), name=type_name, description="Owned board fixture", label="Board")
         session.add(catalog)
-        session.add(Conversation(id=conversation_id, title="Owned board snapshot fixture"))
+        session.add(Conversation(id=conversation_id, origin_type="user_chat", title="Owned board snapshot fixture"))
         await session.flush()
         instance = ArtifactInstance(
             id=artifact_id, conversation_id=conversation_id, artifact_type=type_name, content=original, state={}

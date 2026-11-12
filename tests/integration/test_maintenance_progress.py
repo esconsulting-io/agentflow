@@ -40,8 +40,8 @@ async def conversation():
     async with db.async_session_factory() as session:
         await session.execute(
             sa.text("""
-            INSERT INTO conversations (id, owner_user_id, title, next_conversation_part_seq)
-            VALUES (:id, :user, 'maintenance fixture', 2)
+            INSERT INTO conversations (id, owner_user_id, title, next_conversation_part_seq, origin_type)
+            VALUES (:id, :user, 'maintenance fixture', 2, 'user_chat')
         """),
             {"id": identity, "user": user},
         )
@@ -406,8 +406,9 @@ async def test_pending_scan_selects_unclaimed_behind_conversations_and_leaves_cl
             others[name] = f"{identity}-{name}"
             await session.execute(
                 sa.text("""
-                INSERT INTO conversations (id, owner_user_id, title, next_conversation_part_seq, updated_at)
-                VALUES (:id, :user, 'scan fixture', 2, now() - interval '1 hour')
+                INSERT INTO conversations (id, owner_user_id, title, next_conversation_part_seq, updated_at,
+                origin_type)
+                VALUES (:id, :user, 'scan fixture', 2, now() - interval '1 hour', 'user_chat')
             """),
                 {"id": others[name], "user": user},
             )
@@ -491,8 +492,8 @@ async def test_the_scan_the_wakeup_check_and_the_claim_agree_on_what_is_pending(
             await session.execute(
                 sa.text("""
                 INSERT INTO conversations (id, owner_user_id, title, next_conversation_part_seq, updated_at,
-                                           is_active, scope_partition_key)
-                VALUES (:id, :user, 'predicate fixture', 2, now() - interval '1 hour', :active, :partition)
+                                           is_active, scope_partition_key, origin_type)
+                VALUES (:id, :user, 'predicate fixture', 2, now() - interval '1 hour', :active, :partition, 'user_chat')
             """),
                 {
                     "id": other,
@@ -635,8 +636,9 @@ async def test_pending_scan_rotates_an_attempted_conversation_behind_the_rest_of
         for other in backlog:
             await session.execute(
                 sa.text("""
-                INSERT INTO conversations (id, owner_user_id, title, next_conversation_part_seq, updated_at)
-                VALUES (:id, :user, 'backlog fixture', 2, now() - interval '1 hour')
+                INSERT INTO conversations (id, owner_user_id, title, next_conversation_part_seq, updated_at,
+                origin_type)
+                VALUES (:id, :user, 'backlog fixture', 2, now() - interval '1 hour', 'user_chat')
             """),
                 {"id": other, "user": user},
             )
@@ -751,8 +753,8 @@ async def test_worker_model_input_is_bound_to_the_claimed_conversation_owner(
         )
         await session.execute(
             sa.text("""
-            INSERT INTO conversations (id, owner_user_id, title, next_conversation_part_seq)
-            VALUES (:id, :user, 'foreign maintenance fixture', 2)
+            INSERT INTO conversations (id, owner_user_id, title, next_conversation_part_seq, origin_type)
+            VALUES (:id, :user, 'foreign maintenance fixture', 2, 'user_chat')
             """),
             {"id": foreign_identity, "user": foreign_user},
         )
@@ -986,8 +988,8 @@ async def test_claim_tokens_cannot_cross_tenant_databases(conversation):
             async with other_db.async_session_factory() as session:
                 await session.execute(
                     sa.text("""
-                    INSERT INTO conversations (id, owner_user_id, next_conversation_part_seq)
-                    VALUES (:id, :user, 2)
+                    INSERT INTO conversations (id, owner_user_id, next_conversation_part_seq, origin_type)
+                    VALUES (:id, :user, 2, 'user_chat')
                 """),
                     {"id": identity, "user": user},
                 )

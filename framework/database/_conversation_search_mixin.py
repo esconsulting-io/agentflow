@@ -384,7 +384,6 @@ class _ConversationSearchMixin:
                       AND (CAST(:started_before AS TIMESTAMP) IS NULL OR cp.started_at < :started_before)
                       AND (
                           CAST(:excluded_origin_types AS TEXT[]) IS NULL
-                          OR c.origin_type IS NULL
                           OR NOT (c.origin_type = ANY(CAST(:excluded_origin_types AS TEXT[])))
                       )
                     ORDER BY {inner_order_sql}

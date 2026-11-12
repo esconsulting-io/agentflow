@@ -146,7 +146,10 @@ async def _create_conversation(*, conversation_id: str, owner_user_id: str, titl
     database = await get_database()
     async with database.async_session_factory() as session:
         await session.execute(
-            sa.text("INSERT INTO conversations (id, title, owner_user_id) VALUES (:id, :title, :owner_user_id)"),
+            sa.text(
+                "INSERT INTO conversations (id, title, owner_user_id, origin_type) "
+                "VALUES (:id, :title, :owner_user_id, 'user_chat')"
+            ),
             {"id": conversation_id, "title": title, "owner_user_id": owner_user_id},
         )
         await session.commit()

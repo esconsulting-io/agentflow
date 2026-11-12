@@ -71,7 +71,7 @@ async def test_compare_selection_preserves_shared_prompt(processing_tenant, kept
     root_ids = [f"agent_{suffix}", f"agent_{suffix}__v1"]
     user_part_id = f"user_{suffix}"
     async with database.async_session_factory() as session:
-        session.add(Conversation(id=conversation_id, title="Compare notes", extra_metadata={}))
+        session.add(Conversation(id=conversation_id, origin_type="user_chat", title="Compare notes", extra_metadata={}))
         await session.flush()
         session.add_all(
             [
@@ -144,6 +144,7 @@ async def test_tool_completion_reserves_response_seq_after_intervening_commits(o
         session.add(
             Conversation(
                 id=conversation_id,
+                origin_type="user_chat",
                 title="durable seq test",
                 owner_user_id=get_user_id(),
                 agent_id=get_agent_id(),
@@ -242,6 +243,7 @@ async def test_regenerate_supersedes_replaced_turn_artifacts(owned_agent_runtime
         session.add(
             Conversation(
                 id=conversation_id,
+                origin_type="user_chat",
                 title="regenerate artifact test",
                 owner_user_id=get_user_id(),
                 agent_id=get_agent_id(),
@@ -393,6 +395,7 @@ async def test_model_output_with_nul_characters_persists_as_replacement_characte
         session.add(
             Conversation(
                 id=conversation_id,
+                origin_type="user_chat",
                 title="nul test",
                 owner_user_id=get_user_id(),
                 agent_id=get_agent_id(),

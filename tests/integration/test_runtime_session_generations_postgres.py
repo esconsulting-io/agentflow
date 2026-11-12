@@ -480,7 +480,10 @@ async def test_machine_session_restores_identity_partition_settings_and_budget(m
                 async with sessions() as session, session.begin():
                     session.add(
                         Conversation(
-                            id=conversation_id, owner_user_id=identity.user_id, scope_partition_key=partitions[0]
+                            id=conversation_id,
+                            origin_type="user_chat",
+                            owner_user_id=identity.user_id,
+                            scope_partition_key=partitions[0],
                         )
                     )
                     await session.flush()

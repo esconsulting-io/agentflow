@@ -211,7 +211,7 @@ def _make_conversation(
     owner_user_id: str = canonical_test_user_id("auth0|user_test"),
     is_active: bool = True,
     metadata: dict | None = None,
-    origin_type: ConversationOriginType | None = None,
+    origin_type: ConversationOriginType = "user_chat",
     origin_id: str | None = None,
     origin_metadata: dict | None = None,
     last_read_at: datetime | None = None,

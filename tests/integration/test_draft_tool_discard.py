@@ -36,6 +36,7 @@ async def test_discarding_a_tool_draft_resolves_its_needs_review_marker() -> Non
         await db.create_conversation(
             ConversationData(
                 id=conversation_id,
+                origin_type="user_chat",
                 owner_user_id=owner_id,
                 title="Tool draft discard",
                 created_at=now,

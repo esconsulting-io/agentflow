@@ -1375,10 +1375,9 @@ async def _rebuild_chat_history_for_request(
     conversation: ConversationData,
     conversation_id: str,
     is_new_conversation: bool,
-    origin_type: str,
     current_user: AuthenticatedPrincipal,
     admitted_input: AdmittedChatInput | None = None,
-) -> tuple[Any, tuple[str, str, str] | None, str | None, bool, ConversationPartData | None]:
+) -> tuple[Any, tuple[str, str, str] | None, str, bool, ConversationPartData | None]:
     """Rebuild history and handle regenerate-replaced-at cascades.
 
     Each returned message carries its source part seq under ``_seq``.
@@ -1459,7 +1458,7 @@ async def _rebuild_chat_history_for_request(
             checkpoint_invalidated = True
 
     preloaded_last_response: tuple[str, str, str] | None = None
-    conversation_origin_type = getattr(conversation, "origin_type", None) or origin_type
+    conversation_origin_type = conversation.origin_type
     # On the regenerate path, ``invalidate_memory_checkpoint`` may have just
     # rewritten metadata, and the cached response id may point at a replaced turn.
     if not regenerate_after_user_part_id:
@@ -1756,7 +1755,6 @@ async def _prepare_agent_chat_run(
                 conversation=conversation,
                 conversation_id=conversation_id,
                 is_new_conversation=is_new_conversation,
-                origin_type=origin_type,
                 current_user=current_user,
                 admitted_input=admitted_input,
             ),

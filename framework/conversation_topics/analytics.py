@@ -38,7 +38,7 @@ async def analytics(start: date, end: date) -> TopicAnalytics:
     while week < end:
         weeks.append(week)
         week += timedelta(days=7)
-    predicate = """c.is_active AND (c.origin_type IS NULL OR c.origin_type NOT IN ('agent_lab', 'system_chat'))
+    predicate = """c.is_active AND c.origin_type NOT IN ('agent_lab', 'system_chat')
         AND c.created_at >= :start AND c.created_at < :end"""
     params = {"start": start, "end": end}
     async with get_async_session() as session:

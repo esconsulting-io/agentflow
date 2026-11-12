@@ -43,7 +43,14 @@ async def test_corrected_details_roll_back_on_late_failure_and_saved_retry_canno
         },
     }
     async with db.async_session_factory() as session:
-        session.add(Conversation(id=conversation_id, title="Owned draft recovery", origin_metadata=original_metadata))
+        session.add(
+            Conversation(
+                id=conversation_id,
+                origin_type="user_chat",
+                title="Owned draft recovery",
+                origin_metadata=original_metadata,
+            )
+        )
         await session.flush()
         session.add(
             ArtifactInstance(

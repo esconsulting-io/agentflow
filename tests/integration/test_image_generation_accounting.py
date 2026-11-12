@@ -127,7 +127,7 @@ async def test_any_agent_can_generate_a_normal_image_artifact_and_attachment(pro
     async with get_async_session() as session:
         session.add(Agent(id=agent_id, name="Ordinary configured agent"))
         await session.commit()
-        session.add(Conversation(id=conversation_id, agent_id=agent_id, owner_user_id=user_id))
+        session.add(Conversation(id=conversation_id, origin_type="user_chat", agent_id=agent_id, owner_user_id=user_id))
         await session.commit()
     provider = AsyncMock(
         return_value=images.GeneratedImage(b"generated-media", "image/png", "png", 1024, 1024, "openai/gpt-image-1.5")

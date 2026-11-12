@@ -105,6 +105,7 @@ async def test_batch_worker_routes_goal_check_now_job_to_reassessment_processor(
         AsyncMock(
             return_value=ConversationData(
                 id=CONVERSATION_ID,
+                origin_type="user_chat",
                 agent_id="MainAgent",
                 created_at=datetime(2026, 7, 27, 12, 0, 0),
                 updated_at=datetime(2026, 7, 27, 12, 0, 0),

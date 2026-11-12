@@ -236,6 +236,7 @@ async def test_judge_trace_shows_the_delegation_and_only_the_root_agents_final_r
             session.add(
                 Conversation(
                     id=conversation_id,
+                    origin_type="user_chat",
                     owner_user_id=canonical_test_user_id(f"eval-judge-trace-{uuid4().hex}"),
                     title="Delegated candidate",
                     extra_metadata={},

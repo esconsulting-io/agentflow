@@ -69,6 +69,7 @@ async def main():
         test_conv = ConversationData(
             id="test-validation-conv",
             title="Test Conversation",
+            origin_type="user_chat",
             created_at=utc_now_naive(),
             updated_at=utc_now_naive(),
         )

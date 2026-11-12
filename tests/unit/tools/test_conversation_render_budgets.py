@@ -18,7 +18,9 @@ async def test_small_recall_budget_retains_the_source_id_and_quoted_fact(monkeyp
     monkeypatch.setattr(Agent, "_rebuild_llm_history_from_parts", staticmethod(rebuild))
     now = datetime.now(timezone.utc)
     match = ConversationRecallMatch(
-        conversation=ConversationData(id="conv-source", title=title, created_at=now, updated_at=now),
+        conversation=ConversationData(
+            id="conv-source", origin_type="user_chat", title=title, created_at=now, updated_at=now
+        ),
         anchor_seq=1,
         score=1.0,
         snippet="renewal is due Friday",
@@ -40,7 +42,9 @@ async def test_recall_omits_a_final_excerpt_instead_of_truncating_its_source_id(
     now = datetime.now(timezone.utc)
     matches = [
         ConversationRecallMatch(
-            conversation=ConversationData(id=identity, title="Renewal", created_at=now, updated_at=now),
+            conversation=ConversationData(
+                id=identity, origin_type="user_chat", title="Renewal", created_at=now, updated_at=now
+            ),
             anchor_seq=1,
             score=1.0,
             snippet="renewal is due Friday",

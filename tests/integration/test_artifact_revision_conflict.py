@@ -21,7 +21,7 @@ async def test_two_writers_of_the_same_snapshot_commit_exactly_one_revision():
     async with db.async_session_factory() as session:
         catalog = ArtifactModel(id=uuid.uuid4(), name=type_name, description="CAS fixture", label="CAS fixture")
         session.add(catalog)
-        session.add(Conversation(id=conversation_id, title="Owned revision fixture"))
+        session.add(Conversation(id=conversation_id, origin_type="user_chat", title="Owned revision fixture"))
         await session.flush()
         session.add(
             ArtifactInstance(

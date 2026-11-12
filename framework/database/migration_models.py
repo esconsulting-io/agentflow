@@ -555,7 +555,7 @@ class Conversation(Base):
     title = Column(String(500))
     agent_id = Column(String(255), ForeignKey("agents.id", ondelete="SET NULL"))
     extra_metadata = Column(JSONB, nullable=False, default=dict, server_default=sa.text("'{}'::jsonb"))
-    origin_type = Column(String(64), nullable=True)
+    origin_type = Column(String(64), nullable=False)
     origin_id = Column(String(255), nullable=True)
     origin_metadata = Column(JSONB, nullable=True)
     scope_partition_key = Column(Text, nullable=True)
@@ -618,7 +618,7 @@ class Conversation(Base):
         CheckConstraint("jsonb_typeof(extra_metadata) = 'object'", name="check_conversations_extra_metadata_object"),
         CheckConstraint("total_cost_usd >= 0", name="check_conversations_total_cost_non_negative"),
         CheckConstraint(
-            "origin_type IS NULL OR origin_type IN ("
+            "origin_type IN ("
             "'user_chat', "
             "'embedded_chat', "
             "'workflow_chat', "

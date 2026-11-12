@@ -113,7 +113,7 @@ async def test_run_again_preserves_frozen_inputs_and_reports_union_of_approval_w
         start = datetime(2026, 10, 17, 12)
         root = f"root_{uuid4().hex}"
         async with get_async_session() as session, session.begin():
-            session.add(Conversation(id=conversation_id, owner_user_id=principal.user_id))
+            session.add(Conversation(id=conversation_id, origin_type="user_chat", owner_user_id=principal.user_id))
             await session.flush()
             session.add(
                 ConversationRun(

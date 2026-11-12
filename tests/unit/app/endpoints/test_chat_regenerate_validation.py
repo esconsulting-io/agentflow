@@ -72,6 +72,7 @@ def _make_conversation(metadata: dict[str, Any] | None = None) -> ConversationDa
     now = utc_now_naive()
     return ConversationData(
         id=_CONVERSATION_ID,
+        origin_type="user_chat",
         user_id=_USER_ID,
         agent_id=_AGENT_ID,
         metadata=metadata if metadata is not None else {},

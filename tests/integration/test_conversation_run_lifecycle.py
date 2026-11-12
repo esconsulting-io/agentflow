@@ -33,8 +33,8 @@ async def run_row(processing_tenant: str):
         await session.execute(
             sa.text(
                 """
-                INSERT INTO conversations (id, title, owner_user_id, created_at, updated_at)
-                VALUES (:id, 'Run CAS', :user_id, :old, :old)
+                INSERT INTO conversations (id, title, owner_user_id, created_at, updated_at, origin_type)
+                VALUES (:id, 'Run CAS', :user_id, :old, :old, 'user_chat')
                 """
             ),
             {"id": conversation_id, "user_id": _TEST_USER_ID, "old": old},

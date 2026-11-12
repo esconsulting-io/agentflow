@@ -46,6 +46,7 @@ async def traced_conversation(owned_agent_runtime, monkeypatch):
         session.add(
             Conversation(
                 id=conversation_id,
+                origin_type="user_chat",
                 structural_version=1,
                 append_seq=2,
                 owner_user_id=owned_agent_runtime.identity.user_id,

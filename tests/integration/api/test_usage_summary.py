@@ -947,8 +947,8 @@ async def _insert_agent_conversation(
     )
     conversation_sql = sa.text(
         """
-        INSERT INTO conversations (id, owner_user_id, title, agent_id, is_active)
-        VALUES (:conversation_id, :user_id, 'Usage summary test', :agent_id, true)
+        INSERT INTO conversations (id, owner_user_id, title, agent_id, is_active, origin_type)
+        VALUES (:conversation_id, :user_id, 'Usage summary test', :agent_id, true, 'user_chat')
         """
     )
     async with db.async_session_factory() as session:

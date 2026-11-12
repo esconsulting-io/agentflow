@@ -46,7 +46,8 @@ async def conversation_id(bootstrapped_tenant: str):
     await bootstrap_tenant(await get_database())
     identity = uuid4().hex
     await _sql(
-        "INSERT INTO conversations(id, owner_user_id, next_conversation_part_seq) VALUES (:id, :user, 0)",
+        "INSERT INTO conversations(id, owner_user_id, next_conversation_part_seq, origin_type) "
+        "VALUES (:id, :user, 0, 'user_chat')",
         id=identity,
         user=canonical_test_user_id(identity),
     )

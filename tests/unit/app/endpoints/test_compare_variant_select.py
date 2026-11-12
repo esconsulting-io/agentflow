@@ -156,7 +156,7 @@ def _install_compare_variant_world(
     monkeypatch.setattr(
         conversations.ConversationService,
         "get_conversation",
-        AsyncMock(return_value=SimpleNamespace(origin_type=None, metadata={})),
+        AsyncMock(return_value=SimpleNamespace(origin_type="user_chat", metadata={})),
     )
 
     async def select_variant(conversation_id, kept_root_call_id, *, selector_user_id):

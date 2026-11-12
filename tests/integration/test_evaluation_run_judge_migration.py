@@ -139,7 +139,11 @@ async def test_historical_references_survive_turn_migration_and_read_but_cannot_
                 judge_reasoning={"mode": "omitted"},
             )
         )
-        session.add(Conversation(id=conversation_id, owner_user_id=principal.user_id, extra_metadata={}))
+        session.add(
+            Conversation(
+                id=conversation_id, origin_type="user_chat", owner_user_id=principal.user_id, extra_metadata={}
+            )
+        )
         await session.flush()
         questions = [
             EvaluationQuestion(

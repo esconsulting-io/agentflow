@@ -293,7 +293,8 @@ class TestRecordLlmUsageHandler:
             async with db.async_session_factory() as session:
                 await session.execute(
                     sa.text(
-                        "INSERT INTO conversations (id, title, owner_user_id) VALUES (:id, :title, :owner_user_id)"
+                        "INSERT INTO conversations (id, title, owner_user_id, origin_type) "
+                        "VALUES (:id, :title, :owner_user_id, 'user_chat')"
                     ),
                     {
                         "id": conversation_id,

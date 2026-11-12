@@ -113,6 +113,7 @@ from framework.database.base import (
     ConversationMarkerKind,
     ConversationMarkerSourceType,
     ConversationMarkerState,
+    ConversationOriginType,
     ConversationPartData,
     ConversationRunData,
     ConversationRunStatus,
@@ -529,7 +530,7 @@ class ConversationMetadataResponse(BaseModel):
     updated_at: str
     is_active: bool
     metadata: dict[str, Any]
-    origin_type: str | None = None
+    origin_type: ConversationOriginType
     origin_id: str | None = None
     origin_metadata: dict[str, Any] | None = None
     last_read_at: str | None = None
@@ -943,7 +944,7 @@ class ConversationSummary(BaseModel):
     created_at: str
     updated_at: str
     is_active: bool
-    origin_type: str | None = None
+    origin_type: ConversationOriginType
     origin_id: str | None = None
     origin_metadata: dict[str, Any] | None = None
     last_read_at: str | None = None

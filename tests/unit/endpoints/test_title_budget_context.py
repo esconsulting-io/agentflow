@@ -83,6 +83,7 @@ async def test_title_llm_uses_resolved_funder_at_provider_boundary(
     now = datetime.now(timezone.utc)
     conversation = ConversationData(
         id="conv_budget_title",
+        origin_type="user_chat",
         user_id="title-owner",
         agent_id="agent-a",
         title="New Conversation",

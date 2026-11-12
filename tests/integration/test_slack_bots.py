@@ -32,7 +32,7 @@ async def test_workspace_credentials_receipts_and_threads_are_isolated_per_bot(p
             await session.commit()
             session.add_all(
                 [
-                    Conversation(id=id, agent_id=agent_id, owner_user_id="slack-owner")
+                    Conversation(id=id, origin_type="user_chat", agent_id=agent_id, owner_user_id="slack-owner")
                     for id, agent_id in zip(conversation_ids, agent_ids, strict=True)
                 ]
             )
@@ -276,7 +276,14 @@ async def test_file_delivery_resumes_saved_upload_without_regenerating_and_rejec
     async with get_async_session() as session:
         session.add(Agent(id=agent_id, name=f"Output agent {agent_id}"))
         await session.commit()
-        session.add(Conversation(id=conversation_id, agent_id=agent_id, owner_user_id=canonical_test_user_id("author")))
+        session.add(
+            Conversation(
+                id=conversation_id,
+                origin_type="user_chat",
+                agent_id=agent_id,
+                owner_user_id=canonical_test_user_id("author"),
+            )
+        )
         await session.commit()
         session.add_all(
             [

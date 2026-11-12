@@ -33,7 +33,7 @@ async def test_conversation_stream_delivers_nested_event_content_unchanged(proce
     }
     now = datetime(2026, 1, 1)
     async with db.async_session_factory() as session:
-        session.add(Conversation(id=conversation_id))
+        session.add(Conversation(id=conversation_id, origin_type="user_chat"))
         await session.flush()
         session.add_all(
             [

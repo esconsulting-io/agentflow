@@ -145,6 +145,7 @@ async def test_create_conversation_defaults_to_main_agent_db_id(monkeypatch) -> 
     create_conversation = AsyncMock(
         return_value=ConversationData(
             id="conv_123",
+            origin_type="user_chat",
             title="New Conversation",
             agent_id="main-agent-db-id",
             owner_user_id="auth0|alice",
@@ -194,6 +195,7 @@ async def test_create_conversation_accepts_explicit_agent_id_before_persisting(m
     create_conversation = AsyncMock(
         return_value=ConversationData(
             id="conv_123",
+            origin_type="user_chat",
             title="New Conversation",
             agent_id="agent-db-id",
             owner_user_id="auth0|alice",
@@ -243,6 +245,7 @@ async def test_create_conversation_uses_default_agent_id_for_origin_dedupe(monke
         return_value=(
             ConversationData(
                 id="conv_123",
+                origin_type="user_chat",
                 title="New Conversation",
                 agent_id="main-agent-db-id",
                 owner_user_id="auth0|alice",

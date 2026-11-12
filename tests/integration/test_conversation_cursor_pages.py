@@ -62,7 +62,12 @@ async def test_concurrent_cursor_index_migration_recovers_interrupted_builds(pro
             assert completed == 2
     else:
         async with db.async_session_factory() as session:
-            session.add_all([Conversation(id=str(uuid4())), Conversation(id=str(uuid4()))])
+            session.add_all(
+                [
+                    Conversation(id=str(uuid4()), origin_type="user_chat"),
+                    Conversation(id=str(uuid4()), origin_type="user_chat"),
+                ]
+            )
             await session.commit()
         async with db.engine.connect() as connection:
             connection = await connection.execution_options(isolation_level="AUTOCOMMIT")
@@ -118,6 +123,7 @@ async def test_seek_pages_bound_summaries_and_resolve_latest_run_ties(processing
         session.add_all(
             Conversation(
                 id=id,
+                origin_type="user_chat",
                 title=id,
                 agent_id=agent_id,
                 scope_partition_key=f"account-{n % 3}",
@@ -226,7 +232,12 @@ async def test_seek_pages_bound_summaries_and_resolve_latest_run_ties(processing
     async with db.async_session_factory() as session:
         session.add(
             Conversation(
-                id=prefix + "-99", title="Inserted tie", agent_id=agent_id, created_at=timestamp, updated_at=timestamp
+                id=prefix + "-99",
+                origin_type="user_chat",
+                title="Inserted tie",
+                agent_id=agent_id,
+                created_at=timestamp,
+                updated_at=timestamp,
             )
         )
         await session.execute(

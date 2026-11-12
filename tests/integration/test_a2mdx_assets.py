@@ -59,10 +59,11 @@ async def asset_world():
     async with db.async_session_factory() as session:
         session.add_all(
             [
-                Conversation(id=conversation_id, owner_user_id=owner),
-                Conversation(id=other_id, owner_user_id=owner),
+                Conversation(id=conversation_id, origin_type="user_chat", owner_user_id=owner),
+                Conversation(id=other_id, origin_type="user_chat", owner_user_id=owner),
                 Conversation(
                     id=authoring_id,
+                    origin_type="user_chat",
                     owner_user_id=owner,
                     origin_metadata={
                         "surface": "artifacts_settings",

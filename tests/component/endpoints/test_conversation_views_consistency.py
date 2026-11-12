@@ -183,6 +183,7 @@ def test_timeline_and_llm_format_preserve_same_turn_causality():
 
     conv = ConversationData(
         id="conv_consistency",
+        origin_type="user_chat",
         title="Consistency Test",
         agent_id="agent_test",
         created_at=base_ts,
@@ -327,6 +328,7 @@ def test_timeline_keeps_raw_user_text_while_llm_format_uses_persisted_turn_input
     ]
     conv = ConversationData(
         id="conv_consistency",
+        origin_type="user_chat",
         title="Consistency Test",
         agent_id="agent_test",
         created_at=base_ts,

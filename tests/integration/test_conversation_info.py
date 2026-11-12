@@ -54,9 +54,9 @@ async def test_conversation_info_counts_only_active_visible_messages_and_tools()
             sa.text(
                 """
                 INSERT INTO conversations (
-                    id, title, owner_user_id, total_cost_usd, created_at, updated_at
+                    id, title, owner_user_id, total_cost_usd, created_at, updated_at, origin_type
                 ) VALUES (
-                    :id, :title, :owner_user_id, :total_cost_usd, :created_at, :updated_at
+                    :id, :title, :owner_user_id, :total_cost_usd, :created_at, :updated_at, 'user_chat'
                 )
                 """
             ),
@@ -255,9 +255,9 @@ async def test_conversation_info_counts_only_active_visible_messages_and_tools()
         )
         await session.execute(
             sa.text(
-                "INSERT INTO conversations (id, owner_user_id) "
+                "INSERT INTO conversations (id, owner_user_id, origin_type) "
                 "SELECT 'conv_info_unrelated_history_' || number, :owner "
-                "FROM generate_series(1, 1000) number"
+                ", 'user_chat' FROM generate_series(1, 1000) number"
             ),
             {"owner": owner_user_id},
         )

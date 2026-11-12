@@ -735,6 +735,7 @@ def _patch_direct_subagent_lock_dependencies(
             conversation=SimpleNamespace(
                 agent_id=None,
                 id=kwargs.get("requested_conversation_id") or "conv-server-generated",
+                origin_type="direct_sub_agent_chat",
                 title=None,
             ),
         )
@@ -1524,6 +1525,7 @@ async def test_direct_subagent_binds_catalog_scopes_before_dynamic_blocks(monkey
             conversation=SimpleNamespace(
                 agent_id=None,
                 id=kwargs.get("requested_conversation_id") or "conv-server-generated",
+                origin_type="direct_sub_agent_chat",
                 title=None,
             ),
         )
@@ -1641,6 +1643,7 @@ async def test_direct_subagent_cancels_started_profile_read_when_prompt_configs_
             was_created=True,
             conversation=ConversationData(
                 id="conv-server-generated",
+                origin_type="user_chat",
                 agent_id=child._db_agent_id,
                 owner_user_id=TEST_USER.user_id,
                 created_at=now,

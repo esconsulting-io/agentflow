@@ -26,7 +26,7 @@ async def _in_progress_artifact(executing_at: object):
     artifact_id, conversation_id, type_name = f"art_{suffix}", f"conv_{suffix}", f"lease_{suffix}"
     async with db.async_session_factory() as session:
         session.add(ArtifactModel(id=uuid.uuid4(), name=type_name, description="Lease fixture", label="Lease"))
-        session.add(Conversation(id=conversation_id, title="Lease fixture"))
+        session.add(Conversation(id=conversation_id, origin_type="user_chat", title="Lease fixture"))
         await session.flush()
         session.add(
             ArtifactInstance(

@@ -58,6 +58,7 @@ async def _goal_database(
         session.add(
             Conversation(
                 id=conversation_id,
+                origin_type="user_chat",
                 title="Goal attention reminder integration test",
                 extra_metadata={"ticket_11_test": True},
             )

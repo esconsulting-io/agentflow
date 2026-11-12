@@ -38,7 +38,7 @@ async def review_store(requires_database):
                 updated_at=datetime(2026, 1, 1),
             )
         )
-        session.add_all([Conversation(id=value) for value in conversation_ids])
+        session.add_all([Conversation(id=value, origin_type="user_chat") for value in conversation_ids])
         await session.commit()
         catalog_time = await session.scalar(select(ArtifactModel.updated_at).where(ArtifactModel.id == catalog_id))
     spec = Artifact(

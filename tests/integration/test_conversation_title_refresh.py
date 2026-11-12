@@ -260,8 +260,8 @@ async def test_generation_of_the_same_chat_id_is_isolated_between_tenant_databas
     try:
         async with tenant_context(disposable_processing_tenant):
             await sql(
-                """INSERT INTO conversations(id,title,extra_metadata)
-                VALUES (:id,:title,CAST(:metadata AS jsonb))""",
+                """INSERT INTO conversations(id,title,extra_metadata, origin_type)
+                VALUES (:id,:title,CAST(:metadata AS jsonb), 'user_chat')""",
                 id=identity,
                 title=store.DEFAULT_TITLE,
                 metadata=json.dumps({store.TITLE_STATE_KEY: store.TitleState().model_dump()}),

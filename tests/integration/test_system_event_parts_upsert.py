@@ -36,8 +36,15 @@ async def test_postgresql_system_event_parts_upsert_insert_update_and_reject_inv
         async with database.async_session_factory() as session:
             session.add_all(
                 [
-                    Conversation(id=conversation_id, title="System event upsert test", extra_metadata={}),
-                    Conversation(id=other_conversation_id, title="Other system event upsert test", extra_metadata={}),
+                    Conversation(
+                        id=conversation_id, origin_type="user_chat", title="System event upsert test", extra_metadata={}
+                    ),
+                    Conversation(
+                        id=other_conversation_id,
+                        origin_type="user_chat",
+                        title="Other system event upsert test",
+                        extra_metadata={},
+                    ),
                     ConversationPart(
                         id=wrong_conversation_part_id,
                         conversation_id=other_conversation_id,

@@ -199,7 +199,6 @@ async def rebuild_chat_history(state: CompletionIntent) -> tuple[str, bool]:
             conversation=conversation,
             conversation_id=state.cid,
             is_new_conversation=False,
-            origin_type="user_chat",
             current_user=get_auth_principal(),
         )
     return "\n".join(str(message.get("content")) for message in history), windowed

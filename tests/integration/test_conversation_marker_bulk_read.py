@@ -41,8 +41,18 @@ async def test_bulk_marker_read_preserves_visibility_state_order_limit_and_missi
         async with database.async_session_factory() as session:
             session.add_all(
                 [
-                    Conversation(id=conversation_a, title="Bulk marker conversation A", extra_metadata={}),
-                    Conversation(id=conversation_b, title="Bulk marker conversation B", extra_metadata={}),
+                    Conversation(
+                        id=conversation_a,
+                        origin_type="user_chat",
+                        title="Bulk marker conversation A",
+                        extra_metadata={},
+                    ),
+                    Conversation(
+                        id=conversation_b,
+                        origin_type="user_chat",
+                        title="Bulk marker conversation B",
+                        extra_metadata={},
+                    ),
                     ConversationMarker(
                         id=f"cm_global_newest_{suffix}",
                         conversation_id=conversation_a,

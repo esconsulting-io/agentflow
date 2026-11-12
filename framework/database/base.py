@@ -367,7 +367,7 @@ class ConversationData(BaseModel):
     title: str | None = None
     agent_id: str | None = None
     metadata: JsonObjectBag = Field(default_factory=dict)
-    origin_type: ConversationOriginType | None = None
+    origin_type: ConversationOriginType
     origin_id: str | None = None
     origin_metadata: dict[str, Any] | None = None
     scope_partition_key: str | None = None

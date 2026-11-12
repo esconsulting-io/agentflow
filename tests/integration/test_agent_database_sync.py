@@ -114,7 +114,10 @@ class TestAgentDatabaseSync:
                 {"id": author_id},
             )
             await session.execute(
-                text("INSERT INTO conversations(id,agent_id,title) VALUES(:id,:agent,'Existing draft review')"),
+                text(
+                    "INSERT INTO conversations(id,agent_id,title, origin_type) "
+                    "VALUES(:id,:agent,'Existing draft review', 'user_chat')"
+                ),
                 {"id": conversation_id, "agent": author_id},
             )
             await session.execute(

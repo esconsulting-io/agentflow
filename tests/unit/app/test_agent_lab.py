@@ -1421,6 +1421,7 @@ async def test_load_agent_lab_seed_uses_the_root_prompt_that_triggered_the_respo
     now = datetime.now(timezone.utc)
     source_conversation = ConversationData(
         id="source-conversation",
+        origin_type="user_chat",
         owner_user_id="auth0|user",
         title="Source",
         agent_id="agent-main",

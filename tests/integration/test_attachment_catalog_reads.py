@@ -24,7 +24,9 @@ async def attachment_catalog(processing_tenant):
     async with db.async_session_factory() as session:
         session.add(Agent(id=agent_id, name=f"AttachmentRead{suffix}", is_system_agent=False))
         await session.flush()
-        session.add(Conversation(id=conversation_id, agent_id=agent_id, owner_user_id=user.user_id))
+        session.add(
+            Conversation(id=conversation_id, origin_type="user_chat", agent_id=agent_id, owner_user_id=user.user_id)
+        )
         await session.flush()
         session.add(
             ConversationGrant(
@@ -228,7 +230,7 @@ async def test_chat_attachment_batch_has_one_lease_and_bounded_queries(attachmen
         if linked:
             session.add_all(
                 [
-                    Conversation(id=value, agent_id=agent_id, owner_user_id=user.user_id)
+                    Conversation(id=value, origin_type="user_chat", agent_id=agent_id, owner_user_id=user.user_id)
                     for value in conversation_ids[1:]
                 ]
             )

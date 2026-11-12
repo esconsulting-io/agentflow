@@ -34,8 +34,8 @@ async def conversation(processing_tenant):
         activity_start_at=now()-interval '60 days', cycle_pending=false, run_token=NULL, run_expires_at=NULL""")
     identity = uuid4().hex
     await sql(
-        """INSERT INTO conversations(id,owner_user_id,last_message_at,next_conversation_part_seq)
-        VALUES (:id,:user,now()-interval '30 days',2)""",
+        """INSERT INTO conversations(id,owner_user_id,last_message_at,next_conversation_part_seq, origin_type)
+        VALUES (:id,:user,now()-interval '30 days',2, 'user_chat')""",
         id=identity,
         user=canonical_test_user_id(identity),
     )
@@ -260,8 +260,8 @@ async def test_replicas_drain_all_batches_and_each_call_sees_committed_topics(
     import json
 
     await sql(
-        """INSERT INTO conversations(id,owner_user_id,last_message_at,next_conversation_part_seq)
-        SELECT :id || '-more-' || i,:user,now()-interval '30 days',1 FROM generate_series(1,11) i""",
+        """INSERT INTO conversations(id,owner_user_id,last_message_at,next_conversation_part_seq, origin_type)
+        SELECT :id || '-more-' || i,:user,now()-interval '30 days',1, 'user_chat' FROM generate_series(1,11) i""",
         id=conversation,
         user=canonical_test_user_id(conversation),
     )
@@ -538,8 +538,8 @@ async def test_reserved_other_explains_create_versus_edit(conversation):
 async def test_forward_window_excludes_history_but_accepts_new_activity(conversation):
     old = conversation + "-more-old"
     await sql(
-        """INSERT INTO conversations(id,owner_user_id,last_message_at)
-        SELECT :old, owner_user_id, now()-interval '90 days' FROM conversations WHERE id=:id""",
+        """INSERT INTO conversations(id,owner_user_id,last_message_at, origin_type)
+        SELECT :old, owner_user_id, now()-interval '90 days', 'user_chat' FROM conversations WHERE id=:id""",
         old=old,
         id=conversation,
     )

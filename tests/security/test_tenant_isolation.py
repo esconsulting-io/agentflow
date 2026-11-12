@@ -57,8 +57,8 @@ async def _seed_conversation(tenant: str, *, conversation_id: str, user_id: str)
         async with db.async_session_factory() as session:
             await session.execute(
                 sa.text(
-                    "INSERT INTO conversations (id, owner_user_id, title, is_active) "
-                    "VALUES (:id, :user_id, :title, true)"
+                    "INSERT INTO conversations (id, owner_user_id, title, is_active, origin_type) "
+                    "VALUES (:id, :user_id, :title, true, 'user_chat')"
                 ),
                 {
                     "id": conversation_id,

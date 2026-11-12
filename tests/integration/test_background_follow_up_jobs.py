@@ -65,7 +65,11 @@ async def completion(processing_tenant, processing_tool_catalog, monkeypatch, re
     async with db.async_session_factory() as session:
         session.add(AgentRow(id=agent_id, name=f"FollowUp{suffix}"))
         await session.flush()
-        session.add(Conversation(id=conversation_id, agent_id=agent_id, owner_user_id=user_id, extra_metadata={}))
+        session.add(
+            Conversation(
+                id=conversation_id, origin_type="user_chat", agent_id=agent_id, owner_user_id=user_id, extra_metadata={}
+            )
+        )
         await session.commit()
     await create_job(
         child_id,

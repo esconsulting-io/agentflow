@@ -286,6 +286,7 @@ async def test_conversations_and_usage_show_the_record_owner_not_the_admin(proce
         session.add(
             Conversation(
                 id=conversation_id,
+                origin_type="user_chat",
                 owner_user_id=owner.user_id,
                 title="Customer conversation",
                 scope_partition_key=partition,
@@ -294,6 +295,7 @@ async def test_conversations_and_usage_show_the_record_owner_not_the_admin(proce
         session.add(
             Conversation(
                 id=str(uuid4()),
+                origin_type="user_chat",
                 owner_user_id=owner.user_id,
                 title="Private sibling",
                 scope_partition_key=other_partition,

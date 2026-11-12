@@ -139,9 +139,10 @@ async def _insert_conversation(
     sql = sa.text(
         """
         INSERT INTO conversations (
-            id, owner_user_id, title, agent_id, is_active, created_at, updated_at, scope_partition_key
+            id, owner_user_id, title, agent_id, is_active, created_at, updated_at, scope_partition_key, origin_type
         )
-        VALUES (:conversation_id, :user_id, 'Usage metrics test', :agent_id, true, :created_at, :created_at, :partition)
+        VALUES (:conversation_id, :user_id, 'Usage metrics test', :agent_id, true, :created_at, :created_at, :partition,
+        'user_chat')
         """
     )
     async with db.async_session_factory() as session:

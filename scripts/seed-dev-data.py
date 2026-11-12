@@ -92,6 +92,7 @@ async def seed_database():
                     id=str(uuid4()),
                     title=f"Sample Conversation {i + 1}-{j + 1}",
                     agent_id=agent.id,
+                    origin_type="user_chat",
                     created_at=now - timedelta(days=i + j),
                     updated_at=now - timedelta(hours=i + j),
                     is_active=True,

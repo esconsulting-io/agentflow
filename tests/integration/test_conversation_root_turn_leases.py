@@ -40,7 +40,8 @@ async def turn():
     async with get_async_session() as session, session.begin():
         await session.execute(
             sa.text(
-                "INSERT INTO conversations (id, title, created_at, updated_at) VALUES (:id, 'original', now(), now())"
+                "INSERT INTO conversations (id, title, created_at, updated_at, origin_type) "
+                "VALUES (:id, 'original', now(), now(), 'user_chat')"
             ),
             {"id": conversation_id},
         )
@@ -272,7 +273,11 @@ async def test_existing_tenant_migration_and_independent_tenant_credentials(turn
     other = RealTestDataFactory.create_unique_id("independent")
     async with get_async_session() as session, session.begin():
         await session.execute(
-            sa.text("INSERT INTO conversations (id, created_at, updated_at) VALUES (:id,now(),now())"), {"id": other}
+            sa.text(
+                "INSERT INTO conversations (id, created_at, updated_at, origin_type) "
+                "VALUES (:id,now(),now(), 'user_chat')"
+            ),
+            {"id": other},
         )
     assert (await owner(other, turn[1])).conversation_id == other
     from framework.database.tenant_provisioning import TenantProvisioner

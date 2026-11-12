@@ -66,7 +66,11 @@ async def test_managed_grant_reconciliation_preserves_protected_rows_and_is_idem
 
     try:
         async with database.async_session_factory() as session:
-            session.add(Conversation(id=conversation_id, title="Managed grant reconciliation", extra_metadata={}))
+            session.add(
+                Conversation(
+                    id=conversation_id, origin_type="user_chat", title="Managed grant reconciliation", extra_metadata={}
+                )
+            )
             session.add_all(
                 [
                     ConversationGrant(
@@ -193,7 +197,11 @@ async def test_managed_grant_reconciliation_rolls_back_revokes_when_upsert_fails
 
     try:
         async with database.async_session_factory() as session:
-            session.add(Conversation(id=conversation_id, title="Managed grant rollback", extra_metadata={}))
+            session.add(
+                Conversation(
+                    id=conversation_id, origin_type="user_chat", title="Managed grant rollback", extra_metadata={}
+                )
+            )
             session.add(
                 ConversationGrant(
                     id=f"cg_stale_{suffix}",
@@ -269,7 +277,11 @@ async def test_concurrent_managed_grant_reconciliations_commit_one_complete_poli
 
     try:
         async with database.async_session_factory() as session:
-            session.add(Conversation(id=conversation_id, title="Concurrent managed grants", extra_metadata={}))
+            session.add(
+                Conversation(
+                    id=conversation_id, origin_type="user_chat", title="Concurrent managed grants", extra_metadata={}
+                )
+            )
             session.add(
                 ConversationGrant(
                     id=f"cg_direct_{suffix}",

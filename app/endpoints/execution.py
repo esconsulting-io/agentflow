@@ -811,12 +811,11 @@ def _conversation_allows_root_agent_switch(
     *,
     allow_root_agent_switch: bool,
 ) -> bool:
-    """Allow switching for interactive user/embedded chats and rows with no origin type.
+    """Allow switching for interactive user/embedded chats.
 
-    Explicit non-user origins stay pinned to their stored agent through the
-    normal scope check.
+    Other origins remain pinned to their stored agent through the normal scope check.
     """
-    return allow_root_agent_switch and conversation.origin_type in (None, "user_chat", "embedded_chat")
+    return allow_root_agent_switch and conversation.origin_type in ("user_chat", "embedded_chat")
 
 
 async def _require_existing_origin_conversation_access(

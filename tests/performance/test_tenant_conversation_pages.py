@@ -63,10 +63,11 @@ async def _seed(db):
     async with db.async_session_factory() as session:
         await session.execute(
             text("""
-            INSERT INTO conversations (id, title, scope_partition_key, created_at, updated_at, extra_metadata)
+            INSERT INTO conversations (id, title, scope_partition_key, created_at, updated_at, extra_metadata,
+            origin_type)
             SELECT 'scale-' || lpad(n::text, 7, '0'), 'Scale conversation ' || n,
                 'account-' || lpad((n % 1000)::text, 4, '0'),
-                timestamp '2026-01-01', timestamp '2026-01-01' + (n / 4) * interval '1 second', '{}'
+                timestamp '2026-01-01', timestamp '2026-01-01' + (n / 4) * interval '1 second', '{}', 'user_chat'
             FROM generate_series(0, 999999) n
         """)
         )

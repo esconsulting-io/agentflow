@@ -51,7 +51,11 @@ async def test_timeline_only_reads_contents_after_matching_grant_and_runtime_par
     db = await get_database()
     conversation_id, user_id = uuid4().hex, uuid4().hex
     async with db.async_session_factory() as session:
-        session.add(Conversation(id=conversation_id, owner_user_id=user_id, scope_partition_key="partition-a"))
+        session.add(
+            Conversation(
+                id=conversation_id, origin_type="user_chat", owner_user_id=user_id, scope_partition_key="partition-a"
+            )
+        )
         await session.flush()
         if grant != "none":
             session.add(
@@ -113,7 +117,12 @@ async def test_timeline_preserves_filtered_data_with_one_lease_and_decodes_after
     payload = {"input_data": {"prompt": "x" * 20000}, "output_data": {"answer": "Diagnostic output"}}
     encoded = encode_trace_phase_payload(payload)
     async with db.async_session_factory() as session:
-        session.add_all([Conversation(id=conversation_id), Conversation(id=other_id)])
+        session.add_all(
+            [
+                Conversation(id=conversation_id, origin_type="user_chat"),
+                Conversation(id=other_id, origin_type="user_chat"),
+            ]
+        )
         await session.flush()
         session.add_all(
             [
@@ -284,7 +293,7 @@ async def test_timeline_projection_preserves_rendered_metrics_and_uploads(proces
     conversation_id, user_part_id, call_id, attachment_id = [uuid4().hex for _ in range(4)]
     now = datetime(2026, 1, 1)
     async with db.async_session_factory() as session:
-        session.add(Conversation(id=conversation_id))
+        session.add(Conversation(id=conversation_id, origin_type="user_chat"))
         await session.flush()
         session.add_all(
             [
@@ -388,7 +397,7 @@ async def test_timeline_returns_lease_on_query_failure_or_cancellation(processin
     engine = db.engine.sync_engine
     conversation_id, part_id = uuid4().hex, uuid4().hex
     async with db.async_session_factory() as session:
-        session.add(Conversation(id=conversation_id))
+        session.add(Conversation(id=conversation_id, origin_type="user_chat"))
         await session.flush()
         session.add_all(
             [
@@ -441,7 +450,7 @@ async def test_timeline_keeps_lightweight_parts_when_diagnostic_payload_lookup_f
     db = await get_database()
     conversation_id, part_id = uuid4().hex, uuid4().hex
     async with db.async_session_factory() as session:
-        session.add(Conversation(id=conversation_id))
+        session.add(Conversation(id=conversation_id, origin_type="user_chat"))
         await session.flush()
         session.add(
             ConversationGrant(
@@ -490,7 +499,7 @@ async def test_timeline_http_retains_old_run_identity_and_observes_committed_rev
     principal = authenticated_principal_fixture(user_id=f"timeline-{uuid4()}", tenant_name=processing_tenant)
     now = datetime(2026, 1, 1)
     async with db.async_session_factory() as session:
-        session.add(Conversation(id=conversation_id, scope_partition_key="partition-a"))
+        session.add(Conversation(id=conversation_id, origin_type="user_chat", scope_partition_key="partition-a"))
         await session.flush()
         session.add_all(
             [

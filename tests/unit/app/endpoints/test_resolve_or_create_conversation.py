@@ -69,28 +69,6 @@ async def test_continuation_returns_existing_conversation(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_user_chat_continuation_allows_root_agent_switch(monkeypatch):
-    existing = _conversation(id="conv_abc12345", user_id=canonical_test_user_id("auth0|alice"), agent_id="OtherAgent")
-    monkeypatch.setattr(
-        execution_module.ConversationService,
-        "get_conversation",
-        AsyncMock(return_value=existing),
-    )
-    monkeypatch.setattr(execution_module, "require_conversation_access", AsyncMock(return_value=None))
-
-    result = await execution_module._resolve_or_create_conversation(
-        requested_conversation_id="conv_abc12345",
-        current_user=_user(),
-        agent_id="MainAgent",
-        origin_type="user_chat",
-        allow_root_agent_switch=True,
-    )
-
-    assert result.was_created is False
-    assert result.conversation is existing
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("stored_origin", ["user_chat", "embedded_chat"])
 async def test_stored_user_chat_origin_allows_switch_when_chat_surface_is_enabled(monkeypatch, stored_origin):
     existing = _conversation(

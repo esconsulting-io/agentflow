@@ -54,6 +54,7 @@ async def _goal_database(
         session.add(
             Conversation(
                 id=conversation_id,
+                origin_type="user_chat",
                 title="Goal drift flag integration test",
                 extra_metadata={},
             )

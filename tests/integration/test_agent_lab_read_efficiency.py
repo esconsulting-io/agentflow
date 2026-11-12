@@ -135,7 +135,9 @@ async def test_lab_history_reads_latest_exact_message_state_in_one_lease(lab_row
     lab_rows["conversations"] = lanes
     now = datetime(2026, 1, 1)
     async with db.async_session_factory() as session:
-        session.add_all([Conversation(id=ident, owner_user_id="auth0|lab-projection") for ident in lanes])
+        session.add_all(
+            [Conversation(id=ident, origin_type="user_chat", owner_user_id="auth0|lab-projection") for ident in lanes]
+        )
         await session.flush()
         session.add_all(
             [

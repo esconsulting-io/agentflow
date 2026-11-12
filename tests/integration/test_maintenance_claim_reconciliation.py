@@ -37,8 +37,8 @@ async def conversation():
     async with db.async_session_factory() as session:
         await session.execute(
             sa.text("""
-            INSERT INTO conversations (id, owner_user_id, title, next_conversation_part_seq)
-            VALUES (:id, :user, 'reconciliation fixture', 2)
+            INSERT INTO conversations (id, owner_user_id, title, next_conversation_part_seq, origin_type)
+            VALUES (:id, :user, 'reconciliation fixture', 2, 'user_chat')
         """),
             {"id": identity, "user": user},
         )
@@ -623,8 +623,8 @@ async def test_reconciliation_statement_count_is_independent_of_parked_claim_cou
             identities.append(identity)
             await session.execute(
                 sa.text("""
-                INSERT INTO conversations (id, owner_user_id, title, next_conversation_part_seq)
-                VALUES (:id, :user, 'bounded fixture', 2)
+                INSERT INTO conversations (id, owner_user_id, title, next_conversation_part_seq, origin_type)
+                VALUES (:id, :user, 'bounded fixture', 2, 'user_chat')
             """),
                 {"id": identity, "user": user},
             )
@@ -721,8 +721,8 @@ async def test_bounded_scan_reaches_a_newly_parked_claim_ahead_of_repeatedly_unr
         async with db.async_session_factory() as session:
             await session.execute(
                 sa.text("""
-                INSERT INTO conversations (id, owner_user_id, title, next_conversation_part_seq)
-                VALUES (:id, :user, 'newly parked fixture', 2)
+                INSERT INTO conversations (id, owner_user_id, title, next_conversation_part_seq, origin_type)
+                VALUES (:id, :user, 'newly parked fixture', 2, 'user_chat')
             """),
                 {"id": fresh_identity, "user": fresh_user},
             )

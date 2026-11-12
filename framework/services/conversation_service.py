@@ -321,7 +321,7 @@ class ConversationService:
         title: str | None = None,
         agent_id: str | None = None,
         metadata: dict[str, Any] | None = None,
-        origin_type: str | None = "user_chat",
+        origin_type: str = "user_chat",
         origin_id: str | None = None,
         origin_metadata: dict[str, Any] | None = None,
         scope_partition_key: str | None = None,
@@ -333,7 +333,7 @@ class ConversationService:
 
         Origin-based dedup lives in ``get_or_create_conversation_by_origin``.
         """
-        if origin_type is not None and origin_type not in CONVERSATION_ORIGIN_TYPES:
+        if origin_type not in CONVERSATION_ORIGIN_TYPES:
             raise ValueError(f"Unsupported conversation origin_type: {origin_type}")
         now = utc_now_naive()
         conversation_id = f"conv_{uuid.uuid4().hex[:12]}"
