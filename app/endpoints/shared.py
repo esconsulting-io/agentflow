@@ -1121,7 +1121,7 @@ class BaseAgentRequest(AgentRuntimeOverrides):
     # turn. Active-view readers filter out replaced rows so the UI shows
     # only the newest attempt; cost / metric data is unaffected.
     regenerate_after_user_part_id: str | None = None
-    # Failed-turn retry (ES-443). Re-runs the caller's latest failed root turn
+    # Failed-turn retry. Re-runs the caller's latest failed root turn
     # under its original ``conversation_id``/``message_id``: the persisted user
     # message is reused, the failed run stays failed, and a new run answers it.
     # Explicit execution inputs must equal the accepted request; current authorized

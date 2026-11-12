@@ -37,7 +37,7 @@ def api(monkeypatch, context, authority, *, admin=True):
     monkeypatch.setattr(funder_runtime, "_authority", authority)
     principal = authenticated_principal_fixture(
         user_id="qa-admin",
-        tenant_name="es268-disposable",
+        tenant_name="budget-disposable",
         token_scopes=["agentflow:admin"] if admin else [],
         runtime_budget_context=context,
     )
@@ -81,7 +81,7 @@ async def test_diagnostics_equal_admission_across_funders_legacy_users_and_live_
                 )
                 await session.commit()
             assert await reconcile_users(
-                sessions, authority, tenant_id="es268-disposable", shard=fence.shard, period_start=fence.period_start
+                sessions, authority, tenant_id="budget-disposable", shard=fence.shard, period_start=fence.period_start
             )
             async with api(monkeypatch, context, authority) as client:
                 response = await client.get("/admin/usage/enforcement-reconciliation", params={"limit": 1})

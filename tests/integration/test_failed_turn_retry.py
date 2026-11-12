@@ -1,4 +1,4 @@
-"""A failed chat turn is retried under its original identity (ES-443), on real PostgreSQL.
+"""A failed chat turn is retried under its original identity, on real PostgreSQL.
 
 The end-to-end case runs the production /chat path, root-turn lease and agent
 turn loop against a scripted Anthropic endpoint. The refusal cases fail the

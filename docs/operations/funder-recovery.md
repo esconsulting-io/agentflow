@@ -1,7 +1,7 @@
-# One-funder recovery (ES-270)
+# One-funder recovery
 
-This is recovery infrastructure, **not paid-surface activation**. ES-271 must enroll
-attempts before admission, consume the exact generation returned by recovery, and
+This is recovery infrastructure, **not paid-surface activation**. Paid-surface
+dispatch must enroll attempts before admission, consume the exact generation returned by recovery, and
 prove dispatch gating. Deploying this change neither initializes Redis balances nor
 changes which authority admits ordinary chat. Never invoke these operator recovery commands implicitly during deploy or a
 missing-key read. The automatic initialization lane described below has a
@@ -122,7 +122,7 @@ python scripts/recover_funder_authority.py retire --tenant TENANT \
 
 Initial provisioning additionally requires `initialize`, `--environment`,
 `--policy-digest`, and `--cap`. It refuses a funder/month with historical retained
-attempts or positive ledger spend. **It is not a legacy backfill tool.** ES-271's
+attempts or positive ledger spend. **It is not a legacy backfill tool.** Paid-surface
 activation/cutover must explicitly handle existing-month history and in-flight
 legacy writers, or choose a certified clean period. Never bypass this refusal or
 seed an existing paid month at zero. Do not initialize an already active generation.
@@ -146,9 +146,9 @@ operator does not promise constant storage across unlimited attempts/history.
 After multiple consecutive abandoned rebuilds, older abandoned stage/receipt keys
 can remain: this command retires only a completed run's immediate predecessor.
 Safe abandoned-generation reclamation, closed-period archival, and representative
-replay capacity are explicit ES-274 pre-activation gates, not completed here.
+replay capacity are explicit pre-activation gates that this command does not provide.
 
-## Historical unbound timeouts (ES-475)
+## Historical unbound timeouts
 
 Migration `0252_historical_exposure_holds` provides an append-only approval record
 for an **unknown**, unbound attempt in an existing authority that tracks legacy
@@ -289,18 +289,19 @@ For QA, use disposable PostgreSQL and real `noeviction` or `volatile-lru` Redis,
 mixed outbox/leases. Run `tests/integration/test_funder_recovery.py` plus durable
 attempt, authority, scheduler, and legacy dispatch regressions. Fault-injection tests
 simulate time only in random disposable schemas. No provider credentials/calls or
-new chats are needed to test this inactive engine. ES-271 owns denied-chat proof;
-ES-265/ES-274 own hosted mixed-load, recovery-window and exact-composition evidence.
+new chats are needed to test this inactive engine. Denied-chat proof, hosted
+mixed-load, recovery-window and exact-composition evidence belong to paid-surface
+activation.
 
 Managed Redis readiness uses `INFO memory` (not `CONFIG`) and accepts only those
 two tested policies. Financial keys must remain persistent; TTL-bearing legacy
 reservations are not protected by this contract. OOM is an unavailable authority,
 not spare capacity: preserve delivery intents and retry the same evidence after
 capacity recovers. See [the authority contract](../funder-redis-authority.md) for
-the isolated pressure test and ES-271 cutover boundary. Do not delete financial
+the isolated pressure test and paid-surface cutover boundary. Do not delete financial
 keys, reset balances, or drain the mixed outbox to relieve memory pressure.
 
-## Budget initialization inventory and explicit repair (ES-438)
+## Budget initialization inventory and explicit repair
 
 ### Automatic scoped enrollment
 

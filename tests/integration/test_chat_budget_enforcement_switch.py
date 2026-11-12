@@ -171,7 +171,7 @@ async def test_over_cap_accounting_then_enforce_and_raise_cap_without_rebuild(mo
         async def dispatch(enforce):
             monkeypatch.setattr(llm.config_settings, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", enforce)
             return await llm.arm_provider_dispatch_accounting(
-                tenant_id="es268-disposable",
+                tenant_id="budget-disposable",
                 model="openai/gpt-5.4-mini",
                 usage_event_key=uuid.uuid4().hex,
                 operation=operation,
@@ -311,7 +311,7 @@ async def test_missing_authority_never_dispatches_even_when_caps_are_unenforced(
             AsyncMock(side_effect=funder_runtime.AuthorityNotEnrolled("not enrolled")),
         )
         kwargs = {
-            "tenant_id": "es268-disposable",
+            "tenant_id": "budget-disposable",
             "model": "openai/gpt-5.4-mini",
             "usage_event_key": uuid.uuid4().hex,
             "price_snapshot": _price_snapshot(),
@@ -334,7 +334,7 @@ async def test_missing_authority_never_dispatches_even_when_caps_are_unenforced(
             assert events[event]["chat_budget_enforcement_enabled"] is enforce
             assert events[event]["enforced"] is expected_enforced
             assert events[event]["usage_event_key"] == kwargs["usage_event_key"]
-            assert events[event]["tenant_id"] == "es268-disposable"
+            assert events[event]["tenant_id"] == "budget-disposable"
         assert "chat_budget_dispatch_permitted" not in events
 
 
@@ -359,7 +359,7 @@ async def test_zero_priced_chat_binds_without_forcing_authority_rebuild(monkeypa
             ).one()
 
         attempt = await llm.arm_provider_dispatch_accounting(
-            tenant_id="es268-disposable",
+            tenant_id="budget-disposable",
             model="openai/gpt-5.4-mini",
             usage_event_key=uuid.uuid4().hex,
             operation="chat_completion",
@@ -410,7 +410,7 @@ async def test_xai_responses_turn_binds_a_catalog_estimate_without_forcing_autho
         # MainAgent dispatches xAI through the Responses API; the receipt-priced
         # plan has no rate card, so the hold comes from the catalog estimate.
         attempt = await llm.arm_provider_dispatch_accounting(
-            tenant_id="es268-disposable",
+            tenant_id="budget-disposable",
             model=model,
             usage_event_key=uuid.uuid4().hex,
             operation="responses_api",

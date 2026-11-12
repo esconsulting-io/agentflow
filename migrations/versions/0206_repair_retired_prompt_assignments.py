@@ -18,7 +18,7 @@ depends_on = None
 backward_compatible = False
 
 # These legacy CRM block identifiers were removed from both the framework and
-# the Syncly extension before tenant snapshots were repaired. They are not
+# the customer extension before tenant snapshots were repaired. They are not
 # tenant-authored prompt text. Keep this list explicit so a future retired
 # block cannot be removed from authored configurations accidentally.
 _RETIRED_FRAMEWORK_BLOCK_IDS = (

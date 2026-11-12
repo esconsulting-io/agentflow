@@ -1,6 +1,6 @@
 """Evidence rules that decide an interrupted maintenance claim.
 
-The classifier is the whole safety contract of ES-293: it may release a claim
+The classifier is the whole safety contract of claim reconciliation: it may release a claim
 only with proof that no provider call was dispatched, and complete an interval
 only with proof that one settled. It sees strictly less than the running
 operation does — the in-process ``provider_dispatch_started`` flag dies with its
@@ -228,7 +228,7 @@ async def test_no_paid_provider_call_is_dispatched_before_the_review_digest_is_f
     Mocks sit only on the two provider boundaries — ``embed_memory_query`` and
     ``create_chat_completion`` — plus persistence. ``_select_archival_candidates``
     deliberately runs for real, because stubbing it is exactly what blinds the
-    ES-291 crash-boundary test to the embedding dispatch.
+    claim crash-boundary test to the embedding dispatch.
     """
     events: list[str] = []
     conversation_id = "conv-digest-freeze"

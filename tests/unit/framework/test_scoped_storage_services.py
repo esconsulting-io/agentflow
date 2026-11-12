@@ -332,7 +332,7 @@ async def test_scoped_config_override_list_for_path_preserves_path_order_and_ski
         provider="external",
         scope_type="product",
         scope_id="product-a",
-        display_name="Mariana Tek",
+        display_name="Fabrikam Fitness",
         override_document={"theme": {"density": "comfortable"}},
         created_by_user_id=None,
         updated_by_user_id=None,

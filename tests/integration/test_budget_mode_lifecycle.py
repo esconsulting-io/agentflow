@@ -101,7 +101,7 @@ async def test_mode_save_refresh_and_chat_preserve_each_funders_money(monkeypatc
                 ),
             )
             principal = authenticated_principal_fixture(
-                user_id="qa-admin", tenant_name="es268-disposable", token_scopes=["agentflow:admin"]
+                user_id="qa-admin", tenant_name="budget-disposable", token_scopes=["agentflow:admin"]
             )
 
             async def context():
@@ -234,7 +234,7 @@ async def test_admin_preparation_never_zeroes_an_unhealthy_existing_authority(mo
         monkeypatch.setattr(funder_runtime, "_authority", authority)
         principal = authenticated_principal_fixture(
             user_id="qa-admin",
-            tenant_name="es268-disposable",
+            tenant_name="budget-disposable",
             token_scopes=["agentflow:admin"],
             runtime_budget_context=context,
         )

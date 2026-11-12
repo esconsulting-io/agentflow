@@ -43,13 +43,13 @@ async def cutover_stack(monkeypatch, *, user_cap=None, legacy_cutoff=True, tenan
         if tenant_funder:
             from framework.budget.providers import tenant_budget_context
 
-            context = tenant_budget_context("es268-disposable")
+            context = tenant_budget_context("budget-disposable")
         else:
             context = scope(uuid.uuid4().hex, independent=True)
         fence = FunderFence(
             TenantShardIdentity.from_tenant_database(
                 environment=f"test-{uuid.uuid4().hex}" if tenant_funder else "test",
-                tenant_database="es268-disposable",
+                tenant_database="budget-disposable",
             ),
             canonical_budget_subject_key(context),
             datetime.now(timezone.utc).date().replace(day=1),
@@ -88,7 +88,7 @@ async def historical_event(sessions, fence, amount, *, user_id=None):
         event_id = await session.scalar(
             sa.insert(LLMUsageEvent)
             .values(
-                tenant_name="es268-disposable",
+                tenant_name="budget-disposable",
                 principal_type="human" if user_id is not None else "system",
                 user_id=user_id,
                 provider="openai",

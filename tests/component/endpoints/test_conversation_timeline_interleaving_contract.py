@@ -119,7 +119,7 @@ def test_timeline_rehydrates_interleaved_text_tool_text_order_from_parts(
             tool_name="mcp_mt_studio_list_classes",
             display_metadata={"display_name": label} if label is not None else {},
             status=status,
-            input_data={"query": "mariana tek"},
+            input_data={"query": "fabrikam fitness"},
             started_at=base_ts + timedelta(milliseconds=20),
         ),
         _part(

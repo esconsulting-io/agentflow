@@ -134,7 +134,7 @@ async def test_delivery_database_work_does_not_grow_per_attempt(monkeypatch, bat
 
         sa.event.listen(database.sync_engine, "before_cursor_execute", count_statement)
         try:
-            assert await deliver_funder_events(sessions, authority, tenant_id="es268-disposable") == batch_size
+            assert await deliver_funder_events(sessions, authority, tenant_id="budget-disposable") == batch_size
         finally:
             sa.event.remove(database.sync_engine, "before_cursor_execute", count_statement)
         # One claim + one bulk acknowledgement, each with one local timeout setup.
@@ -146,7 +146,7 @@ async def test_committed_outcome_reaches_redis_once_and_rebuild_preserves_unknow
     async with isolated_attempts(monkeypatch) as (sessions, database):
         context = scope(uuid.uuid4().hex, independent=True)
         fence = FunderFence(
-            shard=TenantShardIdentity.from_tenant_database(environment="test", tenant_database="es268-disposable"),
+            shard=TenantShardIdentity.from_tenant_database(environment="test", tenant_database="budget-disposable"),
             subject_key=canonical_budget_subject_key_for(context.funder_subject, context_provider=context.provider),
             period_start=datetime.now(timezone.utc).date().replace(day=1),
             generation=uuid.uuid4(),
@@ -166,8 +166,8 @@ async def test_committed_outcome_reaches_redis_once_and_rebuild_preserves_unknow
                     await authority.reserve(fence, uuid.UUID(attempt.attempt_id), evidence, Decimal("1"))
                 await record(attempts[0])
                 assert database.pool.checkedout() == 0
-                assert await deliver_funder_events(sessions, authority, tenant_id="es268-disposable") == 1
-                assert await deliver_funder_events(sessions, authority, tenant_id="es268-disposable") == 0
+                assert await deliver_funder_events(sessions, authority, tenant_id="budget-disposable") == 1
+                assert await deliver_funder_events(sessions, authority, tenant_id="budget-disposable") == 0
                 state = await authority.read(fence)
                 assert (state.settled_usd, state.reserved_usd, state.active_attempts) == (Decimal("0.25"), 1, 1)
                 await authority.redis.delete(fence.state_key)
@@ -216,7 +216,7 @@ async def recovery_stack(monkeypatch, *, user_cap=None, legacy_cutoff=True):
             await session.commit()
         context = scope(uuid.uuid4().hex, independent=True)
         fence = FunderFence(
-            TenantShardIdentity.from_tenant_database(environment="test", tenant_database="es268-disposable"),
+            TenantShardIdentity.from_tenant_database(environment="test", tenant_database="budget-disposable"),
             canonical_budget_subject_key_for(context.funder_subject, context_provider=context.provider),
             datetime.now(timezone.utc).date().replace(day=1),
             uuid.uuid4(),
@@ -231,11 +231,11 @@ async def recovery_stack(monkeypatch, *, user_cap=None, legacy_cutoff=True):
                 await reconcile_users(
                     sessions,
                     authority,
-                    tenant_id="es268-disposable",
+                    tenant_id="budget-disposable",
                     shard=fence.shard,
                     period_start=fence.period_start,
                 )
-                await reconcile_runs(sessions, authority, tenant_id="es268-disposable", shard=fence.shard)
+                await reconcile_runs(sessions, authority, tenant_id="budget-disposable", shard=fence.shard)
                 yield sessions, database, context, fence, authority
             finally:
                 keys = [key async for key in authority.redis.scan_iter(match=f"{fence.prefix}:*")]
@@ -371,9 +371,9 @@ async def test_99_stale_dispatches_retain_exposure_without_99_fake_charges(monke
         monkeypatch.setattr(llm, "arm_provider_dispatch_attempt", arm_stale_attempt)
         for _ in range(99):
             await enroll(sessions, authority, fence, context)
-        assert await delivery.recover_funder_reservations(sessions, tenant_id="es268-disposable", limit=50) == 50
-        assert await delivery.recover_funder_reservations(sessions, tenant_id="es268-disposable", limit=50) == 49
-        assert await delivery.recover_funder_reservations(sessions, tenant_id="es268-disposable") == 0
+        assert await delivery.recover_funder_reservations(sessions, tenant_id="budget-disposable", limit=50) == 50
+        assert await delivery.recover_funder_reservations(sessions, tenant_id="budget-disposable", limit=50) == 49
+        assert await delivery.recover_funder_reservations(sessions, tenant_id="budget-disposable") == 0
         state = await authority.read(fence)
         assert (state.settled_usd, state.reserved_usd, state.active_attempts) == (0, 99, 99)
         async with sessions() as session:

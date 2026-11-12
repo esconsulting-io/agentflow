@@ -22,7 +22,7 @@ def test_cleanup_script_flags_test_kb_names(name: str) -> None:
     [
         "Production Operations Handbook",
         "Public Documentation",
-        "BMW Supply Chain Operations Playbook",
+        "Fabrikam Supply Chain Operations Playbook",
         None,
         "",
     ],

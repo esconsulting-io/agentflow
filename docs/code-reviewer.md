@@ -4,10 +4,11 @@ Code Reviewer is the automated PR reviewer configured in `.github/workflows/code
 
 ## Behavior
 
-- Runs on PR open, reopen, synchronize, and ready-for-review events through `pull_request`, for every target branch.
+- Runs on PR open, reopen, synchronize, and ready-for-review events through `pull_request`, for every target branch,
+  only when the PR branch lives in this repository. Pull requests from forks skip it: the review action and its
+  secret are maintainer-only.
 - Skips draft PRs.
-- Pins the org-owned action `esconsulting-io/code-reviewer` to immutable commit
-  `26895c30495a053a0c5fb707cc894759bd4a0a4f`; upgrades require an explicit workflow change.
+- Pins the maintainer-owned review action to an immutable commit; upgrades require an explicit workflow change.
 - Checks out repository history with `fetch-depth: 0` and `persist-credentials: false`.
 - Passes the pull request base and head SHAs explicitly; the action computes the merge-base diff from the local
   checkout, avoiding GitHub's oversized-diff API limit.
@@ -30,6 +31,6 @@ create or update the sticky pull request summary comment.
 
 ## Manual Run
 
-Open the pull request's `Code Reviewer` workflow run in GitHub Actions and select `Re-run jobs`. The org-owned action
+Open the pull request's `Code Reviewer` workflow run in GitHub Actions and select `Re-run jobs`. The review action
 only posts sticky PR comments for `pull_request` events, so the workflow intentionally does not expose a separate
 `workflow_dispatch` path.

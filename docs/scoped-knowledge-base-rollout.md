@@ -47,19 +47,19 @@ once:
   "change_id": "SEC-1234",
   "classifications": [
     {
-      "tenant": "demo_bms",
+      "tenant": "contoso",
       "kb_id": "00000000-0000-4000-8000-000000000001",
       "action": "assign",
       "owner": {
-        "provider": "xplor",
+        "provider": "fabrikam",
         "scope_type": "product",
-        "scope_id": "demo-bms"
+        "scope_id": "fabrikam-suite"
       },
       "evidence": "Reviewed code declaration and deployment record",
       "expected_updated_at": "2026-09-10T12:00:00+00:00"
     },
     {
-      "tenant": "demo_bms",
+      "tenant": "contoso",
       "kb_id": "00000000-0000-4000-8000-000000000002",
       "action": "quarantine",
       "reason": "No trustworthy owner evidence",
@@ -74,7 +74,7 @@ Apply it in bounded, rerunnable batches:
 
 ```bash
 python scripts/kb_owner_inventory.py \
-  --tenant demo_bms \
+  --tenant contoso \
   --manifest reviewed-kb-owners.json \
   --apply \
   --batch-size 100

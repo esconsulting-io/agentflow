@@ -21,7 +21,7 @@ from framework.wiki import wiki_service
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
-_PRODUCT = {"provider": "fabrikam", "scopeType": "product", "scopeId": "mariana-tek"}
+_PRODUCT = {"provider": "fabrikam", "scopeType": "product", "scopeId": "fabrikam-fitness"}
 _HQ = {"provider": "fabrikam", "scopeType": "hq", "scopeId": "mt-fabrikam-studios-hq"}
 _EAST_RIVER = (_PRODUCT, _HQ, {"provider": "fabrikam", "scopeType": "account", "scopeId": "mt-east-river-studio"})
 _NORTH_LOOP = (_PRODUCT, _HQ, {"provider": "fabrikam", "scopeType": "account", "scopeId": "mt-north-loop-studio"})
@@ -31,7 +31,7 @@ def _admin(scope_path: tuple[dict[str, str], ...] = (), *, token_use: str | None
     """An admin bearer principal as ``principal_with_verified_scope`` leaves it for chat."""
     return AuthenticatedPrincipal(
         identity=PrincipalRef(provider="fabrikam-admin", issuer="https://issuer.test", subject="admin-1", kind="human"),
-        tenant_name="mariana_tek",
+        tenant_name="fabrikam_fitness",
         token_use=token_use,
         runtime_provider="fabrikam" if scope_path else None,
         runtime_scope_path=scope_path,
@@ -57,11 +57,11 @@ def test_activated_admin_chat_uses_the_settings_partition_and_isolates_siblings(
     set_auth_principal(_admin(_EAST_RIVER))
     east_river = current_personal_scope_partition()
 
-    assert east_river == canonical_scope_partition("mariana_tek", list(_EAST_RIVER))
+    assert east_river == canonical_scope_partition("fabrikam_fitness", list(_EAST_RIVER))
     assert current_runtime_scope_partition() == east_river
 
     set_auth_principal(_admin(_NORTH_LOOP))
-    assert current_personal_scope_partition() == canonical_scope_partition("mariana_tek", list(_NORTH_LOOP))
+    assert current_personal_scope_partition() == canonical_scope_partition("fabrikam_fitness", list(_NORTH_LOOP))
     assert current_personal_scope_partition() != east_river
 
 
@@ -109,7 +109,7 @@ def test_signed_runtime_session_ignores_selected_scope_resolution() -> None:
 @pytest.mark.usefixtures("activated")
 def test_background_binding_wins_and_restores_the_ambient_partition() -> None:
     set_auth_principal(_admin())
-    scoped = canonical_scope_partition("mariana_tek", list(_NORTH_LOOP))
+    scoped = canonical_scope_partition("fabrikam_fitness", list(_NORTH_LOOP))
 
     with bound_scope_partition(scoped):
         assert current_runtime_scope_partition() == scoped
@@ -133,7 +133,7 @@ def test_background_binding_rejects_inexact_partitions(value: str) -> None:
 @pytest.mark.usefixtures("activated")
 async def test_admin_chat_memory_and_wiki_writes_land_in_the_selected_partition() -> None:
     set_auth_principal(_admin(_EAST_RIVER))
-    expected = canonical_scope_partition("mariana_tek", list(_EAST_RIVER))
+    expected = canonical_scope_partition("fabrikam_fitness", list(_EAST_RIVER))
     memory_db = AsyncMock()
     wiki_db = AsyncMock()
 
@@ -168,7 +168,7 @@ def test_request_selected_scope_survives_reauthentication_but_not_other_principa
     from framework.execution.runtime_partition import bind_request_selected_scope
 
     bind_request_selected_scope(_admin(_EAST_RIVER))
-    expected = canonical_scope_partition("mariana_tek", list(_EAST_RIVER))
+    expected = canonical_scope_partition("fabrikam_fitness", list(_EAST_RIVER))
 
     # Endpoint authentication rebinds the unscoped principal for the same caller.
     set_auth_principal(_admin())
@@ -178,7 +178,7 @@ def test_request_selected_scope_survives_reauthentication_but_not_other_principa
     from framework.context.tool_context import build_internal_proxy_principal
     from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 
-    proxy = build_internal_proxy_principal(tenant_id="mariana_tek", user_id=_admin().user_id)
+    proxy = build_internal_proxy_principal(tenant_id="fabrikam_fitness", user_id=_admin().user_id)
     snapshot = RuntimeScopeSnapshot.capture(proxy)
     assert snapshot is not None
     assert snapshot.runtime_scope_path == tuple(_EAST_RIVER)

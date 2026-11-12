@@ -2,7 +2,7 @@
 
 Review the current changes and provide comprehensive Greenlight code review feedback for AgentFlow.
 
-Run `git diff` to see the current changes. If there are no unstaged changes, run `git diff --cached` to see staged changes. If neither has changes, review the branch against its base. The base is the canonical upstream `es/main` (the local tracking ref for `esconsulting-io/agentflow`); if the `es` remote is not configured, use `main`. Run `git diff $(git merge-base HEAD es/main 2>/dev/null || git merge-base HEAD main)..HEAD` and review that diff. Otherwise, fall back to `git diff HEAD~1` to review the most recent commit.
+Run `git diff` to see the current changes. If there are no unstaged changes, run `git diff --cached` to see staged changes. If neither has changes, review the branch against its base. The base is the upstream default branch `origin/main`; if no `origin` remote is configured, use `main`. Run `git diff $(git merge-base HEAD origin/main 2>/dev/null || git merge-base HEAD main)..HEAD` and review that diff. Otherwise, fall back to `git diff HEAD~1` to review the most recent commit.
 
 ## Context Gathering
 

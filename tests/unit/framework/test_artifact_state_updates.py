@@ -416,7 +416,7 @@ async def test_list_approval_requests_surfaces_malformed_approval_artifact(
         {
             "tool_id": "gmail.send",
             "tool_name": "send_email",
-            "arguments": {"to": "justin@example.com"},
+            "arguments": {"to": "alex@example.com"},
             "timestamp": "2026-07-04T00:00:00+00:00",
         },
     )

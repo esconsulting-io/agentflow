@@ -49,7 +49,7 @@ def test_validate_kb_source_object_key_rejects_missing_or_padded_values(value: s
     ("value", "match"),
     [
         (
-            "knowledge_bases/1c5c4f0b-2b6b-4e62-8b35-1d9c7e8a0001/https://syncly.us/contact",
+            "knowledge_bases/1c5c4f0b-2b6b-4e62-8b35-1d9c7e8a0001/https://contoso.example/contact",
             "must not embed a URL",
         ),
         (

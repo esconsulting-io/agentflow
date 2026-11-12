@@ -30,6 +30,7 @@ concurrency:
 jobs:
   dispatch:
     name: Provision ${{ inputs.environment }} tenant
+    if: github.repository == 'esconsulting-io/agentflow'
     runs-on: ubicloud-standard-2
     environment: ${{ inputs.environment }}
     timeout-minutes: 60
@@ -65,7 +66,7 @@ jobs:
           echo "tenant=${tenant}" >> "$GITHUB_OUTPUT"
 
       - name: Dispatch infrastructure provisioning
-        uses: esconsulting-io/actions/workflow-dispatch@main
+        uses: esconsulting-io/actions/workflow-dispatch@038a56c5276e4e7c01ef13ca17b099088ecdbfc9 # main
         with:
           github-token: ${{ secrets.WORKFLOW_DISPATCH_TOKEN }}
           repository: esconsulting-io/agentflow-infra

@@ -26,7 +26,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 async def user_baseline(sessions, authority, fence):
     assert await reconcile_users(
-        sessions, authority, tenant_id="es268-disposable", shard=fence.shard, period_start=fence.period_start
+        sessions, authority, tenant_id="budget-disposable", shard=fence.shard, period_start=fence.period_start
     )
 
 
@@ -128,12 +128,12 @@ async def test_legacy_cutoff_allows_chat_but_preserves_user_cap_and_settlement(m
         await admit_prepared_attempt(sessions, authority, first, target)
         assert (await authority.read(target)).reserved_usd == Decimal("0.50")
         await record(first)
-        await deliver_funder_events(sessions, authority, tenant_id="es268-disposable")
+        await deliver_funder_events(sessions, authority, tenant_id="budget-disposable")
         assert (await authority.read(target)).settled_usd == Decimal("0.75")
         denied = await prepared(context, ceiling=Decimal("0.26"))
         with pytest.raises(ReservationDenied, match="user_capacity"):
             await admit_prepared_attempt(sessions, authority, denied, target)
-        await deliver_funder_events(sessions, authority, tenant_id="es268-disposable")
+        await deliver_funder_events(sessions, authority, tenant_id="budget-disposable")
         await reconcile_due_funders(sessions, authority)
         state = await authority.read(target)
         assert (state.settled_usd, state.reserved_usd, state.active_attempts) == (Decimal("0.75"), 0, 0)
@@ -192,7 +192,7 @@ async def test_workspace_cap_still_denies_when_user_has_headroom(monkeypatch):
         with pytest.raises(ReservationDenied) as denied:
             await admit_prepared_attempt(sessions, authority, attempt, fence)
         assert type(denied.value) is ReservationDenied
-        await deliver_funder_events(sessions, authority, tenant_id="es268-disposable")
+        await deliver_funder_events(sessions, authority, tenant_id="budget-disposable")
         state = await authority.read(fence)
         assert (state.reserved_usd, state.settled_usd, state.active_attempts) == (0, 0, 0)
 
@@ -223,7 +223,7 @@ async def test_settled_attempt_is_not_counted_again_as_ledger_spend(monkeypatch)
         first = await prepared(context)
         await admit_prepared_attempt(sessions, authority, first, fence)
         await record(first)
-        await deliver_funder_events(sessions, authority, tenant_id="es268-disposable")
+        await deliver_funder_events(sessions, authority, tenant_id="budget-disposable")
         second = await prepared(context, ceiling=Decimal("0.75"))
         await admit_prepared_attempt(sessions, authority, second, fence)
         state = await authority.read(fence)
@@ -245,7 +245,7 @@ async def test_rebuild_does_not_restore_user_headroom_held_by_an_unresolved_atte
         second = await prepared(context)
         with pytest.raises(ReservationDenied, match="user_capacity"):
             await admit_prepared_attempt(sessions, authority, second, target)
-        await deliver_funder_events(sessions, authority, tenant_id="es268-disposable")
+        await deliver_funder_events(sessions, authority, tenant_id="budget-disposable")
         state = await authority.read(target)
         assert (state.settled_usd, state.reserved_usd, state.active_attempts) == (0, 1, 1)
 
@@ -262,7 +262,7 @@ async def test_existing_user_spend_survives_cutover_and_denies_only_user_capacit
         attempt = await prepared(context)
         with pytest.raises(ReservationDenied, match="user_capacity"):
             await admit_prepared_attempt(sessions, authority, attempt, target)
-        await deliver_funder_events(sessions, authority, tenant_id="es268-disposable")
+        await deliver_funder_events(sessions, authority, tenant_id="budget-disposable")
         state = await authority.read(target)
         assert (state.settled_usd, state.reserved_usd, state.active_attempts) == (Decimal("9.50"), 0, 0)
         async with sessions() as session:
@@ -283,7 +283,7 @@ async def test_concurrent_chats_cannot_bypass_saved_user_cap_with_workspace_head
             phases = (await session.execute(sa.text("SELECT phase FROM provider_attempt_evidence"))).scalars().all()
             assert sorted(phases) == ["dispatchable", "rejected"]
             assert await session.scalar(sa.text("SELECT count(*) FROM llm_usage_events")) == 0
-        await deliver_funder_events(sessions, authority, tenant_id="es268-disposable")
+        await deliver_funder_events(sessions, authority, tenant_id="budget-disposable")
         state = await authority.read(fence)
         assert (state.settled_usd, state.reserved_usd, state.active_attempts) == (0, 1, 1)
 
@@ -308,7 +308,7 @@ async def test_user_cap_lowered_during_workspace_reserve_blocks_dispatch(monkeyp
         monkeypatch.setattr(authority, "reserve", lower_cap_after_reserve)
         with pytest.raises(AuthorityUnavailable, match="User cap changed"):
             await admit_prepared_attempt(sessions, authority, attempt, fence)
-        await deliver_funder_events(sessions, authority, tenant_id="es268-disposable")
+        await deliver_funder_events(sessions, authority, tenant_id="budget-disposable")
         state = await authority.read(fence)
         assert (state.settled_usd, state.reserved_usd, state.active_attempts) == (0, 0, 0)
         async with sessions() as session:
@@ -323,8 +323,8 @@ async def test_chat_bot_limit_survives_settlement_and_rebuild_with_human_caps_di
 
     async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
         make_identity = slack_bot_identity if provider == "slack" else teams_bot_identity
-        bot_id = make_identity("es268-disposable", uuid.uuid4()).user_id
-        other_bot_id = make_identity("es268-disposable", uuid.uuid4()).user_id
+        bot_id = make_identity("budget-disposable", uuid.uuid4()).user_id
+        other_bot_id = make_identity("budget-disposable", uuid.uuid4()).user_id
         async with sessions() as session:
             await session.execute(
                 sa.insert(UserBudgetConfig).values(
@@ -350,7 +350,7 @@ async def test_chat_bot_limit_survives_settlement_and_rebuild_with_human_caps_di
         ]
         assert len(accepted) == 1
         await record(accepted[0])
-        await deliver_funder_events(sessions, authority, tenant_id="es268-disposable")
+        await deliver_funder_events(sessions, authority, tenant_id="budget-disposable")
         await user_baseline(sessions, authority, fence)
         after_restart = await prepared(bot_context, ceiling=Decimal("0.76"))
         with pytest.raises(UserReservationDenied, match="user_capacity"):

@@ -193,9 +193,9 @@ async def test_new_timeout_retains_its_hold_without_blocking_chat_or_embeddings_
                 if next_operation == "chat_completion"
                 else {"input": ["knowledge base document"], "dimensions": 1024}
             )
-            with service_principal_context("es268-disposable"):
+            with service_principal_context("budget-disposable"):
                 return await llm.arm_provider_dispatch_accounting(
-                    tenant_id="es268-disposable",
+                    tenant_id="budget-disposable",
                     model=model,
                     usage_event_key=uuid.uuid4().hex,
                     context=LLMUsageContext(budget_context=context),
@@ -277,7 +277,7 @@ async def test_exclusion_database_role_and_enrollment_guards_survive_migration_r
             digest = await session.scalar(sa.text("SELECT evidence_digest FROM provider_attempt_evidence"))
         async with database.connect() as conn:
             schema = await conn.scalar(sa.text("SELECT current_schema()"))
-            assert schema.startswith("es268_") and schema.replace("_", "").isalnum()
+            assert schema.startswith("budget_") and schema.replace("_", "").isalnum()
             await conn.execute(sa.text(f'GRANT USAGE ON SCHEMA "{schema}" TO pg_monitor'))
             await conn.execute(sa.text("GRANT INSERT ON historical_exposure_exclusions TO pg_monitor"))
             await conn.commit()
@@ -297,7 +297,7 @@ async def test_exclusion_database_role_and_enrollment_guards_survive_migration_r
                     await conn.execute(
                         sa.text("""INSERT INTO historical_exposure_exclusions(attempt_id,tenant_name,
                         environment,subject_key,period_start,generation,evidence_digest,actor,reason,approval_reference)
-                        VALUES(:id,'es268-disposable','test',:subject,:period,:generation,:digest,'qa','qa','qa')"""),
+                        VALUES(:id,'budget-disposable','test',:subject,:period,:generation,:digest,'qa','qa','qa')"""),
                         {
                             "id": uuid.UUID(attempt.attempt_id),
                             "subject": fence.subject_key,

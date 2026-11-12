@@ -175,7 +175,7 @@ an assertion that a deployed environment has adopted or verified it.
    rollback and absence of forbidden side effects, not source flags or an
    acknowledgement alone. Keep unknown/unverified outcomes visible.
 6. Execute the approved coordinated drain and promote only the exact qualified
-   package and image through the normal pin and dev-next deployment path. Run
+   package and image through the normal staging deployment path. Run
    the distinct approved live canary journeys and confirm every producer and
    consumer digest;
    record outstanding parked rows and actionable failures. Production remains

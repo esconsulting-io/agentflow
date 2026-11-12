@@ -71,12 +71,12 @@ async def admitted(sessions, authority, fence, context, *, model="openai/gpt-5.4
         ceiling_usd=Decimal("1"),
     )
     attempt = await arm_provider_dispatch_attempt(
-        tenant_id="es268-disposable",
+        tenant_id="budget-disposable",
         usage_event_key=uuid.uuid4().hex,
         now=now - age,
         dispatch_evidence={
             "funding": AttemptFundingEvidence(
-                tenant_id="es268-disposable", captured_at=now, context=context, user_id="qa", principal_type="human"
+                tenant_id="budget-disposable", captured_at=now, context=context, user_id="qa", principal_type="human"
             ).model_dump(mode="json", by_alias=True),
             "provider": provider,
             "model_name": model,
@@ -136,7 +136,7 @@ async def test_settled_call_replaces_its_hold_before_returning_and_worker_replay
             await session.execute(sa.text("UPDATE funder_delivery_events SET next_retry_at=now()"))
             await session.commit()
         counts = await asyncio.gather(
-            *(deliver_funder_events(sessions, authority, tenant_id="es268-disposable") for _ in range(2))
+            *(deliver_funder_events(sessions, authority, tenant_id="budget-disposable") for _ in range(2))
         )
         assert sorted(counts) == [0, 1]
         assert await exposure(authority, fence) == (Decimal("1.25"), 0, 0, Decimal("1.25"), 0)
@@ -287,17 +287,17 @@ async def test_unknown_hold_expires_once_and_a_late_receipt_settles_without_a_se
         # Competing recovery-lane runs with the configured 24 h window expire it once.
         worker._authority.set(authority)
         runs = await asyncio.gather(
-            *(worker.handle_funder_reservation_recovery("es268-disposable", {}) for _ in range(3))
+            *(worker.handle_funder_reservation_recovery("budget-disposable", {}) for _ in range(3))
         )
         assert sum(run["unknown_holds_expired"] for run in runs) == 1
-        assert await deliver_funder_events(sessions, authority, tenant_id="es268-disposable") == 1
+        assert await deliver_funder_events(sessions, authority, tenant_id="budget-disposable") == 1
         assert (
             await expire_unknown_holds(
-                sessions, tenant_id="es268-disposable", hold_seconds=DAY, provider_batch_hold_seconds=3 * DAY
+                sessions, tenant_id="budget-disposable", hold_seconds=DAY, provider_batch_hold_seconds=3 * DAY
             )
             == 0
         )
-        assert await deliver_funder_events(sessions, authority, tenant_id="es268-disposable") == 0
+        assert await deliver_funder_events(sessions, authority, tenant_id="budget-disposable") == 0
         assert await exposure(authority, fence) == (0, 1, 1, 0, 1)
         assert await phases(sessions) == ["unknown", "unknown"]
         async with sessions() as session:
@@ -347,7 +347,7 @@ async def test_unknown_openrouter_charge_settles_from_its_recorded_generation(mo
     from framework.services import tenant_llm_service
 
     async def credentials(tenant_id, model, **_):
-        assert (tenant_id, model) == ("es268-disposable", "openrouter/deepseek/deepseek-v4-flash")
+        assert (tenant_id, model) == ("budget-disposable", "openrouter/deepseek/deepseek-v4-flash")
         return tenant_llm_service.ResolvedLiteLLMCredentials(
             params={"api_key": "sk-or-test", "base_url": base_url}, credential_version_id="local-development"
         )
@@ -365,16 +365,16 @@ async def test_unknown_openrouter_charge_settles_from_its_recorded_generation(mo
                 await record_provider_dispatch_unknown(attempt, reason="ProviderCostReceiptMissingError")
             assert (
                 await expire_unknown_holds(
-                    sessions, tenant_id="es268-disposable", hold_seconds=DAY, provider_batch_hold_seconds=3 * DAY
+                    sessions, tenant_id="budget-disposable", hold_seconds=DAY, provider_batch_hold_seconds=3 * DAY
                 )
                 == 1
             )
-            assert await deliver_funder_events(sessions, authority, tenant_id="es268-disposable") == 1
+            assert await deliver_funder_events(sessions, authority, tenant_id="budget-disposable") == 1
             assert await exposure(authority, fence) == (0, 1, 1, 0, 1)
 
-            assert await settle_unknown_from_openrouter(sessions, authority.redis, tenant_id="es268-disposable") == 1
+            assert await settle_unknown_from_openrouter(sessions, authority.redis, tenant_id="budget-disposable") == 1
             # A still-missing generation is not asked for again inside its retry interval.
-            assert await settle_unknown_from_openrouter(sessions, authority.redis, tenant_id="es268-disposable") == 0
+            assert await settle_unknown_from_openrouter(sessions, authority.redis, tenant_id="budget-disposable") == 0
             assert sorted(requests) == [
                 (generation_id, "Bearer sk-or-test"),
                 ("gen-never-recorded", "Bearer sk-or-test"),

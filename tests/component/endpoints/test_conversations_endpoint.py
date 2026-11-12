@@ -43,6 +43,7 @@ from framework.database.base import (
     ConversationPartStatus,
     ConversationPartType,
 )
+from framework.goals import feature_policy
 from framework.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY
 from framework.goals.conversation_markers import goal_attention_marker_id
 from framework.goals.metadata import (
@@ -79,6 +80,11 @@ pytestmark = [
 
 def _agent_lab_metadata(**payload):
     return {AGENT_LAB_METADATA_KEY: {AGENT_LAB_CANDIDATES_KEY: payload.pop("candidates", []), **payload}}
+
+
+@pytest.fixture(autouse=True)
+def _goals_enabled_for_contoso(monkeypatch):
+    monkeypatch.setattr(feature_policy, "GOAL_FEATURE_TENANT_ALLOWLIST", frozenset({"contoso"}))
 
 
 @pytest.fixture(autouse=True)
@@ -146,9 +152,9 @@ def _test_user() -> AuthenticatedPrincipal:
     )
 
 
-def _test_syncly_user() -> AuthenticatedPrincipal:
+def _test_goal_tenant_user() -> AuthenticatedPrincipal:
     return _test_user().model_copy(
-        update={"tenant_name": "syncly", "runtime_budget_context": tenant_budget_context("syncly")}
+        update={"tenant_name": "contoso", "runtime_budget_context": tenant_budget_context("contoso")}
     )
 
 
@@ -928,7 +934,7 @@ def test_list_tenant_scope_conversations_applies_all_filters_to_page_and_total()
                 "agent_id": "agent_1",
                 "origin_type": "workflow_chat,user_chat",
                 "exclude_origin_type": "system_chat",
-                "context_ref_system": "syncly",
+                "context_ref_system": "contoso",
                 "context_ref_type": "journey",
                 "context_ref_id": "journey-123",
                 "context_ref_relationship": "workflow",
@@ -941,7 +947,7 @@ def test_list_tenant_scope_conversations_applies_all_filters_to_page_and_total()
     assert response.status_code == 200
     assert response.json()["has_more"] is True
     expected_filter = {
-        "ref_system": "syncly",
+        "ref_system": "contoso",
         "ref_type": "journey",
         "ref_id": "journey-123",
         "relationship": "workflow",
@@ -1052,7 +1058,7 @@ def test_list_conversations_rejects_partial_context_ref_filter():
     with patch.object(conversations.ConversationService, "list_conversation_page", new=AsyncMock()) as mock_list:
         response = client.get(
             "/conversations",
-            params={"scope": "tenant", "context_ref_system": "syncly"},
+            params={"scope": "tenant", "context_ref_system": "contoso"},
         )
 
     assert response.status_code == 400
@@ -1069,7 +1075,7 @@ def test_list_conversations_rejects_context_ref_filter_whitespace_repair():
             "/conversations",
             params={
                 "scope": "tenant",
-                "context_ref_system": " syncly ",
+                "context_ref_system": " contoso ",
                 "context_ref_type": "journey",
                 "context_ref_id": "journey-123",
             },
@@ -1678,7 +1684,7 @@ def test_create_conversation_dedups_on_origin_type_and_origin_id():
                 "conversation_access": {"visibility": "private", "shares": []},
                 "context_refs": [
                     {
-                        "ref_system": "syncly",
+                        "ref_system": "contoso",
                         "ref_type": "journey",
                         "ref_id": "journey-123",
                         "relationship": "workflow",
@@ -1708,7 +1714,7 @@ def test_create_conversation_dedups_on_origin_type_and_origin_id():
         conversation_id="conv_dedup",
         context_refs=[
             {
-                "ref_system": "syncly",
+                "ref_system": "contoso",
                 "ref_type": "journey",
                 "ref_id": "journey-123",
                 "relationship": "workflow",
@@ -4561,7 +4567,7 @@ def test_update_conversation_strips_title_whitespace():
 # ---------------------------------------------------------------------------
 
 
-def test_start_conversation_goal_rejects_non_syncly_tenant():
+def test_start_conversation_goal_rejects_tenant_without_goals():
     app = _build_test_app(_test_user)
     client = TestClient(app)
 
@@ -4580,7 +4586,7 @@ def test_start_conversation_goal_rejects_non_syncly_tenant():
     create_mock.assert_not_awaited()
 
 
-def test_get_conversation_goal_overview_rejects_non_syncly_tenant():
+def test_get_conversation_goal_overview_rejects_tenant_without_goals():
     app = _build_test_app(_test_user)
     client = TestClient(app)
 
@@ -4597,7 +4603,7 @@ def test_get_conversation_goal_overview_rejects_non_syncly_tenant():
 
 
 def test_start_conversation_goal_creates_active_goal_and_returns_panel_ready_response():
-    app = _build_test_app(_test_syncly_user)
+    app = _build_test_app(_test_goal_tenant_user)
     client = TestClient(app)
     snapshot = _make_goal_snapshot(conversation_id="conv_goal")
     event = _make_goal_event(conversation_id="conv_goal")
@@ -4664,13 +4670,13 @@ def test_start_conversation_goal_creates_active_goal_and_returns_panel_ready_res
     assert create_payload.objective == "Book a meeting with Contact A at Account 1"
     assert create_payload.criteria[0].title == "Confirm Contact A's availability"
     assert create_payload.metadata["autonomy"] == "supervised"
-    assert create_payload.metadata[GOAL_BUDGET_CONTEXT_METADATA_KEY]["funderSubject"]["subjectId"] == "syncly"
+    assert create_payload.metadata[GOAL_BUDGET_CONTEXT_METADATA_KEY]["funderSubject"]["subjectId"] == "contoso"
     create_follow_up_mock.assert_awaited_once_with(
         snapshot=snapshot,
         user_id=canonical_test_user_id("auth0|user_test"),
         agent_id="agent_1",
         model_policy_overlay=None,
-        budget_context=tenant_budget_context("syncly"),
+        budget_context=tenant_budget_context("contoso"),
     )
     assert any(
         call.kwargs.get("description") == "generate conversation title" for call in fire_and_forget_mock.call_args_list
@@ -4681,7 +4687,7 @@ def test_start_conversation_goal_creates_active_goal_and_returns_panel_ready_res
 
 
 def test_start_conversation_goal_returns_conflict_for_existing_active_goal():
-    app = _build_test_app(_test_syncly_user)
+    app = _build_test_app(_test_goal_tenant_user)
     client = TestClient(app)
 
     with (
@@ -4710,7 +4716,7 @@ def test_start_conversation_goal_returns_conflict_for_existing_active_goal():
 
 
 def test_pause_conversation_goal_returns_panel_ready_response():
-    app = _build_test_app(_test_syncly_user)
+    app = _build_test_app(_test_goal_tenant_user)
     client = TestClient(app)
     snapshot = _make_goal_snapshot(conversation_id="conv_goal", status="paused")
     event = _make_goal_event(conversation_id="conv_goal")
@@ -4764,7 +4770,7 @@ def test_pause_conversation_goal_returns_panel_ready_response():
 
 
 def test_check_now_conversation_goal_rejects_historical_agent_lab_before_enqueue():
-    app = _build_test_app(_test_syncly_user)
+    app = _build_test_app(_test_goal_tenant_user)
     client = TestClient(app)
     guard = AsyncMock(
         side_effect=HTTPException(
@@ -4792,7 +4798,7 @@ def test_check_now_conversation_goal_rejects_historical_agent_lab_before_enqueue
 
 
 def test_update_conversation_goal_returns_panel_ready_response():
-    app = _build_test_app(_test_syncly_user)
+    app = _build_test_app(_test_goal_tenant_user)
     client = TestClient(app)
     snapshot = _make_goal_snapshot(conversation_id="conv_goal")
     updated_snapshot = snapshot.model_copy(
@@ -4867,7 +4873,7 @@ def test_update_conversation_goal_returns_panel_ready_response():
 
 
 def test_update_conversation_goal_stops_if_authorized_conversation_disappears():
-    app = _build_test_app(_test_syncly_user)
+    app = _build_test_app(_test_goal_tenant_user)
     client = TestClient(app)
     get_goal_mock = AsyncMock()
 
@@ -4902,7 +4908,7 @@ def test_update_conversation_goal_stops_if_authorized_conversation_disappears():
     ],
 )
 def test_update_conversation_goal_maps_service_errors(error, expected_status, expected_detail):
-    app = _build_test_app(_test_syncly_user)
+    app = _build_test_app(_test_goal_tenant_user)
     client = TestClient(app)
     snapshot = _make_goal_snapshot(conversation_id="conv_goal")
 
@@ -4938,7 +4944,7 @@ def test_update_conversation_goal_maps_service_errors(error, expected_status, ex
 
 
 def test_get_conversation_goal_overview_returns_panel_ready_latest_goal():
-    app = _build_test_app(_test_syncly_user)
+    app = _build_test_app(_test_goal_tenant_user)
     client = TestClient(app)
     snapshot = _make_goal_snapshot(conversation_id="conv_goal")
     event = _make_goal_event(conversation_id="conv_goal")
@@ -5031,7 +5037,7 @@ def test_get_conversation_goal_overview_returns_panel_ready_latest_goal():
 
 
 def test_get_conversation_goal_overview_keeps_completed_goal_visible():
-    app = _build_test_app(_test_syncly_user)
+    app = _build_test_app(_test_goal_tenant_user)
     client = TestClient(app)
     snapshot = _make_goal_snapshot(conversation_id="conv_goal", status="completed")
     event = _make_goal_event(conversation_id="conv_goal")
@@ -5079,7 +5085,7 @@ def test_get_conversation_goal_overview_keeps_completed_goal_visible():
 
 
 def test_get_conversation_goal_overview_returns_empty_shape_without_goal():
-    app = _build_test_app(_test_syncly_user)
+    app = _build_test_app(_test_goal_tenant_user)
     client = TestClient(app)
 
     with (

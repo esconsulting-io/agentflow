@@ -183,7 +183,7 @@ async def test_first_use_policy_lock_serializes_admin_cap_edit(monkeypatch):
 
             monkeypatch.setattr(funder_first_use, "get_active_budget_policy_in_session", pause_after_policy_read)
             identity = FunderFence(
-                TenantShardIdentity.from_tenant_database(environment="test", tenant_database="es268-disposable"),
+                TenantShardIdentity.from_tenant_database(environment="test", tenant_database="budget-disposable"),
                 subject,
                 instant.date().replace(day=1),
                 uuid.uuid4(),
@@ -191,7 +191,7 @@ async def test_first_use_policy_lock_serializes_admin_cap_edit(monkeypatch):
                 Decimal(0),
             )
             first_use_task = asyncio.create_task(
-                funder_first_use._create_empty_pool(sessions, identity, context=context, tenant="es268-disposable")
+                funder_first_use._create_empty_pool(sessions, identity, context=context, tenant="budget-disposable")
             )
             try:
                 async with asyncio.timeout(5):
@@ -341,7 +341,7 @@ async def dispatch(context):
     from tests.component.llm.test_litellm_service_core import _local_charge_plan
 
     return await llm.arm_provider_dispatch_accounting(
-        tenant_id="es268-disposable",
+        tenant_id="budget-disposable",
         model="openai/gpt-5.4-mini",
         usage_event_key=uuid.uuid4().hex,
         price_snapshot=_price_snapshot(),
@@ -430,7 +430,7 @@ async def test_first_concurrent_chats_initialize_one_shared_pool_without_replay(
                     await insert_llm_usage_event_in_session(session, LlmUsageOutboxPayload.decode(payload))
                 await session.commit()
                 assert await session.scalar(sa.text("SELECT sum(total_cost_usd) FROM llm_usage_events")) == 1
-            assert await deliver_funder_events(sessions, authority, tenant_id="es268-disposable") == 0
+            assert await deliver_funder_events(sessions, authority, tenant_id="budget-disposable") == 0
             state = await authority.read(fence)
             assert (state.settled_usd, state.reserved_usd, state.active_attempts) == (1, 0, 0)
             statements.clear()
@@ -467,7 +467,7 @@ async def test_existing_unbound_usage_is_not_zero_initialized(monkeypatch, enfor
         from framework.budget.identity import TenantShardIdentity
 
         historical = FunderFence(
-            TenantShardIdentity.from_tenant_database(environment="test", tenant_database="es268-disposable"),
+            TenantShardIdentity.from_tenant_database(environment="test", tenant_database="budget-disposable"),
             canonical_budget_subject_key(context),
             datetime.now(timezone.utc).date().replace(day=1),
             uuid.uuid4(),
@@ -507,12 +507,12 @@ async def test_explicit_worker_tenant_scopes_admission_and_rejects_conflicting_c
                 assert await session.scalar(sa.text("SELECT count(*) FROM provider_attempt_evidence")) == 0
             connection.set_current_tenant(None)
             attempt = await dispatch(context)
-            assert attempt.tenant_id == "es268-disposable"
+            assert attempt.tenant_id == "budget-disposable"
             assert connection.get_current_tenant() is None
             async with sessions() as session:
                 assert (
                     await session.execute(sa.text("SELECT tenant_name, phase FROM provider_attempt_evidence"))
-                ).all() == [("es268-disposable", "dispatchable")]
+                ).all() == [("budget-disposable", "dispatchable")]
             assert (await authority.read(fence)).reserved_usd > 0
         finally:
             connection.set_current_tenant(previous)

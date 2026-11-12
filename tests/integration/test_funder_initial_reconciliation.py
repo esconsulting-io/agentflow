@@ -75,7 +75,7 @@ async def test_worker_initializes_missing_registered_policy_before_enrollment(mo
 
     monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
     template = "extension-" + uuid.uuid4().hex
-    context = tenant_budget_context("es268-disposable").model_copy(update={"policy_template_id": template})
+    context = tenant_budget_context("budget-disposable").model_copy(update={"policy_template_id": template})
     monkeypatch.setattr(registry, "_policy_template_defaults", {template: BudgetPolicyDocument(monthly_cap_usd="137")})
     from unittest.mock import AsyncMock
 
@@ -149,7 +149,7 @@ async def test_enrollment_preserves_authority_after_saved_cap_edit(monkeypatch, 
 
         status = await inspect_budget_initialization(
             sessions,
-            context=tenant_budget_context("es268-disposable"),
+            context=tenant_budget_context("budget-disposable"),
             environment=config.settings.ENVIRONMENT,
             period_start=datetime.now(timezone.utc).date().replace(day=1),
             live_reader=authority.read,
@@ -203,17 +203,17 @@ async def test_worker_initializes_existing_spend_then_recovers_without_reset(mon
     from framework.budget import funder_rebuild
     from tests.integration.test_durable_attempt_evidence import record
 
-    monkeypatch.setattr(config.settings, "ENVIRONMENT", "dev-next")
+    monkeypatch.setattr(config.settings, "ENVIRONMENT", "staging")
     async with cutover_stack(monkeypatch, legacy_cutoff=False) as (sessions, database, _, fence, authority):
         fence = replace(
             fence,
-            shard=TenantShardIdentity.from_tenant_database(environment="dev-next", tenant_database="es268-disposable"),
-            subject_key=canonical_budget_subject_key(tenant_budget_context("es268-disposable")),
+            shard=TenantShardIdentity.from_tenant_database(environment="staging", tenant_database="budget-disposable"),
+            subject_key=canonical_budget_subject_key(tenant_budget_context("budget-disposable")),
         )
         await historical_event(sessions, fence, "0.630000001")
         # Populated deployments also have retained calls with no final usage.
         # Daily/hourly reporting works despite these; enrollment used to fail.
-        historical_attempt = await prepared(tenant_budget_context("es268-disposable"), dispatchable=True)
+        historical_attempt = await prepared(tenant_budget_context("budget-disposable"), dispatchable=True)
         if legacy_phase == "unknown":
             await record_provider_dispatch_unknown(historical_attempt, reason="historical timeout")
         elif legacy_phase == "settled":
@@ -275,11 +275,11 @@ async def test_worker_initializes_existing_spend_then_recovers_without_reset(mon
 
             monkeypatch.setattr(funder_rebuild, "rebuild_funder", unavailable)
         try:
-            first = await worker.handle_funder_hourly_reconciliation("es268-disposable", {})
+            first = await worker.handle_funder_hourly_reconciliation("budget-disposable", {})
             if interrupted:
                 assert first["enrollment"] == "unavailable"
                 monkeypatch.setattr(funder_rebuild, "rebuild_funder", real_rebuild)
-                await worker.handle_funder_hourly_reconciliation("es268-disposable", {})
+                await worker.handle_funder_hourly_reconciliation("budget-disposable", {})
             else:
                 assert first["enrollment"] == "initialized"
             async with sessions() as session:
@@ -287,7 +287,7 @@ async def test_worker_initializes_existing_spend_then_recovers_without_reset(mon
             current = fence_from_row(row)
             assert (
                 await load_runtime_fence(
-                    sessions, context=tenant_budget_context("es268-disposable"), instant=datetime.now(timezone.utc)
+                    sessions, context=tenant_budget_context("budget-disposable"), instant=datetime.now(timezone.utc)
                 )
                 == current
             )
@@ -295,8 +295,8 @@ async def test_worker_initializes_existing_spend_then_recovers_without_reset(mon
             assert (live.settled_usd, live.reserved_usd, live.active_attempts) == (Decimal("0.63000001"), 0, 0)
             assert current.cap_usd == Decimal("100")
             results = await asyncio.gather(
-                worker.handle_funder_hourly_reconciliation("es268-disposable", {}),
-                worker.handle_funder_hourly_reconciliation("es268-disposable", {}),
+                worker.handle_funder_hourly_reconciliation("budget-disposable", {}),
+                worker.handle_funder_hourly_reconciliation("budget-disposable", {}),
             )
             assert [result["enrollment"] for result in results] == ["existing", "existing"]
             assert all(result["initialization"]["ready"] for result in results)
@@ -319,7 +319,7 @@ async def test_initial_reconciliation_keeps_unresolved_accounting_blocked(monkey
 
     monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
     async with cutover_stack(monkeypatch) as (sessions, _, _, fence, authority):
-        context = tenant_budget_context("es268-disposable")
+        context = tenant_budget_context("budget-disposable")
         # Retained dispatchable legacy attempt has no terminal charge yet.
         await arm(context)
         with pytest.raises(AuthorityUnavailable, match="unresolved"):
@@ -359,7 +359,7 @@ async def test_withdrawn_extension_funder_fails_closed_until_an_admin_reenrolls(
     monkeypatch.setattr(config.settings, "ENVIRONMENT", f"test-{uuid.uuid4().hex}")
     monkeypatch.setattr(config, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
     monkeypatch.setattr(llm.litellm, "token_counter", lambda **_: 1000)
-    tenant = BudgetSubject(provider="qa-funder", subjectType="tenant", subjectId="es268-disposable")
+    tenant = BudgetSubject(provider="qa-funder", subjectType="tenant", subjectId="budget-disposable")
     extension = BudgetContext(
         provider="qa-funder",
         funderSubject=tenant,
@@ -404,7 +404,7 @@ async def test_withdrawn_extension_funder_fails_closed_until_an_admin_reenrolls(
                     corrupt_policy_id,
                     BudgetPolicyDocument(monthly_cap_usd=Decimal("40"), user_budget_enabled=False),
                 )
-                corrupt_subject = tenant.model_copy(update={"subject_id": f"es268-disposable-{uuid.uuid4().hex}"})
+                corrupt_subject = tenant.model_copy(update={"subject_id": f"budget-disposable-{uuid.uuid4().hex}"})
                 corrupt_extension = extension.model_copy(
                     update={
                         "funder_subject": corrupt_subject,
@@ -512,10 +512,10 @@ async def test_withdrawn_extension_funder_fails_closed_until_an_admin_reenrolls(
 
                 restore_budget_contributions(contributions)
                 principal = authenticated_principal_fixture(
-                    user_id="qa-admin", tenant_name="es268-disposable", token_scopes=["agentflow:admin"]
+                    user_id="qa-admin", tenant_name="budget-disposable", token_scopes=["agentflow:admin"]
                 )
                 core = await resolve_budget_primary_context(
-                    principal=principal, tenant_name="es268-disposable", scope_path=None
+                    principal=principal, tenant_name="budget-disposable", scope_path=None
                 )
                 logger = Mock()
                 monkeypatch.setattr(funder_runtime, "get_logger", lambda: logger)
@@ -542,7 +542,7 @@ async def test_withdrawn_extension_funder_fails_closed_until_an_admin_reenrolls(
                 assert reenrolled.json()["primary_budget"]["subject"]["provider"] == "default"
                 assert await dispatch(core) is not None
                 fences.append(await load_runtime_fence(sessions, context=core, instant=datetime.now(timezone.utc)))
-                assert fences[1].subject_key == canonical_budget_subject_key(tenant_budget_context("es268-disposable"))
+                assert fences[1].subject_key == canonical_budget_subject_key(tenant_budget_context("budget-disposable"))
             finally:
                 for fence in fences:
                     keys = [key async for key in authority.redis.scan_iter(match=f"{fence.prefix}:*")]

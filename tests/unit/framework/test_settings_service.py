@@ -94,14 +94,14 @@ async def test_get_settings_returns_fresh_portable_preferences(monkeypatch):
     service, database = await _make_service(
         monkeypatch,
         override={
-            "personalization": {"aboutUser": "Justin"},
+            "personalization": {"aboutUser": "Alex"},
             "general": {"showReasoning": False},
             "model": {"selectedChatAgentId": selected_chat_agent_id},
         },
     )
 
     first = await service.get_settings("user-1")
-    assert first["personalization"]["aboutUser"] == "Justin"
+    assert first["personalization"]["aboutUser"] == "Alex"
     assert first["general"]["showReasoning"] is False
     assert first["model"]["selectedChatAgentId"] == selected_chat_agent_id
 

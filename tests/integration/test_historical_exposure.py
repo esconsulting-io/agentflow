@@ -33,7 +33,7 @@ async def stuck_attempt(sessions, context, fence, *, human=False, unscoped=False
         await session.execute(
             sa.text("""INSERT INTO funder_authorities(subject_key,period_start,tenant_name,environment,shard_key,
                 generation,policy_digest,cap_usd,status,track_legacy,legacy_dirty,include_unscoped)
-                VALUES(:subject,:period,'es268-disposable',:environment,:shard,:generation,:policy,:cap,
+                VALUES(:subject,:period,'budget-disposable',:environment,:shard,:generation,:policy,:cap,
                     'rebuilding',true,true,:unscoped)"""),
             {
                 "subject": fence.subject_key,
@@ -166,7 +166,7 @@ async def test_recovery_privilege_audit_immutability_and_no_enrollment(monkeypat
             digest = await session.scalar(sa.text("SELECT evidence_digest FROM provider_attempt_evidence"))
         async with database.connect() as conn:
             schema = await conn.scalar(sa.text("SELECT current_schema()"))
-            assert schema.startswith("es268_") and schema.replace("_", "").isalnum()
+            assert schema.startswith("budget_") and schema.replace("_", "").isalnum()
             await conn.execute(sa.text(f'GRANT USAGE ON SCHEMA "{schema}" TO pg_monitor'))
             await conn.execute(sa.text("GRANT INSERT ON historical_exposure_holds TO pg_monitor"))
             await conn.commit()
@@ -189,7 +189,7 @@ async def test_recovery_privilege_audit_immutability_and_no_enrollment(monkeypat
                         sa.text(
                             "INSERT INTO historical_exposure_holds(attempt_id,tenant_name,environment,subject_key,"
                             "period_start,generation,evidence_digest,exposure_usd,actor,reason,approval_reference) "
-                            "VALUES(:id,'es268-disposable','test',:subject,:period,:generation,:digest,0.1,'qa','qa','qa')"
+                            "VALUES(:id,'budget-disposable','test',:subject,:period,:generation,:digest,0.1,'qa','qa','qa')"
                         ),
                         {
                             "id": uuid.UUID(attempt.attempt_id),

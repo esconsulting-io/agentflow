@@ -1,6 +1,6 @@
 """Bounded retry state and evidence lookup for interrupted maintenance claims.
 
-Additive columns on an empty ES-291 table plus three lookup indexes. No claim is
+Additive columns on the empty maintenance-claim table plus three lookup indexes. No claim is
 released, completed, or expired here: reconciliation is an application decision
 made from retained application evidence, never provider settlement or elapsed
 time.

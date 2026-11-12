@@ -4,9 +4,6 @@ Status: working design reference; workstreams 1 through 6 have initial implement
 
 Last updated: 2026-11-02
 
-Original design audit: `es/main` at `eec608148`. First-pass reliability review
-(exact-duplicate coalescing and explicit expiry): AgentFlow PR #1784.
-
 This document records the memory model, the decisions made during the audit,
 the deliberately deferred work, and the acceptance criteria for the next
 implementation steps. It is intentionally biased toward the smallest system

@@ -1,6 +1,6 @@
 # One-funder Redis authority
 
-`framework/budget/funder_authority.py` implements ES-269's bounded atomic engine.
+`framework/budget/funder_authority.py` implements the bounded atomic funder engine.
 It is not wired into provider dispatch or application readiness. Importing this
 module does not activate enforcement. Existing admission behavior is unchanged.
 
@@ -65,15 +65,17 @@ not a new reservation. Proven capacity exhaustion is a distinct denial.
 
 Keys never expire automatically. Receipts and uncertain reservations require a
 durable replay cutoff before retirement. Consequently total receipt storage
-grows with attempts until ES-270 supplies generation retirement. Do not activate
+grows with attempts until generations are retired (see
+[funder recovery](operations/funder-recovery.md)). Do not activate
 this engine indefinitely without that lifecycle and a capacity plan.
 
 ## Activation dependencies (not implemented here)
 
-ES-270 owns privileged audited initialization/rebuild, fencing, durable outcome
-and adjustment delivery, retries, generation retirement, and crash recovery.
-ES-271 owns paid-surface dispatch integration and rollout, including the reviewed
-historical cutover and stopping legacy admission writers for activated surfaces.
+Privileged audited initialization/rebuild, fencing, durable outcome and
+adjustment delivery, retries, generation retirement, and crash recovery are
+described in [funder recovery](operations/funder-recovery.md). Paid-surface
+dispatch integration owns the reviewed historical cutover and stopping legacy
+admission writers for activated surfaces.
 Application readiness must incorporate authority checks before activation. The
 managed-Redis compatibility change does not activate chat, drain outboxes, sweep
 legacy keys, change deployment infrastructure or rewrite historical accounting.

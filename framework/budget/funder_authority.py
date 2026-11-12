@@ -1,7 +1,7 @@
 """Bounded, one-funder Redis authority; never initializes missing financial state.
 
-ES-270 owns privileged activation/rebuild and delivery of committed outcomes.
-ES-271 owns provider adoption. This engine does no SQL, pricing or provider I/O.
+Privileged activation/rebuild, delivery of committed outcomes and provider adoption live outside
+this engine. It does no SQL, pricing or provider I/O.
 Every script touches at most three same-slot keys and performs constant work.
 """
 
@@ -229,7 +229,7 @@ class FunderRedisAuthority:
     """One instance/pool per application lifespan, shared by all tenant funders.
 
     No TTLs: expiry must never discard uncertain exposure or a replay receipt.
-    ES-270 retires old generations only after a durable replay cutoff is fenced.
+    Old generations are retired only after a durable replay cutoff is fenced.
     An `existing` reserve is idempotent delivery, NOT permission to call a provider.
     """
 

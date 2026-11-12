@@ -26,7 +26,7 @@ def _viewer() -> AuthenticatedPrincipal:
     return authenticated_principal_fixture(
         user_id=canonical_test_user_id("auth0|viewer"),
         email="viewer@example.com",
-        tenant_name="syncly",
+        tenant_name="contoso",
     )
 
 

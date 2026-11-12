@@ -110,8 +110,8 @@ _XAI_PRICE_DIVISOR = 10_000_000
 _MODELS_DEV_PRICE_DIVISOR = 1000
 _DISCOVERY_REJECTION_LIMIT = 100
 # Schema 7 remains the only write format in the reader-first rollout. Schema 8
-# reserves the additive reasoning-default and Top P constraint fields introduced
-# by PR #1393 and the responses-only routing flag (#1398). Readers accept both
+# reserves the additive reasoning-default and Top P constraint fields and the
+# responses-only routing flag. Readers accept both
 # before any replica is allowed to publish 8.
 _PERSISTED_SNAPSHOT_SCHEMA_VERSION = 7
 _PERSISTED_SNAPSHOT_EXTENDED_CAPABILITIES_SCHEMA_VERSION = 8

@@ -1,8 +1,7 @@
 # MCP OAuth — Client Integration Guide
 
 AgentFlow supports OAuth 2.1 (authorization code + PKCE) for MCP servers. This guide is the contract
-for any client embedding the flow — `agentflow-ui` hosts, apps built on `@useagentflow/sdk`, or
-direct REST consumers. The backend owns discovery, PKCE, the token exchange on its own callback,
+for any client embedding the flow, whether a web UI, an SDK, or direct REST consumers. The backend owns discovery, PKCE, the token exchange on its own callback,
 storage, and refresh; the client opens the authorization URL and polls the flow status.
 
 ## Credential ownership

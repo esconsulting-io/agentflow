@@ -10,14 +10,14 @@ Configure database, Redis, authentication, service credentials and a Deno 2.8.3 
 image. Database migrations are explicit operations, not an installation side effect.
 
 ```bash
-# In a consumer environment, after installing an exact private wheel version:
+# In a consumer environment, after installing an exact wheel version:
 export AGENTFLOW_EXTENSION_MODULES=your_extension.module
 agentflow-serve --host 0.0.0.0 --port 8000
 ```
 
 The Package runtime workflow builds candidate distributions and installs the wheel into a clean environment
 outside the checkout. It verifies startup/discovery, migration planning, templated skills, logging, sandbox assets
-and the server command. It uploads private CI artifacts, and does not publish a registry release or deploy a service.
+and the server command. It uploads CI artifacts, and does not publish a registry release or deploy a service.
 Version 0.2.0 remains the existing project version until the release workflow assigns a new immutable version.
 Candidate artifacts are identified by their CI commit and file hash and are not stable-release evidence.
 
@@ -27,14 +27,14 @@ point and the `alembic.ini` migration lineage. Registry access is not required b
 
 ## Tagged alpha packages
 
-The alpha publisher uses private GitHub Release assets for the MVP. Consumers download a wheel and its dependency
+The alpha publisher uses GitHub Release assets. Consumers download a wheel and its dependency
 snapshot with GitHub authentication, then install the wheel with uv. This is package distribution, with a download
 step instead of a Python registry. No core fork or source checkout is needed in a consumer build.
 
 Before activation, a repository administrator must enable **immutable releases** and set the repository variable
-`CORE_ALPHA_RELEASES_ENABLED=true`. No token with administration permissions is required by the workflow. A consumer
-needs read access to this private repository's contents/releases through a GitHub App token or fine-grained token.
-Keep that token in CI secrets or the developer's credential store. Nothing in a running container needs it.
+`CORE_ALPHA_RELEASES_ENABLED=true`. No token with administration permissions is required by the workflow. While the
+repository is private, a consumer needs read access to its contents/releases through a GitHub App token or
+fine-grained token. Keep that token in CI secrets or the developer's credential store. Nothing in a running container needs it.
 
 From a feature or bug-fix branch containing the package/release baseline:
 

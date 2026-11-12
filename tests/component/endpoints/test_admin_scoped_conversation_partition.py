@@ -41,7 +41,7 @@ from tests.fixtures.principals import authenticated_principal_fixture, canonical
 
 pytestmark = [pytest.mark.component]
 
-_TENANT = "mariana_tek"
+_TENANT = "fabrikam_fitness"
 _AGENT_ID = "314c9222-0000-4000-8000-000000000001"
 _HQ = ScopeRef(provider="fabrikam", scope_type="hq", scope_id="mt-fabrikam-studios-hq")
 _EAST_RIVER = ScopeRef(provider="fabrikam", scope_type="account", scope_id="mt-east-river-studio")

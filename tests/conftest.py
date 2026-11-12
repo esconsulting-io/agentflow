@@ -535,7 +535,7 @@ def pytest_configure(config):
     config.addinivalue_line("markers", "sub_agents: custom mark for sub-agent tests")
     config.addinivalue_line("markers", "streaming: custom mark for streaming tests")
 
-    # Budget fixtures share one tenant name ("es268-disposable"), so their Redis
+    # Budget fixtures share one tenant name ("budget-disposable"), so their Redis
     # user counters share keys and one test's cleanup deletes another's. Postgres
     # state is per-test already; give each xdist worker its own Redis database.
     worker = os.environ.get("PYTEST_XDIST_WORKER")

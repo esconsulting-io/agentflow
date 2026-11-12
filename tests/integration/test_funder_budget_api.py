@@ -57,7 +57,7 @@ async def admin_budget_api(monkeypatch):
         monkeypatch.setattr(funder_runtime, "_authority", authority)
         principal = authenticated_principal_fixture(
             user_id="qa-admin",
-            tenant_name="es268-disposable",
+            tenant_name="budget-disposable",
             token_scopes=["agentflow:admin"],
             runtime_budget_context=context,
         )
@@ -67,7 +67,7 @@ async def admin_budget_api(monkeypatch):
 
         async def dispatch(max_tokens):
             return await llm.arm_provider_dispatch_accounting(
-                tenant_id="es268-disposable",
+                tenant_id="budget-disposable",
                 model="openai/gpt-5.4-mini",
                 usage_event_key=uuid.uuid4().hex,
                 price_snapshot=_price_snapshot(),
@@ -128,7 +128,7 @@ async def test_unprovisioned_policy_reports_unavailable_without_silent_initializ
         monkeypatch.setattr(funder_runtime, "_authority", authority)
         principal = authenticated_principal_fixture(
             user_id="qa-admin",
-            tenant_name="es268-disposable",
+            tenant_name="budget-disposable",
             token_scopes=["agentflow:admin"],
             runtime_budget_context=context,
         )

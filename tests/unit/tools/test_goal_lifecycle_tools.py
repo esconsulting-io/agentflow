@@ -324,7 +324,7 @@ def test_complete_goal_rejects_malformed_nested_evidence_at_the_schema_boundary(
     with pytest.raises(ToolValidationError, match="evidence.0.source_id"):
         complete_goal.get().validate_parameters(
             {
-                "summary": "Justin replied.",
+                "summary": "Alex replied.",
                 "evidence": [{"source_type": "conversation_part", "summary": "Missing source id."}],
             }
         )

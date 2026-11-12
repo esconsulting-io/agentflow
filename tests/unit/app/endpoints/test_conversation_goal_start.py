@@ -12,6 +12,7 @@ from app.endpoints import conversations
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from app.schemas.goals import GoalStartRequest
 from framework.budget import tenant_budget_context
+from framework.goals import feature_policy
 from framework.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY
 from framework.goals.knowledge_base_context import GOAL_KNOWLEDGE_BASE_SCOPE_METADATA_KEY
 from framework.goals.models import GoalCriterionData, GoalRunData, GoalSnapshot
@@ -20,6 +21,11 @@ from framework.plugins.contracts import ScopeRef
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
+
+
+@pytest.fixture(autouse=True)
+def _goals_enabled_for_contoso(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(feature_policy, "GOAL_FEATURE_TENANT_ALLOWLIST", frozenset({"contoso"}))
 
 
 def _request() -> Request:
@@ -40,8 +46,8 @@ def _user() -> AuthenticatedPrincipal:
     return authenticated_principal_fixture(
         user_id=canonical_test_user_id("auth0|user_test"),
         email="test@example.com",
-        tenant_name="syncly",
-        runtime_budget_context=tenant_budget_context("syncly"),
+        tenant_name="contoso",
+        runtime_budget_context=tenant_budget_context("contoso"),
     )
 
 
@@ -82,7 +88,7 @@ def _snapshot() -> GoalSnapshot:
 def _kb_scope() -> KnowledgeBaseScopeProjection:
     return KnowledgeBaseScopeProjection(
         authority=KnowledgeBaseScopeAuthority(
-            selected_path=(ScopeRef(provider="xplor", scope_type="account", scope_id="account-a"),)
+            selected_path=(ScopeRef(provider="contoso", scope_type="account", scope_id="account-a"),)
         )
     )
 
@@ -157,7 +163,7 @@ async def test_start_conversation_goal_schedules_title_from_goal_seed(monkeypatc
         }
     ]
     create_payload = create_goal.await_args.args[0]
-    assert create_payload.metadata[GOAL_BUDGET_CONTEXT_METADATA_KEY]["funderSubject"]["subjectId"] == "syncly"
+    assert create_payload.metadata[GOAL_BUDGET_CONTEXT_METADATA_KEY]["funderSubject"]["subjectId"] == "contoso"
     assert create_payload.metadata[GOAL_KNOWLEDGE_BASE_SCOPE_METADATA_KEY] == _kb_scope().to_payload()
 
 

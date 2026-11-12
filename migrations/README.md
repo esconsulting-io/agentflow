@@ -97,7 +97,7 @@ does not. New revisions start at `None` from the template, so the author must
 choose.
 
 `backward_compatible = True` promises that the previous release's code keeps
-working against the upgraded schema. The dev-next deploy reads the flag of every
+working against the upgraded schema. A zero-downtime deploy reads the flag of every
 revision pending for every tenant (`framework.extensions.migrations.pending_revisions`)
 and, when all of them are `True`, migrates while the previous release keeps
 serving and then rolls the new release in. Any pending `False` revision keeps

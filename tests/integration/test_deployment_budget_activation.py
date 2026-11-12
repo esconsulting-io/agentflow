@@ -28,7 +28,7 @@ async def test_activation_retires_only_proven_rejected_delivery_and_is_repeatabl
     monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
     async with cutover_stack(monkeypatch) as (sessions, database, _, _, authority):
         await install_archive(database)
-        context = tenant_budget_context("es268-disposable")
+        context = tenant_budget_context("budget-disposable")
         attempt = await prepared(context, dispatchable=False)
         payload = synthetic_payload(attempt, error_type="BudgetLimitReached")
         async with sessions() as session:
@@ -86,7 +86,7 @@ async def test_activation_retirement_preserves_uncertain_or_uncommitted_deliveri
 
     async with cutover_stack(monkeypatch) as (sessions, database, _, _, _):
         await install_archive(database)
-        context = tenant_budget_context("es268-disposable")
+        context = tenant_budget_context("budget-disposable")
         attempt = await prepared(context, dispatchable=False)
         payload = synthetic_payload(
             attempt, error_type="BudgetLimitReached", **({"input_tokens": 1} if failure == "tokens" else {})
@@ -142,7 +142,7 @@ async def test_deployment_activates_saved_tenant_budget_preserving_unscoped_hist
     from framework.budget.deployment_activation import activate_tenant_budget
 
     async with cutover_stack(monkeypatch) as (sessions, database, _, fence, authority):
-        tenant = tenant_budget_context("es268-disposable")
+        tenant = tenant_budget_context("budget-disposable")
         fence = replace(fence, subject_key=canonical_budget_subject_key(tenant))
         event_id = await historical_event(sessions, fence, "0.63")
         async with sessions() as session:
@@ -218,7 +218,7 @@ async def test_interrupted_deployment_resumes_retained_tenant_activation(monkeyp
     from framework.budget.deployment_activation import activate_tenant_budget
 
     async with cutover_stack(monkeypatch) as (sessions, _, _, fence, authority):
-        fence = replace(fence, subject_key=canonical_budget_subject_key(tenant_budget_context("es268-disposable")))
+        fence = replace(fence, subject_key=canonical_budget_subject_key(tenant_budget_context("budget-disposable")))
         await historical_event(sessions, fence, "1.25")
 
         async def interrupted(*args, **kwargs):
@@ -268,13 +268,13 @@ async def test_unscoped_unknown_provider_attempt_blocks_first_tenant_activation(
     from framework.budget.deployment_activation import activate_tenant_budget
 
     async with cutover_stack(monkeypatch) as (sessions, _, _, fence, authority):
-        fence = replace(fence, subject_key=canonical_budget_subject_key(tenant_budget_context("es268-disposable")))
+        fence = replace(fence, subject_key=canonical_budget_subject_key(tenant_budget_context("budget-disposable")))
         attempt = uuid.uuid4()
         async with sessions() as session:
             await session.execute(
                 sa.text("""INSERT INTO provider_attempt_evidence(attempt_id,tenant_name,usage_event_key,
                     created_at,phase,provider,model_name,budget_period_start,evidence,evidence_digest)
-                    VALUES(:id,'es268-disposable',:key,now(),'unknown','openai','historical-model',:period,'{}',:digest)"""),
+                    VALUES(:id,'budget-disposable',:key,now(),'unknown','openai','historical-model',:period,'{}',:digest)"""),
                 {"id": attempt, "key": str(attempt), "period": fence.period_start, "digest": "b" * 64},
             )
             await session.commit()
@@ -297,7 +297,7 @@ async def test_activation_resumes_when_database_committed_before_redis_open(monk
     from framework.budget.deployment_activation import activate_tenant_budget
 
     async with cutover_stack(monkeypatch) as (sessions, _, _, fence, authority):
-        fence = replace(fence, subject_key=canonical_budget_subject_key(tenant_budget_context("es268-disposable")))
+        fence = replace(fence, subject_key=canonical_budget_subject_key(tenant_budget_context("budget-disposable")))
         await historical_event(sessions, fence, "2.50")
         execute = funder_rebuild._run_script
 

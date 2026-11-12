@@ -1,7 +1,6 @@
 # AgentFlow Runtime Contract
 
-This repo keeps code-coupled runtime invariants here; broader client-facing docs
-live in `esconsulting-io/agentflow-docs`.
+This document keeps the code-coupled runtime invariants.
 
 ## State Visibility
 

@@ -471,7 +471,7 @@ def _aurora_env() -> dict[str, str]:
     return {
         "AURORA_ENDPOINT": "aurora.example.internal",
         "AURORA_USERNAME": "agentflow",
-        "AURORA_PASSWORD": "AgentFlow_Dev_Next_2024!",
+        "AURORA_PASSWORD": "Example_Password_2024!",
         "AURORA_PORT": "5432",
     }
 
@@ -480,7 +480,7 @@ def test_build_admin_database_url_defaults_to_postgres() -> None:
     url = migrate_tenants.build_admin_database_url(env=_aurora_env())
     assert url.endswith("/postgres")
     # Password with '!' must be URL-encoded so configparser/alembic downstream is happy.
-    assert "AgentFlow_Dev_Next_2024%21" in url
+    assert "Example_Password_2024%21" in url
 
 
 def test_build_admin_database_url_respects_override() -> None:

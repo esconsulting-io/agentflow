@@ -11,6 +11,7 @@ from app.schemas.goals import GoalStartRequest, GoalUpdateRequest, goal_overview
 from framework.budget import tenant_budget_context
 from framework.exceptions import ToolError
 from framework.execution.runtime_context import RuntimeContext
+from framework.goals import feature_policy
 from framework.goals.budget_context import GOAL_BUDGET_CONTEXT_METADATA_KEY, goal_budget_context_payload
 from framework.goals.knowledge_base_context import (
     GOAL_KNOWLEDGE_BASE_SCOPE_METADATA_KEY,
@@ -37,6 +38,11 @@ from tools.goals.primitives import delay
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
+@pytest.fixture(autouse=True)
+def _goals_enabled_for_contoso(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(feature_policy, "GOAL_FEATURE_TENANT_ALLOWLIST", frozenset({"contoso"}))
+
+
 def _now() -> datetime:
     return datetime(2026, 7, 26, 12, 0, 0)
 
@@ -54,7 +60,7 @@ def _snapshot(
         metadata[GOAL_KNOWLEDGE_BASE_SCOPE_METADATA_KEY] = goal_knowledge_base_scope_payload(
             KnowledgeBaseScopeProjection(
                 authority=KnowledgeBaseScopeAuthority(
-                    selected_path=(ScopeRef(provider="xplor", scope_type="account", scope_id="account-a"),)
+                    selected_path=(ScopeRef(provider="contoso", scope_type="account", scope_id="account-a"),)
                 )
             )
         )
@@ -225,7 +231,7 @@ async def test_follow_up_context_scopes_supervised_and_autonomous_runs(
 
     fallback_scope = KnowledgeBaseScopeProjection(
         authority=KnowledgeBaseScopeAuthority(
-            selected_path=(ScopeRef(provider="xplor", scope_type="account", scope_id="account-a"),)
+            selected_path=(ScopeRef(provider="contoso", scope_type="account", scope_id="account-a"),)
         )
     )
     original = RuntimeContext(
@@ -248,7 +254,7 @@ async def test_follow_up_context_scopes_supervised_and_autonomous_runs(
     assert supervised.request_context.budget_context == tenant_budget_context("tenant-a")
     assert supervised.request_context.knowledge_base_scope is not None
     assert supervised.request_context.knowledge_base_scope.authority.selected_scope == ScopeRef(
-        provider="xplor", scope_type="account", scope_id="account-a"
+        provider="contoso", scope_type="account", scope_id="account-a"
     )
     assert supervised.request_context.goal_autonomy == "supervised"
     assert supervised.request_context.tool_approval_policies is None
@@ -355,7 +361,7 @@ async def test_checkpoint_goal_rejects_autonomy_metadata_smuggling(
     from tools.goals import lifecycle
 
     snapshot = _snapshot()
-    monkeypatch.setattr(lifecycle, "get_tenant_id", lambda: "syncly")
+    monkeypatch.setattr(lifecycle, "get_tenant_id", lambda: "contoso")
     monkeypatch.setattr(lifecycle.GoalService, "get_active_goal", AsyncMock(return_value=snapshot))
     record_checkpoint = AsyncMock(side_effect=ValueError("autonomy can only be set by the user from the goal panel"))
     monkeypatch.setattr(lifecycle.GoalService, "record_checkpoint", record_checkpoint)

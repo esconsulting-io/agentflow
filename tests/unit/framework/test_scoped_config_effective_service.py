@@ -130,13 +130,13 @@ async def test_effective_config_applies_override_documents_in_path_order() -> No
             ("external", "product", "product-a"): _override(
                 scope_type="product",
                 scope_id="product-a",
-                display_name="Mariana Tek",
+                display_name="Fabrikam Fitness",
                 document={"features": {"agent_lab": True}, "theme": {"density": "comfortable"}},
             ),
             ("external", "account", "hq"): _override(
                 scope_type="account",
                 scope_id="hq",
-                display_name="Mariana Tek HQ",
+                display_name="Fabrikam Fitness HQ",
                 document={"features": {"agent_lab": False}, "theme": {"accent": "blue"}},
             ),
         }

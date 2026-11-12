@@ -328,7 +328,7 @@ async def test_verify_machine_token_uses_audiences_bound_to_matching_issuer(monk
     monkeypatch.setattr(
         auth0_middleware.settings,
         "AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES",
-        "https://syncly.example.com/|https://agent.next.syncly-dev.net,"
+        "https://contoso.example.com/|https://agent.staging.contoso.example,"
         "https://agentflow.example.com/|https://api.useagentflow.co",
     )
     monkeypatch.setattr(auth0_middleware.jwt, "PyJWKClient", DummyClient)
@@ -376,7 +376,7 @@ async def test_verify_user_token_rejects_untrusted_issuer_without_fetching_jwks(
     monkeypatch.setattr(
         auth0_middleware.settings,
         "AUTH0_USER_TRUSTED_ISSUER_AUDIENCES",
-        "https://syncly.example.com/|https://dev.api.syncly.us/,"
+        "https://contoso.example.com/|https://dev.api.contoso.example/,"
         "https://agentflow.example.com/|https://api.useagentflow.co",
     )
     monkeypatch.setattr(auth0_middleware.jwt, "PyJWKClient", fail_jwks_client)
@@ -718,15 +718,15 @@ async def test_get_current_user_ignores_scope_tenant_override_when_mapping_provi
             "sub": canonical_test_user_id("auth0|user-1"),
             "email": "user@example.com",
             "name": "User Name",
-            f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "xplor",
+            f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "contoso",
         }
 
-    provider = _FakeTenantMappingProvider(tenant_name="xplor_xas_sandbox_bms")
+    provider = _FakeTenantMappingProvider(tenant_name="contoso_sandbox")
     snapshot = plugin_registry.snapshot()
     seen: list[str | None] = []
 
     try:
-        plugin_registry.register_tenant_mapping_provider("xplor", provider, replace=True)
+        plugin_registry.register_tenant_mapping_provider("contoso", provider, replace=True)
         monkeypatch.setattr(config_settings, "AGENTFLOW_TENANT_MAPPING_PROVIDER", "default")
         monkeypatch.setattr(auth0_middleware, "_verify_user_token", fake_verify_user_token)
         monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda tenant: seen.append(tenant))
@@ -734,9 +734,9 @@ async def test_get_current_user_ignores_scope_tenant_override_when_mapping_provi
         user = await auth0_middleware.get_current_user(
             _request(
                 {
-                    "snc-tenant": "xplor_xas_sandbox_bms",
+                    "snc-tenant": "contoso_sandbox",
                     "x-agentflow-scope-id": "b7d19994-61cb-4939-85fe-19b2306a21df",
-                    "x-agentflow-scope-provider": "xplor",
+                    "x-agentflow-scope-provider": "contoso",
                     "x-agentflow-scope-type": "product",
                 }
             ),
@@ -745,9 +745,9 @@ async def test_get_current_user_ignores_scope_tenant_override_when_mapping_provi
     finally:
         plugin_registry.restore(snapshot)
 
-    assert user.tenant_name == "xplor"
+    assert user.tenant_name == "contoso"
     assert user.admin_tenant_name is None
-    assert seen == ["xplor"]
+    assert seen == ["contoso"]
     assert provider.calls == []
 
 
@@ -758,25 +758,25 @@ async def test_get_current_user_applies_verified_scope_tenant_override(monkeypat
             "sub": canonical_test_user_id("auth0|user-1"),
             "email": "user@example.com",
             "name": "User Name",
-            f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "xplor",
+            f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "contoso",
         }
 
-    provider = _FakeTenantMappingProvider(tenant_name="xplor_xas_sandbox_bms")
+    provider = _FakeTenantMappingProvider(tenant_name="contoso_sandbox")
     snapshot = plugin_registry.snapshot()
     seen: list[str | None] = []
 
     try:
-        plugin_registry.register_tenant_mapping_provider("xplor", provider, replace=True)
-        monkeypatch.setattr(config_settings, "AGENTFLOW_TENANT_MAPPING_PROVIDER", "xplor")
+        plugin_registry.register_tenant_mapping_provider("contoso", provider, replace=True)
+        monkeypatch.setattr(config_settings, "AGENTFLOW_TENANT_MAPPING_PROVIDER", "contoso")
         monkeypatch.setattr(auth0_middleware, "_verify_user_token", fake_verify_user_token)
         monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda tenant: seen.append(tenant))
 
         user = await auth0_middleware.get_current_user(
             _request(
                 {
-                    "snc-tenant": "xplor_xas_sandbox_bms",
+                    "snc-tenant": "contoso_sandbox",
                     "x-agentflow-scope-id": "b7d19994-61cb-4939-85fe-19b2306a21df",
-                    "x-agentflow-scope-provider": "xplor",
+                    "x-agentflow-scope-provider": "contoso",
                     "x-agentflow-scope-type": "product",
                 }
             ),
@@ -785,15 +785,15 @@ async def test_get_current_user_applies_verified_scope_tenant_override(monkeypat
     finally:
         plugin_registry.restore(snapshot)
 
-    assert user.tenant_name == "xplor_xas_sandbox_bms"
-    assert user.admin_tenant_name == "xplor"
-    assert seen == ["xplor_xas_sandbox_bms"]
+    assert user.tenant_name == "contoso_sandbox"
+    assert user.admin_tenant_name == "contoso"
+    assert seen == ["contoso_sandbox"]
     assert len(provider.calls) == 1
     principal, scope = provider.calls[0]
-    assert principal.tenant_name == "xplor"
+    assert principal.tenant_name == "contoso"
     assert principal.metadata["source_token"] == "test-token"
     assert scope == ScopeRef(
-        provider="xplor",
+        provider="contoso",
         scope_type="product",
         scope_id="b7d19994-61cb-4939-85fe-19b2306a21df",
     )
@@ -805,15 +805,15 @@ async def test_get_current_user_requires_scope_headers_when_external_mapping_pro
         return {
             "sub": canonical_test_user_id("auth0|user-1"),
             "email": "user@example.com",
-            f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "xplor",
+            f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "contoso",
         }
 
-    provider = _FakeTenantMappingProvider(tenant_name="xplor_xas_sandbox_bms")
+    provider = _FakeTenantMappingProvider(tenant_name="contoso_sandbox")
     snapshot = plugin_registry.snapshot()
 
     try:
-        plugin_registry.register_tenant_mapping_provider("xplor", provider, replace=True)
-        monkeypatch.setattr(config_settings, "AGENTFLOW_TENANT_MAPPING_PROVIDER", "xplor")
+        plugin_registry.register_tenant_mapping_provider("contoso", provider, replace=True)
+        monkeypatch.setattr(config_settings, "AGENTFLOW_TENANT_MAPPING_PROVIDER", "contoso")
         monkeypatch.setattr(auth0_middleware, "_verify_user_token", fake_verify_user_token)
         monkeypatch.setattr(
             auth0_middleware,
@@ -823,7 +823,7 @@ async def test_get_current_user_requires_scope_headers_when_external_mapping_pro
 
         with pytest.raises(HTTPException) as exc_info:
             await auth0_middleware.get_current_user(
-                _request({"snc-tenant": "xplor_xas_sandbox_bms"}),
+                _request({"snc-tenant": "contoso_sandbox"}),
                 _credentials(),
             )
     finally:
@@ -840,15 +840,15 @@ async def test_get_current_user_rejects_scope_tenant_override_mismatch(monkeypat
         return {
             "sub": canonical_test_user_id("auth0|user-1"),
             "email": "user@example.com",
-            f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "xplor",
+            f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "contoso",
         }
 
     provider = _FakeTenantMappingProvider(tenant_name="other_tenant")
     snapshot = plugin_registry.snapshot()
 
     try:
-        plugin_registry.register_tenant_mapping_provider("xplor", provider, replace=True)
-        monkeypatch.setattr(config_settings, "AGENTFLOW_TENANT_MAPPING_PROVIDER", "xplor")
+        plugin_registry.register_tenant_mapping_provider("contoso", provider, replace=True)
+        monkeypatch.setattr(config_settings, "AGENTFLOW_TENANT_MAPPING_PROVIDER", "contoso")
         monkeypatch.setattr(auth0_middleware, "_verify_user_token", fake_verify_user_token)
         monkeypatch.setattr(
             auth0_middleware,
@@ -860,9 +860,9 @@ async def test_get_current_user_rejects_scope_tenant_override_mismatch(monkeypat
             await auth0_middleware.get_current_user(
                 _request(
                     {
-                        "snc-tenant": "xplor_xas_sandbox_bms",
+                        "snc-tenant": "contoso_sandbox",
                         "x-agentflow-scope-id": "b7d19994-61cb-4939-85fe-19b2306a21df",
-                        "x-agentflow-scope-provider": "xplor",
+                        "x-agentflow-scope-provider": "contoso",
                         "x-agentflow-scope-type": "product",
                     }
                 ),
@@ -1801,7 +1801,7 @@ async def test_auth_service_machine_uses_authenticated_service_subject(monkeypat
     _configure_auth_service(monkeypatch)
     token, jwks = _auth_service_token(
         {
-            "sub": "syncly-api@clients",
+            "sub": "contoso-api@clients",
             "token_use": "client_credentials",
             "tenant": "tenant-good",
         }
@@ -1818,8 +1818,8 @@ async def test_auth_service_machine_uses_authenticated_service_subject(monkeypat
     finally:
         pass
 
-    assert principal.identity.subject == "syncly-api@clients"
-    assert principal.token_subject == "syncly-api@clients"
+    assert principal.identity.subject == "contoso-api@clients"
+    assert principal.token_subject == "contoso-api@clients"
     assert get_usage_principal_id() == principal.user_id
     assert tenant_context == ("tenant-good", principal.user_id)
 
@@ -1828,7 +1828,7 @@ async def test_auth_service_machine_uses_authenticated_service_subject(monkeypat
 async def test_auth_service_machine_rejects_actor_user_id_claim():
     claims = {
         "iss": "https://auth.example.com/",
-        "sub": "syncly-api@clients",
+        "sub": "contoso-api@clients",
         "actor_user_id": canonical_test_user_id("auth0|untrusted-human-override"),
         "token_use": "client_credentials",
         "tenant": "tenant-good",

@@ -1,8 +1,7 @@
 """Committed outcome delivery; short tenant transactions, bounded Redis work.
 
-Enrollment is explicit and precedes Redis reserve. ES-271 owns calling it from
-admission. Terminal hooks below run only for enrolled attempts, so deploying this
-module does not activate a new authority for existing chats.
+Enrollment is explicit and precedes Redis reserve; admission calls it. Terminal hooks below run only for
+enrolled attempts, so deploying this module does not activate a new authority for existing chats.
 """
 
 from collections.abc import Callable
@@ -152,7 +151,7 @@ async def enroll_funder_attempt_in_session(
 async def append_funder_outcome_in_session(
     session: Any, *, attempt_id: uuid.UUID, phase: str, payload: dict[str, Any]
 ) -> None:
-    """Same transaction as the validated ES-268 transition; no Redis I/O.
+    """Same transaction as the validated attempt transition; no Redis I/O.
 
     Capture the measured execution total at budget-counter precision, rounding up
     by less than one counter unit. The full-precision receipt stays in the usage

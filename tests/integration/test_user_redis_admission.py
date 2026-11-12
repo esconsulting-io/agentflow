@@ -25,7 +25,7 @@ async def test_user_baseline_rounds_legacy_receipts_without_changing_ledger(monk
         amount = Decimal("0.1234567891234567890123456789")
         event = await historical_event(sessions, fence, str(amount), user_id="qa")
         assert await reconcile_users(
-            sessions, authority, tenant_id="es268-disposable", shard=fence.shard, period_start=fence.period_start
+            sessions, authority, tenant_id="budget-disposable", shard=fence.shard, period_start=fence.period_start
         )
         counter = UserCounter(fence.shard, fence.period_start, "qa")
         assert (await UserRedisCounter(authority.redis).read(counter))[1:] == (Decimal("0.12345679"), 0)

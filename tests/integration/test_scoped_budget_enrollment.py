@@ -47,7 +47,7 @@ async def test_historical_scope_converges_without_operator_repair(monkeypatch, k
         monkeypatch.setattr(worker, "_reconcile_user_counters", AsyncMock(return_value=True))
         token = worker._authority.set(authority)
         try:
-            await worker.handle_funder_hourly_reconciliation("es268-disposable", {})
+            await worker.handle_funder_hourly_reconciliation("budget-disposable", {})
         finally:
             worker._authority.reset(token)
         current = await load_runtime_fence(sessions, context=context, instant=instant)
@@ -201,7 +201,7 @@ async def test_worker_claim_has_fixed_batch_and_no_scope_directory_scan(monkeypa
             await session.execute(
                 sa.text("""INSERT INTO funder_enrollment_requests
                     (tenant_name,subject_key,period_start,environment,context)
-                    SELECT 'es268-disposable',lpad(to_hex(i),64,'0'),:period,'test',CAST(:context AS jsonb)
+                    SELECT 'budget-disposable',lpad(to_hex(i),64,'0'),:period,'test',CAST(:context AS jsonb)
                     FROM generate_series(1,:count) i"""),
                 {"period": original.period_start, "count": count, "context": context.model_dump_json(by_alias=True)},
             )
@@ -347,7 +347,7 @@ async def test_normal_worker_provisions_only_registered_missing_scoped_policies(
         monkeypatch.setattr(worker, "_reconcile_user_counters", AsyncMock(return_value=True))
         token = worker._authority.set(authority)
         try:
-            result = await worker.handle_funder_hourly_reconciliation("es268-disposable", {})
+            result = await worker.handle_funder_hourly_reconciliation("budget-disposable", {})
         finally:
             worker._authority.reset(token)
         assert result["scoped_enrollment"] == {"initialized" if registered else "blocked": 1}

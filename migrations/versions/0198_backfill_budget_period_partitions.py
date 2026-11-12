@@ -39,7 +39,7 @@ def upgrade() -> None:
 
     Leaving the DDL in place would run ``CREATE TABLE ... PARTITION OF`` and
     ``CREATE INDEX`` against six partitioned parents, each taking ACCESS
-    EXCLUSIVE while live writers hold them. On dev-next that took 171 seconds
+    EXCLUSIVE while live writers hold them. On a staging database that took 171 seconds
     for one tenant -- against 14 seconds for the entire preceding six-migration
     chain -- and contributed to the database exhausting memory and restarting
     mid-deployment.

@@ -1,4 +1,4 @@
-"""Real PostgreSQL reconciliation of interrupted maintenance claims (ES-293).
+"""Real PostgreSQL reconciliation of interrupted maintenance claims.
 
 These cover the parts that only a real database can prove: the token/digest
 fences that make a release safe against a still-running owner, retained
@@ -89,8 +89,8 @@ async def _row(db, identity, operation="memory"):
 def _usage_payload(*, tenant: str, call_id: str | None, conversation_id: str | None, charged: bool) -> dict:
     """Build the retained usage event exactly as the billing layer encodes it.
 
-    Using the production payload type is deliberate: the whole ES-293
-    correlation rests on ES-291's claim token travelling as this event's
+    Using the production payload type is deliberate: the whole reconciliation
+    correlation rests on the maintenance claim token travelling as this event's
     ``call_id``, so this fails if that field is ever dropped or renamed.
     """
     charge = _measured_charge() if charged else None

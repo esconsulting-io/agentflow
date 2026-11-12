@@ -22,7 +22,7 @@ from tests.integration.test_funder_recovery import recovery_stack
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
-_TENANT = "es268-disposable"
+_TENANT = "budget-disposable"
 _MODEL = "openai/gpt-5.4-mini"
 _OWNER = PrincipalRef(
     provider="auth0",

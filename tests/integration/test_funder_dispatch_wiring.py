@@ -147,7 +147,7 @@ async def test_chat_service_checks_real_admission_before_provider_sdk(
                         },
                     }
                 ],
-                tenant_id="es268-disposable",
+                tenant_id="budget-disposable",
                 context=LLMUsageContext(budget_context=context),
                 response_metadata={"previous_response_id": "resp_previous"} if continuation else None,
             )
@@ -264,8 +264,8 @@ async def test_budget_enforced_anthropic_prewarm_is_admitted_to_the_provider(mon
         agent = _FakeAgent(model)
         agent.llm_service = llm.LiteLLMService()
         _patch_prewarm_dependencies(monkeypatch, agent)
-        set_tenant_context("es268-disposable")
-        user = SimpleNamespace(tenant_name="es268-disposable", user_id="qa", runtime_budget_context=context)
+        set_tenant_context("budget-disposable")
+        user = SimpleNamespace(tenant_name="budget-disposable", user_id="qa", runtime_budget_context=context)
 
         assert await prewarm_agent_cache(id="agent-db-id", current_user=user, credentials=None) == {
             "status": "scheduled",
@@ -317,7 +317,7 @@ async def test_failed_input_estimate_never_creates_attempt_or_hold(monkeypatch, 
             ),
         ):
             await llm.arm_provider_dispatch_accounting(
-                tenant_id="es268-disposable",
+                tenant_id="budget-disposable",
                 model="openai/gpt-5.4-mini",
                 usage_event_key=uuid.uuid4().hex,
                 price_snapshot=_price_snapshot(),
@@ -347,7 +347,7 @@ async def test_dispatch_gate_denies_then_allows_after_cap_increase_without_reset
 
         async def dispatch():
             return await llm.arm_provider_dispatch_accounting(
-                tenant_id="es268-disposable",
+                tenant_id="budget-disposable",
                 model="openai/gpt-5.4-mini",
                 usage_event_key=uuid.uuid4().hex,
                 price_snapshot=_price_snapshot(),
@@ -387,7 +387,7 @@ async def test_enabled_dispatch_does_not_fall_back_when_runtime_authority_is_mis
         monkeypatch.setattr(funder_runtime, "_authority", None)
         with pytest.raises(llm.BudgetEnforcementUnavailable):
             await llm.arm_provider_dispatch_accounting(
-                tenant_id="es268-disposable",
+                tenant_id="budget-disposable",
                 model="openai/gpt-5.4-mini",
                 usage_event_key=uuid.uuid4().hex,
                 price_snapshot=_price_snapshot(),
@@ -433,7 +433,7 @@ async def test_concurrent_pooled_chats_share_one_cap_without_blocking_independen
             async def dispatch(context):
                 try:
                     attempt = await llm.arm_provider_dispatch_accounting(
-                        tenant_id="es268-disposable",
+                        tenant_id="budget-disposable",
                         model="openai/gpt-5.4-mini",
                         usage_event_key=uuid.uuid4().hex,
                         price_snapshot=_price_snapshot(),

@@ -18,7 +18,7 @@ async def seed_settled_history(connection, count):
         INSERT INTO provider_attempt_evidence
             (attempt_id,tenant_name,usage_event_key,created_at,phase,provider,model_name,
              budget_period_start,evidence,evidence_digest)
-        SELECT md5(n::text)::uuid,'es268-disposable','scale-'||n,now(),'settled','openai','test',
+        SELECT md5(n::text)::uuid,'budget-disposable','scale-'||n,now(),'settled','openai','test',
             date_trunc('month',now())::date,
             '{"dispatch_evidence":{"funding":{"user_id":"qa","principal_type":"human"}}}',repeat('a',64)
         FROM generate_series(1,:count) n
@@ -72,7 +72,7 @@ async def test_mixed_cutoff_versions_converge_without_reopening_cohort(monkeypat
                 INSERT INTO provider_attempt_evidence
                     (attempt_id,tenant_name,usage_event_key,created_at,phase,provider,model_name,
                      budget_period_start,evidence,evidence_digest)
-                VALUES (gen_random_uuid(),'es268-disposable','unresolved',now(),'unknown','openai','test',
+                VALUES (gen_random_uuid(),'budget-disposable','unresolved',now(),'unknown','openai','test',
                         date_trunc('month',now())::date,'{}',repeat('a',64))
             """)
             )
@@ -190,7 +190,7 @@ async def test_cutoff_and_runtime_avoid_repeated_full_ledger_scans(monkeypatch):
 
             snapshot = await legacy_snapshot_in_session(
                 CheckedSession(),
-                tenant="es268-disposable",
+                tenant="budget-disposable",
                 subject="tenant:test",
                 period=datetime.now(timezone.utc).date().replace(day=1),
                 include_unscoped=True,
@@ -254,7 +254,7 @@ async def test_user_admission_scales_with_settled_history(monkeypatch):
                     return await session.execute(statement, params)
 
             funding = AttemptFundingEvidence(
-                tenant_id="es268-disposable",
+                tenant_id="budget-disposable",
                 captured_at=datetime.now(timezone.utc),
                 context=context,
                 user_id="qa",

@@ -29,7 +29,7 @@ def _snapshot(status: str = "in_progress") -> GoalSnapshot:
         goal=GoalRunData(
             id="goal_1",
             conversation_id="conv_1",
-            objective="Get Justin to accept the meeting",
+            objective="Get Alex to accept the meeting",
             status=status,
             version=4,
             created_at=_now(),
@@ -50,7 +50,7 @@ def _continuation(**overrides: Any) -> GoalContinuationData:
         "conversation_id": "conv_1",
         "goal_version": 4,
         "status": "active",
-        "summary": "Waiting for Justin to accept the meeting",
+        "summary": "Waiting for Alex to accept the meeting",
         "workflow_id": "journey_1",
         "workflow_run_id": "inst_1",
         "expected_event": {},
@@ -63,7 +63,7 @@ def _continuation(**overrides: Any) -> GoalContinuationData:
     return GoalContinuationData(**data)
 
 
-def _result(summary: str = "Waiting for Justin to accept the meeting") -> GoalWorkflowPrimitiveResult:
+def _result(summary: str = "Waiting for Alex to accept the meeting") -> GoalWorkflowPrimitiveResult:
     return GoalWorkflowPrimitiveResult(
         continuation=_continuation(summary=summary),
         snapshot=_waiting_snapshot(),
@@ -447,7 +447,7 @@ async def test_wait_until_event_maps_semantic_fields(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(primitives, "request_goal_workflow_primitive", request_primitive)
 
     await wait_until(
-        purpose="Waiting for Justin to accept the meeting",
+        purpose="Waiting for Alex to accept the meeting",
         wait_type="event",
         event_id="calendar.event_updated",
         event_filter={
@@ -538,7 +538,7 @@ async def test_wait_until_rejects_duplicate_active_wait(monkeypatch: pytest.Monk
 
     with pytest.raises(ToolError, match="already owns this wait"):
         await wait_until(
-            purpose="Waiting for Justin to accept the meeting",
+            purpose="Waiting for Alex to accept the meeting",
             wait_type="event",
             event_id="calendar.event_updated",
             event_filter={"filters": [{"field": "objectId", "operator": "equals", "value": "meeting_1"}]},

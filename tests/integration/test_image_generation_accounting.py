@@ -69,7 +69,7 @@ async def test_image_spend_is_admitted_and_settled_with_real_financial_evidence(
             model="openai/gpt-image-1.5",
             options=images.ImageGenerationOptions(),
             prompt="a raccoon",
-            tenant_id="es268-disposable",
+            tenant_id="budget-disposable",
             principal_user_id="test-user",
             usage_context=LLMUsageContext(agent_name="ExampleAgent", budget_context=context),
             usage_event_key=key,

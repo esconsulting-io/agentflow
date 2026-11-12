@@ -36,13 +36,12 @@ This restores Memory and Wiki for conversations that existed before the
 migration without paying for their back-transcript. It is not a claim that
 history was handled: pre-epoch parts remain intact and unprocessed.
 
-Apply the migrations before running this code. Keep both ES-290 maintenance
+Apply the migrations before running this code. Keep both sleep-time maintenance
 switches disabled during an approved rollout, then resume a small cohort with
 historical recovery still disabled. Do not enable all old conversations to make
-a rollout appear complete. ES-291 kept the recovery handler deliberately inert
-because it had no durable notion of pending work; this change supplies that
-queue, so setting the recovery flag now dispatches real, paid work. Enable it
-only after a cohort has been observed, and lower its per-tick `scan_limit` first.
+a rollout appear complete. The recovery handler dispatches from the durable
+pending-work queue, so setting the recovery flag dispatches real, paid work. Enable
+it only after a cohort has been observed, and lower its per-tick `scan_limit` first.
 
 For a separately approved single-conversation review of back-transcript — the
 deliberate opt-in that boundary enrollment declines to make — use bound
@@ -144,7 +143,7 @@ The `sleep_time_maintenance_reconciliation` scheduled job resolves that residue
 where durable evidence settles it, and only there. It makes no provider call,
 holds no connection across other work, and consults no clock. It is enabled per
 process by `AGENTFLOW_SLEEP_TIME_RECONCILIATION_ENABLED` (exactly `true`/`false`,
-defaulting to `false`), independently of the two ES-290 spend switches because
+defaulting to `false`), independently of the two sleep-time spend switches because
 it cannot itself spend.
 
 Reconciliation is deliberately stricter than the in-process release. That
@@ -189,7 +188,7 @@ claim rather than as a silent double charge.
 
 Provider correlation remains diagnostic evidence for unresolved/stuck claims.
 The correlation is `provider_attempt_transitions.payload->>'call_id'`, which is
-the retained usage event ES-291 stamps with the claim token. It exists only for
+the retained usage event stamped with the claim token. It exists only for
 terminal (`settled`/`rejected`) attempts. `dispatch_evidence` never captures a
 `call_id`, and the stale-dispatch reaper settles an abandoned attempt with
 `call_id = NULL`, so an attempt whose owning process died mid-dispatch stays
@@ -214,10 +213,10 @@ content is never penalised. Cancellation (`cancelled_before_dispatch`,
 `claim_acquisition_interrupted`) is treated the same way: a graceful drain
 cancels in-flight maintenance on every rollout, and charging that to the failure
 budget would suspend healthy conversations after eight uneventful deploys. Every
-other outcome — including one a later change introduces — increments the streak
+other outcome — including any new outcome — increments the streak
 and defers the next claim by `min(300s * 2^streak, 6h)`. After
 `MAX_NO_PROGRESS_STREAK` consecutive failures the operation stops being admitted
-entirely until an operator clears `failure_streak`. This generalises ES-290's
+entirely until an operator clears `failure_streak`. This generalises the
 single deterministic pricing circuit: any recurring failure backs off instead of
 paying on every event. Applying it to abandonment matters most: a deterministic
 preparation failure releases its own claim cleanly and would otherwise re-claim
@@ -246,17 +245,12 @@ not a clock, and it authorizes no takeover.
 ## Pending-work scheduling
 
 The `sleep_time_memory_recovery` job is a safety net for activity whose
-event-driven task was interrupted. ES-291 made it inert: ordering by conversation
-age, it could not tell a conversation with pending work from one that was
-complete or never enrolled, so the only safe setting was off. This is the durable
-queue it was held for.
-
-It now selects work from `conversation_maintenance_progress`, not by conversation
-age: a conversation is scheduled only when it holds an enrolled row whose
+event-driven task was interrupted. It selects work from
+`conversation_maintenance_progress`, not by conversation age: a conversation is scheduled only when it holds an enrolled row whose
 `claim_token` is NULL and a live, top-level persisted conversation part exists
 beyond `completed_seq`. An un-enrolled or already-complete conversation therefore
-cannot consume a scan slot. A claimed row is skipped and never stolen; ES-293
-owns those.
+cannot consume a scan slot. A claimed row is skipped and never stolen; claim
+reconciliation owns those.
 
 That predicate lives once, as `_CLAIMABLE_WORK` in
 `framework/memory/maintenance_progress.py`, and is composed into all three places

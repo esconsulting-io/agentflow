@@ -38,7 +38,7 @@ async def isolated_attempts(monkeypatch, *, link=True, pool_size=3, legacy_cutof
     )
     if sa.engine.make_url(url).host not in {"localhost", "127.0.0.1", "postgres", "postgresql"}:
         raise RuntimeError("Attempt tests require local disposable PostgreSQL")
-    schema = "es268_" + uuid.uuid4().hex
+    schema = "budget_" + uuid.uuid4().hex
     engine = create_async_engine(
         url, pool_size=pool_size, max_overflow=0, connect_args={"server_settings": {"search_path": schema}}
     )
@@ -151,7 +151,7 @@ async def isolated_attempts(monkeypatch, *, link=True, pool_size=3, legacy_cutof
     original_get_or_create = connection._tenant_database_registry.get_or_create
 
     async def database(tenant_name):
-        if tenant_name != "es268-disposable":
+        if tenant_name != "budget-disposable":
             return await original_get_or_create(tenant_name)
         return tenant_database
 
@@ -160,7 +160,7 @@ async def isolated_attempts(monkeypatch, *, link=True, pool_size=3, legacy_cutof
     monkeypatch.setattr(connection._tenant_database_registry, "get_or_create", database)
     monkeypatch.setattr(llm, "schedule_outbox_apply", lambda *_args: None)
     try:
-        async with connection.tenant_context("es268-disposable"):
+        async with connection.tenant_context("budget-disposable"):
             yield sessions, engine
     finally:
         async with engine.begin() as conn:
@@ -184,14 +184,14 @@ async def arm(context, *, ceiling=None):
     # This fixture exercises retained evidence/recovery below admission. Live
     # dispatch admission is covered separately by test_funder_dispatch_wiring.
     funding = AttemptFundingEvidence(
-        tenant_id="es268-disposable",
+        tenant_id="budget-disposable",
         captured_at=llm.datetime.now(timezone.utc),
         context=context,
         user_id=None,
         principal_type="system",
     )
     return await llm.arm_provider_dispatch_attempt(
-        tenant_id="es268-disposable",
+        tenant_id="budget-disposable",
         usage_event_key=uuid.uuid4().hex,
         dispatchable=True,
         dispatch_evidence={
@@ -444,14 +444,14 @@ async def test_bedrock_stream_settles_scoped_usage_exactly_once(monkeypatch, ind
         context = LLMUsageContext(budget_context=scope("a", independent=independent))
         event_key = uuid.uuid4().hex
         funding = AttemptFundingEvidence(
-            tenant_id="es268-disposable",
+            tenant_id="budget-disposable",
             captured_at=now,
             context=context.budget_context,
             user_id=None,
             principal_type="system",
         )
         attempt = await dispatch.arm_provider_dispatch_attempt(
-            tenant_id="es268-disposable",
+            tenant_id="budget-disposable",
             usage_event_key=event_key,
             dispatchable=True,
             dispatch_evidence={
@@ -477,7 +477,7 @@ async def test_bedrock_stream_settles_scoped_usage_exactly_once(monkeypatch, ind
             model=model,
             context=context,
             stream=True,
-            tenant_id="es268-disposable",
+            tenant_id="budget-disposable",
             usage_event_key=event_key,
             provider_dispatch_attempt=attempt,
             charge_plan=plan,

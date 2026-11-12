@@ -42,7 +42,7 @@ async def seed_conflict(sessions):
         {
             "usage_event_key": key,
             "created_at": datetime.now(timezone.utc).isoformat(),
-            "tenant_name": "es268-disposable",
+            "tenant_name": "budget-disposable",
             "principal_type": "system",
             "provider": "openai",
             "model_name": "openai/gpt-5.4-mini",
@@ -138,12 +138,12 @@ async def test_parked_estimate_no_longer_blocks_enrollment_and_saved_outcome_is_
         assert await reconcile_users(
             sessions,
             authority,
-            tenant_id="es268-disposable",
+            tenant_id="budget-disposable",
             shard=fence.shard,
             period_start=fence.period_start,
         )
         # A subsequent paid call uses the normal hold and exactly-once settlement.
-        attempt = await prepared(tenant_budget_context("es268-disposable"))
+        attempt = await prepared(tenant_budget_context("budget-disposable"))
         await admit_prepared_attempt(sessions, authority, attempt, fence)
         assert (await authority.read(fence)).reserved_usd == 1
         await record(attempt)

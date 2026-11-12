@@ -3965,7 +3965,7 @@ async def arm_provider_dispatch_accounting(
             conservative=False,
         )
     if price_snapshot is None and charge_plan is not None and charge_plan.rate_card is not None:
-        # Preserve the selected ES-258 prices before dispatch, not a later
+        # Preserve the selected rate-card prices before dispatch, not a later
         # control-DB lookup.
         price_snapshot = snapshot_provider_rate_card(
             rate_card=charge_plan.rate_card,

@@ -1,7 +1,6 @@
 # Context ledger decisions
 
-This document records the outcomes of the context-management audit against
-AgentFlow `36017ed7a`. It separates verified fixes from experiments that still
+This document records the outcomes of a context-management audit. It separates verified fixes from experiments that still
 need production evidence. It is not a rollout plan and does not authorize a
 deployment.
 
@@ -11,7 +10,7 @@ deployment.
 |---|---|
 | A1 | Measured. A seven-turn attributed run on 2026-08-23 against `890554a0d`, model `anthropic/claude-haiku-4-5-20251001`, driven through `LiteLLMService.create_chat_completion` (script `scripts/experiments/a1_history_cache_attribution.py`; the raw capture is not checked in -- re-run the script to reproduce it, the numbers below are the record). Two arms of 14 requests each, differing only in whether the trailing runtime-context system message is rebuilt per request. With the per-request datetime (production behaviour) `cache_read_input_tokens` was 10,325 on all 14 requests — exactly the tools plus static `system[0]` prefix — while `cache_creation_input_tokens` rose from 473 to 1,422 as history accumulated. With the trailing message byte-frozen, reads grew 10,325 → 10,798 → 10,982 → 11,130 → 11,290 → 11,461 → 11,597 on the post-tool-result request, and 10,325 for four turns then 11,242 → 11,409 → 11,570 on the turn-opening request, which is where the prior-turn anchor becomes eligible after four completed user turns. Per-block attribution puts the first divergence between consecutive requests at `system[1]` — the hoisted `<request_context><datetime/></request_context>` block — on 11 of 13 consecutive pairs in the per-request arm; the remaining 2 pairs fell inside the same wall-clock second, diverged in the message tail instead, and still read nothing beyond the static prefix. All 13 divergences in the frozen arm were in the message tail. The trailing runtime datetime therefore defeats cross-turn history-cache reads while leaving the tools and static-system breakpoints intact. |
 | A2 | Unevidenced observation: repeated OpenRouter calls reportedly changed routes for DeepSeek and Qwen with no cache read, retained a Modal route for Kimi with a 15,680-token cache read, and retained an AWS route for Claude with no cache read. No supporting artifact is checked in; routing and cache usage must be measured together before relying on this conclusion. |
-| A3 | Source-audited limitation, without a checked-in telemetry capture: existing `dev-next` telemetry exposes cache reads by model, but not transport, reasoning-field bytes, compaction decisions, evicted-then-refetched results, or tools assigned versus called. It cannot currently supply C1's rollback signal. |
+| A3 | Source-audited limitation, without a checked-in telemetry capture: existing staging telemetry exposes cache reads by model, but not transport, reasoning-field bytes, compaction decisions, evicted-then-refetched results, or tools assigned versus called. It cannot currently supply C1's rollback signal. |
 | A4 | First-party and route-published pricing was reconciled into the model catalog. Unpublished cache operations remain `None` internally and fail closed if usage reports them. The model-options API exposes only published numeric rates. |
 
 ## Design decisions

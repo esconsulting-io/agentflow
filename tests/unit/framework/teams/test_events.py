@@ -5,13 +5,13 @@ from framework.teams.events import normalize_teams_channel_message
 
 def test_channel_reply_uses_opening_thread_identity_without_requiring_another_mention():
     tenant_id = UUID("c4f614d5-ffde-4db9-b695-52fd37bc5305")
-    bot_id = "28:dev-next-bot"
-    channel_id = "19:dev-next-channel@thread.tacv2"
+    bot_id = "28:staging-bot"
+    channel_id = "19:staging-channel@thread.tacv2"
     activity = {
         "type": "message",
         "channelId": "msteams",
         "id": "100",
-        "from": {"id": "29:justin", "aadObjectId": "f4b614d5-ffde-4db9-b695-52fd37bc5305"},
+        "from": {"id": "29:alex", "aadObjectId": "f4b614d5-ffde-4db9-b695-52fd37bc5305"},
         "recipient": {"id": bot_id},
         "channelData": {"tenant": {"id": str(tenant_id)}, "team": {"id": "team"}, "channel": {"id": channel_id}},
         "conversation": {"id": f"{channel_id};messageid=100"},

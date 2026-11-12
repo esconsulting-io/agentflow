@@ -424,7 +424,7 @@ async def _cancel_conversation_run(
     async def terminal_response(
         terminal_run: ConversationRunData, *, conflict_detail: str
     ) -> dict[str, Any] | JSONResponse:
-        # The root's in-process children and approvals settle with the root (#1110); its
+        # The root's in-process children and approvals settle with the root; its
         # background subtree settles through a durable Stop job.
         children_settled = (
             await _safe_mark_children_cancelled(

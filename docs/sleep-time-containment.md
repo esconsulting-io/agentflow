@@ -1,19 +1,14 @@
 # Sleep-time maintenance containment
 
 Sleep-time memory extraction and Wiki curation can amplify a missing embedding
-price into repeated paid work. ES-290 adds admission controls and validates the
-memory embedding model's effective, scope-bound rate card before either
-maintainer runs. ES-292 adds pending-work scheduling, while ES-293 adds the
-evidence-based claim reconciliation and generic no-progress retry bounds
-described in [durable progress](maintenance-progress.md).
-
-The stacked ES-291 change adds [durable progress](maintenance-progress.md) and
-leaves recovery inert for want of a bounded pending-work queue. The stacked
-ES-292 change supplies that queue: the recovery scan selects only conversations
-that durably have pending, unclaimed work, and a pre-epoch conversation enrolls
-at the epoch boundary on its next activity.
-With that change installed, restarting a process clears the pricing circuit but
-does not clear an interrupted durable claim; follow its reconciliation procedure.
+price into repeated paid work. Admission controls validate the memory embedding
+model's effective, scope-bound rate card before either maintainer runs. Pending-work
+scheduling, evidence-based claim reconciliation and generic no-progress retry
+bounds are described in [durable progress](maintenance-progress.md): the recovery
+scan selects only conversations that durably have pending, unclaimed work, and a
+pre-epoch conversation enrolls at the epoch boundary on its next activity.
+Restarting a process clears the pricing circuit but does not clear an interrupted
+durable claim; follow the reconciliation procedure there.
 
 ## Pause and drain
 
@@ -33,7 +28,7 @@ controls do not cancel an already dispatched provider request or disable its
 usage settlement. Do not force-kill workers to implement a pause.
 
 The first switch prevents event admission and debounced work. The second
-independently disables the recovery scan, which ES-292 makes live: with it set to
+independently disables the recovery scan: with it set to
 `true`, a tick requeues conversations whose durable progress is genuinely behind,
 which is real paid work. Admission is also checked between
 memory and Wiki work. Pausing does not delete conversation
@@ -42,7 +37,7 @@ Pending work is retained as conversation data, not a new durable job queue.
 The existing checkpoint cache can expire during a pause; retaining conversation
 data does not guarantee exactly-once replay.
 
-Check dev, prod, dev-next, and prod-next independently. Record each environment's
+Check each deployment environment independently. Record each environment's
 extension/core revision, API/worker roles, rollout status, and effective settings;
 an updated core checkout alone is not proof that a deployed extension includes
 these controls. After draining, confirm no new sleep-time memory or Wiki provider
@@ -104,14 +99,13 @@ new work is attributed to MainAgent or the reviewed agent.
    and the scan will return to the remainder on later ticks.
 
 Do not clear Redis checkpoints, broadly reactivate old conversations, or treat
-the reserved recovery flag as a repair mechanism. This change contains missing
-pricing and permits an operational pause. Generic failure retry is now bounded
-per conversation operation by the ES-293 no-progress streak and backoff, but
-neither change enforces the workload budgets planned in ES-294.
+the reserved recovery flag as a repair mechanism. These controls contain missing
+pricing and permits an operational pause. Generic failure retry is bounded per
+conversation operation by the no-progress streak and backoff; there is no
+per-workload maintenance budget.
 
-The reverted maintenance-budget rollout reached AgentFlow dev before rollback.
-Its immutable `0223_maintenance_workload_budget` revision remains in Alembic
-history, while `0228_drop_maintenance_workload_budget` removes its unused
-tenant-config column, constraint, and partial usage index. `Maintenance` remains
-a reserved attribution name so historical usage rows cannot be absorbed by a
-new tenant agent.
+`0228_drop_maintenance_workload_budget` removes the unused maintenance-budget
+tenant-config column, constraint, and partial usage index that
+`0223_maintenance_workload_budget` added. `Maintenance` remains a reserved
+attribution name so historical usage rows cannot be absorbed by a new tenant
+agent.

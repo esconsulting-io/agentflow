@@ -987,7 +987,7 @@ async def test_fetch_artifact_summaries_prefers_email_body_over_complete_cc_note
 
 @pytest.mark.asyncio
 async def test_fetch_artifact_summaries_falls_back_to_stream_events() -> None:
-    body = "Hi Rebecca,\n\nThanks for flagging this SSO issue.\n\nBest,\nJustin"
+    body = "Hi Rebecca,\n\nThanks for flagging this SSO issue.\n\nBest,\nAlex"
     events = [
         {
             "content": {

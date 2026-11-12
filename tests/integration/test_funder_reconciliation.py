@@ -19,7 +19,7 @@ async def test_reconciliation_repairs_lost_state_and_keeps_unknown_exposure(monk
     async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
         await record(await enroll(sessions, authority, fence, context))
         await enroll(sessions, authority, fence, context)
-        assert await deliver_funder_events(sessions, authority, tenant_id="es268-disposable") == 1
+        assert await deliver_funder_events(sessions, authority, tenant_id="budget-disposable") == 1
         await expire_operator_lease(sessions)
         await authority.redis.delete(fence.state_key)
         assert await reconcile_funder(sessions, authority, fence) == "checkpointed"
@@ -40,7 +40,7 @@ async def test_pending_delivery_is_not_misclassified_as_drift(monkeypatch):
         await record(await enroll(sessions, authority, fence, context))
         assert await reconcile_funder(sessions, authority, fence) == "busy"
         assert (await authority.read(fence)).reserved_usd == 1
-        assert await deliver_funder_events(sessions, authority, tenant_id="es268-disposable") == 1
+        assert await deliver_funder_events(sessions, authority, tenant_id="budget-disposable") == 1
         assert await reconcile_funder(sessions, authority, fence) == "matched"
 
 
@@ -49,7 +49,7 @@ async def test_reconciliation_repairs_drift_without_repricing_or_changing_histor
 
     async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
         await record(await enroll(sessions, authority, fence, context))
-        await deliver_funder_events(sessions, authority, tenant_id="es268-disposable")
+        await deliver_funder_events(sessions, authority, tenant_id="budget-disposable")
         await expire_operator_lease(sessions)
         async with sessions() as session:
             before = (

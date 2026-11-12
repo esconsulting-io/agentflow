@@ -1,4 +1,4 @@
-"""Retire the removed AtScale demo artifact catalog entry.
+"""Retire the removed demo artifact catalog entry.
 
 Revision ID: 0187_retire_atscale_demo_artifact
 Revises: 0186_merge_guardrail_and_snapshot_heads
@@ -35,9 +35,9 @@ def upgrade() -> None:
     if not rows:
         return
     if len(rows) != 1 or rows[0]["id"] != _ARTIFACT_ID or rows[0]["name"] != _ARTIFACT_NAME:
-        raise RuntimeError("Cannot retire AtScale demo artifact: its deterministic ID or name is owned by another row")
+        raise RuntimeError("Cannot retire the demo artifact: its deterministic ID or name is owned by another row")
     if rows[0]["created_by_user_id"] is not None:
-        raise RuntimeError("Cannot retire AtScale demo artifact: the catalog row is user-owned")
+        raise RuntimeError("Cannot retire the demo artifact: the catalog row is user-owned")
 
     bind.execute(
         sa.text(

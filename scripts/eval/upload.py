@@ -49,7 +49,7 @@ from scripts.eval.utils import (
 
 load_dotenv(override=True)
 
-# Keep in lockstep with agentflow-evals/src/trace-validation.ts.
+# Keep in lockstep with the eval dashboard's trace-body validation.
 # Wire size is the gzipped (or identity) HTTP body; JSON size is post-decompress.
 MAX_TRACE_BODY_BYTES = 10 * 1024 * 1024
 MAX_TRACE_JSON_BYTES = 25 * 1024 * 1024

@@ -9,8 +9,8 @@ resolver precedence is:
     3. humanized agent name (camelCase split + " Agent" suffix)
 
 A JSONB map (not a single VARCHAR) lets one tenant rename multiple
-agents — e.g. "Records Agent" → "Customers Agent" and "AtScale Agent" →
-"BMW Insights" — without growing the schema each time. The column is
+agents — e.g. "Records Agent" → "Customers Agent" and "Research Agent" →
+"Contoso Insights" — without growing the schema each time. The column is
 ``NOT NULL DEFAULT '{}'::jsonb`` so reads never have to handle NULL and
 the resolver can fall through cleanly to the decorator label when a key
 is absent.

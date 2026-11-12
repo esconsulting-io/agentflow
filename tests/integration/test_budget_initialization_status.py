@@ -24,7 +24,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 async def inspect(sessions, authority=None, **kwargs):
     return await inspect_budget_initialization(
         sessions,
-        context=tenant_budget_context("es268-disposable"),
+        context=tenant_budget_context("budget-disposable"),
         environment="test",
         period_start=datetime.now(timezone.utc).date().replace(day=1),
         live_reader=authority.read if authority else None,
@@ -156,7 +156,7 @@ async def test_tenant_funder_accepts_product_context_for_unscoped_or_scoped_enro
     from framework.plugins.contracts import ScopeRef
 
     owner = ScopeRef(provider="fabrikam", scope_type="product", scope_id="qa-product")
-    subject = BudgetSubject(provider="fabrikam", subject_type="tenant", subject_id="es268-disposable")
+    subject = BudgetSubject(provider="fabrikam", subject_type="tenant", subject_id="budget-disposable")
     context = BudgetContext(provider="fabrikam", funder_subject=subject, override_path=(owner,))
     snapshot = snapshot_budget_contributions()
     try:
@@ -220,7 +220,7 @@ async def test_unavailable_database_is_not_absent_state():
         raise ConnectionError("database unavailable")
         yield  # pragma: no cover
 
-    async with tenant_context("es268-disposable"):
+    async with tenant_context("budget-disposable"):
         status = await inspect(unavailable)
     assert status.policy_state is None
     assert (status.authority_state, status.reason, status.ready) == ("unavailable", "database_unavailable", False)
@@ -313,6 +313,6 @@ async def test_permission_failure_is_not_missing_policy(monkeypatch):
         raise DBAPIError("SELECT", {}, Denied())
         yield  # pragma: no cover
 
-    async with tenant_context("es268-disposable"):
+    async with tenant_context("budget-disposable"):
         status = await inspect(denied)
     assert (status.policy_state, status.reason, status.ready) == (None, "permission_denied", False)

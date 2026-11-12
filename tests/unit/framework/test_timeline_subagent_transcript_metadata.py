@@ -1,6 +1,6 @@
 """Timeline forwarding of the parent↔sub-agent transcript metadata.
 
-The frontend (snc-spa PR #2143) renders the child↔parent conversation inside a
+The client renders the child↔parent conversation inside a
 sub-agent container by keying off ``metadata.message_kind``. TimelineBuilder
 must forward the persisted transcript keys for both the child→parent
 ``agent_text`` part and the parent→child injected ``user`` part. These parts are

@@ -1,4 +1,4 @@
-"""HTTP contract of the chat failed-turn retry (``retry_failed_turn``, ES-443)."""
+"""HTTP contract of the chat failed-turn retry (``retry_failed_turn``)."""
 
 from __future__ import annotations
 

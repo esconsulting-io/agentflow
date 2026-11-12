@@ -49,7 +49,7 @@ def _snapshot(*, status: str = "waiting", version: int = 2) -> GoalSnapshot:
         goal=GoalRunData(
             id="goal_1",
             conversation_id="conv_1",
-            objective="Get Justin to accept the ES Consulting meeting",
+            objective="Get Alex to accept the Contoso meeting",
             status=status,
             version=version,
             created_by_user_id="user_goal_owner",
@@ -66,7 +66,7 @@ def _world_wake_record() -> GoalContinuationRequestRecord:
         idempotency_key="calendar_event_accepted_1",
         event_type="continuation_requested",
         actor_type="workflow",
-        summary="Justin accepted the calendar invitation.",
+        summary="Alex accepted the calendar invitation.",
         source_event_id="calendar_event_accepted_1",
         actor_id="workflow_run_calendar_acceptance",
         metadata={
@@ -78,14 +78,14 @@ def _world_wake_record() -> GoalContinuationRequestRecord:
             "event": {
                 "provider": "google_calendar",
                 "eventId": "evt_123",
-                "attendee": "justin@example.com",
+                "attendee": "alex@example.com",
                 "responseStatus": "accepted",
             },
             "wake": {
                 "reason": "event_fired",
                 "payload": {
                     "actor_id": "workflow_run_calendar_acceptance",
-                    "summary": "Justin accepted the calendar invitation.",
+                    "summary": "Alex accepted the calendar invitation.",
                     "source_event_id": "calendar_event_accepted_1",
                     "idempotency_key": "calendar_event_accepted_1",
                 },
@@ -155,7 +155,7 @@ async def test_external_world_event_returns_waiting_ack_then_worker_completes_go
     response = await goal_continuations.request_goal_continuation(
         GoalContinuationCallbackRequest(
             actor_id="workflow_run_calendar_acceptance",
-            summary="Justin accepted the calendar invitation.",
+            summary="Alex accepted the calendar invitation.",
             source_event_id="calendar_event_accepted_1",
             idempotency_key="calendar_event_accepted_1",
             metadata={key: value for key, value in (record.metadata or {}).items() if key != "wake"},
@@ -249,7 +249,7 @@ async def test_external_world_event_returns_waiting_ack_then_worker_completes_go
     assert follow_up_kwargs["conversation_id"] == "conv_1"
     assert follow_up_kwargs["seed_part_id"] == goal_wake_follow_up_part_id(record)
     assert follow_up_kwargs["run_kwargs"]["request_context"].goal_mode_active is True
-    assert "Justin accepted the calendar invitation." in follow_up_kwargs["prompt"]
+    assert "Alex accepted the calendar invitation." in follow_up_kwargs["prompt"]
     assert "google_calendar" in follow_up_kwargs["prompt"]
     assert "accepted" in follow_up_kwargs["prompt"]
     review_goal.assert_awaited_once_with(

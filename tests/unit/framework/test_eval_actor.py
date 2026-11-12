@@ -20,11 +20,11 @@ from tests.fixtures.principals import authenticated_principal_fixture, canonical
 
 def _machine_principal():
     return authenticated_principal_fixture(
-        user_id=canonical_test_user_id("syncly-api-client@clients", kind="service"),
+        user_id=canonical_test_user_id("contoso-api-client@clients", kind="service"),
         principal_type="machine",
         email="service-user",
-        tenant_name="syncly",
-        name="syncly-api",
+        tenant_name="contoso",
+        name="contoso-api",
     )
 
 
@@ -32,7 +32,7 @@ def _dev_principal():
     return authenticated_principal_fixture(
         user_id=canonical_test_user_id("dev|local-dev-user"),
         email="dev.user@example.com",
-        tenant_name="syncly",
+        tenant_name="contoso",
         name="Dev User",
     )
 

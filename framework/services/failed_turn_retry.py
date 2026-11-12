@@ -1,4 +1,4 @@
-"""Admit a deliberate retry of the caller's latest failed root chat turn (ES-443).
+"""Admit a deliberate retry of the caller's latest failed root chat turn.
 
 A retry keeps the turn's identity: the conversation, the client ``message_id``
 and the persisted user message are reused, and the failed run stays failed (a

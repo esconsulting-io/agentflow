@@ -26,8 +26,12 @@ concurrency:
 jobs:
   digest:
     name: Generate Daily PR Digest
-    uses: esconsulting-io/actions/.github/workflows/daily-pr-digest.yml@main
-    secrets: inherit
+    if: github.repository == 'esconsulting-io/agentflow'
+    uses: esconsulting-io/actions/.github/workflows/daily-pr-digest.yml@038a56c5276e4e7c01ef13ca17b099088ecdbfc9 # main
+    secrets:
+      SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+      SYNCLINATOR_PROVIDER_API_KEY: ${{ secrets.SYNCLINATOR_PROVIDER_API_KEY }}
+      SYNCLINATOR_CF_AIG_TOKEN: ${{ secrets.SYNCLINATOR_CF_AIG_TOKEN }}
     with:
       repo_display_name: esconsulting-io/agentflow
       base_ref: main

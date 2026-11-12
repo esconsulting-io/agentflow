@@ -62,7 +62,7 @@ def _continuation(**overrides: Any) -> GoalContinuationData:
         "conversation_id": "conv_1",
         "goal_version": 3,
         "status": "active",
-        "summary": "Waiting for Justin to accept the meeting",
+        "summary": "Waiting for Alex to accept the meeting",
         "workflow_id": None,
         "workflow_run_id": None,
         "expected_event": {"waitType": "event"},
@@ -101,7 +101,7 @@ def _event_wait_config() -> dict[str, Any]:
 def _continuation_create() -> GoalContinuationCreate:
     return GoalContinuationCreate(
         goal_id="goal_1",
-        summary="Waiting for Justin to accept the meeting",
+        summary="Waiting for Alex to accept the meeting",
         actor_type="agent",
         actor_id="call_1",
         idempotency_key="goal_runtime:wait_until:abc",
@@ -125,7 +125,7 @@ async def test_start_goal_external_wait_builds_provider_request(
             continuation_id="gcont_1",
             idempotency_key="goal_runtime:wait_until:abc",
             user_id="auth0|user_1",
-            summary="Waiting for Justin to accept the meeting",
+            summary="Waiting for Alex to accept the meeting",
             config=_event_wait_config(),
             metadata={
                 "conversationId": "conv_1",
@@ -181,7 +181,7 @@ async def test_request_goal_workflow_primitive_uses_current_goal_version_for_wai
     assert checkpoint.outcome == "wait"
     assert checkpoint.actor_type == "workflow"
     assert checkpoint.actor_id == "inst_1"
-    assert checkpoint.status_message == "Waiting for Justin to accept the meeting"
+    assert checkpoint.status_message == "Waiting for Alex to accept the meeting"
     assert checkpoint.expected_fire_at == expected_fire_at
     assert checkpoint.idempotency_key == "goal_primitive_wait:gcont_1"
     assert checkpoint.metadata == {
@@ -448,7 +448,7 @@ async def test_request_goal_workflow_primitive_requires_idempotency_key() -> Non
     with pytest.raises(ValidationError, match="idempotency_key"):
         GoalContinuationCreate(
             goal_id="goal_1",
-            summary="Waiting for Justin to accept the meeting",
+            summary="Waiting for Alex to accept the meeting",
             actor_type="agent",
             actor_id="call_1",
         )

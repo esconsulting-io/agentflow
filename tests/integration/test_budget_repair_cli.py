@@ -55,9 +55,9 @@ async def operator_stack(monkeypatch):
     )
     monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
     async with cutover_stack(monkeypatch) as (sessions, database, _, original, authority):
-        context = tenant_budget_context("es268-disposable")
+        context = tenant_budget_context("budget-disposable")
         fence = replace(original, subject_key=canonical_budget_subject_key(context))
-        target = InventoryTarget("es268-disposable", "test", fence.period_start)
+        target = InventoryTarget("budget-disposable", "test", fence.period_start)
         try:
             yield sessions, database, context, fence, authority, target
         finally:
@@ -296,7 +296,7 @@ async def test_cli_inventory_json_and_real_database_binding(monkeypatch, capsys)
     from framework.database import connection
 
     async with operator_stack(monkeypatch) as (sessions, engine, _, _, authority, original_target):
-        # The shared schema fixture normally binds es268-disposable while CI's
+        # The shared schema fixture normally binds budget-disposable while CI's
         # physical DB is contoso. Route this CLI test to the actual physical
         # tenant name and its owned schema; do not bypass the binding check.
         tenant = engine.url.database

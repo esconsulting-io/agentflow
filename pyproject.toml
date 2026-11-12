@@ -155,7 +155,6 @@ include = [
     "agents*",
     "app*",
     "artifacts*",
-    "clients*",
     "config*",
     "catalog_migrations*",
     "content_packs*",

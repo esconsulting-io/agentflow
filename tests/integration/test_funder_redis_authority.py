@@ -45,7 +45,7 @@ async def initialized_authority(url):
         cap_usd=Decimal("10"),
     )
     async with FunderRedisAuthority.connect(url, max_connections=8) as engine:
-        # Test-only fixture stands in for ES-270's privileged audited activation.
+        # Test-only fixture stands in for privileged audited activation.
         # The runtime engine deliberately has no initialize-on-missing operation.
         await engine.redis.hset(
             fence.state_key,

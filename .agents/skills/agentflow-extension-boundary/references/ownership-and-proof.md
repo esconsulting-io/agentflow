@@ -6,8 +6,8 @@ Use this reference for core-neutrality audits, paired extractions, and composed-
 
 | Owner | Owns | Does not prove ownership |
 |---|---|---|
-| Canonical core | Generic runtime primitives, public extension contracts, validation, tenancy/auth boundaries, migration runner, bootstrap, worker orchestration, readiness, and ES-supported integrations | Existing file location, historical accident, or use by one customer |
-| Customer extension | Customer policy and vocabulary; customer-specific agents, tools, content, adapters, credentials, routes, providers, jobs, model policy, and UI contracts | A provider name by itself; ES may support named integrations for all customers |
+| Canonical core | Generic runtime primitives, public extension contracts, validation, tenancy/auth boundaries, migration runner, bootstrap, worker orchestration, readiness, and Core-supported integrations | Existing file location, historical accident, or use by one customer |
+| Customer extension | Customer policy and vocabulary; customer-specific agents, tools, content, adapters, credentials, routes, providers, jobs, model policy, and UI contracts | A provider name by itself; Core may support named integrations for all deployments |
 | Delivery/infrastructure | Exact core pin, extension package layer, dependency resolution, image provenance, environment wiring, promotion, rollback, and optional pristine mirror | A green core or extension test suite |
 | Historical state | Immutable migrations, stable public identifiers, durable rows, and data needed for compatibility | Current runtime registration or active ownership |
 

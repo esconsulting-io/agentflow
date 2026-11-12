@@ -48,12 +48,12 @@ async def prepared(context, *, ceiling=Decimal("1"), conservative=True, dispatch
         ceiling_usd=ceiling,
     )
     return await arm_provider_dispatch_attempt(
-        tenant_id="es268-disposable",
+        tenant_id="budget-disposable",
         usage_event_key=uuid.uuid4().hex,
         dispatchable=dispatchable,
         dispatch_evidence={
             "funding": AttemptFundingEvidence(
-                tenant_id="es268-disposable",
+                tenant_id="budget-disposable",
                 captured_at=now,
                 context=context,
                 user_id=charged_id if charged_id is not None else "qa",
@@ -306,7 +306,7 @@ async def test_concurrent_calls_racing_for_a_runs_last_dollar_admit_exactly_one(
         assert (await users.read(UserCounter(fence.shard, fence.period_start, "qa")))[1:] == (0, 2)
         assert await _phases(sessions) == {"dispatchable": 2, "rejected": 1}
         # The denial's no-spend release reaches every counter once and changes none of them.
-        assert await deliver_funder_events(sessions, authority, tenant_id="es268-disposable") == 1
+        assert await deliver_funder_events(sessions, authority, tenant_id="budget-disposable") == 1
         assert (await runs.read(run))[1:] == (0, 2)
         assert (await authority.read(fence)).reserved_usd == 2
 
@@ -331,8 +331,8 @@ async def test_uncertain_run_hold_is_kept_until_the_actual_charge_replaces_it_ex
         attempt = await prepared(context, ceiling=Decimal("0.10"), run_budget=budget)
         assert await admit_prepared_attempt(sessions, authority, attempt, fence)
         monkeypatch.setattr(funder_delivery, "STALE_AGE_SECONDS", 0)
-        assert await funder_delivery.recover_funder_reservations(sessions, tenant_id="es268-disposable") == 1
-        assert await deliver_funder_events(sessions, authority, tenant_id="es268-disposable") == 0
+        assert await funder_delivery.recover_funder_reservations(sessions, tenant_id="budget-disposable") == 1
+        assert await deliver_funder_events(sessions, authority, tenant_id="budget-disposable") == 0
         assert (await runs.read(run))[1:] == (0, Decimal("0.10"))
         with pytest.raises(RunReservationDenied, match="run_capacity"):
             await admit_prepared_attempt(
@@ -341,8 +341,8 @@ async def test_uncertain_run_hold_is_kept_until_the_actual_charge_replaces_it_ex
 
         # The late receipt (0.25) exceeds the 0.10 estimate and is charged in full, once.
         await record(attempt)
-        assert await deliver_funder_events(sessions, authority, tenant_id="es268-disposable") == 2
-        assert await deliver_funder_events(sessions, authority, tenant_id="es268-disposable") == 0
+        assert await deliver_funder_events(sessions, authority, tenant_id="budget-disposable") == 2
+        assert await deliver_funder_events(sessions, authority, tenant_id="budget-disposable") == 0
         assert (await runs.read(run))[1:] == (Decimal("0.25"), 0)
 
         await authority.redis.delete(run.prefix + ":users")
@@ -350,7 +350,7 @@ async def test_uncertain_run_hold_is_kept_until_the_actual_charge_replaces_it_ex
         monkeypatch.setattr(worker, "get_async_session", sessions)
         token = worker._authority.set(authority)
         try:
-            assert await worker._reconcile_run_counters("es268-disposable", only_missing=True)
+            assert await worker._reconcile_run_counters("budget-disposable", only_missing=True)
         finally:
             worker._authority.reset(token)
         assert (await runs.read(run))[1:] == (Decimal("0.25"), 0)
@@ -392,7 +392,7 @@ async def test_run_and_monthly_caps_each_deny_when_tighter_with_distinct_errors(
         async def dispatch(run_budget: RunBudget):
             principal = authenticated_principal_fixture(
                 user_id=user_id,
-                tenant_name="es268-disposable",
+                tenant_name="budget-disposable",
                 runtime_budget_context=context,
                 runtime_run_budget=run_budget,
             )
@@ -400,7 +400,7 @@ async def test_run_and_monthly_caps_each_deny_when_tighter_with_distinct_errors(
             try:
                 # 1000 input tokens and 125000 output tokens reserve 0.25025 USD per call.
                 return await llm.arm_provider_dispatch_accounting(
-                    tenant_id="es268-disposable",
+                    tenant_id="budget-disposable",
                     model="openai/gpt-5.4-mini",
                     usage_event_key=uuid.uuid4().hex,
                     price_snapshot=_price_snapshot(),
@@ -433,7 +433,7 @@ async def test_run_and_monthly_caps_each_deny_when_tighter_with_distinct_errors(
         # The monthly denial came after the roomy run's reservation; its release is delivered below.
         assert (await runs.read(RunCounter(fence.shard, roomy_run.run_id)))[1:] == (0, Decimal("0.50050"))
         assert await _phases(sessions) == {"dispatchable": 2, "rejected": 2}
-        assert await deliver_funder_events(sessions, authority, tenant_id="es268-disposable") == 2
+        assert await deliver_funder_events(sessions, authority, tenant_id="budget-disposable") == 2
         assert (await runs.read(RunCounter(fence.shard, roomy_run.run_id)))[1:] == (0, Decimal("0.25025"))
         async with sessions() as session:
             assert await session.scalar(sa.text("SELECT count(*) FROM llm_usage_events")) == 0

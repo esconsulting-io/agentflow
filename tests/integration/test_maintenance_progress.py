@@ -440,7 +440,7 @@ async def test_pending_scan_selects_unclaimed_behind_conversations_and_leaves_cl
     # ``conversation`` itself enrolls on this claim and is released with work still pending.
     claim = await progress.claim_maintenance(identity, user, "memory")
     assert claim is not None
-    # A benign release stays immediately eligible; ES-293 intentionally backs
+    # A benign release stays immediately eligible; reconciliation intentionally backs
     # off unknown outcomes such as ``released``.
     assert await progress.finish_maintenance(claim, completed_seq=None, outcome="paused")
 
