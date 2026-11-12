@@ -1632,7 +1632,7 @@ async def test_auth_service_user_exchange_preserves_authenticated_actor_user_id(
 
 
 @pytest.mark.asyncio
-async def test_signed_user_exchange_actor_reaches_usage_and_legacy_budget_helper(monkeypatch, _reset_usage_context):
+async def test_signed_user_exchange_actor_reaches_usage_attribution(monkeypatch, _reset_usage_context):
     from framework.llm import litellm_service
     from framework.observability.usage_context import get_usage_principal_id
 
@@ -1660,23 +1660,7 @@ async def test_signed_user_exchange_actor_reaches_usage_and_legacy_budget_helper
         subject="auth0|owner-1",
         kind="human",
     )
-    cap_lookups: list[tuple[str, str]] = []
-    reservations: list[tuple[str, float, float]] = []
     usage_payloads: list[dict] = []
-
-    async def _tenant_cap(_tenant_id: str) -> float:
-        return 1000.0
-
-    async def _user_cap(tenant_id: str, user_id: str) -> float:
-        cap_lookups.append((tenant_id, user_id))
-        return 100.0
-
-    async def _recorded_spends(_tenant_id: str, _user_id: str | None) -> tuple[float, float]:
-        return 5.0, 2.0
-
-    async def _reserve(key: str, *, cap: float, recorded_spend: float, **_kwargs) -> tuple[bool, float, float]:
-        reservations.append((key, cap, recorded_spend))
-        return True, recorded_spend, 0.0
 
     async def _no_rate_limit(*_args, **_kwargs) -> None:
         return None
@@ -1687,10 +1671,6 @@ async def test_signed_user_exchange_actor_reaches_usage_and_legacy_budget_helper
         usage_payloads.append(payload)
         return True
 
-    monkeypatch.setattr(litellm_service, "_tenant_budget_cap", _tenant_cap)
-    monkeypatch.setattr(litellm_service, "_user_budget_cap", _user_cap)
-    monkeypatch.setattr(litellm_service, "_recorded_monthly_usage_spends", _recorded_spends)
-    monkeypatch.setattr(litellm_service, "_reserve_budget_amount", _reserve)
     monkeypatch.setattr(litellm_service, "_check_llm_rate_limit_for_user", _no_rate_limit)
     monkeypatch.setattr(litellm_service, "_enqueue_llm_usage_event_payload", _capture_usage)
 
@@ -1700,7 +1680,6 @@ async def test_signed_user_exchange_actor_reaches_usage_and_legacy_budget_helper
         SecurityScopes(scopes=["agentflow:conversations"]),
     )
     await litellm_service.check_and_reserve_tenant_capacity("tenant-good")
-    await litellm_service._reserve_tenant_and_user_budget("tenant-good", get_usage_principal_id())
     execution_charge = ExecutionCharge(
         source="provider_receipt",
         source_reference="auth0-attribution-test-receipt",
@@ -1744,14 +1723,6 @@ async def test_signed_user_exchange_actor_reaches_usage_and_legacy_budget_helper
     assert len(usage_payloads) == 1
     assert usage_payloads[0]["user_id"] == actor_identity.user_id
     assert usage_payloads[0]["principal_type"] == "human"
-    assert cap_lookups == [("tenant-good", actor_identity.user_id)]
-    assert any(
-        key.startswith(f"budget_reservation:user:tenant-good:{actor_identity.user_id}:")
-        and cap == 100.0
-        and recorded_spend == 2.0
-        for key, cap, recorded_spend in reservations
-    )
-    assert all("unsigned-header-attacker" not in key for key, _cap, _spend in reservations)
 
 
 @pytest.mark.asyncio

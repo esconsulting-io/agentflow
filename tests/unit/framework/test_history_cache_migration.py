@@ -1229,28 +1229,6 @@ async def test_cache_keys_are_tenant_scoped(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_cache_keys_are_not_timezone_scoped(monkeypatch):
-    monkeypatch.setattr(history_rebuilder, "get_tenant_id", lambda: "tenant-a")
-
-    parts = [_part(1, "user", "hello", started_at=datetime(2026, 4, 20, 14, 30, 0, tzinfo=timezone.utc))]
-
-    get_parts = AsyncMock(return_value=parts)
-    with patch(
-        "framework.services.conversation_service.ConversationService.get_conversation_parts",
-        new=get_parts,
-    ):
-        first = await history_rebuilder.rebuild("conv-1", user_timezone="America/New_York")
-        second = await history_rebuilder.rebuild("conv-1", user_timezone="Europe/London")
-
-    assert first == second
-    get_parts.assert_awaited_once()
-    assert get_parts.await_args.kwargs.get("min_seq") is None
-    cached = await history_rebuilder._history_cache.get("tenant-a:conv-1")
-    assert isinstance(cached, dict)
-    assert await history_rebuilder._history_cache.get("tenant-a:conv-1:tz:America/New_York") is None
-
-
-@pytest.mark.asyncio
 async def test_rebuild_decays_stale_user_turn_enrichment_payloads(monkeypatch):
     monkeypatch.setattr(history_rebuilder, "get_tenant_id", lambda: "tenant-a")
 
@@ -1306,7 +1284,7 @@ async def test_rebuild_decays_stale_user_turn_enrichment_payloads(monkeypatch):
         "framework.services.conversation_service.ConversationService.get_conversation_parts",
         new=AsyncMock(return_value=parts),
     ):
-        history = await history_rebuilder.rebuild("conv-1", user_timezone="America/New_York")
+        history = await history_rebuilder.rebuild("conv-1")
 
     user_messages = [message for message in history if message["role"] == MessageRole.USER]
     assert len(user_messages) == 20

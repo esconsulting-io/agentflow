@@ -75,7 +75,6 @@ from config.settings import (
     DEFAULT_LLM_ACCOUNTING_DB_CONCURRENCY,
     DEFAULT_LLM_CONCURRENCY_LIMIT,
     HISTORY_COMPACTION_THRESHOLD_PCT,
-    LLM_BUDGET_RESERVATION_USD,
     LLM_RATE_LIMIT_RPM_PER_TENANT,
     LLM_RATE_LIMIT_RPM_PER_USER,
     LLM_STREAM_FIRST_CHUNK_TIMEOUT,
@@ -1368,10 +1367,16 @@ def _redacted_provider_span(*args: Any, **kwargs: Any) -> Iterator[Any]:
 async def _close_async_resource(resource: Any) -> None:
     close = getattr(resource, "aclose", None) or getattr(resource, "close", None)
     if callable(close):
-        with contextlib.suppress(Exception):
+        try:
             maybe_awaitable = close()
             if inspect.isawaitable(maybe_awaitable):
                 await maybe_awaitable
+        except Exception as exc:  # noqa: BLE001 — closing a finished stream must not mask the caller's outcome
+            logger.warning(
+                f"Closing LLM stream resource failed: {exc}",
+                event="llm.stream.close_failed",
+                data={"resource_type": type(resource).__name__, "error_type": type(exc).__name__},
+            )
 
 
 class _PrefetchedAsyncStream:
@@ -1694,8 +1699,12 @@ def _emit_llm_histograms_async(
             if counters:
                 for name, value in counters.items():
                     client.increment(name, value, tags=tags)
-        except Exception:  # noqa: BLE001 — metrics failure must not bubble
-            pass
+        except Exception as exc:  # noqa: BLE001 — metrics failure must not bubble
+            logger.warning(
+                f"LLM metrics emission failed for model {model}: {exc}",
+                event="llm.metrics.emit_failed",
+                data={"model": model, "error_type": type(exc).__name__},
+            )
 
     coro = _emit()
     try:
@@ -2129,15 +2138,6 @@ def _llmobs_payloads_enabled() -> bool:
     return llmobs_active() or getattr(annotation_context, "__module__", "") != "framework.observability.llmobs"
 
 
-def _budget_key(tenant_id: str) -> str:
-    month = datetime.now(timezone.utc).strftime("%Y-%m")
-    return f"budget_reservation:{tenant_id}:{month}"
-
-
-def _user_budget_key(tenant_id: str, user_id: str) -> str:
-    return f"budget_reservation:user:{tenant_id}:{user_id}:{datetime.now(timezone.utc).strftime('%Y-%m')}"
-
-
 class BudgetEnforcementUnavailable(RuntimeError):
     """Raised when budget enforcement cannot run because Redis is not configured.
 
@@ -2213,95 +2213,6 @@ async def _recorded_monthly_usage_spends_in_current_tenant(
             month_start=month_start,
             user_id=user_id,
         )
-
-
-def _redis_amount_to_decimal(value: object) -> Decimal:
-    """Read one Redis-returned budget amount back as an exact Decimal.
-
-    Redis returns the script's numbers as byte strings of their decimal
-    rendering, so parsing the text keeps whatever precision Redis actually
-    holds instead of routing it through a second float conversion.
-    """
-    text = value.decode() if isinstance(value, bytes) else str(value)
-    return Decimal(text)
-
-
-async def _reserve_budget_amount(
-    key: str,
-    *,
-    cap: Decimal,
-    recorded_spend: Decimal,
-    reservation_id: str | None = None,
-) -> tuple[bool, Decimal, Decimal]:
-    """Atomically reserve one request, retrying ambiguous Redis responses by lease ID.
-
-    One server-side script does the whole read-decide-write, so a concurrent
-    reservation cannot interleave and no WATCH retry loop is needed. Redis
-    arithmetic is float64, so the reservation counter is float64: it is an
-    in-flight admission gate, not the ledger. Authoritative spend is re-read
-    from the database on every preflight (see ``recorded_and_pending_month_spend``),
-    so rounding here cannot accumulate. Money that gets persisted stays Decimal
-    end to end -- the conversion is confined to this Redis boundary.
-    """
-    reservation_id = reservation_id or uuid.uuid4().hex
-    r = _require_budget_redis()
-    last_exc: BaseException | None = None
-    for attempt in range(1, 4):
-        try:
-            result = await r.eval(
-                """
-                    local key = KEYS[1]
-                    local recorded = tonumber(ARGV[1])
-                    local cap = tonumber(ARGV[2])
-                    local desired = tonumber(ARGV[3])
-                    local ttl = tonumber(ARGV[4])
-                    local lease_key = KEYS[2]
-                    local existing = redis.call('GET', lease_key)
-                    if existing then
-                      if existing == 'released' then
-                        return {0, tostring(recorded + tonumber(redis.call('GET', key) or '0')), '0'}
-                      end
-                      return {1, tostring(recorded + tonumber(redis.call('GET', key) or '0')), existing}
-                    end
-                    local reservation_current = tonumber(redis.call('GET', key) or '0')
-                    local current = recorded + reservation_current
-                    if current >= cap then
-                      return {0, tostring(current), '0'}
-                    end
-                    local amount = desired
-                    local remaining = cap - current
-                    if amount > remaining then amount = remaining end
-                    if amount < 0 then amount = 0 end
-                    if amount > 0 then
-                      redis.call('SET', lease_key, amount, 'EX', ttl)
-                      reservation_current = redis.call('INCRBYFLOAT', key, amount)
-                      redis.call('EXPIRE', key, ttl)
-                      current = recorded + reservation_current
-                    end
-                    return {1, tostring(current), tostring(amount)}
-                    """,
-                2,
-                key,
-                f"{key}:lease:{reservation_id}",
-                float(max(recorded_spend, Decimal(0))),
-                float(cap),
-                LLM_BUDGET_RESERVATION_USD,
-                _BUDGET_KEY_TTL,
-            )
-            admitted = bool(int(result[0]))
-            return admitted, _redis_amount_to_decimal(result[1]), _redis_amount_to_decimal(result[2])
-        except Exception as exc:  # noqa: BLE001 - retry the same ID after an indeterminate mutation.
-            last_exc = exc
-            if attempt < 3:
-                base_delay = 0.05 * attempt
-                await asyncio.sleep(base_delay + random.uniform(0, base_delay))
-
-    logger.error(
-        f"Redis budget reservation failed for key={key}; the same lease ID failed after retries: {last_exc}",
-        event="budget.reservation.redis_failed",
-        data={"budget_key": key, "reservation_id": reservation_id, "error": str(last_exc)},
-    )
-    raise RuntimeError("Redis budget reservation failed") from last_exc
 
 
 async def _release_budget_reservation(reservation: _BudgetReservation) -> bool:
@@ -2484,8 +2395,9 @@ def _rate_limit_key(*, scope: str, tenant_id: str, user_id: str | None = None, n
 
 
 def next_month_reset_utc(now: datetime | None = None) -> datetime:
-    """First instant of the next calendar month in UTC — the rollover
-    point for ``_budget_key``. Calendar-aligned, not 30-day rolling.
+    """First instant of the next calendar month in UTC, when monthly budgets reset.
+
+    Calendar-aligned, not 30-day rolling.
     """
     reference = now or datetime.now(timezone.utc)
     year = reference.year + (1 if reference.month == 12 else 0)
@@ -2985,185 +2897,6 @@ async def _user_budget_cap(tenant_id: str, user_id: str) -> Decimal:
         event="user_budget.cap.context_mismatch",
         log_data={"user_id": user_id},
     )
-
-
-async def _rollback_budget_reservation_amount(key: str | None, amount: Decimal, reservation_id: str) -> None:
-    if key is not None and amount > 0:
-        await _release_budget_reservation(_BudgetReservation(key=key, amount=amount, reservation_id=reservation_id))
-
-
-async def _release_unconfirmed_budget_lease(key: str | None, reservation_id: str) -> None:
-    """Best-effort release of a lease whose reserve attempt failed indeterminately.
-
-    A reserve that exhausted retries may still have committed server-side (the
-    mutation applied but every response was lost), leaving the counter
-    incremented and the lease active until TTL. Release is idempotent — a
-    missing lease is a no-op and a committed one is returned to the counter and
-    tombstoned — so releasing here can never over-release. Never raises: the
-    caller is already surfacing the reserve failure and the lease TTL remains
-    the backstop if this release also fails.
-    """
-    if key is None:
-        return
-    try:
-        await _release_budget_reservation(_BudgetReservation(key=key, amount=Decimal(0), reservation_id=reservation_id))
-    except Exception as e:  # noqa: BLE001 - best-effort rollback; TTL is the backstop
-        logger.warning(
-            f"Best-effort release of possibly-committed budget lease failed for key={key}; "
-            f"lease remains until TTL: {e}",
-            event="budget.reservation.unconfirmed_rollback_failed",
-            data={"budget_key": key, "reservation_id": reservation_id, "error": str(e)},
-        )
-
-
-async def _reserve_tenant_and_user_budget(
-    tenant_id: str,
-    user_id: str | None,
-    *,
-    response_metadata: dict[str, Any] | None = None,
-) -> _BudgetReservationBundle:
-    tenant_key = _budget_key(tenant_id)
-    policy_result: dict[str, Any] = {"has_user_id": bool(user_id)}
-    with _diagnostic_span(
-        response_metadata,
-        _PREPARE_MODEL_STREAM_DIAGNOSTIC,
-        "budget_policy_read",
-        "Read budget policy and spend",
-        input_data=policy_result,
-    ) as policy_span:
-        tenant_cap_task = asyncio.create_task(_tenant_budget_cap(tenant_id))
-        spend_task = asyncio.create_task(_recorded_monthly_usage_spends(tenant_id, user_id))
-        user_cap_task = asyncio.create_task(_user_budget_cap(tenant_id, user_id)) if user_id is not None else None
-
-        if user_cap_task is None:
-            tenant_cap, spend_result = await asyncio.gather(tenant_cap_task, spend_task)
-            tenant_recorded_spend, user_recorded_spend = spend_result
-            user_cap: Decimal | None = None
-        else:
-            (
-                tenant_cap_result,
-                spend_result,
-                user_cap_result,
-            ) = await asyncio.gather(
-                tenant_cap_task,
-                spend_task,
-                user_cap_task,
-                return_exceptions=True,
-            )
-            if isinstance(tenant_cap_result, BaseException):
-                raise tenant_cap_result
-            if isinstance(spend_result, BaseException):
-                raise spend_result
-            if isinstance(user_cap_result, BaseException):
-                raise user_cap_result
-            tenant_cap = tenant_cap_result
-            tenant_recorded_spend, user_recorded_spend = spend_result
-            user_cap = user_cap_result
-        policy_result["tenant_cap_configured"] = tenant_cap is not None
-        policy_result["user_cap_configured"] = user_cap is not None
-        if policy_span is not None:
-            policy_span["result"] = dict(policy_result)
-
-    user_key = _user_budget_key(tenant_id, user_id) if user_id is not None and user_cap is not None else None
-    counter_result: dict[str, Any] = {
-        "tenant_cap_configured": tenant_cap is not None,
-        "user_cap_configured": user_cap is not None,
-    }
-    with _diagnostic_span(
-        response_metadata,
-        _PREPARE_MODEL_STREAM_DIAGNOSTIC,
-        "budget_counter_reservation",
-        "Reserve budget counters",
-        input_data=counter_result,
-    ) as counter_span:
-        counter_result["counter_path"] = "individual"
-        reservation_id = uuid.uuid4().hex
-        tenant_result_task = asyncio.create_task(
-            _reserve_budget_amount(
-                tenant_key,
-                cap=tenant_cap,
-                recorded_spend=tenant_recorded_spend,
-                reservation_id=reservation_id,
-            )
-        )
-        user_result_task = (
-            asyncio.create_task(
-                _reserve_budget_amount(
-                    user_key,
-                    cap=user_cap,
-                    recorded_spend=user_recorded_spend,
-                    reservation_id=reservation_id,
-                )
-            )
-            if user_key is not None and user_cap is not None
-            else None
-        )
-
-        if user_result_task is None:
-            tenant_result = await tenant_result_task
-            user_result: tuple[bool, Decimal, Decimal] | BaseException | None = None
-        else:
-            tenant_result, user_result = await asyncio.gather(
-                tenant_result_task,
-                user_result_task,
-                return_exceptions=True,
-            )
-
-        user_amount = Decimal(0)
-        if isinstance(user_result, tuple):
-            _user_reserved, _user_current, user_amount = user_result
-
-        if isinstance(tenant_result, BaseException):
-            await _rollback_budget_reservation_amount(user_key, user_amount, reservation_id)
-            if isinstance(user_result, BaseException):
-                await _release_unconfirmed_budget_lease(user_key, reservation_id)
-            await _release_unconfirmed_budget_lease(tenant_key, reservation_id)
-            raise tenant_result
-
-        tenant_reserved, tenant_current, tenant_amount = tenant_result
-
-        if isinstance(user_result, BaseException):
-            await _rollback_budget_reservation_amount(tenant_key, tenant_amount, reservation_id)
-            await _release_unconfirmed_budget_lease(user_key, reservation_id)
-            raise user_result
-
-        if not tenant_reserved:
-            await _rollback_budget_reservation_amount(user_key, user_amount, reservation_id)
-            raise TenantBudgetExceeded(
-                tenant_id=tenant_id,
-                current_spend=tenant_current,
-                limit=tenant_cap,
-            )
-
-        if user_result is not None:
-            if user_key is None or user_id is None or user_cap is None:
-                raise RuntimeError("User budget reservation state is inconsistent")
-            user_reserved, user_current, user_amount = user_result
-            if not user_reserved:
-                await _rollback_budget_reservation_amount(tenant_key, tenant_amount, reservation_id)
-                raise UserBudgetExceeded(
-                    tenant_id=tenant_id,
-                    user_id=user_id,
-                    current_spend=user_current,
-                    limit=user_cap,
-                )
-            user_reservation = (
-                _BudgetReservation(key=user_key, amount=user_amount, reservation_id=reservation_id)
-                if user_amount > 0
-                else None
-            )
-        else:
-            user_reservation = None
-
-        tenant_reservation = (
-            _BudgetReservation(key=tenant_key, amount=tenant_amount, reservation_id=reservation_id)
-            if tenant_amount > 0
-            else None
-        )
-        counter_result["reserved"] = True
-        if counter_span is not None:
-            counter_span["result"] = dict(counter_result)
-        return _BudgetReservationBundle(tenant=tenant_reservation, user=user_reservation)
 
 
 def _response_model_name(result: Any, requested_model: str) -> str:
@@ -4098,11 +3831,6 @@ async def _check_llm_rate_limit_for_user(tenant_id: str | None, user_id: str | N
         raise
 
 
-async def check_llm_rate_limit(tenant_id: str | None, context: Any | None = None) -> None:
-    """Enforce configured shared request-per-minute limits before provider calls."""
-    await _check_llm_rate_limit_for_user(tenant_id, _resolve_usage_user_id(context))
-
-
 async def record_llm_usage_event(
     *,
     tenant_id: str | None,
@@ -4758,70 +4486,31 @@ async def check_and_reserve_tenant_capacity(
     *,
     response_metadata: dict[str, Any] | None = None,
 ) -> _BudgetReservationBundle:
-    # Budget preflight reads durable month-to-date spend (usage rows plus
-    # pending usage outbox rows), then reserves allowance for one in-flight
-    # request before touching the provider. Completion releases the reservation;
-    # it does not write a second month-to-date spend counter.
-    #
-    # Budget checks run BEFORE the rate-limit reservation
-    # (counter-mutating), so a budget-exceeded request never consumes the
-    # shared RPM allocation that other in-budget users depend on.
-    #
-    # Concurrency overshoot bound. Outstanding reservations are shared in Redis;
-    # without Redis, budget enforcement fails closed before provider dispatch.
+    """Admit one logical request against the shared per-minute rate limits.
+
+    Monetary budget admission happens when the provider dispatch attempt is
+    armed, not here, so the returned bundle holds no budget reservation.
+    """
     if not tenant_id:
         return _BudgetReservationBundle()
     user_id = _resolve_usage_user_id(context)
-    reservations = _BudgetReservationBundle()
-    budget_result: dict[str, Any] = {"has_user_id": bool(user_id)}
+    rate_limit_result: dict[str, Any] = {
+        "has_user_id": bool(user_id),
+        "tenant_limit_enabled": LLM_RATE_LIMIT_RPM_PER_TENANT > 0,
+        "user_limit_enabled": LLM_RATE_LIMIT_RPM_PER_USER > 0,
+    }
     with _diagnostic_span(
         response_metadata,
         _PREPARE_MODEL_STREAM_DIAGNOSTIC,
-        "budget_reservation",
-        "Budget reservation",
-        input_data=budget_result,
-    ) as budget_span:
-        budget_result["reserved"] = True
-        if budget_span is not None:
-            budget_span["result"] = dict(budget_result)
-
-    async def _release_budget_reservation_bundle_with_trace(
-        reservations: _BudgetReservationBundle,
-        *,
-        response_metadata: dict[str, Any] | None,
-    ) -> None:
-        with _diagnostic_span(
-            response_metadata,
-            _PREPARE_MODEL_STREAM_DIAGNOSTIC,
-            "release_budget_reservation",
-            "Release budget reservation",
-        ):
-            await _release_budget_reservation_bundle(reservations, operation="rate_limit_reservation")
-
-    try:
-        rate_limit_result: dict[str, Any] = {
-            "has_user_id": bool(user_id),
-            "tenant_limit_enabled": LLM_RATE_LIMIT_RPM_PER_TENANT > 0,
-            "user_limit_enabled": LLM_RATE_LIMIT_RPM_PER_USER > 0,
-        }
-        with _diagnostic_span(
-            response_metadata,
-            _PREPARE_MODEL_STREAM_DIAGNOSTIC,
-            "rate_limit_reservation",
-            "Rate-limit reservation",
-            input_data=rate_limit_result,
-        ) as rate_limit_span:
-            await _check_llm_rate_limit_for_user(tenant_id, user_id)
-            rate_limit_result["reserved"] = True
-            if rate_limit_span is not None:
-                rate_limit_span["result"] = dict(rate_limit_result)
-    except (asyncio.CancelledError, Exception):
-        await _release_budget_reservation_bundle_with_trace(
-            reservations,
-            response_metadata=response_metadata,
-        )
-        raise
-    return reservations
+        "rate_limit_reservation",
+        "Rate-limit reservation",
+        input_data=rate_limit_result,
+    ) as rate_limit_span:
+        await _check_llm_rate_limit_for_user(tenant_id, user_id)
+        rate_limit_result["reserved"] = True
+        if rate_limit_span is not None:
+            rate_limit_span["result"] = dict(rate_limit_result)
+    return _BudgetReservationBundle()
 
 
 async def reserve_tenant_budget_capacity(
@@ -7626,7 +7315,6 @@ class LiteLLMService:
         include_reasoning: bool | None = None,
         tenant_id: str | None = None,
         service_tier: str | None = None,
-        execution_role: str | None = None,
         allow_model_policy_fallback: bool = True,
         require_vision_model: bool = False,
         request_timeout: int | float | None = None,
@@ -7711,9 +7399,6 @@ class LiteLLMService:
         target_model = resolved_model.model
         if top_p is not None and supports_top_p(target_model):
             validate_top_p_value(target_model, top_p, field_name="request")
-        # Retained for caller compatibility; reasoning defaults are no longer
-        # selected from execution position.
-        _ = execution_role
         target_spec = get_model_spec(target_model)
         if target_spec is not None and target_spec.requires_responses_api:
             raise ResponsesAPIRequiredError(target_model)
@@ -9854,7 +9539,6 @@ class LiteLLMService:
         response_metadata: ResponseMetadata | None = None,
         service_tier: str | None = None,
         store: bool | None = None,
-        execution_role: str | None = None,
         usage_event_key: str | None = None,
         allow_model_policy_fallback: bool = True,
         require_vision_model: bool = False,
@@ -10010,7 +9694,6 @@ class LiteLLMService:
                 show_reasoning=show_reasoning,
                 tenant_id=tenant_id,
                 service_tier=service_tier,
-                execution_role=execution_role,
                 usage_event_key=usage_event_key,
                 allow_model_policy_fallback=False,
                 require_vision_model=False,

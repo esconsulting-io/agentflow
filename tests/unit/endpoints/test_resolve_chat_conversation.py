@@ -25,7 +25,7 @@ def _kwargs(**overrides):
         "owner_user_id": "user_1",
         "agent": SimpleNamespace(name="MainAgent"),
         "agent_db_id": "agent_1",
-        "request": SimpleNamespace(title="New Conversation"),
+        "request": SimpleNamespace(title="New Conversation", conversation_access=None),
         "conv_metadata": {},
         "origin_type": "user_chat",
         "origin_id": None,

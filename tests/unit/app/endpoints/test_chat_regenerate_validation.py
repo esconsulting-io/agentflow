@@ -230,7 +230,6 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
         *,
         parent_call_id: str | None,
         min_seq: int | None,
-        user_timezone: str | None,
         conversation: Any | None = None,
     ):
         captured["events"].append("rebuild_history")

@@ -541,7 +541,6 @@ async def rebuild(
     conversation_id: str,
     parent_call_id: str | None = None,
     min_seq: int | None = None,
-    user_timezone: str | None = None,
     conversation: Any | None = None,
 ) -> list[dict[str, Any]]:
     """Rebuild LLM-compatible conversation history from conversation_parts.
@@ -653,7 +652,7 @@ async def rebuild(
     if not all_parts:
         return list(cached_history) if cached_history is not None else []
 
-    rebuilder = _HistoryRebuilder(conversation_id, parent_call_id, all_parts, user_timezone=user_timezone)
+    rebuilder = _HistoryRebuilder(conversation_id, parent_call_id, all_parts)
     rebuilt_history = await asyncio.to_thread(rebuilder.run)
     history = [*cached_history, *rebuilt_history] if cached_history is not None else rebuilt_history
     max_seq = _max_known_seq(cached_max_seq, _max_seq_from_parts(all_parts), _max_seq_from_messages(history))
@@ -1043,10 +1042,7 @@ class _HistoryRebuilder:
         conversation_id: str,
         parent_call_id: str | None,
         all_parts: list[Any],
-        *,
-        user_timezone: str | None = None,
     ):
-        del user_timezone  # Historical replay anchors are UTC-only and cache-independent of viewer timezone.
         self._conversation_id = conversation_id
         self._parent_call_id = parent_call_id
 

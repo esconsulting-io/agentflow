@@ -733,6 +733,7 @@ def _patch_direct_subagent_lock_dependencies(
         return exec_mod.ConversationResolveResult(
             was_created=True,
             conversation=SimpleNamespace(
+                agent_id=None,
                 id=kwargs.get("requested_conversation_id") or "conv-server-generated",
                 title=None,
             ),
@@ -1521,6 +1522,7 @@ async def test_direct_subagent_binds_catalog_scopes_before_dynamic_blocks(monkey
         return exec_mod.ConversationResolveResult(
             was_created=True,
             conversation=SimpleNamespace(
+                agent_id=None,
                 id=kwargs.get("requested_conversation_id") or "conv-server-generated",
                 title=None,
             ),
@@ -2614,7 +2616,9 @@ async def test_chat_new_conversation_skips_dedup_replay_queries(monkeypatch):
         lock_acquired=True,
         ensure_conversation_result=exec_mod.ConversationResolveResult(
             was_created=True,
-            conversation=SimpleNamespace(id="conv-lock", origin_type="user_chat", title=None, metadata={}),
+            conversation=SimpleNamespace(
+                agent_id=None, id="conv-lock", origin_type="user_chat", title=None, metadata={}
+            ),
         ),
     )
     existing_response_mock = AsyncMock(return_value=None)
@@ -3888,6 +3892,7 @@ async def test_chat_stream_preflight_failure_cancels_setup_tasks_when_fire_and_f
         return exec_mod.ConversationResolveResult(
             was_created=True,
             conversation=SimpleNamespace(
+                agent_id=None,
                 id=kwargs.get("requested_conversation_id") or "conv_test",
                 origin_type=kwargs.get("origin_type"),
                 title=None,
@@ -4345,6 +4350,7 @@ async def test_chat_overlaps_kb_scope_with_conversation_resolution(monkeypatch):
         return exec_mod.ConversationResolveResult(
             was_created=True,
             conversation=SimpleNamespace(
+                agent_id=None,
                 id=kwargs.get("requested_conversation_id") or "conv_test",
                 origin_type=kwargs.get("origin_type"),
                 title=None,
@@ -5350,7 +5356,9 @@ async def test_chat_first_message_without_conversation_id_locks_on_message_id(mo
         resolve_calls += 1
         return exec_mod.ConversationResolveResult(
             was_created=True,
-            conversation=SimpleNamespace(id="conv-new", origin_type="user_chat", title=None, metadata={}),
+            conversation=SimpleNamespace(
+                agent_id=None, id="conv-new", origin_type="user_chat", title=None, metadata={}
+            ),
         )
 
     _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True)
@@ -5480,7 +5488,7 @@ async def test_chat_new_thread_lock_is_per_user_so_two_users_same_message_id_bot
         resolved_ids.append(conv_id)
         return exec_mod.ConversationResolveResult(
             was_created=True,
-            conversation=SimpleNamespace(id=conv_id, origin_type="user_chat", title=None, metadata={}),
+            conversation=SimpleNamespace(agent_id=None, id=conv_id, origin_type="user_chat", title=None, metadata={}),
         )
 
     monkeypatch.setattr(exec_mod, "_resolve_or_create_conversation", _resolve)
@@ -5550,7 +5558,7 @@ async def test_direct_subagent_second_turn_with_different_message_id_gets_turn_i
         # Existing conversation (was_created=False) so the guard engages.
         return exec_mod.ConversationResolveResult(
             was_created=False,
-            conversation=SimpleNamespace(id="conv-existing", title=None),
+            conversation=SimpleNamespace(agent_id=None, id="conv-existing", title=None),
         )
 
     monkeypatch.setattr(direct_run_mod, "_init_authenticated_request", _fake_init_authenticated_request)
@@ -5621,7 +5629,7 @@ async def test_direct_subagent_concurrent_conversation_turn_lock_rejects_second_
     async def _fake_resolve_or_create_conversation(**kwargs):  # noqa: ARG001
         return exec_mod.ConversationResolveResult(
             was_created=False,
-            conversation=SimpleNamespace(id="conv-existing", title=None),
+            conversation=SimpleNamespace(agent_id=None, id="conv-existing", title=None),
         )
 
     monkeypatch.setattr(direct_run_mod, "_init_authenticated_request", _fake_init_authenticated_request)
@@ -5723,6 +5731,7 @@ def _patch_direct_subagent_execution_deps(
         return exec_mod.ConversationResolveResult(
             was_created=False,
             conversation=SimpleNamespace(
+                agent_id=None,
                 id=kwargs.get("requested_conversation_id") or "conv-subagent",
                 title=None,
             ),

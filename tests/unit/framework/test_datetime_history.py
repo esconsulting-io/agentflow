@@ -50,29 +50,6 @@ def _make_rebuilder_instance(parts: list[ConversationPartData]):
     return _HistoryRebuilder(conversation_id=parts[0].conversation_id, parent_call_id=None, all_parts=parts)
 
 
-def test_rebuilder_keeps_historical_sent_at_timezone_independent():
-    from framework.agents.history_rebuilder import _HistoryRebuilder
-
-    part = ConversationPartData(
-        id="p1",
-        conversation_id="conv",
-        part_type="user",
-        seq=0,
-        content="hello",
-        started_at=datetime(2026, 4, 20, 14, 30, 0),
-    )
-    rb = _HistoryRebuilder(
-        conversation_id="conv",
-        parent_call_id=None,
-        all_parts=[part],
-        user_timezone="America/New_York",
-    )
-    rb._append_user_message(part)
-    (msg,) = rb._history
-    assert "<sent_at " in msg["content"]
-    assert "America/New_York" not in msg["content"]
-
-
 def test_rebuilder_wraps_each_user_part_with_its_started_at():
     user_part_a = ConversationPartData(
         id="p1",

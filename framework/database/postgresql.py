@@ -93,6 +93,7 @@ from framework.database.base import (
     UserSettingsData,
     asyncpg_pgbouncer_connect_args,
     dedupe_conversation_context_refs,
+    is_user_visible_part,
     memory_prompt_length,
     shorthand_terms,
     validate_conversation_grant_source,
@@ -676,7 +677,7 @@ class PostgreSQLDatabase(
                 )
                 session.add(db_conversation)
                 now = conversation.created_at
-                grants = list(conversation.access_grants or [])
+                grants = list(conversation.access_grants)
                 if conversation.owner_user_id:
                     grants.insert(
                         0,
@@ -1007,7 +1008,7 @@ class PostgreSQLDatabase(
             parent = parent_result.scalar_one_or_none()
             if parent is None:
                 return None
-            parent_metadata = dict(parent.extra_metadata or {})
+            parent_metadata = dict(parent.extra_metadata)
             agent_lab_metadata = parent_metadata.get(AGENT_LAB_ORIGIN_TYPE)
             if agent_lab_metadata != expected_agent_lab_metadata:
                 return None
@@ -1077,7 +1078,7 @@ class PostgreSQLDatabase(
             parent_metadata[AGENT_LAB_ORIGIN_TYPE] = next_agent_lab_metadata
             parent.extra_metadata = parent_metadata
             parent.updated_at = now
-            message_metadata = dict(message_part.extra_metadata or {})
+            message_metadata = dict(message_part.extra_metadata)
             message_metadata["responses"] = message_responses
             message_part.extra_metadata = message_metadata
             message_part.completed_at = now
@@ -1178,6 +1179,7 @@ class PostgreSQLDatabase(
         from framework.agents.message_seq import strip_seq_keys
         from framework.citations.egress import expand_owned_citation_messages
         from framework.prompts.system_context import conversation_summary_event
+        from framework.services.conversation_root_turn_service import RootTurnAuthorityLost
         from framework.services.conversation_service import ConversationService
         from framework.services.response_write_fences import guard_root_memory_checkpoint_source_in_session
         from framework.services.system_events import SystemEventKind, build_system_event
@@ -1398,8 +1400,6 @@ class PostgreSQLDatabase(
                         },
                     )
                     # Match the canonical system-event upsert's visible activity bookkeeping.
-                    from framework.database.base import is_user_visible_part
-
                     await session.execute(
                         text("""
                         UPDATE conversations
@@ -1440,12 +1440,8 @@ class PostgreSQLDatabase(
         except SQLAlchemyError as e:
             logger.error(f"Failed source-bound memory checkpoint conversation_id={conversation_id}: {e}")
             raise
-        except Exception as error:
-            from framework.services.conversation_root_turn_service import RootTurnAuthorityLost
-
-            if isinstance(error, RootTurnAuthorityLost):
-                return "source_unverifiable"
-            raise
+        except RootTurnAuthorityLost:
+            return "source_unverifiable"
 
     @staticmethod
     def _checkpoint_source_json(value: Any) -> str:
@@ -2261,7 +2257,7 @@ class PostgreSQLDatabase(
                 if db_run is None:
                     return None
 
-                metadata = dict(typing_cast(dict[str, Any] | None, db_run.extra_metadata) or {})
+                metadata = dict(typing_cast(dict[str, Any], db_run.extra_metadata))
                 existing_guardrails = metadata.get("guardrails")
                 guardrails = dict(existing_guardrails) if isinstance(existing_guardrails, dict) else {}
                 existing_evaluation = guardrails.get("evaluation")
@@ -4751,17 +4747,6 @@ class PostgreSQLDatabase(
                 f"Draft {artifact_id!r} revises an artifact this agent already holds its own draft of"
             ) from exc
 
-    async def get_artifact_draft_ids(self, conversation_id: str) -> frozenset[str]:
-        """Ids of every unpublished draft in a conversation, for user-visible projections."""
-        async with self.async_session_factory() as session:
-            result = await session.scalars(
-                select(ArtifactInstance.id).where(
-                    ArtifactInstance.conversation_id == conversation_id,
-                    ArtifactInstance.draft_owner_call_id.is_not(None),
-                )
-            )
-            return frozenset(typing_cast(str, artifact_id) for artifact_id in result.all())
-
     async def get_artifact_draft_states(self, artifact_ids: Sequence[str]) -> dict[str, bool]:
         """For each existing artifact among ``artifact_ids``: whether it is an unpublished draft."""
         if not artifact_ids:
@@ -4984,7 +4969,7 @@ class PostgreSQLDatabase(
             conversation_id=db_artifact.conversation_id,
             artifact_type=db_artifact.artifact_type,
             content=db_artifact.content,
-            state=db_artifact.state or {},
+            state=db_artifact.state,
             created_by_part_id=db_artifact.created_by_part_id,
             updated_by_part_id=db_artifact.updated_by_part_id,
             created_at=db_artifact.created_at,
@@ -5463,11 +5448,6 @@ class PostgreSQLDatabase(
             authorize(block)
             return block, await self._prompt_block_usage_rows(session, name, owner_agent_id=owner_agent_id)
 
-    async def get_prompt_block_usage(self, name: str, *, owner_agent_id: str | None = None) -> list[dict[str, Any]]:
-        """Read every saved reference and shadow in one query, without per-agent I/O."""
-        async with self.async_session_factory() as session:
-            return await self._prompt_block_usage_rows(session, name, owner_agent_id=owner_agent_id)
-
     async def _prompt_block_usage_rows(
         self, session: AsyncSession, name: str, *, owner_agent_id: str | None
     ) -> list[dict[str, Any]]:
@@ -5739,20 +5719,20 @@ class PostgreSQLDatabase(
             owner_user_id=db_conversation.owner_user_id,
             title=db_conversation.title,
             agent_id=db_conversation.agent_id,
-            metadata=db_conversation.extra_metadata if db_conversation.extra_metadata is not None else {},
+            metadata=db_conversation.extra_metadata,
             origin_type=db_conversation.origin_type,
             origin_id=db_conversation.origin_id,
             origin_metadata=db_conversation.origin_metadata,
-            scope_partition_key=getattr(db_conversation, "scope_partition_key", None),
+            scope_partition_key=db_conversation.scope_partition_key,
             creation_scope=db_conversation.creation_scope,
             last_read_at=last_read_at,
             last_message_at=db_conversation.last_message_at,
             created_at=db_conversation.created_at,
             updated_at=db_conversation.updated_at,
             is_active=db_conversation.is_active,
-            replay_version=int(getattr(db_conversation, "replay_version", 0) or 0),
-            append_seq=int(getattr(db_conversation, "append_seq", 0) or 0),
-            structural_version=int(getattr(db_conversation, "structural_version", 0) or 0),
+            replay_version=db_conversation.replay_version,
+            append_seq=db_conversation.append_seq,
+            structural_version=db_conversation.structural_version,
             has_active_generation=has_active_generation,
             message_count=message_count,
             attention_status=attention_status,
@@ -5859,7 +5839,7 @@ class PostgreSQLDatabase(
             id=str(db_config.id),
             agent_id=db_config.agent_id,
             user_id=db_config.user_id,
-            block_ids=list(db_config.block_ids or []),
+            block_ids=list(db_config.block_ids),
             custom_instructions=db_config.custom_instructions,
             configuration_source=db_config.configuration_source,
             revision=db_config.revision,
@@ -5886,7 +5866,7 @@ class PostgreSQLDatabase(
             owner_agent_id=db_block.owner_agent_id,
             owner_scope=db_block.owner_scope,
             body=db_block.body if include_body else None,
-            previous=dict(db_block.previous) if include_previous and isinstance(db_block.previous, dict) else None,
+            previous=dict(db_block.previous) if include_previous and db_block.previous is not None else None,
             available=db_block.available,
             revision=db_block.revision,
             created_by_user_id=db_block.created_by_user_id,
@@ -5897,15 +5877,15 @@ class PostgreSQLDatabase(
     @staticmethod
     def _prompt_block_previous_payload(db_block: PromptBlock) -> dict[str, Any]:
         return {
-            "description": db_block.description or "",
+            "description": db_block.description,
             "message": db_block.message,
             "type": db_block.block_type,
             "mode": db_block.mode,
             "scope": db_block.scope,
-            "tags": list(db_block.tags or []),
+            "tags": list(db_block.tags),
             "order": db_block.order_index,
             "ttl": db_block.ttl,
-            "agents": list(db_block.agents or []),
+            "agents": list(db_block.agents),
             "body": db_block.body,
             "available": db_block.available,
         }

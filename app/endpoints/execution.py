@@ -72,8 +72,6 @@ from app.endpoints.request_context import (
 )
 from app.endpoints.shared import (
     AGENTFLOW_ERROR_CODE_HEADER,
-    CALL_ID_MAX_LENGTH,
-    CALL_ID_PATTERN,
     CONVERSATION_ACCESS_MANAGED_GRANT_SOURCES,
     CONVERSATION_ACCESS_SHARE_GRANT_SOURCE,
     CONVERSATION_ACCESS_VISIBILITY_GRANT_SOURCE,
@@ -451,56 +449,29 @@ async def _ensure_runtime_call_id_available(call_id: str) -> None:
         raise HTTPException(status_code=409, detail=f"Active call_id already exists: {call_id}")
 
 
-def _runtime_call_id(request: Any, prefix: str) -> str:
-    """Generate a server-side runtime call id for cancellation tracking.
-
-    Client-supplied ``request.call_id`` values are validated for shape but
-    never used as the runtime cancellation handle — they are treated as
-    informational ``client_call_id`` only. This keeps the cancellation
-    namespace under server control so a malicious client cannot collide
-    with another in-flight execution's handle.
-    """
-    requested_call_id = getattr(request, "call_id", None)
-    if requested_call_id is not None:
-        if not isinstance(requested_call_id, str):
-            raise HTTPException(status_code=422, detail="call_id must be a string")
-        if not requested_call_id:
-            raise HTTPException(status_code=422, detail="call_id must be a non-empty string")
-        if len(requested_call_id) > CALL_ID_MAX_LENGTH:
-            raise HTTPException(status_code=422, detail=f"call_id must be {CALL_ID_MAX_LENGTH} characters or fewer")
-        if not CALL_ID_PATTERN.fullmatch(requested_call_id):
-            raise HTTPException(
-                status_code=422,
-                detail="call_id may only contain letters, numbers, underscores, hyphens, periods, and colons",
-            )
-    return build_call_id(prefix)
-
-
 def _conversation_origin_from_request(
-    request: Any,
+    request: BaseAgentRequest,
     *,
     default_origin_type: str,
     default_surface: str | None = None,
 ) -> tuple[str, str | None, dict[str, Any] | None]:
     """Build conversation origin fields from already-validated request data."""
-    request_origin_type = getattr(request, "origin_type", None)
-    origin_type = default_origin_type if request_origin_type is None else request_origin_type
-    origin_id = getattr(request, "origin_id", None)
-    origin_metadata = dict(getattr(request, "origin_metadata", None) or {})
+    origin_type = default_origin_type if request.origin_type is None else request.origin_type
+    origin_id = request.origin_id
+    origin_metadata = {} if request.origin_metadata is None else dict(request.origin_metadata)
     if default_surface and "surface" not in origin_metadata:
         origin_metadata["surface"] = default_surface
     return origin_type, origin_id, origin_metadata or None
 
 
-def _conversation_context_refs_from_request(request: Any) -> list[dict[str, Any]] | None:
-    context_refs = getattr(request, "context_refs", None)
-    if context_refs is None:
+def _conversation_context_refs_from_request(request: BaseAgentRequest) -> list[dict[str, Any]] | None:
+    if request.context_refs is None:
         return None
-    return [dict(ref) for ref in context_refs]
+    return [dict(ref) for ref in request.context_refs]
 
 
 def _conversation_creation_payload_from_request(
-    request: Any,
+    request: BaseAgentRequest,
     *,
     default_origin_type: str,
     default_surface: str | None = None,
@@ -515,7 +486,7 @@ def _conversation_creation_payload_from_request(
         )
     else:
         origin_type, origin_id, origin_metadata = origin_override
-        origin_metadata = dict(origin_metadata or {})
+        origin_metadata = {} if origin_metadata is None else dict(origin_metadata)
         if default_surface and "surface" not in origin_metadata:
             origin_metadata["surface"] = default_surface
     metadata: dict[str, Any] = {
@@ -525,7 +496,7 @@ def _conversation_creation_payload_from_request(
     if extra_metadata:
         metadata.update(extra_metadata)
     access_grants = conversation_access_policy_to_grants(
-        getattr(request, "conversation_access", None),
+        request.conversation_access,
         tenant_grant_source=CONVERSATION_ACCESS_VISIBILITY_GRANT_SOURCE,
         share_grant_source=CONVERSATION_ACCESS_SHARE_GRANT_SOURCE,
     )
@@ -539,8 +510,8 @@ def _conversation_creation_payload_from_request(
     )
 
 
-def _managed_access_grant_sources_for_request(request: Any) -> frozenset[str] | None:
-    if getattr(request, "conversation_access", None) is None:
+def _managed_access_grant_sources_for_request(request: BaseAgentRequest) -> frozenset[str] | None:
+    if request.conversation_access is None:
         return None
     return CONVERSATION_ACCESS_MANAGED_GRANT_SOURCES
 
@@ -779,7 +750,7 @@ def _bind_tool_pre_authorizations(request: BaseAgentRequest, current_user: Authe
     declared: dict[str, ApprovalConfig | None] = {}
     for grant in grants:
         tool = tool_registry.get_tool(grant.tool_name)
-        declared[grant.tool_name] = getattr(tool, "approval_config", None) if tool is not None else None
+        declared[grant.tool_name] = None if tool is None else tool.approval_config
     return effective_pre_authorized_tools(grants, principal=current_user, declared_approvals=declared)
 
 
@@ -840,14 +811,12 @@ def _conversation_allows_root_agent_switch(
     *,
     allow_root_agent_switch: bool,
 ) -> bool:
-    """Allow switching for interactive user/embedded chats and legacy rows.
+    """Allow switching for interactive user/embedded chats and rows with no origin type.
 
-    Older user-chat conversations predate ``origin_type`` and therefore have
-    ``None`` here. Explicit non-user origins remain pinned to their stored
-    agent through the normal scope check.
+    Explicit non-user origins stay pinned to their stored agent through the
+    normal scope check.
     """
-    origin_type = getattr(conversation, "origin_type", None)
-    return allow_root_agent_switch and origin_type in (None, "user_chat", "embedded_chat")
+    return allow_root_agent_switch and conversation.origin_type in (None, "user_chat", "embedded_chat")
 
 
 async def _require_existing_origin_conversation_access(
@@ -984,7 +953,7 @@ async def _resolve_or_create_conversation(
             allow_root_agent_switch=allow_root_agent_switch,
         ):
             require_conversation_agent_scope(existing, agent_id)
-        if getattr(existing, "origin_type", None) == EXPERIMENT_ORIGIN_TYPE and (
+        if existing.origin_type == EXPERIMENT_ORIGIN_TYPE and (
             experiment_id is None or existing.origin_id != experiment_id
         ):
             raise conflict_error(
@@ -993,7 +962,7 @@ async def _resolve_or_create_conversation(
                 extra={"conversation_id": requested_conversation_id},
             )
         requested_agent_lab_origin = origin_type == AGENT_LAB_ORIGIN_TYPE
-        existing_agent_lab_origin = getattr(existing, "origin_type", None) == AGENT_LAB_ORIGIN_TYPE
+        existing_agent_lab_origin = existing.origin_type == AGENT_LAB_ORIGIN_TYPE
         if (requested_agent_lab_origin or existing_agent_lab_origin) and not is_agent_lab_candidate_conversation(
             existing
         ):
@@ -1066,7 +1035,7 @@ async def _switch_conversation_agent_for_turn(
                 "message": f"Agent {agent_name} cannot be selected as a chat root.",
             },
         )
-    if getattr(conversation, "agent_id", None) == agent_id:
+    if conversation.agent_id == agent_id:
         return conversation
 
     updated = await ConversationService.update_conversation(
@@ -1293,8 +1262,9 @@ def _error_info(exc: Exception, request_id: str | None) -> dict[str, Any]:
     Dispatch on the exception class so the status-code and message
     derivation that each variant needs lives in one place: ``HTTPException``
     pins its own status code, ``HistoryBudgetExceeded`` surfaces as a 413
-    with a recoverable-context message, and any other exception falls back
-    to its redacted type/message.
+    with a recoverable-context message, ``FrameworkError`` carries its own
+    redacted error info, and any other exception reports its redacted
+    type/message.
     """
     if isinstance(exc, HTTPException):
         return enrich_error_info(
@@ -1315,12 +1285,7 @@ def _error_info(exc: Exception, request_id: str | None) -> dict[str, Any]:
             request_id=request_id,
         )
     if isinstance(exc, FrameworkError):
-        try:
-            error_info = redact_value(exc.to_error_info().model_dump())
-        except (ValueError, TypeError, RuntimeError):
-            error_info = None
-        if isinstance(error_info, dict):
-            return enrich_error_info(error_info, exc=exc, request_id=request_id)
+        return enrich_error_info(redact_value(exc.to_error_info().model_dump()), exc=exc, request_id=request_id)
     return enrich_error_info(
         {
             "error_type": redact_text(type(exc).__name__, max_chars=256),
@@ -1647,15 +1612,6 @@ async def _acquire_request_lock_and_slot(
         await lifecycle.release_lock_if_unhanded()
         raise slot_outcome
     return lifecycle
-
-
-def _require_stream_conversation_run(run_id: str | None, *, surface: str) -> str:
-    if isinstance(run_id, str) and run_id:
-        return run_id
-    raise HTTPException(
-        status_code=503,
-        detail=f"{surface} streaming is temporarily unavailable because conversation run tracking could not start.",
-    )
 
 
 async def _finish_conversation_run_from_events(
@@ -3229,11 +3185,6 @@ async def _register_completion_callback(request: BaseAgentRequest, run_id: str |
     register against) or a registry write that failed means the delivery the
     caller relies on does not exist, and it must hear that now rather than
     wait out its own deadline.
-
-    Extracted from ``_chat_with_agent_impl`` rather than inlined: that function
-    already sits at the analyser's complexity ceiling, and three more branches
-    tipped it over. Keeping this out of it also keeps the callback feature
-    reviewable as one unit.
     """
     if request.callback_url is None or request.callback_secret is None:
         return False
@@ -3261,10 +3212,6 @@ def _accepted_chat_response_builder(
     Returns ``None`` when no callback will be delivered, which is how the
     caller stays on the blocking path — the two are the same decision, so they
     live in one place rather than as a conditional at the call site.
-
-    A module-level factory rather than a closure inside
-    ``_chat_with_agent_impl``: that function is already at the type analyser's
-    complexity ceiling, and a nested definition plus its guard pushed it over.
     """
     if not registered:
         return None
@@ -3612,7 +3559,7 @@ async def _chat_with_agent_impl(
             experiment_id=experiment_id,
         )
         conversation_id = conversation.id
-        previous_agent_id = getattr(conversation, "agent_id", None)
+        previous_agent_id = conversation.agent_id
         root_agent_switch_requested = (
             not is_new_conversation and allow_root_agent_switch and previous_agent_id != agent_db_id
         )
@@ -3698,7 +3645,7 @@ async def _chat_with_agent_impl(
         )
 
         if request.stream:
-            runtime_call_id = _runtime_call_id(request, "agent")
+            runtime_call_id = build_call_id("agent")
             lifecycle.runtime_call_id = runtime_call_id
             background_lock_lease = lifecycle.lock_lease
 
@@ -3975,7 +3922,7 @@ async def _chat_with_agent_impl(
             lifecycle.hand_off()
             return response
 
-        lifecycle.runtime_call_id = _runtime_call_id(request, "agent")
+        lifecycle.runtime_call_id = build_call_id("agent")
         await _ensure_runtime_call_id_available(lifecycle.runtime_call_id)
         lifecycle.execution_resources = contextlib.AsyncExitStack()
         turn_state = _ChatTurnState()

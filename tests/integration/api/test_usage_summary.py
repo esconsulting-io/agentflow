@@ -23,7 +23,6 @@ contract.
 
 from __future__ import annotations
 
-import contextlib
 import csv
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -46,10 +45,6 @@ from framework.billing.pricing import compute_cost
 from framework.billing.usage_adjustments import LlmUsageAdjustment, insert_llm_usage_adjustment_in_session
 from framework.database.connection import get_database, set_current_tenant
 from framework.llm import litellm_service
-from framework.llm.litellm_service import (
-    _budget_key,
-    _user_budget_key,
-)
 from framework.services.outbox_handlers import HANDLER_RECORD_LLM_USAGE, _record_llm_usage
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.integration.api.canonical_usage_columns import (
@@ -619,29 +614,6 @@ async def _cleanup_usage_sources():
         await session.execute(sa.text("DELETE FROM agents WHERE id LIKE 'usage_agent_%'"))
         await session.execute(sa.text("DELETE FROM user_budget_config"))
         await session.commit()
-
-
-@pytest.fixture(autouse=True)
-async def _reset_budget_reservations():
-    """Clear reservation backends so budget assertions are deterministic.
-
-    Actual spend assertions read ``llm_usage_events``. The Redis/in-memory
-    budget keys are reservation-only, but still need clearing so an interrupted
-    test cannot leave in-flight allowance behind.
-    """
-    await _clear_budget_state()
-    yield
-    await _clear_budget_state()
-
-
-async def _clear_budget_state() -> None:
-    r = litellm_service._get_budget_redis()
-    if r is not None:
-        for tenant in (TENANT, OTHER_TENANT):
-            with contextlib.suppress(Exception):
-                await r.delete(_budget_key(tenant))
-            with contextlib.suppress(Exception):
-                await r.delete(_user_budget_key(tenant, canonical_test_user_id("auth0|alice")))
 
 
 @pytest.fixture

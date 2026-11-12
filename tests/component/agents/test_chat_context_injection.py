@@ -179,6 +179,7 @@ def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent, *, persisted_
         return exec_mod.ConversationResolveResult(
             was_created=True,
             conversation=SimpleNamespace(
+                agent_id=None,
                 id=requested_conversation_id or "conv_test",
                 title=title,
                 origin_type=origin_type,
@@ -489,7 +490,9 @@ async def test_evaluation_retains_native_owner_without_personal_context(
     origin_resolution = AsyncMock(
         return_value=exec_mod.ConversationResolveResult(
             was_created=True,
-            conversation=SimpleNamespace(id="conv_test", title="Evaluation", origin_type="experiment", metadata={}),
+            conversation=SimpleNamespace(
+                agent_id=None, id="conv_test", title="Evaluation", origin_type="experiment", metadata={}
+            ),
         )
     )
     monkeypatch.setattr(exec_mod, "_resolve_origin_conversation_before_sync", origin_resolution)
@@ -609,7 +612,7 @@ async def test_direct_custom_agent_chat_uses_own_instructions_and_injects_disclo
         agent_db_id=agent._db_agent_id,
         user_settings=user_settings_fixture(),
         allowed_kb_ids=None,
-        conversation=SimpleNamespace(metadata={}),
+        conversation=SimpleNamespace(agent_id=None, metadata={}),
         conversation_id="conv_prompt_ownership",
         prepared_active_goal=SimpleNamespace(duration_ms=None, snapshot=None),
         message_id="message_prompt_ownership",

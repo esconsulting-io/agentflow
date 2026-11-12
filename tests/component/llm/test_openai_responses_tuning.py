@@ -534,7 +534,6 @@ async def test_create_response_sub_agent_role_omits_default_reasoning():
             temperature=1.0,
             stream=True,
             context=context,
-            execution_role="sub_agent",
         )
 
     assert captured_params.get("prompt_cache_key") == _openai_prompt_cache_key(

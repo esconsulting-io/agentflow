@@ -554,6 +554,23 @@ async def _discard_orphaned_open_stream(open_task: "asyncio.Task[Any]") -> None:
         await open_task.result().aclose()
 
 
+def _exception_error_fields(exc: BaseException) -> tuple[str, str]:
+    """Error type and message for an exception, preferring the framework's own ``error_type``/``error_message``."""
+    return (
+        str(getattr(exc, "error_type", None) or type(exc).__name__),
+        str(getattr(exc, "error_message", None) or str(exc)),
+    )
+
+
+def _mark_run_llmobs_error(run_state: Any, exc: BaseException) -> None:
+    error_type, error_message = _exception_error_fields(exc)
+    mark_llmobs_span_error(
+        span=run_state.llmobs_handle.span if run_state.llmobs_handle is not None else None,
+        error_type=error_type,
+        error_message=error_message,
+    )
+
+
 class AgentStreamEventError(RuntimeError):
     """Raised when a child LLM stream emits a typed error event."""
 
@@ -1152,11 +1169,6 @@ class Agent(PromptMixin, Executable):
             max_entries=self._CONFIGURED_PROMPT_CACHE_MAX_ENTRIES,
             ttl_seconds=self._CONFIGURED_PROMPT_CACHE_TTL_SEC,
         )
-
-    @cached_property
-    def config_as_json(self) -> dict[str, Any]:
-        """Cached JSON-serializable agent config. Stable per process lifetime."""
-        return self.config.model_dump(mode="json", exclude_none=True)
 
     @property
     def role(self) -> ExecutionType:
@@ -2104,7 +2116,6 @@ class Agent(PromptMixin, Executable):
 
         # Explicit per-call controls win over the configured control. A
         # delegated sub-agent does not inherit its parent's reasoning selector.
-        execution_role = context.execution_role.value
         request_reasoning = llm_config.get("reasoning")
         request_include_reasoning = (
             params.include_reasoning if params.include_reasoning is not None else llm_config.get("include_reasoning")
@@ -2142,7 +2153,6 @@ class Agent(PromptMixin, Executable):
             "response_metadata": response_metadata,
             "tenant_id": get_tenant_id(),
             "service_tier": get_chat_service_tier(),
-            "execution_role": execution_role,
             "allow_model_policy_fallback": params.model is None and params.response_format is None,
             "_resolved_model": resolved_tenant_model,
         }
@@ -3758,11 +3768,10 @@ class Agent(PromptMixin, Executable):
                         raise_on_failure=False,
                     )
                 elif isinstance(exc, Exception):
-                    error_type = getattr(exc, "error_type", type(exc).__name__)
-                    error_message = getattr(exc, "error_message", str(exc))
+                    error_type, error_message = _exception_error_fields(exc)
                     await _checkpoint_durable_text(
                         "failed_partial",
-                        {"error_message": str(error_message), "error_type": str(error_type)},
+                        {"error_message": error_message, "error_type": error_type},
                         force=True,
                         raise_on_failure=False,
                     )
@@ -3976,9 +3985,9 @@ class Agent(PromptMixin, Executable):
             if reasoning is not None and reasoning_effort is not None:
                 raise ValueError("reasoning and legacy reasoning_effort cannot both be supplied")
             if reasoning is None and reasoning_effort is not None:
-                # ``_do`` is the compatibility boundary for older direct
-                # callers. Convert immediately; no legacy semantic value is
-                # admitted into ``LLMCallOverrides`` or ``_prepare_run``.
+                # Requests may carry the flat ``reasoning_effort`` field.
+                # Convert it here so only ``ReasoningConfig`` reaches
+                # ``LLMCallOverrides`` and ``_prepare_run``.
                 reasoning = ReasoningConfig.from_legacy(reasoning_effort)
             run_state = await self._prepare_run(
                 input=input,
@@ -4075,11 +4084,7 @@ class Agent(PromptMixin, Executable):
                 yield trace_event
         except BaseException as exc:
             if not isinstance(exc, (OperationCancelled, asyncio.CancelledError, GeneratorExit, DelegationParked)):
-                mark_llmobs_span_error(
-                    span=run_state.llmobs_handle.span if run_state.llmobs_handle is not None else None,
-                    error_type=str(getattr(exc, "error_type", None) or type(exc).__name__),
-                    error_message=str(getattr(exc, "error_message", None) or str(exc)),
-                )
+                _mark_run_llmobs_error(run_state, exc)
             self._close_llmobs_span(context=context, run_state=run_state)
             raise
 
@@ -4118,11 +4123,7 @@ class Agent(PromptMixin, Executable):
                         yield event
         except BaseException as exc:
             if not isinstance(exc, (OperationCancelled, asyncio.CancelledError, GeneratorExit)):
-                mark_llmobs_span_error(
-                    span=run_state.llmobs_handle.span if run_state.llmobs_handle is not None else None,
-                    error_type=str(getattr(exc, "error_type", None) or type(exc).__name__),
-                    error_message=str(getattr(exc, "error_message", None) or str(exc)),
-                )
+                _mark_run_llmobs_error(run_state, exc)
             raise
         finally:
             # Response IDs persist off the turn's critical path. Drain the final
@@ -4132,11 +4133,7 @@ class Agent(PromptMixin, Executable):
                 await run_state.response_chain.drain_persistence()
             except BaseException as exc:
                 if not isinstance(exc, (OperationCancelled, asyncio.CancelledError, GeneratorExit)):
-                    mark_llmobs_span_error(
-                        span=run_state.llmobs_handle.span if run_state.llmobs_handle is not None else None,
-                        error_type=str(getattr(exc, "error_type", None) or type(exc).__name__),
-                        error_message=str(getattr(exc, "error_message", None) or str(exc)),
-                    )
+                    _mark_run_llmobs_error(run_state, exc)
                 self._close_llmobs_span(context=context, run_state=run_state)
                 raise
             # The metrics row cannot be written here: the terminal outcome
@@ -4184,11 +4181,7 @@ class Agent(PromptMixin, Executable):
                     )
                 except (Exception, asyncio.CancelledError) as exc:
                     if not isinstance(exc, (OperationCancelled, asyncio.CancelledError)):
-                        mark_llmobs_span_error(
-                            span=run_state.llmobs_handle.span if run_state.llmobs_handle is not None else None,
-                            error_type=str(getattr(exc, "error_type", None) or type(exc).__name__),
-                            error_message=str(getattr(exc, "error_message", None) or str(exc)),
-                        )
+                        _mark_run_llmobs_error(run_state, exc)
                     finalization_events.append(
                         await _complete_trace_phase(context, finalization_metrics_phase, success=False, exc=exc)
                     )
@@ -4458,7 +4451,6 @@ class Agent(PromptMixin, Executable):
                     context.conversation_history = await self._rebuild_llm_history_from_parts(
                         context.conversation_id,
                         parent_call_id=None,
-                        user_timezone=request_context.user_timezone,
                     )
                     history_result["message_count"] = len(context.conversation_history)
             except (ConnectionError, RuntimeError, OSError) as e:
@@ -4716,7 +4708,7 @@ class Agent(PromptMixin, Executable):
             )
 
         # ``_manage_memory`` can raise ``HistoryBudgetExceeded`` at turn start
-        # (the per-call token ceiling is now enforced here too). A bare
+        # (the per-call token ceiling is enforced there). A bare
         # ``asyncio.gather`` would leave the sibling ``response_chain.load()`` —
         # an in-flight DB read — orphaned when memory raises, so run them as
         # explicit tasks and cancel/drain the sibling before propagating.
@@ -7789,10 +7781,7 @@ class Agent(PromptMixin, Executable):
             )
         except Exception as e:  # noqa: BLE001 — observability must never break _do's finally
             logger.warning(f"LLMObs completion annotation failed for agent '{self.name}': {e}")
-        try:
-            run_state.llmobs_handle.close()
-        except Exception as e:  # noqa: BLE001 — observability must never break _do's finally
-            logger.warning(f"LLMObs span close failed for agent '{self.name}': {e}")
+        run_state.llmobs_handle.close()
 
     # --- Persistence helpers: history rebuild + segment recording ---
 
@@ -7801,7 +7790,6 @@ class Agent(PromptMixin, Executable):
         conversation_id: str,
         parent_call_id: str | None = None,
         min_seq: int | None = None,
-        user_timezone: str | None = None,
         conversation: Any | None = None,
     ) -> list[dict[str, Any]]:
         """Rebuild LLM-compatible conversation history from conversation_parts.
@@ -7809,15 +7797,13 @@ class Agent(PromptMixin, Executable):
         Delegates to ``framework.agents.history_rebuilder.rebuild()`` which
         breaks the reconstruction into independently testable stages. Each
         returned message carries its source part seq under ``_seq``.
-        ``user_timezone`` is accepted for API compatibility; rebuilt-history
-        timestamp anchors are UTC-only so history cache entries do not vary by
-        viewer timezone.
+        Rebuilt-history timestamp anchors are UTC-only so history cache entries
+        do not vary by viewer timezone.
         """
         return await _rebuild_conversation_history(
             conversation_id,
             parent_call_id,
             min_seq=min_seq,
-            user_timezone=user_timezone,
             conversation=conversation,
         )
 
@@ -8210,7 +8196,7 @@ class Agent(PromptMixin, Executable):
             ml_app=resolve_ml_app(self.name),
             session_id=conversation_id or root_call_id or call_id,
             input_data=f"query={extract_text_from_content(original_query)}",
-            tags={"capability": "reflection", "agent.name": getattr(self, "name", "unknown")},
+            tags={"capability": "reflection", "agent.name": self.name},
         )
         reflection_failed = False
         reflection_aborted = False
@@ -8222,7 +8208,7 @@ class Agent(PromptMixin, Executable):
                 # payload: the tool's signature never declared it (it reads the
                 # history from its runtime context below), and history messages
                 # carry non-JSON internal keys such as the ``_user_turn_started_at``
-                # datetime stamp, which made this dumps raise on stamped turns.
+                # datetime stamp.
                 {
                     "response": response,
                     "original_query": original_query,
@@ -8271,8 +8257,7 @@ class Agent(PromptMixin, Executable):
                 reflection_aborted = True
             else:
                 reflection_failed = True
-                reflection_error_type = str(getattr(exc, "error_type", None) or type(exc).__name__)
-                reflection_error_message = str(getattr(exc, "error_message", None) or str(exc))
+                reflection_error_type, reflection_error_message = _exception_error_fields(exc)
                 mark_llmobs_span_error(
                     span=_reflect_handle.span,
                     error_type=reflection_error_type,
@@ -8292,8 +8277,7 @@ class Agent(PromptMixin, Executable):
                         span=_reflect_handle.span,
                         tags={"capability": "reflection", "status": "completed"},
                     )
-            with contextlib.suppress(Exception):
-                _reflect_handle.close()
+            _reflect_handle.close()
 
     def to_dict(self) -> dict[str, Any]:
         """Convert agent to dictionary."""

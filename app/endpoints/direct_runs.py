@@ -41,7 +41,6 @@ from app.endpoints.execution import (
     _request_needs_tool_validation,
     _resolve_or_create_conversation,
     _resolve_origin_conversation_before_sync,
-    _runtime_call_id,
     _serialized_chat_run,
     _settle_regenerated_turn,
     _stage_existing_origin_sync,
@@ -926,7 +925,7 @@ async def run_sub_agent_directly(
         # Prime the streaming middleware's per-tenant artifact-type cache.
         await prime_tenant_artifact_types_best_effort(current_user.tenant_name)
 
-        lifecycle.runtime_call_id = _runtime_call_id(request, "subagent")
+        lifecycle.runtime_call_id = build_call_id("subagent")
         await _ensure_runtime_call_id_available(lifecycle.runtime_call_id)
         direct_turn_token: asyncio.Event | None = None
         if request.durable_cancellation:

@@ -38,7 +38,7 @@ def _user() -> AuthenticatedPrincipal:
 
 
 def _conversation(**kwargs: Any) -> SimpleNamespace:
-    return SimpleNamespace(access_level="owner", **kwargs)
+    return SimpleNamespace(**{"access_level": "owner", "origin_type": "user_chat", **kwargs})
 
 
 def _agent_lab_session_metadata() -> dict[str, object]:

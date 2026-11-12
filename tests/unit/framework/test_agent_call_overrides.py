@@ -251,7 +251,6 @@ async def test_sub_agent_llm_config_max_tokens_reaches_request():
     await _run_chat(sub_agent, depth=1)
 
     assert service.create_response_calls[0]["max_tokens"] == 4096
-    assert service.create_response_calls[0]["execution_role"] == "sub_agent"
     assert "model_" + "use_case" not in service.create_response_calls[0]
 
 
@@ -280,7 +279,6 @@ async def test_per_call_model_and_generation_config_reaches_request():
     assert call["reasoning"] == ReasoningConfig(mode="enabled")
     assert "reasoning_effort" not in call
     assert call["reasoning_summary"] is None
-    assert call["execution_role"] == "agent"
     assert "model_" + "use_case" not in call
 
 
@@ -340,7 +338,7 @@ async def test_legacy_reasoning_effort_is_converted_at_agent_do_boundary():
 
 
 @pytest.mark.asyncio
-async def test_delegated_sub_agent_per_call_model_keeps_sub_agent_execution_role():
+async def test_delegated_sub_agent_per_call_model_reaches_request():
     service = _RecordingLLMService(responses=["ok"])
     sub_agent = SubAgent(
         name="SummarySubAgent",
@@ -352,25 +350,8 @@ async def test_delegated_sub_agent_per_call_model_keeps_sub_agent_execution_role
 
     call = service.create_response_calls[0]
     assert call["model"] == "openai/gpt-5.4-mini"
-    assert call["execution_role"] == "sub_agent"
     assert "reasoning_effort" not in call
     assert "model_" + "use_case" not in call
-
-
-@pytest.mark.asyncio
-async def test_sub_agent_as_conversation_root_gets_agent_execution_role():
-    """Execution role keys on position: a sub-agent powering the chat as its
-    root (depth 0) gets root-agent defaults, not sub-agent defaults."""
-    service = _RecordingLLMService(responses=["ok"])
-    sub_agent = SubAgent(
-        name="RootSubAgent",
-        llm_service=service,
-        llm_config={"model": "openai/gpt-5.4", "temperature": 0.2},
-    )
-
-    await _run_chat(sub_agent)
-
-    assert service.create_response_calls[0]["execution_role"] == "agent"
 
 
 @pytest.mark.asyncio

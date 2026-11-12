@@ -126,9 +126,9 @@ async def test_scope_survives_database_reads_and_delete_rechecks_references(monk
         copy = await database.get_prompt_block(block_name, owner_agent_id=agent_id)
         assert (copy.body, copy.owner_scope) == ("Agent instructions", account_owner)
         sa.event.listen(database.engine.sync_engine, "before_cursor_execute", capture)
-        usage = await database.get_prompt_block_usage(block_name)
+        _, usage = await database.read_prompt_block_impact(block_name, authorize=lambda _block: None)
         assert usage == [{"id": agent_id, "name": agent_id, "has_override": True}]
-        assert len(statements) == 1
+        assert len(statements) == 2
         with pytest.raises(PromptBlockReferenced) as referenced:
             await database.delete_prompt_block(block_name, expected_revision=1)
         assert referenced.value.agent_ids == [agent_id]
@@ -136,7 +136,10 @@ async def test_scope_survives_database_reads_and_delete_rechecks_references(monk
         async with database.async_session_factory() as session:
             await session.execute(sa.update(PromptConfig).where(PromptConfig.agent_id == agent_id).values(block_ids=[]))
             await session.commit()
-        assert await database.get_prompt_block_usage(block_name, owner_agent_id=agent_id) == []
+        _, usage = await database.read_prompt_block_impact(
+            block_name, owner_agent_id=agent_id, authorize=lambda _block: None
+        )
+        assert usage == []
         assert await database.delete_prompt_block(block_name, owner_agent_id=agent_id, expected_revision=1)
         assert (await database.get_prompt_block(block_name)).body == "Private HQ instructions"
         assert await database.get_prompt_block(block_name, owner_agent_id=agent_id) is None

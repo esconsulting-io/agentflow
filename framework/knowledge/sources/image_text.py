@@ -277,7 +277,6 @@ async def transcribe_document_image(image: bytes, *, config: ImageTextConfig, te
             tenant_id=tenant_id,
             require_vision_model=True,
             allow_model_policy_fallback=False,
-            execution_role="kb_image_transcription",
             usage_event_key=usage_event_key,
             request_timeout=60,
             context=LLMUsageContext(agent_name=SYSTEM_USAGE_AGENT_NAME),
