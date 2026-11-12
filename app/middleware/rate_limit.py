@@ -25,7 +25,11 @@ _WINDOW_SECONDS = 60
 _HEAVY_ROUTE_PATTERNS: tuple[tuple[str, re.Pattern[str], str], ...] = (
     ("POST", re.compile(r"^/api/v1/knowledge-bases$"), "/api/v1/knowledge-bases"),
     ("POST", re.compile(r"^/api/v1/knowledge-bases/from-url$"), "/api/v1/knowledge-bases/from-url"),
-    ("POST", re.compile(r"^/api/v1/knowledge-bases/[^/]+/refresh$"), "/api/v1/knowledge-bases/{id}/refresh"),
+    (
+        "POST",
+        re.compile(r"^/api/v1/knowledge-bases/[^/]+/refresh$"),
+        "/api/v1/knowledge-bases/{knowledge_base_id}/refresh",
+    ),
     ("POST", re.compile(r"^/api/v1/batches$"), "/api/v1/batches"),
     ("POST", re.compile(r"^/api/v1/batches/upload$"), "/api/v1/batches/upload"),
     ("POST", re.compile(r"^/api/v1/mcp-servers/[^/]+/test$"), "/api/v1/mcp-servers/{mcp_server_id}/test"),

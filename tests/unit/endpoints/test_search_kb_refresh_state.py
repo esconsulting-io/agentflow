@@ -54,7 +54,7 @@ async def test_website_search_uses_last_published_index_when_refresh_is_needed(m
     result = await search_endpoint.search_knowledge_base(
         _request(),
         KBSearchRequest(query="pricing"),
-        id="kb-id",
+        knowledge_base_id="kb-id",
         current_user=_auth_user("contoso"),
     )
 
@@ -72,7 +72,7 @@ async def test_search_endpoint_does_not_reinterpret_source_processing_state(monk
     result = await search_endpoint.search_knowledge_base(
         _request(),
         KBSearchRequest(query="pricing"),
-        id="kb-id",
+        knowledge_base_id="kb-id",
         current_user=_auth_user("contoso"),
     )
 

@@ -10,7 +10,7 @@ def _schema_for(path: str) -> dict:
 
 
 def test_single_and_multi_search_openapi_use_the_strict_response_model() -> None:
-    single = _schema_for("/api/v1/knowledge-bases/{id}/search")
+    single = _schema_for("/api/v1/knowledge-bases/{knowledge_base_id}/search")
     multi = _schema_for("/api/v1/knowledge-bases/search")
 
     assert single == {"$ref": "#/components/schemas/KnowledgeBaseSearchResponse"}
@@ -131,3 +131,31 @@ def test_document_viewer_openapi_exposes_typed_kb_locator() -> None:
     assert set(locator_schema["required"]) == {"kb_id", "document_id"}
     viewer_schema = components["DocumentViewerResponse"]
     assert "viewer_locator" in viewer_schema["properties"]
+
+
+def test_knowledge_base_routes_name_the_path_id_and_declare_a_response_schema() -> None:
+    paths = {
+        path: operations
+        for path, operations in app.openapi()["paths"].items()
+        if path.startswith("/api/v1/knowledge-bases/")
+    }
+    templated = [path for path in paths if "{" in path]
+    assert templated
+    for path in templated:
+        assert path.startswith("/api/v1/knowledge-bases/{knowledge_base_id}"), path
+        for method, operation in paths[path].items():
+            path_params = {param["name"]: param for param in operation["parameters"] if param["in"] == "path"}
+            assert path_params["knowledge_base_id"]["schema"] == {
+                "type": "string",
+                "format": "uuid",
+                "description": "The knowledge base id",
+                "title": "Knowledge Base Id",
+            }, (method, path)
+    for path, operations in paths.items():
+        for method, operation in operations.items():
+            if "204" in operation["responses"]:
+                continue
+            success = next(code for code in ("200", "201", "202") if code in operation["responses"])
+            schema = operation["responses"][success]["content"]["application/json"]["schema"]
+            assert schema != {}, (method, path)
+            assert schema.get("additionalProperties") is not True, (method, path)

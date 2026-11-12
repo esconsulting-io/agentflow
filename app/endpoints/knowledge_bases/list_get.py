@@ -1,8 +1,7 @@
 from collections.abc import Sequence
 from typing import Annotated, Any
-from uuid import UUID
 
-from fastapi import Depends, Path, Query, Request
+from fastapi import Depends, Query, Request
 from sqlalchemy.engine import RowMapping
 
 from app.api_errors import api_error_responses
@@ -15,6 +14,7 @@ from app.endpoints.knowledge_bases.api_errors import (
 from app.endpoints.knowledge_bases.catalog_access import knowledge_base_catalog_access
 from app.endpoints.knowledge_bases.catalog_read import read_catalog_rows
 from app.endpoints.knowledge_bases.helpers import (
+    KnowledgeBaseIdPath,
     can_write_knowledge_base,
     get_authorized_kb_from_database,
     knowledge_base_owner_scope_path,
@@ -32,8 +32,6 @@ from framework.knowledge.scope_policy import (
 )
 from framework.plugins.contracts import ScopeRef
 from framework.services.catalog_agent_associations import AgentRef, visible_agent_associations
-
-KnowledgeBaseIdPath = Annotated[UUID, Path(description="The knowledge base id")]
 
 _LIST_UNAVAILABLE_DETAIL = "Tenant admin permission required to list unavailable knowledge bases."
 

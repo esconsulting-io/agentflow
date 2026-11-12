@@ -1,19 +1,29 @@
+from typing import Annotated
+
 from fastapi import Depends, Path, Request  # type: ignore
+from pydantic import TypeAdapter
 
 from app.endpoints.knowledge_bases import logger, router
-from app.endpoints.knowledge_bases.helpers import ensure_kb_connected, get_authorized_kb_from_database
+from app.endpoints.knowledge_bases.helpers import (
+    KnowledgeBaseIdPath,
+    ensure_kb_connected,
+    get_authorized_kb_from_database,
+)
+from app.endpoints.knowledge_bases.response_models import KnowledgeBaseChunkResponse
 from app.endpoints.knowledge_bases.serialization import document_to_chunk
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 
+_CHUNK_RESPONSE = TypeAdapter(KnowledgeBaseChunkResponse)
 
-@router.get("/{id}/chunks/{chunk_id}")
+
+@router.get("/{knowledge_base_id}/chunks/{chunk_id}", response_model=KnowledgeBaseChunkResponse)
 async def get_chunk_details(
     request: Request,
-    id: str = Path(...),
-    chunk_id: str = Path(...),
-    current_user: AuthenticatedPrincipal = Depends(get_current_user),
-):
-    kb = await get_authorized_kb_from_database(id, current_user, request=request)
+    knowledge_base_id: KnowledgeBaseIdPath,
+    chunk_id: Annotated[str, Path(description="The chunk id")],
+    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],
+) -> KnowledgeBaseChunkResponse:
+    kb = await get_authorized_kb_from_database(str(knowledge_base_id), current_user, request=request)
 
     try:
         await ensure_kb_connected(kb)
@@ -24,7 +34,7 @@ async def get_chunk_details(
                 "kb_id": kb.id,
                 "kb_name": kb.name,
                 "status": "not_found",
-                "message": f"Chunk with ID '{chunk_id}' not found in knowledge base '{id}'",
+                "message": f"Chunk with ID '{chunk_id}' not found in knowledge base '{kb.id}'",
             }
         else:
             chunk_details = document_to_chunk(
@@ -50,5 +60,5 @@ async def get_chunk_details(
             "message": "Error retrieving chunk details",
         }
 
-    logger.info(f"Retrieved details for chunk '{chunk_id}' from KB '{id}'")
-    return chunk_details
+    logger.info(f"Retrieved details for chunk '{chunk_id}' from KB '{kb.id}'")
+    return _CHUNK_RESPONSE.validate_python(chunk_details)

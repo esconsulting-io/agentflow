@@ -33,18 +33,17 @@ async def test_browse_content_preserves_source_and_viewer_locator(monkeypatch: p
 
     response = await browse.browse_kb_content(
         request=SimpleNamespace(),
-        id=kb_id,
+        knowledge_base_id=kb_id,
         page=1,
         page_size=20,
         source_file=None,
-        flatten=False,
         current_user=SimpleNamespace(),
     )
 
-    chunk_response = response["chunks"][0]
-    assert chunk_response["source_file"] == "notes.txt"
-    assert chunk_response["document_id"] == "doc-1"
-    assert chunk_response["viewer_locator"] == {
+    chunk_response = response.chunks[0]
+    assert chunk_response.source_file == "notes.txt"
+    assert chunk_response.document_id == "doc-1"
+    assert chunk_response.viewer_locator.model_dump() == {
         "source": "knowledge_base",
         "kb_id": kb_id,
         "document_id": "doc-1",

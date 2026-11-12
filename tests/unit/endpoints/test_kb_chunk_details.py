@@ -97,16 +97,16 @@ async def test_get_chunk_details_fetches_by_id_without_semantic_search(monkeypat
 
     result = await chunk_details.get_chunk_details(
         request=SimpleNamespace(),
-        id="kb-id",
+        knowledge_base_id="kb-id",
         chunk_id="chunk-1",
         current_user=SimpleNamespace(),
     )
 
-    assert result["status"] == "found"
-    assert result["chunk_id"] == "chunk-1"
-    assert result["kb_id"] == "kb-id"
-    assert result["kb_name"] == "Supplier risk policies"
-    assert result["score"] == 0.88
+    assert result.status == "found"
+    assert result.chunk_id == "chunk-1"
+    assert result.kb_id == "kb-id"
+    assert result.kb_name == "Supplier risk policies"
+    assert result.score == 0.88
     ensure_connected.assert_awaited_once_with(kb)
     kb.vector_db.fetch_document_by_id.assert_awaited_once_with("chunk-1")
     kb.search.assert_not_awaited()
@@ -128,7 +128,7 @@ async def test_get_chunk_details_includes_authorized_viewer_locator(monkeypatch)
 
     result = await chunk_details.get_chunk_details(SimpleNamespace(), "kb-id", "chunk-url", SimpleNamespace())
 
-    assert result["viewer_locator"] == {
+    assert result.viewer_locator.model_dump() == {
         "source": "knowledge_base",
         "kb_id": "kb-id",
         "document_id": "doc-url",
@@ -144,15 +144,15 @@ async def test_get_chunk_details_returns_not_found_for_missing_chunk(monkeypatch
 
     result = await chunk_details.get_chunk_details(
         request=SimpleNamespace(),
-        id="kb-id",
+        knowledge_base_id="kb-id",
         chunk_id="missing",
         current_user=SimpleNamespace(),
     )
 
-    assert result["status"] == "not_found"
-    assert result["chunk_id"] == "missing"
-    assert result["kb_id"] == "kb-id"
-    assert result["kb_name"] == "Supplier risk policies"
+    assert result.status == "not_found"
+    assert result.chunk_id == "missing"
+    assert result.kb_id == "kb-id"
+    assert result.kb_name == "Supplier risk policies"
     kb.search.assert_not_awaited()
 
 
@@ -165,13 +165,13 @@ async def test_get_chunk_details_distinguishes_fetch_errors_from_missing_chunks(
 
     result = await chunk_details.get_chunk_details(
         request=SimpleNamespace(),
-        id="kb-id",
+        knowledge_base_id="kb-id",
         chunk_id="chunk-1",
         current_user=SimpleNamespace(),
     )
 
-    assert result["status"] == "error"
-    assert result["kb_id"] == "kb-id"
-    assert result["kb_name"] == "Supplier risk policies"
-    assert result["message"] == "Error retrieving chunk details"
+    assert result.status == "error"
+    assert result.kb_id == "kb-id"
+    assert result.kb_name == "Supplier risk policies"
+    assert result.message == "Error retrieving chunk details"
     kb.search.assert_not_awaited()

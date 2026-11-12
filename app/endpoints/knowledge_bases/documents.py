@@ -5,19 +5,18 @@ import mimetypes
 from pathlib import Path as PathLib
 import uuid as _uuid
 
-from fastapi import Depends, File, Form, HTTPException, Path, Request, UploadFile
+from fastapi import Depends, File, Form, HTTPException, Request, UploadFile
 from pydantic import ValidationError
 
 from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.knowledge_bases import logger, router
-from app.endpoints.knowledge_bases.helpers import get_authorized_kb_from_database
+from app.endpoints.knowledge_bases.helpers import KnowledgeBaseIdPath, get_authorized_kb_from_database
 from app.endpoints.knowledge_bases.response_models import KnowledgeBaseDocumentUploadResponse
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.batch.job_store import BatchJobAlreadyExists
 from framework.execution.scoped_runtime import (
     runtime_denied_managed_file_document_ids,
     runtime_denied_managed_file_names,
-    runtime_managed_file_is_enabled,
 )
 from framework.knowledge.source_files import SourceFileInput, SourceGenerationConflict, SourceVersion
 from framework.knowledge.source_jobs import submit_uploaded_source_job
@@ -25,54 +24,10 @@ from framework.services.s3_service import build_s3_key, get_s3_service
 from framework.utils.async_tasks import await_cancellation_safe
 
 
-@router.get("/{id}/documents")
-async def list_kb_documents(
-    request: Request,
-    id: str = Path(..., description="Knowledge base ID"),
-    current_user: AuthenticatedPrincipal = Depends(get_current_user),
-):
-    """List all documents in a knowledge base with their metadata."""
-    kb = await get_authorized_kb_from_database(id, current_user, request=request)
-
-    if kb.vector_db_type != "pgvector":
-        return {
-            "kb_id": id,
-            "kb_name": kb.name,
-            "vector_db_type": kb.vector_db_type,
-            "documents": [],
-            "message": "Document listing only supported for PGVector knowledge bases",
-        }
-
-    if not kb._initialized:
-        await kb.initialize(load_source=False)
-
-    documents = await kb.vector_db.list_documents()
-    documents = [
-        document
-        for document in documents
-        if runtime_managed_file_is_enabled(
-            current_user,
-            kb_id=str(kb.id),
-            document_id=str(document.get("document_id") or document.get("source_file") or ""),
-            resource_name=str(
-                document.get("filename") or document.get("source_file") or document.get("document_id") or ""
-            ),
-        )
-    ]
-
-    return {
-        "kb_id": id,
-        "kb_name": kb.name,
-        "vector_db_type": kb.vector_db_type,
-        "total_documents": len(documents),
-        "documents": documents,
-    }
-
-
-@router.post("/{id}/documents", status_code=202, response_model=KnowledgeBaseDocumentUploadResponse)
+@router.post("/{knowledge_base_id}/documents", status_code=202, response_model=KnowledgeBaseDocumentUploadResponse)
 async def upload_kb_documents(
     request: Request,
-    id: str = Path(..., description="Knowledge base ID"),
+    knowledge_base_id: KnowledgeBaseIdPath,
     files: list[UploadFile] = File(...),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
     replacement: str | None = Form(None),
@@ -82,7 +37,9 @@ async def upload_kb_documents(
     Files are saved to S3 and a background ingestion job is created.
     Poll GET /api/v1/batches/{job_id} for progress.
     """
-    kb = await get_authorized_kb_from_database(id, current_user, request=request, write=True, management=True)
+    kb = await get_authorized_kb_from_database(
+        str(knowledge_base_id), current_user, request=request, write=True, management=True
+    )
     current_user = await get_execution_principal(request, current_user)
 
     from framework.utils.file_utils import save_uploaded_files, validate_uploaded_files

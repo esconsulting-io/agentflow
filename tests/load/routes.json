@@ -22,7 +22,7 @@
     {"pattern": "^/api/v1/attachments/[^/]+/metadata$", "param": "file_id", "fixture": "attachment_metadata_id"},
     {"pattern": "^/api/v1/evals/", "param": "question_set_id", "fixture": "question_set_id"},
     {"pattern": "^/api/v1/evals/", "param": "run_id", "fixture": "run_id"},
-    {"pattern": "^/api/v1/knowledge-bases/[^/]+/sources$", "param": "id", "fixture": "inventory_kb_id"},
+    {"pattern": "^/api/v1/knowledge-bases/[^/]+/sources$", "param": "knowledge_base_id", "fixture": "inventory_kb_id"},
     {"pattern": "^/api/v1/(tenant/)?agents?/", "param": "id", "fixture": "agent_id"},
     {"pattern": "^/api/v1/agents/", "param": "name", "fixture": "agent_name"},
     {"pattern": "^/api/v1/agents/", "param": "agent_id", "fixture": "agent_id"},

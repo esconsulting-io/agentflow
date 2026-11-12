@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
+from typing import Annotated, Any
 import uuid
 
-from fastapi import HTTPException, Request, status
+from fastapi import HTTPException, Path, Request, status
 import sqlalchemy as sa
 
 from app.endpoints.knowledge_bases.scope_context import (
@@ -54,6 +54,8 @@ from framework.services.scoped_config_effective_service import ScopedConfigEffec
 
 logger = get_logger()
 _REQUEST_SCOPE_DECISION_REQUIRED = object()
+
+KnowledgeBaseIdPath = Annotated[uuid.UUID, Path(description="The knowledge base id")]
 
 
 async def _selected_knowledge_base_scope(

@@ -1,10 +1,11 @@
 import asyncio
 from typing import Any
 
-from fastapi import Depends, HTTPException, Path, Request  # type: ignore
+from fastapi import Depends, HTTPException, Request  # type: ignore
 
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.helpers import (
+    KnowledgeBaseIdPath,
     get_authorized_kb_from_database,
     prepare_knowledge_base_scope_access,
     resolve_history_for_rewrite,
@@ -22,7 +23,7 @@ from framework.knowledge.search_contract import build_search_contract_metadata, 
 
 
 @router.post(
-    "/{id}/search",
+    "/{knowledge_base_id}/search",
     response_model=KnowledgeBaseSearchResponse,
     summary="Search Knowledge Base",
     description="Search a specific knowledge base using various search methods and parameters",
@@ -75,7 +76,7 @@ from framework.knowledge.search_contract import build_search_contract_metadata, 
 async def search_knowledge_base(
     http_request: Request,
     search_request: KBSearchRequest,
-    id: str = Path(..., description="UUID of the knowledge base to search"),
+    knowledge_base_id: KnowledgeBaseIdPath,
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> dict[str, Any]:
     """
@@ -91,7 +92,7 @@ async def search_knowledge_base(
     with metadata filters for precise control over returned documents.
     """
     _, current_user = await selected_knowledge_base_operation_scope(http_request, current_user)
-    kb = await get_authorized_kb_from_database(id, current_user, request=http_request)
+    kb = await get_authorized_kb_from_database(str(knowledge_base_id), current_user, request=http_request)
 
     history_for_rewrite = await resolve_history_for_rewrite(
         conversation_id=search_request.conversation_id,
@@ -145,7 +146,7 @@ async def search_multiple_knowledge_bases(
         return await search_knowledge_base(
             http_request,
             search_request,
-            id=search_request.kb_ids[0],
+            knowledge_base_id=search_request.kb_ids[0],
             current_user=current_user,
         )
 

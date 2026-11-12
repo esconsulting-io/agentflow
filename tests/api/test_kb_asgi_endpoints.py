@@ -1111,25 +1111,38 @@ async def test_patch_availability_enforces_tenant_admin_and_updates_catalog(
         app.dependency_overrides.pop(get_current_user, None)
 
 
-async def test_catalog_routes_reject_malformed_kb_id_before_database_access(
+async def test_knowledge_base_routes_reject_malformed_kb_id_before_database_access(
     monkeypatch,
     auth_user: AuthenticatedPrincipal,
 ):
-    from app.endpoints.knowledge_bases import update as update_endpoints
+    from app.endpoints.knowledge_bases import helpers, update as update_endpoints
 
     get_database = AsyncMock()
     monkeypatch.setattr(update_endpoints, "get_database", get_database)
+    authorize = AsyncMock()
+    for module_name in ("browse", "chunk_details", "files", "search", "source_inventory"):
+        monkeypatch.setattr(f"app.endpoints.knowledge_bases.{module_name}.get_authorized_kb_from_database", authorize)
+    monkeypatch.setattr(helpers, "get_authorized_kb_from_database", authorize)
 
     try:
         _set_dependency_override(get_current_user, auth_user)
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as ac:
-            patched = await ac.patch("/api/v1/knowledge-bases/not-a-uuid", json={"available": False})
-            fetched = await ac.get("/api/v1/knowledge-bases/not-a-uuid")
+            responses = [
+                await ac.patch("/api/v1/knowledge-bases/not-a-uuid", json={"available": False}),
+                await ac.get("/api/v1/knowledge-bases/not-a-uuid"),
+                await ac.get("/api/v1/knowledge-bases/not-a-uuid/content"),
+                await ac.get("/api/v1/knowledge-bases/not-a-uuid/chunks/chunk-1"),
+                await ac.get("/api/v1/knowledge-bases/not-a-uuid/files"),
+                await ac.get("/api/v1/knowledge-bases/not-a-uuid/sources"),
+                await ac.post("/api/v1/knowledge-bases/not-a-uuid/search", json={"query": "policy"}),
+            ]
 
-        assert patched.status_code == 422, patched.text
-        assert fetched.status_code == 422, fetched.text
+        for response in responses:
+            assert response.status_code == 422, (response.request.url, response.text)
+            assert response.json()["detail"][0]["loc"] == ["path", "knowledge_base_id"]
         get_database.assert_not_awaited()
+        authorize.assert_not_awaited()
     finally:
         app.dependency_overrides.pop(get_current_user, None)
 
@@ -1735,59 +1748,6 @@ async def test_browse_kb_content_reads_existing_pgvector_table_without_ddl(
             and not any(ddl in statement.upper() for ddl in ("CREATE ", "ALTER ", " INDEX "))
             for statement, _params in vector_db.connection.statements
         )
-    finally:
-        app.dependency_overrides.pop(get_current_user, None)
-
-
-async def test_browse_kb_content_flattened_returns_table_rows(kb_catalog, auth_user: AuthenticatedPrincipal):
-    kb = kb_catalog["public"]
-    kb._vector_db = _browse_pgvector_db(
-        table_name="kb_documents",
-        kb_id=kb.id,
-        rows=[
-            {
-                "id": "flattened-chunk",
-                "content": "Flattened chunk body",
-                "chunk_metadata": {
-                    "source_file": "reports/flattened.txt",
-                    "chunk_number": 7,
-                    "llm_summary": "Flattened summary",
-                    "chunk_quality": {"token_count": 19},
-                    "language": "de",
-                },
-            }
-        ],
-    )
-
-    try:
-        _set_dependency_override(get_current_user, auth_user)
-
-        transport = ASGITransport(app=app)
-        async with AsyncClient(transport=transport, base_url="http://test") as ac:
-            response = await ac.get(f"/api/v1/knowledge-bases/{kb.id}/content", params={"flatten": "true"})
-
-        assert response.status_code == 200, response.text
-        payload = response.json()
-        assert payload["filter"] == {"source_file": None}
-        assert payload["pagination"]["total_chunks"] == 1
-        assert payload["pagination"]["page"] == 1
-        assert payload["pagination"]["page_size"] == 20
-        assert payload["rows"][0]["source_file"] == "reports/flattened.txt"
-        assert payload["rows"][0]["chunk_index"] == 7
-        assert payload["rows"][0]["description"] == "Flattened summary"
-        assert payload["rows"][0]["token_count"] == 19
-        assert payload["rows"][0]["language"] == "de"
-        assert payload["columns"] == [
-            "source_file",
-            "chunk_id",
-            "chunk_index",
-            "description",
-            "token_count",
-            "language",
-            "keywords",
-            "created_date",
-            "modified_date",
-        ]
     finally:
         app.dependency_overrides.pop(get_current_user, None)
 

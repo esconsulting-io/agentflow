@@ -62,8 +62,8 @@ class KnowledgeBaseSearchMetadataResponse(BaseModel):
     )
 
 
-class KnowledgeBaseSearchDocumentResponse(BaseModel):
-    """Stable chunk shape used by single- and multi-KB search responses."""
+class KnowledgeBaseChunkFields(BaseModel):
+    """Chunk fields shared by search results and direct chunk lookups."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -79,11 +79,16 @@ class KnowledgeBaseSearchDocumentResponse(BaseModel):
     chunk_index: int
     char_count: int
     word_count: int
-    kb_id: str | None = None
     document_id: str | None = None
     citation_id: str | None = None
     source: str | None = None
     viewer_locator: KnowledgeBaseDocumentViewerLocator | None = None
+
+
+class KnowledgeBaseSearchDocumentResponse(KnowledgeBaseChunkFields):
+    """Stable chunk shape used by single- and multi-KB search responses; single-KB surfaces omit ``kb_id``."""
+
+    kb_id: str | None = None
 
 
 class KnowledgeBaseSearchResponse(BaseModel):
@@ -94,6 +99,117 @@ class KnowledgeBaseSearchResponse(BaseModel):
     documents: list[KnowledgeBaseSearchDocumentResponse]
     total_results: int
     search_metadata: KnowledgeBaseSearchMetadataResponse
+
+
+class KnowledgeBaseChunkFoundResponse(KnowledgeBaseChunkFields):
+    """One stored chunk, in the search-result chunk shape."""
+
+    status: Literal["found"]
+    chunk_id: str
+    kb_id: str
+    kb_name: str
+
+
+class KnowledgeBaseChunkMissingResponse(BaseModel):
+    """A chunk lookup that found no chunk (``not_found``) or could not read the index (``error``)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal["not_found", "error"]
+    chunk_id: str
+    kb_id: str
+    kb_name: str
+    message: str
+
+
+KnowledgeBaseChunkResponse = Annotated[
+    KnowledgeBaseChunkFoundResponse | KnowledgeBaseChunkMissingResponse,
+    Field(discriminator="status"),
+]
+
+
+class KnowledgeBaseContentFilter(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    source_file: str | None
+
+
+class KnowledgeBaseContentPage(BaseModel):
+    """One page of a knowledge base's stored chunks."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    chunks: list[KnowledgeBaseSearchDocumentResponse]
+    total_chunks: int
+    page: int
+    page_size: int
+    total_pages: int
+    has_next: bool
+    has_previous: bool
+    filter: KnowledgeBaseContentFilter
+
+
+class KnowledgeBaseFilesUpdateResponse(BaseModel):
+    """Result of appending, replacing, or removing a knowledge base's source files."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    message: str
+    action: Literal["append", "replace", "remove"]
+    files: int = Field(..., description="Source files in the knowledge base after the update")
+    chunks: int = Field(..., description="Indexed chunks in the knowledge base after the update")
+    status: Literal["completed"]
+
+
+class KnowledgeBaseDocumentRefreshResponse(BaseModel):
+    """Result of reprocessing one stored document."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    message: str
+    kb_name: str
+    document_id: str
+    status: Literal["added", "updated", "skipped", "skipped_empty"]
+    chunk_count: int
+    file_hash: str | None
+
+
+class KnowledgeBaseTemplateSource(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    type: str | None = None
+    url: str | None = None
+    url_from: str | None = None
+    crawl: dict[str, JsonValue] | None = None
+
+
+class KnowledgeBaseTemplateResponse(BaseModel):
+    """A code-managed knowledge-base recipe (``knowledge_bases/<name>/KB.yaml``)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    key: str
+    name: str
+    description: str
+    agents: list[str]
+    source_type: str
+    source: KnowledgeBaseTemplateSource
+    defaults: dict[str, JsonValue]
+    template_only: bool
+
+
+class KnowledgeBaseCapabilityFeatures(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    creation_operations: bool
+
+
+class KnowledgeBaseCapabilitiesResponse(BaseModel):
+    """Knowledge-base features this deployment supports."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    features: KnowledgeBaseCapabilityFeatures
 
 
 class KnowledgeBaseRefreshStatus(str, Enum):
@@ -249,19 +365,6 @@ class KnowledgeBaseUrlCreateResponse(BaseModel):
     status: str = Field(..., description="Creation status")
     configuration: dict[str, Any] = Field(..., description="Persisted knowledge-base configuration")
     source_type: str = Field(..., description="Source type")
-
-
-class KnowledgeBaseUpdateResponse(BaseModel):
-    """Response returned after updating knowledge-base configuration."""
-
-    message: str = Field(..., description="Human-readable update result")
-    id: str = Field(..., description="Knowledge base ID")
-    name: str = Field(..., description="Knowledge base name")
-    description: str | None = Field(None, description="Knowledge base description")
-    updated_fields: list[str] = Field(..., description="Fields changed by the request")
-    configuration: dict[str, Any] = Field(..., description="Updated knowledge-base configuration")
-    requires_refresh: bool | None = Field(None, description="Whether website changes require a refresh")
-    requires_reindex: bool = Field(..., description="Whether indexing-setting changes require a reindex")
 
 
 class KnowledgeBaseDocumentUploadResponse(BaseModel):

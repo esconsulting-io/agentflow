@@ -7,15 +7,14 @@ Useful for browsing, administrative views, and filtering by enriched metadata.
 
 from datetime import datetime, timezone
 from typing import Annotated, Any
-from uuid import UUID
 
-from fastapi import Depends, HTTPException, Path, Query, Request
+from fastapi import Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import text
 
 from app.endpoints.knowledge_bases import router
 from app.endpoints.knowledge_bases.catalog_access import knowledge_base_catalog_access
-from app.endpoints.knowledge_bases.helpers import get_authorized_kb_from_database
+from app.endpoints.knowledge_bases.helpers import KnowledgeBaseIdPath, get_authorized_kb_from_database
 from app.endpoints.knowledge_bases.metadata_schema import (
     KnowledgeBaseMetadataSample,
     MetadataSchemaAnalysis,
@@ -128,7 +127,7 @@ class DocumentFilterResponse(BaseModel):
 
 
 @router.post(
-    "/{id}/documents/filter",
+    "/{knowledge_base_id}/documents/filter",
     summary="Filter KB Documents by Metadata",
     description=(
         "Filter documents in the knowledge base using metadata criteria WITHOUT semantic search. "
@@ -168,7 +167,7 @@ class DocumentFilterResponse(BaseModel):
 async def filter_kb_documents(
     http_request: Request,
     request: DocumentFilterRequest,
-    id: str = Path(..., description="UUID of the knowledge base"),
+    knowledge_base_id: KnowledgeBaseIdPath,
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> DocumentFilterResponse:
     """
@@ -223,7 +222,7 @@ async def filter_kb_documents(
     }
     ```
     """
-    kb = await get_authorized_kb_from_database(id, current_user, request=http_request)
+    kb = await get_authorized_kb_from_database(str(knowledge_base_id), current_user, request=http_request)
 
     # List documents with filters
     documents = await kb.list_documents(
@@ -267,7 +266,7 @@ async def filter_kb_documents(
 
 
 @router.get(
-    "/{id}/metadata-schema",
+    "/{knowledge_base_id}/metadata-schema",
     summary="Get KB Metadata Schema",
     description="Describe observed metadata in a bounded sample of readable chunks. This is not an exhaustive schema.",
     response_model=MetadataSchemaResponse,
@@ -275,11 +274,11 @@ async def filter_kb_documents(
 )
 async def get_kb_metadata_schema(
     http_request: Request,
-    id: Annotated[UUID, Path(description="UUID of the knowledge base")],
+    knowledge_base_id: KnowledgeBaseIdPath,
     current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],
     sample_size: Annotated[int, Query(ge=10, le=1000, description="Maximum chunks in the metadata sample")] = 100,
 ) -> MetadataSchemaResponse:
-    kb = await get_authorized_kb_from_database(str(id), current_user, request=http_request)
+    kb = await get_authorized_kb_from_database(str(knowledge_base_id), current_user, request=http_request)
     sample_docs = await kb.list_documents(
         limit=sample_size,
         include_content=False,
@@ -292,7 +291,7 @@ async def get_kb_metadata_schema(
         enrichment_enabled=bool(kb.enrichment_schema),
         analysis_metadata=MetadataSchemaAnalysis(
             timestamp=datetime.now(timezone.utc),
-            kb_id=id,
+            kb_id=knowledge_base_id,
             kb_name=kb.name,
             sample_size=sample_size,
         ),

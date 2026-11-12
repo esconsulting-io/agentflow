@@ -96,7 +96,7 @@ async def test_search_scope_rejection_prevents_provider_work(monkeypatch: pytest
         await search.search_knowledge_base(
             Request({"type": "http", "headers": []}),
             KBSearchRequest(query="welcome"),
-            id="kb-a",
+            knowledge_base_id="kb-a",
             current_user=authenticated_principal_fixture(user_id="search-owner", tenant_name="tenant-a"),
         )
     assert error.value.status_code == 403
@@ -129,7 +129,7 @@ async def test_failed_search_restores_callers_budget_context(monkeypatch: pytest
             await search.search_knowledge_base(
                 Request({"type": "http", "headers": []}),
                 KBSearchRequest(query="welcome"),
-                id="kb-a",
+                knowledge_base_id="kb-a",
                 current_user=principal,
             )
         assert get_current_budget_context() is original

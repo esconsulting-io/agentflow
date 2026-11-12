@@ -5,8 +5,7 @@ from fastapi import Depends, Request, Response, status
 from app.api_errors import ApiError, api_error_responses
 from app.endpoints.knowledge_bases import router
 from app.endpoints.knowledge_bases.api_errors import knowledge_base_api_errors
-from app.endpoints.knowledge_bases.helpers import get_authorized_kb_for_deletion
-from app.endpoints.knowledge_bases.list_get import KnowledgeBaseIdPath
+from app.endpoints.knowledge_bases.helpers import KnowledgeBaseIdPath, get_authorized_kb_for_deletion
 from app.endpoints.shared import invalidate_tenant_runtime_caches
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.knowledge.kb_lifecycle import delete_kb_resources

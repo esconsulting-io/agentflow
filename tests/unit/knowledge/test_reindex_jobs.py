@@ -34,7 +34,9 @@ async def test_index_submission_without_funding_does_not_queue(monkeypatch, oper
     principal = _auth_user("tenant-a").model_copy(update={"runtime_budget_context": None})
     endpoint = getattr(refresh_endpoint, f"{operation}_knowledge_base")
     with pytest.raises(HTTPException) as exc:
-        await endpoint(id=UUID(kb.id), request=Request({"type": "http", "headers": []}), current_user=principal)
+        await endpoint(
+            knowledge_base_id=UUID(kb.id), request=Request({"type": "http", "headers": []}), current_user=principal
+        )
     assert exc.value.status_code == 503
     assert exc.value.detail["code"] == f"{operation}_budget_unavailable"
     submit.assert_not_awaited()
@@ -121,7 +123,7 @@ async def test_reindex_submit_route_returns_accepted_durable_job(monkeypatch: py
     )
 
     response = await refresh_endpoint.reindex_knowledge_base(
-        id=UUID(kb.id),
+        knowledge_base_id=UUID(kb.id),
         request=Request({"type": "http", "headers": []}),
         current_user=_auth_user("tenant-a"),
     )
@@ -143,7 +145,7 @@ async def test_reindex_submit_route_rejects_website_kb_pointing_at_refresh(
 
     with pytest.raises(HTTPException) as exc_info:
         await refresh_endpoint.reindex_knowledge_base(
-            id=UUID(kb.id),
+            knowledge_base_id=UUID(kb.id),
             request=Request({"type": "http", "headers": []}),
             current_user=_auth_user("tenant-a"),
         )
@@ -166,7 +168,7 @@ async def test_reindex_submit_route_maps_conflict_to_409(monkeypatch: pytest.Mon
 
     with pytest.raises(HTTPException) as exc_info:
         await refresh_endpoint.reindex_knowledge_base(
-            id=UUID(kb.id),
+            knowledge_base_id=UUID(kb.id),
             request=Request({"type": "http", "headers": []}),
             current_user=_auth_user("tenant-a"),
         )
@@ -187,7 +189,7 @@ async def test_reindex_submit_route_preserves_authorization_error(monkeypatch: p
 
     with pytest.raises(HTTPException) as exc_info:
         await refresh_endpoint.reindex_knowledge_base(
-            id=uuid4(),
+            knowledge_base_id=uuid4(),
             request=Request({"type": "http", "headers": []}),
             current_user=_auth_user("tenant-a"),
         )
@@ -205,7 +207,7 @@ async def test_reindex_status_route_rejects_refresh_job_id(monkeypatch: pytest.M
 
     with pytest.raises(HTTPException) as exc_info:
         await refresh_endpoint.get_knowledge_base_reindex_status(
-            id=UUID(kb_id),
+            knowledge_base_id=UUID(kb_id),
             job_id=uuid4(),
             request=Request({"type": "http", "headers": []}),
             current_user=_auth_user("tenant-a"),

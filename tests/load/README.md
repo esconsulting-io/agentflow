@@ -457,7 +457,7 @@ Optional repository settings:
 | `secrets.LOAD_PROFILES_DD_API_KEY` | When set, default-branch runs are sent to Datadog |
 
 The disposable seed includes a database-only retained-source inventory fixture. It exercises
-`GET /api/v1/knowledge-bases/{id}/sources` without embeddings or object-storage calls.
+`GET /api/v1/knowledge-bases/{knowledge_base_id}/sources` without embeddings or object-storage calls.
 The fixture is explicitly recorded in the dataset manifest; it does not prove original-file storage.
 Original downloads and cached slide previews require object storage and are provider-bound. They are
 validated separately by the original-file and slide-preview API suites, rather than treated as

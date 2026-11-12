@@ -419,7 +419,7 @@ async def test_refresh_submit_route_returns_accepted_durable_job(monkeypatch: py
     )
 
     response = await refresh_endpoint.refresh_knowledge_base(
-        id=UUID(kb.id),
+        knowledge_base_id=UUID(kb.id),
         request=Request({"type": "http", "headers": []}),
         current_user=current_user,
     )
@@ -442,7 +442,7 @@ async def test_refresh_status_route_rejects_unauthorized_knowledge_base(monkeypa
 
     with pytest.raises(HTTPException) as exc_info:
         await refresh_endpoint.get_knowledge_base_refresh_status(
-            id=uuid4(),
+            knowledge_base_id=uuid4(),
             job_id=uuid4(),
             request=Request({"type": "http", "headers": []}),
             current_user=_auth_user("tenant-a"),

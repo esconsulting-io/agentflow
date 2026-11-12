@@ -1,6 +1,6 @@
 """Regression: ``replace_files`` / ``remove_files`` must clean up orphaned S3 objects.
 
-The KB-level ``DELETE /knowledge-bases/{id}`` and per-document
+The KB-level ``DELETE /knowledge-bases/{knowledge_base_id}`` and per-document
 ``DELETE /documents/{document_id}`` paths both delete the source file from S3
 alongside the PGVector chunk delete. ``replace_files`` and ``remove_files``
 shrink ``source_paths`` and rebuild the vector DB but used to leave orphaned

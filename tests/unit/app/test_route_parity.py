@@ -146,7 +146,7 @@ def test_knowledge_base_refresh_status_route_contract(
     """Durable refresh status remains a distinct GET route under the KB."""
     assert (
         "GET",
-        "/api/v1/knowledge-bases/{id}/refresh/{job_id}",
+        "/api/v1/knowledge-bases/{knowledge_base_id}/refresh/{job_id}",
         "get_knowledge_base_refresh_status",
         None,
     ) in route_tuples

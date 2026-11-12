@@ -160,7 +160,7 @@ async def test_multipart_append_endpoint_rejects_failed_content_update(
     with pytest.raises(HTTPException) as exc:
         await update_module.update_kb_files(
             request=object(),
-            id="kb-a",
+            knowledge_base_id="kb-a",
             action="append",
             files=[
                 UploadFile(file=io.BytesIO(b"too short"), filename="empty.txt"),
@@ -257,7 +257,7 @@ async def test_multipart_replace_cleans_request_staging_after_indexing_failure(
     with pytest.raises(RuntimeError, match="replacement indexing failed"):
         await update_module.update_kb_files(
             request=object(),
-            id="kb-a",
+            knowledge_base_id="kb-a",
             action="replace",
             files=[UploadFile(file=io.BytesIO(b"replacement"), filename="replacement.txt")],
             remove_filenames=None,
@@ -285,7 +285,7 @@ async def test_json_append_endpoint_rejects_failed_content_update(
         await update_module.update_kb_files_json(
             http_request=object(),
             request=UpdateKnowledgeBaseFilesJsonRequest(action="append", file_paths=[expected_path]),
-            id="kb-a",
+            knowledge_base_id="kb-a",
             current_user=_principal(),
         )
 

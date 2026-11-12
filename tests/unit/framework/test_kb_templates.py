@@ -148,7 +148,7 @@ async def test_templates_endpoint_filters_template_only_recipes_by_tenant(monkey
 
     response = await templates_endpoint.list_knowledge_base_templates(current_user=_auth_user("contoso"))
 
-    assert [template["key"] for template in response] == ["visible"]
+    assert [template.key for template in response] == ["visible"]
 
 
 def test_kb_template_requires_supported_manifest_identity(tmp_path: Path) -> None:

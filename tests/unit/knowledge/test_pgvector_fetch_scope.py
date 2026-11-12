@@ -2,7 +2,7 @@
 
 Without a kb_id the fallback ``WHERE id = $1`` read chunks from every KB
 sharing the table — a same-tenant cross-KB read reachable via
-``GET /knowledge-bases/{id}/chunks/{chunk_id}``.
+``GET /knowledge-bases/{knowledge_base_id}/chunks/{chunk_id}``.
 """
 
 from unittest.mock import AsyncMock

@@ -85,7 +85,7 @@ move to them one type per core + SPA PR pair (skills first). Pre-launch policy: 
 | `POST /<type>/preview` | Parse an upload without saving it. |
 
 Sub-resource content stays nested and typed: `/skills/{skill_id}/files/{file_path}`,
-`/knowledge-bases/{kb_id}/documents`.
+`/knowledge-bases/{knowledge_base_id}/documents`.
 
 ### Agent assignment (one model for every type)
 | Route | Meaning |

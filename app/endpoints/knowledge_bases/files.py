@@ -1,7 +1,7 @@
 import asyncio
 
 from botocore.exceptions import BotoCoreError, ClientError
-from fastapi import Depends, HTTPException, Path, Request  # type: ignore
+from fastapi import Depends, HTTPException, Request  # type: ignore
 
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.file_metadata import (
@@ -11,7 +11,11 @@ from app.endpoints.knowledge_bases.file_metadata import (
     get_document_filename,
     resolve_document_size_bytes,
 )
-from app.endpoints.knowledge_bases.helpers import ensure_kb_connected, get_authorized_kb_from_database
+from app.endpoints.knowledge_bases.helpers import (
+    KnowledgeBaseIdPath,
+    ensure_kb_connected,
+    get_authorized_kb_from_database,
+)
 from app.endpoints.knowledge_bases.response_models import KnowledgeBaseDocumentResponse
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from config.settings import DEFAULT_CONCURRENCY_LIMIT
@@ -45,20 +49,20 @@ async def _get_s3_file_size(
             return None, s3_status
 
 
-@router.get("/{id}/files", response_model=list[KnowledgeBaseDocumentResponse])
+@router.get("/{knowledge_base_id}/files", response_model=list[KnowledgeBaseDocumentResponse])
 async def list_kb_files(
     request: Request,
-    id: str = Path(...),
+    knowledge_base_id: KnowledgeBaseIdPath,
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
-    kb = await get_authorized_kb_from_database(id, current_user, request=request)
+    kb = await get_authorized_kb_from_database(str(knowledge_base_id), current_user, request=request)
 
     # Only pgvector KBs are creatable or loadable; a different persisted type
     # is a corrupt row and must fail loudly instead of returning an empty list.
     if kb.vector_db_type != "pgvector":
         raise HTTPException(
             status_code=500,
-            detail=f"Knowledge base '{id}' has unsupported vector_db_type '{kb.vector_db_type}'.",
+            detail=f"Knowledge base '{knowledge_base_id}' has unsupported vector_db_type '{kb.vector_db_type}'.",
         )
     await ensure_kb_connected(kb)
 
@@ -149,5 +153,5 @@ async def list_kb_files(
             file_data["source_type"] = source_type
         files_data.append(file_data)
 
-    logger.info(f"Returning {len(files_data)} files for knowledge base '{id}'")
+    logger.info(f"Returning {len(files_data)} files for knowledge base '{knowledge_base_id}'")
     return files_data

@@ -29,7 +29,10 @@ async def schema(monkeypatch, metadata):
         raw_token=None,
     )
     result = await endpoint.get_kb_metadata_schema(
-        http_request=Request({"type": "http", "headers": []}), id=KB_ID, sample_size=100, current_user=user
+        http_request=Request({"type": "http", "headers": []}),
+        knowledge_base_id=KB_ID,
+        sample_size=100,
+        current_user=user,
     )
     return result.model_dump(mode="json") if hasattr(result, "model_dump") else result
 
@@ -166,7 +169,7 @@ async def test_metadata_route_propagates_access_denial_without_reading_chunks(mo
     with pytest.raises(HTTPException) as error:
         await endpoint.get_kb_metadata_schema(
             http_request=Request({"type": "http", "headers": []}),
-            id=KB_ID,
+            knowledge_base_id=KB_ID,
             current_user=SimpleNamespace(),
             sample_size=100,
         )
@@ -182,7 +185,10 @@ async def test_metadata_sample_passes_signed_file_denials_to_storage(monkeypatch
     monkeypatch.setattr(endpoint, "runtime_denied_managed_file_document_ids", lambda *_args, **_kwargs: ["denied-doc"])
     monkeypatch.setattr(endpoint, "runtime_denied_managed_file_names", lambda *_args: ["private.pdf"])
     await endpoint.get_kb_metadata_schema(
-        http_request=Request({"type": "http", "headers": []}), id=KB_ID, current_user=SimpleNamespace(), sample_size=100
+        http_request=Request({"type": "http", "headers": []}),
+        knowledge_base_id=KB_ID,
+        current_user=SimpleNamespace(),
+        sample_size=100,
     )
     kb.list_documents.assert_awaited_once_with(
         limit=100, include_content=False, denied_resource_ids=["denied-doc", "private.pdf"]

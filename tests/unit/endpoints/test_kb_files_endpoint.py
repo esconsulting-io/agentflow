@@ -208,7 +208,7 @@ async def test_filter_kb_documents_preserves_filter_pagination_and_response_cont
     response = await filter_endpoint.filter_kb_documents(
         http_request=SimpleNamespace(),
         request=request,
-        id="d4e5f6a7-b8c9-0123-defa-345678901234",
+        knowledge_base_id="d4e5f6a7-b8c9-0123-defa-345678901234",
         current_user=_auth_user(),
     )
 
@@ -253,7 +253,7 @@ async def test_list_kb_files_tolerates_missing_s3_metadata(monkeypatch: pytest.M
 
     response = await files_endpoint.list_kb_files(
         request=SimpleNamespace(),
-        id="d4e5f6a7-b8c9-0123-defa-345678901234",
+        knowledge_base_id="d4e5f6a7-b8c9-0123-defa-345678901234",
         current_user=_auth_user(),
     )
 
@@ -300,7 +300,7 @@ async def test_list_kb_files_connects_uninitialized_kb_without_loading_sources(
     assert (
         await files_endpoint.list_kb_files(
             request=SimpleNamespace(),
-            id="d4e5f6a7-b8c9-0123-defa-345678901234",
+            knowledge_base_id="d4e5f6a7-b8c9-0123-defa-345678901234",
             current_user=_auth_user(),
         )
         == []
@@ -335,7 +335,7 @@ async def test_list_kb_files_uses_authoritative_persisted_size_without_s3_lookup
 
     response = await files_endpoint.list_kb_files(
         request=SimpleNamespace(),
-        id="d4e5f6a7-b8c9-0123-defa-345678901234",
+        knowledge_base_id="d4e5f6a7-b8c9-0123-defa-345678901234",
         current_user=_auth_user(),
     )
 
@@ -405,7 +405,7 @@ async def test_list_kb_files_bounds_parallel_s3_metadata_and_preserves_order_and
     response_task = asyncio.create_task(
         files_endpoint.list_kb_files(
             request=SimpleNamespace(),
-            id="d4e5f6a7-b8c9-0123-defa-345678901234",
+            knowledge_base_id="d4e5f6a7-b8c9-0123-defa-345678901234",
             current_user=_auth_user(),
         )
     )
@@ -456,7 +456,7 @@ async def test_list_kb_files_does_not_query_s3_when_document_has_no_s3_key(
 
     response = await files_endpoint.list_kb_files(
         request=SimpleNamespace(),
-        id="d4e5f6a7-b8c9-0123-defa-345678901234",
+        knowledge_base_id="d4e5f6a7-b8c9-0123-defa-345678901234",
         current_user=_auth_user(),
     )
 
@@ -493,7 +493,7 @@ async def test_list_kb_files_uses_indexed_website_metadata_when_s3_is_not_applic
 
     response = await files_endpoint.list_kb_files(
         request=SimpleNamespace(),
-        id="d4e5f6a7-b8c9-0123-defa-345678901234",
+        knowledge_base_id="d4e5f6a7-b8c9-0123-defa-345678901234",
         current_user=_auth_user(),
     )
 
@@ -538,7 +538,7 @@ async def test_list_kb_files_normalizes_url_only_document_before_deriving_metada
 
     response = await files_endpoint.list_kb_files(
         request=SimpleNamespace(),
-        id="d4e5f6a7-b8c9-0123-defa-345678901234",
+        knowledge_base_id="d4e5f6a7-b8c9-0123-defa-345678901234",
         current_user=_auth_user(),
     )
 
@@ -560,7 +560,7 @@ async def test_list_kb_files_rejects_non_pgvector_row(monkeypatch: pytest.Monkey
     with pytest.raises(HTTPException) as exc:
         await files_endpoint.list_kb_files(
             request=SimpleNamespace(),
-            id="d4e5f6a7-b8c9-0123-defa-345678901234",
+            knowledge_base_id="d4e5f6a7-b8c9-0123-defa-345678901234",
             current_user=_auth_user(),
         )
 

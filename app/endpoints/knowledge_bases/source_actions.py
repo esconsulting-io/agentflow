@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, field_v
 
 from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.knowledge_bases import logger, router
-from app.endpoints.knowledge_bases.helpers import get_authorized_kb_from_database
+from app.endpoints.knowledge_bases.helpers import KnowledgeBaseIdPath, get_authorized_kb_from_database
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.execution.scoped_runtime import (
     runtime_denied_managed_file_document_ids,
@@ -56,15 +56,19 @@ class SourceRetryResponse(BaseModel):
     sources: list[SourceVersion]
 
 
-@router.post("/{id}/sources/retry", status_code=status.HTTP_202_ACCEPTED, response_model=SourceRetryResponse)
+@router.post(
+    "/{knowledge_base_id}/sources/retry", status_code=status.HTTP_202_ACCEPTED, response_model=SourceRetryResponse
+)
 async def retry_failed_sources(
     request: Request,
-    id: Annotated[UUID, Path(description="Knowledge base ID")],
+    knowledge_base_id: KnowledgeBaseIdPath,
     payload: SourceRetryRequest,
     current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],
 ) -> SourceRetryResponse:
     """Queue a retry from retained originals; poll the returned batch job for progress."""
-    kb = await get_authorized_kb_from_database(str(id), current_user, request=request, write=True, management=True)
+    kb = await get_authorized_kb_from_database(
+        str(knowledge_base_id), current_user, request=request, write=True, management=True
+    )
     current_user = await get_execution_principal(request, current_user)
     if current_user.runtime_budget_context is None:
         raise HTTPException(
@@ -98,15 +102,17 @@ async def retry_failed_sources(
     )
 
 
-@router.delete("/{id}/sources/{document_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete("/{knowledge_base_id}/sources/{document_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def remove_retained_source(
     request: Request,
-    id: Annotated[UUID, Path(description="Knowledge base ID")],
+    knowledge_base_id: KnowledgeBaseIdPath,
     document_id: Annotated[str, Path(min_length=1, max_length=255)],
     generation: Annotated[str, Query(pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")],
     current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],
 ) -> None:
-    kb = await get_authorized_kb_from_database(str(id), current_user, request=request, write=True, management=True)
+    kb = await get_authorized_kb_from_database(
+        str(knowledge_base_id), current_user, request=request, write=True, management=True
+    )
     if document_id != document_id.strip():
         raise HTTPException(status_code=422, detail="Use the exact source identifier.")
     try:

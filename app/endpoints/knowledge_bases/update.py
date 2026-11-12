@@ -5,7 +5,7 @@ from typing import Annotated, Literal, Self, cast
 from urllib.parse import urlparse
 from uuid import UUID
 
-from fastapi import Body, Depends, File, Form, HTTPException, Path, Request, UploadFile, status  # type: ignore
+from fastapi import Body, Depends, File, Form, HTTPException, Request, UploadFile, status  # type: ignore
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator, model_validator
 
 from app.api_errors import ApiError, api_error_responses
@@ -15,8 +15,8 @@ from app.endpoints.knowledge_bases.api_errors import (
     knowledge_base_not_found,
     require_knowledge_base_admin,
 )
-from app.endpoints.knowledge_bases.helpers import get_authorized_kb_from_database
-from app.endpoints.knowledge_bases.list_get import KnowledgeBaseIdPath, knowledge_base_detail
+from app.endpoints.knowledge_bases.helpers import KnowledgeBaseIdPath, get_authorized_kb_from_database
+from app.endpoints.knowledge_bases.list_get import knowledge_base_detail
 from app.endpoints.knowledge_bases.processors import (
     MAX_KB_CHUNK_SIZE,
     MAX_KB_CRAWL_DELAY_SECONDS,
@@ -25,7 +25,7 @@ from app.endpoints.knowledge_bases.processors import (
     MIN_KB_CHUNK_SIZE,
     validate_kb_animation_type,
 )
-from app.endpoints.knowledge_bases.response_models import KnowledgeBaseDetail
+from app.endpoints.knowledge_bases.response_models import KnowledgeBaseDetail, KnowledgeBaseFilesUpdateResponse
 from app.endpoints.shared import invalidate_tenant_runtime_caches
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.database.connection import get_database
@@ -287,7 +287,7 @@ class UpdateKnowledgeBaseRequest(BaseModel):
 
 
 class UpdateKnowledgeBaseFilesJsonRequest(BaseModel):
-    """Body for ``POST /knowledge-bases/{id}/update-files-json``."""
+    """Body for ``POST /knowledge-bases/{knowledge_base_id}/update-files-json``."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -334,7 +334,7 @@ async def update_knowledge_base(
     body: UpdateKnowledgeBaseRequest,
     current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],
 ) -> KnowledgeBaseDetail:
-    id = str(knowledge_base_id)
+    kb_id = str(knowledge_base_id)
     # ``model_fields_set`` lets us distinguish "field was sent" from
     # "field defaulted to None", so callers can intentionally clear a
     # list-typed field by sending [].
@@ -343,8 +343,8 @@ async def update_knowledge_base(
         await require_knowledge_base_admin(
             current_user, "Tenant admin permission required to change knowledge base availability."
         )
-    with knowledge_base_api_errors(id):
-        kb = await get_authorized_kb_from_database(id, current_user, request=request, write=True, management=True)
+    with knowledge_base_api_errors(kb_id):
+        kb = await get_authorized_kb_from_database(kb_id, current_user, request=request, write=True, management=True)
 
     updated_fields: list[str] = []
     if "reranker_model" in sent and body.reranker_model is not None:
@@ -495,10 +495,10 @@ async def update_knowledge_base(
         # Catalog-visible fields (description, icon, ...) may have changed,
         # so the rendered `<available_knowledge_bases>` block is stale.
         invalidate_tenant_prompt_block_cache(current_user.tenant_name)
-        logger.info(f"Saved KB '{id}' updates to database: {', '.join(updated_fields)}")
+        logger.info(f"Saved KB '{kb_id}' updates to database: {', '.join(updated_fields)}")
 
-    logger.info(f"Updated knowledge base '{id}': {', '.join(updated_fields)}")
-    return await knowledge_base_detail(id, request, current_user)
+    logger.info(f"Updated knowledge base '{kb_id}': {', '.join(updated_fields)}")
+    return await knowledge_base_detail(kb_id, request, current_user)
 
 
 def _model_not_allowed(exc: TenantModelPolicyError) -> ApiError:
@@ -537,16 +537,16 @@ async def _reject_retained_source_update(kb_id: str) -> None:
         )
 
 
-@router.post("/{id}/update-files")
+@router.post("/{knowledge_base_id}/update-files", response_model=KnowledgeBaseFilesUpdateResponse)
 async def update_kb_files(
     request: Request,
-    id: str = Path(...),
+    knowledge_base_id: KnowledgeBaseIdPath,
     action: str = Form(...),  # append | replace | remove
     files: list[UploadFile] | None = File(None),
     remove_filenames: str | None = Form(None),  # JSON array of basenames
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
-):
-    kb = await get_authorized_kb_from_database(id, current_user, request=request, write=True)
+) -> KnowledgeBaseFilesUpdateResponse:
+    kb = await get_authorized_kb_from_database(str(knowledge_base_id), current_user, request=request, write=True)
     await _reject_retained_source_update(kb.id)
 
     new_paths: list[str] = []
@@ -599,22 +599,22 @@ async def update_kb_files(
         await kb.remove_files(targets)
 
     stats = await kb.get_stats()
-    return {
-        "message": f"KB '{kb.name}' {action} completed",
-        "action": action,
-        "files": len(kb.source_paths),
-        "chunks": stats.get("total_chunks", 0),
-        "status": "completed",
-    }
+    return KnowledgeBaseFilesUpdateResponse(
+        message=f"KB '{kb.name}' {action} completed",
+        action=action,
+        files=len(kb.source_paths),
+        chunks=stats.get("total_chunks", 0),
+        status="completed",
+    )
 
 
-@router.post("/{id}/update-files-json")
+@router.post("/{knowledge_base_id}/update-files-json", response_model=KnowledgeBaseFilesUpdateResponse)
 async def update_kb_files_json(
     http_request: Request,
+    knowledge_base_id: KnowledgeBaseIdPath,
     request: UpdateKnowledgeBaseFilesJsonRequest = Body(...),
-    id: str = Path(...),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
-):
+) -> KnowledgeBaseFilesUpdateResponse:
     """JSON body variant for file updates.
 
     Supported bodies:
@@ -625,7 +625,7 @@ async def update_kb_files_json(
     - Replace:
       { "action": "replace", "file_paths": ["/abs/or/relative/path"] }
     """
-    kb = await get_authorized_kb_from_database(id, current_user, request=http_request, write=True)
+    kb = await get_authorized_kb_from_database(str(knowledge_base_id), current_user, request=http_request, write=True)
     await _reject_retained_source_update(kb.id)
 
     # Set updated_at BEFORE the lifecycle call so the internal
@@ -661,10 +661,10 @@ async def update_kb_files_json(
             await kb.replace_files(validated_paths)
 
     stats = await kb.get_stats()
-    return {
-        "message": f"KB '{kb.name}' {request.action} completed",
-        "action": request.action,
-        "files": len(kb.source_paths),
-        "chunks": stats.get("total_chunks", 0),
-        "status": "completed",
-    }
+    return KnowledgeBaseFilesUpdateResponse(
+        message=f"KB '{kb.name}' {request.action} completed",
+        action=request.action,
+        files=len(kb.source_paths),
+        chunks=stats.get("total_chunks", 0),
+        status="completed",
+    )

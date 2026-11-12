@@ -30,7 +30,6 @@ _submodules = [
     "preview",
     "processors",
     "refresh",
-    "summary",
     "update",
 ]
 for _mod in _submodules:

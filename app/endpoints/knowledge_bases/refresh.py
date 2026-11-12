@@ -6,14 +6,16 @@ from dataclasses import dataclass
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from fastapi import Depends, HTTPException, Path, Query, Request, status  # type: ignore
+from fastapi import Depends, HTTPException, Path, Request, status  # type: ignore
 
 from app.endpoints.knowledge_bases import router
 from app.endpoints.knowledge_bases.helpers import (
+    KnowledgeBaseIdPath,
     get_authorized_kb_from_database,
     selected_knowledge_base_operation_scope,
 )
 from app.endpoints.knowledge_bases.response_models import (
+    KnowledgeBaseDocumentRefreshResponse,
     KnowledgeBaseRefreshApiError,
     KnowledgeBaseRefreshCompletedResponse,
     KnowledgeBaseRefreshError,
@@ -244,7 +246,7 @@ async def _submitted_job_response(
 
 
 @router.post(
-    "/{id}/refresh",
+    "/{knowledge_base_id}/refresh",
     status_code=status.HTTP_202_ACCEPTED,
     response_model=KnowledgeBaseRefreshJobResponse,
     summary="Queue a durable knowledge-base refresh",
@@ -258,12 +260,11 @@ async def _submitted_job_response(
 )
 async def refresh_knowledge_base(
     request: Request,
-    id: Annotated[UUID, Path(description="Knowledge base ID")],
-    force: bool = Query(False, description="Accepted for API compatibility; a refresh always recrawls the source."),
+    knowledge_base_id: KnowledgeBaseIdPath,
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> KnowledgeBaseRefreshJobResponse:
     """Return a queued job; poll the sibling status route until terminal."""
-    kb_id = str(id)
+    kb_id = str(knowledge_base_id)
     # Preserve the KB authorization error verbatim. A missing or inaccessible
     # KB is distinct from a missing refresh job and must not be reported as
     # the latter to clients.
@@ -300,7 +301,7 @@ async def refresh_knowledge_base(
 
 
 @router.post(
-    "/{id}/reindex",
+    "/{knowledge_base_id}/reindex",
     status_code=status.HTTP_202_ACCEPTED,
     response_model=KnowledgeBaseRefreshJobResponse,
     summary="Queue a durable knowledge-base reindex from stored source files",
@@ -314,11 +315,11 @@ async def refresh_knowledge_base(
 )
 async def reindex_knowledge_base(
     request: Request,
-    id: Annotated[UUID, Path(description="Knowledge base ID")],
+    knowledge_base_id: KnowledgeBaseIdPath,
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> KnowledgeBaseRefreshJobResponse:
     """Re-chunk and re-embed every stored source file with the KB's current settings."""
-    kb_id = str(id)
+    kb_id = str(knowledge_base_id)
     kb = await get_authorized_kb_from_database(kb_id, current_user, request=request, write=True, management=True)
     _, current_user = await selected_knowledge_base_operation_scope(request, current_user)
     if current_user.runtime_budget_context is None:
@@ -354,7 +355,7 @@ async def reindex_knowledge_base(
 
 
 @router.get(
-    "/{id}/refresh/{job_id}",
+    "/{knowledge_base_id}/refresh/{job_id}",
     response_model=KnowledgeBaseRefreshJobResponse,
     summary="Read durable knowledge-base refresh status",
     responses={
@@ -364,12 +365,12 @@ async def reindex_knowledge_base(
 )
 async def get_knowledge_base_refresh_status(
     request: Request,
-    id: Annotated[UUID, Path(description="Knowledge base ID")],
+    knowledge_base_id: KnowledgeBaseIdPath,
     job_id: Annotated[UUID, Path(description="Durable refresh job ID")],
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> KnowledgeBaseRefreshJobResponse:
     """Return queued, processing, completed, failed, or cancelled job state."""
-    kb_id = str(id)
+    kb_id = str(knowledge_base_id)
     kb = await get_authorized_kb_from_database(kb_id, current_user, request=request, write=False)
     job = await get_status(str(job_id))
     if job is None:
@@ -390,7 +391,7 @@ async def get_knowledge_base_refresh_status(
 
 
 @router.get(
-    "/{id}/reindex/{job_id}",
+    "/{knowledge_base_id}/reindex/{job_id}",
     response_model=KnowledgeBaseRefreshJobResponse,
     summary="Read durable knowledge-base reindex status",
     responses={
@@ -400,12 +401,12 @@ async def get_knowledge_base_refresh_status(
 )
 async def get_knowledge_base_reindex_status(
     request: Request,
-    id: Annotated[UUID, Path(description="Knowledge base ID")],
+    knowledge_base_id: KnowledgeBaseIdPath,
     job_id: Annotated[UUID, Path(description="Durable reindex job ID")],
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> KnowledgeBaseRefreshJobResponse:
     """Return queued, processing, completed, failed, or cancelled job state."""
-    kb_id = str(id)
+    kb_id = str(knowledge_base_id)
     await get_authorized_kb_from_database(kb_id, current_user, request=request, write=False)
     job = await get_status(str(job_id))
     if job is None:
@@ -419,15 +420,17 @@ async def get_knowledge_base_reindex_status(
     return await _index_job_response(job, kb_id=kb_id, kind=_REINDEX_KIND)
 
 
-@router.post("/{id}/documents/{document_id}/refresh")
+@router.post(
+    "/{knowledge_base_id}/documents/{document_id}/refresh", response_model=KnowledgeBaseDocumentRefreshResponse
+)
 async def refresh_single_document(
     request: Request,
-    id: str = Path(..., description="Knowledge base ID"),
-    document_id: str = Path(..., description="Document ID to refresh"),
-    current_user: AuthenticatedPrincipal = Depends(get_current_user),
-) -> dict[str, Any]:
+    knowledge_base_id: KnowledgeBaseIdPath,
+    document_id: Annotated[str, Path(description="Document ID to refresh")],
+    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],
+) -> KnowledgeBaseDocumentRefreshResponse:
     """Refresh a single document in a database-backed knowledge base."""
-    kb = await get_authorized_kb_from_database(id, current_user, request=request, write=True)
+    kb = await get_authorized_kb_from_database(str(knowledge_base_id), current_user, request=request, write=True)
 
     if kb.vector_db_type != "pgvector":
         raise HTTPException(
@@ -453,11 +456,11 @@ async def refresh_single_document(
         )
 
     result = await kb.process_file_incrementally(s3_key, force_reprocess=False)
-    return {
-        "message": f"Document '{document_id}' refresh completed",
-        "kb_name": kb.name,
-        "document_id": document_id,
-        "status": result.get("status"),
-        "chunk_count": result.get("chunk_count", 0),
-        "file_hash": result.get("file_hash"),
-    }
+    return KnowledgeBaseDocumentRefreshResponse(
+        message=f"Document '{document_id}' refresh completed",
+        kb_name=kb.name,
+        document_id=document_id,
+        status=result["status"],
+        chunk_count=result.get("chunk_count", 0),
+        file_hash=result.get("file_hash"),
+    )

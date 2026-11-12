@@ -190,7 +190,7 @@ IDs; workspace file paths keep their separate limit. A filename or matching titl
 
 ### Key Search Endpoint
 ```
-POST /knowledge-bases/{id}/search
+POST /knowledge-bases/{knowledge_base_id}/search
 Body: { query, search_type, limit, alpha, vector_weight, keyword_weight, metadata_filters, ... }
 Response: { documents: [{ id, content, metadata, score? }], total_results, search_metadata }
 ```

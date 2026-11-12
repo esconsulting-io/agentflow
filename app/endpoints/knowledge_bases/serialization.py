@@ -35,7 +35,7 @@ def document_to_chunk(
     """
     Convert a knowledge `Document` (or dict-like) into a UI-friendly "chunk" dict.
 
-    Output shape intentionally matches the existing `/api/knowledge-bases/{id}/search`
+    Output shape intentionally matches the existing `/api/v1/knowledge-bases/{knowledge_base_id}/search`
     frontend contract:
     - id, content, metadata
     - source_file, chunk_index, char_count, word_count
