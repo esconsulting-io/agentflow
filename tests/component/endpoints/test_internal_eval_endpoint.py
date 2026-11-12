@@ -331,7 +331,7 @@ async def test_internal_eval_goal_turn_passes_recorded_callback_to_continuation_
                 "summary": "The renewal owner replied.",
             },
         ),
-        id="agent-123",
+        agent_id="agent-123",
         current_principal=principal,
         eval_environment="core",
     )

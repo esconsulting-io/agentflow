@@ -80,7 +80,7 @@ async def bind_selected_scope_partition(
     Router-level dependency for conversation-state APIs (conversations,
     artifacts, attachments, cancellation). Once partitioning is active, an admin
     request carrying selected-scope headers must create, list, read, and mutate
-    only conversations in the same partition that ``POST /agent/{id}/chat``
+    only conversations in the same partition that ``POST /agents/{agent_id}/chat``
     resolves for that selection. Without activation or headers it does nothing
     and adds no authentication round trip. Signed runtime sessions keep their
     frozen partition; their endpoints ignore request scope headers as before.

@@ -159,7 +159,7 @@ async def test_internal_chat_endpoint_forwards_registered_extension_environment(
 
     response = await internal_evals.chat_with_agent_internal(
         request=BaseAgentRequest(message="Run customer eval", message_id="message-1"),
-        id="agent-1",
+        agent_id="agent-1",
         current_principal=object(),  # type: ignore[arg-type]
         credentials=None,
         eval_environment="customer",

@@ -101,11 +101,11 @@ async def _internal_experiment_id(conversation_id: str | None, principal: Authen
     return conversation.origin_id
 
 
-@internal_router.post("/{id}/chat")
+@internal_router.post("/{agent_id}/chat")
 async def chat_with_agent_internal(
     request: BaseAgentRequest,
     http_request: StarletteRequest = None,  # type: ignore[assignment]
-    id: str = Path(..., description="The agent ID"),
+    agent_id: str = Path(..., description="The agent ID"),
     current_principal: AuthenticatedPrincipal = Depends(get_current_principal),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
     eval_environment: str | None = Header(default=None, alias="X-AgentFlow-Eval-Environment"),
@@ -120,7 +120,7 @@ async def chat_with_agent_internal(
     eval_environment = _validate_eval_environment_header(eval_environment)
     return await _chat_with_agent_impl(
         request=request,
-        id=id,
+        id=agent_id,
         current_user=current_principal,
         credentials=credentials,
         http_request=http_request,
@@ -134,10 +134,10 @@ async def chat_with_agent_internal(
     )
 
 
-@internal_router.post("/{id}/goal-turn", response_model=EvalGoalTurnResponse)
+@internal_router.post("/{agent_id}/goal-turn", response_model=EvalGoalTurnResponse)
 async def run_goal_turn_internal(
     request: EvalGoalTurnRequest,
-    id: str = Path(..., description="The root agent ID"),
+    agent_id: str = Path(..., description="The root agent ID"),
     current_principal: AuthenticatedPrincipal = Depends(get_current_principal),
     eval_environment: str | None = Header(default=None, alias="X-AgentFlow-Eval-Environment"),
 ) -> EvalGoalTurnResponse:
@@ -157,7 +157,7 @@ async def run_goal_turn_internal(
     eval_principal = principal_for_eval_environment(current_principal, eval_environment=eval_environment)
     if conversation.owner_user_id not in {current_principal.user_id, eval_principal.user_id}:
         raise HTTPException(status_code=403, detail="Internal eval goal turn conversation owner mismatch.")
-    if conversation.agent_id != id:
+    if conversation.agent_id != agent_id:
         raise HTTPException(status_code=409, detail="Internal eval goal turn agent mismatch.")
 
     try:

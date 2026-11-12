@@ -34,8 +34,8 @@ EXPECTED_AGENT_EXECUTION_ROUTES: frozenset[tuple[str, str, str, str | None]] = f
         ),
         ("POST", "/api/v1/agents/{agent_id}/sub-agents/{sub_agent_id}/run", "run_sub_agent", None),
         ("POST", "/api/v1/agents/{agent_id}/tools/{tool_id}/run", "run_tool", None),
-        ("POST", "/internal/evals/{id}/chat", "chat_with_agent_internal", None),
-        ("POST", "/internal/evals/{id}/goal-turn", "run_goal_turn_internal", None),
+        ("POST", "/internal/evals/{agent_id}/chat", "chat_with_agent_internal", None),
+        ("POST", "/internal/evals/{agent_id}/goal-turn", "run_goal_turn_internal", None),
     }
 )
 

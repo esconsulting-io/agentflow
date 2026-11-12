@@ -39,7 +39,7 @@ async def test_build_auth_context_user_mode_uses_agent_endpoint():
     ctx = await run_module._build_auth_context(client=AsyncMock(), args=args)
 
     assert ctx.mode == "user"
-    assert ctx.endpoint_prefix == "/api/v1/agent"
+    assert ctx.endpoint_prefix == "/api/v1/agents"
     assert ctx.headers == {"Authorization": "Bearer user-token"}
 
 
@@ -210,7 +210,7 @@ async def test_replay_turn_preserves_duplicate_tool_calls(tmp_path: Path):
 @pytest.mark.asyncio
 async def test_replay_turn_sends_configurable_client_timezone():
     client = _FakeClient()
-    ctx = run_module.AuthContext(mode="user", endpoint_prefix="/api/v1/agent", headers={})
+    ctx = run_module.AuthContext(mode="user", endpoint_prefix="/api/v1/agents", headers={})
 
     await run_module._replay_turn(
         client=client,
@@ -256,7 +256,7 @@ def test_resolve_model_target_accepts_encoded_or_explicit_effort():
 @pytest.mark.asyncio
 async def test_replay_turn_sends_reasoning_effort_and_records_encoded_model():
     client = _FakeClient()
-    ctx = run_module.AuthContext(mode="user", endpoint_prefix="/api/v1/agent", headers={})
+    ctx = run_module.AuthContext(mode="user", endpoint_prefix="/api/v1/agents", headers={})
 
     result = await run_module._replay_turn(
         client=client,
@@ -493,7 +493,7 @@ def test_eval_environment_header_uses_protected_internal_eval_chat():
 
     local_dev = run_module.AuthContext(
         mode="none",
-        endpoint_prefix="/api/v1/agent",
+        endpoint_prefix="/api/v1/agents",
         headers={},
     )
     with pytest.raises(ValueError, match="--allow-unauthenticated-eval-environment"):
@@ -506,7 +506,7 @@ def test_eval_environment_header_uses_protected_internal_eval_chat():
 
     user = run_module.AuthContext(
         mode="user",
-        endpoint_prefix="/api/v1/agent",
+        endpoint_prefix="/api/v1/agents",
         headers={"Authorization": "Bearer user"},
     )
     with pytest.raises(ValueError, match="requires scoped M2M auth"):

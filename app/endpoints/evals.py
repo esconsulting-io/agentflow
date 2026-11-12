@@ -2637,11 +2637,11 @@ async def get_evaluation_run_report(
     return _evaluation_run_report_response(report, await _run_budget_response(run, current_user.tenant_name))
 
 
-@router.post("/{id}/chat")
+@router.post("/{agent_id}/chat")
 async def chat_with_agent_for_eval(
     request: BaseAgentRequest,
     http_request: StarletteRequest = None,  # type: ignore[assignment]
-    id: str = Path(..., description="The agent ID"),
+    agent_id: str = Path(..., description="The agent ID"),
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> Any:
@@ -2654,7 +2654,7 @@ async def chat_with_agent_for_eval(
     current_user = await get_execution_principal(http_request, current_user)
     return await _chat_with_agent_impl(
         request=request,
-        id=id,
+        id=agent_id,
         current_user=current_user,
         credentials=credentials,
         experiment_id=str(uuid4()),

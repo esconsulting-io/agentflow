@@ -2,9 +2,9 @@
 
 Hits the real chat endpoints so auth, tool credentials, context aggregation,
 and persistence all behave identically to production:
-- user / none mode: /api/v1/agent/{id}/chat
-- m2m mode: /internal/evals/{id}/chat
-- goal-mode tagged scenarios: /internal/evals/{id}/goal-turn
+- user / none mode: /api/v1/agents/{agent_id}/chat
+- m2m mode: /internal/evals/{agent_id}/chat
+- goal-mode tagged scenarios: /internal/evals/{agent_id}/goal-turn
 
 Usage:
     uv run python -m scripts.eval.run \
@@ -172,7 +172,7 @@ class AuthContext:
     """Concrete request configuration for replay and catalog requests."""
 
     mode: str
-    endpoint_prefix: str = "/api/v1/agent"
+    endpoint_prefix: str = "/api/v1/agents"
     headers: dict[str, str] = field(default_factory=dict)
 
 
@@ -484,7 +484,7 @@ def _build_request_headers(auth: EvalRequestAuth, *, content_type: str | None = 
 
 
 def _auth_context_from_eval_auth(auth: EvalRequestAuth) -> AuthContext:
-    endpoint_prefix = "/internal/evals" if auth.mode in {"m2m", "dev-bypass"} else "/api/v1/agent"
+    endpoint_prefix = "/internal/evals" if auth.mode in {"m2m", "dev-bypass"} else "/api/v1/agents"
     headers = _build_request_headers(auth, content_type=None)
     return AuthContext(
         mode=auth.mode,
