@@ -47,6 +47,9 @@ MAX_RECOMMENDATION_EVIDENCE_CHARS = 500_000
 # request, so a single 100K cap can overflow the budget; the first cap matches the
 # evidence message limit so evidence that already fits is unchanged.
 EVIDENCE_STRING_CAPS = (100_000, 50_000, 20_000, 10_000, 5_000, 2_000)
+# Large catalogs and traces can overflow even with a 2K per-string cap.
+# Shorten those sections further before rejecting the transcript.
+_EVIDENCE_DETAIL_STRING_CAPS = (1_000, 500, 250)
 # Request snapshots repeat the agent's tool definitions, system prompt, and prior
 # messages for every LLM call, and the observed request repeats one of them whole.
 # Evidence over budget replaces a repeat this large with a reference to its first copy.
@@ -435,7 +438,9 @@ def build_evidence_snapshot(
     Redaction runs over the full strings, then every string is bounded to the first of
     ``EVIDENCE_STRING_CAPS``. Evidence that fits is returned as is. Otherwise large
     repeated values are replaced by references to their first copy, and each cap is
-    tried in turn until the serialized evidence fits.
+    tried in turn until the serialized evidence fits. If necessary, shorten
+    catalog and trace strings further while retaining the transcript and evaluation context
+    from the last pass.
     """
     redacted_messages = []
     for message in messages:
@@ -461,6 +466,7 @@ def build_evidence_snapshot(
     }
 
     def bounded_snapshot(redacted_sections: dict[str, Any], max_chars: int) -> AgentLabEvidenceSnapshot:
+        transcript_cap = max(max_chars, EVIDENCE_STRING_CAPS[-1])
         return AgentLabEvidenceSnapshot(
             session_id=session_id,
             source_conversation_id=source_conversation_id,
@@ -470,7 +476,7 @@ def build_evidence_snapshot(
             source_assistant_part_id=source_assistant_part_id,
             source_assistant_call_id=source_assistant_call_id,
             current_agent_config=_bound_evidence_strings(redacted_sections["current_agent_config"], max_chars),
-            evaluation_context=_bound_evidence_strings(redacted_sections["evaluation_context"], max_chars),
+            evaluation_context=_bound_evidence_strings(redacted_sections["evaluation_context"], transcript_cap),
             source_trace=_bound_evidence_strings(redacted_sections["source_trace"], max_chars),
             observed_request_snapshot=_bound_evidence_strings(
                 redacted_sections["observed_request_snapshot"], max_chars
@@ -478,7 +484,7 @@ def build_evidence_snapshot(
             user_feedback=feedback,
             messages=[
                 AgentLabEvidenceMessage.model_validate(
-                    {**message, "content": truncate_text(message["content"], max_chars=max_chars)[0]}
+                    {**message, "content": truncate_text(message["content"], max_chars=transcript_cap)[0]}
                 )
                 for message in redacted_messages
             ],
@@ -489,7 +495,7 @@ def build_evidence_snapshot(
     if len(snapshot.model_dump_json()) <= MAX_RECOMMENDATION_EVIDENCE_CHARS:
         return snapshot
     referenced = _redact_evidence_sections(_reference_repeated_values(sections))
-    for max_chars in EVIDENCE_STRING_CAPS:
+    for max_chars in (*EVIDENCE_STRING_CAPS, *_EVIDENCE_DETAIL_STRING_CAPS):
         snapshot = bounded_snapshot(referenced, max_chars)
         if len(snapshot.model_dump_json()) <= MAX_RECOMMENDATION_EVIDENCE_CHARS:
             return snapshot

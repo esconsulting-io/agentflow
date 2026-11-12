@@ -327,6 +327,37 @@ def test_evidence_truncates_large_tool_output_within_the_message_limit() -> None
     assert int(marker.group(1)) == len(tool_output) - len(kept)
 
 
+def test_evaluation_evidence_compacts_a_large_resource_catalog_without_losing_source_context() -> None:
+    prompt_blocks = [{"id": f"block-{index}", "body": f"Prompt block {index}: " + "x" * 2_500} for index in range(275)]
+    answer = "The CRM contact is unverified. " * 45
+    evaluation = {"verdict": {"reason": "The CRM identifies a primary contact. " * 35}}
+    snapshot = build_evidence_snapshot(
+        session_id="lab-1",
+        source_conversation_id="conversation-1",
+        source_agent_id="agent-1",
+        source_agent_name="Agent One",
+        source_user_part_id="part-1",
+        source_assistant_part_id="part-2",
+        source_assistant_call_id="call-1",
+        current_agent_config={},
+        evaluation_context=evaluation,
+        source_trace={"calls": [{"call_id": "call-1"}]},
+        feedback=AgentLabFeedback(),
+        messages=[
+            {"role": "user", "content": "Who is the primary contact?", "part_id": "part-1", "focus": "user"},
+            {"role": "assistant", "content": answer, "part_id": "part-2", "focus": "assistant"},
+        ],
+        available_options={"prompt_blocks": prompt_blocks},
+    )
+
+    assert snapshot.messages[1].content == answer
+    assert snapshot.evaluation_context == evaluation
+    bounded_blocks = snapshot.available_options["prompt_blocks"]
+    assert [block["id"] for block in bounded_blocks] == [block["id"] for block in prompt_blocks]
+    assert "<truncated " in bounded_blocks[-1]["body"]
+    assert snapshot.source_trace == {"calls": [{"call_id": "call-1"}]}
+
+
 @pytest.mark.parametrize(
     "invalid", ["placement", "temperature", "reasoning", "corrected_temperature", "inherited_temperature"]
 )
