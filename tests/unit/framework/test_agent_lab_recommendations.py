@@ -155,6 +155,38 @@ def test_recommendation_response_schema_is_provider_strict() -> None:
     validate_response_format(recommendation_response_format())
 
 
+def test_anthropic_recommendation_schema_fits_the_provider_union_limit() -> None:
+    snapshot = build_evidence_snapshot(
+        session_id="lab",
+        source_conversation_id="conversation",
+        source_agent_id="agent",
+        source_agent_name="Agent",
+        source_user_part_id="prompt",
+        source_assistant_part_id="answer",
+        source_assistant_call_id=None,
+        current_agent_config={"llm_config": {"model": "openai/gpt-6-luna"}},
+        source_trace={},
+        feedback=AgentLabFeedback(),
+        messages=[],
+        available_options={"models": ["openai/gpt-6-luna", "openai/gpt-5.4-mini"]},
+    )
+    response_format = recommendation_response_format(snapshot, analyst_model="anthropic/claude-opus-5")
+    validate_response_format(response_format)
+
+    def count_unions(value):
+        if isinstance(value, dict):
+            return int(isinstance(value.get("type"), list) or "anyOf" in value) + sum(
+                count_unions(child) for child in value.values()
+            )
+        if isinstance(value, list):
+            return sum(count_unions(child) for child in value)
+        return 0
+
+    schema = response_format["json_schema"]["schema"]
+    assert count_unions(schema) <= 16
+    assert "maxItems" not in json.dumps(schema)
+
+
 def test_recommendation_schema_only_allows_run_scoped_editable_paths() -> None:
     schema = recommendation_response_format()
     proposal_schema = schema["json_schema"]["schema"]["properties"]["proposals"]["items"]

@@ -251,7 +251,11 @@ async def update_agent_lab_auto_state(
     return updated
 
 
-def recommendation_response_format(snapshot: AgentLabEvidenceSnapshot | None = None) -> dict[str, Any]:
+def recommendation_response_format(
+    snapshot: AgentLabEvidenceSnapshot | None = None, *, analyst_model: str | None = None
+) -> dict[str, Any]:
+    analyst_spec = get_model_spec(analyst_model) if analyst_model is not None else None
+    anthropic_schema = analyst_spec is not None and analyst_spec.provider == "anthropic"
     runtime_overrides = {
         "type": "object",
         "properties": {
@@ -288,7 +292,9 @@ def recommendation_response_format(snapshot: AgentLabEvidenceSnapshot | None = N
         ],
         "additionalProperties": False,
     }
-    if snapshot is not None:
+    if snapshot is not None and anthropic_schema:
+        runtime_overrides["properties"]["model"]["enum"] = [None, *snapshot.available_options["models"]]
+    elif snapshot is not None:
         # Couple sampling to the exact model in structured generation, using the
         # same capability owner as execution validation. Null means inherit.
         baseline_model = snapshot.current_agent_config.get("llm_config", {}).get("model")
@@ -362,6 +368,12 @@ def recommendation_response_format(snapshot: AgentLabEvidenceSnapshot | None = N
         ],
         "additionalProperties": False,
     }
+    if anthropic_schema:
+        # Anthropic limits schemas to 16 union fields. These authoring fields
+        # have defaults, and execution validation still checks every proposal.
+        for field in ("description", "tags", "order", "ttl"):
+            del inline_prompt_block["properties"][field]
+            inline_prompt_block["required"].remove(field)
     change = {
         "type": "object",
         "properties": {
@@ -404,12 +416,12 @@ def recommendation_response_format(snapshot: AgentLabEvidenceSnapshot | None = N
         "required": ["id", "title", "hypothesis", "changes", "effective_config", "expected_tradeoffs"],
         "additionalProperties": False,
     }
-    return strict_json_schema(
-        "agent_lab_recommendations",
-        {
-            "proposals": {"type": "array", "items": proposal, "maxItems": 2},
-        },
-    )
+    proposals = {"type": "array", "items": proposal, "maxItems": 2}
+    if anthropic_schema:
+        # Anthropic does not support maxItems. The proposal DTOs enforce both limits.
+        del proposals["maxItems"]
+        del proposal["properties"]["changes"]["maxItems"]
+    return strict_json_schema("agent_lab_recommendations", {"proposals": proposals})
 
 
 class AgentLabEvidenceTooLarge(ValueError):
@@ -691,7 +703,7 @@ async def recommend_agent_lab_configurations(
             # chat-path reasoning default, whose change would silently move its
             # cost and latency budget.
             reasoning=background_reasoning_for_model(resolved_model.model),
-            response_format=recommendation_response_format(snapshot),
+            response_format=recommendation_response_format(snapshot, analyst_model=resolved_model.model),
             tenant_id=tenant_id,
             service_tier=get_background_service_tier(),
             context=LLMUsageContext(agent_id=snapshot.source_agent_id, conversation_id=snapshot.session_id),
