@@ -84,6 +84,7 @@ from app.endpoints.shared import (
     ChatResponseVariant,
     ConversationAccessPolicy,
     ConversationAccessShare,
+    ToolCallRequest,
     _agent_text_response_payload,
     _existing_chat_response_payload,
     _existing_chat_stream_event,
@@ -450,7 +451,7 @@ async def _ensure_runtime_call_id_available(call_id: str) -> None:
 
 
 def _conversation_origin_from_request(
-    request: BaseAgentRequest,
+    request: BaseAgentRequest | ToolCallRequest,
     *,
     default_origin_type: str,
     default_surface: str | None = None,
@@ -464,14 +465,17 @@ def _conversation_origin_from_request(
     return origin_type, origin_id, origin_metadata or None
 
 
-def _conversation_context_refs_from_request(request: BaseAgentRequest) -> list[dict[str, Any]] | None:
-    if request.context_refs is None:
+def _conversation_context_refs_from_request(
+    request: BaseAgentRequest | ToolCallRequest,
+) -> list[dict[str, Any]] | None:
+    """Direct tool calls carry no context refs; agent requests may."""
+    if isinstance(request, ToolCallRequest) or request.context_refs is None:
         return None
     return [dict(ref) for ref in request.context_refs]
 
 
 def _conversation_creation_payload_from_request(
-    request: BaseAgentRequest,
+    request: BaseAgentRequest | ToolCallRequest,
     *,
     default_origin_type: str,
     default_surface: str | None = None,
@@ -496,7 +500,7 @@ def _conversation_creation_payload_from_request(
     if extra_metadata:
         metadata.update(extra_metadata)
     access_grants = conversation_access_policy_to_grants(
-        request.conversation_access,
+        None if isinstance(request, ToolCallRequest) else request.conversation_access,
         tenant_grant_source=CONVERSATION_ACCESS_VISIBILITY_GRANT_SOURCE,
         share_grant_source=CONVERSATION_ACCESS_SHARE_GRANT_SOURCE,
     )
@@ -510,8 +514,11 @@ def _conversation_creation_payload_from_request(
     )
 
 
-def _managed_access_grant_sources_for_request(request: BaseAgentRequest) -> frozenset[str] | None:
-    if request.conversation_access is None:
+def _managed_access_grant_sources_for_request(
+    request: BaseAgentRequest | ToolCallRequest,
+) -> frozenset[str] | None:
+    """Direct tool calls carry no conversation access policy, so they manage no grant sources."""
+    if isinstance(request, ToolCallRequest) or request.conversation_access is None:
         return None
     return CONVERSATION_ACCESS_MANAGED_GRANT_SOURCES
 

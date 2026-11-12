@@ -34,7 +34,10 @@ def test_upgrade_rekeys_pending_request_rows_to_the_derived_id(monkeypatch: pyte
 
     with engine.begin() as connection:
         connection.execute(
-            sa.text("INSERT INTO conversations (id, created_at, updated_at) VALUES (:id, now(), now())"),
+            sa.text(
+                "INSERT INTO conversations (id, origin_type, created_at, updated_at) "
+                "VALUES (:id, 'user_chat', now(), now())"
+            ),
             {"id": conversation_id},
         )
         connection.execute(

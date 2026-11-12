@@ -12,7 +12,10 @@ import pytest
 
 import app.endpoints.conversations as conversations_endpoint
 from app.endpoints.conversations import ConversationCreateRequest
-from app.endpoints.execution import _conversation_creation_payload_from_request
+from app.endpoints.execution import (
+    _conversation_creation_payload_from_request,
+    _managed_access_grant_sources_for_request,
+)
 from app.endpoints.shared import (
     BaseAgentRequest,
     ConversationAccessPolicy,
@@ -110,6 +113,30 @@ def test_creation_payload_uses_explicit_origin_columns() -> None:
             "metadata": {"stage": "Renewal"},
         }
     ]
+
+
+def test_direct_tool_call_creation_payload_has_no_access_policy_or_context_refs() -> None:
+    request = ToolCallRequest(
+        arguments={"query": "pricing"},
+        origin_type="embedded_chat",
+        origin_id="006_opportunity",
+    )
+
+    metadata, origin_type, origin_id, origin_metadata, access_grants, context_refs = (
+        _conversation_creation_payload_from_request(
+            request,
+            default_origin_type="direct_tool_chat",
+            default_surface="direct_tool",
+            extra_metadata={"direct_tool": True},
+        )
+    )
+
+    assert (origin_type, origin_id) == ("embedded_chat", "006_opportunity")
+    assert origin_metadata == {"surface": "direct_tool"}
+    assert metadata["direct_tool"] is True
+    assert access_grants == []
+    assert context_refs is None
+    assert _managed_access_grant_sources_for_request(request) is None
 
 
 def test_creation_payload_forced_origin_ignores_client_origin_fields() -> None:
