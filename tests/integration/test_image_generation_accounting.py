@@ -239,7 +239,7 @@ async def test_image_tool_uses_tenant_default_or_available_provider(processing_t
     )
     # A Google-only tenant can use the shared tool without an OpenAI key.
     assert await images.resolve_image_generation_model(processing_tenant) == "gemini/gemini-3.1-flash-image"
-    with pytest.raises(ValueError, match="Configure credentials"):
+    with pytest.raises(ValueError, match="'openai/gpt-image-1.5' is not available in this tenant"):
         await service.set_default_image_generation_model(processing_tenant, "openai/gpt-image-1.5", updated_by="admin")
     keys["openai"] = "openai-test-only"
     await service.set_default_image_generation_model(

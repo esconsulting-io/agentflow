@@ -101,6 +101,7 @@ from framework.workers.batch_worker import _request_payload_from_job
 from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.component.llm.test_litellm_service_core import _local_charge_plan
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+from tests.fixtures.tenant_model_policy import use_platform_provider_keys
 from tests.integration.test_durable_attempt_evidence import record
 from tests.unit.framework.billing.test_provider_dispatch_attempt import _price_snapshot
 from tests.utils.mock_services import MockLLMService
@@ -114,6 +115,12 @@ pytestmark = [
     pytest.mark.database,
     pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
 ]
+
+
+@pytest.fixture(autouse=True)
+def platform_keys_for_evaluated_providers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The installation holds platform keys for every provider these runs evaluate; no provider is called."""
+    use_platform_provider_keys(monkeypatch, "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "XAI_API_KEY")
 
 
 async def test_evaluation_run_queues_matrix_and_reruns_single_attempts(monkeypatch) -> None:

@@ -60,7 +60,7 @@ async def review_type(requires_database):
         ids = ["conv_" + uuid.uuid4().hex[:12] for _ in range(count)]
         conversation_ids.extend(ids)
         async with db.async_session_factory() as session:
-            session.add_all([Conversation(id=value) for value in ids])
+            session.add_all([Conversation(id=value, origin_type="user_chat") for value in ids])
             await session.commit()
             label, updated_at = (
                 await session.execute(

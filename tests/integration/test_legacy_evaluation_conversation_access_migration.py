@@ -20,7 +20,7 @@ def _insert_conversation(
     conversation_id: str,
     owner_id: str | None,
     origin_id: str | None,
-    origin_type: str | None = "experiment",
+    origin_type: str = "experiment",
     scope_partition_key: str | None = None,
 ) -> None:
     connection.execute(
@@ -112,7 +112,7 @@ async def test_upgrade_repairs_legacy_evaluation_access_and_is_idempotent(
                 conversation_id=ids["other"],
                 owner_id="other-owner",
                 origin_id=None,
-                origin_type=None,
+                origin_type="agent_lab",
             )
             _insert_grant(
                 connection,
