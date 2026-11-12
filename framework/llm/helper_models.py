@@ -1,4 +1,8 @@
-"""AgentFlow-owned helper model assignments."""
+"""AgentFlow-owned helpers and their tenant model assignments.
+
+A tenant assignment maps a helper to an explicit model id, or to ``null`` to turn the helper off. A helper with no
+entry runs on the model waterfall: the tenant Default model, then the cheapest enabled capable model.
+"""
 
 from __future__ import annotations
 
@@ -19,7 +23,3 @@ class AgentFlowLLMHelper(StrEnum):
     @property
     def requires_json_object(self) -> bool:
         return self == AgentFlowLLMHelper.FOLLOW_UP_SUGGESTIONS
-
-
-def default_agentflow_helper_models() -> dict[str, str]:
-    return {helper.value: "openai/gpt-5.4-mini" for helper in AgentFlowLLMHelper}

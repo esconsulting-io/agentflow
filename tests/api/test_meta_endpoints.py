@@ -19,13 +19,13 @@ from framework.extensions.contributions import (
     extension_contribution_registry,
     register_extension_platform_model_policy,
 )
-from framework.llm.helper_models import default_agentflow_helper_models
 from framework.llm.model_registry import (
     ModelSpec,
     get_supported_model_ids,
     set_catalog_model_specs,
 )
 from framework.services.tenant_llm_service import (
+    SUPPORTED_PROVIDER_IDS,
     ResolvedModelPricing,
     ResolvedTenantModel,
     TenantLLMService,
@@ -33,7 +33,12 @@ from framework.services.tenant_llm_service import (
     _TenantModelPolicyState,
 )
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
-from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
+from tests.fixtures.tenant_model_policy import (
+    helper_assignments,
+    platform_model_policy,
+    use_platform_provider_keys,
+    use_tenant_model_policy,
+)
 
 pytestmark = [pytest.mark.api]
 
@@ -58,13 +63,13 @@ class _StubRegistry:
 
 
 class _StubTenantLLMService:
-    policy = TenantModelPolicy("platform", frozenset(), frozenset())
+    policy = TenantModelPolicy("platform", SUPPORTED_PROVIDER_IDS, frozenset())
 
     async def get_model_configuration_snapshot(  # noqa: ARG002
         self,
         tenant_id: str,
     ) -> tuple[list, TenantModelPolicy, dict[str, str | None]]:
-        return [], self.policy, default_agentflow_helper_models()
+        return [], self.policy, helper_assignments("openai/gpt-5.4-mini")
 
     async def resolve_model(
         self,
@@ -153,7 +158,7 @@ async def test_models_annotates_provider_access_without_removing_models(
         "policy",
         TenantModelPolicy(
             "platform",
-            frozenset(),
+            SUPPORTED_PROVIDER_IDS,
             frozenset(),
             enabled_models=frozenset(
                 {
@@ -221,7 +226,7 @@ async def test_models_requires_exact_bedrock_profile_inventory_even_when_generic
         "policy",
         TenantModelPolicy(
             "platform",
-            frozenset(),
+            SUPPORTED_PROVIDER_IDS,
             frozenset(),
             enabled_models=frozenset({profile_id}),
         ),
@@ -276,7 +281,7 @@ async def test_bedrock_probe_timeout_returns_retryable_error_then_recovers(
         "policy",
         TenantModelPolicy(
             "platform",
-            frozenset(),
+            SUPPORTED_PROVIDER_IDS,
             frozenset(),
             enabled_models=frozenset({profile_id}),
         ),
@@ -338,7 +343,7 @@ async def test_xplor_extension_candidates_intersect_exact_bedrock_inventory(
         monkeypatch.setattr(
             _StubTenantLLMService,
             "policy",
-            TenantModelPolicy("platform", frozenset(), frozenset(), enabled_models=frozenset(model_ids)),
+            TenantModelPolicy("platform", SUPPORTED_PROVIDER_IDS, frozenset(), enabled_models=frozenset(model_ids)),
         )
         monkeypatch.setattr(
             _StubTenantLLMService,
@@ -381,6 +386,7 @@ async def test_models_reflects_external_availability_write_without_policy_cache_
     client_with_stub_registry,
     monkeypatch,
 ):
+    use_platform_provider_keys(monkeypatch, "OPENAI_API_KEY", "XAI_API_KEY")
     service = TenantLLMService()
     service._load_model_policy_inputs = AsyncMock(
         side_effect=[
@@ -393,7 +399,7 @@ async def test_models_reflects_external_availability_write_without_policy_cache_
                     enabled_embedding_models=frozenset(),
                 ),
                 [],
-                dict.fromkeys(default_agentflow_helper_models()),
+                helper_assignments(None),
                 None,
                 None,
                 None,
@@ -407,7 +413,7 @@ async def test_models_reflects_external_availability_write_without_policy_cache_
                     enabled_embedding_models=frozenset(),
                 ),
                 [],
-                dict.fromkeys(default_agentflow_helper_models()),
+                helper_assignments(None),
                 None,
                 None,
                 None,
@@ -434,7 +440,7 @@ async def test_models_equals_tenant_enabled_catalog_subset(client_with_stub_regi
         "policy",
         TenantModelPolicy(
             "platform",
-            frozenset(),
+            SUPPORTED_PROVIDER_IDS,
             frozenset(),
             enabled_models=frozenset(
                 {
@@ -508,7 +514,7 @@ async def test_models_keeps_new_catalog_models_off_until_tenant_enables_them(
     monkeypatch.setattr(
         _StubTenantLLMService,
         "policy",
-        TenantModelPolicy("platform", frozenset(), frozenset()),
+        TenantModelPolicy("platform", SUPPORTED_PROVIDER_IDS, frozenset()),
     )
     async with client_with_stub_registry as client:
         disabled_response = await client.get("/api/v1/models")
@@ -517,7 +523,7 @@ async def test_models_keeps_new_catalog_models_off_until_tenant_enables_them(
             "policy",
             TenantModelPolicy(
                 "platform",
-                frozenset(),
+                SUPPORTED_PROVIDER_IDS,
                 frozenset(),
                 enabled_models=frozenset({model_id}),
             ),
@@ -535,7 +541,7 @@ async def test_models_applies_runtime_scoped_availability(client_with_stub_regis
     monkeypatch.setattr(
         _StubTenantLLMService,
         "policy",
-        TenantModelPolicy("platform", frozenset(), frozenset()),
+        TenantModelPolicy("platform", SUPPORTED_PROVIDER_IDS, frozenset()),
     )
     app.dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
         user_id=canonical_test_user_id("runtime|scoped-user"),
@@ -612,7 +618,7 @@ async def test_models_catalog_scope_returns_full_agentflow_catalog(client_with_s
         "policy",
         TenantModelPolicy(
             "platform",
-            frozenset(),
+            SUPPORTED_PROVIDER_IDS,
             frozenset(),
             enabled_models=frozenset({"openai/gpt-5.4-mini"}),
         ),

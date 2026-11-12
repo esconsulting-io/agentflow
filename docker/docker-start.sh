@@ -87,8 +87,12 @@ create_env_file() {
 # AgentFlow Environment Configuration
 # =============================================================================
 
-# REQUIRED: Add your OpenAI API key here
+# REQUIRED: set at least one LLM provider key. Chat runs only on models whose
+# provider key is set here.
 OPENAI_API_KEY=your_openai_api_key_here
+# ANTHROPIC_API_KEY=
+# GEMINI_API_KEY=
+# XAI_API_KEY=
 
 # Optional: platform default for OpenRouter chat models
 # OPENROUTER_API_KEY=sk-or-v1-...
@@ -127,28 +131,29 @@ MAX_MEMORY_MB=4096
 EOF
 
         print_success "Environment file created at $ENV_FILE"
-        print_warning "IMPORTANT: Please edit $ENV_FILE and add your OPENAI_API_KEY"
+        print_warning "IMPORTANT: Please edit $ENV_FILE and set at least one LLM provider key (${LLM_PROVIDER_KEY_NAMES[*]})"
     else
         print_info "Environment file already exists"
     fi
 }
 
-check_openai_key() {
-    if [[ -f "$ENV_FILE" ]]; then
-        # Three "not configured" shapes are all rejected:
-        #   - missing entirely (no uncommented `OPENAI_API_KEY=` line — common
-        #     when `.env.sample` ships the key commented out and the user
-        #     copies the file unchanged)
-        #   - placeholder values (`your_openai_api_key_here`, `xxx`)
-        #   - empty value, empty quoted value, trailing whitespace
-        if ! grep -Eq "^[[:space:]]*OPENAI_API_KEY=" "$ENV_FILE" \
-            || grep -Eq "^[[:space:]]*OPENAI_API_KEY=[\"']?(your_openai_api_key_here|xxx)?[\"']?[[:space:]]*$" "$ENV_FILE"; then
-            print_error "Please edit $ENV_FILE and set your OPENAI_API_KEY"
-            print_info "You can get an API key from: https://platform.openai.com/api-keys"
-            exit 1
-        fi
+LLM_PROVIDER_KEY_NAMES=(OPENAI_API_KEY ANTHROPIC_API_KEY GEMINI_API_KEY XAI_API_KEY OPENROUTER_API_KEY)
 
-        print_success "OpenAI API key configured"
+check_llm_provider_key() {
+    if [[ -f "$ENV_FILE" ]]; then
+        # A key counts only when an uncommented line sets it to a real value:
+        # placeholders (`your_..._here`, `xxx`), empty values and empty quoted
+        # values do not count.
+        local name
+        for name in "${LLM_PROVIDER_KEY_NAMES[@]}"; do
+            if grep -Eq "^[[:space:]]*${name}=" "$ENV_FILE" \
+                && ! grep -Eq "^[[:space:]]*${name}=[\"']?(your_[a-z_]+_here|xxx)?[\"']?[[:space:]]*$" "$ENV_FILE"; then
+                print_success "LLM provider key configured ($name)"
+                return
+            fi
+        done
+        print_error "Please edit $ENV_FILE and set at least one LLM provider key: ${LLM_PROVIDER_KEY_NAMES[*]}"
+        exit 1
     fi
 }
 
@@ -344,13 +349,13 @@ main() {
         "start")
             check_prerequisites
             create_env_file
-            check_openai_key
+            check_llm_provider_key
             start_production "$EXTRA_ARGS"
             ;;
         "dev"|"development")
             check_prerequisites
             create_env_file
-            check_openai_key
+            check_llm_provider_key
             start_development "$EXTRA_ARGS"
             ;;
         "stop")

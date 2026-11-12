@@ -11,7 +11,6 @@ import pytest
 from app.endpoints import llm, meta
 from config import settings as config_settings
 from framework.llm import provider_model_access
-from framework.llm.helper_models import default_agentflow_helper_models
 from framework.llm.model_registry import (
     get_agentflow_model_catalog_ids,
     get_image_generation_model_ids,
@@ -21,6 +20,7 @@ from framework.llm.model_registry import (
 from framework.llm.operation_catalog import SUPPORTED_RERANK_MODEL_IDS
 from framework.services.tenant_llm_service import ResolvedModelPricing, TenantModelPolicy
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+from tests.fixtures.tenant_model_policy import helper_assignments
 
 pytestmark = [pytest.mark.component, pytest.mark.regression, pytest.mark.mock_only]
 
@@ -126,7 +126,7 @@ def test_code_owned_catalog_matches_both_model_apis_without_control_database(mon
         enabled_models=frozenset({"openai/gpt-5.4"}),
     )
     tenant_service.get_model_configuration_snapshot = AsyncMock(
-        return_value=([], tenant_policy, default_agentflow_helper_models())
+        return_value=([], tenant_policy, helper_assignments("openai/gpt-5.4-mini"))
     )
     monkeypatch.setattr(meta, "get_tenant_llm_service", lambda: tenant_service)
     monkeypatch.setattr(meta, "resolve_provider_model_access", provider_model_access.resolve_provider_model_access)
@@ -142,7 +142,7 @@ def test_code_owned_catalog_matches_both_model_apis_without_control_database(mon
     tenant_service.get_model_configuration_snapshot.return_value = (
         [],
         enabled_policy,
-        default_agentflow_helper_models(),
+        helper_assignments("openai/gpt-5.4-mini"),
     )
     enabled_response = client.get("/api/v1/models")
     assert enabled_response.status_code == 200

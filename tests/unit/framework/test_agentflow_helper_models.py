@@ -1,3 +1,4 @@
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -7,7 +8,7 @@ import pytest
 
 import app.endpoints.llm as llm_endpoint
 from app.middleware.auth0_middleware import get_current_principal, get_current_user
-from framework.llm.helper_models import AgentFlowLLMHelper, default_agentflow_helper_models
+from framework.llm.helper_models import AgentFlowLLMHelper
 from framework.llm.model_registry import (
     ModelSpec,
     ReasoningCapabilities,
@@ -16,8 +17,14 @@ from framework.llm.model_registry import (
     resolve_reasoning,
 )
 from framework.services.conversation_title_service import ConversationTitleService
-from framework.services.tenant_llm_service import ResolvedTenantModel, TenantLLMService, TenantModelPolicy
+from framework.services.tenant_llm_service import (
+    SUPPORTED_PROVIDER_IDS,
+    ResolvedTenantModel,
+    TenantLLMService,
+    TenantModelPolicy,
+)
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+from tests.fixtures.tenant_model_policy import helper_assignments
 
 pytestmark = pytest.mark.unit
 
@@ -25,7 +32,7 @@ pytestmark = pytest.mark.unit
 def _policy(*models: str) -> TenantModelPolicy:
     return TenantModelPolicy(
         mode="platform",
-        configured_providers=frozenset(),
+        configured_providers=SUPPORTED_PROVIDER_IDS,
         allowed_models=frozenset(),
         enabled_models=frozenset(models),
     )
@@ -42,9 +49,27 @@ def _client(principal=None) -> AsyncClient:
     return AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
 
 
-def test_helper_assignments_require_the_complete_contract() -> None:
-    with pytest.raises(ValueError, match="must contain exactly"):
-        TenantLLMService._validate_helper_models({"autocomplete": "openai/gpt-5.4-mini"})
+def test_helper_assignments_name_only_known_helpers() -> None:
+    assert TenantLLMService._validate_helper_models({"autocomplete": "openai/gpt-5.4-mini"}) == {
+        "autocomplete": "openai/gpt-5.4-mini"
+    }
+    with pytest.raises(ValueError, match="Unknown helpers in helper_models: 'summaries'"):
+        TenantLLMService._validate_helper_models({"autocomplete": None, "summaries": "openai/gpt-5.4-mini"})
+
+
+def test_unassigned_helper_runs_on_the_default_model_then_the_cheapest_capable_model() -> None:
+    assignments = {"autocomplete": None}
+    policy = _policy("openai/gpt-5.4", "openai/gpt-5.4-mini")
+
+    cheapest = TenantLLMService.helper_model_for_policy(policy, assignments, AgentFlowLLMHelper.CONVERSATION_TITLE)
+    with_default = TenantLLMService.helper_model_for_policy(
+        replace(policy, default_model="openai/gpt-5.4"), assignments, AgentFlowLLMHelper.CONVERSATION_TITLE
+    )
+    off = TenantLLMService.helper_model_for_policy(policy, assignments, AgentFlowLLMHelper.AUTOCOMPLETE)
+
+    assert cheapest is not None and cheapest.model == "openai/gpt-5.4-mini"
+    assert with_default is not None and with_default.model == "openai/gpt-5.4"
+    assert off is None
 
 
 async def test_helper_uses_its_exact_admin_assignment() -> None:
@@ -158,7 +183,7 @@ async def test_persisted_helper_assignment_survives_catalog_availability_drift()
 def test_helper_assignment_requires_the_format_its_provider_request_uses(
     helper: AgentFlowLLMHelper, model: str, available: bool
 ) -> None:
-    helper_models = default_agentflow_helper_models()
+    helper_models = helper_assignments("openai/gpt-5.4-mini")
     helper_models[helper] = model
 
     resolved = TenantLLMService.helper_model_for_policy(

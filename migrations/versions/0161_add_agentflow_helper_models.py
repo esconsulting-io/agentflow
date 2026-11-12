@@ -7,8 +7,6 @@ Create Date: 2026-07-25
 
 from __future__ import annotations
 
-import json
-
 from alembic import op
 import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
@@ -19,17 +17,10 @@ branch_labels = None
 depends_on = None
 backward_compatible = True
 
-_DEFAULT_HELPER_MODEL = "openai/gpt-5.4-mini"
-_DEFAULT_HELPER_MODELS = {
-    "autocomplete": _DEFAULT_HELPER_MODEL,
-    "conversation_title": _DEFAULT_HELPER_MODEL,
-    "follow_up_suggestions": _DEFAULT_HELPER_MODEL,
-    "welcome_intro": _DEFAULT_HELPER_MODEL,
-}
-
 
 def upgrade() -> None:
-    default = sa.text(f"'{json.dumps(_DEFAULT_HELPER_MODELS)}'::jsonb")
+    # An empty assignment: every helper runs on the model waterfall.
+    default = sa.text("'{}'::jsonb")
     op.add_column(
         "tenant_config",
         sa.Column("llm_helper_models", postgresql.JSONB(), nullable=False, server_default=default),

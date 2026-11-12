@@ -20,6 +20,7 @@ from framework.llm.litellm_service import LiteLLMService, _BudgetReservationBund
 from framework.llm.model_registry import ReasoningConfig
 from framework.models.executable import ExecutionContext
 from framework.services.tenant_llm_service import (
+    SUPPORTED_PROVIDER_IDS,
     ResolvedLiteLLMCredentials,
     ResolvedTenantModel,
     TenantModelPolicy,
@@ -41,7 +42,7 @@ async def test_agent_chat_omits_top_p_for_remapped_effective_model(admitted_budg
     )
     resolved_model = ResolvedTenantModel(
         model="anthropic/claude-opus-4-8",
-        policy=TenantModelPolicy("platform", frozenset(), frozenset()),
+        policy=TenantModelPolicy("platform", SUPPORTED_PROVIDER_IDS, frozenset()),
     )
 
     async def _provider_stream():
@@ -111,7 +112,7 @@ async def test_agent_chat_forwards_top_p_for_an_affected_openai_responses_model(
     )
     resolved_model = ResolvedTenantModel(
         model="openai/gpt-5.5",
-        policy=TenantModelPolicy("platform", frozenset(), frozenset()),
+        policy=TenantModelPolicy("platform", SUPPORTED_PROVIDER_IDS, frozenset()),
     )
 
     async def provider_stream():
@@ -169,7 +170,7 @@ async def test_agent_chat_forwards_show_reasoning_to_provider_request() -> None:
             params=LLMCallOverrides(reasoning=ReasoningConfig(mode="effort", effort="high"), show_reasoning=False),
             resolved_tenant_model=ResolvedTenantModel(
                 model="anthropic/claude-opus-4-8",
-                policy=TenantModelPolicy("platform", frozenset(), frozenset()),
+                policy=TenantModelPolicy("platform", SUPPORTED_PROVIDER_IDS, frozenset()),
             ),
             system_messages=[],
         ):

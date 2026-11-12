@@ -13,7 +13,9 @@ pytestmark = [pytest.mark.unit, pytest.mark.fast, pytest.mark.mock_only]
 
 
 def test_openrouter_provider_option_visible() -> None:
-    option = next(option for option in llm_endpoint._api_key_provider_options() if option.provider == "openrouter")
+    option = next(
+        option for option in llm_endpoint._api_key_provider_options(frozenset()) if option.provider == "openrouter"
+    )
 
     assert option.provider_type == "llm"
     assert option.display_name == "OpenRouter"

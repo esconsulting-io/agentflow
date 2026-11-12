@@ -1073,7 +1073,12 @@ class LLMConfigListResponse(BaseModel):
     enabled_models: list[str]
     available_chat_models: list[str]
     enabled_embedding_models: list[str]
-    helper_models: dict[str, str | None]
+    helper_models: dict[str, str | None] = Field(
+        description=(
+            "Explicit helper assignments: a model id, or null when the helper is off. A helper with no entry "
+            "runs on the model waterfall."
+        )
+    )
     resolved_helper_models: dict[str, str | None] = Field(
         description="Per helper, the model it runs on now; null when the helper is off or nothing can run it."
     )
@@ -1119,7 +1124,12 @@ class LLMEmbeddingModelAvailabilityRequest(BaseModel):
 class LLMHelperModelsRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    helper_models: dict[str, str | None]
+    helper_models: dict[str, str | None] = Field(
+        description=(
+            "The complete explicit assignment: a model id per helper, or null to turn it off. A helper left out "
+            "runs on the model waterfall (tenant Default model, then the cheapest enabled capable model)."
+        )
+    )
 
 
 class LLMDefaultModelRequest(BaseModel):
@@ -1221,7 +1231,7 @@ def _require_supported_llm_provider(provider: str) -> None:
         raise ValueError(f"Unsupported LLM provider: {provider!r}")
 
 
-def _api_key_provider_options() -> list[APIKeyProviderOption]:
+def _api_key_provider_options(platform_providers: frozenset[str]) -> list[APIKeyProviderOption]:
     llm_provider_names = {
         "anthropic": "Anthropic",
         "cohere": "Cohere",
@@ -1240,7 +1250,7 @@ def _api_key_provider_options() -> list[APIKeyProviderOption]:
             category="llm",
             env_vars=[],
             description="Tenant BYO LLM provider key.",
-            platform_configured=False,
+            platform_configured=provider in platform_providers,
         )
         for provider in sorted(get_supported_provider_ids())
     ]
@@ -1381,7 +1391,11 @@ async def _configuration_list_response(tenant_id: str) -> LLMConfigListResponse:
         ),
         available_image_generation_models=image_models,
         disabled_providers=sorted(policy.disabled_providers),
-        provider_options=_api_key_provider_options(),
+        provider_options=_api_key_provider_options(
+            policy.configured_providers
+            if policy.mode == "platform"
+            else await tenant_service.platform_credentialed_providers()
+        ),
     )
 
 
@@ -1983,7 +1997,7 @@ async def set_llm_helper_models(
     request: LLMHelperModelsRequest,
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ):
-    """Set exact tenant-wide model assignments for AgentFlow-owned helpers."""
+    """Replace the tenant-wide model assignments for AgentFlow-owned helpers."""
     await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
     try:
         await get_tenant_llm_service().set_helper_models(

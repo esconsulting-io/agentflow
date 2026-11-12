@@ -12,14 +12,13 @@ import pytest
 from config import settings as config_settings
 from framework.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
 from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef
-from framework.llm.helper_models import AgentFlowLLMHelper, default_agentflow_helper_models
+from framework.llm.helper_models import AgentFlowLLMHelper
 from framework.llm.model_catalog import CatalogSnapshot, get_model_catalog_service
 from framework.llm.model_registry import (
     ModelSpec,
     clear_spec_overrides,
     get_default_enabled_model_ids,
     get_model_provider,
-    get_model_spec,
     get_supported_model_ids,
     is_agentflow_model_catalog_id,
     set_catalog_model_specs,
@@ -28,6 +27,7 @@ from framework.services import tenant_llm_service as tenant_llm_service_module
 from framework.services.tenant_llm_service import (
     BEDROCK_DISCOVERED_MODEL_IDS_KEY,
     SUPPORTED_EMBEDDING_MODEL_IDS,
+    SUPPORTED_PROVIDER_IDS,
     TenantLLMService,
     TenantModelPolicy,
     TenantModelPolicyError,
@@ -35,6 +35,7 @@ from framework.services.tenant_llm_service import (
     get_supported_byo_model_ids,
     openrouter_litellm_params,
 )
+from tests.fixtures.tenant_model_policy import helper_assignments, use_platform_provider_keys
 
 _CATALOG_DISCOVERED_MODEL_ID = "openrouter/example/new-model"
 _DEFAULT_OPENROUTER_MODEL_IDS = {
@@ -55,11 +56,6 @@ _DEFAULT_OPENROUTER_MODEL_IDS = {
     "openrouter/thinkingmachines/inkling",
     "openrouter/z-ai/glm-5.2",
 }
-
-
-def test_agentflow_helper_defaults_are_catalog_models() -> None:
-    assert set(default_agentflow_helper_models()) == {helper.value for helper in AgentFlowLLMHelper}
-    assert all(get_model_spec(model) is not None for model in default_agentflow_helper_models().values())
 
 
 def _byo_policy(
@@ -255,7 +251,7 @@ def test_guardrail_model_ids_include_enabled_models_without_tools() -> None:
         discovered_id = _install_catalog_discovered_model(supports_json_schema=True)
         platform_policy = TenantModelPolicy(
             mode="platform",
-            configured_providers=frozenset(),
+            configured_providers=SUPPORTED_PROVIDER_IDS,
             allowed_models=frozenset(),
             enabled_models=frozenset({discovered_id}),
         )
@@ -378,7 +374,7 @@ async def test_resolve_model_rejects_unsupported_platform_model_even_with_fallba
     service.get_model_policy = AsyncMock(
         return_value=TenantModelPolicy(
             mode="platform",
-            configured_providers=frozenset(),
+            configured_providers=SUPPORTED_PROVIDER_IDS,
             allowed_models=frozenset(),
         )
     )
@@ -393,7 +389,7 @@ async def test_resolve_model_rejects_unqualified_platform_model_alias() -> None:
     service.get_model_policy = AsyncMock(
         return_value=TenantModelPolicy(
             mode="platform",
-            configured_providers=frozenset(),
+            configured_providers=SUPPORTED_PROVIDER_IDS,
             allowed_models=frozenset(),
         )
     )
@@ -422,7 +418,7 @@ async def test_resolve_model_runs_admin_enabled_discovered_platform_model(monkey
     service.get_model_policy = AsyncMock(
         return_value=TenantModelPolicy(
             mode="platform",
-            configured_providers=frozenset(),
+            configured_providers=SUPPORTED_PROVIDER_IDS,
             allowed_models=frozenset(),
             enabled_models=frozenset({model_id}),
         )
@@ -638,7 +634,7 @@ async def test_resolve_model_blocks_disabled_platform_model_when_fallback_is_not
     service.get_model_policy = AsyncMock(
         return_value=TenantModelPolicy(
             mode="platform",
-            configured_providers=frozenset(),
+            configured_providers=SUPPORTED_PROVIDER_IDS,
             allowed_models=frozenset(),
             disabled_models=frozenset({"openai/gpt-5.4"}),
         )
@@ -654,7 +650,7 @@ async def test_resolve_model_remaps_disabled_platform_model_to_enabled_model() -
     service.get_model_policy = AsyncMock(
         return_value=TenantModelPolicy(
             mode="platform",
-            configured_providers=frozenset(),
+            configured_providers=SUPPORTED_PROVIDER_IDS,
             allowed_models=frozenset(),
             disabled_models=frozenset({"openai/gpt-5.4"}),
         )
@@ -711,7 +707,7 @@ def test_validate_model_list_preserves_only_explicitly_retained_unavailable_ids(
     ) == [retired_model]
 
 
-def test_build_model_policy_preserves_retired_persisted_byo_model() -> None:
+async def test_build_model_policy_preserves_retired_persisted_byo_model() -> None:
     retired_model = "openai/gpt-retired"
     config = SimpleNamespace(
         key_source="tenant",
@@ -720,12 +716,12 @@ def test_build_model_policy_preserves_retired_persisted_byo_model() -> None:
         allowed_models=[retired_model],
     )
 
-    policy = TenantLLMService()._build_model_policy_from_configs("byo", [config])
+    policy = await TenantLLMService()._build_model_policy_from_configs("byo", [config])
 
     assert policy.allowed_models == frozenset({retired_model})
 
 
-def test_build_model_policy_rejects_retired_model_under_wrong_provider() -> None:
+async def test_build_model_policy_rejects_retired_model_under_wrong_provider() -> None:
     config = SimpleNamespace(
         key_source="tenant",
         encrypted_api_key="encrypted-openai",
@@ -734,7 +730,7 @@ def test_build_model_policy_rejects_retired_model_under_wrong_provider() -> None
     )
 
     with pytest.raises(ValueError, match="does not belong to provider"):
-        TenantLLMService()._build_model_policy_from_configs("byo", [config])
+        await TenantLLMService()._build_model_policy_from_configs("byo", [config])
 
 
 @pytest.mark.asyncio
@@ -809,7 +805,7 @@ async def test_catalog_priced_openrouter_model_survives_save_reload_and_runtime_
         model_preferences=saved.model_preferences,
     )
     reloaded = service._with_model_availability(
-        service._build_model_policy_from_configs("byo", [reloaded_config]),  # type: ignore[list-item]
+        await service._build_model_policy_from_configs("byo", [reloaded_config]),  # type: ignore[list-item]
         disabled_providers=frozenset(),
         enabled_models=frozenset({model_id}),
         disabled_models=frozenset(),
@@ -1128,7 +1124,7 @@ def test_validate_model_availability_allows_disabling_openai_without_affecting_e
 def test_embedding_availability_ignores_chat_provider_gates() -> None:
     policy = TenantModelPolicy(
         mode="platform",
-        configured_providers=frozenset(),
+        configured_providers=SUPPORTED_PROVIDER_IDS,
         allowed_models=frozenset(),
         disabled_providers=frozenset({"openai"}),
         enabled_embedding_models=frozenset({SUPPORTED_EMBEDDING_MODEL_IDS[0]}),
@@ -1141,7 +1137,7 @@ def test_embedding_availability_ignores_chat_provider_gates() -> None:
 async def test_resolve_embedding_model_ignores_chat_provider_gates() -> None:
     policy = TenantModelPolicy(
         mode="platform",
-        configured_providers=frozenset(),
+        configured_providers=SUPPORTED_PROVIDER_IDS,
         allowed_models=frozenset(),
         disabled_providers=frozenset({"openai"}),
         enabled_embedding_models=frozenset({SUPPORTED_EMBEDDING_MODEL_IDS[0]}),
@@ -1162,7 +1158,7 @@ async def test_resolve_embedding_model_uses_the_selected_embedding_model() -> No
     selected_model = "openai/text-embedding-3-large"
     policy = TenantModelPolicy(
         mode="platform",
-        configured_providers=frozenset(),
+        configured_providers=SUPPORTED_PROVIDER_IDS,
         allowed_models=frozenset(),
         enabled_embedding_models=frozenset({selected_model}),
     )
@@ -1183,7 +1179,7 @@ async def test_validate_explicit_embedding_model_allows_supported_platform_overr
     service.get_model_policy = AsyncMock(
         return_value=TenantModelPolicy(
             mode="platform",
-            configured_providers=frozenset(),
+            configured_providers=SUPPORTED_PROVIDER_IDS,
             allowed_models=frozenset(),
         )
     )
@@ -1385,9 +1381,9 @@ def test_validate_byo_policy_ready_rejects_no_configured_providers() -> None:
         service._validate_byo_policy_ready(policy)
 
 
-def test_build_model_policy_ignores_configs_without_encrypted_keys() -> None:
+async def test_build_model_policy_ignores_configs_without_encrypted_keys() -> None:
     service = TenantLLMService()
-    policy = service._build_model_policy_from_configs(
+    policy = await service._build_model_policy_from_configs(
         "byo",
         [
             SimpleNamespace(
@@ -1404,9 +1400,9 @@ def test_build_model_policy_ignores_configs_without_encrypted_keys() -> None:
     assert policy.allowed_models == frozenset()
 
 
-def test_build_model_policy_requires_explicit_allowed_models() -> None:
+async def test_build_model_policy_requires_explicit_allowed_models() -> None:
     service = TenantLLMService()
-    policy = service._build_model_policy_from_configs(
+    policy = await service._build_model_policy_from_configs(
         "byo",
         [
             SimpleNamespace(
@@ -1425,11 +1421,11 @@ def test_build_model_policy_requires_explicit_allowed_models() -> None:
         service._validate_byo_policy_ready(policy)
 
 
-def test_build_model_policy_rejects_non_list_allowed_models() -> None:
+async def test_build_model_policy_rejects_non_list_allowed_models() -> None:
     service = TenantLLMService()
 
     with pytest.raises(ValueError, match="allowed_models"):
-        service._build_model_policy_from_configs(
+        await service._build_model_policy_from_configs(
             "byo",
             [
                 SimpleNamespace(
@@ -1486,10 +1482,10 @@ def test_openrouter_byo_model_options_include_catalog_discovered_models() -> Non
     assert discovered_id not in get_supported_model_ids()
 
 
-def test_byo_policy_reads_tool_incompatible_models_but_keeps_them_disabled() -> None:
+async def test_byo_policy_reads_tool_incompatible_models_but_keeps_them_disabled() -> None:
     discovered_id = _install_catalog_discovered_model(supports_tools=False)
 
-    policy = TenantLLMService()._build_model_policy_from_configs(
+    policy = await TenantLLMService()._build_model_policy_from_configs(
         "byo",
         [
             SimpleNamespace(
@@ -1510,7 +1506,9 @@ def test_byo_policy_reads_tool_incompatible_models_but_keeps_them_disabled() -> 
 async def test_catalog_discovered_model_requires_byo_policy() -> None:
     discovered_id = _install_catalog_discovered_model(supports_tools=True)
     service = TenantLLMService()
-    service.get_model_policy = AsyncMock(return_value=TenantModelPolicy("platform", frozenset(), frozenset()))
+    service.get_model_policy = AsyncMock(
+        return_value=TenantModelPolicy("platform", SUPPORTED_PROVIDER_IDS, frozenset())
+    )
 
     with pytest.raises(TenantModelPolicyError, match="disabled"):
         await service.resolve_model("tenant-a", discovered_id, allow_fallback=False)
@@ -1538,10 +1536,10 @@ def test_validate_byo_policy_ready_accepts_openrouter_chat_with_openai_provider(
     service._validate_byo_policy_ready(_byo_policy(allowed={"openrouter/openai/gpt-5.4-nano", "openai/gpt-5.4-mini"}))
 
 
-def test_build_model_policy_accepts_openrouter_provider() -> None:
+async def test_build_model_policy_accepts_openrouter_provider() -> None:
     service = TenantLLMService()
 
-    policy = service._build_model_policy_from_configs(
+    policy = await service._build_model_policy_from_configs(
         "byo",
         [
             SimpleNamespace(
@@ -1669,11 +1667,11 @@ def test_validate_model_list_accepts_supported_discovered_bedrock_model_ids_only
         )
 
 
-def test_build_model_policy_accepts_persisted_bedrock_discovered_model_ids() -> None:
+async def test_build_model_policy_accepts_persisted_bedrock_discovered_model_ids() -> None:
     service = TenantLLMService()
     discovered_model = "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"
 
-    policy = service._build_model_policy_from_configs(
+    policy = await service._build_model_policy_from_configs(
         "byo",
         [
             SimpleNamespace(
@@ -1690,11 +1688,11 @@ def test_build_model_policy_accepts_persisted_bedrock_discovered_model_ids() -> 
     assert policy.allowed_models == frozenset({discovered_model})
 
 
-def test_build_model_policy_preserves_retired_bedrock_discovered_model_ids() -> None:
+async def test_build_model_policy_preserves_retired_bedrock_discovered_model_ids() -> None:
     service = TenantLLMService()
     discovered_model = "bedrock/amazon.nova-pro-v1:0"
 
-    policy = service._build_model_policy_from_configs(
+    policy = await service._build_model_policy_from_configs(
         "byo",
         [
             SimpleNamespace(
@@ -1735,6 +1733,7 @@ async def test_resolve_model_accepts_supported_bedrock_vision_model_for_vision_r
 @pytest.mark.asyncio
 async def test_get_model_policy_ignores_external_api_key_configs() -> None:
     service = TenantLLMService()
+    service.platform_credentialed_providers = AsyncMock(return_value=frozenset())
     service._load_model_policy_inputs = AsyncMock(
         return_value=(
             SimpleNamespace(
@@ -1753,7 +1752,7 @@ async def test_get_model_policy_ignores_external_api_key_configs() -> None:
                     model_preferences=None,
                 )
             ],
-            dict.fromkeys(default_agentflow_helper_models()),
+            helper_assignments(None),
             None,
             None,
             None,
@@ -1769,6 +1768,7 @@ async def test_get_model_policy_ignores_external_api_key_configs() -> None:
 @pytest.mark.asyncio
 async def test_get_model_policy_ignores_dormant_byo_config_in_platform_mode() -> None:
     service = TenantLLMService()
+    service.platform_credentialed_providers = AsyncMock(return_value=frozenset())
     service._load_model_policy_inputs = AsyncMock(
         return_value=(
             SimpleNamespace(
@@ -1787,7 +1787,7 @@ async def test_get_model_policy_ignores_dormant_byo_config_in_platform_mode() ->
                     model_preferences=None,
                 )
             ],
-            dict.fromkeys(default_agentflow_helper_models()),
+            helper_assignments(None),
             None,
             None,
             None,
@@ -1802,7 +1802,10 @@ async def test_get_model_policy_ignores_dormant_byo_config_in_platform_mode() ->
 
 
 @pytest.mark.asyncio
-async def test_get_model_policy_keeps_embedding_availability_separate_from_legacy_disabled_models() -> None:
+async def test_get_model_policy_keeps_embedding_availability_separate_from_legacy_disabled_models(
+    monkeypatch,
+) -> None:
+    use_platform_provider_keys(monkeypatch, "OPENAI_API_KEY")
     embedding_model = "openai/text-embedding-3-large"
     service = TenantLLMService()
     service._load_model_policy_inputs = AsyncMock(
@@ -1815,7 +1818,7 @@ async def test_get_model_policy_keeps_embedding_availability_separate_from_legac
                 enabled_embedding_models=frozenset(SUPPORTED_EMBEDDING_MODEL_IDS),
             ),
             [],
-            dict.fromkeys(default_agentflow_helper_models()),
+            helper_assignments(None),
             None,
             None,
             None,

@@ -36,7 +36,7 @@ from framework.services.evaluation_run_service import (
     EvaluationModelConfig,
     EvaluationReportMetric,
 )
-from framework.services.tenant_llm_service import TenantLLMService, TenantModelPolicy
+from framework.services.tenant_llm_service import SUPPORTED_PROVIDER_IDS, TenantLLMService, TenantModelPolicy
 from tests.fixtures.batch_jobs import make_batch_job_ownership
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
@@ -71,7 +71,7 @@ def _use_tenant_model_policy(monkeypatch, *, disabled_models: frozenset[str] = f
     service = TenantLLMService()
     policy = TenantModelPolicy(
         mode="platform",
-        configured_providers=frozenset(),
+        configured_providers=SUPPORTED_PROVIDER_IDS,
         allowed_models=frozenset(),
         enabled_models=frozenset(get_default_enabled_model_ids()) - disabled_models,
     )

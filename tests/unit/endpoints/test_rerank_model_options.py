@@ -10,7 +10,12 @@ import pytest
 from app.endpoints import llm
 from app.middleware.auth0_middleware import get_current_principal
 from framework.llm.provider_model_access import ProviderModelAccess
-from framework.services.tenant_llm_service import TenantLLMService, TenantModelPolicy, TenantModelPolicyError
+from framework.services.tenant_llm_service import (
+    SUPPORTED_PROVIDER_IDS,
+    TenantLLMService,
+    TenantModelPolicy,
+    TenantModelPolicyError,
+)
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
@@ -21,7 +26,7 @@ MODEL = "cohere/rerank-v4.0-fast"
 async def test_rerank_picker_returns_actual_tenant_availability_without_bedrock_discovery(monkeypatch, enabled):
     policy = TenantModelPolicy(
         mode="platform",
-        configured_providers=frozenset(),
+        configured_providers=SUPPORTED_PROVIDER_IDS,
         allowed_models=frozenset(),
         disabled_providers=frozenset() if enabled else frozenset({"cohere"}),
     )
@@ -54,12 +59,14 @@ async def test_rerank_picker_returns_actual_tenant_availability_without_bedrock_
 async def test_reviewed_reranker_resolves_exactly_and_disabled_provider_cannot_remap(monkeypatch):
     service = TenantLLMService()
     monkeypatch.setattr(service, "_require_provider_model_entitlement", AsyncMock())
-    policy = TenantModelPolicy("platform", frozenset(), frozenset())
+    policy = TenantModelPolicy("platform", SUPPORTED_PROVIDER_IDS, frozenset())
     monkeypatch.setattr(service, "get_model_policy", AsyncMock(return_value=policy))
     resolved = await service.resolve_model("syncly", MODEL, allow_fallback=False)
     assert resolved.model == MODEL
     assert resolved.was_remapped is False
-    disabled = TenantModelPolicy("platform", frozenset(), frozenset(), disabled_providers=frozenset({"cohere"}))
+    disabled = TenantModelPolicy(
+        "platform", SUPPORTED_PROVIDER_IDS, frozenset(), disabled_providers=frozenset({"cohere"})
+    )
     monkeypatch.setattr(service, "get_model_policy", AsyncMock(return_value=disabled))
     with pytest.raises(TenantModelPolicyError, match="disabled"):
         await service.resolve_model("syncly", MODEL, allow_fallback=False)

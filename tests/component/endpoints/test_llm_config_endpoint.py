@@ -14,7 +14,6 @@ from app.middleware import auth0_middleware
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.budget.providers import tenant_budget_context
 from framework.identity.principal import PrincipalRef
-from framework.llm.helper_models import default_agentflow_helper_models
 from framework.llm.model_registry import (
     ModelSpec,
     ReasoningCapabilities,
@@ -32,11 +31,13 @@ from framework.services.bedrock_llm import (
     BedrockModelDiscoveryError,
 )
 from framework.services.tenant_llm_service import (
+    SUPPORTED_PROVIDER_IDS,
     ModelAccessReferenced,
     ResolvedModelPricing,
     TenantProviderConfigurationSnapshot,
 )
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+from tests.fixtures.tenant_model_policy import helper_assignments
 
 _MACHINE_USER_ID = PrincipalRef(
     provider="auth0",
@@ -44,7 +45,7 @@ _MACHINE_USER_ID = PrincipalRef(
     subject="syncly-api-client@clients",
     kind="service",
 ).user_id
-_HELPER_MODELS = default_agentflow_helper_models()
+_HELPER_MODELS = helper_assignments("openai/gpt-5.4-mini")
 
 
 @pytest.fixture(autouse=True)
@@ -420,6 +421,7 @@ def test_get_llm_configuration_allows_machine_principal(monkeypatch):
             [],
             SimpleNamespace(
                 mode="platform",
+                configured_providers=SUPPORTED_PROVIDER_IDS,
                 uses_byo=False,
                 allowed_models=frozenset(),
                 default_reflection_model=None,
@@ -447,7 +449,9 @@ def test_get_llm_configuration_allows_machine_principal(monkeypatch):
     response = client.get("/llm/config")
 
     assert response.status_code == 200
-    expected_provider_options = [option.model_dump() for option in llm._api_key_provider_options()]
+    expected_provider_options = [
+        option.model_dump() for option in llm._api_key_provider_options(SUPPORTED_PROVIDER_IDS)
+    ]
     assert response.json() == {
         "mode": "platform",
         "configurations": [],
@@ -489,6 +493,7 @@ def test_get_llm_configuration_excludes_provider_denied_model_from_executable_se
             [],
             SimpleNamespace(
                 mode="platform",
+                configured_providers=SUPPORTED_PROVIDER_IDS,
                 uses_byo=False,
                 allowed_models=frozenset(),
                 default_reflection_model=None,
@@ -598,6 +603,7 @@ def test_get_llm_configuration_keeps_static_helpers_and_hides_unknown_models(mon
             [],
             SimpleNamespace(
                 mode="platform",
+                configured_providers=SUPPORTED_PROVIDER_IDS,
                 uses_byo=False,
                 allowed_models=frozenset(),
                 default_reflection_model=static_model,
@@ -1110,6 +1116,7 @@ def test_set_llm_model_availability_for_admin_user(monkeypatch):
             [],
             SimpleNamespace(
                 mode="platform",
+                configured_providers=SUPPORTED_PROVIDER_IDS,
                 uses_byo=False,
                 allowed_models=frozenset(),
                 default_reflection_model=None,
@@ -1159,6 +1166,7 @@ def test_set_llm_model_availability_accepts_openrouter_provider(monkeypatch):
             [],
             SimpleNamespace(
                 mode="platform",
+                configured_providers=SUPPORTED_PROVIDER_IDS,
                 uses_byo=False,
                 allowed_models=frozenset(),
                 default_reflection_model=None,
@@ -1207,6 +1215,7 @@ def test_set_llm_embedding_model_availability_for_admin_user(monkeypatch):
             [],
             SimpleNamespace(
                 mode="platform",
+                configured_providers=SUPPORTED_PROVIDER_IDS,
                 uses_byo=False,
                 allowed_models=frozenset(),
                 default_reflection_model=None,
@@ -1381,6 +1390,7 @@ def test_set_llm_helper_models_saves_the_complete_admin_assignment(monkeypatch):
             [],
             SimpleNamespace(
                 mode="platform",
+                configured_providers=SUPPORTED_PROVIDER_IDS,
                 uses_byo=False,
                 allowed_models=frozenset(),
                 default_reflection_model=None,

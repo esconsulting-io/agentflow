@@ -12,6 +12,7 @@ from framework.conversation_topics import runner, store
 from framework.conversation_topics.models import Classification, NewTopic, TopicSettings, TopicWrite
 from framework.database.connection import get_async_session
 from tests.fixtures.principals import canonical_test_user_id
+from tests.fixtures.tenant_model_policy import helper_assignments
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixtures("processing_tenant")]
 
@@ -371,14 +372,17 @@ async def test_color_edit_preserves_inflight_classification_and_completed_progre
 async def test_haiku_preflight_preserves_unpaid_conversation(conversation, monkeypatch):
     """A supported helper must fit the output cap before financial admission."""
     from framework.llm import litellm_service as llm
-    from framework.llm.helper_models import AgentFlowLLMHelper, default_agentflow_helper_models
+    from framework.llm.helper_models import AgentFlowLLMHelper
     from framework.services.tenant_llm_service import TenantLLMService, TenantModelPolicy
 
     name = "anthropic/claude-haiku-4-5-20251001"
-    helpers = default_agentflow_helper_models()
+    helpers = helper_assignments("openai/gpt-5.4-mini")
     helpers["conversation_topics"] = name
     policy = TenantModelPolicy(
-        mode="platform", configured_providers=frozenset(), allowed_models=frozenset(), enabled_models=frozenset({name})
+        mode="platform",
+        configured_providers=frozenset({"anthropic"}),
+        allowed_models=frozenset(),
+        enabled_models=frozenset({name}),
     )
     model = TenantLLMService.helper_model_for_policy(policy, helpers, AgentFlowLLMHelper.CONVERSATION_TOPICS)
     assert model is not None

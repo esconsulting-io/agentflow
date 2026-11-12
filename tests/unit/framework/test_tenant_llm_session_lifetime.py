@@ -8,7 +8,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from framework.llm.helper_models import default_agentflow_helper_models
 from framework.llm.model_registry import get_default_enabled_model_ids
 from framework.services.bedrock_llm import (
     BedrockCredentialPayload,
@@ -24,6 +23,7 @@ from framework.services.tenant_llm_service import (
     TenantLLMService,
     _TenantModelPolicyState,
 )
+from tests.fixtures.tenant_model_policy import helper_assignments, use_platform_provider_keys
 
 pytestmark = pytest.mark.unit
 
@@ -201,7 +201,7 @@ async def test_model_policy_snapshot_uses_exact_persisted_selection_in_one_query
                 [selected_model],
                 [non_chat_restriction],
                 [SUPPORTED_EMBEDDING_MODEL_IDS[0]],
-                default_agentflow_helper_models(),
+                helper_assignments("openai/gpt-5.4-mini"),
                 "openai/gpt-5.4",
                 None,
                 "gemini/gemini-3.1-flash-image",
@@ -232,7 +232,7 @@ async def test_model_policy_snapshot_rejects_persisted_chat_deny_list() -> None:
                 ["openai/gpt-5.4-mini"],
                 ["openai/gpt-5.4"],
                 [SUPPORTED_EMBEDDING_MODEL_IDS[0]],
-                default_agentflow_helper_models(),
+                helper_assignments("openai/gpt-5.4-mini"),
                 None,
                 None,
             )
@@ -255,7 +255,7 @@ async def test_model_policy_snapshot_rejects_invalid_persisted_key_mode() -> Non
                 [],
                 [],
                 [SUPPORTED_EMBEDDING_MODEL_IDS[0]],
-                default_agentflow_helper_models(),
+                helper_assignments("openai/gpt-5.4-mini"),
                 None,
                 None,
             )
@@ -421,13 +421,14 @@ async def test_byo_availability_write_uses_byo_pricing_and_allows_removing_retai
 
 
 @pytest.mark.asyncio
-async def test_helper_assignment_write_persists_the_complete_map() -> None:
+async def test_helper_assignment_write_persists_the_complete_map(monkeypatch) -> None:
+    use_platform_provider_keys(monkeypatch, "OPENAI_API_KEY")
     service = TenantLLMService()
     session = _stub_policy_write(
         service,
         enabled_models=frozenset({"openai/gpt-5.4-mini"}),
     )
-    helper_models = default_agentflow_helper_models()
+    helper_models = helper_assignments("openai/gpt-5.4-mini")
     helper_models["welcome_intro"] = None
 
     saved = await service.set_helper_models(
@@ -471,10 +472,12 @@ async def test_invalid_helper_assignment_does_not_write(
     model: str,
     enabled_models: frozenset[str],
     error: str,
+    monkeypatch,
 ) -> None:
+    use_platform_provider_keys(monkeypatch, "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "OPENROUTER_API_KEY")
     service = TenantLLMService()
     session = _stub_policy_write(service, enabled_models=enabled_models)
-    helper_models: dict[str, str | None] = dict.fromkeys(default_agentflow_helper_models())
+    helper_models: dict[str, str | None] = helper_assignments(None)
     helper_models[helper] = model
 
     with pytest.raises(ValueError, match=error):

@@ -12,6 +12,10 @@ from unittest.mock import AsyncMock
 import pytest
 
 from framework.context import tool_context
+from framework.llm.helper_models import AgentFlowLLMHelper
+from framework.llm.model_registry import get_model_provider
+from framework.services import bedrock_identity
+from framework.services.secrets_manager import _PLATFORM_PROVIDER_API_KEY_ENV_NAMES, SecretsManagerService
 from framework.services.tenant_llm_service import TenantLLMService, TenantModelPolicy
 
 
@@ -21,14 +25,20 @@ def platform_model_policy(
     default_model: str | None = None,
     default_reflection_model: str | None = None,
 ) -> TenantModelPolicy:
+    """A platform policy whose platform credentials cover exactly the providers of ``enabled``."""
     return TenantModelPolicy(
         mode="platform",
-        configured_providers=frozenset(),
+        configured_providers=frozenset(get_model_provider(model, default="") for model in enabled),
         allowed_models=frozenset(),
         enabled_models=frozenset(enabled),
         default_model=default_model,
         default_reflection_model=default_reflection_model,
     )
+
+
+def helper_assignments(model: str | None) -> dict[str, str | None]:
+    """Every helper explicitly assigned to ``model``; ``None`` turns every helper off."""
+    return {helper.value: model for helper in AgentFlowLLMHelper}
 
 
 def use_tenant_model_policy(
@@ -44,3 +54,18 @@ def use_tenant_model_policy(
     monkeypatch.setattr(TenantLLMService, "get_model_policy", get_policy)
     monkeypatch.setattr(TenantLLMService, "_require_provider_model_entitlement", AsyncMock(return_value=None))
     return get_policy
+
+
+def use_platform_provider_keys(monkeypatch: pytest.MonkeyPatch, *env_names: str) -> None:
+    """Make ``env_names`` the installation's only platform provider keys.
+
+    AWS (Secrets Manager and the default credential chain) is the one external
+    dependency replaced: it holds no platform key and no Bedrock credentials.
+    """
+    for name in _PLATFORM_PROVIDER_API_KEY_ENV_NAMES.values():
+        monkeypatch.delenv(name, raising=False)
+    for name in env_names:
+        assert name in _PLATFORM_PROVIDER_API_KEY_ENV_NAMES.values(), name
+        monkeypatch.setenv(name, f"test-{name.lower()}")
+    monkeypatch.setattr(SecretsManagerService, "get_api_key", AsyncMock(return_value=None))
+    monkeypatch.setattr(bedrock_identity, "platform_aws_credentials_available", lambda _region: False)

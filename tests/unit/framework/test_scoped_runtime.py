@@ -25,7 +25,7 @@ from framework.models.memory_policy import MemoryPolicy
 from framework.plugins.contracts import ScopeRef
 from framework.services.scoped_config_effective_service import compute_effective_resource_decisions
 from framework.services.scoped_resource_binding_service import ScopedResourceBinding
-from framework.services.tenant_llm_service import TenantModelPolicy
+from framework.services.tenant_llm_service import SUPPORTED_PROVIDER_IDS, TenantModelPolicy
 from framework.tools.integration_dependencies import ToolIntegrationDependency
 
 _UNSET = object()
@@ -879,7 +879,7 @@ def test_runtime_scoped_config_applies_model_policy_availability() -> None:
     )
     policy = TenantModelPolicy(
         "platform",
-        frozenset(),
+        SUPPORTED_PROVIDER_IDS,
         frozenset(),
         enabled_models=frozenset({"openai/gpt-5.4-mini", "xai/grok-4.3"}),
         disabled_providers=frozenset({"google"}),
@@ -966,7 +966,7 @@ def test_runtime_model_policy_snapshot_rejects_malformed_restriction_values() ->
 def test_runtime_allowed_models_intersect_across_overlay_and_tenant_policy() -> None:
     base_policy = TenantModelPolicy(
         "platform",
-        frozenset(),
+        SUPPORTED_PROVIDER_IDS,
         frozenset(),
         enabled_models=frozenset({"openai/gpt-5.4-mini", "openai/gpt-5.4"}),
         disabled_providers=frozenset({"google"}),

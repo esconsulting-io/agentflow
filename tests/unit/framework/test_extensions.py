@@ -83,6 +83,7 @@ from framework.plugins import (
 )
 from framework.registry import tool_registry
 from framework.services.tenant_llm_service import (
+    SUPPORTED_PROVIDER_IDS,
     TenantLLMService,
     TenantModelPolicy,
     get_supported_byo_model_ids,
@@ -1141,7 +1142,7 @@ async def test_extension_embedding_model_registration_updates_runtime_eligibilit
         embedding_model_id,
         effective_policy=TenantModelPolicy(
             mode="platform",
-            configured_providers=frozenset(),
+            configured_providers=SUPPORTED_PROVIDER_IDS,
             allowed_models=frozenset(),
             enabled_embedding_models=frozenset({embedding_model_id}),
         ),

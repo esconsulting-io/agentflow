@@ -56,10 +56,7 @@ def upgrade() -> None:
             topic_id text NOT NULL REFERENCES conversation_topics(id),
             PRIMARY KEY (conversation_id, topic_id)
         );
-        UPDATE tenant_config SET llm_helper_models = llm_helper_models ||
-             '{"conversation_topics":"openai/gpt-5.4-mini"}'::jsonb;
-        ALTER TABLE tenant_config ALTER COLUMN llm_helper_models SET DEFAULT
-            '{"autocomplete":"openai/gpt-5.4-mini","conversation_title":"openai/gpt-5.4-mini","follow_up_suggestions":"openai/gpt-5.4-mini","welcome_intro":"openai/gpt-5.4-mini","conversation_topics":"openai/gpt-5.4-mini"}'::jsonb;
+        ALTER TABLE tenant_config ALTER COLUMN llm_helper_models SET DEFAULT '{}'::jsonb;
     """
     for statement in statements.split(";"):
         if statement.strip():
@@ -82,8 +79,7 @@ def downgrade() -> None:
         DROP TABLE conversation_topics;
         DROP TABLE conversation_topic_settings;
         UPDATE tenant_config SET llm_helper_models = llm_helper_models - 'conversation_topics';
-        ALTER TABLE tenant_config ALTER COLUMN llm_helper_models SET DEFAULT
-            '{"autocomplete":"openai/gpt-5.4-mini","conversation_title":"openai/gpt-5.4-mini","follow_up_suggestions":"openai/gpt-5.4-mini","welcome_intro":"openai/gpt-5.4-mini"}'::jsonb;
+        ALTER TABLE tenant_config ALTER COLUMN llm_helper_models SET DEFAULT '{}'::jsonb;
     """
     for statement in statements.split(";"):
         if statement.strip():

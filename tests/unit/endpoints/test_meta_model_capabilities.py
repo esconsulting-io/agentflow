@@ -7,7 +7,6 @@ from fastapi import HTTPException
 import pytest
 
 from app.endpoints import meta
-from framework.llm.helper_models import default_agentflow_helper_models
 from framework.llm.model_registry import (
     ModelSpec,
     set_catalog_model_specs,
@@ -19,6 +18,7 @@ from framework.services.tenant_llm_service import (
     TenantModelPolicy,
     TenantProviderConfigurationSnapshot,
 )
+from tests.fixtures.tenant_model_policy import helper_assignments
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast, pytest.mark.mock_only, pytest.mark.asyncio]
 
@@ -42,7 +42,7 @@ async def test_unknown_provider_access_is_retryable_not_an_empty_catalog(monkeyp
 
     class TenantService:
         async def get_model_configuration_snapshot(self, _tenant_name):
-            return [], policy, default_agentflow_helper_models()
+            return [], policy, helper_assignments("openai/gpt-5.4-mini")
 
     async def unavailable(**_kwargs):
         return {model: ProviderModelAccess(accessible=None, reason="Provider timed out")}
@@ -87,7 +87,7 @@ async def test_agent_model_selector_filters_models_without_tool_support(monkeypa
             self,
             _tenant_name: str,
         ) -> tuple[list, TenantModelPolicy, dict[str, str | None]]:
-            return [], policy, default_agentflow_helper_models()
+            return [], policy, helper_assignments("openai/gpt-5.4-mini")
 
         async def resolve_model_pricing_details(
             self,
@@ -183,7 +183,7 @@ async def test_tenant_model_selector_does_not_resolve_billing_prices(monkeypatch
             self,
             _tenant_name: str,
         ) -> tuple[list, TenantModelPolicy, dict[str, str | None]]:
-            return [], policy, default_agentflow_helper_models()
+            return [], policy, helper_assignments("openai/gpt-5.4-mini")
 
         async def resolve_model_pricing_details(
             self,

@@ -229,6 +229,9 @@ class ModelAccessReferenced(ValueError):
 @dataclass(frozen=True)
 class TenantModelPolicy:
     mode: Literal["platform", "byo"]
+    # Providers with a usable credential in this mode: platform keys (or the AWS
+    # credential chain for Bedrock) in platform mode, saved tenant keys in BYO mode.
+    # A model whose provider is not listed is not available.
     configured_providers: frozenset[str]
     allowed_models: frozenset[str]
     enabled_models: frozenset[str] = field(default_factory=lambda: frozenset(get_default_enabled_model_ids()))
@@ -255,11 +258,11 @@ class TenantModelPolicy:
         if self.runtime_allowed_models is not None and model not in self.runtime_allowed_models:
             return False
         provider = get_model_provider(model, default="")
+        if provider not in self.configured_providers:
+            return False
         category = get_model_category(model)
         if category == "embedding":
-            if model not in self.enabled_embedding_models:
-                return False
-            return not self.uses_byo or provider in self.configured_providers
+            return model in self.enabled_embedding_models
         if not self.is_provider_enabled(provider) or model in self.disabled_models:
             return False
         if category == "chat" and (model not in self.enabled_models or not is_agentflow_model_catalog_id(model)):
@@ -275,6 +278,8 @@ class TenantModelPolicy:
         if self.runtime_allowed_models is not None and model not in self.runtime_allowed_models:
             return False
         provider = get_model_provider(model, default="")
+        if provider not in self.configured_providers:
+            return False
         if not self.is_provider_enabled(provider) or model in self.disabled_models:
             return False
         return model in (self.allowed_models if self.uses_byo else self.enabled_models)
@@ -869,20 +874,27 @@ class TenantLLMService:
     def _validate_persisted_helper_models(value: object) -> dict[str, str | None]:
         """Enforce only the shape contract on persisted assignments.
 
-        Catalog availability is enforced at write time and again at helper
-        resolution, where an unavailable model turns that helper off.
-        Re-checking the live catalog here would turn upstream availability
-        drift into a failed tenant read.
+        Each entry is an explicit model id or ``null`` (helper off); a helper
+        without an entry runs on the model waterfall. Catalog availability is
+        enforced at write time and again at helper resolution. Re-checking the
+        live catalog here would turn upstream availability drift into a failed
+        tenant read.
         """
         if not isinstance(value, dict):
             raise ValueError("helper_models must be an object.")
 
-        expected_keys = {helper.value for helper in AgentFlowLLMHelper}
-        if set(value) != expected_keys:
-            raise ValueError(f"helper_models must contain exactly: {', '.join(sorted(expected_keys))}.")
+        known_helpers = {helper.value for helper in AgentFlowLLMHelper}
+        unknown_helpers = sorted(set(value) - known_helpers)
+        if unknown_helpers:
+            raise ValueError(
+                f"Unknown helpers in helper_models: {', '.join(map(repr, unknown_helpers))}. "
+                f"Known helpers: {', '.join(sorted(known_helpers))}."
+            )
 
         helper_models: dict[str, str | None] = {}
         for helper in AgentFlowLLMHelper:
+            if helper.value not in value:
+                continue
             model = value[helper.value]
             if model is not None and (not isinstance(model, str) or not model):
                 raise ValueError(f"Invalid helper model for {helper.value!r}: {model!r}.")
@@ -892,10 +904,9 @@ class TenantLLMService:
     @classmethod
     def _validate_helper_models(cls, value: object) -> dict[str, str | None]:
         helper_models = cls._validate_persisted_helper_models(value)
-        for helper in AgentFlowLLMHelper:
-            model = helper_models[helper.value]
+        for helper, model in helper_models.items():
             if model is not None and not is_agentflow_model_catalog_id(model):
-                raise ValueError(f"Unsupported AgentFlow chat model for {helper.value!r}: {model!r}.")
+                raise ValueError(f"Unsupported AgentFlow chat model for {helper!r}: {model!r}.")
         return helper_models
 
     @classmethod
@@ -1052,11 +1063,35 @@ class TenantLLMService:
         self._bedrock_discovery.invalidate_tenant(tenant_id)
         invalidate_tenant_litellm_credentials(tenant_id)
 
-    def _build_model_policy_from_configs(
+    async def platform_credentialed_providers(self) -> frozenset[str]:
+        """Providers platform mode can dispatch to: a platform key resolves, or for Bedrock the AWS chain does."""
+
+        async def credentialed(provider: str) -> bool:
+            if await self._get_platform_api_key(provider):
+                return True
+            if provider != BEDROCK_PROVIDER_ID:
+                return False
+            try:
+                region = resolve_effective_platform_bedrock_region()
+            except RuntimeError:
+                return False
+            from framework.services.bedrock_identity import platform_aws_credentials_available
+
+            return await asyncio.to_thread(platform_aws_credentials_available, region)
+
+        providers = sorted(SUPPORTED_PROVIDER_IDS)
+        verdicts = await asyncio.gather(*(credentialed(provider) for provider in providers))
+        return frozenset(provider for provider, available in zip(providers, verdicts, strict=True) if available)
+
+    async def _build_model_policy_from_configs(
         self, mode: Literal["platform", "byo"], configs: list[LLMConfigurationModel]
     ) -> TenantModelPolicy:
         if mode == "platform":
-            return TenantModelPolicy(mode=mode, configured_providers=frozenset(), allowed_models=frozenset())
+            return TenantModelPolicy(
+                mode=mode,
+                configured_providers=await self.platform_credentialed_providers(),
+                allowed_models=frozenset(),
+            )
 
         configured_providers: set[str] = set()
         allowed_models: set[str] = set()
@@ -1122,7 +1157,7 @@ class TenantLLMService:
             )
             configs = list(result.scalars().all())
         return self._with_model_availability(
-            self._build_model_policy_from_configs(policy_state.mode, configs),
+            await self._build_model_policy_from_configs(policy_state.mode, configs),
             disabled_providers=policy_state.disabled_providers,
             enabled_models=policy_state.enabled_models,
             disabled_models=policy_state.disabled_models,
@@ -1705,7 +1740,7 @@ class TenantLLMService:
             default_reflection_model,
             default_image_generation_model,
         ) = await self._load_model_policy_inputs(tenant_id, session=session)
-        policy = self._build_model_policy_from_configs(state.mode, configs)
+        policy = await self._build_model_policy_from_configs(state.mode, configs)
         policy = self._with_model_availability(
             policy,
             disabled_providers=state.disabled_providers,
@@ -1737,14 +1772,14 @@ class TenantLLMService:
                 )
             )
             policy = self._with_model_availability(
-                self._build_model_policy_from_configs(policy_state.mode, list(result.scalars().all())),
+                await self._build_model_policy_from_configs(policy_state.mode, list(result.scalars().all())),
                 disabled_providers=policy_state.disabled_providers,
                 enabled_models=policy_state.enabled_models,
                 disabled_models=policy_state.disabled_models,
                 enabled_embedding_models=policy_state.enabled_embedding_models,
             )
             for helper in AgentFlowLLMHelper:
-                model = validated[helper.value]
+                model = validated.get(helper.value)
                 if model is None:
                     continue
                 if not policy.is_model_enabled(model):
@@ -1800,7 +1835,7 @@ class TenantLLMService:
                     )
                 )
                 policy = self._with_model_availability(
-                    self._build_model_policy_from_configs(policy_state.mode, list(result.scalars().all())),
+                    await self._build_model_policy_from_configs(policy_state.mode, list(result.scalars().all())),
                     disabled_providers=policy_state.disabled_providers,
                     enabled_models=policy_state.enabled_models,
                     disabled_models=policy_state.disabled_models,
@@ -1860,7 +1895,7 @@ class TenantLLMService:
                     )
                 )
                 policy = self._with_model_availability(
-                    self._build_model_policy_from_configs(policy_state.mode, list(result.scalars().all())),
+                    await self._build_model_policy_from_configs(policy_state.mode, list(result.scalars().all())),
                     disabled_providers=policy_state.disabled_providers,
                     enabled_models=policy_state.enabled_models,
                     disabled_models=policy_state.disabled_models,
@@ -1909,7 +1944,7 @@ class TenantLLMService:
                 )
                 configs = list(result.scalars().all())
                 policy = self._with_model_availability(
-                    self._build_model_policy_from_configs(policy_state.mode, configs),
+                    await self._build_model_policy_from_configs(policy_state.mode, configs),
                     disabled_providers=policy_state.disabled_providers,
                     enabled_models=policy_state.enabled_models,
                     disabled_models=policy_state.disabled_models,
@@ -2287,7 +2322,7 @@ class TenantLLMService:
             return None
         return await self.resolve_model(
             tenant_id,
-            helper_models[helper.value],
+            helper_models.get(helper.value),
             task=f"the {helper.value} helper",
             principal=principal,
             require_json_object=helper.requires_json_object,
@@ -2303,15 +2338,15 @@ class TenantLLMService:
     ) -> ResolvedTenantModel | None:
         """The helper's model through the waterfall; ``None`` when the helper is off or nothing qualifies.
 
-        A ``null`` helper model turns the helper off. A chosen model the tenant can no
-        longer run continues down the waterfall (tenant Default model, then cheapest).
+        A ``null`` assignment turns the helper off. A helper with no assignment, or whose
+        chosen model the tenant can no longer run, takes the tenant Default model, then
+        the cheapest enabled capable model.
         """
-        model = helper_models[helper.value]
-        if model is None:
+        if helper.value in helper_models and helper_models[helper.value] is None:
             return None
         candidates = chat_model_waterfall(
             policy,
-            (model,),
+            (helper_models.get(helper.value),),
             require_json_object=helper.requires_json_object,
             require_json_schema=helper.requires_json_schema,
         )
@@ -3316,7 +3351,7 @@ class TenantLLMService:
                 remaining_configs = list(remaining_result.scalars().all())
                 self._validate_byo_policy_ready(
                     self._with_model_availability(
-                        self._build_model_policy_from_configs("byo", remaining_configs),
+                        await self._build_model_policy_from_configs("byo", remaining_configs),
                         disabled_providers=policy_state.disabled_providers,
                         enabled_models=policy_state.enabled_models,
                         disabled_models=policy_state.disabled_models,

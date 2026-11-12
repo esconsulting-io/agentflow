@@ -45,6 +45,7 @@ from framework.llm.model_registry import (
 )
 from framework.models.enums import CACHED_TOOL_RESULT_KEY, USER_TURN_STARTED_AT_KEY
 from framework.models.executable import ExecutionContext
+from framework.services.tenant_llm_service import SUPPORTED_PROVIDER_IDS
 
 pytestmark = [
     pytest.mark.core,
@@ -361,7 +362,7 @@ async def test_chat_boundary_fences_persisted_anthropic_thinking_blocks(
             context=context,
             _resolved_model=ResolvedTenantModel(
                 model="anthropic/claude-sonnet-4-20250514",
-                policy=TenantModelPolicy("platform", frozenset(), frozenset()),
+                policy=TenantModelPolicy("platform", SUPPORTED_PROVIDER_IDS, frozenset()),
             ),
             _model_pricing_checked=True,
             response_metadata=response_metadata,
@@ -416,7 +417,7 @@ async def test_strict_operation_cannot_remap_a_model_revoked_after_budget_select
     checked_model, replacement_model = "openai/gpt-5.4-mini", "openai/gpt-5.4"
     policy = tenant_llm_service.TenantModelPolicy(
         mode="platform",
-        configured_providers=frozenset(),
+        configured_providers=SUPPORTED_PROVIDER_IDS,
         allowed_models=frozenset(),
         enabled_models=frozenset({replacement_model}),
         disabled_models=frozenset({checked_model}),

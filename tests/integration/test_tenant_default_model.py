@@ -12,6 +12,7 @@ from framework.services.tenant_llm_service import (
     chat_model_waterfall,
     resolved_agent_llm_config,
 )
+from tests.fixtures.tenant_model_policy import use_platform_provider_keys
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -19,6 +20,11 @@ _ADMIN = "tenant-default-model-test"
 _DEFAULT = "openai/gpt-5.4"
 _CHEAP = "openai/gpt-5.4-mini"
 _NO_JSON_SCHEMA = "openrouter/poolside/laguna-s-2.1"
+
+
+@pytest.fixture(autouse=True)
+def _platform_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    use_platform_provider_keys(monkeypatch, "OPENAI_API_KEY", "OPENROUTER_API_KEY")
 
 
 async def _enable(service: TenantLLMService, tenant: str, *models: str) -> None:

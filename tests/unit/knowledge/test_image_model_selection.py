@@ -10,7 +10,7 @@ from framework.knowledge.sources.image_text import PdfRegionImageTextConfig, def
 from framework.llm import provider_model_access
 from framework.llm.provider_model_access import ProviderModelAccess
 from framework.services import tenant_llm_service
-from framework.services.tenant_llm_service import TenantModelPolicy, TenantModelPolicyError
+from framework.services.tenant_llm_service import SUPPORTED_PROVIDER_IDS, TenantModelPolicy, TenantModelPolicyError
 
 OPENAI = "openai/gpt-5.4-mini"
 ANTHROPIC = "anthropic/claude-sonnet-4-6"
@@ -102,7 +102,7 @@ async def test_bedrock_only_tenant_uses_exact_verified_inference_target(monkeypa
 async def test_no_enabled_vision_models_fails_without_provider_io(monkeypatch):
     policy = TenantModelPolicy(
         mode="platform",
-        configured_providers=frozenset(),
+        configured_providers=SUPPORTED_PROVIDER_IDS,
         allowed_models=frozenset(),
         enabled_models=frozenset(),
     )
