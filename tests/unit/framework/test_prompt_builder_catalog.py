@@ -19,6 +19,7 @@ from framework.prompts.catalog import (
     prompt_catalog_revision,
 )
 from framework.prompts.errors import PromptBlockContractError
+from tests.fixtures.prompt_blocks import prompt_block_row
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -145,21 +146,16 @@ def test_agent_owned_dynamic_body_is_an_editable_template() -> None:
         builder=lambda: None,
         configurable=True,
     )
-    row = {
-        "name": "personalized",
-        "description": "Agent override",
-        "message": "system",
-        "type": "dynamic",
-        "mode": "cached",
-        "scope": "conversation",
-        "tags": [],
-        "order": 10,
-        "ttl": 300,
-        "available": True,
-        "revision": 2,
-        "owner_agent_id": owner_agent_id,
-        "body": "Hello {{ user_name }}",
-    }
+    row = prompt_block_row(
+        "personalized",
+        type="dynamic",
+        description="Agent override",
+        order=10,
+        ttl=300,
+        revision=2,
+        owner_agent_id=owner_agent_id,
+        body="Hello {{ user_name }}",
+    )
 
     item = prompt_block_catalog_item(registration=registration, row=row)
 
@@ -205,38 +201,19 @@ def test_catalog_projects_mixed_registered_and_db_only_blocks_in_one_order(
     )
     monkeypatch.setattr(catalog_module, "prompt_block_registry", registry)
     rows = [
-        {
-            "name": "db_static",
-            "description": "DB static",
-            "message": "system",
-            "type": "static",
-            "mode": "cached",
-            "scope": "conversation",
-            "tags": [],
-            "order": 20,
-            "ttl": None,
-            "agents": [],
-            "owner_agent_id": "agent-1",
-            "available": True,
-            "revision": 1,
-            "body": "DB static body",
-        },
-        {
-            "name": "db_dynamic",
-            "description": "DB dynamic template",
-            "message": "system",
-            "type": "dynamic",
-            "mode": "cached",
-            "scope": "conversation",
-            "tags": [],
-            "order": 40,
-            "ttl": 300,
-            "agents": [],
-            "owner_agent_id": "agent-1",
-            "available": True,
-            "revision": 2,
-            "body": "Hello {{ user_name }}",
-        },
+        prompt_block_row(
+            "db_static", description="DB static", order=20, owner_agent_id="agent-1", body="DB static body"
+        ),
+        prompt_block_row(
+            "db_dynamic",
+            type="dynamic",
+            description="DB dynamic template",
+            order=40,
+            ttl=300,
+            owner_agent_id="agent-1",
+            revision=2,
+            body="Hello {{ user_name }}",
+        ),
     ]
 
     built = build_prompt_block_catalog(
@@ -267,24 +244,16 @@ def test_project_prompt_block_ids_raises_on_stale_selection() -> None:
 
 
 def test_catalog_items_carry_shared_baseline_for_registered_shared_and_shadowed_blocks() -> None:
-    shadow_row = {
-        "name": "shadowed_block",
-        "description": "Agent shadow of a shared block",
-        "message": "system",
-        "type": "static",
-        "mode": "cached",
-        "scope": "conversation",
-        "tags": [],
-        "order": 10,
-        "ttl": None,
-        "agents": [],
-        "owner_agent_id": "agent-1",
-        "available": True,
-        "revision": 2,
-        "body": "Shadow body",
-    }
-    orphan_row = {**shadow_row, "name": "orphan_block", "body": "Orphan body"}
-    shared_row = {**shadow_row, "name": "shared_block", "owner_agent_id": None, "body": "Shared body"}
+    shadow_row = prompt_block_row(
+        "shadowed_block",
+        description="Agent shadow of a shared block",
+        order=10,
+        owner_agent_id="agent-1",
+        revision=2,
+        body="Shadow body",
+    )
+    orphan_row = shadow_row.model_copy(update={"name": "orphan_block", "body": "Orphan body"})
+    shared_row = shadow_row.model_copy(update={"name": "shared_block", "owner_agent_id": None, "body": "Shared body"})
 
     built = build_prompt_block_catalog(
         agent_name="PromptAgent",
@@ -340,10 +309,9 @@ def test_named_dynamic_block_is_available_without_inheriting_another_agents_meta
         agent_name="UserCreatedAgent",
         role=ExecutionType.SUB_AGENT,
         prompt_block_overrides={
-            "crm_context": {
-                "agents": ["MainAgent"],
-                "description": "MainAgent description",
-            }
+            "crm_context": prompt_block_row(
+                "crm_context", type="dynamic", agents=["MainAgent"], description="MainAgent description"
+            )
         },
         registry=registry,
     )
@@ -351,10 +319,9 @@ def test_named_dynamic_block_is_available_without_inheriting_another_agents_meta
         agent_name="UserCreatedAgent",
         role=ExecutionType.SUB_AGENT,
         prompt_block_overrides={
-            "crm_context": {
-                "agents": ["UserCreatedAgent"],
-                "description": "Custom agent description",
-            }
+            "crm_context": prompt_block_row(
+                "crm_context", type="dynamic", agents=["UserCreatedAgent"], description="Custom agent description"
+            )
         },
         registry=registry,
     )
@@ -436,29 +403,12 @@ def test_current_conversation_is_a_default_for_every_code_agent() -> None:
 
 
 def test_agent_catalog_prefers_snapshot_over_later_shared_edit() -> None:
-    shared = {
-        "name": "tenant_rules",
-        "description": "Shared rules",
-        "message": "system",
-        "type": "static",
-        "mode": "cached",
-        "scope": "conversation",
-        "tags": [],
-        "order": 10,
-        "ttl": None,
-        "agents": [],
-        "owner_agent_id": None,
-        "available": True,
-        "revision": 2,
-        "body": "Centrally edited body",
-    }
-    snapshot = {
-        **shared,
-        "id": "agent-snapshot",
-        "owner_agent_id": "agent-1",
-        "revision": 1,
-        "body": "Body at agent creation",
-    }
+    shared = prompt_block_row(
+        "tenant_rules", description="Shared rules", order=10, revision=2, body="Centrally edited body"
+    )
+    snapshot = shared.model_copy(
+        update={"id": "agent-snapshot", "owner_agent_id": "agent-1", "revision": 1, "body": "Body at agent creation"}
+    )
 
     catalog = build_agent_prompt_block_catalog(
         agent_name="PromptAgent",
@@ -473,31 +423,24 @@ def test_agent_catalog_prefers_snapshot_over_later_shared_edit() -> None:
 
 
 def test_agent_catalog_does_not_offer_a_disabled_shared_baseline_for_reset() -> None:
-    shared = {
-        "name": "tenant_rules",
-        "description": "Disabled shared rules",
-        "message": "system",
-        "type": "static",
-        "mode": "cached",
-        "scope": "conversation",
-        "tags": [],
-        "order": 10,
-        "ttl": None,
-        "agents": [],
-        "owner_agent_id": None,
-        "available": False,
-        "revision": 3,
-        "body": "Disabled central rules",
-    }
-    snapshot = {
-        **shared,
-        "id": "agent-snapshot",
-        "description": "Creation-time rules",
-        "owner_agent_id": "agent-1",
-        "available": True,
-        "revision": 1,
-        "body": "Creation-time rules",
-    }
+    shared = prompt_block_row(
+        "tenant_rules",
+        description="Disabled shared rules",
+        order=10,
+        available=False,
+        revision=3,
+        body="Disabled central rules",
+    )
+    snapshot = shared.model_copy(
+        update={
+            "id": "agent-snapshot",
+            "description": "Creation-time rules",
+            "owner_agent_id": "agent-1",
+            "available": True,
+            "revision": 1,
+            "body": "Creation-time rules",
+        }
+    )
 
     catalog = build_agent_prompt_block_catalog(
         agent_name="PromptAgent",
@@ -513,44 +456,17 @@ def test_agent_catalog_does_not_offer_a_disabled_shared_baseline_for_reset() -> 
 
 
 def test_agent_catalog_only_offers_baselines_that_target_the_agent() -> None:
-    owned_role = {
-        "name": "role",
-        "description": "Custom role",
-        "message": "system",
-        "type": "static",
-        "mode": "cached",
-        "scope": "conversation",
-        "tags": [],
-        "order": 10,
-        "ttl": None,
-        "agents": [],
-        "owner_agent_id": "agent-1",
-        "available": True,
-        "revision": 1,
-        "body": "Custom role body",
-    }
-    main_agent_role = {
-        **owned_role,
-        "owner_agent_id": None,
-        "agents": ["MainAgent"],
-        "body": "MainAgent role body",
-    }
-    owned_company_context = {
-        **owned_role,
-        "name": "company_context",
-        "body": "Custom company context",
-    }
-    owned_main_agent_notes = {
-        **owned_role,
-        "name": "main_agent_notes",
-        "body": "Custom notes",
-    }
-    main_agent_notes = {
-        **owned_main_agent_notes,
-        "owner_agent_id": None,
-        "agents": ["MainAgent"],
-        "body": "MainAgent notes",
-    }
+    owned_role = prompt_block_row(
+        "role", description="Custom role", order=10, owner_agent_id="agent-1", body="Custom role body"
+    )
+    main_agent_role = owned_role.model_copy(
+        update={"owner_agent_id": None, "agents": ["MainAgent"], "body": "MainAgent role body"}
+    )
+    owned_company_context = owned_role.model_copy(update={"name": "company_context", "body": "Custom company context"})
+    owned_main_agent_notes = owned_role.model_copy(update={"name": "main_agent_notes", "body": "Custom notes"})
+    main_agent_notes = owned_main_agent_notes.model_copy(
+        update={"owner_agent_id": None, "agents": ["MainAgent"], "body": "MainAgent notes"}
+    )
 
     catalog = build_agent_prompt_block_catalog(
         agent_name="UserCreatedAgent",

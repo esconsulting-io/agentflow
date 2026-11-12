@@ -27,6 +27,7 @@ from framework.database.base import (
     CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES,
     ConversationPartData,
     ConversationRunData,
+    PromptBlockDefinition,
 )
 from framework.database.connection import get_async_session, get_database
 from framework.database.migration_models import ConversationPart, ConversationRun, PromptBlock, PromptConfig
@@ -131,7 +132,6 @@ async def with_prompt_fingerprint(session: AsyncSession, accepted: dict[str, Any
         ),
     )
     metadata_columns = {
-        "id": sa.cast(PromptBlock.id, sa.String),
         "name": PromptBlock.name,
         "description": PromptBlock.description,
         "message": PromptBlock.message,
@@ -157,7 +157,7 @@ async def with_prompt_fingerprint(session: AsyncSession, accepted: dict[str, Any
     )
     rows = list(await session.execute(configs.union_all(blocks)))
     selected_configs = {payload["agent_id"]: payload for kind, payload in rows if kind == "config"}
-    block_rows = [payload for kind, payload in rows if kind == "block"]
+    block_rows = [PromptBlockDefinition.model_validate(payload) for kind, payload in rows if kind == "block"]
     revisions = []
     for agent_id, agent in agents.items():
         catalog = build_agent_prompt_block_catalog(

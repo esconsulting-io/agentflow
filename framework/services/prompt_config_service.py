@@ -5,11 +5,10 @@ Service for persisted per-agent prompt assembly config.
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any, Literal
-import uuid
 
-from framework.database.base import PromptConfigData, PromptRevisionConflict
+from framework.database.base import PromptBlockDefinition, PromptConfigData, PromptRevisionConflict
 from framework.database.connection import get_current_tenant, get_database
 from framework.models.enums import ExecutionType
 from framework.prompts.block_registry import (
@@ -23,7 +22,6 @@ from framework.prompts.configuration import (
     validate_prompt_block_ids,
     validate_prompt_custom_instructions,
 )
-from framework.prompts.db_blocks import prompt_block_data_to_dict
 from framework.prompts.scope_policy import can_read_prompt_block, selected_block_owner
 from framework.prompts.user_templates import validate_user_prompt_template
 
@@ -136,7 +134,7 @@ class PromptConfigService:
         block_ids: list[str],
         custom_instructions: str | None,
         block_mutations: list[dict[str, Any]],
-    ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    ) -> tuple[dict[str, Any], list[PromptBlockDefinition]]:
         """Apply one unpublished Prompt Builder draft entirely in memory."""
         db = await get_database()
         rows = await db.list_prompt_blocks(agent_name=agent_name, owner_agent_id=agent_id)
@@ -147,41 +145,33 @@ class PromptConfigService:
             rows=rows,
             block_mutations=block_mutations,
         )
-        projected = [
-            prompt_block_data_to_dict(row, include_body=True)
+        drafted = {mutation["block_id"] for mutation in materialized}
+        projected: list[PromptBlockDefinition] = [
+            row
             for row in rows
             if can_read_prompt_block({"owner_scope": row.owner_scope})
+            and not (row.name in drafted and row.owner_agent_id == agent_id)
         ]
-        now = datetime.now(timezone.utc).isoformat()
-        for mutation in materialized:
-            block_id = mutation["block_id"]
-            projected = [
-                row for row in projected if not (row["name"] == block_id and row["owner_agent_id"] == agent_id)
-            ]
-            projected.append(
-                {
-                    "id": f"draft:{uuid.uuid4()}",
-                    "name": block_id,
-                    "description": mutation["description"],
-                    "message": mutation["message"],
-                    "type": mutation["type"],
-                    "mode": mutation["mode"],
-                    "scope": mutation["scope"],
-                    "tags": mutation["tags"],
-                    "order": mutation["order"],
-                    "ttl": mutation["ttl"],
-                    "agents": [],
-                    "owner_agent_id": agent_id,
-                    "owner_scope": mutation.get("owner_scope"),
-                    "available": mutation["available"],
-                    "revision": mutation.get("expected_revision") or 1,
-                    "created_by": None,
-                    "created_at": now,
-                    "updated_at": now,
-                    "body": mutation["body"],
-                    "content": mutation["body"],
-                }
+        projected.extend(
+            PromptBlockDefinition(
+                name=mutation["block_id"],
+                description=mutation["description"],
+                message=mutation["message"],
+                type=mutation["type"],
+                mode=mutation["mode"],
+                scope=mutation["scope"],
+                tags=mutation["tags"],
+                order=mutation["order"],
+                ttl=mutation["ttl"],
+                agents=[],
+                owner_agent_id=agent_id,
+                owner_scope=mutation["owner_scope"],
+                body=mutation["body"],
+                available=mutation["available"],
+                revision=mutation["expected_revision"] if mutation["expected_revision"] is not None else 1,
             )
+            for mutation in materialized
+        )
         validated_custom = validate_prompt_custom_instructions(custom_instructions)
         if validated_custom is not None:
             raise ValueError("custom_instructions require legacy prompt import and are unavailable in block authority")
@@ -231,7 +221,7 @@ class PromptConfigService:
                 materialized.append(
                     {
                         "action": "upsert",
-                        **({"owner_scope": owned.owner_scope} if owned.owner_scope is not None else {}),
+                        "owner_scope": owned.owner_scope,
                         "block_id": block_id,
                         "expected_revision": mutation.get("expected_revision"),
                         "body": body,

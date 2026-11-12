@@ -521,7 +521,6 @@ async def _sync_prompt_defaults(db: Any) -> int:
         prompt_block_snapshots,
     )
     from framework.prompts.configuration import validate_prompt_block_ids
-    from framework.prompts.db_blocks import prompt_block_data_to_dict
     from framework.services.prompt_config_service import (
         invalidate_prompt_block_caches,
         require_prompt_cache_tenant_name,
@@ -558,16 +557,13 @@ async def _sync_prompt_defaults(db: Any) -> int:
             {"agent_ids": agent_ids},
         )
         agent_rows = result.all()
-        prompt_rows = [
-            prompt_block_data_to_dict(block)
-            for block in await db.list_prompt_blocks(include_all_owned=True, session=session)
-        ]
+        prompt_rows = await db.list_prompt_blocks(include_all_owned=True, session=session)
         for row in agent_rows:
             if row.is_system_agent and row.name not in system_roles:
                 raise ValueError(f"Active system agent {row.name!r} has no registered implementation")
             role = system_roles[row.name] if row.is_system_agent else ExecutionType.SUB_AGENT.value
             catalog_rows = (
-                [block for block in prompt_rows if block["owner_agent_id"] != row.id]
+                [block for block in prompt_rows if block.owner_agent_id != row.id]
                 if row.configuration_source == "system_default"
                 else prompt_rows
             )

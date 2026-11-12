@@ -3,20 +3,15 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, TypeVar
 
-from framework.database.base import PromptBlockData
+from framework.database.base import PromptBlockDefinition
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
-from framework.prompts.agent_targets import validate_prompt_block_agents
 from framework.prompts.block_registry import (
     PromptBlockRegistry,
     prompt_block_is_preloadable,
     prompt_block_registry,
-    validate_prompt_block_name,
-    validate_prompt_block_placement,
-    validate_prompt_mode,
-    validate_prompt_tags,
 )
 from framework.prompts.configuration import validate_prompt_block_ids
 from framework.prompts.metadata_overrides import prompt_block_registrations_with_overrides
@@ -25,171 +20,47 @@ from framework.prompts.scope_policy import can_read_prompt_block
 
 logger = get_logger()
 
-_PROMPT_BLOCK_ROW_REQUIRED_KEYS = {
-    "id",
-    "name",
-    "description",
-    "message",
-    "type",
-    "mode",
-    "scope",
-    "tags",
-    "order",
-    "ttl",
-    "agents",
-    "owner_agent_id",
-    "owner_scope",
-    "available",
-    "revision",
-    "created_by",
-    "created_at",
-    "updated_at",
-    "body",
-}
-_PROMPT_BLOCK_ROW_OPTIONAL_KEYS = {"content", "previous"}
+BlockT = TypeVar("BlockT", bound=PromptBlockDefinition)
 
 
 class PromptBlockRowsLoadError(RuntimeError):
     """Raised when DB-backed prompt block rows could not be loaded."""
 
 
-def prompt_block_data_to_dict(block: PromptBlockData, *, include_body: bool = True) -> dict[str, Any]:
-    data = {
-        "id": block.id,
-        "name": block.name,
-        "description": block.description,
-        "message": block.message,
-        "type": block.type,
-        "mode": block.mode,
-        "scope": block.scope,
-        "tags": block.tags,
-        "order": block.order,
-        "ttl": block.ttl,
-        "agents": block.agents,
-        "owner_agent_id": block.owner_agent_id,
-        "owner_scope": block.owner_scope,
-        "available": block.available,
-        "revision": block.revision,
-        "created_by": block.created_by_user_id,
-        "created_at": block.created_at.isoformat(),
-        "updated_at": block.updated_at.isoformat(),
-    }
-    if include_body:
-        data["body"] = block.body
-        if isinstance(block.body, str):
-            data["content"] = block.body
-    if block.previous is not None:
-        data["previous"] = block.previous
-    return data
-
-
-def _is_int_or_none(value: Any) -> bool:
-    return value is None or (isinstance(value, int) and not isinstance(value, bool))
-
-
-def _prompt_block_row_error(block: dict[str, Any]) -> str | None:
-    keys = set(block)
-    if not _PROMPT_BLOCK_ROW_REQUIRED_KEYS.issubset(keys) or keys.difference(
-        _PROMPT_BLOCK_ROW_REQUIRED_KEYS | _PROMPT_BLOCK_ROW_OPTIONAL_KEYS
-    ):
-        return "keys do not match contract"
-
-    for field in ("id", "name", "description", "message", "type", "mode", "scope", "created_at", "updated_at"):
-        if not isinstance(block[field], str):
-            return f"{field} must be a string"
-    if not isinstance(block["agents"], list) or not all(isinstance(agent, str) for agent in block["agents"]):
-        return "agents must be strings"
-    try:
-        validate_prompt_block_name(block["name"])
-        validate_prompt_tags(block["tags"])
-        validate_prompt_mode(block["mode"], default="cached")
-        validate_prompt_block_placement(scope=block["scope"], message=block["message"], block_name=block["name"])
-        validate_prompt_block_agents(block["agents"], allow_empty=True)
-    except ValueError as exc:
-        return str(exc)
-    if block["type"] not in {"static", "dynamic"}:
-        return "type must be 'static' or 'dynamic'"
-    if not _is_int_or_none(block["order"]):
-        return "order must be an integer"
-    if not _is_int_or_none(block["ttl"]):
-        return "ttl must be an integer"
-    if not isinstance(block["available"], bool):
-        return "available must be a boolean"
-    if block["created_by"] is not None and not isinstance(block["created_by"], str):
-        return "created_by must be a string"
-    if block["owner_agent_id"] is not None and not isinstance(block["owner_agent_id"], str):
-        return "owner_agent_id must be a string"
-    if not isinstance(block["revision"], int) or isinstance(block["revision"], bool) or block["revision"] < 1:
-        return "revision must be a positive integer"
-    if block["body"] is not None and not isinstance(block["body"], str):
-        return "body must be a string"
-    if isinstance(block["body"], str) and not block["body"].strip():
-        return "body cannot be blank"
-    if block["type"] == "static" and block["body"] is None:
-        return "static prompt blocks require body text"
-    if block["body"] is None:
-        if "content" in block:
-            return "content requires body text"
-    elif block.get("content") != block["body"]:
-        return "content must match body text"
-    if "previous" in block and not isinstance(block["previous"], dict):
-        return "previous must be an object"
-    return None
-
-
-def _validate_prompt_block_rows(rows: list[dict[str, Any]]) -> None:
-    for index, block in enumerate(rows):
-        error = _prompt_block_row_error(block)
-        if error is not None:
-            raise ValueError(f"DB prompt block row at index {index} is malformed: {error}")
-
-
-def validate_prompt_block_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Fail closed on rows read outside ``load_db_prompt_blocks``, with the loader's error."""
-    try:
-        _validate_prompt_block_rows(rows)
-    except ValueError as exc:
-        logger.warning(f"Failed to load DB-backed prompt blocks: {exc}")
-        raise PromptBlockRowsLoadError("Failed to load DB-backed prompt blocks") from exc
-    return rows
-
-
 def _block_targets_agent(
-    block: dict[str, Any],
+    block: PromptBlockDefinition,
     agent_name: str | None,
     owner_agent_id: str | None,
 ) -> bool:
     if agent_name is None:
         return True
-    block_owner_agent_id = block["owner_agent_id"]
-    if block_owner_agent_id is not None:
-        return owner_agent_id is not None and block_owner_agent_id == owner_agent_id
-    agents = block["agents"]
-    return not agents or agent_name in agents
+    if block.owner_agent_id is not None:
+        return owner_agent_id is not None and block.owner_agent_id == owner_agent_id
+    return not block.agents or agent_name in block.agents
 
 
 def filter_db_prompt_blocks_for_agent(
-    blocks: list[dict[str, Any]],
+    blocks: list[BlockT],
     agent_name: str | None,
     *,
     owner_agent_id: str | None = None,
     include_unavailable: bool = False,
     include_all_dynamic_overrides: bool = True,
-) -> list[dict[str, Any]]:
+) -> list[BlockT]:
     """Apply the same agent and availability filtering as ``load_db_prompt_blocks`` to preloaded rows."""
-    filtered: list[dict[str, Any]] = []
+    filtered: list[BlockT] = []
     for block in blocks:
-        if not can_read_prompt_block(block):
+        if not can_read_prompt_block({"owner_scope": block.owner_scope}):
             continue
-        if not include_unavailable and block["available"] is False:
+        if not include_unavailable and not block.available:
             continue
         if (
             include_unavailable
             and include_all_dynamic_overrides
             and agent_name is not None
-            and block["type"] == "dynamic"
-            and block["owner_agent_id"] is None
-            and prompt_block_registry.get_block(block["name"]) is not None
+            and block.type == "dynamic"
+            and block.owner_agent_id is None
+            and prompt_block_registry.get_block(block.name) is not None
         ):
             filtered.append(block)
             continue
@@ -197,11 +68,11 @@ def filter_db_prompt_blocks_for_agent(
             filtered.append(block)
     if owner_agent_id is None:
         return filtered
-    by_name: dict[str, dict[str, Any]] = {}
+    by_name: dict[str, BlockT] = {}
     for block in filtered:
-        current = by_name.get(block["name"])
-        if current is None or block["owner_agent_id"] == owner_agent_id:
-            by_name[block["name"]] = block
+        current = by_name.get(block.name)
+        if current is None or block.owner_agent_id == owner_agent_id:
+            by_name[block.name] = block
     return list(by_name.values())
 
 
@@ -211,7 +82,7 @@ async def load_db_prompt_blocks(
     owner_agent_id: str | None = None,
     include_unavailable: bool = False,
     include_all_dynamic_overrides: bool = True,
-) -> list[dict[str, Any]]:
+) -> list[PromptBlockDefinition]:
     """Load DB-backed prompt blocks from the tenant database on every call.
 
     A DB load failure is not equivalent to "no tenant overrides." If a tenant
@@ -221,11 +92,11 @@ async def load_db_prompt_blocks(
     """
     try:
         db = await get_database()
-        rows = await db.list_prompt_blocks(agent_name=None, include_all_owned=True, include_previous=False)
-        blocks = [prompt_block_data_to_dict(row, include_body=True) for row in rows]
-        _validate_prompt_block_rows(blocks)
+        rows: list[PromptBlockDefinition] = [
+            *await db.list_prompt_blocks(agent_name=None, include_all_owned=True, include_previous=False)
+        ]
         return filter_db_prompt_blocks_for_agent(
-            blocks,
+            rows,
             agent_name,
             owner_agent_id=owner_agent_id,
             include_unavailable=include_unavailable,
@@ -236,62 +107,55 @@ async def load_db_prompt_blocks(
         raise PromptBlockRowsLoadError("Failed to load DB-backed prompt blocks") from exc
 
 
-def dynamic_prompt_block_overrides(blocks: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    return {block["name"]: block for block in blocks if block["type"] == "dynamic"}
+def dynamic_prompt_block_overrides(blocks: list[PromptBlockDefinition]) -> dict[str, PromptBlockDefinition]:
+    return {block.name: block for block in blocks if block.type == "dynamic"}
 
 
-def registered_prompt_block_overrides(blocks: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+def registered_prompt_block_overrides(blocks: list[PromptBlockDefinition]) -> dict[str, PromptBlockDefinition]:
     """Return DB rows that override code-registered prompt blocks.
 
     Dynamic rows override metadata for local builders. Static rows with the
     same name as a code-registered static block override that block's body for
     the current tenant instead of rendering as an extra runtime block.
     """
-    overrides: dict[str, dict[str, Any]] = {}
+    overrides: dict[str, PromptBlockDefinition] = {}
     for block in blocks:
-        name = block["name"]
-        reg = prompt_block_registry.get_block(name)
+        reg = prompt_block_registry.get_block(block.name)
         if reg is None:
-            if block["type"] == "static":
-                override = dict(block)
-                override["content"] = block["body"]
-                overrides[name] = override
+            if block.type == "static":
+                overrides[block.name] = block
             continue
-        block_type = block["type"]
-        if block_type != reg.block_type:
+        if block.type != reg.block_type:
             logger.warning(
-                f"Ignoring DB prompt block override {name!r}: row type {block_type!r} does not match "
+                f"Ignoring DB prompt block override {block.name!r}: row type {block.type!r} does not match "
                 f"registered type {reg.block_type!r}"
             )
             continue
-        override = dict(block)
-        if block["body"] is not None:
-            override["content"] = block["body"]
-        overrides[name] = override
+        overrides[block.name] = block
     return overrides
 
 
 def runtime_db_prompt_blocks(
-    blocks: list[dict[str, Any]],
+    blocks: list[PromptBlockDefinition],
     *,
     prompt_config: Mapping[str, Any] | None = None,
-) -> list[dict[str, Any]]:
+) -> list[PromptBlockDefinition]:
     """Return DB prompt blocks that should render as runtime additions."""
     selected_ids = None
     if isinstance(prompt_config, Mapping) and "block_ids" in prompt_config:
         selected_ids = set(validate_prompt_block_ids(prompt_config["block_ids"], field_name="block_ids"))
-    runtime_blocks: list[dict[str, Any]] = []
+    runtime_blocks: list[PromptBlockDefinition] = []
     for block in blocks:
         # Static blocks are rendered by the configured system-prompt builder.
         # Returning them here as runtime additions would duplicate every
         # selected DB-only static block in the final system message.
-        if block["type"] == "static" or not block["available"]:
+        if block.type == "static" or not block.available:
             continue
-        if prompt_block_registry.get_block(block["name"]) is not None:
+        if prompt_block_registry.get_block(block.name) is not None:
             continue
-        if selected_ids is not None and block["name"] not in selected_ids:
+        if selected_ids is not None and block.name not in selected_ids:
             continue
-        runtime_blocks.append(dict(block))
+        runtime_blocks.append(block)
     return runtime_blocks
 
 
@@ -305,9 +169,9 @@ async def build_registered_prompt_blocks(
     names: list[str] | None = None,
     exclude_names: tuple[str, ...] = (),
     prompt_config: dict[str, Any] | None = None,
-    db_prompt_blocks: list[dict[str, Any]] | None = None,
+    db_prompt_blocks: list[PromptBlockDefinition] | None = None,
     user_timezone: str | None = None,
-) -> tuple[dict[str, str], list[dict[str, Any]]]:
+) -> tuple[dict[str, str], list[PromptBlockDefinition]]:
     """Build local dynamic blocks using DB metadata overrides plus DB static rows."""
     if db_prompt_blocks is None:
         agent_db_prompt_blocks = await load_db_prompt_blocks(
@@ -367,8 +231,6 @@ __all__ = [
     "dynamic_prompt_block_overrides",
     "filter_db_prompt_blocks_for_agent",
     "load_db_prompt_blocks",
-    "prompt_block_data_to_dict",
     "registered_prompt_block_overrides",
     "runtime_db_prompt_blocks",
-    "validate_prompt_block_rows",
 ]

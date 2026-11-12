@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 import hashlib
 import json
-from typing import Any, Literal, NotRequired, TypedDict
+from typing import TYPE_CHECKING, Any, Literal, NotRequired, TypedDict
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -16,6 +16,9 @@ from framework.prompts.errors import PromptBlockContractError
 from framework.prompts.metadata_overrides import UNORDERED_PROMPT_BLOCK_ORDER, prompt_block_registrations_with_overrides
 from framework.prompts.scope_policy import can_manage_prompt_block
 from framework.prompts.user_templates import USER_PROMPT_TEMPLATE_INPUTS, validate_user_prompt_template
+
+if TYPE_CHECKING:
+    from framework.database.base import PromptBlockDefinition
 
 logger = get_logger()
 
@@ -129,37 +132,44 @@ def _source_kind(*, block_type: str, body: str | None) -> str:
 def prompt_block_catalog_item(
     *,
     registration: PromptBlockRegistration | None,
-    row: Mapping[str, Any] | None,
+    row: PromptBlockDefinition | None,
     shared_block_available: Mapping[str, bool] | None = None,
 ) -> PromptBlockCatalogItem:
-    if registration is not None:
+    """Project one block: a DB row's fields replace its code registration's."""
+    if row is not None:
+        name = row.name
+        block_type = row.type
+        body = row.body
+        description = row.description
+        message = row.message
+        mode = row.mode
+        scope = row.scope
+        tags = list(row.tags)
+        order = row.order
+        ttl = row.ttl
+        available = row.available
+        owner_agent_id = row.owner_agent_id
+        # Agent-owned rows always store ``agents=[]`` (``ck_prompt_blocks_owner_agents_exclusive``);
+        # only a shared row carries targeting.
+        target_agents = (
+            list(row.agents) if owner_agent_id is None else list(registration.agents if registration else [])
+        )
+    elif registration is not None:
         name = registration.name
-    elif row is not None:
-        name = row["name"]
+        block_type = registration.block_type
+        body = registration.content
+        description = registration.description
+        message = registration.message
+        mode = registration.mode
+        scope = registration.scope
+        tags = list(registration.tags)
+        order = registration.order
+        ttl = registration.ttl
+        available = True
+        owner_agent_id = None
+        target_agents = list(registration.agents)
     else:
         raise ValueError("A prompt catalog item requires a registration or DB row")
-
-    def row_value(key: str, default: Any) -> Any:
-        return row[key] if row is not None and key in row else default
-
-    block_type = str(row_value("type", registration.block_type if registration is not None else "static"))
-    body = row_value("body", row_value("content", registration.content if registration is not None else None))
-    description = str(row_value("description", registration.description if registration is not None else ""))
-    message = str(row_value("message", registration.message if registration is not None else "system"))
-    mode = str(row_value("mode", registration.mode if registration is not None else "cached"))
-    scope = str(row_value("scope", registration.scope if registration is not None else "conversation"))
-    tags = list(row_value("tags", list(registration.tags) if registration is not None else []))
-    order = row_value("order", registration.order if registration is not None else None)
-    ttl = row_value("ttl", registration.ttl if registration is not None else None)
-    available = bool(row_value("available", True))
-    owner_agent_id = row_value("owner_agent_id", None)
-    # Agent-owned rows always store ``agents=[]`` (``ck_prompt_blocks_owner_agents_exclusive``);
-    # only a shared row carries targeting.
-    target_agents = list(
-        row["agents"]
-        if row is not None and owner_agent_id is None and "agents" in row
-        else (registration.agents if registration is not None else [])
-    )
     configurable = registration.configurable if registration is not None else True
     ownership = "agent" if owner_agent_id is not None else ("tenant" if row is not None else "framework")
     managed_runtime = block_type == "dynamic" and body is None
@@ -179,19 +189,19 @@ def prompt_block_catalog_item(
         block_type=block_type,
         source_kind=source_kind,
         ownership=ownership,
-        owner_scope=row_value("owner_scope", None),
-        can_manage=can_manage_prompt_block({"owner_scope": row_value("owner_scope", None)}),
+        owner_scope=row.owner_scope if row is not None else None,
+        can_manage=can_manage_prompt_block({"owner_scope": row.owner_scope if row is not None else None}),
         lane=prompt_block_lane(block_type=block_type, message=message, tags=tags),
-        body=body if isinstance(body, str) else None,
+        body=body,
         message=message,
         mode=mode,
         scope=scope,
         tags=tags,
-        order=order if isinstance(order, int) and not isinstance(order, bool) else None,
-        ttl=ttl if isinstance(ttl, int) and not isinstance(ttl, bool) else None,
+        order=order,
+        ttl=ttl,
         available=available,
-        revision=int(row["revision"]) if row is not None and "revision" in row else None,
-        owner_agent_id=str(owner_agent_id) if owner_agent_id is not None else None,
+        revision=row.revision if row is not None else None,
+        owner_agent_id=owner_agent_id,
         has_shared_baseline=has_shared_baseline,
         slot_id="",
         slot_index=0,
@@ -211,8 +221,8 @@ def build_prompt_block_catalog(
     *,
     agent_name: str,
     role: Any = None,
-    prompt_block_overrides: Mapping[str, Mapping[str, Any]] | None = None,
-    db_prompt_blocks: list[Mapping[str, Any]] | None = None,
+    prompt_block_overrides: Mapping[str, PromptBlockDefinition] | None = None,
+    db_prompt_blocks: list[PromptBlockDefinition] | None = None,
     registry: PromptBlockRegistry | None = None,
     shared_block_available: Mapping[str, bool] | None = None,
 ) -> list[PromptBlockCatalogItem]:
@@ -224,7 +234,7 @@ def build_prompt_block_catalog(
     """
     registry = registry or prompt_block_registry
     overrides = prompt_block_overrides or {}
-    rows_by_name = {str(row["name"]): row for row in db_prompt_blocks or []}
+    rows_by_name = {row.name: row for row in db_prompt_blocks or []}
     registrations = prompt_block_registrations_with_overrides(
         agent_name=agent_name,
         role=role,
@@ -247,7 +257,7 @@ def build_prompt_block_catalog(
             shared_block_available=shared_block_available,
         )
         for block_id, row in {**overrides, **rows_by_name}.items()
-        if block_id not in registered_names and isinstance(row, Mapping) and "name" in row
+        if block_id not in registered_names
     )
     # Lane is the first-order placement contract. ``order`` only orders blocks
     # within a lane; allowing a global order to move a user-turn block ahead
@@ -268,7 +278,7 @@ def build_agent_prompt_block_catalog(
     *,
     agent_name: str,
     owner_agent_id: str | None,
-    db_prompt_blocks: list[dict[str, Any]],
+    db_prompt_blocks: list[PromptBlockDefinition],
     role: Any = None,
 ) -> list[PromptBlockCatalogItem]:
     """Project shared rows plus one agent's owned snapshots into its catalog."""
@@ -284,7 +294,7 @@ def build_agent_prompt_block_catalog(
         registration.name: True for registration in prompt_block_registry.list(agent_name, role=role)
     }
     shared_block_available.update(
-        {row["name"]: row["available"] for row in targeted_shared_rows if row["owner_agent_id"] is None}
+        {row.name: row.available for row in targeted_shared_rows if row.owner_agent_id is None}
     )
     rows = filter_db_prompt_blocks_for_agent(
         db_prompt_blocks,

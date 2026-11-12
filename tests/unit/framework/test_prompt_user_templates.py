@@ -12,6 +12,7 @@ from framework.prompts.user_templates import (
     render_user_prompt_template,
     validate_user_prompt_template,
 )
+from tests.fixtures.prompt_blocks import prompt_block_row
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -134,17 +135,17 @@ def test_only_dynamic_db_override_bodies_are_rendered(monkeypatch: pytest.Monkey
 
     rendered = render_prompt_block_templates(
         {
-            "dynamic": {"type": "dynamic", "content": "Hello {{ user_name }}"},
-            "static": {"type": "static", "content": "Keep {{ user_name }} literal"},
-            "managed": {"type": "dynamic", "content": None},
+            "dynamic": prompt_block_row("dynamic", type="dynamic", body="Hello {{ user_name }}"),
+            "static": prompt_block_row("static", body="Keep {{ user_name }} literal"),
+            "managed": prompt_block_row("managed", type="dynamic"),
         },
         agent_name="Agent",
         request_context=request_context,
     )
 
-    assert rendered["dynamic"]["content"] == "Hello Ada"
-    assert rendered["static"]["content"] == "Keep {{ user_name }} literal"
-    assert rendered["managed"]["content"] is None
+    assert rendered["dynamic"].body == "Hello Ada"
+    assert rendered["static"].body == "Keep {{ user_name }} literal"
+    assert rendered["managed"].body is None
 
 
 def test_render_runtime_prompt_block_bodies_renders_raw_templates_once_per_agent() -> None:
@@ -158,14 +159,16 @@ def test_render_runtime_prompt_block_bodies_renders_raw_templates_once_per_agent
         user_email="ada@example.com",
     )
     payloads = [
-        {"name": "greeting", "type": "dynamic", "body": "Hi {{ user_name }} from {{ agent_name }}"},
-        {"name": "already_rendered", "type": "dynamic", "body": "raw {{ user_email }}"},
-        {"name": "static_block", "type": "static", "body": "verbatim"},
+        prompt_block_row("greeting", type="dynamic", body="Hi {{ user_name }} from {{ agent_name }}"),
+        prompt_block_row("already_rendered", type="dynamic", body="raw {{ user_email }}"),
+        prompt_block_row("static_block", body="verbatim"),
     ]
 
-    render_runtime_prompt_block_bodies(
+    rendered = render_runtime_prompt_block_bodies(
         payloads,
-        rendered_overrides={"already_rendered": {"type": "dynamic", "content": "Rendered elsewhere"}},
+        rendered_overrides={
+            "already_rendered": prompt_block_row("already_rendered", type="dynamic", body="Rendered elsewhere")
+        },
         agent_name="ResearchAgent",
         request_context=request_context,
     )
@@ -173,6 +176,8 @@ def test_render_runtime_prompt_block_bodies_renders_raw_templates_once_per_agent
     # A value containing Jinja syntax stays literal — a single render never
     # re-substitutes user-controlled text — and agent_name is the consuming
     # agent's, not the root's.
-    assert payloads[0]["body"] == "Hi {{ user_id }} from ResearchAgent"
-    assert payloads[1]["body"] == "Rendered elsewhere"
-    assert payloads[2]["body"] == "verbatim"
+    assert [block.body for block in rendered] == [
+        "Hi {{ user_id }} from ResearchAgent",
+        "Rendered elsewhere",
+        "verbatim",
+    ]

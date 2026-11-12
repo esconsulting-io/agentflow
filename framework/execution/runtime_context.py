@@ -9,6 +9,7 @@ from enum import StrEnum
 from typing import Any
 
 from framework.budget.context import BudgetContext
+from framework.database.base import PromptBlockDefinition
 from framework.goals.outbound_actions import GoalAutonomy, validate_goal_autonomy
 from framework.knowledge.retrieval_mode import RetrievalMode, validate_retrieval_mode
 from framework.knowledge.scope_policy import KnowledgeBaseScopeProjection
@@ -60,8 +61,8 @@ class RuntimeContext:
     origin_type: str | None = None
     eval_environment: str | None = None
     eval_tool_mocks: list[dict[str, Any]] = field(default_factory=list)
-    prompt_block_overrides: dict[str, dict[str, Any]] = field(default_factory=dict)
-    db_prompt_block_rows: list[dict[str, Any]] = field(default_factory=list)
+    prompt_block_overrides: dict[str, PromptBlockDefinition] = field(default_factory=dict)
+    db_prompt_block_rows: list[PromptBlockDefinition] = field(default_factory=list)
     context_snapshots: dict[str, dict[str, str] | None] = field(default_factory=dict)
     context_blocks_injected: list[str] = field(default_factory=list)
     prepared_runtime_prompt_block_names: list[str] = field(default_factory=list)
@@ -211,8 +212,6 @@ class RuntimeContext:
             "archival_recall_items",
             "browser_location",
             "artifact_viewer_id",
-            "prompt_block_overrides",
-            "db_prompt_block_rows",
             "context_snapshots",
             "context_blocks_injected",
             "prepared_runtime_prompt_block_names",
@@ -223,6 +222,16 @@ class RuntimeContext:
             "agent_response_preferences",
         ):
             _set_optional(payload, key, getattr(context, key))
+        if context.prompt_block_overrides:
+            payload["prompt_block_overrides"] = {
+                name: override.model_dump(mode="json", include=_PROMPT_BLOCK_DEFINITION_FIELDS)
+                for name, override in context.prompt_block_overrides.items()
+            }
+        if context.db_prompt_block_rows:
+            payload["db_prompt_block_rows"] = [
+                row.model_dump(mode="json", include=_PROMPT_BLOCK_DEFINITION_FIELDS)
+                for row in context.db_prompt_block_rows
+            ]
         if context.goal_mode_active:
             payload["goal_mode_active"] = True
         if context.slide_context is not None:
@@ -295,17 +304,24 @@ class RuntimeContext:
             _exact_string_list_or_empty(reminders, "user_prompt_reminder_blocks", allow_none=True)
         )
 
-    def set_prompt_block_overrides(self, overrides: Mapping[str, Mapping[str, Any]] | None) -> None:
-        self.prompt_block_overrides = _nested_mapping_copy(overrides, "prompt_block_overrides")
+    def set_prompt_block_overrides(
+        self, overrides: Mapping[str, PromptBlockDefinition | Mapping[str, Any]] | None
+    ) -> None:
+        """Keep typed overrides; a serialized async-job payload carries them as JSON objects."""
+        self.prompt_block_overrides = {
+            name: PromptBlockDefinition.model_validate(override) if isinstance(override, Mapping) else override
+            for name, override in _mapping_copy(overrides, "prompt_block_overrides").items()
+        }
 
-    def set_db_prompt_block_rows(self, rows: list[Mapping[str, Any]] | None) -> None:
+    def set_db_prompt_block_rows(self, rows: list[PromptBlockDefinition] | list[Mapping[str, Any]] | None) -> None:
+        """Keep typed rows; a serialized async-job payload carries them as JSON objects."""
         if rows is None:
             self.db_prompt_block_rows = []
             return
         if not isinstance(rows, list):
             raise ValueError("Runtime context field 'db_prompt_block_rows' must be a list")
         self.db_prompt_block_rows = [
-            _json_safe_mapping(row, f"db_prompt_block_rows[{index}]") for index, row in enumerate(rows)
+            PromptBlockDefinition.model_validate(row) if isinstance(row, Mapping) else row for row in rows
         ]
 
     def set_context_snapshots(self, snapshots: Mapping[str, Mapping[str, str] | None] | None) -> None:
@@ -356,7 +372,7 @@ class RuntimeContext:
             {
                 name: override
                 for name, override in child.prompt_block_overrides.items()
-                if override.get("owner_agent_id") is None and not override.get("agents")
+                if override.owner_agent_id is None and not override.agents
             }
         )
         child.background_task_id = None
@@ -389,6 +405,7 @@ class RuntimeContext:
 
 
 _RUNTIME_CONTEXT_FIELD_NAMES = frozenset(field_info.name for field_info in fields(RuntimeContext))
+_PROMPT_BLOCK_DEFINITION_FIELDS = frozenset(PromptBlockDefinition.model_fields)
 
 
 def _set_optional(payload: dict[str, Any], key: str, value: Any) -> None:
@@ -602,16 +619,6 @@ def _tool_approval_policies(value: Any) -> str | dict[str, list[str]] | None:
             "Runtime context field 'tool_approval_policies' has conflicting tool names: " + ", ".join(conflicts)
         )
     return policy
-
-
-def _nested_mapping_copy(value: Any, field_name: str) -> dict[str, dict[str, Any]]:
-    raw = _mapping_copy(value, field_name)
-    nested: dict[str, dict[str, Any]] = {}
-    for key, item in raw.items():
-        if not isinstance(item, Mapping):
-            raise ValueError(f"Runtime context field '{field_name}.{key}' must be an object")
-        nested[key] = _mapping_copy(item, f"{field_name}.{key}")
-    return nested
 
 
 def _number_mapping_copy(value: Any, field_name: str) -> dict[str, float]:

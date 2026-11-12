@@ -25,6 +25,7 @@ from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.artifacts import Artifact
 from framework.context.entity_resolvers import ResolvedMention, UnavailableContextRef
+from framework.database.base import PromptBlockData
 from framework.execution.runtime_context import RuntimeContext
 from framework.extensions import RequestUserProfile
 from framework.knowledge_bases import KnowledgeBase
@@ -47,6 +48,7 @@ from framework.services.settings_service import DEFAULT_SETTINGS, SettingsServic
 import framework.services.subagent_service as subagent_service
 from framework.services.tool_service import ToolData
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+from tests.fixtures.prompt_blocks import prompt_block_row
 from tests.fixtures.runtime_resources import bind_runtime_artifact_types_fixture
 from tests.fixtures.skills import build_skill
 from tests.utils.real_data_factory import RealTestDataFactory
@@ -237,38 +239,31 @@ class InMemoryPromptConfigService:
         block_ids: list[str],
         custom_instructions: str | None,
         block_mutations: list[dict[str, Any]],
-    ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    ) -> tuple[dict[str, Any], list[PromptBlockData]]:
         del role
         if custom_instructions is not None:
             raise ValueError("custom_instructions is not supported by Prompt Builder")
         selected = list(validate_prompt_block_ids(block_ids, field_name="block_ids"))
-        projected: list[dict[str, Any]] = []
+        projected: list[PromptBlockData] = []
         for mutation in block_mutations:
             if mutation["action"] == "update" and mutation.get("body") is not None:
                 raise ValueError("fake prompt block updates are not supported")
             if mutation["action"] == "create":
                 projected.append(
-                    {
-                        "id": f"draft:{mutation['block_id']}",
-                        "name": mutation["block_id"],
-                        "description": mutation["description"],
-                        "message": mutation["message"],
-                        "type": mutation["block_type"],
-                        "mode": mutation["mode"],
-                        "scope": mutation["scope"],
-                        "tags": mutation["tags"],
-                        "order": mutation.get("order"),
-                        "ttl": None,
-                        "agents": [],
-                        "owner_agent_id": agent_id,
-                        "available": mutation.get("available", True),
-                        "revision": 1,
-                        "created_by": None,
-                        "created_at": "2026-04-10T12:00:00Z",
-                        "updated_at": "2026-04-10T12:00:00Z",
-                        "body": mutation["body"],
-                        "content": mutation["body"],
-                    }
+                    prompt_block_row(
+                        mutation["block_id"],
+                        type=mutation["block_type"],
+                        id=f"draft:{mutation['block_id']}",
+                        description=mutation["description"],
+                        message=mutation["message"],
+                        mode=mutation["mode"],
+                        scope=mutation["scope"],
+                        tags=mutation["tags"],
+                        order=mutation.get("order"),
+                        owner_agent_id=agent_id,
+                        available=mutation.get("available", True),
+                        body=mutation["body"],
+                    )
                 )
         return (
             {
@@ -444,7 +439,7 @@ def prompt_api_harness(monkeypatch):
                     ),
                 ]
             )
-        rows_by_name = {str(row["name"]): row for row in db_prompt_blocks or []}
+        rows_by_name = {row.name: row for row in db_prompt_blocks or []}
         rows_by_name.update(prompt_block_overrides or {})
         known_ids = {spec[0] for spec in specs}
         specs.extend(
@@ -452,19 +447,19 @@ def prompt_api_harness(monkeypatch):
                 block_id,
                 block_id.replace("_", " ").title(),
                 "custom",
-                str(row["type"]),
-                str(row["message"]),
-                str(row["scope"]),
-                int(row["order"]) if isinstance(row.get("order"), int) else 10_000,
+                row.type,
+                row.message,
+                row.scope,
+                row.order if row.order is not None else 10_000,
             )
             for block_id, row in rows_by_name.items()
             if block_id not in known_ids
         )
         items: list[PromptBlockCatalogItem] = []
         for block_id, label, category, block_type, message, scope, order in specs:
-            row = rows_by_name.get(block_id, {})
-            available = bool(row.get("available", True))
-            body = row.get("body", row.get("content"))
+            row = rows_by_name.get(block_id)
+            available = row.available if row is not None else True
+            body = row.body if row is not None else None
             if body is None and block_type == "static":
                 body = f"{agent_name}:{block_id}"
             items.append(
@@ -475,7 +470,7 @@ def prompt_api_harness(monkeypatch):
                     category=category,
                     block_type=block_type,
                     source_kind="literal" if block_type == "static" else "managed_runtime",
-                    ownership="tenant" if row else "framework",
+                    ownership="tenant" if row is not None else "framework",
                     lane="agent_instructions" if message == "system" else "user_turn_context",
                     body=body,
                     message=message,
@@ -485,7 +480,7 @@ def prompt_api_harness(monkeypatch):
                     order=order,
                     ttl=None,
                     available=available,
-                    revision=int(row["revision"]) if row.get("revision") is not None else None,
+                    revision=row.revision if row is not None else None,
                     owner_agent_id=None,
                     has_shared_baseline=True,
                     slot_id=f"{message}:0",
@@ -880,23 +875,8 @@ async def test_agent_snapshot_ignores_later_disabled_static_override(prompt_api_
     ) -> list[dict[str, Any]]:
         del owner_agent_id, include_unavailable, include_all_dynamic_overrides
         return [
-            {
-                "name": "role",
-                "type": "static",
-                "body": "",
-                "available": False,
-                "agents": [],
-                "owner_agent_id": None,
-            },
-            {
-                "name": "role",
-                "type": "static",
-                "body": "Creation-time role",
-                "available": True,
-                "agents": [],
-                "owner_agent_id": agent_id,
-                "revision": 1,
-            },
+            prompt_block_row("role", body="Retired shared role", available=False),
+            prompt_block_row("role", body="Creation-time role", owner_agent_id=agent_id),
         ]
 
     monkeypatch.setattr(catalog_projection, "load_db_prompt_blocks", _load_db_prompt_blocks)
@@ -1736,22 +1716,17 @@ async def test_full_prompt_preview_routes_database_defined_dynamic_block(
     saved = (SubAgent if subagent else Agent)(name="PromptAgent", memory_policy=MemoryPolicy())
     saved._db_agent_id = agent_id
     monkeypatch.setattr(prompts_endpoints, "get_agent_by_id", AsyncMock(return_value=saved))
-    database_block = {
-        "name": "browser_turn_context",
-        "description": "Browser context",
-        "type": "dynamic",
-        "body": "<browser_turn_context>current page</browser_turn_context>",
-        "message": "user",
-        "mode": "real_time",
-        "scope": "turn",
-        "tags": [],
-        "agents": [],
-        "order": 50,
-        "ttl": None,
-        "available": True,
-        "revision": 1,
-        "owner_agent_id": agent_id,
-    }
+    database_block = prompt_block_row(
+        "browser_turn_context",
+        type="dynamic",
+        description="Browser context",
+        body="<browser_turn_context>current page</browser_turn_context>",
+        message="user",
+        mode="real_time",
+        scope="turn",
+        order=50,
+        owner_agent_id=agent_id,
+    )
 
     async def _load_db_prompt_blocks(*_args: Any, **_kwargs: Any) -> list[dict[str, Any]]:
         return [database_block]
@@ -1764,7 +1739,7 @@ async def test_full_prompt_preview_routes_database_defined_dynamic_block(
     monkeypatch.setattr(prompts_endpoints, "build_registered_prompt_blocks", _build_registered_prompt_blocks)
     monkeypatch.setattr(prompts_endpoints, "route_configured_registered_prompt_blocks", real_route_configured)
     prompt_api_harness["prompt_config_service"]._default_configs[agent_id] = {
-        "block_ids": [database_block["name"]],
+        "block_ids": [database_block.name],
         "revision": 1,
         "configuration_source": "tenant_custom",
         "updated_at": datetime(2026, 4, 10, 12, 0, 0, tzinfo=timezone.utc),
@@ -1773,7 +1748,7 @@ async def test_full_prompt_preview_routes_database_defined_dynamic_block(
     resp = await _request("POST", f"/api/v1/agents/{agent_id}/prompt-blocks/preview", json={"message": message})
 
     assert resp.status_code == 200, resp.text
-    assert resp.json()["messages"][-1]["content"].count(database_block["body"]) == 1
+    assert resp.json()["messages"][-1]["content"].count(database_block.body) == 1
 
 
 async def test_full_prompt_preview_binds_catalog_scoping_before_dynamic_blocks(prompt_api_harness, monkeypatch):

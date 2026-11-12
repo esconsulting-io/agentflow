@@ -1,40 +1,27 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
-
 import pytest
 
-from framework.database.base import PromptBlockData
+from tests.fixtures.prompt_blocks import prompt_block_row
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
 def test_prompt_block_data_accepts_previous_snapshot_payload() -> None:
-    now = datetime(2026, 6, 1, tzinfo=timezone.utc)
     previous = {
         "description": "before",
         "body": "old body",
-        "enabled": True,
+        "available": True,
     }
 
-    block = PromptBlockData(
-        id="block-id",
-        name="company_context",
-        description="after",
-        message="message",
+    block = prompt_block_row(
+        "company_context",
         type="dynamic",
-        mode="prepend",
-        scope="system",
-        tags=[],
-        order=None,
-        ttl=None,
+        description="after",
         agents=["MainAgent"],
         body="new body",
         previous=previous,
-        enabled=True,
         created_by_user_id="user-1",
-        created_at=now,
-        updated_at=now,
     )
 
     assert block.previous == previous

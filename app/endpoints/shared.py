@@ -800,22 +800,19 @@ async def prompt_block_payloads_for_principal(
     blocks: list[InlinePromptBlock] | None,
     *,
     current_principal: AuthenticatedPrincipal,
-) -> list[dict[str, Any]]:
-    """Render request-time prompt blocks with safe system-role downgrading."""
+) -> list[InlinePromptBlock]:
+    """Return the request-time prompt blocks to render, with safe system-role downgrading."""
     if not blocks:
         return []
     allow_system = await _principal_can_submit_system_prompt_blocks(current_principal)
-    payloads: list[dict[str, Any]] = []
+    payloads: list[InlinePromptBlock] = []
     for block in blocks:
         if not block.enabled:
             continue
-        payload = block.model_dump()
-        if not allow_system and payload.get("message") == "system":
-            tags = list(payload.get("tags") or [])
-            if "untrusted_request" not in tags:
-                tags.append("untrusted_request")
-            payload.update({"message": "user", "scope": "turn", "mode": "real_time", "tags": tags})
-        payloads.append(payload)
+        if not allow_system and block.message == "system":
+            tags = block.tags if "untrusted_request" in block.tags else [*block.tags, "untrusted_request"]
+            block = block.model_copy(update={"message": "user", "scope": "turn", "mode": "real_time", "tags": tags})
+        payloads.append(block)
     return payloads
 
 

@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from html import escape
 import json
 import time
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from framework.agents._models import RuntimeContextInvariants
@@ -17,6 +17,7 @@ from framework.context.tool_context import (
     bind_client_capabilities_from_request_context,
     bind_resource_scopes_from_request_context,
 )
+from framework.database.base import PromptBlockDefinition
 from framework.evals.reference import eval_environment_now
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.logging.enhanced_logger import get_logger
@@ -138,12 +139,10 @@ async def _build_prompt_blocks_for_request(
                 set_memory_policy(previous_policy)
 
 
-def _has_static_prompt_block_overrides(prompt_block_overrides: dict[str, dict[str, Any]] | None) -> bool:
+def _has_static_prompt_block_overrides(prompt_block_overrides: Mapping[str, PromptBlockDefinition] | None) -> bool:
     if prompt_block_overrides is None:
         return False
-    return any(
-        isinstance(override, dict) and override.get("type") == "static" for override in prompt_block_overrides.values()
-    )
+    return any(override.type == "static" for override in prompt_block_overrides.values())
 
 
 class PromptMixin:
@@ -259,8 +258,8 @@ class PromptMixin:
         self,
         prompt_config: dict[str, Any],
         *,
-        prompt_block_overrides: dict[str, dict[str, Any]] | None = None,
-        db_prompt_blocks: list[dict[str, Any]] | None = None,
+        prompt_block_overrides: Mapping[str, PromptBlockDefinition] | None = None,
+        db_prompt_blocks: list[PromptBlockDefinition] | None = None,
         suppressed_block_ids: frozenset[str] = frozenset(),
     ) -> str:
         """Build a runtime prompt from stored prompt configuration."""
@@ -278,10 +277,7 @@ class PromptMixin:
             block_id
             for block_id in effective_block_ids
             if ((reg := prompt_block_registry.get_block(block_id)) is not None and reg.block_type == "static")
-            or (
-                isinstance((prompt_block_overrides or {}).get(block_id), dict)
-                and (prompt_block_overrides or {})[block_id].get("type") == "static"
-            )
+            or ((override := (prompt_block_overrides or {}).get(block_id)) is not None and override.type == "static")
         ]
         static_overrides = get_agent_static_content_overrides(
             self.name,
@@ -296,9 +292,7 @@ class PromptMixin:
             )
         )
         allowed_static_block_ids.update(
-            block_id
-            for block_id, override in (prompt_block_overrides or {}).items()
-            if isinstance(override, dict) and override.get("type") == "static"
+            block_id for block_id, override in (prompt_block_overrides or {}).items() if override.type == "static"
         )
         # ``default_enabled: false`` blocks are absent from the default block
         # lists above but remain valid explicit selections for this agent.
@@ -352,7 +346,7 @@ class PromptMixin:
 
     def _build_default_system_prompt_with_overrides(
         self,
-        prompt_block_overrides: dict[str, dict[str, Any]] | None,
+        prompt_block_overrides: Mapping[str, PromptBlockDefinition] | None,
         *,
         suppressed_block_ids: frozenset[str] = frozenset(),
     ) -> str | None:
@@ -500,7 +494,7 @@ class PromptMixin:
             prompt_config,
             role=self.role,
             prompt_block_overrides=request_context.prompt_block_overrides,
-            db_prompt_blocks=cast(list[Mapping[str, Any]], db_prompt_blocks),
+            db_prompt_blocks=db_prompt_blocks,
         )
         return selected_names is None or "user_memory" in selected_names
 
@@ -727,8 +721,8 @@ class PromptMixin:
             if isinstance(snapshot, dict):
                 registry_blocks = dict(snapshot)
                 for block_name, override in agent_prompt_block_overrides.items():
-                    if override.get("type") == "dynamic" and isinstance(override.get("content"), str):
-                        registry_blocks[block_name] = override["content"]
+                    if override.type == "dynamic" and override.body is not None:
+                        registry_blocks[block_name] = override.body
                 cache_hit = True
             elif snapshot is None:
                 # Sentinel: endpoint attempted build_blocks but got empty/timeout.
@@ -809,9 +803,8 @@ class PromptMixin:
             )
             runtime_db_groups = None
             if self.role == ExecutionType.SUB_AGENT:
-                runtime_payloads = runtime_db_prompt_blocks(agent_db_prompt_blocks, prompt_config=prompt_config)
-                render_runtime_prompt_block_bodies(
-                    runtime_payloads,
+                runtime_payloads = render_runtime_prompt_block_bodies(
+                    runtime_db_prompt_blocks(agent_db_prompt_blocks, prompt_config=prompt_config),
                     rendered_overrides=agent_prompt_block_overrides,
                     agent_name=self.name,
                     request_context=ctx,

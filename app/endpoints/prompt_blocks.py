@@ -39,6 +39,7 @@ from framework.database.base import PromptBlockData, PromptBlockReferenced, Prom
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.block_registry import (
+    PromptBlockRegistration,
     default_prompt_block_message,
     default_prompt_block_mode,
     invalidate_prompt_block_cache,
@@ -51,8 +52,8 @@ from framework.prompts.block_registry import (
     validate_prompt_tags,
     wrap_prompt_block,
 )
-from framework.prompts.db_blocks import prompt_block_data_to_dict
 from framework.prompts.errors import PromptBlockContractError
+from framework.prompts.metadata_overrides import UNORDERED_PROMPT_BLOCK_ORDER
 from framework.prompts.scope_policy import can_manage_prompt_block, can_read_prompt_block, selected_block_owner
 from framework.prompts.user_templates import validate_user_prompt_template
 from framework.services.admin_audit_log_service import record_audit_event
@@ -222,64 +223,11 @@ class PromptBlockPreviewRequest(BaseModel):
         return value
 
 
-def _registry_block_to_dict(name: str, *, include_body: bool = False) -> dict[str, Any] | None:
-    reg = prompt_block_registry.get_block(name)
-    if reg is None:
-        return None
-    data: dict[str, Any] = {
-        "name": reg.name,
-        "description": reg.description,
-        "message": reg.message,
-        "type": reg.block_type,
-        "mode": reg.mode,
-        "scope": reg.scope,
-        "tags": reg.tags,
-        "order": reg.order,
-        "ttl": reg.ttl,
-        "agents": reg.agents,
-        "available": True,
-        "created_by": None,
-        "created_at": None,
-        "updated_at": None,
-    }
-    if include_body and reg.content is not None:
-        data["body"] = reg.content
-    return data
-
-
-def _require_registry_block_dict(name: str, *, include_body: bool = False) -> dict[str, Any]:
-    data = _registry_block_to_dict(name, include_body=include_body)
-    if data is None:
+def _require_registration(name: str) -> PromptBlockRegistration:
+    registration = prompt_block_registry.get_block(name)
+    if registration is None:
         raise RuntimeError(f"Code-managed prompt block {name!r} is no longer registered")
-    return data
-
-
-def _merge_registry_block_override(registry_block: dict[str, Any], override: dict[str, Any] | None) -> dict[str, Any]:
-    if not override:
-        return registry_block
-    merged = dict(registry_block)
-    for key in (
-        "description",
-        "revision",
-        "owner_scope",
-        "id",
-        "type",
-        "message",
-        "mode",
-        "scope",
-        "tags",
-        "order",
-        "ttl",
-        "agents",
-        "available",
-        "created_by",
-        "created_at",
-        "updated_at",
-        "body",
-    ):
-        if key in override:
-            merged[key] = override[key]
-    return merged
+    return registration
 
 
 def _validated_update_payload(request: PromptBlockUpdateRequest) -> dict[str, Any]:
@@ -497,17 +445,6 @@ def _create_prompt_block_payload(request: PromptBlockCreateRequest, reg: Any | N
     }
 
 
-def _all_registry_block_dicts() -> list[dict[str, Any]]:
-    return [
-        data
-        for reg in sorted(
-            prompt_block_registry.get_all_blocks(),
-            key=lambda item: (item.order if item.order is not None else 10_000, item.name),
-        )
-        if (data := _registry_block_to_dict(reg.name)) is not None
-    ]
-
-
 async def _db_prompt_block(name: str, owner_agent_id: str | None = None):
     db = await get_database()
     return (
@@ -594,33 +531,59 @@ class PromptBlockDetail(PromptBlockSummary):
     body: str | None = Field(description="Null for a code-managed dynamic block, whose content is built per request.")
 
 
-def _block_fields(data: dict[str, Any], principal: AuthenticatedPrincipal) -> dict[str, Any]:
+def _block_fields(name: str, row: PromptBlockData | None, principal: AuthenticatedPrincipal) -> dict[str, Any]:
+    """The API fields of one block: its tenant row when one exists, else its code registration."""
+    if row is not None:
+        fields: dict[str, Any] = {
+            "description": row.description,
+            "type": row.type,
+            "message": row.message,
+            "mode": row.mode,
+            "scope": row.scope,
+            "tags": row.tags,
+            "order": row.order,
+            "ttl": row.ttl,
+            "agents": row.agents,
+            "available": row.available,
+            "owner_agent_id": row.owner_agent_id,
+            "owner_scope": row.owner_scope,
+            "revision": row.revision,
+            "created_by": row.created_by_user_id,
+            "created_at": row.created_at,
+            "updated_at": row.updated_at,
+        }
+    else:
+        registration = _require_registration(name)
+        fields = {
+            "description": registration.description,
+            "type": registration.block_type,
+            "message": registration.message,
+            "mode": registration.mode,
+            "scope": registration.scope,
+            "tags": registration.tags,
+            "order": registration.order,
+            "ttl": registration.ttl,
+            "agents": registration.agents,
+            "available": True,
+            "owner_agent_id": None,
+            "owner_scope": None,
+            "revision": 1,
+            "created_by": None,
+            "created_at": None,
+            "updated_at": None,
+        }
     return {
-        "id": data["name"],
-        "name": data["name"],
-        "description": data["description"],
-        "source": "custom" if prompt_block_registry.get_block(data["name"]) is None else "system",
-        "editable": can_manage_prompt_block(data, principal),
-        "type": data["type"],
-        "message": data["message"],
-        "mode": data["mode"],
-        "scope": data["scope"],
-        "tags": data["tags"],
-        "order": data["order"],
-        "ttl": data["ttl"],
-        "agents": data["agents"],
-        "available": data["available"],
-        "owner_agent_id": data.get("owner_agent_id"),
-        "owner_scope": data.get("owner_scope"),
-        "revision": data.get("revision", 1),
-        "created_by": data["created_by"],
-        "created_at": data["created_at"],
-        "updated_at": data["updated_at"],
+        "id": name,
+        "name": name,
+        "source": "custom" if prompt_block_registry.get_block(name) is None else "system",
+        "editable": can_manage_prompt_block({"owner_scope": fields["owner_scope"]}, principal),
+        **fields,
     }
 
 
-def _detail(data: dict[str, Any], principal: AuthenticatedPrincipal) -> PromptBlockDetail:
-    return PromptBlockDetail(**_block_fields(data, principal), body=data.get("body"))
+def _detail(name: str, row: PromptBlockData | None, principal: AuthenticatedPrincipal) -> PromptBlockDetail:
+    body = row.body if row is not None else _require_registration(name).content
+    return PromptBlockDetail(**_block_fields(name, row, principal), body=body)
 
 
 class PromptBlockImpactAgent(BaseModel):
@@ -663,25 +626,25 @@ async def list_prompt_blocks(current_user: PromptBlockAdmin) -> list[PromptBlock
     """Code-registered blocks (with any tenant override merged in) and tenant-created blocks the caller can read."""
     db = await get_database()
     db_rows = await db.list_prompt_blocks(include_body=False)
-    db_by_name = {
-        row.name: prompt_block_data_to_dict(row, include_body=False)
-        for row in db_rows
-        if can_read_prompt_block({"owner_scope": row.owner_scope}, current_user)
+    readable_rows = {
+        row.name: row for row in db_rows if can_read_prompt_block({"owner_scope": row.owner_scope}, current_user)
     }
-    registry_blocks = [
-        _merge_registry_block_override(block, db_by_name.get(block["name"])) for block in _all_registry_block_dicts()
+    registered_names = [registration.name for registration in prompt_block_registry.get_all_blocks()]
+    blocks = [
+        *(_block_fields(name, readable_rows.get(name), current_user) for name in registered_names),
+        *(
+            _block_fields(name, row, current_user)
+            for name, row in readable_rows.items()
+            if prompt_block_registry.get_block(name) is None
+        ),
     ]
-    seen = {block["name"] for block in registry_blocks}
-    db_blocks = [
-        prompt_block_data_to_dict(row, include_body=False)
-        for row in db_rows
-        if row.name not in seen and row.name in db_by_name
-    ]
-    blocks = sorted(
-        [*registry_blocks, *db_blocks],
-        key=lambda block: (block.get("order") if block.get("order") is not None else 10_000, block["name"]),
+    blocks.sort(
+        key=lambda block: (
+            block["order"] if block["order"] is not None else UNORDERED_PROMPT_BLOCK_ORDER,
+            block["name"],
+        )
     )
-    return [PromptBlockSummary(**_block_fields(block, current_user)) for block in blocks]
+    return [PromptBlockSummary(**block) for block in blocks]
 
 
 @router.post(
@@ -729,13 +692,7 @@ async def create_prompt_block(request: PromptBlockCreateRequest, current_user: P
             )
     except IntegrityError as exc:
         raise _prompt_block_already_exists(request.name) from exc
-    row_payload = prompt_block_data_to_dict(row, include_body=True)
-    response = _detail(
-        _merge_registry_block_override(_require_registry_block_dict(request.name, include_body=True), row_payload)
-        if reg is not None
-        else row_payload,
-        current_user,
-    )
+    response = _detail(request.name, row, current_user)
     await record_audit_event(
         tenant_name=current_user.tenant_name,
         actor_user_id=current_user.user_id,
@@ -764,21 +721,20 @@ async def get_prompt_block(
     db_row = await _db_prompt_block(prompt_block_id, owner_agent_id)
     if db_row is not None and not can_read_prompt_block({"owner_scope": db_row.owner_scope}, current_user):
         raise _not_found(prompt_block_id)
-    registry_block = _registry_block_to_dict(prompt_block_id, include_body=True)
-    if registry_block is not None:
-        override = prompt_block_data_to_dict(db_row, include_body=True) if db_row is not None else None
-        return _detail(_merge_registry_block_override(registry_block, override), current_user)
-    if db_row is not None:
-        return _detail(prompt_block_data_to_dict(db_row, include_body=True), current_user)
-    raise _not_found(prompt_block_id)
+    if db_row is None and prompt_block_registry.get_block(prompt_block_id) is None:
+        raise _not_found(prompt_block_id)
+    return _detail(prompt_block_id, db_row, current_user)
 
 
 async def _update_prompt_block_impl(
     block_name: str,
     request: PromptBlockUpdateRequest,
     current_user: AuthenticatedPrincipal,
-) -> dict[str, Any]:
-    """Update a stored block/template, static override, or code-managed dynamic metadata."""
+) -> PromptBlockData | None:
+    """Update a stored block/template, static override, or code-managed dynamic metadata.
+
+    Returns the block's row afterwards; ``None`` when a code-registered block has no row and the update was empty.
+    """
     updates = _validated_update_payload(request)
     expected_revision = request.expected_revision
     _validate_body_payload(block_name, updates)
@@ -795,7 +751,7 @@ async def _update_prompt_block_impl(
             if updates.get("body") is None and "body" in updates:
                 raise _invalid("Static prompt block overrides require body content.")
             if not updates and existing is None:
-                return _require_registry_block_dict(block_name, include_body=True)
+                return None
             if existing is None:
                 _require_first_override_expected_revision(block_name, expected_revision)
                 message, mode, scope = _resolve_prompt_block_metadata_or_400(
@@ -841,18 +797,12 @@ async def _update_prompt_block_impl(
                         updates,
                         expected_revision=expected_revision,
                     )
-            registry_block = _require_registry_block_dict(block_name, include_body=True)
-            return _merge_registry_block_override(
-                registry_block,
-                prompt_block_data_to_dict(row, include_body=True),
-            )
+            return row
         if updates.get("type") not in (None, "dynamic"):
             raise _invalid("Code-managed dynamic prompt blocks must remain dynamic.")
         metadata_updates = {key: value for key, value in updates.items() if key != "type"}
         if not metadata_updates:
-            registry_block = _require_registry_block_dict(block_name, include_body=True)
-            override = prompt_block_data_to_dict(existing, include_body=False) if existing is not None else None
-            return _merge_registry_block_override(registry_block, override)
+            return existing
         updates = {**metadata_updates, "type": "dynamic"}
         if existing is None:
             _require_first_override_expected_revision(block_name, expected_revision)
@@ -894,11 +844,7 @@ async def _update_prompt_block_impl(
                     updates,
                     expected_revision=expected_revision,
                 )
-        registry_block = _require_registry_block_dict(block_name, include_body=True)
-        return _merge_registry_block_override(
-            registry_block,
-            prompt_block_data_to_dict(row, include_body=True) if row is not None else None,
-        )
+        return row
     if updates.get("body") is None and "body" in updates:
         raise _invalid("Prompt blocks require body content.")
     db = await get_database()
@@ -926,7 +872,7 @@ async def _update_prompt_block_impl(
             updates,
             expected_revision=expected_revision,
         )
-    return prompt_block_data_to_dict(row, include_body=True)
+    return row
 
 
 @router.patch(
@@ -948,18 +894,12 @@ async def update_prompt_block(
         if before_row is not None:
             if request.expected_revision != before_row.revision:
                 raise _prompt_block_revision_conflict(block_name, before_row.revision)
-            registry_block = _registry_block_to_dict(block_name, include_body=True)
-            row_payload = prompt_block_data_to_dict(before_row, include_body=True)
-            return _detail(
-                _merge_registry_block_override(registry_block, row_payload) if registry_block else row_payload,
-                current_user,
-            )
-        registry_block = _registry_block_to_dict(block_name, include_body=True)
-        if registry_block is None:
+            return _detail(block_name, before_row, current_user)
+        if prompt_block_registry.get_block(block_name) is None:
             raise _not_found(block_name)
         _require_first_override_expected_revision(block_name, request.expected_revision)
-        return _detail(registry_block, current_user)
-    response = _detail(await _update_prompt_block_impl(block_name, request, current_user), current_user)
+        return _detail(block_name, None, current_user)
+    response = _detail(block_name, await _update_prompt_block_impl(block_name, request, current_user), current_user)
     await record_audit_event(
         tenant_name=current_user.tenant_name,
         actor_user_id=current_user.user_id,
@@ -967,7 +907,9 @@ async def update_prompt_block(
         action="prompt_block.update",
         resource_type="prompt_block",
         resource_id=block_name,
-        before=prompt_block_data_to_dict(before_row, include_body=True) if before_row is not None else None,
+        before=_detail(block_name, before_row, current_user).model_dump(mode="json")
+        if before_row is not None
+        else None,
         after=response.model_dump(mode="json"),
     )
     return response
@@ -1026,7 +968,7 @@ async def delete_prompt_block(
         action="prompt_block.delete",
         resource_type="prompt_block",
         resource_id=block_name,
-        before=prompt_block_data_to_dict(db_row, include_body=True),
+        before=_detail(block_name, db_row, current_user).model_dump(mode="json"),
         after={"deleted": True, "name": block_name},
     )
     return Response(status_code=status.HTTP_204_NO_CONTENT)
@@ -1120,12 +1062,7 @@ async def revert_prompt_block_override(
             updates,
             expected_revision=expected_revision,
         )
-    registry_block = _registry_block_to_dict(block_name, include_body=True)
-    row_payload = prompt_block_data_to_dict(row, include_body=True)
-    response = _detail(
-        _merge_registry_block_override(registry_block, row_payload) if registry_block is not None else row_payload,
-        current_user,
-    )
+    response = _detail(block_name, row, current_user)
     await record_audit_event(
         tenant_name=current_user.tenant_name,
         actor_user_id=current_user.user_id,
@@ -1133,7 +1070,7 @@ async def revert_prompt_block_override(
         action="prompt_block.revert",
         resource_type="prompt_block",
         resource_id=block_name,
-        before=prompt_block_data_to_dict(existing, include_body=True),
+        before=_detail(block_name, existing, current_user).model_dump(mode="json"),
         after=response.model_dump(mode="json"),
     )
     return response
@@ -1179,11 +1116,7 @@ async def preview_prompt_block(
             id=block_name, status="ok" if wrapped else "empty", body=static_body, wrapped=wrapped
         )
     try:
-        metadata_overrides = (
-            {block_name: prompt_block_data_to_dict(db_row, include_body=True)}
-            if db_row is not None and db_row.type == "dynamic"
-            else None
-        )
+        metadata_overrides = {block_name: db_row} if db_row is not None and db_row.type == "dynamic" else None
         built = await asyncio.wait_for(
             prompt_block_registry.build_blocks(
                 preview_agent_name,

@@ -30,7 +30,7 @@ from dataclasses import dataclass, field, fields, replace
 import inspect
 import re
 import time
-from typing import Any, Literal, cast, get_args
+from typing import TYPE_CHECKING, Any, Literal, cast, get_args
 
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_histogram, safe_increment
@@ -46,9 +46,11 @@ from framework.prompts.metadata_overrides import (
     prompt_block_order,
     prompt_block_registrations_with_overrides,
     prompt_block_ttl,
-    validate_prompt_block_overrides,
 )
 from framework.utils.prompt_read_budget import prompt_database_reads
+
+if TYPE_CHECKING:
+    from framework.database.base import PromptBlockDefinition
 
 logger = get_logger()
 
@@ -272,7 +274,7 @@ def wrap_prompt_block(name: str, body: str | None) -> str:
 
 def prompt_block_is_preloadable(
     reg: PromptBlockRegistration,
-    metadata_override: Mapping[str, Any] | None = None,
+    metadata_override: PromptBlockDefinition | None = None,
 ) -> bool:
     """Return True when a dynamic block is safe to precompute before a turn.
 
@@ -283,27 +285,22 @@ def prompt_block_is_preloadable(
     if reg.builder is None or reg.no_cache or not prompt_block_available(metadata_override):
         return False
 
-    placement = resolve_prompt_block_placement(
-        block_name=reg.name,
-        updates=metadata_override,
-        default_message=reg.message,
-        default_mode=reg.mode,
-        default_scope=reg.scope,
-    )
+    placement = registration_placement(reg, metadata_override)
 
     return placement.scope == "conversation" and placement.mode == "cached"
 
 
-def _resolve_registration_placement(
+def registration_placement(
     reg: PromptBlockRegistration,
-    override: Mapping[str, Any] | None,
+    override: PromptBlockDefinition | None,
 ) -> PromptBlockPlacement:
-    return resolve_prompt_block_placement(
-        block_name=reg.name,
-        updates=override,
-        default_message=reg.message,
-        default_mode=reg.mode,
-        default_scope=reg.scope,
+    """Return a registered block's placement: an applicable DB row's placement replaces the registration's."""
+    if override is None:
+        return PromptBlockPlacement(message=reg.message, mode=reg.mode, scope=reg.scope)
+    return PromptBlockPlacement(
+        message=cast(PromptMessage, override.message),
+        mode=cast(PromptMode, override.mode),
+        scope=cast(PromptScope, override.scope),
     )
 
 
@@ -893,7 +890,7 @@ class PromptBlockRegistry:
         agent_name: str,
         *,
         names: list[str] | None = None,
-        metadata_overrides: dict[str, dict[str, Any]] | None = None,
+        metadata_overrides: Mapping[str, PromptBlockDefinition] | None = None,
         user_timezone: str | None = None,
         raise_on_error: bool = False,
     ) -> dict[str, str]:
@@ -903,7 +900,7 @@ class PromptBlockRegistry:
         logged and omitted so prompt rendering degrades gracefully; callers that
         need per-block error reporting can set ``raise_on_error=True``.
         """
-        overrides = validate_prompt_block_overrides(metadata_overrides, field_name="metadata_overrides")
+        overrides = metadata_overrides or {}
         from framework.evals.context import evaluation_prompt_active
 
         candidates = self.list(
@@ -938,11 +935,11 @@ class PromptBlockRegistry:
 
         content_by_name: dict[str, str] = {}
         cache_keys: dict[str, PromptBlockCacheKey | None] = {}
-        to_build: list[tuple[PromptBlockRegistration, Mapping[str, Any] | None]] = []
+        to_build: list[tuple[PromptBlockRegistration, PromptBlockDefinition | None]] = []
         local_cache_keys: dict[str, PromptBlockCacheKey] = {}
 
         for reg, override in candidate_overrides:
-            effective_mode = _resolve_registration_placement(reg, override).mode
+            effective_mode = registration_placement(reg, override).mode
             if reg.no_cache or effective_mode == "real_time":
                 continue
             cache_key = self._cache_key(reg, agent_name, user_timezone)
@@ -956,17 +953,13 @@ class PromptBlockRegistry:
         now = time.monotonic()
 
         for reg, override in candidate_overrides:
-            if (
-                isinstance(override, Mapping)
-                and isinstance(override.get("content"), str)
-                and override["content"].strip()
-            ):
-                wrapped = _wrap_prompt_block_output(reg, override["content"], raise_on_error=raise_on_error)
+            if override is not None and override.body is not None and override.body.strip():
+                wrapped = _wrap_prompt_block_output(reg, override.body, raise_on_error=raise_on_error)
                 if wrapped:
                     content_by_name[reg.name] = wrapped
                 continue
 
-            effective_mode = _resolve_registration_placement(reg, override).mode
+            effective_mode = registration_placement(reg, override).mode
             if reg.no_cache or effective_mode == "real_time":
                 self._emit_cache_metric("skip_no_cache", reg.name)
                 to_build.append((reg, override))
@@ -1048,7 +1041,7 @@ class PromptBlockRegistry:
                     raise TypeError(f"Prompt block '{reg.name}' returned {type(content).__name__}; expected str | None")
                 logger.warning(f"Prompt block '{reg.name}' returned non-string content; omitting block")
                 continue
-            effective_mode = _resolve_registration_placement(reg, override).mode
+            effective_mode = registration_placement(reg, override).mode
             if reg.no_cache or effective_mode == "real_time":
                 if isinstance(content, str) and content.strip():
                     wrapped = _wrap_prompt_block_output(reg, content, raise_on_error=raise_on_error)

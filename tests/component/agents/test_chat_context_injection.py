@@ -20,6 +20,7 @@ from framework.models.enums import ExecutionType
 from framework.models.memory_policy import MemoryPolicy
 from framework.tools.tool_manager import ToolManager
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
+from tests.fixtures.prompt_blocks import prompt_block_row
 from tests.fixtures.root_turn import patch_root_turn_ownership
 from tests.fixtures.session_database import SESSION_TENANT
 from tests.fixtures.settings import user_settings_fixture
@@ -387,22 +388,12 @@ async def test_new_chat_uses_prompt_override_owned_by_the_requested_agent(monkey
         "load_db_prompt_blocks",
         AsyncMock(
             return_value=[
-                {
-                    "name": "communication",
-                    "type": "static",
-                    "body": "Requested agent communication rules.",
-                    "available": True,
-                    "owner_agent_id": "agent-db-id",
-                    "agents": [],
-                },
-                {
-                    "name": "communication",
-                    "type": "static",
-                    "body": "Another agent communication rules.",
-                    "available": True,
-                    "owner_agent_id": "other-agent-id",
-                    "agents": [],
-                },
+                prompt_block_row(
+                    "communication", body="Requested agent communication rules.", owner_agent_id="agent-db-id"
+                ),
+                prompt_block_row(
+                    "communication", body="Another agent communication rules.", owner_agent_id="other-agent-id"
+                ),
             ]
         ),
     )
@@ -431,7 +422,7 @@ async def test_new_chat_uses_prompt_override_owned_by_the_requested_agent(monkey
     assert isinstance(response, dict) and "events" in response
     assert fake_agent.last_request_context is not None
     assert (
-        fake_agent.last_request_context.prompt_block_overrides["communication"]["content"]
+        fake_agent.last_request_context.prompt_block_overrides["communication"].body
         == "Requested agent communication rules."
     )
 
@@ -479,18 +470,14 @@ async def test_evaluation_retains_native_owner_without_personal_context(
     prompt_block_registry._register(
         PromptBlockRegistration(name="private_enrichment", agents=[agent.name], builder=private_enrichment)
     )
-    private_override = {
-        "id": str(uuid4()),
-        "name": "private_enrichment",
-        "type": "dynamic",
-        "body": "PRIVATE_OVERRIDDEN_CANARY",
-        "agents": [agent.name],
-        "owner_agent_id": agent._db_agent_id,
-        "message": "system",
-        "mode": "cached",
-        "scope": "conversation",
-        "available": True,
-    }
+    private_override = prompt_block_row(
+        "private_enrichment",
+        type="dynamic",
+        id=str(uuid4()),
+        body="PRIVATE_OVERRIDDEN_CANARY",
+        agents=[agent.name],
+        owner_agent_id=agent._db_agent_id,
+    )
     monkeypatch.setattr(prep_mod, "load_db_prompt_blocks", AsyncMock(return_value=[private_override]))
     memory_creation = AsyncMock()
     monkeypatch.setattr(exec_mod, "schedule_memory_creation", memory_creation)
@@ -593,26 +580,9 @@ async def test_direct_custom_agent_chat_uses_own_instructions_and_injects_disclo
         PromptBlockRegistration(name="timezone_context", builder=timezone_context, configurable=True, no_cache=True)
     )
     rows = [
-        {
-            "id": str(uuid4()),
-            "name": "instructions",
-            "body": body,
-            "owner_agent_id": owner,
-            "agents": [],
-            "type": "static",
-            "message": "system",
-            "mode": "cached",
-            "scope": "conversation",
-            "tags": [],
-            "order": None,
-            "ttl": None,
-            "available": True,
-            "description": "Agent instructions",
-            "revision": 1,
-            "created_by": None,
-            "created_at": "2026-01-01T00:00:00",
-            "updated_at": "2026-01-01T00:00:00",
-        }
+        prompt_block_row(
+            "instructions", id=str(uuid4()), body=body, owner_agent_id=owner, description="Agent instructions"
+        )
         for owner, body in [(agent._db_agent_id, "Own instructions"), (str(uuid4()), "Other agent instructions")]
     ]
     monkeypatch.setattr(prep_mod, "load_db_prompt_blocks", AsyncMock(return_value=rows))

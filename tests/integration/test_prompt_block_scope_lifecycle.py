@@ -82,14 +82,14 @@ async def test_scope_survives_database_reads_and_delete_rechecks_references(monk
         )
         current_auth_principal.set(account)
         loaded = await db_blocks.load_db_prompt_blocks()
-        assert next(block for block in loaded if block["name"] == block_name)["body"] == "Private HQ instructions"
+        assert next(block for block in loaded if block.name == block_name).body == "Private HQ instructions"
         sibling = account.model_copy(
             update={"runtime_scope_path": ({"provider": "test", "scopeType": "hq", "scopeId": "hq-b"},)}
         )
         current_auth_principal.set(sibling)
         visible = await db_blocks.load_db_prompt_blocks()
-        assert block_name not in {block["name"] for block in visible}
-        assert next(block for block in visible if block["name"] == global_name)["body"] == "Tenant-wide instructions"
+        assert block_name not in {block.name for block in visible}
+        assert next(block for block in visible if block.name == global_name).body == "Tenant-wide instructions"
         async with database.async_session_factory() as session:
             session.add(PromptConfig(agent_id=agent_id, user_id=None, block_ids=[block_name]))
             await session.commit()

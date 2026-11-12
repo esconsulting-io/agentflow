@@ -69,7 +69,7 @@ from framework.context.tool_context import (
     set_skills,
     set_tools,
 )
-from framework.database.base import ConversationRecallMatch, PromptConfigData
+from framework.database.base import ConversationRecallMatch, PromptBlockData, PromptBlockDefinition, PromptConfigData
 from framework.database.connection import get_database
 from framework.execution.attachments import attached_document, build_user_content
 from framework.execution.request_preparation import (
@@ -92,6 +92,7 @@ from framework.memory.auto_recall import (
     auto_recall_conversations,
 )
 from framework.memory.recall import ArchivalRecallMatch
+from framework.models.inline_prompt_block import InlinePromptBlock
 from framework.models.memory_policy import resolve_memory_policy
 from framework.prompts.agent_targets import validate_agent_execution_role
 from framework.prompts.block_registry import PromptBlockEmpty, prompt_block_registry, wrap_prompt_block
@@ -102,10 +103,8 @@ from framework.prompts.context_aggregation import build_llm_input_with_context_t
 from framework.prompts.context_snapshots import build_context_snapshot_map
 from framework.prompts.db_blocks import (
     build_registered_prompt_blocks,
-    prompt_block_data_to_dict,
     registered_prompt_block_overrides,
     runtime_db_prompt_blocks,
-    validate_prompt_block_rows,
 )
 from framework.prompts.errors import PromptBlockContractError
 from framework.prompts.resource_catalogs import (
@@ -215,7 +214,7 @@ async def _prompt_catalog(
     agent_id: str | None,
     *,
     role: Any = None,
-    rows: list[dict[str, Any]] | None = None,
+    rows: list[PromptBlockDefinition] | None = None,
 ) -> list[PromptBlockCatalogItem]:
     return await load_agent_prompt_block_catalog(agent_name, owner_agent_id=agent_id, role=role, rows=rows)
 
@@ -247,7 +246,7 @@ async def _load_agent(
 
 async def _read_prompt_state(
     agent_id: str, principal: AuthenticatedPrincipal
-) -> tuple[AgentCatalogEntry, str, PromptConfigData | None, list[dict[str, Any]]]:
+) -> tuple[AgentCatalogEntry, str, PromptConfigData | None, list[PromptBlockData]]:
     """The agent, its config key, saved composition row and prompt block rows, read on one connection."""
     db = await get_database()
     async with agent_metadata_read_session(db, agent_id=agent_id) as session:
@@ -255,12 +254,7 @@ async def _read_prompt_state(
         config_key = _resolve_agent_db_id(agent, agent_id)
         saved_row = await db.get_prompt_config(config_key, None, session=session)
         rows = await db.list_prompt_blocks(owner_agent_id=config_key, session=session)
-    return (
-        agent,
-        config_key,
-        saved_row,
-        validate_prompt_block_rows([prompt_block_data_to_dict(row, include_body=True) for row in rows]),
-    )
+    return agent, config_key, saved_row, rows
 
 
 async def _load_agent_prompt_blocks(agent_id: str, principal: AuthenticatedPrincipal) -> AgentPromptBlocksResponse:
@@ -747,7 +741,7 @@ async def _preview_system_prompt_for_agent(
         is_saved_prompt_config = (
             request.prompt_config is None and isinstance(prompt_config, dict) and "block_ids" in prompt_config
         )
-        draft_db_prompt_blocks: list[dict[str, Any]] | None = None
+        draft_db_prompt_blocks: list[PromptBlockDefinition] | None = None
         if request.prompt_config is not None:
             prompt_config_service = await get_prompt_config_service()
             try:
@@ -806,7 +800,7 @@ async def _preview_system_prompt_for_agent(
         # from the task handles (below), defaulting to ``None`` when not scheduled.
         recall_tasks = [task for task in (archival_recall_task, conversation_recall_task) if task is not None]
 
-        async def _build_preview_prompt_blocks() -> tuple[dict[str, str], list[dict[str, Any]]]:
+        async def _build_preview_prompt_blocks() -> tuple[dict[str, str], list[PromptBlockDefinition]]:
             try:
                 return await build_registered_prompt_blocks(
                     agent.name,
@@ -841,7 +835,7 @@ async def _preview_system_prompt_for_agent(
         all_entities = context_resolution.entities
         kb_results = cast(dict[str, Any] | None, preview_results[2])
         context_blocks_snapshot, db_prompt_blocks = cast(
-            tuple[dict[str, str], list[dict[str, Any]]],
+            tuple[dict[str, str], list[PromptBlockDefinition]],
             preview_results[3],
         )
         if prospective_context_blocks is not None:
@@ -954,29 +948,28 @@ async def _preview_system_prompt_for_agent(
             request_context=request_context,
         )
         for block_name, override in prompt_block_overrides.items():
-            if override.get("type") == "dynamic" and isinstance(override.get("content"), str):
-                context_blocks_snapshot[block_name] = override["content"]
+            if override.type == "dynamic" and override.body is not None:
+                context_blocks_snapshot[block_name] = override.body
         rendered_content_by_id = dict(context_blocks_snapshot)
         if prompt_block_overrides:
             request_context.set_prompt_block_overrides(prompt_block_overrides)
         request_context.set_db_prompt_block_rows(db_prompt_blocks)
-        prompt_block_payloads = runtime_db_prompt_blocks(
-            db_prompt_blocks,
-            prompt_config=prompt_config if isinstance(prompt_config, dict) else None,
-        )
-        render_runtime_prompt_block_bodies(
-            prompt_block_payloads,
+        rendered_runtime_blocks = render_runtime_prompt_block_bodies(
+            runtime_db_prompt_blocks(
+                db_prompt_blocks,
+                prompt_config=prompt_config if isinstance(prompt_config, dict) else None,
+            ),
             rendered_overrides=prompt_block_overrides,
             agent_name=agent.name,
             request_context=request_context,
         )
-        for prompt_block_payload in prompt_block_payloads:
-            if isinstance(prompt_block_payload.get("body"), str):
-                rendered_content_by_id[prompt_block_payload["name"]] = prompt_block_payload["body"]
-        if request.prompt_blocks:
-            prompt_block_payloads.extend(
-                await prompt_block_payloads_for_principal(request.prompt_blocks, current_principal=current_user)
-            )
+        for runtime_block in rendered_runtime_blocks:
+            if runtime_block.body is not None:
+                rendered_content_by_id[runtime_block.name] = runtime_block.body
+        prompt_block_payloads: list[PromptBlockDefinition | InlinePromptBlock] = [
+            *rendered_runtime_blocks,
+            *await prompt_block_payloads_for_principal(request.prompt_blocks, current_principal=current_user),
+        ]
         runtime_prompt_groups = route_prompt_blocks(
             prompt_block_payloads,
             ordered_block_ids=(prompt_config.get("block_ids") if isinstance(prompt_config, dict) else None),
@@ -1010,19 +1003,19 @@ async def _preview_system_prompt_for_agent(
         # LiteLLM's default tokenizer: the preview is an estimate independent of the run's model.
         estimated_tokens = await asyncio.to_thread(litellm.token_counter, messages=messages)
 
-        db_rows_by_name = {block["name"]: block for block in db_prompt_blocks}
+        db_rows_by_name = {block.name: block for block in db_prompt_blocks}
         rendered_blocks: list[dict[str, str]] = []
         for block_id in effective_block_ids:
             override = prompt_block_overrides.get(block_id)
             body: str | None = (
-                override.get("content")
-                if isinstance(override, dict) and isinstance(override.get("content"), str)
+                override.body
+                if override is not None and override.body is not None
                 else rendered_content_by_id.get(block_id)
             )
             if body is None:
                 row = db_rows_by_name.get(block_id)
-                if row is not None and isinstance(row.get("body"), str):
-                    body = row["body"]
+                if row is not None:
+                    body = row.body
             if body is None:
                 registration = prompt_block_registry.get_block(block_id)
                 if registration is not None and isinstance(registration.content, str):

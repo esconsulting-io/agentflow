@@ -284,7 +284,7 @@ async def test_create_with_create_mutation_persists_agent_owned_block() -> None:
             owner_agent_id=created.id,
             include_unavailable=True,
         )
-        assert [row["body"] for row in prompt_block_rows if row["name"] == new_block_id] == [body]
+        assert [row.body for row in prompt_block_rows if row.name == new_block_id] == [body]
     finally:
         await close_database()
 

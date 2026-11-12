@@ -9,9 +9,9 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 import os
-from typing import Annotated, Any, Literal, TypeAlias, TypedDict
+from typing import Annotated, Any, Literal, Self, TypeAlias, TypedDict
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from framework.conversation_scope import ConversationCreationScope
 from framework.models.enums import AGENT_CHAT_ORIGIN_TYPE, SYSTEM_CHAT_ORIGIN_TYPE, ExecutionType
@@ -798,29 +798,61 @@ class PromptConfigData(BaseModel):
     updated_at: datetime
 
 
-class PromptBlockData(BaseModel):
-    """Data structure for DB-backed prompt block rows."""
+class PromptBlockDefinition(BaseModel):
+    """The fields of a prompt block row that prompt composition reads: catalog, preview and runtime.
+
+    Every value is validated once, where the definition is built. ``body`` is ``None`` for a dynamic block with a
+    code builder, and for a static row read without its body.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+
+    name: str
+    description: str
+    message: str
+    type: Literal["static", "dynamic"]
+    mode: str
+    scope: str
+    tags: list[str]
+    order: int | None
+    ttl: int | None
+    agents: list[str]
+    owner_agent_id: str | None
+    owner_scope: dict[str, str] | None
+    body: str | None
+    available: bool
+    revision: int
+
+    @model_validator(mode="after")
+    def _validate_prompt_block(self) -> Self:
+        from framework.prompts.agent_targets import validate_prompt_block_agents
+        from framework.prompts.block_registry import (
+            validate_prompt_block_name,
+            validate_prompt_block_placement,
+            validate_prompt_mode,
+            validate_prompt_tags,
+        )
+
+        validate_prompt_block_name(self.name)
+        validate_prompt_tags(self.tags)
+        validate_prompt_mode(self.mode, default="cached")
+        validate_prompt_block_placement(scope=self.scope, message=self.message, block_name=self.name)
+        validate_prompt_block_agents(self.agents, allow_empty=True)
+        if self.revision < 1:
+            raise ValueError("revision must be a positive integer")
+        if self.body is not None and not self.body.strip():
+            raise ValueError("body cannot be blank")
+        return self
+
+
+class PromptBlockData(PromptBlockDefinition):
+    """A persisted prompt block row."""
 
     id: str
-    name: str
-    description: str = ""
-    message: str = "system"
-    type: str = "static"
-    mode: str = "cached"
-    scope: str = "conversation"
-    tags: list[str] = Field(default_factory=list)
-    order: int | None = None
-    ttl: int | None = None
-    agents: list[str] = Field(default_factory=list)
-    owner_agent_id: str | None = None
-    owner_scope: dict[str, str] | None = None
-    body: str | None = None
-    previous: dict[str, Any] | None = None
-    available: bool = True
-    revision: int = 1
-    created_by_user_id: str | None = None
-    created_at: datetime
-    updated_at: datetime
+    previous: dict[str, Any] | None
+    created_by_user_id: str | None
+    created_at: Annotated[datetime, Field(strict=False)]
+    updated_at: Annotated[datetime, Field(strict=False)]
 
 
 class PromptRevisionConflict(RuntimeError):

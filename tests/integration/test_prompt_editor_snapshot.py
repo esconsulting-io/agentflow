@@ -14,7 +14,6 @@ from framework.database.connection import get_database
 from framework.database.migration_models import Agent, AgentSubagents, PromptBlock, PromptConfig
 import framework.prompts.catalog_projection as catalog_projection
 from framework.prompts.db_blocks import (
-    PromptBlockRowsLoadError,
     load_db_prompt_blocks,
 )
 from tests.fixtures.principals import authenticated_principal_fixture
@@ -141,7 +140,7 @@ async def test_editor_rejects_a_malformed_block_row_like_the_legacy_reads(proces
         session.add(PromptBlock(name=bad, owner_agent_id=ids[0], body="   "))
         await session.commit()
     try:
-        with pytest.raises(PromptBlockRowsLoadError):
+        with pytest.raises(ValueError, match="body cannot be blank"):
             await prompts.get_agent_prompt_blocks(ids[0], _admin(processing_tenant))
         assert db.engine.sync_engine.pool.checkedout() == 0
     finally:

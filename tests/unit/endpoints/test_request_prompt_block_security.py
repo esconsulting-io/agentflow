@@ -56,10 +56,10 @@ async def test_unscoped_request_system_prompt_block_is_downgraded_to_user_contex
         current_principal=_principal(),
     )
 
-    assert payloads[0]["message"] == "user"
-    assert payloads[0]["scope"] == "turn"
-    assert payloads[0]["mode"] == "real_time"
-    assert "untrusted_request" in payloads[0]["tags"]
+    assert payloads[0].message == "user"
+    assert payloads[0].scope == "turn"
+    assert payloads[0].mode == "real_time"
+    assert "untrusted_request" in payloads[0].tags
 
 
 async def test_scoped_request_system_prompt_block_keeps_system_role():
@@ -76,8 +76,8 @@ async def test_scoped_request_system_prompt_block_keeps_system_role():
         current_principal=_principal(scopes=["agentflow:prompt-blocks:system"]),
     )
 
-    assert payloads[0]["message"] == "system"
-    assert payloads[0]["scope"] == "conversation"
+    assert payloads[0].message == "system"
+    assert payloads[0].scope == "conversation"
 
 
 async def test_prompt_block_admin_check_surfaces_non_permission_failures(monkeypatch):

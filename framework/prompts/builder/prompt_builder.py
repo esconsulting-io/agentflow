@@ -15,13 +15,16 @@ Usage:
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from framework.prompts.agent_blocks import get_agent_blocks
 from framework.prompts.block_registry import prompt_block_is_wrapped, prompt_block_registry
 from framework.prompts.configuration import validate_prompt_block_ids
 from framework.prompts.errors import PromptBlockContractError
 from framework.prompts.metadata_overrides import UNORDERED_PROMPT_BLOCK_ORDER
+
+if TYPE_CHECKING:
+    from framework.database.base import PromptBlockDefinition
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,15 +105,14 @@ class PromptBuilder:
             self.set_block_content(block_id, content)
         return self
 
-    def add_db_static_blocks(self, overrides: Mapping[str, Mapping[str, Any]]) -> "PromptBuilder":
+    def add_db_static_blocks(self, overrides: Mapping[str, "PromptBlockDefinition"]) -> "PromptBuilder":
         """Make tenant DB-only static blocks available before the selection is applied."""
         for block_id, override in overrides.items():
-            if block_id in self.blocks or override["type"] != "static":
+            if block_id in self.blocks or override.type != "static":
                 continue
-            content = override["content"]
-            if not isinstance(content, str):
-                raise PromptBlockContractError(f"Static prompt block {block_id!r} content must be a string")
-            self.blocks[block_id] = content
+            if override.body is None:
+                raise PromptBlockContractError(f"Static prompt block {block_id!r} has no body text")
+            self.blocks[block_id] = override.body
         return self
 
     def set_selected_blocks(

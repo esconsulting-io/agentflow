@@ -57,6 +57,7 @@ from framework.database.base import (
     AttachmentLinkingError,
     ConversationData,
     ConversationPartData,
+    PromptBlockDefinition,
 )
 from framework.database.connection import get_database
 from framework.evals.context import eval_environment_prompt_catalog_scope
@@ -80,6 +81,7 @@ from framework.memory.auto_recall import (
 )
 from framework.memory.recall import build_archival_recall_items
 from framework.models.enums import NON_INTERACTIVE_ORIGIN_TYPES
+from framework.models.inline_prompt_block import InlinePromptBlock
 from framework.models.memory_policy import MemoryPolicy
 from framework.observability.metrics import safe_histogram, safe_increment
 from framework.prompts.block_registry import prompt_block_registry
@@ -304,7 +306,7 @@ async def _load_child_sub_agents(parent_agent: Any) -> list[tuple[str, Any]]:
 
 async def _warm_sub_agent_prompt_blocks(
     parent_agent: Any,
-    db_prompt_blocks: list[dict[str, Any]],
+    db_prompt_blocks: list[PromptBlockDefinition],
     *,
     eval_environment: str | None,
     is_evaluation: bool = False,
@@ -339,7 +341,7 @@ async def _warm_sub_agent_prompt_blocks(
     sub_agents = await _load_child_sub_agents(parent_agent)
     warmup_semaphore = asyncio.Semaphore(_SUB_AGENT_PROMPT_BLOCK_WARM_CONCURRENCY)
 
-    async def _warm_one(sub_agent: Any) -> tuple[Any, list[dict[str, Any]]]:
+    async def _warm_one(sub_agent: Any) -> tuple[Any, list[PromptBlockDefinition]]:
         async with warmup_semaphore:
             return await _build_prompt_block_sources_for_agent(
                 sub_agent,
@@ -370,12 +372,12 @@ async def _build_prompt_block_sources_for_agent(
     prompt_configs: Any,
     preload_only: bool,
     label: str,
-    db_prompt_blocks: list[dict[str, Any]] | None = None,
+    db_prompt_blocks: list[PromptBlockDefinition] | None = None,
     eval_environment: str | None = None,
     is_evaluation: bool = False,
     exclude_names: tuple[str, ...] = (),
     user_timezone: str | None = None,
-) -> tuple[Any, list[dict[str, Any]]]:
+) -> tuple[Any, list[PromptBlockDefinition]]:
     if getattr(agent, "_db_agent_id", None):
         set_agent_id(agent._db_agent_id)
     set_agent_name(agent.name)
@@ -1926,7 +1928,7 @@ async def _prepare_agent_chat_run(
         _load_prompt_configs(None if is_evaluation else current_user.user_id),
     )
 
-    async def _build_prompt_block_sources_after_dependencies() -> tuple[Any, list[dict[str, Any]]]:
+    async def _build_prompt_block_sources_after_dependencies() -> tuple[Any, list[PromptBlockDefinition]]:
         loaded_prompt_configs, loaded_db_prompt_blocks = await asyncio.gather(
             prompt_configs_task, all_db_prompt_blocks_task
         )
@@ -2140,8 +2142,8 @@ async def _prepare_agent_chat_run(
     )
     if isinstance(context_blocks_snapshot, dict):
         for block_name, override in prompt_block_overrides.items():
-            if override.get("type") == "dynamic" and isinstance(override.get("content"), str):
-                context_blocks_snapshot[block_name] = override["content"]
+            if override.type == "dynamic" and override.body is not None:
+                context_blocks_snapshot[block_name] = override.body
         if is_evaluation:
             context_blocks_snapshot = {
                 name: body
@@ -2154,20 +2156,15 @@ async def _prepare_agent_chat_run(
         # renders them exactly once with its own name and values.
         request_context.set_prompt_block_overrides(raw_prompt_block_overrides)
     prompt_config_for_agent = _prompt_config_for_agent(prompt_configs, agent)
-    prompt_block_payloads = runtime_db_prompt_blocks(
-        db_prompt_blocks,
-        prompt_config=prompt_config_for_agent,
-    )
-    render_runtime_prompt_block_bodies(
-        prompt_block_payloads,
-        rendered_overrides=prompt_block_overrides,
-        agent_name=agent.name,
-        request_context=request_context,
-    )
-    if request.prompt_blocks:
-        prompt_block_payloads.extend(
-            await prompt_block_payloads_for_principal(request.prompt_blocks, current_principal=current_user)
-        )
+    prompt_block_payloads: list[PromptBlockDefinition | InlinePromptBlock] = [
+        *render_runtime_prompt_block_bodies(
+            runtime_db_prompt_blocks(db_prompt_blocks, prompt_config=prompt_config_for_agent),
+            rendered_overrides=prompt_block_overrides,
+            agent_name=agent.name,
+            request_context=request_context,
+        ),
+        *await prompt_block_payloads_for_principal(request.prompt_blocks, current_principal=current_user),
+    ]
     runtime_prompt_groups = route_prompt_blocks(
         prompt_block_payloads,
         ordered_block_ids=(

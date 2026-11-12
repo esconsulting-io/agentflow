@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from framework.database.base import PromptBlockDefinition
 from framework.prompts.catalog import PromptBlockCatalogItem, build_agent_prompt_block_catalog
 from framework.prompts.db_blocks import load_db_prompt_blocks
 
@@ -18,7 +19,7 @@ async def load_agent_prompt_block_catalog(
     *,
     owner_agent_id: str | None,
     role: Any = None,
-    rows: list[dict[str, Any]] | None = None,
+    rows: list[PromptBlockDefinition] | None = None,
 ) -> list[PromptBlockCatalogItem]:
     """Load the canonical Prompt Builder catalog for one agent.
 

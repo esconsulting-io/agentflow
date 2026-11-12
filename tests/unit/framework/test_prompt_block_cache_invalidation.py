@@ -31,6 +31,7 @@ from framework.prompts.block_registry import (
     prompt_block_registry,
 )
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
+from tests.fixtures.prompt_blocks import prompt_block_row
 
 pytestmark = pytest.mark.unit
 
@@ -620,12 +621,7 @@ async def test_metadata_overrides_control_dynamic_cache_and_targeting():
     reg._register(PromptBlockRegistration(name="shared_context", agents=["OtherAgent"], builder=builder, ttl=300))
 
     overrides = {
-        "shared_context": {
-            "type": "dynamic",
-            "enabled": True,
-            "agents": ["Agent"],
-            "mode": "real_time",
-        }
+        "shared_context": prompt_block_row("shared_context", type="dynamic", agents=["Agent"], mode="real_time")
     }
     first = await reg.build_blocks("Agent", metadata_overrides=overrides)
     second = await reg.build_blocks("Agent", metadata_overrides=overrides)
@@ -661,8 +657,8 @@ async def test_build_blocks_orders_cached_and_built_blocks_by_metadata_overrides
     result = await reg.build_blocks(
         "Agent",
         metadata_overrides={
-            "cached_context": {"order": 20},
-            "built_context": {"order": 10},
+            "cached_context": prompt_block_row("cached_context", type="dynamic", order=20),
+            "built_context": prompt_block_row("built_context", type="dynamic", order=10),
         },
     )
 

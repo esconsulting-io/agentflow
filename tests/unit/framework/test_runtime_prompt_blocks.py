@@ -14,8 +14,6 @@ from framework.prompts.db_blocks import runtime_db_prompt_blocks
 from framework.prompts.errors import PromptBlockContractError
 from framework.prompts.metadata_overrides import (
     effective_prompt_block_override,
-    prompt_block_available,
-    prompt_block_ttl,
 )
 from framework.prompts.runtime_blocks import (
     RuntimePromptBlockGroups,
@@ -29,6 +27,7 @@ from framework.prompts.runtime_blocks import (
     route_registered_prompt_blocks,
 )
 from framework.prompts.tasks_overview_snapshot import TASKS_OVERVIEW_SNAPSHOT_METADATA_KEY
+from tests.fixtures.prompt_blocks import prompt_block_row
 
 pytestmark = pytest.mark.unit
 
@@ -36,31 +35,19 @@ pytestmark = pytest.mark.unit
 def test_route_prompt_blocks_wraps_and_groups_by_message_and_reminder_tag():
     groups = route_prompt_blocks(
         [
-            {
-                "name": "selected_account",
-                "body": "Acme Corp",
-                "message": "user",
-                "scope": "turn",
-                "mode": "real_time",
-                "tags": ["evidence"],
-                "order": 20,
-            },
-            {
-                "name": "system_hint",
-                "body": "Be concise",
-                "message": "system",
-                "scope": "conversation",
-                "mode": "cached",
-                "order": 10,
-            },
-            {
-                "name": "datetime",
-                "body": "Today",
-                "message": "user",
-                "scope": "turn",
-                "tags": ["reminder"],
-                "order": 30,
-            },
+            prompt_block_row(
+                "selected_account",
+                body="Acme Corp",
+                message="user",
+                scope="turn",
+                mode="real_time",
+                tags=["evidence"],
+                order=20,
+            ),
+            prompt_block_row("system_hint", body="Be concise", order=10),
+            prompt_block_row(
+                "datetime", body="Today", message="user", scope="turn", mode="real_time", tags=["reminder"], order=30
+            ),
         ]
     )
 
@@ -69,61 +56,41 @@ def test_route_prompt_blocks_wraps_and_groups_by_message_and_reminder_tag():
     assert groups.sorted_user_reminders() == ["<datetime>\nToday\n</datetime>"]
 
 
-def test_route_prompt_blocks_rejects_blank_body_and_avoids_double_wrapping():
+def test_route_prompt_blocks_avoids_double_wrapping():
     groups = route_prompt_blocks(
-        [
-            {
-                "name": "wrapped_block",
-                "body": "<wrapped_block>\nready\n</wrapped_block>",
-            },
-        ]
+        [prompt_block_row("wrapped_block", body="<wrapped_block>\nready\n</wrapped_block>", message="user")]
     )
 
     assert groups.sorted_user_prefixes() == ["<wrapped_block>\nready\n</wrapped_block>"]
 
-    with pytest.raises(PromptBlockContractError, match="body cannot be blank"):
-        route_prompt_blocks([{"name": "blank_block", "body": "  "}])
-
 
 def test_runtime_db_prompt_blocks_omits_static_rows_rendered_by_system_composer():
-    rows = runtime_db_prompt_blocks(
-        [
-            {
-                "name": "tenant_guidance",
-                "type": "static",
-                "scope": None,
-                "body": "Prefer concise updates.",
-            }
-        ]
-    )
+    rows = runtime_db_prompt_blocks([prompt_block_row("tenant_guidance", body="Prefer concise updates.")])
     assert rows == []
 
 
-def test_route_prompt_blocks_rejects_invalid_block_names():
-    with pytest.raises(ValueError, match="Invalid prompt block name 'bad name'"):
-        route_prompt_blocks([{"name": "bad name", "body": "ignore me"}])
-
-
-@pytest.mark.parametrize("name", ["request_context", "system_reminders", "system_events"])
-def test_route_prompt_blocks_rejects_context_surface_names(name: str):
-    with pytest.raises(PromptBlockContractError, match="reserved for a context surface"):
-        route_prompt_blocks([{"name": name, "body": "ignore me"}])
-
-
 @pytest.mark.parametrize(
-    ("block", "message"),
+    ("fields", "message"),
     [
-        ({"name": "valid_block", "body": None}, "body must be a string"),
-        ({"name": "valid_block", "body": "body", "scope": "session"}, "scope must be"),
-        ({"name": "valid_block", "body": "body", "message": "assistant"}, "Invalid prompt block message"),
-        ({"name": "valid_block", "body": "body", "scope": "turn", "message": "system"}, "message must be 'user'"),
-        ({"name": "valid_block", "body": "body", "tags": [" reminder"]}, "tag at index 0 cannot contain"),
-        ({"name": "valid_block", "body": "body", "order": True}, "order must be an integer"),
+        ({"name": "bad name"}, "Invalid prompt block name 'bad name'"),
+        ({"name": "request_context"}, "reserved for a context surface"),
+        ({"body": "  "}, "body cannot be blank"),
+        ({"scope": "session"}, "Invalid prompt block scope"),
+        ({"message": "assistant"}, "Invalid prompt block message"),
+        ({"scope": "turn", "message": "system"}, "message must be 'user'"),
+        ({"tags": [" reminder"]}, "tag at index 0 cannot contain"),
+        ({"order": True}, "order"),
+        ({"available": "false"}, "available"),
+        ({"agents": [" TestAgent"]}, "agent name at index 0 cannot contain leading or trailing whitespace"),
+        ({"agents": ["TestAgent", "TestAgent"]}, "duplicate agent name 'TestAgent'"),
+        ({"agents": ["all_agents"]}, "agent alias 'all_agents' is not supported"),
+        ({"content": "legacy body copy"}, "content"),
     ],
 )
-def test_route_prompt_blocks_rejects_malformed_metadata(block: dict[str, object], message: str):
+def test_prompt_block_row_construction_rejects_malformed_row(fields: dict[str, object], message: str):
+    row_fields = {"name": "valid_block", **fields}
     with pytest.raises(ValueError, match=message):
-        route_prompt_blocks([block])
+        prompt_block_row(**row_fields)  # type: ignore[arg-type]
 
 
 def test_route_registered_prompt_blocks_uses_registry_metadata():
@@ -209,8 +176,8 @@ def test_configured_dynamic_block_names_honors_metadata_override_targeting():
         "TestAgent",
         {"block_ids": ["retargeted_context"]},
         prompt_block_overrides={
-            "retargeted_context": {"agents": ["TestAgent"], "available": True, "order": 5},
-            "disabled_context": {"available": False},
+            "retargeted_context": prompt_block_row("retargeted_context", type="dynamic", agents=["TestAgent"], order=5),
+            "disabled_context": prompt_block_row("disabled_context", type="dynamic", available=False),
         },
         registry=registry,
     ) == ["retargeted_context"]
@@ -227,11 +194,13 @@ def test_configured_dynamic_block_names_rejects_unavailable_selection():
         )
     )
 
-    with pytest.raises(PromptBlockContractError, match="unavailable blocks"):
+    with pytest.raises(PromptBlockContractError, match="cannot include disabled blocks"):
         configured_dynamic_block_names(
             "TestAgent",
             {"block_ids": ["disabled_context"]},
-            prompt_block_overrides={"disabled_context": {"available": False}},
+            prompt_block_overrides={
+                "disabled_context": prompt_block_row("disabled_context", type="dynamic", available=False)
+            },
             registry=registry,
         )
 
@@ -250,29 +219,15 @@ def test_configured_dynamic_block_names_ignores_non_targeted_disabled_override()
     assert configured_dynamic_block_names(
         "TestAgent",
         {"block_ids": ["shared_context"]},
-        prompt_block_overrides={"shared_context": {"agents": ["OtherAgent"], "available": False}},
+        prompt_block_overrides={
+            "shared_context": prompt_block_row("shared_context", type="dynamic", agents=["OtherAgent"], available=False)
+        },
         registry=registry,
     ) == ["shared_context"]
 
 
-@pytest.mark.parametrize(
-    ("agents", "message"),
-    [
-        ([" TestAgent"], "agent name at index 0 cannot contain leading or trailing whitespace"),
-        (["TestAgent "], "agent name at index 0 cannot contain leading or trailing whitespace"),
-        ([""], "agent name at index 0 cannot be blank"),
-        ([123], "agent name at index 0 must be a string"),
-        (["TestAgent", "TestAgent"], "duplicate agent name 'TestAgent'"),
-        (["all_agents"], "agent alias 'all_agents' is not supported"),
-    ],
-)
-def test_prompt_block_override_agent_targets_reject_malformed_entries(agents: list[object], message: str):
-    with pytest.raises(ValueError, match=message):
-        effective_prompt_block_override("TestAgent", {"agents": agents})
-
-
 def test_prompt_block_override_agent_targets_accept_db_global_empty_list():
-    override = {"agents": [], "available": False}
+    override = prompt_block_row("shared_context", type="dynamic", available=False)
 
     assert effective_prompt_block_override("TestAgent", override) is override
 
@@ -297,76 +252,6 @@ def test_agents_targeted_dynamic_blocks_cover_user_created_agents():
     assert _targeted("SlackAgent") == ["slack_context"]
     assert _targeted("ResearchAgent") == []
     assert _targeted("TenantBuiltSubAgent") == ["slack_context"]
-
-
-@pytest.mark.parametrize(
-    ("override", "message"),
-    [
-        ({"order": "first"}, "order must be an integer"),
-        ({"scope": "session"}, "Invalid prompt block scope"),
-        ({"message": "assistant"}, "Invalid prompt block message"),
-        ({"scope": "turn", "message": "system"}, "message must be 'user'"),
-        ({"available": "false"}, "available must be a boolean"),
-        ({"tags": "reminder"}, "tags must be a list"),
-    ],
-)
-def test_route_registered_prompt_blocks_rejects_malformed_overrides(
-    override: dict[str, object],
-    message: str,
-):
-    registry = PromptBlockRegistry()
-    registry._register(
-        PromptBlockRegistration(name="shared_context", agents=["TestAgent"], builder=lambda: None, configurable=True)
-    )
-
-    with pytest.raises(ValueError, match=message):
-        route_registered_prompt_blocks(
-            {"shared_context": "<shared_context>body</shared_context>"},
-            agent_name="TestAgent",
-            prompt_block_overrides={"shared_context": override},
-            registry=registry,
-        )
-
-
-@pytest.mark.parametrize(
-    ("overrides", "message"),
-    [
-        ([], "prompt_block_overrides must be an object"),
-        ({" shared_context": {}}, "keys cannot contain leading or trailing whitespace"),
-        ({"shared_context": []}, r"prompt_block_overrides\['shared_context'\] must be an object"),
-    ],
-)
-def test_route_registered_prompt_blocks_rejects_malformed_override_map(
-    overrides: object,
-    message: str,
-):
-    registry = PromptBlockRegistry()
-    registry._register(
-        PromptBlockRegistration(name="shared_context", agents=["TestAgent"], builder=lambda: None, configurable=True)
-    )
-
-    with pytest.raises(ValueError, match=message):
-        route_registered_prompt_blocks(
-            {"shared_context": "<shared_context>body</shared_context>"},
-            agent_name="TestAgent",
-            prompt_block_overrides=overrides,  # type: ignore[arg-type]
-            registry=registry,
-        )
-
-
-def test_prompt_block_ttl_rejects_malformed_override():
-    reg = PromptBlockRegistration(name="shared_context", agents=["TestAgent"], builder=lambda: None, configurable=True)
-
-    with pytest.raises(ValueError, match="ttl must be an integer"):
-        prompt_block_ttl(reg, {"ttl": True})
-
-    with pytest.raises(ValueError, match="override must be an object"):
-        prompt_block_ttl(reg, [])  # type: ignore[arg-type]
-
-
-def test_prompt_block_available_rejects_malformed_override():
-    with pytest.raises(ValueError, match="available must be a boolean"):
-        prompt_block_available({"available": "false"})
 
 
 def test_route_configured_registered_prompt_blocks_keeps_selected_plus_non_configurable():
@@ -427,27 +312,6 @@ def test_route_configured_registered_prompt_blocks_honors_agent_assignment():
             {"slack_context": "<slack_context>unassigned</slack_context>"},
             agent_name="ResearchAgent",
             prompt_config={"block_ids": ["slack_context"]},
-            registry=registry,
-        )
-
-
-def test_route_configured_registered_prompt_blocks_rejects_malformed_override_selection():
-    registry = PromptBlockRegistry()
-    registry._register(
-        PromptBlockRegistration(
-            name="retargeted_context",
-            agents=["OtherAgent"],
-            builder=lambda: None,
-            configurable=True,
-        )
-    )
-
-    with pytest.raises(ValueError, match="agent name at index 0 cannot contain leading or trailing whitespace"):
-        route_configured_registered_prompt_blocks(
-            {"retargeted_context": "<retargeted_context>body</retargeted_context>"},
-            agent_name="TestAgent",
-            prompt_config={"block_ids": ["retargeted_context"]},
-            prompt_block_overrides={"retargeted_context": {"agents": [" TestAgent"]}},
             registry=registry,
         )
 
@@ -584,16 +448,14 @@ def test_build_user_turn_input_with_runtime_context_persists_only_replay_safe_co
 
 
 def test_build_persisted_turn_input_excludes_default_conversation_scope_db_block():
-    tenant_rows = runtime_db_prompt_blocks(
-        [
-            {"name": "tenant_guidance", "type": "static", "body": "Stable tenant policy."},
-        ]
-    )
+    tenant_rows = runtime_db_prompt_blocks([prompt_block_row("tenant_guidance", body="Stable tenant policy.")])
     runtime_groups = route_prompt_blocks(
         [
             *tenant_rows,
-            {"name": "selected_account", "body": "Acme Corp", "scope": "turn"},
-            {"name": "current_notice", "body": "Only for this request", "scope": "turn", "tags": ["reminder"]},
+            prompt_block_row("selected_account", body="Acme Corp", scope="turn", message="user"),
+            prompt_block_row(
+                "current_notice", body="Only for this request", scope="turn", message="user", tags=["reminder"]
+            ),
         ]
     )
     request_context = RuntimeContext()
@@ -764,26 +626,15 @@ async def test_sub_agent_prompt_block_build_has_bounded_timeout(monkeypatch):
     execution_context = ExecutionContext(call_id="sub_call", parent_call_id="parent", conversation_id="conv")
     request_context = RuntimeContext(
         db_prompt_block_rows=[
-            {
-                "id": "company-context",
-                "name": "company_context",
-                "description": "Company context.",
-                "message": "system",
-                "type": "dynamic",
-                "mode": "real_time",
-                "scope": "turn",
-                "tags": [],
-                "order": None,
-                "ttl": None,
-                "agents": ["MainAgent"],
-                "owner_agent_id": None,
-                "available": True,
-                "revision": 1,
-                "created_by": None,
-                "created_at": "2026-01-01T00:00:00",
-                "updated_at": "2026-01-01T00:00:00",
-                "body": None,
-            }
+            prompt_block_row(
+                "company_context",
+                type="dynamic",
+                description="Company context.",
+                mode="real_time",
+                scope="turn",
+                message="user",
+                agents=["MainAgent"],
+            )
         ]
     )
 
@@ -813,9 +664,9 @@ def test_configured_dynamic_block_names_raises_on_stale_selection():
 def test_route_prompt_blocks_orders_unconfigured_blocks_after_the_configured_composition():
     groups = route_prompt_blocks(
         [
-            {"name": "inline_request_block", "body": "inline", "order": 10, "message": "user"},
-            {"name": "configured_second", "body": "second", "message": "user"},
-            {"name": "configured_first", "body": "first", "message": "user"},
+            prompt_block_row("inline_request_block", body="inline", order=10, message="user"),
+            prompt_block_row("configured_second", body="second", message="user"),
+            prompt_block_row("configured_first", body="first", message="user"),
         ],
         ordered_block_ids=["configured_first", "configured_second"],
     )

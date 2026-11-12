@@ -23,6 +23,7 @@ from framework.context.tool_context import set_tenant_context
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.llm.model_registry import ReasoningConfig, get_model_spec, resolve_reasoning
 from framework.models.enums import ExecutionType
+from tests.fixtures.prompt_blocks import prompt_block_row
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -89,18 +90,11 @@ async def test_prewarm_prefix_uses_only_the_selected_agents_owned_prompt(monkeyp
     from framework.prompts.db_blocks import filter_db_prompt_blocks_for_agent
 
     host = _PrefixHost()
-    owned = {
-        "name": "role",
-        "type": "static",
-        "enabled": True,
-        "agents": [],
-        "owner_agent_id": host._db_agent_id,
-        "body": "Selected agent role.",
-    }
+    owned = prompt_block_row("role", owner_agent_id=host._db_agent_id, body="Selected agent role.")
     rows = [
         owned,
-        {**owned, "owner_agent_id": "sibling-id", "body": "Sibling role."},
-        {**owned, "owner_agent_id": None, "body": "Shared role."},
+        owned.model_copy(update={"owner_agent_id": "sibling-id", "body": "Sibling role."}),
+        owned.model_copy(update={"owner_agent_id": None, "body": "Shared role."}),
     ]
 
     async def load_rows(agent_name, **kwargs):
@@ -376,14 +370,7 @@ async def test_prewarm_uses_prompt_overrides_owned_by_the_target_agent(
             "include_unavailable": True,
             "include_all_dynamic_overrides": False,
         }
-        return [
-            {
-                "name": "communication",
-                "type": "static",
-                "body": "Target agent rules.",
-                "owner_agent_id": agent._db_agent_id,
-            },
-        ]
+        return [prompt_block_row("communication", body="Target agent rules.", owner_agent_id=agent._db_agent_id)]
 
     monkeypatch.setattr(execution, "load_db_prompt_blocks", _load_db_prompt_blocks)
 
@@ -391,7 +378,7 @@ async def test_prewarm_uses_prompt_overrides_owned_by_the_target_agent(
     await _drain_background_warm()
 
     assert result == {"status": "scheduled", "model": "openai/gpt-5.4"}
-    assert agent.last_request_context.prompt_block_overrides["communication"]["content"] == "Target agent rules."
+    assert agent.last_request_context.prompt_block_overrides["communication"].body == "Target agent rules."
 
 
 @pytest.mark.asyncio

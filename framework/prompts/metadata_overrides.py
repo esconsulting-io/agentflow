@@ -1,106 +1,59 @@
-"""Shared helpers for DB-backed prompt block metadata overrides."""
+"""Shared helpers for DB-backed prompt block metadata overrides.
+
+An override is the tenant's ``PromptBlockDefinition`` row for a code-registered block; its fields replace the
+registration's metadata for the agents it applies to.
+"""
 
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from framework.prompts.agent_targets import prompt_block_targets_runtime_agent, validate_prompt_block_agents
-from framework.prompts.errors import PromptBlockContractError
+from framework.prompts.agent_targets import prompt_block_targets_runtime_agent
+
+if TYPE_CHECKING:
+    from framework.database.base import PromptBlockDefinition
 
 # Sort position for blocks without an explicit ``order``: after every explicit
 # order (framework blocks use 10–99, artifacts 500), ties broken by name.
 UNORDERED_PROMPT_BLOCK_ORDER = 10_000
 
-PROMPT_BLOCK_METADATA_OVERRIDE_FIELDS = (
-    "description",
-    "message",
-    "mode",
-    "scope",
-    "tags",
-    "order",
-    "ttl",
-    "agents",
-    "available",
-    "content",
-)
-
-
-def validate_prompt_block_overrides(
-    overrides: Mapping[str, Mapping[str, Any]] | None,
-    *,
-    field_name: str = "prompt_block_overrides",
-) -> Mapping[str, Mapping[str, Any]]:
-    """Validate the outer prompt-block override map shape."""
-    if overrides is None:
-        return {}
-    if not isinstance(overrides, Mapping):
-        raise PromptBlockContractError(f"{field_name} must be an object")
-    for block_name, override in overrides.items():
-        if not isinstance(block_name, str) or not block_name:
-            raise PromptBlockContractError(f"{field_name} keys must be non-empty strings")
-        if block_name != block_name.strip():
-            raise PromptBlockContractError(f"{field_name} keys cannot contain leading or trailing whitespace")
-        if not isinstance(override, Mapping):
-            raise PromptBlockContractError(f"{field_name}[{block_name!r}] must be an object")
-    return overrides
-
-
-def _validate_override_agent_targets(override: Mapping[str, Any] | None) -> list[str] | None:
-    if override is None:
-        return None
-    if not isinstance(override, Mapping):
-        raise PromptBlockContractError("prompt block override must be an object")
-    if "agents" not in override:
-        return None
-    return validate_prompt_block_agents(override["agents"], allow_empty=True)
-
 
 def effective_prompt_block_override(
     agent_name: str | None,
-    override: Mapping[str, Any] | None,
-) -> Mapping[str, Any] | None:
+    override: PromptBlockDefinition | None,
+) -> PromptBlockDefinition | None:
     """Return the override only when it applies to ``agent_name``.
 
     A DB override can retarget a code-managed dynamic block to a different agent.
     For all other agents the override must behave as absent, not as an unavailable or
     non-matching registration.
     """
-    if override is None:
-        return None
-    agents = _validate_override_agent_targets(override)
-    if agent_name is None:
+    if override is None or agent_name is None:
         return override
-    if agents and agent_name not in agents:
+    if override.agents and agent_name not in override.agents:
         return None
     return override
 
 
-def prompt_block_available(override: Mapping[str, Any] | None) -> bool:
+def prompt_block_available(override: PromptBlockDefinition | None) -> bool:
     """Return whether a code-registered block stays on: only an applicable DB row can turn it off."""
-    if override is not None and not isinstance(override, Mapping):
-        raise PromptBlockContractError("prompt block override must be an object")
-    if isinstance(override, Mapping) and "available" in override:
-        if not isinstance(override["available"], bool):
-            raise PromptBlockContractError("prompt block override available must be a boolean")
-        return override["available"]
-    return True
+    return override is None or override.available
 
 
 def prompt_block_targets_agent(
     reg: Any,
     agent_name: str | None,
-    override: Mapping[str, Any] | None,
+    override: PromptBlockDefinition | None,
     *,
     role: Any = None,
 ) -> bool:
     """Return whether a registration applies to ``agent_name`` after overrides."""
-    override_agents = _validate_override_agent_targets(override)
     if agent_name is None:
         return True
-    if override_agents is not None:
-        if override_agents:
-            return agent_name in override_agents
+    if override is not None:
+        if override.agents:
+            return agent_name in override.agents
         if getattr(reg, "roles", []):
             return prompt_block_targets_runtime_agent(reg, agent_name=agent_name, role=role)
         return True
@@ -112,10 +65,10 @@ def prompt_block_registrations_with_overrides(
     agent_name: str | None,
     role: Any = None,
     registrations: Iterable[Any],
-    overrides: Mapping[str, Mapping[str, Any]],
-) -> list[tuple[Any, Mapping[str, Any] | None]]:
+    overrides: Mapping[str, PromptBlockDefinition],
+) -> list[tuple[Any, PromptBlockDefinition | None]]:
     """Pair available, targeted registrations with their applicable metadata override."""
-    resolved: list[tuple[Any, Mapping[str, Any] | None]] = []
+    resolved: list[tuple[Any, PromptBlockDefinition | None]] = []
     for reg in registrations:
         override = effective_prompt_block_override(agent_name, overrides.get(reg.name))
         if prompt_block_available(override) and prompt_block_targets_agent(
@@ -128,24 +81,16 @@ def prompt_block_registrations_with_overrides(
     return resolved
 
 
-def prompt_block_order(reg: Any, override: Mapping[str, Any] | None) -> int:
+def prompt_block_order(reg: Any, override: PromptBlockDefinition | None) -> int:
     """Return the effective prompt block sort order."""
-    if override is not None and not isinstance(override, Mapping):
-        raise PromptBlockContractError("prompt block override must be an object")
-    if isinstance(override, Mapping) and "order" in override and override["order"] is not None:
-        if isinstance(override["order"], bool) or not isinstance(override["order"], int):
-            raise PromptBlockContractError("prompt block override order must be an integer")
-        return override["order"]
+    if override is not None and override.order is not None:
+        return override.order
     order = getattr(reg, "order", None)
     return order if isinstance(order, int) and not isinstance(order, bool) else UNORDERED_PROMPT_BLOCK_ORDER
 
 
-def prompt_block_ttl(reg: Any, override: Mapping[str, Any] | None) -> int | None:
+def prompt_block_ttl(reg: Any, override: PromptBlockDefinition | None) -> int | None:
     """Return the effective prompt block cache TTL."""
-    if override is not None and not isinstance(override, Mapping):
-        raise PromptBlockContractError("prompt block override must be an object")
-    if isinstance(override, Mapping) and "ttl" in override and override["ttl"] is not None:
-        if isinstance(override["ttl"], bool) or not isinstance(override["ttl"], int):
-            raise PromptBlockContractError("prompt block override ttl must be an integer")
-        return override["ttl"]
+    if override is not None and override.ttl is not None:
+        return override.ttl
     return getattr(reg, "ttl", None)

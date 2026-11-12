@@ -39,9 +39,9 @@ async def test_runtime_prompt_reads_omit_history_preserving_current_body(
         first = await db_blocks.load_db_prompt_blocks(include_unavailable=True)
         second = await db_blocks.load_db_prompt_blocks(include_unavailable=True)
         assert first == second
-        runtime_row = next(row for row in first if row["name"] == name)
-        assert runtime_row["body"] == runtime_row["content"] == body
-        assert "previous" not in runtime_row
+        runtime_row = next(row for row in first if row.name == name)
+        assert runtime_row.body == body
+        assert runtime_row.previous is None
         # Every runtime load reads the committed rows; nothing is served from a cross-request cache.
         assert len(statements) == 2
         assert all("prompt_blocks.previous" not in statement.split("FROM")[0] for statement in statements)

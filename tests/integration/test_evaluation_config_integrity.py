@@ -66,7 +66,7 @@ async def test_descendant_resource_edits_stop_continuation_without_operational_c
             session.add_all([root, child, skill, tool, artifact, kb])
             await session.flush()
             support = SkillFile(skill_id=skill_id, path="references/check.md", content="Original")
-            prompt = PromptBlock(name=uuid4().hex, owner_agent_id=child_id, body="Original")
+            prompt = PromptBlock(name=f"block_{uuid4().hex}", owner_agent_id=child_id, body="Original")
             relation = AgentSubagents(parent_id=root_id, child_id=child_id)
             session.add_all(
                 [

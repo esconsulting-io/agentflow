@@ -45,7 +45,6 @@ from framework.prompts.catalog import (
     prompt_block_snapshots,
 )
 from framework.prompts.catalog_projection import load_agent_prompt_block_catalog
-from framework.prompts.db_blocks import prompt_block_data_to_dict
 from framework.prompts.errors import PromptBlockContractError
 from framework.services.agent_resource_tool_requirements import (
     InvalidToolAssignmentsError,
@@ -660,7 +659,7 @@ class SubAgentService:
                 name,
                 owner_agent_id=agent_id,
                 role=ExecutionType.SUB_AGENT.value,
-                rows=[prompt_block_data_to_dict(row) for row in await db.list_prompt_blocks()],
+                rows=await db.list_prompt_blocks(),
             )
             block_ids = default_prompt_block_ids(prompt_catalog, agent_name=name)
             prompt_snapshot = prompt_block_snapshots(prompt_catalog, block_ids)

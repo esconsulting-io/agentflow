@@ -27,6 +27,7 @@ from framework.agents._prompt_mixin import PromptMixin
 from framework.models.enums import ExecutionType
 from framework.prompts.errors import PromptBlockContractError
 from framework.utils.local_ttl_cache import TtlLruCache
+from tests.fixtures.prompt_blocks import prompt_block_row
 
 pytestmark = pytest.mark.unit
 
@@ -87,10 +88,8 @@ def _reset_stub_builder() -> Iterator[None]:
         prompt_block_overrides: dict[str, Any] | None = None,
     ) -> list[str]:
         blocks = ["a", "b", "communication", "fresh-config", "role"]
-        if (
-            isinstance(prompt_block_overrides, dict)
-            and prompt_block_overrides.get("role", {}).get("available") is False
-        ):
+        role_override = (prompt_block_overrides or {}).get("role")
+        if role_override is not None and not role_override.available:
             return [block for block in blocks if block != "role"]
         return blocks
 
@@ -212,11 +211,11 @@ def test_static_content_override_is_part_of_cache_key():
 
     first = host._build_configured_system_prompt(
         cfg,
-        prompt_block_overrides={"communication": {"type": "static", "content": "Tenant communication A"}},
+        prompt_block_overrides={"communication": prompt_block_row("communication", body="Tenant communication A")},
     )
     second = host._build_configured_system_prompt(
         cfg,
-        prompt_block_overrides={"communication": {"type": "static", "content": "Tenant communication B"}},
+        prompt_block_overrides={"communication": prompt_block_row("communication", body="Tenant communication B")},
     )
 
     assert first != second
@@ -232,7 +231,7 @@ def test_configured_system_prompt_rejects_disabled_static_override():
     with pytest.raises(PromptBlockContractError):
         host._build_configured_system_prompt(
             _config(["soul", "role", "constitution"]),
-            prompt_block_overrides={"role": {"type": "static", "available": False, "content": "Tenant role"}},
+            prompt_block_overrides={"role": prompt_block_row("role", body="Tenant role", available=False)},
         )
     assert _StubBuilder.instances == []
     assert len(host._configured_prompt_cache) == 0
@@ -246,7 +245,7 @@ def test_default_system_prompt_uses_static_content_override():
         lambda _agent_name, **_kwargs: ["soul", "communication", "constitution"],
     ):
         rendered = host._build_default_system_prompt_with_overrides(
-            {"communication": {"type": "static", "content": "Tenant communication override."}}
+            {"communication": prompt_block_row("communication", body="Tenant communication override.")}
         )
 
     (builder,) = _StubBuilder.instances
@@ -264,7 +263,7 @@ def test_default_system_prompt_filters_disabled_static_override():
         lambda _agent_name, **_kwargs: ["soul", "constitution"],
     ):
         rendered = host._build_default_system_prompt_with_overrides(
-            {"role": {"type": "static", "available": False, "content": "Tenant role override."}}
+            {"role": prompt_block_row("role", body="Tenant role override.", available=False)}
         )
 
     (builder,) = _StubBuilder.instances

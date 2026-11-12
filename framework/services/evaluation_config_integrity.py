@@ -10,6 +10,7 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.database.base import PromptBlockDefinition
 from framework.database.connection import get_async_session
 from framework.llm.model_registry import ReasoningConfig, configured_llm_reasoning
 from framework.models.enums import ExecutionType
@@ -163,7 +164,24 @@ async def _capture_configuration(
     encoded = json.dumps(definition, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     agent = next(row for row in definition["agents"] if row["id"] == agent_id)
     prompt_rows = [
-        {**row, "type": row["block_type"], "order": row["order_index"]} for row in definition["prompt_blocks"] or []
+        PromptBlockDefinition(
+            name=row["name"],
+            description=row["description"],
+            message=row["message"],
+            type=row["block_type"],
+            mode=row["mode"],
+            scope=row["scope"],
+            tags=row["tags"],
+            order=row["order_index"],
+            ttl=row["ttl"],
+            agents=row["agents"],
+            owner_agent_id=row["owner_agent_id"],
+            owner_scope=row["owner_scope"],
+            body=row["body"],
+            available=row["available"],
+            revision=row["revision"],
+        )
+        for row in definition["prompt_blocks"] or []
     ]
     catalog = build_agent_prompt_block_catalog(
         agent_name=agent["name"],

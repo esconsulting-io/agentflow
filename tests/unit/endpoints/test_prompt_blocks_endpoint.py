@@ -30,6 +30,7 @@ from app.endpoints.prompt_blocks import (
 from framework.database.base import PromptBlockData
 from framework.prompts.block_registry import prompt_block, prompt_block_registry, static_block
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+from tests.fixtures.prompt_blocks import prompt_block_row
 
 pytestmark = pytest.mark.unit
 
@@ -66,8 +67,9 @@ class _FakePromptBlockDB:
             return rows
         return [row for row in rows if not row.agents or agent_name in row.agents]
 
-    async def get_prompt_block(self, name: str) -> PromptBlockData | None:
-        return self.rows.get(name)
+    async def get_prompt_block(self, name: str, *, owner_agent_id: str | None = None) -> PromptBlockData | None:
+        row = self.rows.get(name)
+        return row if row is not None and row.owner_agent_id == owner_agent_id else None
 
     async def get_agent_by_name(self, name: str) -> SimpleNamespace | None:
         if name in self.missing_agent_names:
@@ -108,8 +110,8 @@ class _FakePromptBlockDB:
         data = row.model_dump()
         data.update(updates)
         data["revision"] = row.revision + 1
-        if "block_type" in updates:
-            data["type"] = updates["block_type"]
+        if "block_type" in data:
+            data["type"] = data.pop("block_type")
         self.rows[name] = PromptBlockData(**data)
         return self.rows[name]
 
@@ -133,13 +135,12 @@ def _make_prompt_block(
     available: bool = True,
     created_by_user_id: str | None = "user-1",
 ) -> PromptBlockData:
-    now = datetime(2026, 5, 1)
-    return PromptBlockData(
+    return prompt_block_row(
+        name,
+        type=type,
         id=f"id-{name}",
-        name=name,
         description=description,
         message=message,
-        type=type,
         mode=mode,
         scope=scope,
         tags=tags or [],
@@ -149,8 +150,8 @@ def _make_prompt_block(
         body=body,
         available=available,
         created_by_user_id=created_by_user_id,
-        created_at=now,
-        updated_at=now,
+        created_at=datetime(2026, 5, 1),
+        updated_at=datetime(2026, 5, 1),
     )
 
 
@@ -275,6 +276,20 @@ async def test_create_code_managed_static_prompt_block_creates_tenant_override(f
     assert result.name == "tenant_role"
     assert result.body == "Tenant-specific role."
     assert fake_db.rows["tenant_role"].body == "Tenant-specific role."
+
+
+@pytest.mark.asyncio
+async def test_agent_owned_override_of_code_block_reports_its_owner(fake_db):
+    static_block("tenant_role", "Code default role.", description="Role")
+    fake_db.rows["tenant_role"] = prompt_block_row(
+        "tenant_role", owner_agent_id="agent-1", body="Agent role.", description="Agent role"
+    )
+
+    detail = await get_prompt_block("tenant_role", current_user=_user(), owner_agent_id="agent-1")
+
+    assert detail.source == "system"
+    assert detail.owner_agent_id == "agent-1"
+    assert detail.body == "Agent role."
 
 
 @pytest.mark.asyncio

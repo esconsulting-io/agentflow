@@ -18,6 +18,7 @@ from framework.database.base import (
     DatabaseConfig,
     ExecutionMetricData,
     PromptBlockData,
+    PromptBlockDefinition,
 )
 from framework.database.connection import (
     close_database,
@@ -43,6 +44,7 @@ __all__ = [
     "ExecutionMetricData",
     "AttachmentData",
     "PromptBlockData",
+    "PromptBlockDefinition",
     # Connection management
     "get_database",
     "close_database",

@@ -47,6 +47,7 @@ from framework.memory.recall import ArchivalRecall
 from framework.models.enums import NON_INTERACTIVE_ORIGIN_TYPE_FILTER
 from framework.models.memory_policy import MemoryPolicy, resolve_memory_policy
 from framework.services.settings_service import DEFAULT_SETTINGS, SettingsService
+from tests.fixtures.prompt_blocks import prompt_block_row
 
 pytestmark = [pytest.mark.unit, pytest.mark.smoke]
 
@@ -401,34 +402,10 @@ class TestRemovedFieldsRejected:
     async def test_prompt_block_source_timeout_preserves_preloaded_db_rows(self, monkeypatch):
         """A dynamic block timeout must not drop already-loaded DB static blocks."""
         db_rows = [
-            {
-                "name": "dynamic_override",
-                "type": "dynamic",
-                "agents": ["OtherAgent"],
-                "owner_agent_id": None,
-                "enabled": False,
-            },
-            {
-                "name": "static_other",
-                "type": "static",
-                "agents": ["OtherAgent"],
-                "owner_agent_id": None,
-                "enabled": True,
-            },
-            {
-                "name": "static_agent",
-                "type": "static",
-                "agents": ["Agent"],
-                "owner_agent_id": None,
-                "enabled": True,
-            },
-            {
-                "name": "disabled_static_agent",
-                "type": "static",
-                "agents": ["Agent"],
-                "owner_agent_id": None,
-                "enabled": False,
-            },
+            prompt_block_row("dynamic_override", type="dynamic", agents=["OtherAgent"], available=False),
+            prompt_block_row("static_other", agents=["OtherAgent"]),
+            prompt_block_row("static_agent", agents=["Agent"]),
+            prompt_block_row("disabled_static_agent", agents=["Agent"], available=False),
         ]
         agent = SimpleNamespace(name="Agent", _db_agent_id="agent-db-id")
 

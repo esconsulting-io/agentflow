@@ -11,7 +11,7 @@ block's explicit ``order=`` value (or registration order when unspecified).
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from framework.prompts.block_registry import prompt_block_registry
 from framework.prompts.metadata_overrides import (
@@ -22,6 +22,9 @@ from framework.prompts.metadata_overrides import (
     prompt_block_registrations_with_overrides,
     prompt_block_targets_agent,
 )
+
+if TYPE_CHECKING:
+    from framework.database.base import PromptBlockDefinition
 
 
 def get_agent_blocks(agent_name: str, *, role: Any = None) -> list[str]:
@@ -53,7 +56,7 @@ def get_agent_blocks_with_overrides(
     agent_name: str,
     *,
     role: Any = None,
-    prompt_block_overrides: Mapping[str, Mapping[str, Any]] | None = None,
+    prompt_block_overrides: Mapping[str, PromptBlockDefinition] | None = None,
 ) -> list[str]:
     """Return effective static block defaults after tenant metadata overrides."""
     if not prompt_block_overrides:
@@ -77,7 +80,7 @@ def get_agent_static_content_overrides(
     agent_name: str,
     *,
     role: Any = None,
-    prompt_block_overrides: Mapping[str, Mapping[str, Any]] | None = None,
+    prompt_block_overrides: Mapping[str, PromptBlockDefinition] | None = None,
 ) -> dict[str, str]:
     """Return effective static content overrides that apply to ``agent_name``."""
     content_overrides: dict[str, str] = {}
@@ -85,26 +88,22 @@ def get_agent_static_content_overrides(
         return content_overrides
 
     for block_id, override in prompt_block_overrides.items():
-        if not isinstance(override, Mapping) or override.get("type") != "static":
+        if override.type != "static" or override.body is None:
             continue
         reg = prompt_block_registry.get_block(block_id)
         if reg is None:
-            content = override.get("content")
-            if isinstance(content, str):
-                content_overrides[block_id] = content
+            content_overrides[block_id] = override.body
             continue
         if reg.block_type != "static":
             continue
         effective_override = effective_prompt_block_override(agent_name, override)
         if (
-            not isinstance(effective_override, Mapping)
+            effective_override is None
             or not prompt_block_available(effective_override)
             or not prompt_block_targets_agent(reg, agent_name, effective_override, role=role)
         ):
             continue
-        content = effective_override.get("content")
-        if isinstance(content, str):
-            content_overrides[block_id] = content
+        content_overrides[block_id] = override.body
     return content_overrides
 
 

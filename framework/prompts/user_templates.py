@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from jinja2 import StrictUndefined, meta, nodes
 from jinja2.exceptions import TemplateError
@@ -14,6 +14,9 @@ from framework.context.tool_context import get_user_id
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.errors import PromptBlockContractError
+
+if TYPE_CHECKING:
+    from framework.database.base import PromptBlockDefinition
 
 logger = get_logger()
 
@@ -166,41 +169,47 @@ def prompt_template_values(*, agent_name: str, request_context: RuntimeContext) 
 
 
 def render_prompt_block_templates(
-    overrides: Mapping[str, Mapping[str, Any]],
+    overrides: Mapping[str, PromptBlockDefinition],
     *,
     agent_name: str,
     request_context: RuntimeContext,
-) -> dict[str, dict[str, Any]]:
+) -> dict[str, PromptBlockDefinition]:
+    """Return the overrides with each dynamic template body rendered for ``agent_name``."""
     values = prompt_template_values(agent_name=agent_name, request_context=request_context)
-    rendered: dict[str, dict[str, Any]] = {}
-    for block_id, override in overrides.items():
-        copied = dict(override)
-        if copied.get("type") == "dynamic" and isinstance(copied.get("content"), str):
-            copied["content"] = render_user_prompt_template(copied["content"], values)
-        rendered[block_id] = copied
-    return rendered
+    return {
+        block_id: (
+            override.model_copy(update={"body": render_user_prompt_template(override.body, values)})
+            if override.type == "dynamic" and override.body is not None
+            else override
+        )
+        for block_id, override in overrides.items()
+    }
 
 
 def render_runtime_prompt_block_bodies(
-    payloads: list[dict[str, Any]],
+    blocks: list[PromptBlockDefinition],
     *,
-    rendered_overrides: Mapping[str, Mapping[str, Any]],
+    rendered_overrides: Mapping[str, PromptBlockDefinition],
     agent_name: str,
     request_context: RuntimeContext,
-) -> None:
-    """Render DB runtime prompt block bodies in place, exactly once per consuming agent.
+) -> list[PromptBlockDefinition]:
+    """Return DB runtime prompt blocks with their bodies rendered exactly once for the consuming agent.
 
-    A block with an already-rendered dynamic override takes that content;
+    A block with an already-rendered dynamic override takes that body;
     every other dynamic body is treated as a raw authored template and
     rendered with this agent's values.
     """
     values = prompt_template_values(agent_name=agent_name, request_context=request_context)
-    for payload in payloads:
-        override = rendered_overrides.get(payload["name"])
-        if isinstance(override, Mapping) and isinstance(override.get("content"), str):
-            payload["body"] = override["content"]
-        elif payload.get("type") == "dynamic" and isinstance(payload.get("body"), str):
-            payload["body"] = render_user_prompt_template(payload["body"], values)
+    rendered: list[PromptBlockDefinition] = []
+    for block in blocks:
+        override = rendered_overrides.get(block.name)
+        if override is not None and override.body is not None:
+            rendered.append(block.model_copy(update={"body": override.body}))
+        elif block.type == "dynamic" and block.body is not None:
+            rendered.append(block.model_copy(update={"body": render_user_prompt_template(block.body, values)}))
+        else:
+            rendered.append(block)
+    return rendered
 
 
 __all__ = [

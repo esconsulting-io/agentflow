@@ -12,6 +12,7 @@ from framework.services.prompt_config_service import (
     PromptConfigService,
 )
 from tests.fixtures.principals import canonical_test_user_id
+from tests.fixtures.prompt_blocks import prompt_block_row
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -49,12 +50,12 @@ def _block(
     revision: int = 1,
 ) -> PromptBlockData:
     now = datetime(2026, 6, 29, 12, 0, tzinfo=timezone.utc)
-    return PromptBlockData(
+    return prompt_block_row(
+        name,
+        type=block_type,
         id=f"{owner_agent_id or 'shared'}:{name}",
-        name=name,
         description=f"{name} description",
         message="system",
-        type=block_type,
         mode="cached",
         scope="conversation",
         tags=["core"],
@@ -413,7 +414,7 @@ async def test_preview_applies_reset_without_writing(
     )
 
     assert config == {"block_ids": ["role"], "custom_instructions": None}
-    assert {(row["owner_agent_id"], row["body"]) for row in projected} == {
+    assert {(row.owner_agent_id, row.body) for row in projected} == {
         (None, "Shared role"),
         ("agent-a", "Shared role"),
     }
@@ -533,9 +534,9 @@ async def test_scoped_reset_preview_preserves_the_owned_visibility_ceiling(fake_
             block_ids=["role"],
             block_mutations=[{"action": "reset", "block_id": "role", "expected_revision": 3}],
         )
-        owned = next(row for row in projected if row["owner_agent_id"] == "agent-a")
-        assert owned["owner_scope"] == owner
-        assert owned["body"] == "Shared baseline"
+        owned = next(row for row in projected if row.owner_agent_id == "agent-a")
+        assert owned.owner_scope == owner
+        assert owned.body == "Shared baseline"
     finally:
         current_auth_principal.reset(token)
 
@@ -565,6 +566,6 @@ async def test_scoped_draft_projection_excludes_sibling_shared_and_agent_rows(fa
             block_ids=["visible"],
             block_mutations=[],
         )
-        assert [(row["name"], row["body"]) for row in projected] == [("visible", "Tenant baseline")]
+        assert [(row.name, row.body) for row in projected] == [("visible", "Tenant baseline")]
     finally:
         current_auth_principal.reset(token)

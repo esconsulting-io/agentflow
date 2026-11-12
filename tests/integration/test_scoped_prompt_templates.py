@@ -50,13 +50,13 @@ async def test_shared_template_create_update_and_scoped_runtime_render(monkeypat
     async def rendered_bodies(agent_id):
         rows = await db_blocks.load_db_prompt_blocks(owner_agent_id=agent_id)
         payloads = db_blocks.runtime_db_prompt_blocks(rows, prompt_config={"block_ids": [name]})
-        render_runtime_prompt_block_bodies(
+        rendered = render_runtime_prompt_block_bodies(
             payloads,
             rendered_overrides={},
             agent_name=agent_id,
             request_context=RuntimeContext(agent_invocation_mode=AgentInvocationMode.DIRECT),
         )
-        return [payload["body"] for payload in payloads]
+        return [payload.body for payload in rendered]
 
     monkeypatch.setattr(endpoints, "get_database", get_database)
     monkeypatch.setattr(endpoints, "record_audit_event", AsyncMock())

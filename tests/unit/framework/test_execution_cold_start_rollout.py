@@ -23,6 +23,7 @@ from framework.services.runtime_resource_catalog import RuntimeResourceCatalog
 from framework.tools.tool_manager import ToolManager
 from tests.fixtures.nonpersistent_agent import nonpersistent_agent_admission
 from tests.fixtures.principals import authenticated_principal_fixture
+from tests.fixtures.prompt_blocks import prompt_block_row
 from tests.fixtures.root_turn import patch_root_turn_ownership
 from tests.fixtures.settings import user_settings_fixture
 
@@ -610,18 +611,11 @@ async def test_chat_endpoint_preserves_owned_prompt_without_admitted_root_checkp
         agent_invocation_mode=AgentInvocationMode.DIRECT,
         prompt_configs={"agent-db-id": {"block_ids": ["role"]}},
     )
-    owned_role = {
-        "name": "role",
-        "type": "static",
-        "enabled": True,
-        "agents": [],
-        "owner_agent_id": "agent-db-id",
-        "body": "Only this agent's role.",
-    }
+    owned_role = prompt_block_row("role", owner_agent_id="agent-db-id", body="Only this agent's role.")
     prompt_rows = [
         owned_role,
-        {**owned_role, "owner_agent_id": "sibling-id", "body": "Only the sibling's role."},
-        {**owned_role, "owner_agent_id": None, "body": "Shared role."},
+        owned_role.model_copy(update={"owner_agent_id": "sibling-id", "body": "Only the sibling's role."}),
+        owned_role.model_copy(update={"owner_agent_id": None, "body": "Shared role."}),
     ]
 
     async def _fake_init_authenticated_request(*, current_user, credentials, agent_id, timings_ms=None):  # noqa: ARG001

@@ -1,5 +1,4 @@
 from dataclasses import FrozenInstanceError
-from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -7,6 +6,7 @@ import pytest
 
 from framework.agents.agent import Agent
 from framework.budget.providers import tenant_budget_context
+from framework.database.base import PromptBlockDefinition
 from framework.execution.request_preparation import (
     _build_request_context,
     _fetch_user_profile,
@@ -21,6 +21,7 @@ from framework.extensions import (
 )
 from framework.extensions.request_profiles import request_user_profile_provider_registry
 from framework.services.settings_service import SettingsService
+from tests.fixtures.prompt_blocks import prompt_block_row
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -121,17 +122,10 @@ def test_runtime_context_helpers_centralize_private_prompt_state():
     context.replace_runtime_prompt_blocks(context.runtime_prompt_blocks)
 
     context.add_user_prompt_blocks(prefixes=["<prefix>a</prefix>"], reminders=["<reminder>b</reminder>"])
-    context.set_prompt_block_overrides({"company_context": {"enabled": False}})
-    context.set_db_prompt_block_rows(
-        [
-            {
-                "name": "crm_context",
-                "type": "dynamic",
-                "agents": ["RecordsAgent"],
-                "updated_at": datetime(2026, 6, 12, 12, 0, tzinfo=timezone.utc),
-            }
-        ]
-    )
+    company_override = prompt_block_row("company_context", type="dynamic", available=False)
+    crm_row = prompt_block_row("crm_context", type="dynamic", agents=["RecordsAgent"])
+    context.set_prompt_block_overrides({"company_context": company_override})
+    context.set_db_prompt_block_rows([crm_row])
     context.set_context_snapshots({"MainAgent": {"company_context": "<company>Acme</company>"}, "timeout": None})
     context.set_prepared_runtime_prompt_block_names(["company_context"])
     context.set_agent_response_preferences({"voice": "warm"})
@@ -154,15 +148,11 @@ def test_runtime_context_helpers_centralize_private_prompt_state():
     assert context.runtime_prompt_blocks == {"page": "<page>x</page>"}
     assert context.user_prompt_prefix_blocks == ["<prefix>a</prefix>"]
     assert context.user_prompt_reminder_blocks == ["<reminder>b</reminder>"]
-    assert context.prompt_block_overrides == {"company_context": {"enabled": False}}
-    assert copied.db_prompt_block_rows == [
-        {
-            "name": "crm_context",
-            "type": "dynamic",
-            "agents": ["RecordsAgent"],
-            "updated_at": "2026-06-12T12:00:00+00:00",
-        }
-    ]
+    definition_fields = set(PromptBlockDefinition.model_fields)
+    assert restored.prompt_block_overrides == {
+        "company_context": PromptBlockDefinition(**company_override.model_dump(include=definition_fields))
+    }
+    assert copied.db_prompt_block_rows == [PromptBlockDefinition(**crm_row.model_dump(include=definition_fields))]
     assert restored.db_prompt_block_rows == copied.db_prompt_block_rows
     assert context.context_snapshots["MainAgent"] == {"company_context": "<company>Acme</company>"}
     assert context.context_snapshots["timeout"] is None

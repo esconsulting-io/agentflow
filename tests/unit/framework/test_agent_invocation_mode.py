@@ -6,6 +6,7 @@ from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.prompts.errors import PromptBlockContractError
+from tests.fixtures.prompt_blocks import prompt_block_row
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -80,15 +81,10 @@ def test_delegated_child_does_not_render_parent_owned_prompt_override() -> None:
     parent_context = RuntimeContext(
         agent_invocation_mode=AgentInvocationMode.DIRECT,
         prompt_block_overrides={
-            "communication": {
-                "type": "static",
-                "content": "PARENT_OWNED_PROMPT_SENTINEL",
-                "owner_agent_id": "parent-agent-id",
-            },
-            "data_provenance": {
-                "type": "static",
-                "content": "SHARED_PROMPT_SENTINEL",
-            },
+            "communication": prompt_block_row(
+                "communication", body="PARENT_OWNED_PROMPT_SENTINEL", owner_agent_id="parent-agent-id"
+            ),
+            "data_provenance": prompt_block_row("data_provenance", body="SHARED_PROMPT_SENTINEL"),
         },
     )
 
@@ -102,15 +98,7 @@ def test_delegated_child_does_not_render_parent_owned_prompt_override() -> None:
 
 
 def test_delegated_child_rejects_parent_targeted_shared_prompt_override() -> None:
-    parent_targeted = {
-        "name": "parent_notes",
-        "type": "static",
-        "content": "PARENT_TARGETED_PROMPT_SENTINEL",
-        "body": "PARENT_TARGETED_PROMPT_SENTINEL",
-        "owner_agent_id": None,
-        "agents": ["ParentAgent"],
-        "enabled": True,
-    }
+    parent_targeted = prompt_block_row("parent_notes", body="PARENT_TARGETED_PROMPT_SENTINEL", agents=["ParentAgent"])
     parent_context = RuntimeContext(
         agent_invocation_mode=AgentInvocationMode.DIRECT,
         prompt_configs={"child-agent-id": {"block_ids": ["parent_notes"]}},

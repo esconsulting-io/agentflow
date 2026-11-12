@@ -2,19 +2,15 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from framework.execution.runtime_context import RuntimeContext
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.block_registry import (
     PromptBlockRegistry,
-    default_prompt_block_message,
     prompt_block_registry,
-    resolve_prompt_block_placement,
-    validate_prompt_block_placement,
-    validate_prompt_tags,
     wrap_prompt_block,
 )
 from framework.prompts.catalog import build_prompt_block_catalog, project_prompt_block_ids
@@ -23,9 +19,12 @@ from framework.prompts.metadata_overrides import (
     UNORDERED_PROMPT_BLOCK_ORDER,
     effective_prompt_block_override,
     prompt_block_available,
-    validate_prompt_block_overrides,
 )
 from framework.prompts.system_context import wrap_system_reminders, wrap_turn_context
+
+if TYPE_CHECKING:
+    from framework.database.base import PromptBlockDefinition
+    from framework.models.inline_prompt_block import InlinePromptBlock
 
 logger = get_logger()
 
@@ -106,21 +105,6 @@ def _resolve_prompt_block_order(name: str, raw_order: Any, configured_order: Map
     return resolved
 
 
-def _validate_runtime_block_scope(value: Any) -> str:
-    if value is None:
-        return "turn"
-    if value not in {"conversation", "turn"}:
-        raise PromptBlockContractError("prompt block scope must be 'conversation' or 'turn'")
-    return value
-
-
-def _validate_runtime_block_message(value: Any, *, scope: str) -> str:
-    if value is None:
-        return default_prompt_block_message(scope)
-    validate_prompt_block_placement(scope=scope, message=value)
-    return value
-
-
 def _validate_block_list(blocks: list[str] | None, field_name: str) -> list[str]:
     if blocks is None:
         return []
@@ -139,38 +123,24 @@ def _validate_block_list(blocks: list[str] | None, field_name: str) -> list[str]
 
 
 def route_prompt_blocks(
-    blocks: list[dict[str, Any]] | None,
+    blocks: Sequence[PromptBlockDefinition | InlinePromptBlock],
     *,
     ordered_block_ids: list[str] | None = None,
 ) -> RuntimePromptBlockGroups:
-    """Validate, wrap, and route prompt blocks into system/user buckets."""
+    """Wrap and route body-carrying prompt blocks into system/user buckets."""
     groups = RuntimePromptBlockGroups()
-    if blocks is None:
-        return groups
-    if not isinstance(blocks, list):
-        raise PromptBlockContractError("prompt blocks must be a list")
     configured_order = {name: index for index, name in enumerate(ordered_block_ids or [])}
-    for index, block in enumerate(blocks):
-        if not isinstance(block, dict):
-            raise PromptBlockContractError(f"prompt block at index {index} must be an object")
-        name = block.get("name")
-        body = block.get("body")
-        if not isinstance(name, str):
-            raise PromptBlockContractError(f"prompt block at index {index} name must be a string")
-        if not isinstance(body, str):
-            raise PromptBlockContractError(f"prompt block {name!r} body must be a string")
-        wrapped = wrap_prompt_block(name, body)
+    for block in blocks:
+        if block.body is None:
+            raise PromptBlockContractError(f"prompt block {block.name!r} has no body text")
+        wrapped = wrap_prompt_block(block.name, block.body)
         if not wrapped:
-            raise PromptBlockContractError(f"prompt block {name!r} body cannot be blank")
-
-        scope = _validate_runtime_block_scope(block.get("scope"))
-        message = _validate_runtime_block_message(block.get("message"), scope=scope)
-        tags = validate_prompt_tags(block.get("tags"))
-        resolved_order = _resolve_prompt_block_order(name, block.get("order"), configured_order)
-        entry = (resolved_order, name, wrapped)
-        if message == "system":
+            raise PromptBlockContractError(f"prompt block {block.name!r} body cannot be blank")
+        resolved_order = _resolve_prompt_block_order(block.name, block.order, configured_order)
+        entry = (resolved_order, block.name, wrapped)
+        if block.message == "system":
             groups.system_blocks.append(entry)
-        elif "reminder" in tags:
+        elif "reminder" in block.tags:
             groups.user_reminder_blocks.append(entry)
         else:
             groups.user_prefix_blocks.append(entry)
@@ -181,7 +151,7 @@ def route_registered_prompt_blocks(
     blocks: Mapping[str, str] | None,
     *,
     agent_name: str,
-    prompt_block_overrides: Mapping[str, Mapping[str, Any]] | None = None,
+    prompt_block_overrides: Mapping[str, PromptBlockDefinition] | None = None,
     registry: PromptBlockRegistry = prompt_block_registry,
     ordered_block_ids: list[str] | None = None,
 ) -> RuntimePromptBlockGroups:
@@ -189,7 +159,7 @@ def route_registered_prompt_blocks(
     groups = RuntimePromptBlockGroups()
     if not blocks:
         return groups
-    overrides = validate_prompt_block_overrides(prompt_block_overrides)
+    overrides = prompt_block_overrides or {}
     configured_order = {name: index for index, name in enumerate(ordered_block_ids or [])}
     for name, content in blocks.items():
         if not isinstance(content, str):
@@ -205,30 +175,22 @@ def route_registered_prompt_blocks(
         if not prompt_block_available(override):
             continue
 
-        tags = override.get("tags") if override else None
-        if reg is not None:
-            placement = resolve_prompt_block_placement(
-                block_name=name,
-                updates=override,
-                default_message=reg.message,
-                default_mode=reg.mode,
-                default_scope=reg.scope,
-            )
-            resolved_tags = validate_prompt_tags(tags) if tags is not None else reg.tags
-            order = override.get("order") if override and "order" in override else reg.order
+        if override is not None:
+            message = override.message
+            resolved_tags = override.tags
+            order = override.order
+        elif reg is not None:
+            message = reg.message
+            resolved_tags = reg.tags
+            order = reg.order
         else:
-            placement = resolve_prompt_block_placement(
-                block_name=name,
-                updates=override,
-                default_message="system",
-                default_scope="conversation",
-            )
-            resolved_tags = validate_prompt_tags(tags)
-            order = override.get("order") if override else None
+            message = "system"
+            resolved_tags = []
+            order = None
 
         resolved_order = _resolve_prompt_block_order(name, order, configured_order)
         entry = (resolved_order, name, content)
-        if placement.message == "user":
+        if message == "user":
             if "reminder" in resolved_tags:
                 groups.user_reminder_blocks.append(entry)
             else:
@@ -243,8 +205,8 @@ def resolve_configured_prompt_composition(
     prompt_config: Mapping[str, Any] | None,
     *,
     role: Any = None,
-    prompt_block_overrides: Mapping[str, Mapping[str, Any]] | None = None,
-    db_prompt_blocks: list[Mapping[str, Any]] | None = None,
+    prompt_block_overrides: Mapping[str, PromptBlockDefinition] | None = None,
+    db_prompt_blocks: list[PromptBlockDefinition] | None = None,
     registry: PromptBlockRegistry = prompt_block_registry,
 ) -> tuple[list[str] | None, list[str] | None]:
     """Resolve ``(effective_block_ids, dynamic_block_names)`` from saved config.
@@ -254,11 +216,10 @@ def resolve_configured_prompt_composition(
     """
     if not isinstance(prompt_config, Mapping) or "block_ids" not in prompt_config:
         return None, None
-    overrides = validate_prompt_block_overrides(prompt_block_overrides)
     catalog = build_prompt_block_catalog(
         agent_name=agent_name,
         role=role,
-        prompt_block_overrides=overrides,
+        prompt_block_overrides=prompt_block_overrides,
         db_prompt_blocks=db_prompt_blocks,
         registry=registry,
     )
@@ -275,8 +236,8 @@ def configured_dynamic_block_names(
     prompt_config: Mapping[str, Any] | None,
     *,
     role: Any = None,
-    prompt_block_overrides: Mapping[str, Mapping[str, Any]] | None = None,
-    db_prompt_blocks: list[Mapping[str, Any]] | None = None,
+    prompt_block_overrides: Mapping[str, PromptBlockDefinition] | None = None,
+    db_prompt_blocks: list[PromptBlockDefinition] | None = None,
     registry: PromptBlockRegistry = prompt_block_registry,
 ) -> list[str] | None:
     """Return dynamic block names selected by prompt config.
@@ -301,8 +262,8 @@ def route_configured_registered_prompt_blocks(
     agent_name: str,
     role: Any = None,
     prompt_config: Mapping[str, Any] | None = None,
-    prompt_block_overrides: Mapping[str, Mapping[str, Any]] | None = None,
-    db_prompt_blocks: list[Mapping[str, Any]] | None = None,
+    prompt_block_overrides: Mapping[str, PromptBlockDefinition] | None = None,
+    db_prompt_blocks: list[PromptBlockDefinition] | None = None,
     registry: PromptBlockRegistry = prompt_block_registry,
 ) -> RuntimePromptBlockGroups:
     """Filter and route rendered dynamic blocks using prompt config semantics."""

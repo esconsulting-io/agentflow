@@ -9,6 +9,7 @@ from framework.prompts import build_prompt, get_agent_blocks
 from framework.prompts.agent_blocks import get_agent_blocks_with_overrides
 from framework.prompts.block_registry import PromptBlockRegistration
 from framework.prompts.builder import PromptBuilder
+from tests.fixtures.prompt_blocks import prompt_block_row
 from tests.utils.tool_defaults import code_tools_for_agent
 
 pytestmark = [pytest.mark.mock_only, pytest.mark.smoke, pytest.mark.unit]
@@ -141,8 +142,8 @@ class TestAgentBlocks:
         blocks = get_agent_blocks_with_overrides(
             "TestAgent",
             prompt_block_overrides={
-                "base_role": {"type": "static", "available": False},
-                "retargeted_role": {"type": "static", "agents": ["TestAgent"], "available": True, "order": 10},
+                "base_role": prompt_block_row("base_role", available=False),
+                "retargeted_role": prompt_block_row("retargeted_role", agents=["TestAgent"], order=10),
             },
         )
 
