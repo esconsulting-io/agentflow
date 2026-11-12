@@ -704,6 +704,7 @@ async def run_sub_agent_directly(
     """Run a sub-agent directly with the given message (tenant-scoped with bearer token)."""
     _persisted_conversation_id: str | None = None
     current_user = await get_execution_principal(http_request, current_user)
+    request.log_legacy_reasoning("POST /agents/{agent_id}/sub-agents/{sub_agent_id}/run", current_user)
     lifecycle = _ExecutionLifecycle(tenant_name=current_user.tenant_name)
     try:
         require_user_or_scoped_machine_principal(

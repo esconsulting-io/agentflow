@@ -464,7 +464,7 @@ def _recommend_approach(patterns: list[dict], consecutive_discards: int) -> str:
             "Previous approach axis is not working. **Switch to a different lever type**:\n"
             "- **Tool-level changes**: Edit `description=` or `agent=` in `@tool()` decorators "
             "in `tools/**/*.py` to fix tool selection (see tool mapping below)\n"
-            "- **LLM configuration**: Adjust temperature, reasoning_effort, or model in agent decorators\n"
+            "- **LLM configuration**: Adjust temperature, llm_config reasoning, or model in agent decorators\n"
             "- **Simplification**: Remove unused prompt blocks to reduce token spend and noise\n"
             "- **Agent capability toggles**: Try enable_reflection=True\n"
             "- Do NOT repeat the same kind of prompt block edit that was already discarded"
@@ -524,7 +524,7 @@ def _recommend_approach(patterns: list[dict], consecutive_discards: int) -> str:
             "1. **Tool descriptions** — Tighten `description=` in `@tool()` to narrow when the tool "
             "should be used (add 'Only use when...' clauses)\n"
             "2. **tool_guidance prompt block** — Add guidance on when NOT to call tools\n"
-            "3. **reasoning_effort** — Increase to `medium` or `high` for better judgment\n"
+            "3. **llm_config reasoning** — Raise the effort to `medium` or `high` for better judgment\n"
             "4. **Temperature** — Lower temperature for less exploratory tool calling"
         ),
         "hallucination": (

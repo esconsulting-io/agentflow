@@ -36,7 +36,6 @@ from app.endpoints.shared import (
 from framework.agent_request_options import (
     AGENT_REQUEST_SELECTED_TOOLS_MAX_ITEMS,
     SELECTED_TOOLS_FIELD_DESCRIPTION,
-    AgentRequestOptions,
 )
 from framework.llm.model_registry import get_supported_model_ids, is_supported_model
 from framework.memory.auto_recall import (
@@ -1041,11 +1040,7 @@ class TestContextInputBounds:
             "read_file",
         ]
 
-        assert AgentRequestOptions().selected_tools is None
-        assert AgentRequestOptions(selected_tools=[]).selected_tools == []
-        assert AgentRequestOptions(selected_tools=["search_web"]).selected_tools == ["search_web"]
-
-    def test_selected_tools_rejects_duplicate_entries_at_both_request_boundaries(self):
+    def test_selected_tools_rejects_duplicate_entries(self):
         with pytest.raises(ValidationError, match="duplicate value 'search_web'"):
             BaseAgentRequest(
                 message="Test",
@@ -1054,15 +1049,10 @@ class TestContextInputBounds:
                 selected_tools=["search_web", "search_web"],
             )
 
-        with pytest.raises(ValidationError, match="duplicate value 'search_web'"):
-            AgentRequestOptions(selected_tools=["search_web", "search_web"])
-
     def test_selected_tools_schema_exposes_the_canonical_three_state_contract(self):
         chat_schema = BaseAgentRequest.model_json_schema()["properties"]["selected_tools"]
-        workflow_schema = AgentRequestOptions.model_json_schema(by_alias=True)["properties"]["selectedTools"]
 
         assert chat_schema["description"] == SELECTED_TOOLS_FIELD_DESCRIPTION
-        assert workflow_schema["description"] == SELECTED_TOOLS_FIELD_DESCRIPTION
 
     def test_id_lists_reject_values_that_would_need_repair(self):
         with pytest.raises(ValidationError, match="selected_tools"):

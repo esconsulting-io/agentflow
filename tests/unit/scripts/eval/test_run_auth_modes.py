@@ -254,7 +254,7 @@ def test_resolve_model_target_accepts_encoded_or_explicit_effort():
 
 
 @pytest.mark.asyncio
-async def test_replay_turn_sends_reasoning_effort_and_records_encoded_model():
+async def test_replay_turn_sends_reasoning_and_records_encoded_model():
     client = _FakeClient()
     ctx = run_module.AuthContext(mode="user", endpoint_prefix="/api/v1/agents", headers={})
 
@@ -278,7 +278,8 @@ async def test_replay_turn_sends_reasoning_effort_and_records_encoded_model():
 
     assert client.last_stream is not None
     assert client.last_stream["json"]["model"] == "openai/gpt-5.4"
-    assert client.last_stream["json"]["reasoning_effort"] == "high"
+    assert client.last_stream["json"]["reasoning"] == {"mode": "effort", "effort": "high"}
+    assert "reasoning_effort" not in client.last_stream["json"]
     assert result.model == "openai/gpt-5.4@high"
 
 

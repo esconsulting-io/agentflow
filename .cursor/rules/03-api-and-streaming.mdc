@@ -360,8 +360,8 @@ Every customer-facing route lives under **`/api/v1`**.
 - `app/endpoints/shared.py` uses `REQUEST_ID_LIST_MAX_ITEMS = 50` for `attachment_ids`, `knowledge_bases`, `skills`,
   `artifacts`, and other bounded resource lists.
 - `framework/agent_request_options.py` owns the shared `selected_tools` validator and its
-  `AGENT_REQUEST_SELECTED_TOOLS_MAX_ITEMS = 1000` cap. Both chat requests and workflow Agent Request options preserve
-  the same three states: omitted or `null` uses the full assigned catalog, `[]` disables tools for that run, and a
+  `AGENT_REQUEST_SELECTED_TOOLS_MAX_ITEMS = 1000` cap. Chat requests preserve
+  three states: omitted or `null` uses the full assigned catalog, `[]` disables tools for that run, and a
   non-empty list requests an assigned subset. Selecting `planning` also includes its assigned `update_plan` lifecycle
   companion; this is the only framework-added tool in an explicit selection.
 

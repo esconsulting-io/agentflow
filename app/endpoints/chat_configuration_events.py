@@ -73,8 +73,6 @@ def _applied_reasoning(request: BaseAgentRequest) -> ReasoningConfig:
     """
     if request.reasoning is not None:
         return request.reasoning
-    if request.reasoning_effort is not None:
-        return ReasoningConfig.from_legacy(request.reasoning_effort)
     return ReasoningConfig(mode="omitted")
 
 
@@ -123,11 +121,6 @@ def validate_applied_chat_configuration_changes(
     model_change = _model_change(request)
     if model_change is None:
         return
-    # The turn's own reasoning intent, whichever contract the client speaks.
-    # Requiring the legacy ``reasoning_effort`` here made this surface
-    # unreachable for a new-contract client: the runtime rejects sending
-    # ``reasoning_effort`` alongside ``reasoning``, so such a client could never
-    # satisfy both at once.
     applied_reasoning = _applied_reasoning(request)
     if request.model is None:
         raise _invalid_chat_configuration_change("A model configuration change requires the model this turn applies.")

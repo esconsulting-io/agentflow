@@ -12,7 +12,6 @@ from pydantic import ValidationError
 import pytest
 
 from app.endpoints.shared import BaseAgentRequest
-from framework.agent_request_options import AGENT_REQUEST_REASONING_EFFORT_VALUES
 from framework.agents._models import LLMCallOverrides
 import framework.agents.agent as agent_module
 from framework.agents.agent import Agent
@@ -20,7 +19,12 @@ from framework.agents.sub_agent import SubAgent
 from framework.context.tool_context import set_auth_principal
 from framework.execution.runtime_context import RuntimeContext
 from framework.llm import litellm_service
-from framework.llm.model_registry import get_model_spec, get_supported_model_ids
+from framework.llm.model_registry import (
+    REASONING_EFFORT_VALUES,
+    ReasoningConfig,
+    get_model_spec,
+    get_supported_model_ids,
+)
 from framework.mcp.runtime_tool import McpTool
 from framework.mcp.service import McpService
 from framework.models.enums import ExecutionType
@@ -766,7 +770,8 @@ class TestBaseAgentRequestModel:
 
         assert request.voice == "friendly"
         assert request.style == "step-by-step"
-        assert request.reasoning_effort == "low"
+        assert request.reasoning == ReasoningConfig(mode="effort", effort="low")
+        assert request.reasoning_effort is None
         assert request.verbosity == "low"
 
     def test_base_agent_request_accepts_every_registry_declared_effort(self):
@@ -781,7 +786,7 @@ class TestBaseAgentRequestModel:
             for effort in spec.reasoning.supported_efforts
         }
         assert "max" in declared
-        assert declared <= AGENT_REQUEST_REASONING_EFFORT_VALUES
+        assert declared <= REASONING_EFFORT_VALUES
 
         request = BaseAgentRequest(
             message="Test message",
@@ -789,7 +794,7 @@ class TestBaseAgentRequestModel:
             message_id="msg-123",
             reasoning_effort="max",
         )
-        assert request.reasoning_effort == "max"
+        assert request.reasoning == ReasoningConfig(mode="effort", effort="max")
 
     def test_base_agent_request_rejects_unknown_response_preference(self):
         for overrides in (

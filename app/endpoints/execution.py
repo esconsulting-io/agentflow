@@ -1717,7 +1717,6 @@ def _variant_runtime_kwargs(
     turn_model = base_kwargs.get("model", agent_default_model)
     if variant.reasoning is not None or (variant.model is not None and variant.model != turn_model):
         variant_kwargs.pop("reasoning", None)
-        variant_kwargs.pop("reasoning_effort", None)
     if variant.model is not None:
         variant_kwargs["model"] = variant.model
     if variant.temperature is not None:
@@ -2924,6 +2923,7 @@ async def chat_with_agent(
 ) -> Any:
     """Execute an agent with the given message (tenant-scoped, user or machine auth)."""
     current_user = await get_execution_principal(http_request, current_user)
+    request.log_legacy_reasoning("POST /agents/{agent_id}/chat", current_user)
     return await _chat_with_agent_impl(
         request=request,
         id=id,

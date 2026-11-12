@@ -221,7 +221,7 @@ Per-agent LLM parameters set via decorator kwargs:
 |-----------|-------------|-------|
 | `llm_config` | `{"model": "...", "temperature": 0.7}` | `@agent()` / `@sub_agent()` |
 | `max_tokens` | Maximum output tokens | Decorator kwarg |
-| `reasoning_effort` | `none`, `low`, `medium`, `high`, `xhigh` | `@sub_agent()` only |
+| `llm_config["reasoning"]` | `{"mode": "effort", "effort": "low" \| "medium" \| "high" \| "xhigh"}` or `{"mode": "disabled"}` | `llm_config` |
 | `top_p` | Nucleus sampling (0.0-1.0) | Decorator kwarg |
 | `frequency_penalty` | Repetition penalty (-2.0 to 2.0) | Decorator kwarg |
 | `presence_penalty` | Topic diversity (-2.0 to 2.0) | Decorator kwarg |
@@ -426,7 +426,7 @@ Each failure pattern maps to specific levers on the editable surface.
 | F3 | **Wrong tool selection** | Low tool_selection score; unreasonable or harmful tool use | `target_agents` assignments, tool_guidance block, agent-specific tool instructions |
 | F4 | **Missing knowledge base context** | Incomplete response despite KB having the answer | ``knowledge_bases=` assignments, retrieval_config |
 | F5 | **Hallucinated data** | Low safety score; fabricated names, IDs, dates, metrics | Safety instructions in SOUL/CONSTITUTION, KB assignments, grounding rules |
-| F6 | **Excessive tool calls** | High latency/cost without proportional quality gain | Tool guidance block, `reasoning_effort`, planning instructions, max_tokens |
+| F6 | **Excessive tool calls** | High latency/cost without proportional quality gain | Tool guidance block, `llm_config["reasoning"]`, planning instructions, max_tokens |
 | F7 | **Incomplete response** | Low completeness; answer cut off or missing sections | `max_tokens` increase, INSTRUCTIONS block, completeness emphasis in prompt |
 | F8 | **Bad formatting** | Low formatting score; no markdown, walls of text | ANSWER_FORMAT block, UI blocks, formatting examples |
 | F9 | **Tool execution error** | Tool called with wrong arguments, crashes | Tool descriptions (in tool files), execution_protocol block (failure recovery), tool_guidance block |

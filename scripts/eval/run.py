@@ -57,6 +57,7 @@ import httpx
 from app.schemas.goals import GoalStartRequest
 from app.schemas.internal_evals import EvalGoalTurnResponse
 from framework.evals.dispatcher import get_eval_environment_initial_state_value
+from framework.llm.model_registry import ReasoningConfig
 from scripts.eval.models import EvalDataset, EvalRunResult
 from scripts.eval.utils import (
     _artifact_delta_score,
@@ -1237,7 +1238,7 @@ async def _replay_turn(
     if model:
         body["model"] = model
     if reasoning_effort:
-        body["reasoning_effort"] = reasoning_effort
+        body["reasoning"] = ReasoningConfig.from_legacy(reasoning_effort).model_dump(mode="json", exclude_none=True)
     if temperature is not None:
         body["temperature"] = temperature
 

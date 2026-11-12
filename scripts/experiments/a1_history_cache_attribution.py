@@ -76,6 +76,7 @@ from litellm.llms.anthropic.chat.transformation import AnthropicConfig
 
 from framework.agents.history_rebuilder import stamp_user_message
 from framework.llm.litellm_service import LiteLLMService
+from framework.llm.model_registry import ReasoningConfig
 from framework.models.enums import ACTIVE_TURN_RUNTIME_CONTEXT_KEY, MessageRole
 
 MODEL = "anthropic/claude-haiku-4-5-20251001"
@@ -454,7 +455,7 @@ async def run_arm(
                 tools=TOOLS,
                 tool_choice=tool_choice,
                 max_tokens=MAX_TOKENS,
-                reasoning_effort="none",
+                reasoning=ReasoningConfig(mode="disabled"),
             )
             if not CAPTURE.bodies:
                 raise RuntimeError("transform_request tap captured no Anthropic body")
@@ -535,7 +536,7 @@ async def probe_cache_diagnosis(service: LiteLLMService, system_prompt: str) -> 
                 temperature=TEMPERATURE,
                 stream=False,
                 max_tokens=16,
-                reasoning_effort="none",
+                reasoning=ReasoningConfig(mode="disabled"),
             )
             raw = CAPTURE.raw_responses[-1] if CAPTURE.raw_responses else {}
             body = CAPTURE.bodies[-1] if CAPTURE.bodies else {}

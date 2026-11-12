@@ -2,7 +2,7 @@
 Centralized registry of model specifications including context lengths and reasoning capabilities.
 """
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field, fields
 from datetime import date
 from decimal import Decimal, InvalidOperation
@@ -546,6 +546,33 @@ def configured_llm_reasoning(llm_config: Mapping[str, Any]) -> ReasoningConfig |
     if legacy_effort is not None:
         return ReasoningConfig.from_legacy(legacy_effort)
     return None
+
+
+def reasoning_effort_as_reasoning(values: Mapping[str, Any]) -> dict[str, Any]:
+    """``values`` (an ``llm_config``, a patch of one, or runtime overrides) without ``reasoning_effort``.
+
+    A ``reasoning_effort`` value becomes the equivalent ``reasoning`` payload; a null one is dropped.
+    Values for both keys are rejected.
+    """
+    effort = values.get("reasoning_effort")
+    canonical = {key: value for key, value in values.items() if key != "reasoning_effort"}
+    if effort is None:
+        return canonical
+    if values.get("reasoning") is not None:
+        raise ValueError("reasoning and legacy reasoning_effort cannot both be supplied")
+    if not isinstance(effort, str):
+        raise ValueError("reasoning_effort must be a string")
+    canonical["reasoning"] = ReasoningConfig.from_legacy(effort).model_dump(mode="json", exclude_none=True)
+    return canonical
+
+
+def log_legacy_reasoning_effort(entry_point: str, *, principal_kind: str | None, fields: Sequence[str]) -> None:
+    """Record one request or stored-config write that carried the legacy ``reasoning_effort`` input."""
+    logger.warning(
+        f"Legacy reasoning_effort received at {entry_point}; converted to reasoning",
+        event="legacy_reasoning_effort",
+        data={"entry_point": entry_point, "principal_kind": principal_kind, "fields": sorted(fields)},
+    )
 
 
 def agent_turn_reasoning(llm_config: Mapping[str, Any], model: str) -> ReasoningConfig:
@@ -1996,24 +2023,22 @@ def apply_llm_config_update(
     *,
     defaults: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Apply a partial LLM-config update; null removes an optional setting."""
+    """Apply a partial LLM-config update; null removes an optional setting.
+
+    The result carries the reasoning choice as ``reasoning``, whichever key the patch or stored config used.
+    """
     patch = validate_llm_config_update(dict(update))
     merged = dict(current)
-    # MIGRATION BOUNDARY (finite, ends when no stored llm_config carries
-    # ``reasoning_effort``): a config persisted before the canonical
-    # ``reasoning`` field existed still holds the legacy key. A patch supplying
-    # ``reasoning`` is the client rewriting exactly that setting, so the legacy
-    # key it supersedes is dropped here rather than colliding with it in
-    # build_llm_config — which would make such a config permanently unpatchable.
-    # Every other path still rejects both keys together.
-    if patch.get("reasoning") is not None:
+    # A patch that chooses reasoning replaces the stored choice under either key.
+    if patch.get("reasoning") is not None or patch.get("reasoning_effort") is not None:
+        merged.pop("reasoning", None)
         merged.pop("reasoning_effort", None)
     for key, value in patch.items():
         if value is None:
             merged.pop(key, None)
         else:
             merged[key] = value
-    return build_llm_config(merged, defaults=defaults)
+    return build_llm_config(reasoning_effort_as_reasoning(merged), defaults=defaults)
 
 
 def _validate_optional_float_range(
@@ -2199,6 +2224,7 @@ class LLMGenerationConfig(BaseModel):
     temperature: float | None = None
     max_tokens: int | None = None
     reasoning: ReasoningConfig | None = None
+    # Legacy input: validation converts it to ``reasoning``, so a validated config never carries it.
     reasoning_effort: ReasoningEffortValue | None = None
     # OpenRouter-only: controls OpenRouter's ``reasoning.exclude`` response-visibility
     # flag. Supplying it for any other provider's model is rejected at dispatch.
@@ -2214,7 +2240,7 @@ class LLMGenerationConfig(BaseModel):
             return value
         if isinstance(value, dict) and "response_format" in value:
             raise ValueError("llm_config.response_format is owned by the operation and cannot be overridden")
-        return build_llm_config(value)
+        return reasoning_effort_as_reasoning(build_llm_config(value))
 
     @model_validator(mode="after")
     def validate_model_capabilities(self) -> Self:
@@ -2224,9 +2250,7 @@ class LLMGenerationConfig(BaseModel):
         spec = get_model_spec(self.model)
         if spec is None:
             raise ValueError(f"llm_config.model '{self.model}' has no ModelSpec")
-        if self.reasoning is not None and self.reasoning_effort is not None:
-            raise ValueError("llm_config.reasoning and legacy reasoning_effort cannot both be supplied")
-        reasoning_config = self.reasoning or ReasoningConfig.from_legacy(self.reasoning_effort)
+        reasoning_config = self.reasoning or ReasoningConfig()
         resolve_reasoning(reasoning_config, spec)
         if self.max_tokens is not None and spec.max_tokens is not None and self.max_tokens > spec.max_tokens:
             raise ValueError(f"llm_config.max_tokens exceeds {spec.max_tokens} for model '{self.model}'")

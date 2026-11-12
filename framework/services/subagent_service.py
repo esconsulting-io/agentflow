@@ -26,6 +26,7 @@ from framework.llm.model_registry import (
     apply_llm_config_update,
     build_llm_config,
     normalize_supported_model_id,
+    reasoning_effort_as_reasoning,
     require_tenant_owned_system_agent_llm_config_update,
     validate_json_schema_model_id,
 )
@@ -608,7 +609,7 @@ class SubAgentService:
             created_by_user_id=user_id,
             is_system_agent=False,
             sub_agent_count=0,
-            llm_config=build_llm_config(llm_config or {}),
+            llm_config=reasoning_effort_as_reasoning(build_llm_config(llm_config or {})),
             memory_policy=memory_policy if memory_policy is not None else MemoryPolicy(),
             retrieval_mode=retrieval_mode,
             additional_context=None,

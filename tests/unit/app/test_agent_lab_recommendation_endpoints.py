@@ -732,7 +732,8 @@ async def test_model_recommendation_override_preserves_inherited_format_when_ten
     )
 
     assert resolved.runtime_overrides["model"] == "openai/gpt-5.4-mini"
-    assert resolved.runtime_overrides["reasoning_effort"] == "high"
+    assert resolved.runtime_overrides["reasoning"] == {"mode": "effort", "effort": "high"}
+    assert "reasoning_effort" not in resolved.runtime_overrides
 
 
 @pytest.mark.asyncio

@@ -19,6 +19,7 @@ from framework.llm.model_registry import (
     background_reasoning_for_model,
     build_llm_config,
     get_model_spec,
+    reasoning_effort_as_reasoning,
     supported_reasoning_efforts_payload,
 )
 from framework.llm.response_formats import strict_json_schema
@@ -652,12 +653,10 @@ def validate_recommendation_configuration(config: AgentLabEffectiveConfig, snaps
     """Reject unrunnable analyst output before publishing it as a recommendation."""
     for block in config.prompt_blocks or []:
         InlinePromptBlock.model_validate(block)
-    baseline = dict(snapshot.current_agent_config.get("llm_config", {}))
-    changes = {key: value for key, value in config.runtime_overrides.items() if value is not None}
-    if "reasoning_effort" in changes:
-        baseline.pop("reasoning", None)
-    elif "reasoning" in changes:
-        baseline.pop("reasoning_effort", None)
+    baseline = reasoning_effort_as_reasoning(snapshot.current_agent_config.get("llm_config", {}))
+    changes = reasoning_effort_as_reasoning(
+        {key: value for key, value in config.runtime_overrides.items() if value is not None}
+    )
     model = changes.get("model", baseline.get("model"))
     spec = get_model_spec(model) if isinstance(model, str) else None
     if spec is not None:

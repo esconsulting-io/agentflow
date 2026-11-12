@@ -16,7 +16,7 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_
 from framework.database.base import AGENT_TEXT_PART_TYPE, is_user_visible_part
 from framework.database.connection import get_database
 from framework.evals.datasets import EvaluationQuestionInput
-from framework.llm.model_registry import ReasoningConfig, configured_llm_reasoning
+from framework.llm.model_registry import ReasoningConfig, configured_llm_reasoning, reasoning_effort_as_reasoning
 from framework.models.agent_lab_recommendations import AgentLabEffectiveConfig
 from framework.models.evaluation_configuration import EvaluationAgentConfiguration
 from framework.models.evaluation_lab import EvaluationLabRunLink, EvaluationLabSource
@@ -88,12 +88,9 @@ def _execution_config(source: EvaluationLabSource, response: Any) -> tuple[str, 
     effective = response.effective_config if response.effective_config is not None else AgentLabEffectiveConfig()
     changes = {
         **(response.runtime_overrides.model_dump(exclude_none=True) if response.runtime_overrides is not None else {}),
-        **effective.runtime_overrides,
+        **reasoning_effort_as_reasoning(effective.runtime_overrides),
     }
-    baseline = dict(source.runtime_overrides)
-    # This is the existing public reasoning_effort contract, resolved at its owner.
-    if changes.get("reasoning_effort") is not None:
-        baseline.pop("reasoning", None)
+    baseline = reasoning_effort_as_reasoning(source.runtime_overrides)
     runtime = AgentRuntimeOverrides.model_validate({**baseline, **changes})
     values = runtime.model_dump(mode="json", exclude_none=True)
     reasoning = configured_llm_reasoning(values)
@@ -102,7 +99,7 @@ def _execution_config(source: EvaluationLabSource, response: Any) -> tuple[str, 
     evals.EvaluationCandidateCreateRequest(model_id=runtime.model, reasoning=reasoning)
     overrides = {
         **source.request_overrides,
-        **runtime.model_dump(mode="json", exclude_none=True, exclude={"model", "reasoning", "reasoning_effort"}),
+        **runtime.model_dump(mode="json", exclude_none=True, exclude={"model", "reasoning"}),
     }
     for field in ("selected_tools", "skills", "artifacts", "prompt_blocks", "prompt_block_removals"):
         value = getattr(effective, field)

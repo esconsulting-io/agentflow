@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 from starlette.requests import Request
 
-from app.endpoints.execution import _build_chat_variant_run, chat_with_agent
+from app.endpoints.execution import BaseAgentRequest, _build_chat_variant_run, chat_with_agent
 from app.middleware.tracing_middleware import REQUEST_RECEIVED_AT_SCOPE_KEY
 from framework.models.executable import ExecutionContext
 
@@ -64,7 +64,7 @@ async def test_http_chat_route_forwards_the_middleware_receipt_stamp(monkeypatch
         return {"ok": True}
 
     monkeypatch.setattr("app.endpoints.execution._chat_with_agent_impl", capture_impl)
-    request = SimpleNamespace(message="hello", message_id="message_1")
+    request = BaseAgentRequest(message="hello", message_id="message_1")
     principal = SimpleNamespace(tenant_name="tenant", user_id="user")
     scope = {
         "type": "http",

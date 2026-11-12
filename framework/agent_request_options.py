@@ -3,27 +3,15 @@
 from __future__ import annotations
 
 import json
-from typing import Any, Literal
+from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
-
-from framework.knowledge.retrieval_mode import RetrievalMode
-from framework.llm.model_registry import (
-    REASONING_EFFORT_VALUES,
-    ReasoningConfig,
-    ReasoningEffortValue,
-    SupportedModelId,
-)
-from framework.llm.response_formats import ResponseFormat, validate_response_format
-from framework.models.memory_policy import MemoryPolicy
-from framework.personalization import validate_style, validate_verbosity, validate_voice
+from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 
 AGENT_REQUEST_ID_LIST_MAX_ITEMS = 50
 AGENT_REQUEST_SELECTED_TOOLS_MAX_ITEMS = 1000
 AGENT_REQUEST_TOOL_APPROVAL_POLICIES_MAX_BYTES = 20_000
 AGENT_REQUEST_FIELD_MAX_CHARS = 255
 AGENT_REQUEST_MESSAGE_MAX_CHARS = 32_000
-AGENT_REQUEST_REASONING_EFFORT_VALUES = REASONING_EFFORT_VALUES
 SELECTED_TOOLS_FIELD_DESCRIPTION = (
     "Run-scoped callable selection. Omit or set null to use the agent's full runtime catalog of registered tools and "
     "related sub-agents; pass an empty list to disable every callable for this run; "
@@ -178,130 +166,9 @@ def validate_tool_approval_policy_size(
     return value
 
 
-class AgentRequestOptions(BaseModel):
-    """Reusable Agent Request node option subset.
-
-    This is intentionally narrower than the chat endpoint's full request
-    model: it describes run controls that workflow-owned Agent Request nodes
-    can persist and later pass into the AgentFlow chat endpoint.
-    """
-
-    model_config = ConfigDict(protected_namespaces=(), extra="forbid", populate_by_name=True)
-
-    instructions: str | None = Field(default=None, max_length=AGENT_REQUEST_MESSAGE_MAX_CHARS)
-    title: str | None = Field(default=None, max_length=255)
-    selected_tools: list[str] | None = Field(
-        default=None,
-        alias="selectedTools",
-        description=SELECTED_TOOLS_FIELD_DESCRIPTION,
-    )
-    tool_approval_policies: ToolApprovalPoliciesRequest | None = Field(default=None, alias="toolApprovalPolicies")
-    knowledge_bases: list[str] | None = Field(default=None, alias="knowledgeBases")
-    skills: list[str] | None = None
-    artifacts: list[str] | None = None
-    model: SupportedModelId | None = None
-    response_format: ResponseFormat | None = Field(default=None, alias="responseFormat")
-    temperature: float | None = Field(default=None, ge=0, le=2)
-    max_tokens: int | None = Field(default=None, ge=1, alias="maxTokens")
-    top_p: float | None = Field(default=None, ge=0, le=1, alias="topP")
-    frequency_penalty: float | None = Field(default=None, ge=-2, le=2, alias="frequencyPenalty")
-    presence_penalty: float | None = Field(default=None, ge=-2, le=2, alias="presencePenalty")
-    max_turns: int | None = Field(default=None, ge=1, le=25, alias="maxTurns")
-    enable_reflection: StrictBool | None = Field(default=None, alias="enableReflection")
-    reasoning: ReasoningConfig | None = None
-    reasoning_effort: ReasoningEffortValue | None = Field(default=None, alias="reasoningEffort")
-    # OpenRouter-only: controls OpenRouter's ``reasoning.exclude`` response-visibility
-    # flag. Supplying it for any other provider's model is rejected at dispatch.
-    include_reasoning: StrictBool | None = Field(default=None, alias="includeReasoning")
-    memory_policy: MemoryPolicy | None = Field(default=None, alias="memoryPolicy")
-    retrieval_mode: RetrievalMode | None = Field(default=None, alias="retrievalMode")
-    voice: str | None = None
-    style: str | None = None
-    verbosity: str | None = None
-    verbose: StrictBool | None = None
-
-    @field_validator("instructions", "title")
-    @classmethod
-    def validate_optional_exact_text(cls, value: str | None, info) -> str | None:
-        return validate_exact_non_empty_string(value, info.field_name, required=False)
-
-    @field_validator("knowledge_bases", "skills", "artifacts")
-    @classmethod
-    def validate_optional_resource_lists(cls, value: list[str] | None, info):
-        return validate_optional_id_list(value, info.field_name)
-
-    @field_validator("selected_tools")
-    @classmethod
-    def validate_agent_request_selected_tools(cls, value: list[str] | None, info):
-        return validate_selected_tools(value, info.field_name)
-
-    @field_validator("temperature", "top_p", "frequency_penalty", "presence_penalty", mode="before")
-    @classmethod
-    def validate_agent_request_number_type(cls, value: Any, info) -> Any:
-        if value is None:
-            return None
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
-            raise ValueError(f"'{info.field_name}' must be a number")
-        return value
-
-    @field_validator("max_tokens", "max_turns", mode="before")
-    @classmethod
-    def validate_agent_request_int_type(cls, value: Any, info) -> Any:
-        if value is None:
-            return None
-        if isinstance(value, bool) or not isinstance(value, int):
-            raise ValueError(f"'{info.field_name}' must be an integer")
-        return value
-
-    @field_validator("tool_approval_policies")
-    @classmethod
-    def validate_agent_request_tool_approval_policy_size(cls, value: ToolApprovalPoliciesRequest | None):
-        return validate_tool_approval_policy_size(value)
-
-    @model_validator(mode="after")
-    def validate_reasoning_controls(self) -> AgentRequestOptions:
-        if self.reasoning is not None and self.reasoning_effort is not None:
-            raise ValueError("'reasoning' and legacy 'reasoningEffort' cannot both be supplied")
-        return self
-
-    @field_validator("response_format")
-    @classmethod
-    def validate_agent_request_response_format(cls, value: ResponseFormat | None) -> ResponseFormat | None:
-        if value is None:
-            return None
-        return validate_response_format(value)
-
-    @field_validator("verbosity")
-    @classmethod
-    def validate_agent_request_verbosity(cls, value: str | None) -> str | None:
-        return validate_verbosity(value) if value is not None else None
-
-    @field_validator("voice")
-    @classmethod
-    def validate_agent_request_voice(cls, value: str | None) -> str | None:
-        return validate_voice(value) if value is not None else None
-
-    @field_validator("style")
-    @classmethod
-    def validate_agent_request_style(cls, value: str | None) -> str | None:
-        return validate_style(value) if value is not None else None
-
-    @model_validator(mode="after")
-    def validate_agent_request_tool_approval_policies_match_selected_tools(self) -> AgentRequestOptions:
-        validate_tool_approval_policy_selection(
-            selected_tools=self.selected_tools,
-            tool_approval_policies=self.tool_approval_policies,
-        )
-        return self
-
-    def to_workflow_api_payload(self) -> dict[str, Any]:
-        return self.model_dump(by_alias=True, exclude_none=True, mode="json")
-
-
 __all__ = [
     "AGENT_REQUEST_SELECTED_TOOLS_MAX_ITEMS",
     "SELECTED_TOOLS_FIELD_DESCRIPTION",
-    "AgentRequestOptions",
     "ToolApprovalPolicies",
     "ToolApprovalPoliciesRequest",
     "validate_exact_non_empty_string",

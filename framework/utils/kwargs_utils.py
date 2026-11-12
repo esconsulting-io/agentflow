@@ -54,7 +54,6 @@ _LLM_OVERRIDE_FIELDS = (
     "temperature",
     "max_tokens",
     "reasoning",
-    "reasoning_effort",
     "include_reasoning",
     "reasoning_summary",
     "top_p",
