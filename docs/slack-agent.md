@@ -131,7 +131,7 @@ The tool accepts `size`, `quality`, `aspect_ratio`, `background`, and `output_fo
 
 The result includes `artifact_ids`, `image_file_id`, actual dimensions, model, and a ready-to-use `<artifact ref="art_ID" />` display reference. Agents can present the saved artifact again without generating another image, or compose references inside the existing `<gallery>` layout. File IDs can be reused by artifacts that accept normal attachment references. The SPA renders the stored image with its actual aspect ratio and authenticated download. The tool result gives the calling model structured references; it does not attach image pixels to the model's context.
 
-`generate_image` is not automatically attached to every new agent. Assign it and the `generated_image` artifact through the existing agent catalog, or declare initial assignments in an extension manifest. Pic's assignments and prompt live in the Syncly extension.
+`generate_image` is not automatically attached to every new agent. Assign it and the `generated_image` artifact through the existing agent catalog, or declare initial assignments in an extension manifest. An installation's own image agent keeps its assignments and prompt in its extension.
 
 1. Run tenant migrations through current head, including `0074_slack_agent_integrations.py` and `0100_tenant_integrations.py`.
 2. In the SPA, open `/settings/tools?section=integrations` and use the Slack integration settings action.

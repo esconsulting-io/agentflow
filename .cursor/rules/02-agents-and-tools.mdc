@@ -20,10 +20,7 @@ Agent names here must match the `name` column in the `agents` database table.
 | File | Registered Name | Role |
 |---|---|---|
 | `agents/main_agent.py` | MainAgent | Central orchestrator |
-| `agents/records_agent.py` | RecordsAgent | Record management |
-| `agents/tasks_agent.py` | TasksAgent | Task management (`enable_reflection=True`) |
 | `agents/research_agent.py` | ResearchAgent | Research tasks |
-| `agents/snowflake_agent.py` | SnowflakeAgent | Tenant Snowflake analytics SQL (`syncly` / `raw_data`) |
 | `agents/slack_agent.py` | SlackAgent | Slack thread interpretation, response drafting, follow-up extraction |
 | `agents/model_council_agent.py` | ModelCouncilAgent | Model Council debater (tool-only invocation via the `model_council` tool) |
 | `agents/default_sub_agent.py` | DefaultSubAgent | General-purpose delegated worker (inherits parent tools) |
@@ -132,25 +129,6 @@ do not inherit that personalization; parents must pass any relevant facts explic
 `voice` / `style` / `verbosity` / `customInstructions`. Prompt text is blocks-only: agent and sub-agent mutation
 requests reject the retired `system_prompt` / `custom_instructions` fields, and custom text must be represented by
 a Prompt Builder block.
-
-### SnowflakeAgent
-`SnowflakeAgent` is a MainAgent sub-agent for tenant Snowflake analytics. It registers unconditionally — there is no
-`SNOWFLAKE_ADMIN_ACCOUNT` env-var gate. `framework/services/snowflake_service.py` resolves the read-only connector
-from a per-tenant secret at `snowflake/{env}/tenant/{normalized}/read-only-agent-key` (cached for
-`SNOWFLAKE_SECRET_CACHE_TTL_SEC`, default 5 minutes; cache is dropped on auth failure), runs a post-connect guard
-query that validates user/role/warehouse/database/schema (case-insensitive, since Snowflake folds unquoted
-identifiers), and raises `SnowflakeReadOnlySecretMissing` when the secret is unavailable or undecryptable. The agent
-uses `tools/snowflake/snowflake_tools.py` for schema discovery, table search, column inspection, SQL validation, and
-read-only execution. The validator in `framework/services/snowflake_sql_validator.py` only allows SELECT-like
-queries, SHOW, and DESCRIBE, rejects DML/DDL/procedure/table-function execution, auto-prefixes bare tables to
-`syncly` or `raw_data` before re-validating, and adds a default LIMIT to SELECT-like queries. `execute_sql`
-re-runs validation before sending SQL to Snowflake through `SnowflakeTenantClient`. Query-result artifacts are
-backed by `artifacts/warehouse_query_result/ARTIFACT.py` and assigned to both MainAgent and SnowflakeAgent.
-Tenant-specific schema guidance for custom fields (`cf_*`), custom metrics (`cm_*`), generated analytics views,
-scaled metrics, Hotglue source tables, and zero-copy/data-share objects lives in
-`skills/snowflake-tenant-data-model/SKILL.md`. Shared building blocks (`ValidationResult`, `ValidationIssue`,
-statement-type tuples, and AST helpers) live in `framework/services/sql_validator_base.py` so warehouse validators
-can layer provider-specific scope rules on top of one base.
 
 ## @tool Decorator
 
@@ -463,9 +441,6 @@ skills/motion-html-canvas/
 skills/records-agent-playbook/
 skills/report-preparation/
 skills/research-agent-guidance/
-skills/snowflake-agent-playbook/
-skills/snowflake-tenant-data-model/
-skills/syncly-application-context/
 skills/tasks-agent-playbook/
 skills/_template/
 ```
@@ -511,7 +486,6 @@ tools/reminders/     # Reminder tools
 tools/research/      # Research tools, including account_research public-signal sources
 tools/scheduling/    # Scheduling tools
 tools/slack/         # Slack integration
-tools/snowflake/     # Tenant Snowflake analytics tools
 tools/tasks/         # Task management
 tools/users/         # User directory lookup + userId resolution
 tools/youtube/       # YouTube tools
@@ -582,7 +556,6 @@ Service modules include:
 - `question_manager.py` — question workflows
 - `artifact_service.py` — artifact management
 - `bypass_manager.py` — bypass management
-- `snowflake_service.py` / `snowflake_sql_validator.py` — tenant Snowflake connections and SQL validation
 - `brand_profile_service.py`, `brand_template_renderer.py`, `website_to_brand.py` — tenant brand profile extraction,
   templated brand-skill rendering, and SSRF-safe website-to-brand suggestions
 - `agent_follow_up_service.py` — shared root-agent follow-up helper used by artifact action

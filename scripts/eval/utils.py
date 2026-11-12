@@ -21,7 +21,6 @@ from scripts.eval.models import EvalDataset
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_EVAL_ARTIFACT_DIR = str(PROJECT_ROOT / "tmp" / "evals")
-DEFAULT_DASHBOARD_API = os.environ.get("EVALS_DASHBOARD_URL", "https://agentflow-evals.syncly-prod.workers.dev/api")
 LOCAL_DATASET_NAMESPACE = "local/"
 
 load_dotenv(PROJECT_ROOT / ".env", override=True)
@@ -377,8 +376,11 @@ def default_eval_history_path() -> str:
 
 
 def dashboard_api_base(api_base: str | None = None) -> str:
-    """Return the configured evals dashboard API base URL."""
-    return (api_base or os.environ.get("EVALS_DASHBOARD_URL") or DEFAULT_DASHBOARD_API).rstrip("/")
+    """Return the evals dashboard API base URL from ``api_base`` or ``EVALS_DASHBOARD_URL``."""
+    base = api_base or os.environ.get("EVALS_DASHBOARD_URL")
+    if not base:
+        raise RuntimeError("Set EVALS_DASHBOARD_URL (or pass the dashboard API base) to reach the evals dashboard.")
+    return base.rstrip("/")
 
 
 def build_dashboard_headers(*, content_type: bool = False) -> dict[str, str]:

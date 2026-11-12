@@ -3,7 +3,7 @@
 Backfill missing primary_* custom metrics for historical agent execution rows.
 
 Usage:
-  TENANT=syncly uv run python scripts/backfill_primary_metrics.py --apply
+  TENANT=agentflow uv run python scripts/backfill_primary_metrics.py --apply
 """
 
 import argparse

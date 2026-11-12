@@ -85,8 +85,7 @@ OpenAI embedding models and xAI TTS. Titan embedding and rerank models have no r
 operation price and are unavailable. Add exact prices, units, provenance and tests through
 review before enabling them; do not copy a live LiteLLM price map into runtime state.
 
-See [pricing cutover and local QA](pricing-cutover-qa.md) for covered paths and the separate
-shared-database retirement work. The control database is still required for accounting
+The control database is still required for accounting
 identity, independent of pricing. Do not remove its secret or health gate in this release.
 
 ## Health/Docs-Only Mode

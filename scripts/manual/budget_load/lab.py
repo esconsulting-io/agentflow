@@ -1,8 +1,8 @@
 """Operator-run multi-tenant budget lab against real API/worker processes.
 
 Drives evaluation runs and direct ``/api/v1/llm/chat`` calls through driver-owned
-AgentFlow deployments (see ``docs/plans/Budget-Accounting-Load-Verification.md``
-for the exact stack) and checks every financial invariant against the systems of
+AgentFlow deployments (see ``docs/budget-local-lab.md``
+for the stack) and checks every financial invariant against the systems of
 record: PostgreSQL attempt evidence and usage events, the Redis funder and user
 counters, the controlled provider's request log, and the public API reports.
 

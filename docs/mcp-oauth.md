@@ -64,7 +64,7 @@ Re-authorizing is running the flow again — it replaces the user's grant in pla
 
 - `MCP_OAUTH_ALLOWED_REDIRECT_ORIGINS` — comma-separated origins permitted as `redirect_uri`.
   Exact origins are supported, along with HTTPS single-label wildcards such as
-  `https://*.next.syncly-dev.net`; that pattern matches `https://tenant.next.syncly-dev.net` but
+  `https://*.preview.example.com`; that pattern matches `https://tenant.preview.example.com` but
   not the apex domain, nested subdomains, or origins with explicit ports. HTTPS is required except
   for exact `localhost`/`127.0.0.1`/`::1` origins. Empty = flow disabled (starting a flow returns 503).
 - CORS: client origins outside the default regex need `CORS_ALLOWED_ORIGINS` (exact CSV) or

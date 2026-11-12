@@ -19,7 +19,7 @@ from scripts.eval.models import EvalDataset, EvalTurn
 
 DEFAULT_DB_URL = os.environ.get(
     "DATABASE_URL",
-    "postgresql+asyncpg://postgres:postgres@localhost:5432/syncly",
+    "postgresql+asyncpg://postgres:postgres@localhost:5432/agentflow",
 )
 
 

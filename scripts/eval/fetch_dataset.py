@@ -27,8 +27,6 @@ from scripts.eval.utils import build_dashboard_headers
 
 load_dotenv(override=True)
 
-DEFAULT_DASHBOARD_API = "https://agentflow-evals.syncly-prod.workers.dev/api"
-
 
 def _build_headers() -> dict[str, str]:
     return {"Accept": "application/json", **build_dashboard_headers()}
@@ -155,10 +153,12 @@ def main() -> None:
     parser.add_argument("--output", required=True, help="Output JSON path compatible with scripts.eval.run")
     parser.add_argument(
         "--api-base",
-        default=os.environ.get("EVALS_DASHBOARD_URL", DEFAULT_DASHBOARD_API),
+        default=os.environ.get("EVALS_DASHBOARD_URL"),
         help="Eval dashboard API base (default: EVALS_DASHBOARD_URL env var)",
     )
     args = parser.parse_args()
+    if not args.api_base:
+        parser.error("--api-base or EVALS_DASHBOARD_URL is required")
 
     api_base = args.api_base.rstrip("/")
     output_path = Path(args.output)

@@ -185,7 +185,7 @@ async def _run(*, request: TeamsTurnJob, tenant_id: str, job_id: str) -> None:
                 )
             return
         principal_id = teams_member_identity(bot.microsoft_tenant_id, message.sender_id).user_id
-        # A Teams profile does not authorize any personal Syncly integration.
+        # A Teams profile does not authorize any personal integration.
         email = None
     conversation = await resolve_teams_conversation(
         message,

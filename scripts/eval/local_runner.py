@@ -1007,12 +1007,6 @@ def run_daemon(
             "Tip: start AgentFlow with `make dev-db-eval` (no hot reload) before long CORE-100 batches.",
             file=sys.stderr,
         )
-        if "syncly-prod.workers.dev" in client.base:
-            print(
-                "WARNING: Using production dashboard from a local runner. "
-                "For local dashboard: EVALS_DASHBOARD_URL=http://localhost:8787/api",
-                file=sys.stderr,
-            )
 
     with ThreadPoolExecutor(max_workers=workers) as pool:
         in_flight: set[Future[None]] = set()

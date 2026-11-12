@@ -52,7 +52,7 @@ It does not ignore `.github/**`; PRs that change `.github/workflows/deploy.y*ml`
 `protected-deploy-files` job so deployment workflow/script edits follow the push ruleset. CI also verifies
 `uv.lock` freshness, runs a security job (gitleaks secret scan per `.gitleaks.toml`, pip-audit, Bandit), lints and format-checks only changed
 Python files, and gates Pyright as a zero-error regression check with `BASELINE=0`. The test job starts PGVector
-Postgres (`syncly` DB, `agentflow` user) plus Redis, runs `alembic upgrade head`, verifies `main` imports, then
+Postgres (`postgres` DB, `agentflow` user) plus Redis, runs `alembic upgrade head`, verifies `main` imports, then
 delegates to `scripts/run_ci_tests.sh` with `DEV_AUTH_BYPASS=true` and a dummy OpenAI key.
 
 `scripts/run_ci_tests.sh` is the blocking CI pytest selector. It excludes only external-provider, live, flaky, slow,
@@ -501,8 +501,8 @@ The evals dashboard lives in a separate repo:
 [`esconsulting-io/agentflow-evals`](https://github.com/esconsulting-io/agentflow-evals)
 (Cloudflare Worker + React + D1). Deploy from that repo's `.github/workflows/deploy.yml`.
 
-All eval runs MUST be uploaded to the hosted evals dashboard at
-`https://agentflow-evals.syncly-prod.workers.dev/`. This happens
+All eval runs MUST be uploaded to the evals dashboard configured by
+`EVALS_DASHBOARD_URL`. This happens
 automatically when using `scripts/eval/experiment.py` or `scripts/meta_loop.py`.
 
 If running eval components manually, upload after scoring:

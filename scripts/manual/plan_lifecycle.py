@@ -22,7 +22,7 @@ stays removed — never about the LLM's prose.
 Runs only against a live local backend (``BASE_URL``, default
 ``http://localhost:8000``) started with dev-auth bypass
 (``DEV_AUTH_BYPASS=true`` and ``DEV_TENANT_NAME`` set, e.g.
-``DEV_TENANT_NAME=syncly``). With the bypass on and no ``Authorization`` header,
+``DEV_TENANT_NAME=agentflow``). With the bypass on and no ``Authorization`` header,
 requests run as the ``dev|local-dev-user`` principal. This is intentionally a
 manual diagnostic because plan creation depends on live model tool selection.
 """

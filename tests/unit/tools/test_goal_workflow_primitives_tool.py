@@ -597,7 +597,7 @@ async def test_wait_until_event_rejects_non_catalog_filter_shape(monkeypatch: py
             purpose="Waiting for a reply",
             wait_type="event",
             event_id="mail.email_received",
-            event_filter={"from": "justin@esconsulting.io"},
+            event_filter={"from": "sender@example.com"},
             **_runtime_kwargs(),
         )
 
@@ -686,7 +686,7 @@ async def test_wait_until_event_rejects_fields_missing_from_catalog(monkeypatch:
             purpose="Waiting for a reply",
             wait_type="event",
             event_id="mail.email_received",
-            event_filter={"filters": [{"field": "from", "operator": "eq", "value": "justin@esconsulting.io"}]},
+            event_filter={"filters": [{"field": "from", "operator": "eq", "value": "sender@example.com"}]},
             **_runtime_kwargs(),
         )
 

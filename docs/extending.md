@@ -942,8 +942,7 @@ This is a breaking ownership change for installations that previously relied on
 the built-in GraphQL fallbacks. Such installations must deploy an extension that
 registers both providers before invoking shared-integration or external-event
 operations; otherwise the runtime raises the corresponding explicit
-provider-unavailable error. Syncly installations satisfy this requirement through
-`syncly-agentflow` version 0.2.0 or later.
+provider-unavailable error.
 
 An extension whose tools use a different connection from a core transport must register its availability owner
 through `framework.integrations.availability.register_integration_availability_resolver`. Its optional
@@ -982,8 +981,8 @@ Only one workflow-event provider may be registered, and a second provider fails
 startup deterministically. The provider owns three remote operations: fetch the
 event catalog, arm an external event wait, and cancel that wait. Timer- and
 date-backed goal waits do not require a provider; attempts to list or arm
-external event waits fail explicitly when no provider is configured. Syncly
-supplies these implementations through its configured extension.
+external event waits fail explicitly when no provider is configured. An
+installation supplies these implementations through its configured extension.
 
 ### External content
 

@@ -35,8 +35,8 @@ Use isolated tenant PostgreSQL and Redis instances, with separate ports from exi
 - Exercise empty and populated upgrades, including exact pre/post history comparison, new charges without installation IDs, unchanged rejection of missing provider attribution, and compatible old writer behavior after schema rollback.
 - Exercise two tenant databases through runtime routing and outbox draining. Each database must contain only its own usage; missing/conflicting worker tenant context must fail before writing.
 - Start without either obsolete setting and with an unreachable retired control URL. Verify readiness and code pricing. Check budget enforcement OFF and ON, first-use/admin preparation, recovery and scheduled work using their existing financial gates.
-- Compose both distributions with the exact candidate SHA. Xplor's migration receipt must name `0240_optional_installation`. Its local preview does not satisfy the published mirror/tag release gate.
-- In the intended clients, verify Syncly chat and Xplor Bridge tenant/account selection, streaming, cancellation and usage display. Record unverified manual or paid-provider checks explicitly.
+- Compose each consumer distribution with the exact candidate SHA. Its migration receipt must name `0240_optional_installation`. A local preview does not satisfy the published tag release gate.
+- In each client application, verify tenant/account selection, streaming, cancellation and usage display. Record unverified manual or paid-provider checks explicitly.
 
 ## Planning reconciliation and separate rollout
 

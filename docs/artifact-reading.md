@@ -145,8 +145,3 @@ Creation shares streamed-content preparation, including generated-tool validatio
 resolution. A draft may attach a saved report using `{art_id, format}` directly; the server resolves it in the owning
 conversation before saving the draft. At most 100 attachments are accepted, with the bound checked before I/O.
 Unknown custom types do not acquire attachment semantics merely by using an `attachments` data field.
-
-Local live checks created a report and PDF in one run, instantiated an assigned custom Diagram with exact JSON, repaired
-one deliberately invalid creation before presentation, and created unsent email drafts with real Word attachments.
-The automatic-attachment case used only `create_artifact`, resolving the raw report reference server-side without an
-extra export card. See `a2mdx-capability-review.md` for exact artifact IDs, evidence, and outstanding verification scope.

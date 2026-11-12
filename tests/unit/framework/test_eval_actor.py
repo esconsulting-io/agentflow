@@ -31,9 +31,9 @@ def _machine_principal():
 def _dev_principal():
     return authenticated_principal_fixture(
         user_id=canonical_test_user_id("dev|local-dev-user"),
-        email="justin@syncly.com",
+        email="dev.user@example.com",
         tenant_name="syncly",
-        name="Justin Swansburg",
+        name="Dev User",
     )
 
 

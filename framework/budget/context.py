@@ -151,8 +151,8 @@ class BudgetContext(BaseModel):
     ``funder_subject`` is the one and only subject whose balance admits the
     operation.  ``actor_subject`` identifies who initiated it, while
     ``attribution_subject`` identifies the business scope that receives the
-    usage.  Those identities are deliberately independent: for example, an
-    Xplor account may be attributed to itself while consuming its HQ pool.
+    usage.  Those identities are deliberately independent: for example, a
+    child account may be attributed to itself while consuming its parent's pool.
 
     ``primarySubject`` remains a read-only input alias for runtime snapshots
     created before the one-funder contract was named explicitly.  New

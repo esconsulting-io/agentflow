@@ -39,7 +39,7 @@ def _now() -> datetime:
 def _user() -> AuthenticatedPrincipal:
     return authenticated_principal_fixture(
         user_id=canonical_test_user_id("auth0|user_test"),
-        email="test@syncly.com",
+        email="test@example.com",
         tenant_name="syncly",
         runtime_budget_context=tenant_budget_context("syncly"),
     )

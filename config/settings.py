@@ -766,7 +766,7 @@ class Settings(BaseSettings):
     MCP_OAUTH_PUBLIC_CALLBACK_URL: str = ""
 
     # Hosts that HTML canvases may load https:// images from (comma-separated
-    # lowercase hostnames, e.g. "assets.next.synclyus.net"). The canvas
+    # lowercase hostnames, e.g. "assets.example.com"). The canvas
     # validator, the model-facing sandbox contract, and the renderer's CSP
     # img-src (served by GET /api/v1/features) all read this one list. Never
     # list a host that serves user- or third-party-controlled content: an image

@@ -43,7 +43,7 @@ installation came from the same verified issuer and principal kind.
 
 Drain active LLM reservations before cutover because Redis reservation keys are
 keyed by principal ID and are intentionally not rewritten from unverified
-historical strings. Deploy the Syncly API user-exchange change and AgentFlow in
+historical strings. Deploy the host application's user-exchange change and AgentFlow in
 one coordinated window, then verify that newly issued tokens and persisted rows
 use the same canonical ID.
 

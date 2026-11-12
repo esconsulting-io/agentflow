@@ -101,9 +101,9 @@ restored, and cloned together with the installation identity it owns.
 ## Budget funder
 
 The single budget subject whose balance admits and is charged for one paid provider attempt. A funder is resolved
-before provider I/O and is distinct from both the authenticated actor and the business attribution subject. Xplor
-accounts use their HQ pool by default; an account uses its own fund only when independent mode is explicitly set for
-that account.
+before provider I/O and is distinct from both the authenticated actor and the business attribution subject. A
+child account can use its parent's pool; it uses its own fund only when independent mode is explicitly set for that
+account.
 
 ## User budget limit
 
@@ -118,8 +118,8 @@ the verified principal and cannot be replaced by a scope or budget extension.
 
 ## Budget attribution subject
 
-The business scope to which usage is reported. Attribution does not decide which balance is enforced: an Xplor
-account remains the attribution subject when its HQ pool is the funder.
+The business scope to which usage is reported. Attribution does not decide which balance is enforced: a child
+account remains the attribution subject when its parent's pool is the funder.
 
 ## Budget context
 

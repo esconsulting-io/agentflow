@@ -634,6 +634,7 @@ def test_normalize_dataset_id_rejects_local_namespace_on_windows_separator(monke
 
 
 def test_load_eval_scenarios_fetches_remote_scenarios(monkeypatch) -> None:
+    monkeypatch.setenv("EVALS_DASHBOARD_URL", "https://evals.example.com/api")
     monkeypatch.setattr(httpx, "Client", _FakeClient)
 
     datasets = load_eval_scenarios("meta_benchmark")
@@ -673,6 +674,7 @@ def test_normalize_eval_dataset_normalizes_reference_tool_calls() -> None:
 
 
 def test_load_eval_scenarios_limits_fetch_to_requested_remote_scenarios(monkeypatch) -> None:
+    monkeypatch.setenv("EVALS_DASHBOARD_URL", "https://evals.example.com/api")
     monkeypatch.setattr(httpx, "Client", _FakeClient)
 
     datasets = load_eval_scenarios("meta_benchmark", ["scenario_two"])

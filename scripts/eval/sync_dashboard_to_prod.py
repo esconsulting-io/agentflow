@@ -19,11 +19,9 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 load_dotenv(PROJECT_ROOT / ".env", override=True)
 
 DEFAULT_LOCAL = "http://localhost:8787/api"
-DEFAULT_PROD = os.environ.get("EVALS_DASHBOARD_URL", "https://agentflow-evals.syncly-prod.workers.dev/api").rstrip("/")
-PROD_SITE = DEFAULT_PROD.removesuffix("/api")
 
 
-def _token_from_prod_bundle() -> str | None:
+def _token_from_prod_bundle(prod_base: str) -> str | None:
     """Resolve the build-time browser token when EVALS_API_TOKEN is not configured locally."""
     access_headers = build_dashboard_headers()
     if not access_headers.get("CF-Access-Client-Id") or not access_headers.get("CF-Access-Client-Secret"):
@@ -31,7 +29,7 @@ def _token_from_prod_bundle() -> str | None:
 
     try:
         with httpx.Client(
-            base_url=PROD_SITE,
+            base_url=prod_base.rstrip("/").removesuffix("/api"),
             headers=access_headers,
             timeout=30.0,
             follow_redirects=True,
@@ -51,12 +49,12 @@ def _token_from_prod_bundle() -> str | None:
     return token or None
 
 
-def _resolve_prod_write_headers() -> dict[str, str]:
+def _resolve_prod_write_headers(prod_base: str) -> dict[str, str]:
     headers = build_dashboard_headers(content_type=True)
     if headers.get("Authorization"):
         return headers
 
-    token = os.environ.get("EVALS_API_TOKEN", "").strip() or _token_from_prod_bundle()
+    token = os.environ.get("EVALS_API_TOKEN", "").strip() or _token_from_prod_bundle(prod_base)
     if token:
         headers["Authorization"] = f"Bearer {token}"
         return headers
@@ -237,7 +235,11 @@ def sync_runs(
 def main() -> None:
     parser = argparse.ArgumentParser(description="Sync local evals dashboard data to production")
     parser.add_argument("--local-base", default=os.environ.get("EVALS_LOCAL_DASHBOARD_URL", DEFAULT_LOCAL))
-    parser.add_argument("--prod-base", default=DEFAULT_PROD)
+    parser.add_argument(
+        "--prod-base",
+        default=os.environ.get("EVALS_DASHBOARD_URL"),
+        help="Target dashboard API base (default: EVALS_DASHBOARD_URL env var)",
+    )
     parser.add_argument("--datasets-only", action="store_true")
     parser.add_argument("--runs-only", action="store_true")
     parser.add_argument("--skip-dataset", action="append", default=[], help="Dataset id to skip")
@@ -248,9 +250,11 @@ def main() -> None:
         help="Skip runs already present in prod by id or (dataset_id, tag)",
     )
     args = parser.parse_args()
+    if not args.prod_base:
+        parser.error("--prod-base or EVALS_DASHBOARD_URL is required")
 
     try:
-        prod_headers = _resolve_prod_write_headers()
+        prod_headers = _resolve_prod_write_headers(args.prod_base)
     except RuntimeError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         sys.exit(1)

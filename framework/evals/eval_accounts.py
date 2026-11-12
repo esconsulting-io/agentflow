@@ -15,7 +15,7 @@ EVAL_RECORD_COLLECTIONS = ("accounts", "contacts", "opportunities")
 
 
 def eval_account_key_to_uuid(account_key: str) -> str:
-    """Return a deterministic UUID that satisfies the Syncly AccountId v4 contract."""
+    """Return a deterministic UUID that satisfies the UUIDv4 account id contract."""
     digest = bytearray(uuid.uuid5(EVAL_ACCOUNT_NAMESPACE, account_key).bytes)
     digest[6] = (digest[6] & 0x0F) | 0x40
     digest[8] = (digest[8] & 0x3F) | 0x80

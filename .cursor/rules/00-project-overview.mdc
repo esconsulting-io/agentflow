@@ -9,9 +9,8 @@ Production AI agent framework: FastAPI backend with modular agents, tool-sharing
 
 ## Companion Repo Context
 - AgentFlow lives in its own upstream repo: `https://github.com/esconsulting-io/agentflow/`. Open PRs against its `main` branch (`es/main` is the local tracking ref for that upstream); use it as the base unless the user says otherwise.
-- Syncly SPA lives at `/Users/justinswansburg/Syncly/snc-spa`; use `main` as the base branch for SPA work.
-- Syncly API lives at `/Users/justinswansburg/Syncly/api`; use `main` as the base branch for API work.
-- Agent chat mention changes usually span all three: SPA trigger/search/render/drawers, API GraphQL/data providers, and AgentFlow `context_refs` hydration/enrichment.
+- Client applications (a web UI and the application API) live in their own repositories.
+- Agent chat mention changes usually span all three: UI trigger/search/render/drawers, application data providers, and AgentFlow `context_refs` hydration/enrichment.
 
 ## Directory Structure
 
@@ -23,10 +22,7 @@ app/middleware/            # FastAPI/ASGI auth, compression, tracing, and public
 app/schemas/               # Shared API request/response schemas not owned by a single router
 agents/                    # Agent implementations
   main_agent.py            # MainAgent — central orchestrator
-  records_agent.py         # RecordsAgent — record management
   research_agent.py        # ResearchAgent — research tasks
-  tasks_agent.py           # TasksAgent — task management
-  snowflake_agent.py       # SnowflakeAgent — tenant Snowflake analytics SQL
   slack_agent.py           # SlackAgent — Slack thread interpretation and drafting
   model_council_agent.py   # ModelCouncilAgent — Model Council debater (tool-only invocation)
   default_sub_agent.py     # DefaultSubAgent — general-purpose delegated worker
@@ -73,7 +69,6 @@ tools/                     # Tool implementations by domain
   research/                # Research tools
   scheduling/              # Scheduling tools
   slack/                   # Slack integration
-  snowflake/               # Tenant Snowflake analytics tools
   tasks/                   # Task management tools
   users/                   # User directory lookup and ID resolution
   youtube/                 # YouTube tools

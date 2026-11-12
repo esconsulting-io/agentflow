@@ -5,9 +5,9 @@ Production AI agent framework: FastAPI backend, modular agents with tool-sharing
 
 ## Companion Repo Context
 - **AgentFlow**: this repo, canonical upstream `https://github.com/esconsulting-io/agentflow/`, primary base branch `main`.
-- **Syncly SPA**: `/Users/justinswansburg/Syncly/snc-spa`, primary base branch `main`.
-- **Syncly API**: `/Users/justinswansburg/Syncly/api`, primary base branch `main`.
-- Cross-repo agent-chat work usually spans SPA mention UI, API GraphQL/data providers, and AgentFlow runtime hydration/enrichment.
+- Client applications (a web UI and the application API that owns records and mentions) live in their own
+  repositories. Cross-repo agent-chat work usually spans client mention UI, application data providers, and AgentFlow
+  runtime hydration/enrichment.
 
 ## Quick Start
 ```bash

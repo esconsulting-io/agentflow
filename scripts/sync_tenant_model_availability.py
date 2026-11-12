@@ -1,21 +1,21 @@
 #!/usr/bin/env python3
 """Copy tenant LLM model availability from one AgentFlow instance to another.
 
-Local evals read enabled models from your local Postgres ``syncly`` database.
-Changes made on shared dev do not appear locally until you sync them.
+Local evals read enabled models from your local tenant database.
+Changes made on a shared instance do not appear locally until you sync them.
 
 Examples:
 
-  # Pull dev tenant models into local AgentFlow (typical fix)
+  # Pull shared-instance tenant models into local AgentFlow (typical fix)
   uv run python scripts/sync_tenant_model_availability.py \\
-    --from-url https://agent.next.syncly-dev.net \\
+    --from-url https://agentflow.example.com \\
     --to-url http://localhost:8001 \\
     --token "$GRAPHQL_DEFAULT_BEARER_TOKEN" \\
-    --tenant syncly
+    --tenant your-tenant
 
   # Dry run: show what would change
   uv run python scripts/sync_tenant_model_availability.py \\
-    --from-url https://agent.next.syncly-dev.net \\
+    --from-url https://agentflow.example.com \\
     --to-url http://localhost:8001 \\
     --token "$GRAPHQL_DEFAULT_BEARER_TOKEN" \\
     --dry-run
@@ -150,8 +150,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--from-url",
-        default=os.environ.get("SYNC_MODELS_FROM_URL", "https://agent.next.syncly-dev.net"),
-        help="Source AgentFlow base URL (default: shared dev)",
+        default=os.environ.get("SYNC_MODELS_FROM_URL"),
+        required=not os.environ.get("SYNC_MODELS_FROM_URL"),
+        help="Source AgentFlow base URL (default: SYNC_MODELS_FROM_URL env var)",
     )
     parser.add_argument(
         "--to-url",
@@ -160,7 +161,8 @@ def main() -> int:
     )
     parser.add_argument(
         "--tenant",
-        default=os.environ.get("DEV_TENANT_NAME") or os.environ.get("TENANT") or "syncly",
+        default=os.environ.get("DEV_TENANT_NAME") or os.environ.get("TENANT"),
+        required=not (os.environ.get("DEV_TENANT_NAME") or os.environ.get("TENANT")),
         help="Tenant name / database name",
     )
     parser.add_argument(

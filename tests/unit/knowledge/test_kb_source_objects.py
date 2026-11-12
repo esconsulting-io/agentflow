@@ -65,7 +65,7 @@ def test_validate_kb_source_object_key_rejects_missing_or_padded_values(value: s
             "filesystem path",
         ),
         (
-            "knowledge_bases/kb-one/Users/justinswansburg/Syncly/Agents/agentflow/knowledge_bases/file.md",
+            "knowledge_bases/kb-one/home/dev/agentflow/knowledge_bases/file.md",
             "filesystem path",
         ),
     ],

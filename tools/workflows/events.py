@@ -301,7 +301,7 @@ EventIdInput = Annotated[
         default=None,
         min_length=3,
         max_length=241,
-        description="Exact event_id to return on its own, such as syncly.field_changed or mail.email_received.",
+        description="Exact event_id to return on its own, such as mail.email_received.",
     ),
 ]
 

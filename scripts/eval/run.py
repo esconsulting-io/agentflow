@@ -351,7 +351,7 @@ async def _mint_m2m_token(
     `encoding="json"` exists for tenant-aware grants where the IdP-side
     rule expects a JSON body.
 
-    `extra_payload` carries IdP-specific fields (e.g. Syncly's `tenant`
+    `extra_payload` carries IdP-specific fields (e.g. a `tenant`
     parameter on the tenant-scoped Auth0 grant); they're merged into the
     request body next to the standard client-credentials fields.
     """

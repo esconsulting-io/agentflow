@@ -10,7 +10,7 @@ touches rows whose vector is missing or whose model differs from the pinned
 memory model, so a model change re-embeds every incompatible row.
 
 Usage:
-  DATABASE_URL=postgresql+asyncpg://... TENANT=syncly \\
+  DATABASE_URL=postgresql+asyncpg://... TENANT=agentflow \\
       uv run python scripts/backfill_memory_embeddings.py --apply \\
       --batch-size 16 --pause-seconds 1
 """

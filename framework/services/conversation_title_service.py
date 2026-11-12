@@ -186,7 +186,7 @@ class ConversationTitleService:
                 # Pin background reasoning explicitly: titles should always use
                 # the cheapest/fastest reasoning path and never inherit a
                 # chat-path default. Computed against the resolved helper model
-                # so models without reasoning controls (e.g. Xplor's Bedrock
+                # so models without reasoning controls (e.g. Bedrock inference
                 # profiles) get no reasoning control instead of a rejection.
                 reasoning=background_reasoning_for_model(resolved_model.model),
                 tenant_id=tenant_id,

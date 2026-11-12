@@ -10,7 +10,7 @@ from tests.fixtures.html_canvas_security import _HEAD, _motion, _probe
 
 pytestmark = pytest.mark.unit
 
-_HOST = "assets.next.synclyus.net"
+_HOST = "assets.example.com"
 _IMAGE = f"https://{_HOST}/brand/logo.png"
 _SRC_VIOLATION = "External or active URL is not supported in src."
 _HREF_VIOLATION = "External or active URL is not supported in href."

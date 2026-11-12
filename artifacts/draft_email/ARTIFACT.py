@@ -9,11 +9,11 @@ from framework.artifacts.message_attachments import MessageAttachmentContent
 # unbounded body into every subsequent prompt.
 _MAX_BODY_PREVIEW_CHARS = 16 * 1024
 
-SynclyEmailId = Annotated[
+EmailId = Annotated[
     str,
     Field(
         pattern=r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
-        description="Syncly email_id (UUID) of the email this draft replies to.",
+        description="email_id (UUID) of the email this draft replies to.",
     ),
 ]
 
@@ -27,7 +27,7 @@ class DraftEmailContent(BaseModel):
     cc: str | list[str] | None = None
     bcc: str | list[str] | None = None
     attachments: list[MessageAttachmentContent] | None = None
-    reply_to_email_id: SynclyEmailId | None = None
+    reply_to_email_id: EmailId | None = None
     reply_all: StrictBool = False
 
     @model_validator(mode="after")
@@ -65,7 +65,7 @@ def summarize(content: dict[str, Any]) -> dict[str, Any]:
     and reply_all. Use grounded email addresses from the request, provided context,
     or enabled tools; if the recipient is ambiguous, ask instead of guessing.
 
-    For a reply, set `<reply_to_email_id>` to the Syncly `email_id` being answered
+    For a reply, set `<reply_to_email_id>` to the `email_id` being answered
     so saving or sending keeps the thread; add `<reply_all>true</reply_all>` for
     reply-all and still list every recipient in to/cc.
 
