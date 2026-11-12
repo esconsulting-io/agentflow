@@ -13,6 +13,7 @@ from app.endpoints.shared import AgentRuntimeOverrides
 from framework.llm.model_registry import ReasoningConfig
 from framework.models.agent_lab_recommendations import AgentLabEffectiveConfig
 from framework.models.evaluation_lab import EvaluationLabRunReference, EvaluationLabSource
+from framework.services.conversation_title_store import TITLE_STATE_KEY, validate_title_metadata
 
 
 def source() -> EvaluationLabSource:
@@ -124,12 +125,15 @@ async def test_improve_in_lab_preserves_the_visible_prompt_and_answer(monkeypatc
     create = AsyncMock(return_value=session)
     monkeypatch.setattr(improvements.lab, "create_agent_lab_session", create)
     monkeypatch.setattr(
-        improvements.lab, "_require_agent_lab_session", AsyncMock(return_value=SimpleNamespace(metadata={}))
+        improvements.lab,
+        "_require_agent_lab_session",
+        AsyncMock(return_value=SimpleNamespace(metadata={TITLE_STATE_KEY: {"status": "manual"}})),
     )
     monkeypatch.setattr(improvements.lab, "_agent_lab_payload", lambda _: {"source_seed": {}})
     monkeypatch.setattr(improvements.lab, "_stored_candidates", lambda _: [])
 
     async def persist_metadata(_session_id, *, metadata):
+        validate_title_metadata(metadata)
         # The PostgreSQL metadata merge serializes this payload with json.dumps.
         stored = json.loads(json.dumps(metadata))[improvements.lab.AGENT_LAB_METADATA_KEY]
         assert stored["source_seed"]["source_runtime_defaults"]["reasoning"] == snapshot.runtime_overrides["reasoning"]

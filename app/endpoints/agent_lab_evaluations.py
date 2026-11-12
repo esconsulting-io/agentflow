@@ -240,7 +240,6 @@ async def improve_evaluation_in_lab(
     await ConversationService.update_conversation(
         session.id,
         metadata={
-            **conversation.metadata,
             lab.AGENT_LAB_METADATA_KEY: {
                 **payload,
                 "source_seed": seed,
