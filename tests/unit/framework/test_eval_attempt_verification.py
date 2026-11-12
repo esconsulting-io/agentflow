@@ -76,9 +76,7 @@ async def test_provider_rejection_prevents_accounting_or_provider_dispatch(owned
         with pytest.raises(EvalEnvironmentError, match="^owned source drift$"):
             # No tenant is intentionally supplied: verification must reject before
             # even ordinary accounting admission, rather than after a paid call.
-            await arm_provider_dispatch_accounting(
-                tenant_id=None, model="openai/gpt-5.4-mini", usage_event_key="test", budget_reservations=None
-            )
+            await arm_provider_dispatch_accounting(tenant_id=None, model="openai/gpt-5.4-mini", usage_event_key="test")
     assert state["closed"] is True
 
 

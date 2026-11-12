@@ -1,8 +1,7 @@
 """Nesting for LiteLLM diagnostic spans.
 
 Diagnostic spans nest in code — ``credential_capacity_reservation`` wraps
-``credential_lookup``, ``budget_reservation`` wraps ``budget_policy_read`` — but
-they are collected in one flat list per section. Without a recorded parent every
+``credential_lookup`` — but they are collected in one flat list per section. Without a recorded parent every
 span reported as a sibling of its own parent, so a reader summing them doubled
 the cost: in a real profile credential work read as 807ms + 797ms of parallel
 effort when it was 807ms total, the child accounting for 98.8% of the parent.
@@ -71,7 +70,7 @@ def test_a_span_opened_inside_another_reports_as_its_child():
 def test_sibling_spans_are_not_nested_inside_each_other():
     """Two spans opened in sequence are peers, not a chain."""
     metadata: dict = {}
-    with llm._diagnostic_span(metadata, SECTION, "budget_reservation", "Budget reservation"):
+    with llm._diagnostic_span(metadata, SECTION, "rate_limit_reservation", "Rate-limit reservation"):
         pass
     with llm._diagnostic_span(metadata, SECTION, "http_client_setup", "HTTP client setup"):
         pass
@@ -79,7 +78,7 @@ def test_sibling_spans_are_not_nested_inside_each_other():
     phases = _phase_events(metadata)
     container = phases["__parent__"][0]
 
-    assert phases["budget_reservation"][1] == container
+    assert phases["rate_limit_reservation"][1] == container
     assert phases["http_client_setup"][1] == container
 
 
@@ -108,7 +107,7 @@ def test_manually_finished_spans_detach_by_identity_not_stack_order():
     The finish order alone cannot show this, because a span captures its parent
     when it *starts* and the stack empties either way. It only becomes visible
     when a span opens while an out-of-order finish has left the wrong entry on
-    top: ``budget_policy_read`` below must belong to the span still open
+    top: ``rate_limit_counter`` below must belong to the span still open
     (``first_chunk_wait``), not to the one already finished.
     """
     metadata: dict = {}
@@ -116,7 +115,7 @@ def test_manually_finished_spans_detach_by_identity_not_stack_order():
     inner = llm._start_diagnostic_span(metadata, SECTION, "first_chunk_wait", "First chunk wait")
     # Outer finishes first, out of order, while inner is still open.
     llm._finish_diagnostic_span(outer)
-    with llm._diagnostic_span(metadata, SECTION, "budget_policy_read", "Budget policy read"):
+    with llm._diagnostic_span(metadata, SECTION, "rate_limit_counter", "Rate-limit counter"):
         pass
     llm._finish_diagnostic_span(inner)
     with llm._diagnostic_span(metadata, SECTION, "usage_cost_accounting", "Usage cost accounting"):
@@ -124,7 +123,7 @@ def test_manually_finished_spans_detach_by_identity_not_stack_order():
 
     phases = _phase_events(metadata)
     assert phases["first_chunk_wait"][1] == phases["stream_model_response"][0]
-    assert phases["budget_policy_read"][1] == phases["first_chunk_wait"][0]
+    assert phases["rate_limit_counter"][1] == phases["first_chunk_wait"][0]
     # Both hand-managed spans are closed, so the last span is not their child.
     assert phases["usage_cost_accounting"][1] == phases["__parent__"][0]
 
@@ -143,7 +142,7 @@ def test_concurrent_llm_calls_do_not_capture_each_others_spans():
         first: dict = {}
         second: dict = {}
         await asyncio.gather(
-            asyncio.ensure_future(_record(first, "budget_reservation", "budget_policy_read")),
+            asyncio.ensure_future(_record(first, "rate_limit_reservation", "rate_limit_counter")),
             asyncio.ensure_future(_record(second, "credential_capacity_reservation", "credential_lookup")),
         )
         return first, second
@@ -152,7 +151,7 @@ def test_concurrent_llm_calls_do_not_capture_each_others_spans():
 
     first = _phase_events(first_metadata)
     second = _phase_events(second_metadata)
-    assert first["budget_policy_read"][1] == first["budget_reservation"][0]
+    assert first["rate_limit_counter"][1] == first["rate_limit_reservation"][0]
     assert second["credential_lookup"][1] == second["credential_capacity_reservation"][0]
 
 

@@ -1679,7 +1679,7 @@ async def test_signed_user_exchange_actor_reaches_usage_attribution(monkeypatch,
         HTTPAuthorizationCredentials(scheme="Bearer", credentials=token),
         SecurityScopes(scopes=["agentflow:conversations"]),
     )
-    await litellm_service.check_and_reserve_tenant_capacity("tenant-good")
+    await litellm_service.admit_llm_request("tenant-good")
     execution_charge = ExecutionCharge(
         source="provider_receipt",
         source_reference="auth0-attribution-test-receipt",

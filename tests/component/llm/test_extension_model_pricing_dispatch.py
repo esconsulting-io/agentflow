@@ -12,7 +12,6 @@ from framework.billing.provider_rate_cards import ProviderRateCard, ProviderRate
 from framework.budget.context import BudgetContext, BudgetSubject
 from framework.llm.litellm_service import (
     ProviderChargePlan,
-    _BudgetReservationBundle,
     arm_provider_dispatch_accounting as real_arm_provider_dispatch_accounting,
 )
 from framework.observability.usage_context import LLMUsageContext
@@ -95,13 +94,11 @@ async def test_paid_provider_entry_follows_durable_snapshot_and_dispatchable_mar
     monkeypatch.setattr("framework.budget.funder_admission.admit_prepared_attempt", admit)
     monkeypatch.setattr(litellm_service._litellm_any, "token_counter", lambda **_kwargs: 100)
     monkeypatch.setattr(litellm_service, "arm_provider_dispatch_attempt", persist_pre_dispatch)
-    reservations = _BudgetReservationBundle()
 
     attempt = await real_arm_provider_dispatch_accounting(
         tenant_id="tenant-xplor",
         model=_MODEL,
         usage_event_key="event-xplor",
-        budget_reservations=reservations,
         charge_plan=_charge_plan(),
         request_params={"messages": [{"role": "user", "content": "Hello"}], "max_tokens": 100},
         context=LLMUsageContext(

@@ -70,7 +70,6 @@ async def admin_budget_api(monkeypatch):
                 tenant_id="es268-disposable",
                 model="openai/gpt-5.4-mini",
                 usage_event_key=uuid.uuid4().hex,
-                budget_reservations=None,
                 price_snapshot=_price_snapshot(),
                 charge_plan=_local_charge_plan("openai/gpt-5.4-mini"),
                 request_params={"messages": [{"role": "user", "content": "hello"}], "max_tokens": max_tokens},

@@ -91,7 +91,6 @@ async def test_unenforced_budget_failure_rebuild_retains_outcome_and_allows_embe
                     provider_started=True,
                     no_spend_proven=False,
                     provider_request_id=None,
-                    budget_reservations=None,
                     provider_dispatch_attempt=attempt,
                 )
                 is False
@@ -109,7 +108,6 @@ async def test_unenforced_budget_failure_rebuild_retains_outcome_and_allows_embe
             tenant_id=attempt.tenant_id,
             model=model,
             usage_event_key=uuid.uuid4().hex,
-            budget_reservations=None,
             operation="embedding",
             charge_plan=llm.ProviderChargePlan(
                 installation_id=None,
@@ -176,7 +174,6 @@ async def test_over_cap_accounting_then_enforce_and_raise_cap_without_rebuild(mo
                 tenant_id="es268-disposable",
                 model="openai/gpt-5.4-mini",
                 usage_event_key=uuid.uuid4().hex,
-                budget_reservations=None,
                 operation=operation,
                 charge_plan=replace(
                     _local_charge_plan("openai/gpt-5.4-mini"),
@@ -317,7 +314,6 @@ async def test_missing_authority_never_dispatches_even_when_caps_are_unenforced(
             "tenant_id": "es268-disposable",
             "model": "openai/gpt-5.4-mini",
             "usage_event_key": uuid.uuid4().hex,
-            "budget_reservations": None,
             "price_snapshot": _price_snapshot(),
             "charge_plan": replace(
                 _local_charge_plan("openai/gpt-5.4-mini"),
@@ -366,7 +362,6 @@ async def test_zero_priced_chat_binds_without_forcing_authority_rebuild(monkeypa
             tenant_id="es268-disposable",
             model="openai/gpt-5.4-mini",
             usage_event_key=uuid.uuid4().hex,
-            budget_reservations=None,
             operation="chat_completion",
             charge_plan=replace(
                 _local_charge_plan("openai/gpt-5.4-mini"),
@@ -418,7 +413,6 @@ async def test_xai_responses_turn_binds_a_catalog_estimate_without_forcing_autho
             tenant_id="es268-disposable",
             model=model,
             usage_event_key=uuid.uuid4().hex,
-            budget_reservations=None,
             operation="responses_api",
             charge_plan=replace(
                 _local_charge_plan(model),

@@ -1,4 +1,4 @@
-"""Durable ownership of budget reservations across provider dispatch."""
+"""Durable evidence of provider dispatch attempts and their admission phase."""
 
 from __future__ import annotations
 
@@ -17,11 +17,10 @@ from framework.billing.attempt_funding import AttemptFundingEvidence
 from framework.billing.attempt_price_snapshot import AttemptPriceSnapshot
 from framework.billing.llm_usage_outbox import LlmUsageOutboxPayload
 from framework.database.connection import get_current_tenant, get_database, tenant_context, validate_tenant_name
-from framework.services.outbox_service import TerminalOutboxError, enqueue_outbox_in_session
+from framework.services.outbox_service import TerminalOutboxError
 from framework.utils.validation import require_non_empty_str
 
 HANDLER_PROVIDER_DISPATCH_ATTEMPT = "provider_dispatch_attempt"
-HANDLER_RELEASE_LLM_BUDGET_RESERVATIONS = "release_llm_budget_reservations"
 PROVIDER_DISPATCH_ATTEMPT_SCHEMA = "provider-dispatch-attempt/v2"
 STALE_DISPATCH_ERROR_TYPE = "ProviderDispatchAttemptStale"
 _PHASE_PRE_DISPATCH = "pre_dispatch"
@@ -84,15 +83,12 @@ async def provider_charge_outstanding(attempts: Sequence[ProviderDispatchAttempt
 
 def _decode_payload(
     payload: dict[str, Any],
-) -> tuple[str, str, dict[str, Any] | None, str, dict[str, Any], AttemptPriceSnapshot | None]:
+) -> tuple[str, str, str, dict[str, Any], AttemptPriceSnapshot | None]:
     schema_version = payload.get("schema_version")
     if schema_version != PROVIDER_DISPATCH_ATTEMPT_SCHEMA:
         raise ValueError("Provider dispatch attempt schema_version is invalid")
     tenant_id = require_non_empty_str(payload.get("tenant_id"), "tenant_id")
     usage_event_key = require_non_empty_str(payload.get("usage_event_key"), "usage_event_key")
-    release_payload = payload.get("budget_reservation_release")
-    if release_payload is not None and not isinstance(release_payload, dict):
-        raise ValueError("Provider dispatch budget_reservation_release must be an object")
     phase = payload.get("phase")
     if phase not in {_PHASE_PRE_DISPATCH, _PHASE_DISPATCHABLE}:
         raise ValueError("Provider dispatch attempt phase is invalid")
@@ -135,19 +131,18 @@ def _decode_payload(
             or snapshot.operation != evidence.get("pricing_operation", evidence["operation"])
         ):
             raise ValueError("dispatch_evidence.price_snapshot identity does not match the attempt")
-    return tenant_id, usage_event_key, release_payload, phase, evidence, snapshot
+    return tenant_id, usage_event_key, phase, evidence, snapshot
 
 
 async def arm_provider_dispatch_attempt(
     *,
     tenant_id: str | None,
     usage_event_key: str,
-    budget_reservation_release: dict[str, Any] | None,
     dispatch_evidence: dict[str, Any],
     now: datetime | None = None,
     dispatchable: bool = False,
 ) -> ProviderDispatchAttempt | None:
-    """Commit reservation ownership before the provider can receive a request."""
+    """Commit the attempt's durable evidence before the provider can receive a request."""
     if not isinstance(tenant_id, str) or not tenant_id:
         raise ValueError("Provider dispatch requires an explicit tenant")
     if validate_tenant_name(tenant_id) != tenant_id or get_current_tenant() not in (None, tenant_id):
@@ -160,7 +155,6 @@ async def arm_provider_dispatch_attempt(
         "phase": _PHASE_PRE_DISPATCH,
         "tenant_id": tenant_id,
         "usage_event_key": require_non_empty_str(usage_event_key, "usage_event_key"),
-        "budget_reservation_release": budget_reservation_release,
         "dispatch_evidence": dict(dispatch_evidence),
     }
     *_decoded, snapshot = _decode_payload(payload)
@@ -227,7 +221,7 @@ async def load_provider_dispatch_attempt(
             ).scalar_one_or_none()
     if evidence is None:
         raise ValueError("Provider dispatch attempt has no durable evidence")
-    _, _, _, _, dispatch_evidence, snapshot = _decode_payload(evidence)
+    _, _, _, dispatch_evidence, snapshot = _decode_payload(evidence)
     return ProviderDispatchAttempt(
         attempt_id=attempt_id,
         tenant_id=tenant_id,
@@ -333,22 +327,22 @@ async def record_provider_dispatch_unknown(attempt: ProviderDispatchAttempt, *, 
             await session.commit()
 
 
-async def release_stale_provider_dispatch_attempt(payload: dict[str, Any], *, session: Any) -> None:
-    """Park legacy ambiguous dispatches; a queue timestamp is not spend evidence.
+async def drain_stale_provider_dispatch_attempt(payload: dict[str, Any], *, session: Any) -> None:
+    """Complete a legacy dispatch row only once its attempt reached a durable terminal phase.
 
-    A stale pre-dispatch payload can also belong to an already dispatched attempt.
-    Only the locked durable terminal phase authorizes a legacy reservation release.
-    New enrolled attempts settle/release through the funder delivery lane instead.
+    A stale pre-dispatch payload can also belong to an already dispatched
+    attempt, and a queue timestamp is not spend evidence, so a row whose
+    attempt is not settled or rejected is parked. Enrolled attempts settle
+    through the funder delivery lane.
     """
-    tenant_id, usage_event_key, release_payload, _, _, _ = _decode_payload(payload)
+    tenant_id, usage_event_key, _, _, _ = _decode_payload(payload)
     if get_current_tenant() != tenant_id:
         raise ValueError("Provider dispatch attempt does not belong to the active tenant")
     row = (
         (
             await session.execute(
                 sa.text("""
-                SELECT p.phase, EXISTS(SELECT 1 FROM funder_attempt_bindings b
-                    WHERE b.attempt_id=p.attempt_id) AS enrolled
+                SELECT p.phase
                 FROM provider_attempt_evidence p
                 WHERE p.tenant_name=:tenant AND p.usage_event_key=:key FOR UPDATE OF p
             """),
@@ -360,8 +354,6 @@ async def release_stale_provider_dispatch_attempt(payload: dict[str, Any], *, se
     )
     if row is None or row["phase"] not in {"settled", "rejected"}:
         raise TerminalOutboxError("Legacy dispatch requires a durable terminal outcome; uncertain exposure retained")
-    if not row["enrolled"] and release_payload is not None:
-        await enqueue_outbox_in_session(session, HANDLER_RELEASE_LLM_BUDGET_RESERVATIONS, release_payload)
 
 
 __all__ = [
@@ -377,5 +369,5 @@ __all__ = [
     "provider_charge_outstanding",
     "prepare_provider_dispatch_finalization_in_session",
     "record_provider_dispatch_unknown",
-    "release_stale_provider_dispatch_attempt",
+    "drain_stale_provider_dispatch_attempt",
 ]

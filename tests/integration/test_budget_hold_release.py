@@ -73,7 +73,6 @@ async def admitted(sessions, authority, fence, context, *, model="openai/gpt-5.4
     attempt = await arm_provider_dispatch_attempt(
         tenant_id="es268-disposable",
         usage_event_key=uuid.uuid4().hex,
-        budget_reservation_release=None,
         now=now - age,
         dispatch_evidence={
             "funding": AttemptFundingEvidence(
@@ -257,7 +256,6 @@ async def test_only_a_provider_refusal_status_releases_a_dispatched_hold_at_zero
                 provider_started=True,
                 no_spend_proven=llm.provider_rejection_proves_no_spend(error),
                 provider_request_id=None,
-                budget_reservations=None,
                 provider_dispatch_attempt=attempt,
             )
             async with sessions() as session:

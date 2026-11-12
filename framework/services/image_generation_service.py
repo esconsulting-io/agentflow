@@ -244,7 +244,6 @@ async def generate_image(
         model=model,
         usage_event_key=usage_event_key,
         context=usage_context,
-        budget_reservations=None,
         operation=IMAGE_OPERATION,
         request_params=request_params,
         charge_plan=ProviderChargePlan(

@@ -23,7 +23,6 @@ from framework.billing.provider_receipts import provider_for_model, requires_exa
 from framework.llm.litellm_service import (
     LiteLLMService,
     ProviderChargePlan,
-    _BudgetReservationBundle,
     _code_catalog_rate_card,
 )
 from tools.wiki.wiki_tools import load_wiki
@@ -90,8 +89,8 @@ def _non_stream_dispatch():
             new=AsyncMock(return_value=_local_charge_plan()),
         ),
         patch(
-            "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
-            new=AsyncMock(return_value=_BudgetReservationBundle()),
+            "framework.llm.litellm_service.admit_llm_request",
+            new=AsyncMock(return_value=None),
         ),
         patch("framework.llm.litellm_service.record_llm_request_snapshot", new=AsyncMock()),
         patch("framework.llm.litellm_service._record_llm_usage_event", new=AsyncMock()) as usage_event,

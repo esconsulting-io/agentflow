@@ -50,7 +50,6 @@ async def prepared(context, *, ceiling=Decimal("1"), conservative=True, dispatch
     return await arm_provider_dispatch_attempt(
         tenant_id="es268-disposable",
         usage_event_key=uuid.uuid4().hex,
-        budget_reservation_release=None,
         dispatchable=dispatchable,
         dispatch_evidence={
             "funding": AttemptFundingEvidence(
@@ -404,7 +403,6 @@ async def test_run_and_monthly_caps_each_deny_when_tighter_with_distinct_errors(
                     tenant_id="es268-disposable",
                     model="openai/gpt-5.4-mini",
                     usage_event_key=uuid.uuid4().hex,
-                    budget_reservations=None,
                     price_snapshot=_price_snapshot(),
                     charge_plan=_local_charge_plan("openai/gpt-5.4-mini"),
                     request_params={"messages": [{"role": "user", "content": "hello"}], "max_tokens": 125000},

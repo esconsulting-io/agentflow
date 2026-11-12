@@ -22,7 +22,6 @@ from framework.context.tool_context import clear_context
 from framework.knowledge import kb_lookup, kb_registry
 from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.llm.litellm_service import _BudgetReservationBundle
 from framework.plugins.contracts import ScopeRef
 from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
@@ -178,7 +177,7 @@ def _mock_embedding_io(admitted_budget_context):
             side_effect=_fake_aembedding,
         ),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.check_and_reserve_tenant_capacity",
+            "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
             side_effect=_noop_capacity,
         ),
         patch(
@@ -669,7 +668,7 @@ async def test_batched_query_embedding_fallback_only_retries_uncached_non_empty_
             raise ValueError("batch failed")
         return MagicMock(data=[{"embedding": [float(len(aembedding_calls)), 0.2, 0.3]}])
 
-    capacity = AsyncMock(return_value=_BudgetReservationBundle())
+    capacity = AsyncMock(return_value=None)
     metrics_client = MagicMock()
 
     with (
@@ -678,7 +677,7 @@ async def test_batched_query_embedding_fallback_only_retries_uncached_non_empty_
             side_effect=_fake_aembedding,
         ),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.check_and_reserve_tenant_capacity",
+            "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
             capacity,
         ),
         patch(

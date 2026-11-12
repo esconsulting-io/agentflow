@@ -48,18 +48,15 @@ from framework.llm.litellm_service import (
     LLMUsageAccountingError,
     ModelPricingMissingError,
     ProviderChargePlan,
-    _BudgetReservationBundle,
-    _release_budget_reservation_bundle,
+    admit_llm_request,
     arm_provider_dispatch_accounting,
     attach_provider_request_correlation,
     capture_provider_charge_plan,
-    check_and_reserve_tenant_capacity,
     provider_rejection_proves_no_spend,
     record_llm_usage_event,
     record_provider_attempt_failure,
     record_raw_embedding_usage,
     require_provider_execution_accounting,
-    reserve_tenant_budget_capacity,
 )
 from framework.llm.usage_helpers import embedding_input_cost_per_token, model_cost_candidates
 from framework.logging.enhanced_logger import get_logger
@@ -297,7 +294,6 @@ class LiteLLMEmbedder(BaseEmbedder):
         duration_ms: int,
         success: bool,
         error_type: str | None = None,
-        budget_reservations: _BudgetReservationBundle | None = None,
         credential_version_reference: str | None = None,
         charge_plan: ProviderChargePlan | None = None,
         provider_outcome_uncertain: bool = False,
@@ -322,7 +318,6 @@ class LiteLLMEmbedder(BaseEmbedder):
                 resolved_model_name=resolved_model,
                 response=response,
                 duration_ms=duration_ms,
-                budget_reservations=budget_reservations,
                 credential_version_reference=credential_version_reference,
                 charge_plan=charge_plan,
                 metadata=metadata,
@@ -341,7 +336,6 @@ class LiteLLMEmbedder(BaseEmbedder):
                 duration_ms=duration_ms,
                 no_spend_proven=False,
                 error_type=error_type or "ProviderOutcomeUncertain",
-                budget_reservations=budget_reservations,
                 provider_request_id=provider_request_id,
                 provider_dispatch_attempt=provider_dispatch_attempt,
                 billing_provider=getattr(charge_plan, "provider", None),
@@ -362,7 +356,6 @@ class LiteLLMEmbedder(BaseEmbedder):
             success=success,
             error_type=error_type,
             metadata=metadata,
-            budget_reservations=budget_reservations,
             usage_event_key=usage_event_key,
             provider_dispatch_attempt=provider_dispatch_attempt,
             billing_provider=getattr(charge_plan, "provider", None),
@@ -383,7 +376,6 @@ class LiteLLMEmbedder(BaseEmbedder):
         duration_ms: int,
         success: bool,
         error_type: str | None = None,
-        budget_reservations: _BudgetReservationBundle | None = None,
         credential_version_reference: str | None = None,
         charge_plan: ProviderChargePlan | None = None,
         provider_outcome_uncertain: bool = False,
@@ -403,7 +395,6 @@ class LiteLLMEmbedder(BaseEmbedder):
                 duration_ms=duration_ms,
                 success=success,
                 error_type=error_type,
-                budget_reservations=budget_reservations,
                 credential_version_reference=credential_version_reference,
                 charge_plan=charge_plan,
                 provider_outcome_uncertain=provider_outcome_uncertain,
@@ -412,13 +403,9 @@ class LiteLLMEmbedder(BaseEmbedder):
                 provider_dispatch_attempt=provider_dispatch_attempt,
             )
         except LLMUsageAccountingError:
-            if (success or provider_outcome_uncertain) and budget_reservations is not None:
-                budget_reservations.accounting_failed = True
             raise
         except Exception as exc:  # noqa: BLE001 - preserve the provider error on failed calls
             if success or provider_outcome_uncertain:
-                if budget_reservations is not None:
-                    budget_reservations.accounting_failed = True
                 raise LLMUsageAccountingError("Embedding usage could not be durably recorded") from exc
             logger.warning(
                 f"Failed embedding attempt could not be recorded (non-fatal): {exc}",
@@ -501,11 +488,9 @@ class LiteLLMEmbedder(BaseEmbedder):
             # preflight (the post-call cost recorder uses the resolved name).
             resolved_model = await self._resolve_model(tenant_id)
             self.effective_model = resolved_model.model
-            # Consume one shared RPM slot for the logical request and obtain
-            # its first batch lease. Additional batches reserve budget only,
-            # so every provider call has an independently durable release
-            # owner without multiplying the logical request's RPM charge.
-            first_budget_reservations = await check_and_reserve_tenant_capacity(tenant_id)
+            # One shared RPM slot covers the logical request, however many
+            # provider batches it fans out to.
+            await admit_llm_request(tenant_id)
             batches = [documents[i : i + batch_size] for i in range(0, len(documents), batch_size)]
 
             if len(batches) == 1:
@@ -513,20 +498,16 @@ class LiteLLMEmbedder(BaseEmbedder):
                     batches[0],
                     tenant_id=tenant_id,
                     resolved_model=resolved_model,
-                    budget_reservations=first_budget_reservations,
                 )
 
-            # One RPM admission covers the logical request, while each provider
-            # batch owns an independent budget lease and durable release intent.
             batch_results = await semaphore_gather(
                 *[
                     self._embed_batch(
                         batch,
                         tenant_id=tenant_id,
                         resolved_model=resolved_model,
-                        budget_reservations=first_budget_reservations if index == 0 else None,
                     )
-                    for index, batch in enumerate(batches)
+                    for batch in batches
                 ],
                 max_concurrent=5,
             )
@@ -561,21 +542,16 @@ class LiteLLMEmbedder(BaseEmbedder):
         *,
         tenant_id: str | None,
         resolved_model: "ResolvedTenantModel",
-        budget_reservations: _BudgetReservationBundle | None,
     ) -> list[list[float]]:
         """Embed a single batch of documents.
 
         The caller resolves the model and consumes the logical request's RPM
-        slot once. This method acquires a budget-only lease when it is not the
-        first batch, then gives that lease to the batch's durable usage intent.
+        slot once.
         """
 
         require_provider_execution_accounting(enabled=True, tenant_id=tenant_id)
         kwargs = self._document_embedding_kwargs(resolved_model.model, documents)
         self._apply_request_timeout(kwargs)
-
-        if budget_reservations is None:
-            budget_reservations = await reserve_tenant_budget_capacity(tenant_id)
 
         request_start = time.perf_counter()
         provider_started = False
@@ -606,7 +582,6 @@ class LiteLLMEmbedder(BaseEmbedder):
                 tenant_id=tenant_id,
                 model=resolved_model.model,
                 usage_event_key=usage_event_key,
-                budget_reservations=budget_reservations,
                 operation="embedding",
                 provider_request_id=provider_request_id,
                 charge_plan=charge_plan,
@@ -630,7 +605,6 @@ class LiteLLMEmbedder(BaseEmbedder):
                 duration_ms=int((time.perf_counter() - request_start) * 1000),
                 success=False,
                 error_type=type(exc).__name__,
-                budget_reservations=budget_reservations,
                 provider_outcome_uncertain=provider_outcome_uncertain,
                 provider_request_id=provider_request_id,
                 usage_event_key=usage_event_key,
@@ -653,7 +627,6 @@ class LiteLLMEmbedder(BaseEmbedder):
                     input_type=kwargs.get("input_type"),
                     duration_ms=int((time.perf_counter() - request_start) * 1000),
                     success=True,
-                    budget_reservations=budget_reservations,
                     credential_version_reference=credentials.credential_version_id,
                     charge_plan=charge_plan,
                     provider_request_id=provider_request_id,
@@ -662,13 +635,6 @@ class LiteLLMEmbedder(BaseEmbedder):
                 )
             )
             return [item["embedding"] for item in response.data]
-        finally:
-            await _release_budget_reservation_bundle(
-                budget_reservations,
-                model=resolved_model.model,
-                operation="embedding",
-                raise_on_exhaustion=False,
-            )
 
     def _embedding_kwargs(self, resolved_model: str, inputs: list[str]) -> dict[str, Any]:
         kwargs: dict[str, Any] = {
@@ -718,7 +684,6 @@ class LiteLLMEmbedder(BaseEmbedder):
         tenant_id: str | None,
         resolved_model: "ResolvedTenantModel",
         emit_cache_metric: bool = True,
-        reserve_budget: bool = True,
         on_provider_dispatch: Callable[[], None] | None = None,
     ) -> list[float]:
         if not query or not query.strip():
@@ -735,10 +700,7 @@ class LiteLLMEmbedder(BaseEmbedder):
             self._emit_cache_metric(hit=False)
 
         require_provider_execution_accounting(enabled=True, tenant_id=tenant_id)
-        if reserve_budget:
-            budget_reservations = await check_and_reserve_tenant_capacity(tenant_id)
-        else:
-            budget_reservations = _BudgetReservationBundle()
+        await admit_llm_request(tenant_id)
 
         kwargs = self._query_embedding_kwargs(resolved_model.model, [query])
 
@@ -771,7 +733,6 @@ class LiteLLMEmbedder(BaseEmbedder):
                 tenant_id=tenant_id,
                 model=resolved_model.model,
                 usage_event_key=usage_event_key,
-                budget_reservations=budget_reservations,
                 operation="embedding",
                 provider_request_id=provider_request_id,
                 charge_plan=charge_plan,
@@ -797,7 +758,6 @@ class LiteLLMEmbedder(BaseEmbedder):
                 duration_ms=int((time.perf_counter() - request_start) * 1000),
                 success=False,
                 error_type=type(exc).__name__,
-                budget_reservations=budget_reservations,
                 provider_outcome_uncertain=provider_outcome_uncertain,
                 provider_request_id=provider_request_id,
                 usage_event_key=usage_event_key,
@@ -820,7 +780,6 @@ class LiteLLMEmbedder(BaseEmbedder):
                     input_type=kwargs.get("input_type"),
                     duration_ms=int((time.perf_counter() - request_start) * 1000),
                     success=True,
-                    budget_reservations=budget_reservations,
                     credential_version_reference=credentials.credential_version_id,
                     charge_plan=charge_plan,
                     provider_request_id=provider_request_id,
@@ -828,14 +787,6 @@ class LiteLLMEmbedder(BaseEmbedder):
                     provider_dispatch_attempt=provider_dispatch_attempt,
                 )
             )
-        finally:
-            if reserve_budget:
-                await _release_budget_reservation_bundle(
-                    budget_reservations,
-                    model=resolved_model.model,
-                    operation="embedding",
-                    raise_on_exhaustion=False,
-                )
         embedding = response.data[0]["embedding"]
 
         self._query_cache[cache_key] = list(embedding)
@@ -872,7 +823,7 @@ class LiteLLMEmbedder(BaseEmbedder):
             # Resolve first so the cache key reflects the actual model the
             # request will hit (BYO policy can rewrite `self.model` to a
             # different effective model). Cache hits skip the rest of the
-            # request — including budget reservation, since no provider
+            # request — including rate-limit admission, since no provider
             # spend will occur.
             resolved_model = await self._resolve_model(tenant_id)
             self.effective_model = resolved_model.model
@@ -939,111 +890,100 @@ class LiteLLMEmbedder(BaseEmbedder):
             if not miss_queries:
                 return embeddings
 
-            budget_reservations = await check_and_reserve_tenant_capacity(tenant_id)
-            try:
-                kwargs = self._query_embedding_kwargs(resolved_model.model, miss_queries)
+            await admit_llm_request(tenant_id)
+            kwargs = self._query_embedding_kwargs(resolved_model.model, miss_queries)
 
-                require_provider_execution_accounting(enabled=True, tenant_id=tenant_id)
-                credentials = await resolve_tenant_litellm_credentials(tenant_id, resolved_model.model)
-                kwargs.update(credentials.params)
-                charge_plan = (
-                    await capture_provider_charge_plan(
-                        model=resolved_model.model,
-                        operation="embedding",
-                        credentials=credentials,
-                        effective_at=datetime.now(timezone.utc),
-                        request_dimensions=(
-                            {"region": str(kwargs["aws_region_name"])} if kwargs.get("aws_region_name") else {}
-                        ),
-                    )
-                    if tenant_id is not None
-                    else None
-                )
-                if charge_plan is None or charge_plan.rate_card is None:
-                    self._require_embedding_pricing(resolved_model.model)
-
-                request_start = time.perf_counter()
-                provider_started = False
-                provider_request_id = attach_provider_request_correlation(kwargs, resolved_model.model)
-                usage_event_key = f"llm_usage_{uuid.uuid4().hex}"
-                provider_dispatch_attempt: ProviderDispatchAttempt | None = None
-                try:
-                    provider_dispatch_attempt = await arm_provider_dispatch_accounting(
-                        tenant_id=tenant_id,
-                        model=resolved_model.model,
-                        usage_event_key=usage_event_key,
-                        budget_reservations=budget_reservations,
-                        operation="embedding",
-                        provider_request_id=provider_request_id,
-                        charge_plan=charge_plan,
-                        request_params=kwargs,
-                        requested_model_name=self.model,
-                        resolved_model_name=resolved_model.model,
-                    )
-                    provider_started = True
-                    response = await aembedding_with_exact_provider_receipt(
-                        single_attempt=self.request_timeout_seconds is not None, **kwargs
-                    )
-                except (asyncio.CancelledError, Exception) as exc:
-                    provider_outcome_uncertain = provider_started and not provider_rejection_proves_no_spend(exc)
-                    accounting = self._safe_record_embedding_usage(
-                        tenant_id=tenant_id,
-                        resolved_model=resolved_model.model,
-                        requested_model=self.model,
-                        response=None,
-                        input_count=len(miss_queries),
-                        input_type=kwargs.get("input_type"),
-                        duration_ms=int((time.perf_counter() - request_start) * 1000),
-                        success=False,
-                        error_type=type(exc).__name__,
-                        budget_reservations=budget_reservations,
-                        provider_outcome_uncertain=provider_outcome_uncertain,
-                        provider_request_id=provider_request_id,
-                        usage_event_key=usage_event_key,
-                        provider_dispatch_attempt=provider_dispatch_attempt,
-                        charge_plan=charge_plan,
-                    )
-                    if isinstance(exc, asyncio.CancelledError):
-                        await await_cancellation_safe(accounting)
-                    else:
-                        await accounting
-                    raise
-                await await_cancellation_safe(
-                    self._safe_record_embedding_usage(
-                        tenant_id=tenant_id,
-                        resolved_model=resolved_model.model,
-                        requested_model=self.model,
-                        response=response,
-                        input_count=len(miss_queries),
-                        input_type=kwargs.get("input_type"),
-                        duration_ms=int((time.perf_counter() - request_start) * 1000),
-                        success=True,
-                        budget_reservations=budget_reservations,
-                        credential_version_reference=credentials.credential_version_id,
-                        charge_plan=charge_plan,
-                        provider_request_id=provider_request_id,
-                        usage_event_key=usage_event_key,
-                        provider_dispatch_attempt=provider_dispatch_attempt,
-                    )
-                )
-
-                for offset, item in enumerate(response.data):
-                    idx = miss_indices[offset]
-                    embedding = item["embedding"]
-                    embeddings[idx] = embedding
-                    cache_key = (resolved_model.model, queries[idx])
-                    self._query_cache[cache_key] = list(embedding)
-                    if len(self._query_cache) > self._QUERY_CACHE_MAX_SIZE:
-                        self._query_cache.popitem(last=False)
-
-                return embeddings
-            finally:
-                await _release_budget_reservation_bundle(
-                    budget_reservations,
+            require_provider_execution_accounting(enabled=True, tenant_id=tenant_id)
+            credentials = await resolve_tenant_litellm_credentials(tenant_id, resolved_model.model)
+            kwargs.update(credentials.params)
+            charge_plan = (
+                await capture_provider_charge_plan(
                     model=resolved_model.model,
                     operation="embedding",
-                    raise_on_exhaustion=False,
+                    credentials=credentials,
+                    effective_at=datetime.now(timezone.utc),
+                    request_dimensions=(
+                        {"region": str(kwargs["aws_region_name"])} if kwargs.get("aws_region_name") else {}
+                    ),
                 )
+                if tenant_id is not None
+                else None
+            )
+            if charge_plan is None or charge_plan.rate_card is None:
+                self._require_embedding_pricing(resolved_model.model)
+
+            request_start = time.perf_counter()
+            provider_started = False
+            provider_request_id = attach_provider_request_correlation(kwargs, resolved_model.model)
+            usage_event_key = f"llm_usage_{uuid.uuid4().hex}"
+            provider_dispatch_attempt: ProviderDispatchAttempt | None = None
+            try:
+                provider_dispatch_attempt = await arm_provider_dispatch_accounting(
+                    tenant_id=tenant_id,
+                    model=resolved_model.model,
+                    usage_event_key=usage_event_key,
+                    operation="embedding",
+                    provider_request_id=provider_request_id,
+                    charge_plan=charge_plan,
+                    request_params=kwargs,
+                    requested_model_name=self.model,
+                    resolved_model_name=resolved_model.model,
+                )
+                provider_started = True
+                response = await aembedding_with_exact_provider_receipt(
+                    single_attempt=self.request_timeout_seconds is not None, **kwargs
+                )
+            except (asyncio.CancelledError, Exception) as exc:
+                provider_outcome_uncertain = provider_started and not provider_rejection_proves_no_spend(exc)
+                accounting = self._safe_record_embedding_usage(
+                    tenant_id=tenant_id,
+                    resolved_model=resolved_model.model,
+                    requested_model=self.model,
+                    response=None,
+                    input_count=len(miss_queries),
+                    input_type=kwargs.get("input_type"),
+                    duration_ms=int((time.perf_counter() - request_start) * 1000),
+                    success=False,
+                    error_type=type(exc).__name__,
+                    provider_outcome_uncertain=provider_outcome_uncertain,
+                    provider_request_id=provider_request_id,
+                    usage_event_key=usage_event_key,
+                    provider_dispatch_attempt=provider_dispatch_attempt,
+                    charge_plan=charge_plan,
+                )
+                if isinstance(exc, asyncio.CancelledError):
+                    await await_cancellation_safe(accounting)
+                else:
+                    await accounting
+                raise
+            await await_cancellation_safe(
+                self._safe_record_embedding_usage(
+                    tenant_id=tenant_id,
+                    resolved_model=resolved_model.model,
+                    requested_model=self.model,
+                    response=response,
+                    input_count=len(miss_queries),
+                    input_type=kwargs.get("input_type"),
+                    duration_ms=int((time.perf_counter() - request_start) * 1000),
+                    success=True,
+                    credential_version_reference=credentials.credential_version_id,
+                    charge_plan=charge_plan,
+                    provider_request_id=provider_request_id,
+                    usage_event_key=usage_event_key,
+                    provider_dispatch_attempt=provider_dispatch_attempt,
+                )
+            )
+
+            for offset, item in enumerate(response.data):
+                idx = miss_indices[offset]
+                embedding = item["embedding"]
+                embeddings[idx] = embedding
+                cache_key = (resolved_model.model, queries[idx])
+                self._query_cache[cache_key] = list(embedding)
+                if len(self._query_cache) > self._QUERY_CACHE_MAX_SIZE:
+                    self._query_cache.popitem(last=False)
+
+            return embeddings
 
         except RuntimeError:
             raise  # BYOK / budget errors must reach the caller
@@ -1059,7 +999,6 @@ class LiteLLMEmbedder(BaseEmbedder):
                         tenant_id=tenant_id,
                         resolved_model=resolved_model,
                         emit_cache_metric=False,
-                        reserve_budget=True,
                     )
                     for query in miss_queries
                 ),

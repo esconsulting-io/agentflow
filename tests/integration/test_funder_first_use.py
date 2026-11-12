@@ -344,7 +344,6 @@ async def dispatch(context):
         tenant_id="es268-disposable",
         model="openai/gpt-5.4-mini",
         usage_event_key=uuid.uuid4().hex,
-        budget_reservations=None,
         price_snapshot=_price_snapshot(),
         charge_plan=replace(
             _local_charge_plan("openai/gpt-5.4-mini"),

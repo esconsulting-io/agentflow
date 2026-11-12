@@ -10,10 +10,10 @@ Guardrail settings live in the per-tenant ``guardrails`` catalog table
 (seeded from ``framework.registry.guardrail_registry`` at bootstrap); the
 guardrail accessors in this module read and write that table.
 
-Reads go through a short-TTL in-process cache because the effective cap
-is resolved on every LLM call (see
-:func:`framework.llm.litellm_service.check_and_reserve_tenant_capacity`) — a DB round
-trip per call is too expensive. Writes bust the cache entry for the
+Reads go through a short-TTL in-process cache because the service tier is
+resolved on every authenticated request (see
+``app/middleware/auth0_middleware.py``) — a DB round trip per request is too
+expensive. Writes bust the cache entry for the
 tenant they touched so admin edits are visible on the next call, not
 after the TTL expires.
 

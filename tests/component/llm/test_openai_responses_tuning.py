@@ -317,7 +317,7 @@ def _patched_response_call(captured_params: dict) -> Iterator[None]:
             new=AsyncMock(return_value=ResolvedLiteLLMCredentials()),
         ),
         patch(
-            "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
+            "framework.llm.litellm_service.admit_llm_request",
             new=AsyncMock(return_value=SimpleNamespace(has_reservations=False)),
         ),
     ):
@@ -368,7 +368,7 @@ def _patched_chat_completion(
             new=AsyncMock(return_value=ResolvedLiteLLMCredentials(params=credential_params or {})),
         ),
         patch(
-            "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
+            "framework.llm.litellm_service.admit_llm_request",
             new=AsyncMock(return_value=SimpleNamespace(has_reservations=False)),
         ),
     ):
@@ -400,7 +400,7 @@ def _patched_service_dependencies(handler, *, model: str):
             ),
         ),
         patch(
-            "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
+            "framework.llm.litellm_service.admit_llm_request",
             new=AsyncMock(return_value=SimpleNamespace(has_reservations=False)),
         ),
         patch("framework.llm.litellm_service.record_llm_request_snapshot", new=AsyncMock()),

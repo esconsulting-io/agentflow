@@ -198,7 +198,6 @@ async def test_new_timeout_retains_its_hold_without_blocking_chat_or_embeddings_
                     tenant_id="es268-disposable",
                     model=model,
                     usage_event_key=uuid.uuid4().hex,
-                    budget_reservations=None,
                     context=LLMUsageContext(budget_context=context),
                     charge_plan=plan,
                     price_snapshot=snapshot,

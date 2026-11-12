@@ -19,7 +19,6 @@ from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-import litellm
 import pytest
 
 from framework.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
@@ -29,18 +28,12 @@ from framework.llm import litellm_service
 from framework.llm.litellm_service import (
     ProviderChargePlan,
     ProviderChargeUnknownError,
-    _BudgetReservation,
-    _BudgetReservationBundle,
     record_raw_embedding_usage,
 )
 
 pytestmark = pytest.mark.unit
 
 _EFFECTIVE_AT = datetime(2026, 8, 23, tzinfo=timezone.utc)
-
-
-def _reservations(amount: str = "0.25") -> _BudgetReservationBundle:
-    return _BudgetReservationBundle(tenant=_BudgetReservation(key="tenant-a", amount=Decimal(amount)))
 
 
 def _charge_plan(*, rate_card: ProviderRateCard | None, provider: str, operation: str) -> ProviderChargePlan:
@@ -80,31 +73,6 @@ def _embedding_card(model: str) -> ProviderRateCard:
 
 
 @pytest.mark.asyncio
-async def test_embedding_records_a_ceiling_when_the_served_model_has_no_rate(monkeypatch) -> None:
-    record_usage = AsyncMock(return_value=True)
-    monkeypatch.setattr(litellm_service, "record_llm_usage_event", record_usage)
-
-    await record_raw_embedding_usage(
-        tenant_id="tenant-a",
-        context=None,
-        model="openai/text-embedding-4-large",
-        requested_model_name="openai/text-embedding-4-large",
-        resolved_model_name="openai/text-embedding-4-large",
-        response=SimpleNamespace(
-            model="text-embedding-4-large-2026-09-01",
-            usage=SimpleNamespace(prompt_tokens=1000, total_tokens=1000),
-        ),
-        duration_ms=12,
-        budget_reservations=_reservations("0.25"),
-        charge_plan=_charge_plan(rate_card=None, provider="openai", operation="embedding"),
-    )
-
-    payload = record_usage.await_args.kwargs
-    assert payload["total_cost_usd"] == Decimal("0.25")
-    assert payload["pricing_basis"]["cost_source"] == "estimated_ceiling"
-
-
-@pytest.mark.asyncio
 async def test_embedding_ceiling_prices_the_requested_model_against_the_captured_card(monkeypatch) -> None:
     record_usage = AsyncMock(return_value=True)
     monkeypatch.setattr(litellm_service, "record_llm_usage_event", record_usage)
@@ -121,7 +89,6 @@ async def test_embedding_ceiling_prices_the_requested_model_against_the_captured
             usage=SimpleNamespace(prompt_tokens=1000, total_tokens=1000),
         ),
         duration_ms=12,
-        budget_reservations=_reservations("0.25"),
         charge_plan=_charge_plan(
             rate_card=_embedding_card(requested),
             provider="openai",
@@ -130,7 +97,7 @@ async def test_embedding_ceiling_prices_the_requested_model_against_the_captured
     )
 
     payload = record_usage.await_args.kwargs
-    # The requested model's own published rate, not the far larger reservation.
+    # The requested model's own published rate.
     assert payload["total_cost_usd"] == Decimal("0.00002")
     assert payload["pricing_basis"]["cost_source"] == "estimated_ceiling"
     assert payload["pricing_basis"]["ceiling_basis"] == "captured_rate_card"
@@ -153,91 +120,10 @@ async def test_embedding_with_no_ceiling_basis_still_raises(monkeypatch) -> None
                 usage=SimpleNamespace(prompt_tokens=1000, total_tokens=1000),
             ),
             duration_ms=12,
-            budget_reservations=_BudgetReservationBundle(),
             charge_plan=_charge_plan(rate_card=None, provider="openai", operation="embedding"),
         )
 
     record_usage.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_rerank_records_a_ceiling_when_the_served_model_has_no_rate(monkeypatch) -> None:
-    record_usage = AsyncMock(return_value=True)
-    monkeypatch.setattr(reranker_module, "record_llm_usage_event", record_usage)
-
-    await LiteLLMReranker(model="cohere/rerank-latest")._record_rerank_usage(
-        tenant_id="tenant-a",
-        requested_model="cohere/rerank-latest",
-        resolved_model="cohere/rerank-latest",
-        response=SimpleNamespace(model="rerank-v9-preview", usage={"search_units": 2}),
-        document_count=8,
-        duration_ms=12,
-        success=True,
-        budget_reservations=_reservations("0.10"),
-        charge_plan=_charge_plan(rate_card=None, provider="cohere", operation="rerank"),
-    )
-
-    payload = record_usage.await_args.kwargs
-    assert payload["total_cost_usd"] == Decimal("0.10")
-    assert payload["pricing_basis"]["cost_source"] == "estimated_ceiling"
-
-
-@pytest.mark.asyncio
-async def test_rerank_records_a_ceiling_when_the_card_has_no_usable_meter(monkeypatch) -> None:
-    record_usage = AsyncMock(return_value=True)
-    monkeypatch.setattr(reranker_module, "record_llm_usage_event", record_usage)
-    monkeypatch.setitem(
-        litellm.model_cost,
-        "cohere/rerank-latest",
-        {"input_cost_per_query": 0.002, "mode": "rerank"},
-    )
-    # The card knows the served model but publishes only a meter AgentFlow
-    # cannot bill against, so no exact charge can be produced for it.
-    card = ProviderRateCard(
-        rate_card_id="prc_cohere_rerank",
-        billing_scope_id="billing-scope-test",
-        provider="cohere",
-        source="cohere_pricing",
-        source_version="2026-08-23",
-        currency="USD",
-        effective_from=_EFFECTIVE_AT,
-        entries=(
-            ProviderRateEntry(
-                model="cohere/rerank-latest",
-                operation="rerank",
-                meter="search_queries",
-                unit="query",
-                unit_size=Decimal("1"),
-                unit_price=Decimal("0.002"),
-                dimensions={},
-            ),
-            ProviderRateEntry(
-                model="cohere/rerank-v9-preview",
-                operation="rerank",
-                meter="reranked_documents",
-                unit="document",
-                unit_size=Decimal("1"),
-                unit_price=Decimal("0.0001"),
-                dimensions={},
-            ),
-        ),
-    )
-
-    await LiteLLMReranker(model="cohere/rerank-latest")._record_rerank_usage(
-        tenant_id="tenant-a",
-        requested_model="cohere/rerank-latest",
-        resolved_model="cohere/rerank-latest",
-        response=SimpleNamespace(model="cohere/rerank-v9-preview", usage={"search_units": 2}),
-        document_count=8,
-        duration_ms=12,
-        success=True,
-        budget_reservations=_reservations("0.10"),
-        charge_plan=_charge_plan(rate_card=card, provider="cohere", operation="rerank"),
-    )
-
-    payload = record_usage.await_args.kwargs
-    assert payload["pricing_basis"]["cost_source"] == "estimated_ceiling"
-    assert payload["total_cost_usd"] > Decimal(0)
 
 
 @pytest.mark.asyncio
@@ -254,7 +140,6 @@ async def test_rerank_with_no_ceiling_basis_still_raises(monkeypatch) -> None:
             document_count=8,
             duration_ms=12,
             success=True,
-            budget_reservations=_BudgetReservationBundle(),
             charge_plan=_charge_plan(rate_card=None, provider="cohere", operation="rerank"),
         )
 

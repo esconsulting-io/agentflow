@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-from decimal import Decimal
 import json
 import os
 from pathlib import Path
@@ -74,7 +73,6 @@ async def _run(action: str, tenant: str, payload_path: Path | None) -> None:
                     "phase": "dispatchable",
                     "tenant_id": tenant,
                     "usage_event_key": str(payload["usage_event_key"]),
-                    "budget_reservation_release": payload.get("budget_reservation_release"),
                     "dispatch_evidence": dict(payload["dispatch_evidence"]),
                 },
                 apply_inline=False,
@@ -94,9 +92,6 @@ async def _run(action: str, tenant: str, payload_path: Path | None) -> None:
             await start_funder_runtime()
             budget_context = BudgetContext.model_validate(payload["budget_context"])
             usage_event_key = str(payload["usage_event_key"])
-            reservations = litellm_service._BudgetReservationBundle(
-                tenant=litellm_service._BudgetReservation("tenant-budget", Decimal("0.25"))
-            )
 
             async def _crash_from_provider(**kwargs: object) -> None:
                 await _responses_provider_crash(
@@ -126,10 +121,9 @@ async def _run(action: str, tenant: str, payload_path: Path | None) -> None:
                 ),
                 patch.object(
                     litellm_service,
-                    "check_and_reserve_tenant_capacity",
-                    new=AsyncMock(return_value=reservations),
+                    "admit_llm_request",
+                    new=AsyncMock(return_value=None),
                 ),
-                patch.object(litellm_service, "_adjust_budget_counter_with_retry_or_raise", new=AsyncMock()),
                 patch.object(litellm_service, "record_llm_request_snapshot", new=AsyncMock()),
                 patch.object(litellm_service, "start_llm_span", return_value=MagicMock()),
                 patch.object(litellm_service, "annotate_llmobs_span"),

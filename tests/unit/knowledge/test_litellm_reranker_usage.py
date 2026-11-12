@@ -9,7 +9,7 @@ import pytest
 from framework.knowledge.base import Document
 from framework.knowledge.rerankers import litellm_reranker as reranker_module
 from framework.knowledge.rerankers.litellm_reranker import LiteLLMReranker
-from framework.llm.litellm_service import LLMUsageAccountingError, _BudgetReservationBundle
+from framework.llm.litellm_service import LLMUsageAccountingError
 from framework.llm.operation_catalog import OperationPrice
 from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
 
@@ -54,10 +54,9 @@ def provider_billing_identity(monkeypatch):
 def no_budget(monkeypatch):
     monkeypatch.setattr(
         reranker_module,
-        "check_and_reserve_tenant_capacity",
-        AsyncMock(return_value=_BudgetReservationBundle()),
+        "admit_llm_request",
+        AsyncMock(return_value=None),
     )
-    monkeypatch.setattr(reranker_module, "_release_budget_reservation_bundle", AsyncMock())
 
 
 @pytest.mark.asyncio
@@ -137,7 +136,6 @@ async def test_rerank_usage_charges_query_priced_models_per_search_unit(monkeypa
         document_count=8,
         duration_ms=12,
         success=True,
-        budget_reservations=_BudgetReservationBundle(),
     )
 
     assert record_usage.await_args.kwargs["total_cost_usd"] == Decimal("0.004")
@@ -161,7 +159,6 @@ async def test_rerank_usage_charges_token_priced_models_by_input_tokens(monkeypa
         document_count=8,
         duration_ms=12,
         success=True,
-        budget_reservations=_BudgetReservationBundle(),
     )
 
     assert record_usage.await_args.kwargs["total_cost_usd"] == Decimal("0.000500")
@@ -223,7 +220,6 @@ async def test_rerank_usage_prices_served_model_and_preserves_remap_identity(mon
         document_count=8,
         duration_ms=12,
         success=True,
-        budget_reservations=_BudgetReservationBundle(),
         charge_plan=charge_plan,
     )
 
@@ -252,7 +248,6 @@ async def test_rerank_failure_preserves_requested_and_resolved_model_identity(mo
         duration_ms=12,
         success=False,
         error_type="AuthenticationError",
-        budget_reservations=_BudgetReservationBundle(),
         charge_plan=charge_plan,
     )
 
@@ -284,7 +279,6 @@ async def test_token_priced_rerank_rejects_success_without_billable_usage(monkey
             document_count=8,
             duration_ms=12,
             success=True,
-            budget_reservations=_BudgetReservationBundle(),
         )
 
     record_usage.assert_not_awaited()
@@ -300,7 +294,6 @@ async def test_successful_rerank_requires_durable_enqueue(monkeypatch):
         OperationPrice("rerank", "input_tokens", "token", Decimal("1"), Decimal("1e-06"), "test-fixture"),
     )
     monkeypatch.setattr(reranker_module, "record_llm_usage_event", AsyncMock(return_value=False))
-    reservations = _BudgetReservationBundle()
 
     with pytest.raises(LLMUsageAccountingError, match="could not be durably recorded"):
         await LiteLLMReranker(model="rerank-token-priced")._record_rerank_usage(
@@ -310,10 +303,7 @@ async def test_successful_rerank_requires_durable_enqueue(monkeypatch):
             document_count=8,
             duration_ms=12,
             success=True,
-            budget_reservations=reservations,
         )
-
-    assert reservations.accounting_failed is True
 
 
 @pytest.mark.asyncio
@@ -325,7 +315,6 @@ async def test_uncertain_rerank_failure_does_not_manufacture_spend(monkeypatch):
     )
     settlement = AsyncMock(return_value=True)
     monkeypatch.setattr(reranker_module, "record_provider_attempt_failure", settlement)
-    reservations = _BudgetReservationBundle()
 
     await LiteLLMReranker(model="cohere/rerank-latest")._record_rerank_usage(
         tenant_id="tenant-a",
@@ -336,14 +325,12 @@ async def test_uncertain_rerank_failure_does_not_manufacture_spend(monkeypatch):
         duration_ms=12,
         success=False,
         error_type="TimeoutError",
-        budget_reservations=reservations,
         provider_outcome_uncertain=True,
         charge_plan=SimpleNamespace(provider="cohere", rate_card=None),
     )
 
     payload = settlement.await_args.kwargs
     assert payload["operation"] == "rerank"
-    assert payload["budget_reservations"] is reservations
     assert payload["billing_provider"] == "cohere"
     assert payload["requested_model_name"] == "cohere/rerank-latest"
     assert payload["resolved_model_name"] == "rerank-token-priced"
@@ -368,11 +355,10 @@ async def test_rerank_cancellation_does_not_manufacture_spend(monkeypatch):
         "resolve_tenant_model",
         AsyncMock(return_value=SimpleNamespace(model=resolved_model)),
     )
-    reservations = _BudgetReservationBundle()
     monkeypatch.setattr(
         reranker_module,
-        "check_and_reserve_tenant_capacity",
-        AsyncMock(return_value=reservations),
+        "admit_llm_request",
+        AsyncMock(return_value=None),
     )
     provider_started = asyncio.Event()
     never_complete = asyncio.Event()
@@ -393,7 +379,6 @@ async def test_rerank_cancellation_does_not_manufacture_spend(monkeypatch):
 
     payload = settlement.await_args.kwargs
     assert payload["error_type"] == "CancelledError"
-    assert payload["budget_reservations"] is reservations
     assert payload["requested_model_name"] == requested_model
     assert payload["resolved_model_name"] == resolved_model
     assert payload["served_model_name"] == resolved_model
@@ -417,8 +402,8 @@ async def test_rerank_cancellation_after_provider_success_waits_for_accounting(m
     )
     monkeypatch.setattr(
         reranker_module,
-        "check_and_reserve_tenant_capacity",
-        AsyncMock(return_value=_BudgetReservationBundle()),
+        "admit_llm_request",
+        AsyncMock(return_value=None),
     )
     response = SimpleNamespace(
         results=[{"index": 0, "relevance_score": 0.9}],
@@ -452,7 +437,7 @@ async def test_rerank_cancellation_after_provider_success_waits_for_accounting(m
 
 
 @pytest.mark.asyncio
-async def test_rerank_releases_explicit_bundle_on_provider_failure(monkeypatch, no_budget):
+async def test_rerank_propagates_credential_resolution_failure(monkeypatch, no_budget):
     from framework.knowledge.base.document import Document
 
     monkeypatch.setitem(
@@ -471,12 +456,8 @@ async def test_rerank_releases_explicit_bundle_on_provider_failure(monkeypatch, 
         "resolve_tenant_litellm_credentials",
         AsyncMock(side_effect=RuntimeError("No key")),
     )
-    release = reranker_module._release_budget_reservation_bundle
-
     with pytest.raises(RuntimeError, match="No key"):
         await LiteLLMReranker(model="rerank-token-priced").rerank("query", [Document(content="doc")])
-
-    release.assert_awaited_once()
 
 
 @pytest.mark.asyncio

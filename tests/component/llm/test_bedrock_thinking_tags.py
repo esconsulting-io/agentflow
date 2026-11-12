@@ -85,7 +85,7 @@ async def _run_non_stream_completion_message(message: SimpleNamespace) -> Simple
             new=AsyncMock(return_value=ResolvedLiteLLMCredentials()),
         ),
         patch(
-            "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
+            "framework.llm.litellm_service.admit_llm_request",
             new=AsyncMock(return_value=SimpleNamespace(has_reservations=False)),
         ),
         patch("framework.llm.litellm_service._record_llm_usage_event", new=AsyncMock()),

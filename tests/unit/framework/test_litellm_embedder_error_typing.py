@@ -16,7 +16,6 @@ from litellm.exceptions import RateLimitError
 import pytest
 
 from framework.context.tool_context import clear_context, current_tenant_id
-from framework.llm.litellm_service import _BudgetReservationBundle
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast, pytest.mark.mock_only]
 
@@ -79,8 +78,8 @@ async def test_embed_documents_surfaces_typed_litellm_rate_limit_error(admitted_
 
     with (
         patch(
-            "framework.knowledge.embedders.litellm_embedder.check_and_reserve_tenant_capacity",
-            new=AsyncMock(return_value=_BudgetReservationBundle()),
+            "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
+            new=AsyncMock(return_value=None),
         ),
         patch(
             "framework.knowledge.embedders.litellm_embedder.record_provider_attempt_failure",
@@ -104,8 +103,8 @@ async def test_embed_query_surfaces_typed_litellm_rate_limit_error(admitted_budg
 
     with (
         patch(
-            "framework.knowledge.embedders.litellm_embedder.check_and_reserve_tenant_capacity",
-            new=AsyncMock(return_value=_BudgetReservationBundle()),
+            "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
+            new=AsyncMock(return_value=None),
         ),
         patch(
             "framework.knowledge.embedders.litellm_embedder.record_provider_attempt_failure",
@@ -128,8 +127,8 @@ async def test_embed_queries_surfaces_typed_litellm_rate_limit_error(admitted_bu
 
     with (
         patch(
-            "framework.knowledge.embedders.litellm_embedder.check_and_reserve_tenant_capacity",
-            new=AsyncMock(return_value=_BudgetReservationBundle()),
+            "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
+            new=AsyncMock(return_value=None),
         ),
         patch(
             "framework.knowledge.embedders.litellm_embedder.record_provider_attempt_failure",

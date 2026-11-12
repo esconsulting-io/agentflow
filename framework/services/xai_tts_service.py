@@ -164,7 +164,6 @@ async def synthesize_xai_tts_segment(
         tenant_id=effective_tenant_id,
         model=XAI_TTS_MODEL,
         usage_event_key=effective_usage_event_key,
-        budget_reservations=None,
         operation=XAI_TTS_OPERATION,
         charge_plan=ProviderChargePlan(
             installation_id=plan.installation_id,

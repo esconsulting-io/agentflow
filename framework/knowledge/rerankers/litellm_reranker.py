@@ -22,16 +22,14 @@ from framework.llm.litellm_service import (
     ModelPricingMissingError,
     ProviderChargePlan,
     _apply_estimated_ceiling,
-    _BudgetReservationBundle,
     _captured_rate_card_dimensions,
     _estimated_ceiling_breakdown,
     _rate_card_accounting_model_name,
-    _release_budget_reservation_bundle,
     _response_model_name,
+    admit_llm_request,
     arm_provider_dispatch_accounting,
     attach_provider_request_correlation,
     capture_provider_charge_plan,
-    check_and_reserve_tenant_capacity,
     provider_rejection_proves_no_spend,
     record_llm_usage_event,
     record_provider_attempt_failure,
@@ -101,7 +99,6 @@ class LiteLLMReranker:
         duration_ms: int,
         success: bool,
         error_type: str | None = None,
-        budget_reservations: _BudgetReservationBundle | None = None,
         provider_outcome_uncertain: bool = False,
         provider_request_id: str | None = None,
         usage_event_key: str | None = None,
@@ -136,7 +133,6 @@ class LiteLLMReranker:
                 _estimated_ceiling_breakdown(
                     requested_model_name=requested_model,
                     charge_plan=charge_plan,
-                    budget_reservations=budget_reservations,
                     input_tokens=input_tokens,
                 ),
                 exc=ModelPricingMissingError(accounting_model),
@@ -199,7 +195,6 @@ class LiteLLMReranker:
                     _estimated_ceiling_breakdown(
                         requested_model_name=requested_model,
                         charge_plan=charge_plan,
-                        budget_reservations=budget_reservations,
                         input_tokens=input_tokens,
                     ),
                     exc=ModelPricingMissingError(accounting_model),
@@ -305,7 +300,6 @@ class LiteLLMReranker:
                 duration_ms=duration_ms,
                 no_spend_proven=False,
                 error_type=error_type or "ProviderOutcomeUncertain",
-                budget_reservations=budget_reservations,
                 provider_request_id=provider_request_id,
                 provider_dispatch_attempt=provider_dispatch_attempt,
                 billing_provider=getattr(charge_plan, "provider", None),
@@ -336,7 +330,6 @@ class LiteLLMReranker:
             success=success,
             error_type=error_type,
             metadata=metadata,
-            budget_reservations=budget_reservations,
             usage_event_key=usage_event_key,
             provider_dispatch_attempt=provider_dispatch_attempt,
             execution_charge=execution_charge,
@@ -350,23 +343,15 @@ class LiteLLMReranker:
             served_model_name=accounting_model,
         )
         if tenant_id and success and not recorded:
-            if budget_reservations is not None:
-                budget_reservations.accounting_failed = True
             raise LLMUsageAccountingError("Rerank usage could not be durably recorded")
 
     async def _safe_record_rerank_usage(self, **kwargs) -> None:
         try:
             await self._record_rerank_usage(**kwargs)
         except LLMUsageAccountingError:
-            if (kwargs.get("success") or kwargs.get("provider_outcome_uncertain")) and (
-                reservations := kwargs.get("budget_reservations")
-            ) is not None:
-                reservations.accounting_failed = True
             raise
         except Exception as exc:  # noqa: BLE001 — non-budget usage tracking remains best-effort
             if kwargs.get("success") or kwargs.get("provider_outcome_uncertain"):
-                if (reservations := kwargs.get("budget_reservations")) is not None:
-                    reservations.accounting_failed = True
                 raise LLMUsageAccountingError("Rerank usage could not be durably recorded") from exc
             logger.warning(
                 f"Rerank usage recording failed (non-fatal): {exc}",
@@ -406,133 +391,108 @@ class LiteLLMReranker:
         resolved_model = await resolve_tenant_model(tenant_id, self.model, allow_fallback=False)
         resolved_model_name = resolved_model.model
 
-        # Keep every post-reservation await inside this block so API-key
-        # resolution, provider calls, and best-effort usage recording all leave
-        # through the reservation cleanup path.
-        budget_reservations = _BudgetReservationBundle()
+        await admit_llm_request(tenant_id)
+        rerank_kwargs: dict = {
+            "model": resolved_model_name,
+            "query": query,
+            "documents": doc_texts,
+            "top_n": top_n,
+            "custom_llm_provider": resolved_model_name.split("/", 1)[0],
+            "return_documents": self.return_documents,
+            "num_retries": 0,
+        }
+
         try:
-            budget_reservations = await check_and_reserve_tenant_capacity(tenant_id)
-            rerank_kwargs: dict = {
-                "model": resolved_model_name,
-                "query": query,
-                "documents": doc_texts,
-                "top_n": top_n,
-                "custom_llm_provider": resolved_model_name.split("/", 1)[0],
-                "return_documents": self.return_documents,
-                "num_retries": 0,
-            }
-
-            try:
-                credentials = await resolve_tenant_litellm_credentials(tenant_id, resolved_model_name)
-            except Exception as exc:
-                logger.warning(
-                    f"Rerank API key resolution failed for {resolved_model_name}: {exc}",
-                    event="rerank.api_key_resolution_failed",
-                    data={"model": resolved_model_name, "tenant": tenant_id},
-                )
-                raise
-            rerank_kwargs.update(credentials.params)
-            charge_plan = (
-                await capture_provider_charge_plan(
-                    model=resolved_model_name,
-                    operation="rerank",
-                    credentials=credentials,
-                    effective_at=datetime.now(timezone.utc),
-                    request_dimensions=(
-                        {"region": str(rerank_kwargs["aws_region_name"])}
-                        if rerank_kwargs.get("aws_region_name")
-                        else {}
-                    ),
-                )
-                if tenant_id is not None
-                else None
-            )
-            if charge_plan is None or charge_plan.rate_card is None:
-                self._require_rerank_pricing(resolved_model_name)
-
-            provider_started = False
-            provider_request_id = attach_provider_request_correlation(rerank_kwargs, resolved_model_name)
-            usage_event_key = f"llm_usage_{uuid.uuid4().hex}"
-            provider_dispatch_attempt: ProviderDispatchAttempt | None = None
-            try:
-                provider_dispatch_attempt = await arm_provider_dispatch_accounting(
-                    tenant_id=tenant_id,
-                    model=resolved_model_name,
-                    usage_event_key=usage_event_key,
-                    budget_reservations=budget_reservations,
-                    operation="rerank",
-                    provider_request_id=provider_request_id,
-                    charge_plan=charge_plan,
-                    request_params=rerank_kwargs,
-                    requested_model_name=self.model,
-                    resolved_model_name=resolved_model_name,
-                )
-                provider_started = True
-                response: Any = await litellm.arerank(**rerank_kwargs)
-            except (asyncio.CancelledError, Exception) as exc:
-                provider_outcome_uncertain = provider_started and not provider_rejection_proves_no_spend(exc)
-                logger.warning(
-                    f"Rerank provider call failed for {resolved_model_name}: {exc}",
-                    event="rerank.provider_call_failed",
-                    data={
-                        "model": resolved_model_name,
-                        "tenant": tenant_id,
-                        "error_type": type(exc).__name__,
-                    },
-                )
-                # Record the failed usage event, then re-raise so callers see a
-                # misconfigured rerank model (typo, wrong provider) instead of
-                # silently dropping back to the unreranked fusion ordering.
-                accounting = self._safe_record_rerank_usage(
-                    tenant_id=tenant_id,
-                    resolved_model=resolved_model_name,
-                    requested_model=self.model,
-                    response=None,
-                    document_count=len(documents),
-                    duration_ms=int((time.perf_counter() - start) * 1000),
-                    success=False,
-                    error_type=type(exc).__name__,
-                    budget_reservations=budget_reservations,
-                    provider_outcome_uncertain=provider_outcome_uncertain,
-                    provider_request_id=provider_request_id,
-                    usage_event_key=usage_event_key,
-                    provider_dispatch_attempt=provider_dispatch_attempt,
-                    charge_plan=charge_plan,
-                )
-                if isinstance(exc, asyncio.CancelledError):
-                    await await_cancellation_safe(accounting)
-                else:
-                    await accounting
-                raise
-            await await_cancellation_safe(
-                self._safe_record_rerank_usage(
-                    tenant_id=tenant_id,
-                    resolved_model=resolved_model_name,
-                    requested_model=self.model,
-                    response=response,
-                    document_count=len(documents),
-                    duration_ms=int((time.perf_counter() - start) * 1000),
-                    success=True,
-                    budget_reservations=budget_reservations,
-                    usage_event_key=usage_event_key,
-                    provider_dispatch_attempt=provider_dispatch_attempt,
-                    charge_plan=charge_plan,
-                )
-            )
-        except BaseException:
-            await _release_budget_reservation_bundle(
-                budget_reservations,
-                model=resolved_model_name,
-                operation="rerank",
-                raise_on_exhaustion=False,
+            credentials = await resolve_tenant_litellm_credentials(tenant_id, resolved_model_name)
+        except Exception as exc:
+            logger.warning(
+                f"Rerank API key resolution failed for {resolved_model_name}: {exc}",
+                event="rerank.api_key_resolution_failed",
+                data={"model": resolved_model_name, "tenant": tenant_id},
             )
             raise
+        rerank_kwargs.update(credentials.params)
+        charge_plan = (
+            await capture_provider_charge_plan(
+                model=resolved_model_name,
+                operation="rerank",
+                credentials=credentials,
+                effective_at=datetime.now(timezone.utc),
+                request_dimensions=(
+                    {"region": str(rerank_kwargs["aws_region_name"])} if rerank_kwargs.get("aws_region_name") else {}
+                ),
+            )
+            if tenant_id is not None
+            else None
+        )
+        if charge_plan is None or charge_plan.rate_card is None:
+            self._require_rerank_pricing(resolved_model_name)
 
-        await _release_budget_reservation_bundle(
-            budget_reservations,
-            model=resolved_model_name,
-            operation="rerank",
-            raise_on_exhaustion=False,
+        provider_started = False
+        provider_request_id = attach_provider_request_correlation(rerank_kwargs, resolved_model_name)
+        usage_event_key = f"llm_usage_{uuid.uuid4().hex}"
+        provider_dispatch_attempt: ProviderDispatchAttempt | None = None
+        try:
+            provider_dispatch_attempt = await arm_provider_dispatch_accounting(
+                tenant_id=tenant_id,
+                model=resolved_model_name,
+                usage_event_key=usage_event_key,
+                operation="rerank",
+                provider_request_id=provider_request_id,
+                charge_plan=charge_plan,
+                request_params=rerank_kwargs,
+                requested_model_name=self.model,
+                resolved_model_name=resolved_model_name,
+            )
+            provider_started = True
+            response: Any = await litellm.arerank(**rerank_kwargs)
+        except (asyncio.CancelledError, Exception) as exc:
+            provider_outcome_uncertain = provider_started and not provider_rejection_proves_no_spend(exc)
+            logger.warning(
+                f"Rerank provider call failed for {resolved_model_name}: {exc}",
+                event="rerank.provider_call_failed",
+                data={
+                    "model": resolved_model_name,
+                    "tenant": tenant_id,
+                    "error_type": type(exc).__name__,
+                },
+            )
+            # Record the failed usage event, then re-raise so callers see a
+            # misconfigured rerank model (typo, wrong provider) instead of
+            # silently dropping back to the unreranked fusion ordering.
+            accounting = self._safe_record_rerank_usage(
+                tenant_id=tenant_id,
+                resolved_model=resolved_model_name,
+                requested_model=self.model,
+                response=None,
+                document_count=len(documents),
+                duration_ms=int((time.perf_counter() - start) * 1000),
+                success=False,
+                error_type=type(exc).__name__,
+                provider_outcome_uncertain=provider_outcome_uncertain,
+                provider_request_id=provider_request_id,
+                usage_event_key=usage_event_key,
+                provider_dispatch_attempt=provider_dispatch_attempt,
+                charge_plan=charge_plan,
+            )
+            if isinstance(exc, asyncio.CancelledError):
+                await await_cancellation_safe(accounting)
+            else:
+                await accounting
+            raise
+        await await_cancellation_safe(
+            self._safe_record_rerank_usage(
+                tenant_id=tenant_id,
+                resolved_model=resolved_model_name,
+                requested_model=self.model,
+                response=response,
+                document_count=len(documents),
+                duration_ms=int((time.perf_counter() - start) * 1000),
+                success=True,
+                usage_event_key=usage_event_key,
+                provider_dispatch_attempt=provider_dispatch_attempt,
+                charge_plan=charge_plan,
+            )
         )
 
         # Map reranked results back to original documents

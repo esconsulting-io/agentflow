@@ -19,8 +19,6 @@ def _resolved_credentials(*, pricing_authorization="scope_bound"):
 
 @pytest.fixture(autouse=True)
 def isolate_provider_dispatch_intent(monkeypatch):
-    from framework.llm.litellm_service import _BudgetReservationBundle
-
     # Existing tests below exercise explicitly configured scope-bound pricing.
     with (
         patch(
@@ -32,8 +30,8 @@ def isolate_provider_dispatch_intent(monkeypatch):
             new=AsyncMock(return_value=_resolved_credentials()),
         ),
         patch(
-            "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
-            new=AsyncMock(return_value=_BudgetReservationBundle()),
+            "framework.llm.litellm_service.admit_llm_request",
+            new=AsyncMock(return_value=None),
         ),
     ):
         yield

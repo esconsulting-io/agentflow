@@ -752,7 +752,6 @@ async def _admitted_attempt(tenant: str, conversation_id: str, budget_context) -
         tenant_id=tenant,
         model="openai/gpt-5.4-mini",
         usage_event_key=uuid4().hex,
-        budget_reservations=None,
         price_snapshot=_price_snapshot(),
         # Settled by _settle, which reports the local-development billing scope.
         charge_plan=replace(
@@ -779,7 +778,6 @@ async def _unadmitted_attempt(tenant: str, conversation_id: str) -> ProviderDisp
     attempt = await llm.arm_provider_dispatch_attempt(
         tenant_id=tenant,
         usage_event_key=uuid4().hex,
-        budget_reservation_release=None,
         dispatchable=True,
         dispatch_evidence={
             "funding": funding.model_dump(mode="json", by_alias=True),
@@ -1440,7 +1438,6 @@ async def test_controlled_failures_stay_distinct_through_api_worker_report_and_r
             tenant_id=processing_tenant,
             model="openai/gpt-5.4-mini",
             usage_event_key=uuid4().hex,
-            budget_reservations=None,
             price_snapshot=_price_snapshot(),
             charge_plan=_local_charge_plan("openai/gpt-5.4-mini"),
             request_params={"messages": [{"role": "user", "content": "hello"}], "max_tokens": max_tokens},
@@ -2252,7 +2249,6 @@ async def test_capped_run_admits_every_candidate_judge_recovery_and_rerun_call_a
                 tenant_id=current_user.tenant_name,
                 model="openai/gpt-5.4-mini",
                 usage_event_key=uuid4().hex,
-                budget_reservations=None,
                 price_snapshot=_price_snapshot(),
                 # Settled below by `record`, which reports the local-development billing scope.
                 charge_plan=replace(
@@ -2467,7 +2463,6 @@ async def test_recorded_provider_charge_is_known_zero_or_unknown_through_worker_
     import httpx
     from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler
 
-    from framework.billing import budget_reservation_release
     from framework.context.tool_context import current_auth_principal
     from framework.services.tenant_llm_service import get_tenant_llm_service
     from framework.utils.async_tasks import drain_background_tasks
@@ -2511,7 +2506,6 @@ async def test_recorded_provider_charge_is_known_zero_or_unknown_through_worker_
     redis_url = os.environ.get("PROVIDER_ACCOUNTING_TEST_REDIS_URL", "redis://127.0.0.1:6379/15")
     monkeypatch.setenv("REDIS_URL", redis_url)
     monkeypatch.setattr(llm, "REDIS_URL", redis_url)
-    monkeypatch.setattr(budget_reservation_release, "REDIS_URL", redis_url)
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter-key")
     principal = authenticated_principal_fixture(
         user_id=canonical_test_user_id(f"eval-recorded-{uuid4().hex}"),
@@ -3497,7 +3491,6 @@ class _SlowProviderLLM(MockLLMService):
             tenant_id=get_tenant_id(),
             model="openai/gpt-5.4-mini",
             usage_event_key=uuid4().hex,
-            budget_reservations=None,
             price_snapshot=_price_snapshot(),
             charge_plan=replace(
                 _local_charge_plan("openai/gpt-5.4-mini"),
@@ -3905,7 +3898,6 @@ class _MeteredProviderLLM(MockLLMService):
             tenant_id=get_tenant_id(),
             model=_ANSWERING_MODEL,
             usage_event_key=uuid4().hex,
-            budget_reservations=None,
             price_snapshot=_price_snapshot(),
             charge_plan=replace(
                 _local_charge_plan(_ANSWERING_MODEL),

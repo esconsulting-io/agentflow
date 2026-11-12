@@ -100,7 +100,6 @@ async def _run_turn(
     model: str,
     stream: bool,
 ) -> str:
-    from framework.billing import budget_reservation_release
     from framework.context.tool_context import current_auth_principal
 
     suffix = uuid4().hex
@@ -117,7 +116,6 @@ async def _run_turn(
     )
     monkeypatch.setenv("REDIS_URL", TEST_REDIS_URL)
     monkeypatch.setattr(litellm_service_module, "REDIS_URL", TEST_REDIS_URL)
-    monkeypatch.setattr(budget_reservation_release, "REDIS_URL", TEST_REDIS_URL)
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter-key")
     monkeypatch.setenv("GEMINI_API_KEY", "test-gemini-key")
     token = current_auth_principal.set(

@@ -193,7 +193,6 @@ async def arm(context, *, ceiling=None):
     return await llm.arm_provider_dispatch_attempt(
         tenant_id="es268-disposable",
         usage_event_key=uuid.uuid4().hex,
-        budget_reservation_release=None,
         dispatchable=True,
         dispatch_evidence={
             "funding": funding.model_dump(mode="json", by_alias=True),
@@ -454,7 +453,6 @@ async def test_bedrock_stream_settles_scoped_usage_exactly_once(monkeypatch, ind
         attempt = await dispatch.arm_provider_dispatch_attempt(
             tenant_id="es268-disposable",
             usage_event_key=event_key,
-            budget_reservation_release=None,
             dispatchable=True,
             dispatch_evidence={
                 "funding": funding.model_dump(mode="json", by_alias=True),

@@ -40,7 +40,6 @@ from framework.services.outbox_handlers import (
     _outbox_naive_datetime,
     _record_agent_text_segment,
     _record_llm_usage,
-    _release_llm_budget_reservations,
     _validate_artifact_action_user,
     register_default_outbox_handlers,
 )
@@ -108,29 +107,6 @@ def test_artifact_goal_handler_names_are_registered() -> None:
 
     assert HANDLER_ARTIFACT_ACTION_FOLLOW_UP in registered
     assert HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION in registered
-
-
-@pytest.mark.asyncio
-async def test_budget_reservation_release_handler_propagates_retryable_failure(monkeypatch) -> None:
-    release = AsyncMock(side_effect=RuntimeError("Redis lease missing"))
-    monkeypatch.setattr("framework.services.outbox_handlers.release_budget_reservations", release)
-    payload = {"usage_event_key": "usage-1", "reservations": [{"key": "budget", "reservation_id": "lease"}]}
-
-    with pytest.raises(RuntimeError, match="Redis lease missing"):
-        await _release_llm_budget_reservations(payload, session=object())
-
-    release.assert_awaited_once_with(payload)
-
-
-@pytest.mark.asyncio
-async def test_budget_reservation_release_handler_completes_after_successful_replay(monkeypatch) -> None:
-    release = AsyncMock()
-    monkeypatch.setattr("framework.services.outbox_handlers.release_budget_reservations", release)
-    payload = {"usage_event_key": "usage-1", "reservations": [{"key": "budget", "reservation_id": "lease"}]}
-
-    await _release_llm_budget_reservations(payload, session=object())
-
-    release.assert_awaited_once_with(payload)
 
 
 @pytest.mark.asyncio

@@ -258,13 +258,11 @@ async def test_extension_priced_dispatch_builds_matching_snapshot_before_dispatc
     monkeypatch.setattr("framework.budget.funder_first_use.ensure_runtime_fence", AsyncMock(return_value=object()))
     monkeypatch.setattr(litellm_service.litellm, "token_counter", lambda **_: 1000)
     subject = BudgetSubject(provider="xplor", subject_type="tenant", subject_id="tenant-xplor")
-    reservations = litellm_service._BudgetReservationBundle()
 
     attempt = await litellm_service.arm_provider_dispatch_accounting(
         tenant_id="tenant-xplor",
         model=_MODEL,
         usage_event_key="event-1",
-        budget_reservations=reservations,
         charge_plan=plan,
         request_params={"messages": [{"role": "user", "content": "hello"}], "max_tokens": 100},
         context=LLMUsageContext(

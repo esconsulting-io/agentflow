@@ -19,7 +19,6 @@ from framework.llm.litellm_service import (
     LLMProtocolError,
     ProviderCostReceiptMissingError,
     RedactedProviderDiagnosticError,
-    _BudgetReservationBundle,
 )
 from framework.models.enums import CACHED_TOOL_RESULT_KEY, MessageRole
 
@@ -90,8 +89,8 @@ def mocked_non_stream_responses(
             ),
         ),
         patch(
-            "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
-            new=AsyncMock(return_value=_BudgetReservationBundle()),
+            "framework.llm.litellm_service.admit_llm_request",
+            new=AsyncMock(return_value=None),
         ),
         patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock),
         patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
@@ -1361,7 +1360,7 @@ class TestCreateResponse:
                 new=AsyncMock(return_value=_resolved_credentials()),
             ),
             patch(
-                "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
+                "framework.llm.litellm_service.admit_llm_request",
                 new=AsyncMock(return_value=SimpleNamespace(has_reservations=False)),
             ),
             patch("framework.llm.litellm_service.install_shared_http_client"),
@@ -1437,8 +1436,8 @@ class TestCreateResponse:
                 new=AsyncMock(return_value=_resolved_credentials()),
             ),
             patch(
-                "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
-                new=AsyncMock(return_value=_BudgetReservationBundle()),
+                "framework.llm.litellm_service.admit_llm_request",
+                new=AsyncMock(return_value=None),
             ),
             patch("framework.llm.litellm_service.install_shared_http_client"),
             patch("framework.llm.litellm_service.build_prompt_metadata", return_value={}),
@@ -2752,8 +2751,8 @@ class TestCreateResponse:
                 new=AsyncMock(return_value=_resolved_credentials()),
             ),
             patch(
-                "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
-                new=AsyncMock(return_value=_BudgetReservationBundle()),
+                "framework.llm.litellm_service.admit_llm_request",
+                new=AsyncMock(return_value=None),
             ),
             patch("framework.llm.litellm_service.service_tier_for_model", return_value="flex"),
             patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock) as usage_event,
@@ -2880,7 +2879,7 @@ class TestCreateResponse:
                 new=AsyncMock(return_value=_resolved_credentials()),
             ),
             patch(
-                "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
+                "framework.llm.litellm_service.admit_llm_request",
                 new=AsyncMock(return_value=SimpleNamespace(has_reservations=False)),
             ),
             patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock) as usage_event,
@@ -3034,7 +3033,7 @@ class TestCreateResponse:
                 new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4")),
             ),
             patch(
-                "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
+                "framework.llm.litellm_service.admit_llm_request",
                 new=AsyncMock(return_value=SimpleNamespace(has_reservations=False)),
             ),
             patch(
@@ -3769,8 +3768,8 @@ class TestCreateResponseLLMObs:
                 new=AsyncMock(return_value=_resolved_credentials()),
             ),
             patch(
-                "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
-                new=AsyncMock(return_value=_BudgetReservationBundle()),
+                "framework.llm.litellm_service.admit_llm_request",
+                new=AsyncMock(return_value=None),
             ),
         ):
             mock_litellm.aresponses = AsyncMock(return_value=fake_stream())
@@ -4113,8 +4112,8 @@ class TestCreateResponseLLMObs:
         with (
             patch("framework.llm.litellm_service._litellm_any") as mock_litellm,
             patch(
-                "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
-                new=AsyncMock(return_value=_BudgetReservationBundle()),
+                "framework.llm.litellm_service.admit_llm_request",
+                new=AsyncMock(return_value=None),
             ),
             patch(
                 "framework.llm.litellm_service.resolve_tenant_litellm_credentials",

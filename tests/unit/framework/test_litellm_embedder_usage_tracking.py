@@ -7,7 +7,6 @@ import httpx
 import pytest
 
 from framework.context.tool_context import clear_context, current_tenant_id, set_auth_principal, set_tenant_context
-from framework.llm.litellm_service import _BudgetReservationBundle
 from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
@@ -88,7 +87,6 @@ async def test_embed_documents_records_embedding_spend_and_usage_event():
         data=[{"embedding": [0.1, 0.2, 0.3]}],
         usage=SimpleNamespace(prompt_tokens=25, total_tokens=25),
     )
-    reservations = _BudgetReservationBundle()
     dispatch_attempt = SimpleNamespace()
     arm_dispatch = AsyncMock(return_value=dispatch_attempt)
 
@@ -98,8 +96,8 @@ async def test_embed_documents_records_embedding_spend_and_usage_event():
 
     with (
         patch(
-            "framework.knowledge.embedders.litellm_embedder.check_and_reserve_tenant_capacity",
-            new=AsyncMock(return_value=reservations),
+            "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
+            new=AsyncMock(return_value=None),
         ),
         patch(
             "framework.knowledge.embedders.litellm_embedder.arm_provider_dispatch_accounting",
@@ -120,7 +118,6 @@ async def test_embed_documents_records_embedding_spend_and_usage_event():
     assert payload["metadata"]["operation"] == "embedding"
     assert payload["metadata"]["embedding_input_count"] == 1
     assert payload["response"] is response
-    assert payload["budget_reservations"] is reservations
     assert payload["provider_dispatch_attempt"] is dispatch_attempt
     assert payload["charge_plan"].billing_scope_id == "billing-scope-test"
     assert payload["credential_version_reference"] == "credential-version-test"
@@ -144,8 +141,8 @@ async def test_embed_documents_sends_the_tenant_selected_embedding_model():
             return_value=SimpleNamespace(model="openai/text-embedding-3-large"),
         ) as resolve_model,
         patch(
-            "framework.knowledge.embedders.litellm_embedder.check_and_reserve_tenant_capacity",
-            new=AsyncMock(return_value=_BudgetReservationBundle()),
+            "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
+            new=AsyncMock(return_value=None),
         ),
         patch("litellm.aembedding", new_callable=AsyncMock, return_value=response) as embedding_call,
         patch(
@@ -212,8 +209,8 @@ async def test_embed_documents_omits_dimensions_for_ada_embedding_model():
             return_value=SimpleNamespace(model="openai/text-embedding-ada-002"),
         ),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.check_and_reserve_tenant_capacity",
-            new=AsyncMock(return_value=_BudgetReservationBundle()),
+            "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
+            new=AsyncMock(return_value=None),
         ),
         patch("litellm.aembedding", new_callable=AsyncMock, return_value=response) as embedding_call,
         patch("framework.knowledge.embedders.litellm_embedder.record_raw_embedding_usage", new_callable=AsyncMock),
@@ -229,7 +226,6 @@ async def test_embed_documents_ignores_split_tool_context_user_id():
 
     set_tenant_context("usage-tenant")
     embedder = LiteLLMEmbedder(model="openai/text-embedding-3-small")
-    reservations = _BudgetReservationBundle()
     response = SimpleNamespace(
         data=[{"embedding": [0.1, 0.2, 0.3]}],
         usage=SimpleNamespace(prompt_tokens=25, total_tokens=25),
@@ -237,8 +233,8 @@ async def test_embed_documents_ignores_split_tool_context_user_id():
 
     with (
         patch(
-            "framework.knowledge.embedders.litellm_embedder.check_and_reserve_tenant_capacity",
-            new=AsyncMock(return_value=reservations),
+            "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
+            new=AsyncMock(return_value=None),
         ),
         patch("litellm.aembedding", new_callable=AsyncMock, return_value=response),
         patch("framework.knowledge.embedders.litellm_embedder.record_raw_embedding_usage", new_callable=AsyncMock),
@@ -254,8 +250,8 @@ async def test_embed_documents_empty_input_skips_budget_and_provider_call():
 
     with (
         patch(
-            "framework.knowledge.embedders.litellm_embedder.check_and_reserve_tenant_capacity",
-            new=AsyncMock(return_value=_BudgetReservationBundle()),
+            "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
+            new=AsyncMock(return_value=None),
         ) as budget,
         patch("litellm.aembedding", new_callable=AsyncMock) as aembedding,
     ):
@@ -266,13 +262,12 @@ async def test_embed_documents_empty_input_skips_budget_and_provider_call():
     aembedding.assert_not_awaited()
 
 
-async def test_embed_documents_uses_one_rpm_admission_and_one_durable_budget_lease_per_batch():
-    """Every provider batch owns its own crash-safe release while the logical request consumes one RPM slot."""
+async def test_embed_documents_uses_one_rpm_admission_per_logical_request():
+    """A request split across provider batches consumes one RPM slot and records usage per batch."""
     from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 
     current_tenant_id.set("usage-tenant")
     embedder = LiteLLMEmbedder(model="openai/text-embedding-3-small")
-    reservations = [_BudgetReservationBundle() for _ in range(3)]
 
     async def _fake_aembedding(**kwargs):
         return SimpleNamespace(
@@ -282,13 +277,9 @@ async def test_embed_documents_uses_one_rpm_admission_and_one_durable_budget_lea
 
     with (
         patch(
-            "framework.knowledge.embedders.litellm_embedder.check_and_reserve_tenant_capacity",
-            new=AsyncMock(return_value=reservations[0]),
+            "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
+            new=AsyncMock(return_value=None),
         ) as budget,
-        patch(
-            "framework.knowledge.embedders.litellm_embedder.reserve_tenant_budget_capacity",
-            new=AsyncMock(side_effect=reservations[1:]),
-        ) as additional_budget,
         patch("litellm.aembedding", new_callable=AsyncMock, side_effect=_fake_aembedding) as aembedding,
         patch(
             "framework.knowledge.embedders.litellm_embedder.record_raw_embedding_usage", new_callable=AsyncMock
@@ -300,12 +291,7 @@ async def test_embed_documents_uses_one_rpm_admission_and_one_durable_budget_lea
     assert aembedding.await_count == 3
     assert result == [[0.0], [1.0], [0.0], [1.0], [0.0]]
     budget.assert_awaited_once_with("usage-tenant")
-    assert additional_budget.await_count == 2
-    assert all(call.args == ("usage-tenant",) for call in additional_budget.await_args_list)
     assert usage_event.await_count == 3
-    assert {id(call.kwargs["budget_reservations"]) for call in usage_event.await_args_list} == {
-        id(reservation) for reservation in reservations
-    }
 
 
 async def test_embed_documents_waits_for_every_started_batch_before_raising_first_failure():
@@ -331,12 +317,8 @@ async def test_embed_documents_waits_for_every_started_batch_before_raising_firs
 
     with (
         patch(
-            "framework.knowledge.embedders.litellm_embedder.check_and_reserve_tenant_capacity",
-            new=AsyncMock(return_value=_BudgetReservationBundle()),
-        ),
-        patch(
-            "framework.knowledge.embedders.litellm_embedder.reserve_tenant_budget_capacity",
-            new=AsyncMock(return_value=_BudgetReservationBundle()),
+            "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
+            new=AsyncMock(return_value=None),
         ),
         patch("litellm.aembedding", new=AsyncMock(side_effect=_provider)),
         patch(
@@ -376,12 +358,8 @@ async def test_embed_documents_stops_admitting_queued_batches_after_first_failur
 
     with (
         patch(
-            "framework.knowledge.embedders.litellm_embedder.check_and_reserve_tenant_capacity",
-            new=AsyncMock(return_value=_BudgetReservationBundle()),
-        ),
-        patch(
-            "framework.knowledge.embedders.litellm_embedder.reserve_tenant_budget_capacity",
-            new=AsyncMock(side_effect=lambda _tenant: _BudgetReservationBundle()),
+            "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
+            new=AsyncMock(return_value=None),
         ),
         patch("litellm.aembedding", new=AsyncMock(side_effect=_provider)),
         patch(
@@ -404,7 +382,6 @@ async def test_embed_query_cancellation_durably_parks_uncertain_provider_attempt
 
     current_tenant_id.set("usage-tenant")
     embedder = LiteLLMEmbedder(model="openai/text-embedding-3-small")
-    reservations = _BudgetReservationBundle()
     provider_started = asyncio.Event()
     never_complete = asyncio.Event()
     settlement = AsyncMock(return_value=True)
@@ -417,8 +394,8 @@ async def test_embed_query_cancellation_durably_parks_uncertain_provider_attempt
 
     with (
         patch(
-            "framework.knowledge.embedders.litellm_embedder.check_and_reserve_tenant_capacity",
-            new=AsyncMock(return_value=reservations),
+            "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
+            new=AsyncMock(return_value=None),
         ),
         patch("litellm.aembedding", new=AsyncMock(side_effect=_provider)),
         patch(
@@ -434,7 +411,6 @@ async def test_embed_query_cancellation_durably_parks_uncertain_provider_attempt
 
     payload = settlement.await_args.kwargs
     assert payload["error_type"] == "CancelledError"
-    assert payload["budget_reservations"] is reservations
     request_id = provider_kwargs["extra_headers"]["X-Client-Request-Id"]
     assert request_id.startswith("agentflow-")
     assert payload["provider_request_id"] == request_id
@@ -461,8 +437,8 @@ async def test_embed_query_cancellation_after_provider_success_waits_for_exact_a
     )
     with (
         patch(
-            "framework.knowledge.embedders.litellm_embedder.check_and_reserve_tenant_capacity",
-            new=AsyncMock(return_value=_BudgetReservationBundle()),
+            "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
+            new=AsyncMock(return_value=None),
         ),
         patch("litellm.aembedding", new=AsyncMock(return_value=response)),
         patch("framework.knowledge.embedders.litellm_embedder.record_raw_embedding_usage", new=_record),
@@ -497,12 +473,8 @@ async def test_embed_documents_cancellation_settles_active_batches_and_never_sta
     settlement = AsyncMock(return_value=True)
     with (
         patch(
-            "framework.knowledge.embedders.litellm_embedder.check_and_reserve_tenant_capacity",
-            new=AsyncMock(return_value=_BudgetReservationBundle()),
-        ),
-        patch(
-            "framework.knowledge.embedders.litellm_embedder.reserve_tenant_budget_capacity",
-            new=AsyncMock(side_effect=lambda _tenant: _BudgetReservationBundle()),
+            "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
+            new=AsyncMock(return_value=None),
         ),
         patch("litellm.aembedding", new=AsyncMock(side_effect=_provider)),
         patch(
@@ -525,7 +497,6 @@ async def test_uncertain_embedding_settlement_failure_is_fail_closed():
     from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
     from framework.llm.litellm_service import LLMUsageAccountingError
 
-    reservations = _BudgetReservationBundle()
     with (
         patch(
             "framework.knowledge.embedders.litellm_embedder.record_provider_attempt_failure",
@@ -542,11 +513,8 @@ async def test_uncertain_embedding_settlement_failure_is_fail_closed():
             duration_ms=12,
             success=False,
             error_type="TimeoutError",
-            budget_reservations=reservations,
             provider_outcome_uncertain=True,
         )
-
-    assert reservations.accounting_failed is True
 
 
 async def test_embed_query_blocks_unpriced_model_before_provider_dispatch():
@@ -559,13 +527,9 @@ async def test_embed_query_blocks_unpriced_model_before_provider_dispatch():
     dispatches = []
     with (
         patch(
-            "framework.knowledge.embedders.litellm_embedder.check_and_reserve_tenant_capacity",
-            new=AsyncMock(return_value=_BudgetReservationBundle()),
+            "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
+            new=AsyncMock(return_value=None),
         ) as budget,
-        patch(
-            "framework.knowledge.embedders.litellm_embedder._release_budget_reservation_bundle",
-            new_callable=AsyncMock,
-        ) as release,
         patch(
             "framework.knowledge.embedders.litellm_embedder.record_llm_usage_event",
             new_callable=AsyncMock,
@@ -577,7 +541,6 @@ async def test_embed_query_blocks_unpriced_model_before_provider_dispatch():
         await embedder.embed_query("hello", on_provider_dispatch=lambda: dispatches.append(None))
 
     budget.assert_awaited_once_with("usage-tenant")
-    release.assert_awaited_once()
     aembedding.assert_not_awaited()
     assert dispatches == []
 
@@ -611,12 +574,11 @@ async def test_embed_query_cache_hit_does_not_record_duplicate_provider_spend():
         data=[{"embedding": [0.1, 0.2, 0.3]}],
         usage=SimpleNamespace(prompt_tokens=10, total_tokens=10),
     )
-    reservations = _BudgetReservationBundle()
 
     with (
         patch(
-            "framework.knowledge.embedders.litellm_embedder.check_and_reserve_tenant_capacity",
-            new=AsyncMock(return_value=reservations),
+            "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
+            new=AsyncMock(return_value=None),
         ) as budget,
         patch("litellm.aembedding", new_callable=AsyncMock, return_value=response),
         patch(
@@ -630,9 +592,8 @@ async def test_embed_query_cache_hit_does_not_record_duplicate_provider_spend():
     budget.assert_awaited_once_with("usage-tenant")
 
 
-async def test_embed_query_releases_budget_when_api_key_resolution_fails():
+async def test_embed_query_records_failed_attempt_when_api_key_resolution_fails():
     from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
-    from framework.llm.litellm_service import _BudgetReservationBundle
 
     current_tenant_id.set("usage-tenant")
     embedder = LiteLLMEmbedder(model="openai/text-embedding-3-small")
@@ -640,18 +601,14 @@ async def test_embed_query_releases_budget_when_api_key_resolution_fails():
     dispatches = []
     with (
         patch(
-            "framework.knowledge.embedders.litellm_embedder.check_and_reserve_tenant_capacity",
-            new=AsyncMock(return_value=_BudgetReservationBundle()),
+            "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
+            new=AsyncMock(return_value=None),
         ) as budget,
         patch(
             "framework.knowledge.embedders.litellm_embedder.resolve_tenant_litellm_credentials",
             new_callable=AsyncMock,
             side_effect=RuntimeError("tenant key missing"),
         ),
-        patch(
-            "framework.knowledge.embedders.litellm_embedder._release_budget_reservation_bundle",
-            new_callable=AsyncMock,
-        ) as release,
         patch("litellm.aembedding", new_callable=AsyncMock) as aembedding,
         patch(
             "framework.knowledge.embedders.litellm_embedder.record_llm_usage_event", new_callable=AsyncMock
@@ -661,7 +618,6 @@ async def test_embed_query_releases_budget_when_api_key_resolution_fails():
         await embedder.embed_query("hello", on_provider_dispatch=lambda: dispatches.append(None))
 
     budget.assert_awaited_once_with("usage-tenant")
-    release.assert_awaited_once()
     aembedding.assert_not_awaited()
     usage_event.assert_awaited_once()
     assert usage_event.await_args.kwargs["success"] is False
@@ -677,7 +633,7 @@ async def test_embed_query_budget_rejection_does_not_report_provider_dispatch():
 
     with (
         patch(
-            "framework.knowledge.embedders.litellm_embedder.check_and_reserve_tenant_capacity",
+            "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
             new=AsyncMock(side_effect=RuntimeError("tenant budget exceeded")),
         ),
         patch("litellm.aembedding", new_callable=AsyncMock) as aembedding,
@@ -699,12 +655,11 @@ async def test_embed_documents_fails_closed_when_successful_usage_cannot_be_reco
         data=[{"embedding": [0.1, 0.2, 0.3]}],
         usage=SimpleNamespace(prompt_tokens=10, total_tokens=10),
     )
-    reservations = _BudgetReservationBundle()
 
     with (
         patch(
-            "framework.knowledge.embedders.litellm_embedder.check_and_reserve_tenant_capacity",
-            new=AsyncMock(return_value=reservations),
+            "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
+            new=AsyncMock(return_value=None),
         ),
         patch("litellm.aembedding", new_callable=AsyncMock, return_value=response),
         patch(
@@ -716,7 +671,6 @@ async def test_embed_documents_fails_closed_when_successful_usage_cannot_be_reco
         await embedder.embed_documents(["hello"])
 
     usage_event.assert_awaited_once()
-    assert reservations.accounting_failed is True
 
 
 async def test_embed_query_fails_closed_when_successful_usage_cannot_be_recorded():
@@ -729,12 +683,11 @@ async def test_embed_query_fails_closed_when_successful_usage_cannot_be_recorded
         data=[{"embedding": [0.4, 0.5, 0.6]}],
         usage=SimpleNamespace(prompt_tokens=8, total_tokens=8),
     )
-    reservations = _BudgetReservationBundle()
 
     with (
         patch(
-            "framework.knowledge.embedders.litellm_embedder.check_and_reserve_tenant_capacity",
-            new=AsyncMock(return_value=reservations),
+            "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
+            new=AsyncMock(return_value=None),
         ),
         patch("litellm.aembedding", new_callable=AsyncMock, return_value=response),
         patch(
@@ -746,7 +699,6 @@ async def test_embed_query_fails_closed_when_successful_usage_cannot_be_recorded
         await embedder.embed_query("hello")
 
     usage_event.assert_awaited_once()
-    assert reservations.accounting_failed is True
 
 
 async def test_uncertain_embedding_failure_does_not_manufacture_spend():
@@ -754,7 +706,6 @@ async def test_uncertain_embedding_failure_does_not_manufacture_spend():
 
     current_tenant_id.set("usage-tenant")
     embedder = LiteLLMEmbedder(model="openai/text-embedding-3-small")
-    reservations = _BudgetReservationBundle()
     arm_dispatch = AsyncMock(return_value=None)
     dispatches = []
 
@@ -764,8 +715,8 @@ async def test_uncertain_embedding_failure_does_not_manufacture_spend():
             new=AsyncMock(return_value=SimpleNamespace(model="openai/text-embedding-3-large")),
         ),
         patch(
-            "framework.knowledge.embedders.litellm_embedder.check_and_reserve_tenant_capacity",
-            new=AsyncMock(return_value=reservations),
+            "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
+            new=AsyncMock(return_value=None),
         ),
         patch(
             "framework.knowledge.embedders.litellm_embedder.arm_provider_dispatch_accounting",
@@ -782,7 +733,6 @@ async def test_uncertain_embedding_failure_does_not_manufacture_spend():
 
     payload = settlement.await_args.kwargs
     assert payload["operation"] == "embedding"
-    assert payload["budget_reservations"] is reservations
     assert payload["billing_provider"] == "openai"
     assert payload["requested_model_name"] == "openai/text-embedding-3-small"
     assert payload["resolved_model_name"] == "openai/text-embedding-3-large"
@@ -810,12 +760,8 @@ async def test_receipt_settled_document_embeddings_preserve_requested_batch_size
 
     with (
         patch(
-            "framework.knowledge.embedders.litellm_embedder.check_and_reserve_tenant_capacity",
-            new=AsyncMock(return_value=_BudgetReservationBundle()),
-        ),
-        patch(
-            "framework.knowledge.embedders.litellm_embedder.reserve_tenant_budget_capacity",
-            new=AsyncMock(return_value=_BudgetReservationBundle()),
+            "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
+            new=AsyncMock(return_value=None),
         ),
         patch("litellm.aembedding", new=AsyncMock(side_effect=_response)) as provider_call,
         patch(
@@ -858,8 +804,8 @@ async def test_openrouter_embedding_captures_raw_decimal_before_litellm_float_na
 
     with (
         patch(
-            "framework.knowledge.embedders.litellm_embedder.check_and_reserve_tenant_capacity",
-            new=AsyncMock(return_value=_BudgetReservationBundle()),
+            "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
+            new=AsyncMock(return_value=None),
         ),
         patch("litellm.aembedding", new=AsyncMock(side_effect=_provider)),
         patch("framework.llm.litellm_service.record_llm_usage_event", new=AsyncMock(return_value=True)) as usage,

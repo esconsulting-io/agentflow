@@ -557,24 +557,20 @@ async def test_raw_exact_receipt_completion_without_receipt_fails_without_record
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("model", ["openrouter/openai/gpt-5.4-nano", "xai/grok-4"])
-async def test_streaming_exact_receipt_completion_without_receipt_records_a_reservation_ceiling(model):
-    """No receipt is not no charge: bound the completed turn by the capacity it held."""
+async def test_streaming_exact_receipt_completion_without_receipt_is_an_unknown_charge(model):
+    """No receipt is not no charge: a completed turn with no ceiling basis stays unknown."""
     from framework.llm import litellm_service
-    from framework.llm.litellm_service import (
-        _BudgetReservation,
-        _BudgetReservationBundle,
-        _StreamUsageTokens,
-    )
+    from framework.llm.litellm_service import ProviderChargeUnknownError, _StreamUsageTokens
 
     service = litellm_service.LiteLLMService.__new__(litellm_service.LiteLLMService)
     service.enable_cost_tracking = True
     service.enable_token_counting = True
     service._extract_stream_usage_tokens = AsyncMock(return_value=_StreamUsageTokens(0, 0, 0, 0, 0, 0, False, 0))
-    reservations = _BudgetReservationBundle(
-        tenant=_BudgetReservation(key="budget:tenant-a", amount=Decimal("0.60"), reservation_id="lease-a")
-    )
 
-    with patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock) as record_usage:
+    with (
+        patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock) as record_usage,
+        pytest.raises(ProviderChargeUnknownError),
+    ):
         await service._record_stream_usage_accounting(
             response_metadata={
                 "_provider_generation_id": "generation-stream-missing-receipt",
@@ -600,17 +596,10 @@ async def test_streaming_exact_receipt_completion_without_receipt_records_a_rese
             stream_start=0.0,
             first_token_time=None,
             usage_event_key="usage-stream-missing-receipt",
-            budget_reservations=reservations,
             charge_plan=_receipt_charge_plan(model),
         )
 
-    recorded = record_usage.await_args.kwargs
-    charge = recorded["execution_charge"]
-    assert charge is not None
-    assert charge.source == "estimated_ceiling"
-    assert charge.total == Decimal("0.60")
-    assert recorded["total_cost_usd"] == Decimal("0.60")
-    assert recorded["rate_card_id"] is None
+    record_usage.assert_not_awaited()
 
 
 def test_openrouter_cache_write_tokens_are_extracted_from_prompt_details():
@@ -621,78 +610,6 @@ def test_openrouter_cache_write_tokens_are_extracted_from_prompt_details():
     )
 
     assert _extract_cache_tokens(usage) == (11, 7)
-
-
-@pytest.mark.asyncio
-async def test_interrupted_stream_books_a_flagged_ceiling_and_never_a_locally_inferred_price():
-    """The tokens are real, so the spend is real; only its exactness is not."""
-    from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt
-    from framework.llm import litellm_service
-    from framework.llm.litellm_service import _BudgetReservation, _BudgetReservationBundle, _StreamUsageTokens
-
-    service = litellm_service.LiteLLMService.__new__(litellm_service.LiteLLMService)
-    service.enable_cost_tracking = True
-    service.enable_token_counting = True
-    service._extract_stream_usage_tokens = AsyncMock(return_value=_StreamUsageTokens(100, 25, 0, 0, 0, 0, False, 0))
-    reservations = _BudgetReservationBundle(
-        tenant=_BudgetReservation(key="budget:tenant-a", amount=Decimal("0.90"), reservation_id="lease-a"),
-        release_delegated=True,
-    )
-    dispatch_attempt = ProviderDispatchAttempt(
-        attempt_id="dispatch-1", tenant_id="tenant-a", usage_event_key="usage-interrupted"
-    )
-
-    with (
-        patch("framework.llm.litellm_service._cost_breakdown_for_exact_model") as price,
-        patch("framework.llm.litellm_service._record_llm_usage_event", new=AsyncMock()) as record_usage,
-    ):
-        await service._record_stream_usage_accounting(
-            response_metadata={
-                "_usage": {"provider_usage": {"prompt_tokens": 100, "completion_tokens": 25}},
-                "_provider_response_metadata": {},
-            },
-            last_chunk_usage=None,
-            messages=[],
-            collected_content=["partial"],
-            collected_reasoning=[],
-            tool_call_slots={},
-            model="openai/gpt-5.4-mini",
-            observed_model="openai/gpt-5.4-mini",
-            context=None,
-            reasoning_fields={"reasoning_mode": "omitted", "reasoning_effort": None, "reasoning_budget_tokens": None},
-            requested_service_tier=None,
-            actual_service_tier=None,
-            provider_reported_service_tier=None,
-            llmobs_operation="chat_completion",
-            tenant_id="tenant-a",
-            completed=False,
-            stream_error_type="TimeoutError",
-            stream_start=0.0,
-            first_token_time=None,
-            usage_event_key="usage-interrupted",
-            budget_reservations=reservations,
-            provider_dispatch_attempt=dispatch_attempt,
-            charge_plan=_receipt_charge_plan("openai/gpt-5.4-mini"),
-        )
-
-    # No local token-count pricing was passed off as the provider's price.
-    price.assert_not_called()
-    recorded = record_usage.await_args.kwargs
-    assert recorded["success"] is False
-    charge = recorded["execution_charge"]
-    assert charge is not None
-    assert charge.source == "estimated_ceiling"
-    assert charge.total == Decimal("0.90")
-    assert recorded["total_cost_usd"] == Decimal("0.90")
-    assert recorded["input_cost_usd"] == 0
-    assert recorded["output_cost_usd"] == 0
-    assert recorded["rate_card_id"] is None
-    # The charge is durable, so the hold and the dispatch row are settled too.
-    assert recorded["budget_reservations"] is reservations
-    assert recorded["provider_dispatch_attempt"] is dispatch_attempt
-    assert recorded["installation_id"] == "installation-test"
-    assert recorded["billing_scope_id"] == "billing-scope-test"
-    assert recorded["credential_version_id"] == "credential-version-test"
 
 
 def test_auto_service_tier_requires_provider_report_for_exact_rate_card_accounting():

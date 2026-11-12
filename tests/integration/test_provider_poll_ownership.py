@@ -131,7 +131,6 @@ async def _admitted_batch_attempt(job_id: str) -> dict[str, str]:
     attempt = await arm_provider_dispatch_attempt(
         tenant_id=tenant_id,
         usage_event_key=f"provider_batch_usage_{job_id}",
-        budget_reservation_release=None,
         dispatchable=True,
         dispatch_evidence={
             "funding": funding.model_dump(mode="json", by_alias=True),

@@ -210,7 +210,6 @@ async def _prepare_real_runtime_governance(
     model: str = OPENROUTER_MODEL,
 ) -> None:
     """Configure the disposable tenant exactly as the real platform request path expects."""
-    from framework.billing import budget_reservation_release
 
     await get_tenant_llm_service().set_model_availability(
         tenant_id,
@@ -221,7 +220,6 @@ async def _prepare_real_runtime_governance(
     await litellm_service_module.close_llm_counter_redis()
     monkeypatch.setenv("REDIS_URL", TEST_REDIS_URL)
     monkeypatch.setattr(litellm_service_module, "REDIS_URL", TEST_REDIS_URL)
-    monkeypatch.setattr(budget_reservation_release, "REDIS_URL", TEST_REDIS_URL)
 
 
 async def _assert_runtime_cost_persisted(
@@ -592,12 +590,6 @@ async def test_provider_dispatch_attempt_lifecycle_is_durable_and_phase_fenced(p
     attempt = await arm_provider_dispatch_attempt(
         tenant_id=processing_tenant,
         usage_event_key=usage_event_key,
-        budget_reservation_release={
-            "usage_event_key": usage_event_key,
-            "provider": "openai",
-            "model_name": "openai/gpt-5.4",
-            "reservations": [{"key": "budget-key", "reservation_id": "reservation-id"}],
-        },
         dispatch_evidence=dispatch_evidence,
     )
     assert attempt is not None

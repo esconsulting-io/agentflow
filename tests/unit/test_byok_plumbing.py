@@ -20,7 +20,7 @@ import pytest
 from sqlalchemy.exc import IntegrityError
 
 from framework.context.tool_context import clear_context, current_tenant_id
-from framework.llm.litellm_service import ProviderChargePlan, _BudgetReservationBundle
+from framework.llm.litellm_service import ProviderChargePlan
 from framework.llm.utils import extract_provider
 from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials, _TenantModelPolicyState
 
@@ -1340,7 +1340,7 @@ class TestAutoResolveTenantId:
     Verify that create_chat_completion and create_response auto-resolve
     tenant_id from the ContextVar when not explicitly provided.
 
-    Strategy: mock check_and_reserve_tenant_capacity to raise a sentinel exception that
+    Strategy: mock admit_llm_request to raise a sentinel exception that
     captures the tenant_id argument.  This lets us inspect the resolved
     value without needing to mock the entire LLM call chain.
     """
@@ -1404,7 +1404,7 @@ class TestAutoResolveTenantId:
 
         with (
             patch(
-                "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
+                "framework.llm.litellm_service.admit_llm_request",
                 new_callable=AsyncMock,
                 side_effect=self._budget_spy,
             ),
@@ -1427,7 +1427,7 @@ class TestAutoResolveTenantId:
 
         with (
             patch(
-                "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
+                "framework.llm.litellm_service.admit_llm_request",
                 new_callable=AsyncMock,
                 side_effect=self._budget_spy,
             ),
@@ -1455,7 +1455,7 @@ class TestAutoResolveTenantId:
 
         with (
             patch(
-                "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
+                "framework.llm.litellm_service.admit_llm_request",
                 new_callable=AsyncMock,
                 side_effect=self._budget_spy,
             ),
@@ -1475,7 +1475,7 @@ class TestAutoResolveTenantId:
         from framework.llm.litellm_service import LLMUsageAccountingError
 
         svc = self._make_litellm_service()
-        with patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new_callable=AsyncMock) as budget:
+        with patch("framework.llm.litellm_service.admit_llm_request", new_callable=AsyncMock) as budget:
             with pytest.raises(LLMUsageAccountingError, match="requires a tenant_id"):
                 await svc.create_chat_completion(
                     messages=[{"role": "user", "content": "hello"}],
@@ -1517,7 +1517,7 @@ class TestEmbedderErrorPropagation:
 
         with (
             patch(
-                "framework.knowledge.embedders.litellm_embedder.check_and_reserve_tenant_capacity",
+                "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
                 new_callable=AsyncMock,
             ),
             patch(
@@ -1542,7 +1542,7 @@ class TestEmbedderErrorPropagation:
 
         with (
             patch(
-                "framework.knowledge.embedders.litellm_embedder.check_and_reserve_tenant_capacity",
+                "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
                 new_callable=AsyncMock,
             ),
             patch(
@@ -1568,7 +1568,7 @@ class TestEmbedderErrorPropagation:
 
         with (
             patch(
-                "framework.knowledge.embedders.litellm_embedder.check_and_reserve_tenant_capacity",
+                "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
                 new_callable=AsyncMock,
             ),
             patch(
@@ -1595,7 +1595,7 @@ class TestEmbedderErrorPropagation:
 
         with (
             patch(
-                "framework.knowledge.embedders.litellm_embedder.check_and_reserve_tenant_capacity",
+                "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
                 new_callable=AsyncMock,
             ),
             patch(
@@ -1645,8 +1645,8 @@ class TestRerankerErrorPropagation:
 
         with (
             patch(
-                "framework.knowledge.rerankers.litellm_reranker.check_and_reserve_tenant_capacity",
-                new=AsyncMock(return_value=_BudgetReservationBundle()),
+                "framework.knowledge.rerankers.litellm_reranker.admit_llm_request",
+                new=AsyncMock(return_value=None),
             ),
             patch(
                 "framework.knowledge.rerankers.litellm_reranker.resolve_tenant_litellm_credentials",
@@ -1675,8 +1675,8 @@ class TestRerankerErrorPropagation:
 
         with (
             patch(
-                "framework.knowledge.rerankers.litellm_reranker.check_and_reserve_tenant_capacity",
-                new=AsyncMock(return_value=_BudgetReservationBundle()),
+                "framework.knowledge.rerankers.litellm_reranker.admit_llm_request",
+                new=AsyncMock(return_value=None),
             ),
             patch(
                 "framework.knowledge.rerankers.litellm_reranker.resolve_tenant_litellm_credentials",
@@ -1703,7 +1703,7 @@ class TestRerankerErrorPropagation:
 
 
 class TestBudgetGating:
-    """check_and_reserve_tenant_capacity is called and budget-exceeded errors propagate."""
+    """admit_llm_request is called and admission errors propagate."""
 
     @pytest.fixture(autouse=True)
     def _clear_ctx(self):
@@ -1763,8 +1763,8 @@ class TestBudgetGating:
 
         with (
             patch(
-                "framework.knowledge.embedders.litellm_embedder.check_and_reserve_tenant_capacity",
-                new=AsyncMock(return_value=_BudgetReservationBundle()),
+                "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
+                new=AsyncMock(return_value=None),
             ) as mock_budget,
             patch(
                 "framework.knowledge.embedders.litellm_embedder.resolve_tenant_litellm_credentials",
@@ -1796,8 +1796,8 @@ class TestBudgetGating:
 
         with (
             patch(
-                "framework.knowledge.embedders.litellm_embedder.check_and_reserve_tenant_capacity",
-                new=AsyncMock(return_value=_BudgetReservationBundle()),
+                "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
+                new=AsyncMock(return_value=None),
             ) as mock_budget,
             patch(
                 "framework.knowledge.embedders.litellm_embedder.resolve_tenant_litellm_credentials",
@@ -1836,8 +1836,8 @@ class TestBudgetGating:
 
         with (
             patch(
-                "framework.knowledge.rerankers.litellm_reranker.check_and_reserve_tenant_capacity",
-                new=AsyncMock(return_value=_BudgetReservationBundle()),
+                "framework.knowledge.rerankers.litellm_reranker.admit_llm_request",
+                new=AsyncMock(return_value=None),
             ) as mock_budget,
             patch(
                 "framework.knowledge.rerankers.litellm_reranker.resolve_tenant_litellm_credentials",
@@ -1866,7 +1866,7 @@ class TestBudgetGating:
 
         with (
             patch(
-                "framework.knowledge.embedders.litellm_embedder.check_and_reserve_tenant_capacity",
+                "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
                 new_callable=AsyncMock,
                 side_effect=RuntimeError("budget exceeded"),
             ),
@@ -1882,7 +1882,7 @@ class TestBudgetGating:
 
         with (
             patch(
-                "framework.knowledge.embedders.litellm_embedder.check_and_reserve_tenant_capacity",
+                "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
                 new_callable=AsyncMock,
                 side_effect=RuntimeError("budget exceeded"),
             ),
@@ -1905,7 +1905,7 @@ class TestBudgetGating:
                 side_effect=_pass_through_resolved_model,
             ),
             patch(
-                "framework.knowledge.rerankers.litellm_reranker.check_and_reserve_tenant_capacity",
+                "framework.knowledge.rerankers.litellm_reranker.admit_llm_request",
                 new_callable=AsyncMock,
                 side_effect=RuntimeError("budget exceeded"),
             ),

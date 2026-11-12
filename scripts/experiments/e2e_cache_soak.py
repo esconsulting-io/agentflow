@@ -223,7 +223,6 @@ class PendingRequest:
 
     t_enter: float
     model: str | None
-    execution_role: str | None
     t_dispatch: float | None = None
     t_first_content: float | None = None
     body: dict[str, Any] | None = None
@@ -237,7 +236,6 @@ class RequestRecord:
     turn: int
     request_index: int
     leg: int
-    execution_role: str | None
     usage: dict[str, Any]
     block_digests: list[dict[str, Any]]
     normalized_digests: list[dict[str, Any]]
@@ -278,7 +276,6 @@ class Tap:
             tap.pending = PendingRequest(
                 t_enter=time.perf_counter(),
                 model=kwargs.get("model"),
-                execution_role=kwargs.get("execution_role"),
             )
             try:
                 return await original_create(self_service, *args, **kwargs)
@@ -774,7 +771,6 @@ async def run_soak(
                     turn=turn_number,
                     request_index=request_index,
                     leg=leg,
-                    execution_role=pending.execution_role,
                     usage=usage,
                     block_digests=digests,
                     normalized_digests=normalized,
@@ -1057,7 +1053,6 @@ def _build_evidence(
                 "request_index": record.request_index,
                 "turn": record.turn,
                 "leg": record.leg,
-                "execution_role": record.execution_role,
                 "usage": record.usage,
                 "ttft_ms": record.ttft_ms,
                 "pre_dispatch_ms": record.pre_dispatch_ms,

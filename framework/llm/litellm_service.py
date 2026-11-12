@@ -41,7 +41,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterat
 import contextlib
 import contextvars
 import copy
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 import hashlib
@@ -50,7 +50,6 @@ import itertools
 import json
 import math
 import os
-import random
 import re
 import time
 from types import MappingProxyType, SimpleNamespace
@@ -93,14 +92,12 @@ from framework.billing.bedrock_billing_dimensions import (
     bedrock_billing_dimensions,
     bedrock_pricing_model_id,
 )
-from framework.billing.budget_reservation_release import BUDGET_RESERVATION_METADATA_KEY
 from framework.billing.code_pricing import code_catalog_rate_card
 from framework.billing.execution_charges import (
     BillableLineItem,
     ExecutionCharge,
     as_estimated_ceiling,
     canonical_decimal,
-    request_ceiling_charge,
 )
 from framework.billing.extension_model_pricing_authority import (
     ExtensionModelPricingNotEffectiveError,
@@ -440,7 +437,6 @@ _TRACE_DIAGNOSTIC_CHANNEL_KEY = "_trace_diagnostic_channel"
 _PREPARE_MODEL_STREAM_DIAGNOSTIC = "prepare_model_stream"
 _OPEN_PROVIDER_STREAM_DIAGNOSTIC = "open_provider_stream"
 _STREAM_MODEL_RESPONSE_DIAGNOSTIC = "stream_model_response"
-_RESERVATION_CEILING_PRICING_VERSION = "budget-reservation-ceiling"
 _RESPONSES_LOW_REASONING_MIN_OUTPUT_TOKENS = 256
 
 
@@ -484,7 +480,7 @@ class DiagnosticPhaseChannel:
 
     ``create_response`` opens the provider stream inside a single ``await`` in the
     agent's event generator, so every diagnostic span it records
-    (``http_client_setup``, budget/credential reservations, ``open_provider_stream``,
+    (``http_client_setup``, rate-limit/credential reservations, ``open_provider_stream``,
     …) would otherwise reach the stream only *after* that await returns — the whole
     provider-connect window streams zero bytes. When the agent runs the open as a task
     it registers a channel here; the span helpers enqueue each phase's ``start`` and
@@ -556,9 +552,8 @@ def _set_diagnostic_fields(response_metadata: dict[str, Any] | None, section: st
 
 
 # Diagnostic spans nest — ``credential_capacity_reservation`` wraps
-# ``credential_lookup``, ``budget_reservation`` wraps ``budget_policy_read`` —
-# but they are appended to one flat list, so without this every span reported
-# as a sibling of its own parent. A reader then sums a parent and its child and
+# ``credential_lookup`` — but they are appended to one flat list, so without
+# this every span reported as a sibling of its own parent. A reader then sums a parent and its child and
 # doubles the cost: credential work reads as 807ms + 797ms of parallel effort
 # when it is 807ms total.
 #
@@ -1715,13 +1710,12 @@ def _emit_llm_histograms_async(
 
 # --- Per-tenant budget enforcement ---
 # Actual spend is read from durable usage state (llm_usage_events plus pending
-# record_llm_usage outbox rows). Redis state is reservation-only: it bounds
-# concurrent in-flight calls without becoming a second spend ledger.
+# record_llm_usage outbox rows). This Redis client holds only the per-minute
+# rate-limit counters; it is never a spend ledger.
 
 _budget_redis: Any = None
 _budget_redis_checked = False
 
-_BUDGET_KEY_TTL = 32 * 86400  # 32 days — covers any monthly window
 _RATE_LIMIT_WINDOW_SECONDS = 60
 _RATE_LIMIT_INCREMENT_SCRIPT = """
 local count = redis.call("INCR", KEYS[1])
@@ -1730,29 +1724,6 @@ if count == 1 then
 end
 return count
 """
-
-
-@dataclass(frozen=True)
-class _BudgetReservation:
-    key: str
-    amount: Decimal
-    reservation_id: str = field(default_factory=lambda: uuid.uuid4().hex)
-
-    @property
-    def lease_key(self) -> str:
-        return f"{self.key}:lease:{self.reservation_id}"
-
-
-@dataclass
-class _BudgetReservationBundle:
-    tenant: _BudgetReservation | None = None
-    user: _BudgetReservation | None = None
-    accounting_failed: bool = False
-    release_delegated: bool = False
-
-    @property
-    def has_reservations(self) -> bool:
-        return self.tenant is not None or self.user is not None
 
 
 # The dispatch operation of one native provider batch submission; it is priced
@@ -2215,137 +2186,6 @@ async def _recorded_monthly_usage_spends_in_current_tenant(
         )
 
 
-async def _release_budget_reservation(reservation: _BudgetReservation) -> bool:
-    """Release one reservation lease and decrement its counter in a single script.
-
-    Atomic server-side, so a release cannot lose a concurrent reservation the
-    way a WATCH/MULTI loop can only retry around.
-    """
-    r = _require_budget_redis()
-    try:
-        result = await r.eval(
-            """
-                local key = KEYS[1]
-                local lease_key = KEYS[2]
-                local amount = redis.call('GET', lease_key)
-                if not amount then
-                  return 0
-                end
-                if amount == 'released' then
-                  return 1
-                end
-                local current = tonumber(redis.call('GET', key) or '0') - tonumber(amount)
-                if current <= 0 then
-                  redis.call('DEL', key)
-                else
-                  redis.call('SET', key, current, 'EX', tonumber(ARGV[1]))
-                end
-                redis.call('SET', lease_key, 'released', 'EX', tonumber(ARGV[1]))
-                return 1
-                """,
-            2,
-            reservation.key,
-            reservation.lease_key,
-            _BUDGET_KEY_TTL,
-        )
-        return bool(int(result))
-    except Exception as exc:  # noqa: BLE001 - do not hide an indeterminate Redis mutation.
-        logger.error(
-            f"Redis budget lease release failed for key={reservation.key}: {exc}",
-            event="budget.adjustment.redis_failed",
-            data={
-                "budget_key": reservation.key,
-                "reservation_id": reservation.reservation_id,
-                "error": str(exc),
-            },
-        )
-        raise RuntimeError("Redis budget lease release failed") from exc
-
-
-async def _adjust_budget_counter_with_retry(
-    reservation: _BudgetReservation,
-    *,
-    model: str | None = None,
-    operation: str | None = None,
-    attempts: int = 3,
-) -> bool:
-    last_exc: BaseException | None = None
-    for attempt in range(1, attempts + 1):
-        try:
-            if await _release_budget_reservation(reservation):
-                return True
-            last_exc = RuntimeError("Budget reservation lease is missing or expired")
-        except Exception as exc:  # noqa: BLE001 - bounded cleanup retry preserves provider responses.
-            last_exc = exc
-        if attempt < attempts:
-            base_delay = 0.05 * attempt
-            await asyncio.sleep(base_delay + random.uniform(0, base_delay))
-
-    logger.error(
-        f"Failed to release LLM budget reservation after {attempts} attempts; "
-        f"reservation may remain until TTL: {last_exc}",
-        event="llm.budget_reservation_release.retry_exhausted",
-        data={
-            "budget_key": reservation.key,
-            "amount": reservation.amount,
-            "model": model,
-            "operation": operation,
-            "attempts": attempts,
-        },
-    )
-    return False
-
-
-async def _adjust_budget_counter_with_retry_or_raise(
-    reservation: _BudgetReservation,
-    *,
-    model: str | None = None,
-    operation: str | None = None,
-    attempts: int = 3,
-) -> None:
-    """Fail-hard release path for pre-provider rollback and direct caller cleanup."""
-    released = await _adjust_budget_counter_with_retry(
-        reservation,
-        model=model,
-        operation=operation,
-        attempts=attempts,
-    )
-    if not released:
-        raise RuntimeError("Budget reservation release retry exhausted")
-
-
-async def _release_budget_reservation_bundle(
-    reservations: _BudgetReservationBundle | None,
-    *,
-    model: str | None = None,
-    operation: str | None = None,
-    raise_on_exhaustion: bool = True,
-) -> bool:
-    if reservations is None:
-        return False
-    if reservations.accounting_failed or reservations.release_delegated:
-        # A successful provider call whose usage could not be durably enqueued
-        # must keep its lease as the fail-closed backstop. Once usage *is*
-        # durably enqueued, its transactional release intent owns the lease;
-        # direct cleanup must not race that outbox handler.
-        return True
-    released = True
-    for reservation in (reservations.tenant, reservations.user):
-        if reservation is None:
-            continue
-        if raise_on_exhaustion:
-            await _adjust_budget_counter_with_retry_or_raise(reservation, model=model, operation=operation)
-            reservation_released = True
-        else:
-            reservation_released = await _adjust_budget_counter_with_retry(
-                reservation,
-                model=model,
-                operation=operation,
-            )
-        released = released and reservation_released
-    return released
-
-
 async def _record_dispatched_charge_unknown(
     attempt: ProviderDispatchAttempt | None,
     error: BaseException,
@@ -2361,26 +2201,6 @@ async def _record_dispatched_charge_unknown(
             f"Could not record the unknown charge for model {error.model_name!r}: {record_error}",
             event="llm.cost_computation.unknown_charge_record_failed",
             data={"model": error.model_name, "error_type": type(error).__name__},
-        )
-
-
-async def _release_budget_after_accounting_error(
-    reservations: _BudgetReservationBundle,
-    *,
-    error: LLMUsageAccountingError,
-    model: str,
-    operation: str,
-) -> None:
-    if isinstance(error, ProviderChargeUnknownError):
-        reservations.accounting_failed = True
-    if reservations.has_reservations and not reservations.accounting_failed:
-        await await_cancellation_safe(
-            _release_budget_reservation_bundle(
-                reservations,
-                model=model,
-                operation=operation,
-                raise_on_exhaustion=False,
-            )
         )
 
 
@@ -2410,7 +2230,7 @@ class LLMUsageAccountingError(RuntimeError):
 
 
 class TenantBudgetExceeded(RuntimeError):
-    """Raised by :func:`check_and_reserve_tenant_capacity` when a tenant hits its monthly cap.
+    """The caller's tenant has hit its monthly cap.
 
     Inherits from :class:`RuntimeError` (not bare :class:`Exception`) so that
     pre-existing call sites that catch ``RuntimeError`` for the over-budget
@@ -2571,7 +2391,6 @@ async def _record_failed_provider_attempt(
     provider_started: bool,
     no_spend_proven: bool,
     provider_request_id: str | None,
-    budget_reservations: _BudgetReservationBundle | None,
     provider_dispatch_attempt: ProviderDispatchAttempt | None = None,
     billing_provider: str | None = None,
     requested_model_name: str | None = None,
@@ -2595,7 +2414,7 @@ async def _record_failed_provider_attempt(
         # or erasing the attempt would both misstate exact execution spend.
         if provider_dispatch_attempt is not None:
             await record_provider_dispatch_unknown(provider_dispatch_attempt, reason=error_type)
-        del provider_request_id, budget_reservations
+        del provider_request_id
         return False
     return await _record_llm_usage_event(
         tenant_id=tenant_id,
@@ -2610,7 +2429,6 @@ async def _record_failed_provider_attempt(
         success=False,
         error_type=error_type,
         metadata=metadata,
-        budget_reservations=budget_reservations,
         provider_dispatch_attempt=provider_dispatch_attempt,
         billing_provider=billing_provider,
         requested_model_name=requested_model_name,
@@ -3508,8 +3326,8 @@ def _card_priced_ceiling(
             charge_plan=charge_plan,
         )
     except LLMUsageAccountingError:
-        # Even the pre-dispatch entry cannot price this shape; the caller
-        # falls back to the reserved capacity rather than to nothing.
+        # Even the pre-dispatch entry cannot price this shape, so there is
+        # no ceiling to record.
         return None
     return breakdown
 
@@ -3518,7 +3336,6 @@ def _estimated_ceiling_breakdown(
     *,
     requested_model_name: str,
     charge_plan: ProviderChargePlan | None,
-    budget_reservations: _BudgetReservationBundle | None,
     input_tokens: int = 0,
     output_tokens: int = 0,
     cached_tokens: int = 0,
@@ -3530,18 +3347,14 @@ def _estimated_ceiling_breakdown(
 ) -> CostBreakdown | None:
     """Bound spend the provider already took but would not price exactly.
 
-    Two bases, in order of how much they know:
+    The basis is the captured rate card, priced for the observed tokens
+    against the REQUESTED model — the entry validated before dispatch. A
+    served snapshot id the card has never seen carries no price of its own,
+    and the requested entry is the schedule the tenant actually agreed to.
 
-    1. The captured rate card, priced for the observed tokens against the
-       REQUESTED model — the entry validated before dispatch. A served
-       snapshot id the card has never seen carries no price of its own, and
-       the requested entry is the schedule the tenant actually agreed to.
-    2. The largest budget reservation the request held. Receipt-authoritative
-       providers have no card at all, so when their receipt goes missing the
-       reserved capacity is the only number bounding the charge.
-
-    Returns ``None`` when neither basis exists — the caller then has nothing
-    to record and its original error stands.
+    Returns ``None`` when the request captured no card (receipt-authoritative
+    providers) or the card cannot price the shape — the caller then has
+    nothing to record and its original error stands.
     """
     if charge_plan is not None and charge_plan.rate_card is not None:
         breakdown = _card_priced_ceiling(
@@ -3566,34 +3379,7 @@ def _estimated_ceiling_breakdown(
             }
             return breakdown
 
-    reservation = _largest_budget_reservation(budget_reservations)
-    if reservation is None:
-        return None
-    provider = charge_plan.provider if charge_plan is not None else provider_for_model(requested_model_name)
-    dimensions = {"model_name": requested_model_name}
-    if provider:
-        dimensions["provider"] = provider
-    return {
-        "input_cost_usd": Decimal(0),
-        "output_cost_usd": Decimal(0),
-        "cached_cost_usd": Decimal(0),
-        "cache_write_cost_usd": Decimal(0),
-        "total_cost_usd": reservation.amount,
-        "pricing_version": _RESERVATION_CEILING_PRICING_VERSION,
-        "pricing_basis": {
-            "model_name": requested_model_name,
-            "provider": provider,
-            "service_tier": service_tier or "default",
-            "pricing_source": "budget_reservation_ceiling",
-            "cost_source": "estimated_ceiling",
-            "ceiling_basis": "budget_reservation",
-        },
-        "execution_charge": request_ceiling_charge(
-            amount=reservation.amount,
-            reference=f"budget_reservation:{reservation.reservation_id}",
-            dimensions=dimensions,
-        ),
-    }
+    return None
 
 
 def _charge_allocates_across_meters(charge: ExecutionCharge | None, rate_card_id: str | None) -> bool:
@@ -3611,7 +3397,7 @@ def _charge_allocates_across_meters(charge: ExecutionCharge | None, rate_card_id
 def _charge_rate_card_id(charge: ExecutionCharge | None, charge_plan: ProviderChargePlan | None) -> str | None:
     """Name the captured card only when the charge was actually priced from it.
 
-    A reservation-basis ceiling is not a card price even on a request that
+    A receipt-priced charge is not a card price even on a request that
     captured one, and the durable envelope rejects a charge that claims a card
     its source_reference does not name.
     """
@@ -3624,7 +3410,6 @@ def _priced_execution_breakdown(
     *,
     requested_model: str,
     charge_plan: ProviderChargePlan | None,
-    budget_reservations: _BudgetReservationBundle | None,
     tenant_id: str | None,
     operation: str,
     result: Any | None,
@@ -3679,7 +3464,6 @@ def _priced_execution_breakdown(
         ceiling = _estimated_ceiling_breakdown(
             requested_model_name=requested_model,
             charge_plan=charge_plan,
-            budget_reservations=budget_reservations,
             input_tokens=input_tokens,
             output_tokens=output_tokens,
             cached_tokens=cached_tokens,
@@ -3853,7 +3637,6 @@ async def record_llm_usage_event(
     success: bool,
     error_type: str | None = None,
     metadata: dict[str, Any] | None = None,
-    budget_reservations: _BudgetReservationBundle | None = None,
     provider_dispatch_attempt: ProviderDispatchAttempt | None = None,
     event_created_at: datetime | None = None,
     execution_charge: ExecutionCharge | None = None,
@@ -3988,9 +3771,6 @@ async def record_llm_usage_event(
     if metadata is not None and type(metadata) is not dict:
         raise ValueError(f"record_llm_usage payload 'metadata' must be a dict, got {type(metadata).__name__}")
     event_metadata = dict(metadata) if metadata is not None else {}
-    reservation_identities = _budget_reservation_identities(budget_reservations)
-    if reservation_identities:
-        event_metadata[BUDGET_RESERVATION_METADATA_KEY] = {"budget_reservations": reservation_identities}
     usage_event = LlmUsageOutboxPayload(
         usage_event_key=usage_event_key or f"llm_usage_{uuid.uuid4().hex}",
         created_at=event_created_at
@@ -4041,42 +3821,9 @@ async def record_llm_usage_event(
         tenant_id=tenant_id,
         model=model,
         payload=payload,
-        budget_reservations=budget_reservations,
         provider_dispatch_attempt=provider_dispatch_attempt,
     )
     return usage_recorded
-
-
-def _largest_budget_reservation(
-    budget_reservations: _BudgetReservationBundle | None,
-) -> _BudgetReservation | None:
-    """Return the held reservation that bounds the request's spend."""
-    if budget_reservations is None:
-        return None
-    held = [
-        reservation for reservation in (budget_reservations.tenant, budget_reservations.user) if reservation is not None
-    ]
-    return max(held, key=lambda reservation: reservation.amount) if held else None
-
-
-def _budget_reservation_ceiling(budget_reservations: _BudgetReservationBundle | None) -> str | None:
-    reservation = _largest_budget_reservation(budget_reservations)
-    return canonical_decimal(reservation.amount) if reservation is not None else None
-
-
-def _budget_reservation_identities(
-    budget_reservations: _BudgetReservationBundle | None,
-) -> list[dict[str, str]]:
-    if budget_reservations is None or not budget_reservations.has_reservations:
-        return []
-    return [
-        {"key": reservation.key, "reservation_id": reservation.reservation_id}
-        for reservation in (
-            budget_reservations.tenant if budget_reservations is not None else None,
-            budget_reservations.user if budget_reservations is not None else None,
-        )
-        if reservation is not None
-    ]
 
 
 async def arm_provider_dispatch_accounting(
@@ -4084,7 +3831,6 @@ async def arm_provider_dispatch_accounting(
     tenant_id: str | None,
     model: str,
     usage_event_key: str,
-    budget_reservations: _BudgetReservationBundle | None,
     operation: str = "chat_completion",
     provider_request_id: str | None = None,
     charge_plan: ProviderChargePlan | None = None,
@@ -4157,7 +3903,6 @@ async def arm_provider_dispatch_accounting(
             data={**budget_log_data, "reason": str(exc)},
         )
         raise BudgetEnforcementUnavailable(str(exc)) from exc
-    reservations = _budget_reservation_identities(budget_reservations)
     if charge_plan is None:
         raise LLMUsageAccountingError("Provider dispatch evidence requires a captured charge plan")
     canonical_model = get_canonical_model_id(model) or model
@@ -4170,7 +3915,6 @@ async def arm_provider_dispatch_accounting(
     provider = charge_plan.provider if charge_plan is not None else get_model_provider(canonical_model)
     billing_scope_id = charge_plan.billing_scope_id
     credential_version_id = charge_plan.credential_version_id
-    reservation_ceiling = _budget_reservation_ceiling(budget_reservations)
     if charge_plan is not None and charge_plan.requires_price_snapshot:
         if charge_plan.rate_card is None:
             raise LLMUsageAccountingError("Extension-priced Bedrock dispatch requires a captured rate schedule")
@@ -4222,14 +3966,13 @@ async def arm_provider_dispatch_accounting(
         )
     if price_snapshot is None and charge_plan is not None and charge_plan.rate_card is not None:
         # Preserve the selected ES-258 prices before dispatch, not a later
-        # control-DB lookup. Legacy fixed reservations are NOT certified
-        # worst-case bounds; Redis admission must not treat them as such.
+        # control-DB lookup.
         price_snapshot = snapshot_provider_rate_card(
             rate_card=charge_plan.rate_card,
             model_name=canonical_model,
             operation=charge_plan.operation,
             request_dimensions=charge_plan.request_dimensions,
-            ceiling_usd=Decimal(reservation_ceiling) if reservation_ceiling is not None else Decimal(0),
+            ceiling_usd=Decimal(0),
             conservative=False,
         )
     if price_snapshot is not None and (
@@ -4323,20 +4066,9 @@ async def arm_provider_dispatch_accounting(
             )
             raise BudgetEnforcementUnavailable(str(exc)) from exc
         raise LLMUsageAccountingError("Provider dispatch could not capture a spending estimate") from exc
-    release_payload = (
-        {
-            "usage_event_key": usage_event_key,
-            "provider": provider,
-            "model_name": canonical_model,
-            "reservations": reservations,
-        }
-        if reservations
-        else None
-    )
     attempt = await arm_provider_dispatch_attempt(
         tenant_id=tenant_id,
         usage_event_key=usage_event_key,
-        budget_reservation_release=release_payload,
         dispatchable=False,
         dispatch_evidence={
             "funding": funding.model_dump(mode="json", by_alias=True),
@@ -4407,8 +4139,6 @@ async def arm_provider_dispatch_accounting(
             "accounting_recovery_required": not redis_reservation_recorded,
         },
     )
-    if attempt is not None and budget_reservations is not None:
-        budget_reservations.release_delegated = True
     return attempt
 
 
@@ -4417,7 +4147,6 @@ async def _enqueue_llm_usage_event_payload(
     tenant_id: str,
     model: str,
     payload: dict[str, Any],
-    budget_reservations: _BudgetReservationBundle | None = None,
     provider_dispatch_attempt: ProviderDispatchAttempt | None = None,
 ) -> bool:
     try:
@@ -4451,9 +4180,6 @@ async def _enqueue_llm_usage_event_payload(
                     tenant_id=tenant_id,
                     attempt_id=uuid.UUID(provider_dispatch_attempt.attempt_id),
                 )
-        if budget_reservations is not None and budget_reservations.has_reservations:
-            budget_reservations.accounting_failed = False
-            budget_reservations.release_delegated = True
         return True
     except Exception as exc:  # noqa: BLE001 - convert durable accounting failures into a typed runtime error
         logger.warning(
@@ -4462,37 +4188,25 @@ async def _enqueue_llm_usage_event_payload(
             data={"tenant": tenant_id, "model": model, "error": str(exc)},
         )
         if payload.get("success") is True:
-            if budget_reservations is not None and budget_reservations.has_reservations:
-                budget_reservations.accounting_failed = True
-            reservation_detail = (
-                "; the budget reservation will remain until its lease expires"
-                if budget_reservations is not None and budget_reservations.has_reservations
-                else ""
-            )
-            raise LLMUsageAccountingError(
-                f"Successful LLM usage could not be durably recorded{reservation_detail}"
-            ) from exc
-        if Decimal(str(payload["total_cost_usd"])) > 0 and budget_reservations and budget_reservations.has_reservations:
-            budget_reservations.accounting_failed = True
-            raise LLMUsageAccountingError(
-                "LLM usage could not be durably recorded; the budget reservation will remain until its lease expires"
-            ) from exc
+            raise LLMUsageAccountingError("Successful LLM usage could not be durably recorded") from exc
         return False
 
 
-async def check_and_reserve_tenant_capacity(
+async def admit_llm_request(
     tenant_id: str | None,
     context: Any | None = None,
     *,
     response_metadata: dict[str, Any] | None = None,
-) -> _BudgetReservationBundle:
+) -> None:
     """Admit one logical request against the shared per-minute rate limits.
 
-    Monetary budget admission happens when the provider dispatch attempt is
-    armed, not here, so the returned bundle holds no budget reservation.
+    Raises :class:`LLMRateLimitExceeded` when the tenant or user limit is
+    full. Provider retries of an admitted request do not consume another
+    slot. Monetary budget admission happens when the provider dispatch
+    attempt is armed.
     """
     if not tenant_id:
-        return _BudgetReservationBundle()
+        return
     user_id = _resolve_usage_user_id(context)
     rate_limit_result: dict[str, Any] = {
         "has_user_id": bool(user_id),
@@ -4510,17 +4224,6 @@ async def check_and_reserve_tenant_capacity(
         rate_limit_result["reserved"] = True
         if rate_limit_span is not None:
             rate_limit_span["result"] = dict(rate_limit_result)
-    return _BudgetReservationBundle()
-
-
-async def reserve_tenant_budget_capacity(
-    tenant_id: str | None,
-    context: Any | None = None,  # noqa: ARG001 - retained call contract; arming owns reservation now.
-) -> _BudgetReservationBundle:
-    """Reserve one additional provider attempt without consuming another logical-request RPM slot."""
-    if not tenant_id:
-        return _BudgetReservationBundle()
-    return _BudgetReservationBundle()
 
 
 def _budget_context_for_provider_attempt(context: Any | None) -> BudgetContext | None:
@@ -4586,7 +4289,6 @@ async def record_raw_chat_completion_usage(
     response: Any,
     duration_ms: int,
     usage_event_key: str | None = None,
-    budget_reservations: _BudgetReservationBundle | None = None,
     provider_dispatch_attempt: ProviderDispatchAttempt | None = None,
     credential_version_reference: str | None = None,
     charge_plan: ProviderChargePlan | None = None,
@@ -4693,7 +4395,6 @@ async def record_raw_chat_completion_usage(
         success=success,
         error_type=error_type,
         metadata={"operation": operation, "stream": False, **_provider_response_metadata(response)},
-        budget_reservations=budget_reservations,
         provider_dispatch_attempt=provider_dispatch_attempt,
         execution_charge=execution_charge,
         installation_id=charge_plan.installation_id if charge_plan is not None else None,
@@ -4717,7 +4418,6 @@ async def record_raw_embedding_usage(
     response: Any,
     duration_ms: int,
     usage_event_key: str | None = None,
-    budget_reservations: _BudgetReservationBundle | None = None,
     provider_dispatch_attempt: ProviderDispatchAttempt | None = None,
     credential_version_reference: str | None = None,
     charge_plan: ProviderChargePlan | None = None,
@@ -4765,7 +4465,6 @@ async def record_raw_embedding_usage(
             _estimated_ceiling_breakdown(
                 requested_model_name=model,
                 charge_plan=charge_plan,
-                budget_reservations=budget_reservations,
                 input_tokens=input_tokens,
             ),
             exc=pricing_exc,
@@ -4789,7 +4488,6 @@ async def record_raw_embedding_usage(
             _estimated_ceiling_breakdown(
                 requested_model_name=model,
                 charge_plan=charge_plan,
-                budget_reservations=budget_reservations,
                 input_tokens=input_tokens,
             ),
             exc=ModelPricingMissingError(accounting_model),
@@ -4903,7 +4601,6 @@ async def record_raw_embedding_usage(
         duration_ms=duration_ms,
         success=True,
         metadata=event_metadata,
-        budget_reservations=budget_reservations,
         provider_dispatch_attempt=provider_dispatch_attempt,
         execution_charge=execution_charge,
         installation_id=charge_plan.installation_id if charge_plan is not None else None,
@@ -4916,8 +4613,6 @@ async def record_raw_embedding_usage(
         served_model_name=accounting_model,
     )
     if tenant_id and not recorded:
-        if budget_reservations is not None:
-            budget_reservations.accounting_failed = True
         raise LLMUsageAccountingError("Embedding usage could not be durably recorded")
 
 
@@ -4928,7 +4623,6 @@ async def record_provider_attempt_failure(
     model: str,
     operation: str,
     usage_event_key: str,
-    budget_reservations: _BudgetReservationBundle | None = None,
     provider_dispatch_attempt: ProviderDispatchAttempt | None = None,
     provider_started: bool = True,
     no_spend_proven: bool,
@@ -4955,7 +4649,6 @@ async def record_provider_attempt_failure(
         provider_started=provider_started,
         no_spend_proven=no_spend_proven,
         provider_request_id=provider_request_id,
-        budget_reservations=budget_reservations,
         provider_dispatch_attempt=provider_dispatch_attempt,
         billing_provider=billing_provider,
         requested_model_name=requested_model_name,
@@ -6108,7 +5801,6 @@ class LiteLLMService:
         stream_start: float,
         first_token_time: float | None,
         usage_event_key: str | None = None,
-        budget_reservations: _BudgetReservationBundle | None = None,
         provider_dispatch_attempt: ProviderDispatchAttempt | None = None,
         charge_plan: ProviderChargePlan | None = None,
         requested_model: str | None = None,
@@ -6132,7 +5824,6 @@ class LiteLLMService:
         pricing_version = get_pricing_version()
         pricing_basis: dict[str, Any] = {}
         execution_charge: ExecutionCharge | None = None
-        usage_committed = False
         try:
             tokens = await self._extract_stream_usage_tokens(
                 response_metadata=response_metadata,
@@ -6182,7 +5873,6 @@ class LiteLLMService:
                 ceiling_arguments = {
                     "requested_model_name": model,
                     "charge_plan": charge_plan,
-                    "budget_reservations": budget_reservations,
                     "input_tokens": non_cached_input,
                     "output_tokens": tokens.output_tokens,
                     "cached_tokens": tokens.cache_read_tokens,
@@ -6315,7 +6005,6 @@ class LiteLLMService:
                         **_provider_usage_metadata(provider_usage),
                         **response_metadata["_provider_response_metadata"],
                     },
-                    budget_reservations=budget_reservations if charge_recorded else None,
                     provider_dispatch_attempt=provider_dispatch_attempt if charge_recorded else None,
                     execution_charge=execution_charge,
                     installation_id=(
@@ -6333,7 +6022,6 @@ class LiteLLMService:
                     resolved_model_name=model,
                     served_model_name=accounting_model,
                 )
-            usage_committed = True
 
             if completed and context is not None and hasattr(context, "add_llm_metrics"):
                 self._record_context_metrics(
@@ -6380,33 +6068,7 @@ class LiteLLMService:
             if _supports_anthropic_prompt_cache(model):
                 _emit_anthropic_cache_metric(model, tokens.cache_read_tokens, tokens.cache_creation_tokens)
         except BaseException as accounting_exc:
-            if isinstance(accounting_exc, ProviderChargeUnknownError) and budget_reservations is not None:
-                # The provider completed the request, but did not return the
-                # authoritative charge. Keep the reservation lease as the
-                # spend backstop instead of releasing capacity as though the
-                # provider call had failed.
-                budget_reservations.accounting_failed = True
             await _record_dispatched_charge_unknown(provider_dispatch_attempt, accounting_exc)
-            if (
-                not isinstance(accounting_exc, ProviderChargeUnknownError)
-                and budget_reservations is not None
-                and budget_reservations.has_reservations
-                and not usage_committed
-            ):
-                try:
-                    await _release_budget_reservation_bundle(
-                        budget_reservations,
-                        model=model,
-                        operation=f"{llmobs_operation}:stream_accounting_failure",
-                        raise_on_exhaustion=False,
-                    )
-                except Exception as release_exc:  # noqa: BLE001 - preserve the original accounting failure.
-                    logger.error(
-                        f"Failed to release stream budget lease after accounting failure: {release_exc}",
-                        event="llm.stream_accounting.budget_release_failed",
-                        data={"model": model, "operation": llmobs_operation},
-                        exc_info=True,
-                    )
             _finish_diagnostic_span(usage_cost_span, success=False, error=accounting_exc)
             raise
 
@@ -6591,7 +6253,6 @@ class LiteLLMService:
         expected_tool_names: set[str] | None = None,
         responses_event_heartbeat: _ResponsesEventHeartbeat | None = None,
         usage_event_key: str | None = None,
-        budget_reservations: _BudgetReservationBundle | None = None,
         provider_dispatch_attempt: ProviderDispatchAttempt | None = None,
         charge_plan: ProviderChargePlan | None = None,
         requested_model: str | None = None,
@@ -6932,7 +6593,6 @@ class LiteLLMService:
                         stream_start=stream_start,
                         first_token_time=first_token_time,
                         usage_event_key=usage_event_key,
-                        budget_reservations=budget_reservations,
                         provider_dispatch_attempt=provider_dispatch_attempt,
                         charge_plan=charge_plan,
                         parent_span_id=stream_processing_span.get("span_id") if stream_processing_span else None,
@@ -7774,7 +7434,6 @@ class LiteLLMService:
                 governance_span["result"] = {
                     "credential_param_count": len(getattr(credential_params, "params", {}) or {}),
                 }
-        budget_reservations = _BudgetReservationBundle()
         litellm_params.update(credential_params.params)
         if response_format is not None and extract_provider(target_model, default=None) == OPENROUTER_PROVIDER_ID:
             # OpenRouter otherwise permits routing to endpoints that ignore response_format.
@@ -7974,7 +7633,7 @@ class LiteLLMService:
             _llm_span_cm = start_span("llm.completion", resource=target_model, tags=_llm_span_tags)
             _llm_span = _llm_span_cm.__enter__()
             try:
-                budget_reservations = await check_and_reserve_tenant_capacity(
+                await admit_llm_request(
                     tenant_id,
                     context=context,
                     response_metadata=response_metadata,
@@ -8003,14 +7662,6 @@ class LiteLLMService:
                             usage_event_key
                             if provider_attempt_number == 1
                             else f"{usage_event_key}:retry:{provider_attempt_number}"
-                        )
-                        attempt_budget_reservations = (
-                            budget_reservations
-                            if provider_attempt_number == 1
-                            else await reserve_tenant_budget_capacity(
-                                tenant_id,
-                                context,
-                            )
                         )
                         attempt_params = _provider_attempt_params(litellm_params)
                         provider_request_id = attach_provider_request_correlation(attempt_params, target_model)
@@ -8041,7 +7692,6 @@ class LiteLLMService:
                                         tenant_id=tenant_id,
                                         model=target_model,
                                         usage_event_key=provider_event_key,
-                                        budget_reservations=attempt_budget_reservations,
                                         operation="chat_completion",
                                         provider_request_id=provider_request_id,
                                         charge_plan=provider_charge_plan,
@@ -8076,7 +7726,6 @@ class LiteLLMService:
                                             provider_started=provider_started,
                                             no_spend_proven=provider_rejection_proves_no_spend(exc),
                                             provider_request_id=provider_request_id,
-                                            budget_reservations=attempt_budget_reservations,
                                             provider_dispatch_attempt=provider_dispatch_attempt,
                                         )
                                     )
@@ -8110,7 +7759,6 @@ class LiteLLMService:
                                 service_tier=effective_service_tier,
                                 expected_tool_names=expected_tool_names,
                                 usage_event_key=provider_event_key,
-                                budget_reservations=attempt_budget_reservations,
                                 provider_dispatch_attempt=provider_dispatch_attempt,
                                 charge_plan=provider_charge_plan,
                                 requested_model=model,
@@ -8139,7 +7787,6 @@ class LiteLLMService:
                                             provider_started=True,
                                             no_spend_proven=False,
                                             provider_request_id=provider_request_id,
-                                            budget_reservations=attempt_budget_reservations,
                                             provider_dispatch_attempt=provider_dispatch_attempt,
                                         )
                                     )
@@ -8162,12 +7809,6 @@ class LiteLLMService:
                         response_metadata=response_metadata,
                     )
             except LLMUsageAccountingError as e:
-                await _release_budget_after_accounting_error(
-                    budget_reservations,
-                    error=e,
-                    model=target_model,
-                    operation="chat_completion:accounting_error",
-                )
                 redacted_exc_info = _redacted_provider_exc_info(e)
                 if _cc_llmobs_span_handle is not None:
                     finish_llm_span(_cc_llmobs_span_handle, exc_info=redacted_exc_info)
@@ -8196,7 +7837,6 @@ class LiteLLMService:
                             "stream": True,
                             "reasoning_effort": _sent_reasoning_effort(litellm_params),
                         },
-                        budget_reservations=budget_reservations,
                     )
                 logger.error(
                     f"LiteLLM {operation_type} failed with model '{target_model}': {_redact_provider_diagnostic(e)}"
@@ -8210,7 +7850,7 @@ class LiteLLMService:
                 provider_dispatch_attempt: ProviderDispatchAttempt | None = None
                 result: Any | None = None
                 try:
-                    budget_reservations = await check_and_reserve_tenant_capacity(
+                    await admit_llm_request(
                         tenant_id,
                         context=context,
                         response_metadata=response_metadata,
@@ -8239,7 +7879,6 @@ class LiteLLMService:
                                 tenant_id=tenant_id,
                                 model=target_model,
                                 usage_event_key=usage_event_key,
-                                budget_reservations=budget_reservations,
                                 operation="chat_completion",
                                 provider_request_id=provider_request_id,
                                 charge_plan=provider_charge_plan,
@@ -8349,7 +7988,6 @@ class LiteLLMService:
                         breakdown, cost_model, exact_receipt = _priced_execution_breakdown(
                             requested_model=target_model,
                             charge_plan=provider_charge_plan,
-                            budget_reservations=budget_reservations,
                             tenant_id=tenant_id,
                             operation="chat_completion",
                             result=result,
@@ -8423,7 +8061,6 @@ class LiteLLMService:
                                     **_provider_usage_metadata(usage),
                                     **_provider_response_metadata(result),
                                 },
-                                budget_reservations=budget_reservations,
                                 provider_dispatch_attempt=provider_dispatch_attempt,
                                 execution_charge=execution_charge,
                                 installation_id=(
@@ -8555,12 +8192,6 @@ class LiteLLMService:
 
                 except LLMUsageAccountingError as e:
                     await _record_dispatched_charge_unknown(provider_dispatch_attempt, e)
-                    await _release_budget_after_accounting_error(
-                        budget_reservations,
-                        error=e,
-                        model=target_model,
-                        operation="chat_completion:accounting_error",
-                    )
                     redacted_exc_info = _redacted_provider_exc_info(e)
                     if _cc_llmobs_span_handle is not None:
                         finish_llm_span(_cc_llmobs_span_handle, exc_info=redacted_exc_info)
@@ -8578,7 +8209,6 @@ class LiteLLMService:
                                 response=result,
                                 duration_ms=int((time.perf_counter() - request_start) * 1000),
                                 usage_event_key=usage_event_key,
-                                budget_reservations=budget_reservations,
                                 provider_dispatch_attempt=provider_dispatch_attempt,
                                 charge_plan=provider_charge_plan,
                                 success=False,
@@ -8604,7 +8234,6 @@ class LiteLLMService:
                                 provider_started=provider_started,
                                 no_spend_proven=provider_rejection_proves_no_spend(e),
                                 provider_request_id=provider_request_id,
-                                budget_reservations=budget_reservations,
                                 provider_dispatch_attempt=provider_dispatch_attempt,
                             )
                         )
@@ -9997,7 +9626,6 @@ class LiteLLMService:
                 governance_span["result"] = {
                     "credential_param_count": len(getattr(credential_params, "params", {}) or {}),
                 }
-        budget_reservations = _BudgetReservationBundle()
         params.update(credential_params.params)
         if prompt_cache_key is not None and extract_provider(target_model, default=None) == "xai":
             params["prompt_cache_key"] = prompt_cache_key
@@ -10134,7 +9762,7 @@ class LiteLLMService:
                 provider_dispatch_attempt: ProviderDispatchAttempt | None = None
                 result: Any | None = None
                 try:
-                    budget_reservations = await check_and_reserve_tenant_capacity(
+                    await admit_llm_request(
                         tenant_id,
                         context=context,
                         response_metadata=response_metadata,
@@ -10176,7 +9804,6 @@ class LiteLLMService:
                                 tenant_id=tenant_id,
                                 model=target_model,
                                 usage_event_key=usage_event_key,
-                                budget_reservations=budget_reservations,
                                 operation="responses_api",
                                 provider_request_id=provider_request_id,
                                 charge_plan=provider_charge_plan,
@@ -10254,7 +9881,6 @@ class LiteLLMService:
                         breakdown, cost_model, exact_receipt = _priced_execution_breakdown(
                             requested_model=target_model,
                             charge_plan=provider_charge_plan,
-                            budget_reservations=budget_reservations,
                             tenant_id=tenant_id,
                             operation="responses_api",
                             result=result,
@@ -10324,7 +9950,6 @@ class LiteLLMService:
                                     **_provider_usage_metadata(usage),
                                     **_provider_response_metadata(result),
                                 },
-                                budget_reservations=budget_reservations,
                                 provider_dispatch_attempt=provider_dispatch_attempt,
                                 execution_charge=execution_charge,
                                 installation_id=(
@@ -10429,12 +10054,6 @@ class LiteLLMService:
                     return result
                 except LLMUsageAccountingError as e:
                     await _record_dispatched_charge_unknown(provider_dispatch_attempt, e)
-                    await _release_budget_after_accounting_error(
-                        budget_reservations,
-                        error=e,
-                        model=target_model,
-                        operation="responses_api:accounting_error",
-                    )
                     redacted_exc_info = _redacted_provider_exc_info(e)
                     if llmobs_span_handle is not None:
                         finish_llm_span(llmobs_span_handle, exc_info=redacted_exc_info)
@@ -10452,7 +10071,6 @@ class LiteLLMService:
                                 response=result,
                                 duration_ms=int((time.perf_counter() - request_start) * 1000),
                                 usage_event_key=usage_event_key,
-                                budget_reservations=budget_reservations,
                                 provider_dispatch_attempt=provider_dispatch_attempt,
                                 charge_plan=provider_charge_plan,
                                 success=False,
@@ -10486,7 +10104,6 @@ class LiteLLMService:
                                         "reasoning_effort": sent_reasoning_effort,
                                         "invalid_previous_response_id": True,
                                     },
-                                    budget_reservations=budget_reservations,
                                     provider_dispatch_attempt=provider_dispatch_attempt,
                                 )
                             )
@@ -10511,7 +10128,6 @@ class LiteLLMService:
                                 provider_started=provider_started,
                                 no_spend_proven=provider_rejection_proves_no_spend(e),
                                 provider_request_id=provider_request_id,
-                                budget_reservations=budget_reservations,
                                 provider_dispatch_attempt=provider_dispatch_attempt,
                             )
                         )
@@ -10524,7 +10140,7 @@ class LiteLLMService:
         provider_dispatch_attempt_for_failure: ProviderDispatchAttempt | None = None
         provider_request_id_for_failure: str | None = None
         try:
-            budget_reservations = await check_and_reserve_tenant_capacity(
+            await admit_llm_request(
                 tenant_id,
                 context=context,
                 response_metadata=response_metadata,
@@ -10571,14 +10187,6 @@ class LiteLLMService:
                         if provider_attempt_number == 1
                         else f"{usage_event_key}:retry:{provider_attempt_number}"
                     )
-                    attempt_budget_reservations = (
-                        budget_reservations
-                        if provider_attempt_number == 1
-                        else await reserve_tenant_budget_capacity(
-                            tenant_id,
-                            context,
-                        )
-                    )
                     provider_started = False
                     provider_request_id: str | None = None
                     provider_dispatch_attempt: ProviderDispatchAttempt | None = None
@@ -10614,7 +10222,6 @@ class LiteLLMService:
                                     tenant_id=tenant_id,
                                     model=target_model,
                                     usage_event_key=provider_event_key,
-                                    budget_reservations=attempt_budget_reservations,
                                     operation="responses_api",
                                     provider_request_id=provider_request_id,
                                     charge_plan=provider_charge_plan,
@@ -10656,7 +10263,6 @@ class LiteLLMService:
                                         provider_started=provider_started,
                                         no_spend_proven=provider_rejection_proves_no_spend(exc),
                                         provider_request_id=provider_request_id,
-                                        budget_reservations=attempt_budget_reservations,
                                         provider_dispatch_attempt=provider_dispatch_attempt,
                                     )
                                 )
@@ -10710,7 +10316,6 @@ class LiteLLMService:
                             service_tier=effective_service_tier,
                             responses_event_heartbeat=responses_event_heartbeat,
                             usage_event_key=provider_event_key,
-                            budget_reservations=attempt_budget_reservations,
                             provider_dispatch_attempt=provider_dispatch_attempt,
                             charge_plan=provider_charge_plan,
                             requested_model=model,
@@ -10739,7 +10344,6 @@ class LiteLLMService:
                                         provider_started=True,
                                         no_spend_proven=False,
                                         provider_request_id=provider_request_id,
-                                        budget_reservations=attempt_budget_reservations,
                                         provider_dispatch_attempt=provider_dispatch_attempt,
                                     )
                                 )
@@ -10762,12 +10366,6 @@ class LiteLLMService:
                     response_metadata=response_metadata,
                 )
         except LLMUsageAccountingError as e:
-            await _release_budget_after_accounting_error(
-                budget_reservations,
-                error=e,
-                model=target_model,
-                operation="responses_api:accounting_error",
-            )
             redacted_exc_info = _redacted_provider_exc_info(e)
             if llmobs_span_handle is not None:
                 finish_llm_span(llmobs_span_handle, exc_info=redacted_exc_info)
@@ -10801,7 +10399,6 @@ class LiteLLMService:
                                 "reasoning_effort": sent_reasoning_effort,
                                 "invalid_previous_response_id": True,
                             },
-                            budget_reservations=budget_reservations,
                             provider_dispatch_attempt=provider_dispatch_attempt_for_failure,
                         )
                     )
@@ -10829,7 +10426,6 @@ class LiteLLMService:
                         provider_started=provider_dispatch_attempt_for_failure is not None,
                         no_spend_proven=provider_rejection_proves_no_spend(e),
                         provider_request_id=provider_request_id_for_failure,
-                        budget_reservations=budget_reservations,
                         provider_dispatch_attempt=provider_dispatch_attempt_for_failure,
                     )
                 )

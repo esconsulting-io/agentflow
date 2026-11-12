@@ -483,7 +483,7 @@ async def test_create_chat_completion_tags_last_tool_for_anthropic():
             ),
         ),
         patch(
-            "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
+            "framework.llm.litellm_service.admit_llm_request",
             new=AsyncMock(return_value=SimpleNamespace(has_reservations=False)),
         ),
         patch(
@@ -575,7 +575,7 @@ async def test_create_chat_completion_zero_cache_tokens_for_openai_no_hit():
             ),
         ),
         patch(
-            "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
+            "framework.llm.litellm_service.admit_llm_request",
             new=AsyncMock(return_value=SimpleNamespace(has_reservations=False)),
         ),
         patch("framework.llm.litellm_service.get_model_context_window", return_value=128000),

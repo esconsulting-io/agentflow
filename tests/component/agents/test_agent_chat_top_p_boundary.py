@@ -16,7 +16,7 @@ import pytest
 
 from framework.agents._models import LLMCallOverrides
 from framework.agents.agent import Agent
-from framework.llm.litellm_service import LiteLLMService, _BudgetReservationBundle
+from framework.llm.litellm_service import LiteLLMService
 from framework.llm.model_registry import ReasoningConfig
 from framework.models.executable import ExecutionContext
 from framework.services.tenant_llm_service import (
@@ -64,8 +64,8 @@ async def test_agent_chat_omits_top_p_for_remapped_effective_model(admitted_budg
             new=AsyncMock(return_value=ResolvedLiteLLMCredentials()),
         ),
         patch(
-            "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
-            new=AsyncMock(return_value=_BudgetReservationBundle()),
+            "framework.llm.litellm_service.admit_llm_request",
+            new=AsyncMock(return_value=None),
         ),
         patch("framework.llm.litellm_service.record_llm_request_snapshot", new=AsyncMock()),
         patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),

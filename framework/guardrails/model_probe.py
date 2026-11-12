@@ -25,11 +25,10 @@ from framework.llm._prompt_cache import emitted_cache_write_ttl
 from framework.llm.http_client import install_shared_http_client
 from framework.llm.litellm_service import (
     _provider_request_rate_dimensions,
-    _release_budget_reservation_bundle,
+    admit_llm_request,
     arm_provider_dispatch_accounting,
     attach_provider_request_correlation,
     capture_provider_charge_plan,
-    check_and_reserve_tenant_capacity,
     provider_credential_reference,
     provider_rejection_proves_no_spend,
     record_provider_attempt_failure,
@@ -122,10 +121,7 @@ async def probe_guardrail_model(*, guardrail_id: str, model: str, tenant: str, p
             requested_cache_write_ttl=emitted_cache_write_ttl(messages),
             tenant_id=tenant,
         )
-        budget_reservations = await check_and_reserve_tenant_capacity(
-            tenant,
-            context=usage_context,
-        )
+        await admit_llm_request(tenant, context=usage_context)
         usage_event_key = f"guardrail_probe_{guardrail_id}_{time.time_ns()}"
         provider_request_id = attach_provider_request_correlation(provider_kwargs, model)
         provider_dispatch_attempt = None
@@ -136,7 +132,6 @@ async def probe_guardrail_model(*, guardrail_id: str, model: str, tenant: str, p
                 tenant_id=tenant,
                 model=model,
                 usage_event_key=usage_event_key,
-                budget_reservations=budget_reservations,
                 operation="chat_completion",
                 provider_request_id=provider_request_id,
                 charge_plan=charge_plan,
@@ -166,7 +161,6 @@ async def probe_guardrail_model(*, guardrail_id: str, model: str, tenant: str, p
                 model=model,
                 operation="guardrail_probe",
                 usage_event_key=usage_event_key,
-                budget_reservations=budget_reservations,
                 provider_dispatch_attempt=provider_dispatch_attempt,
                 provider_started=provider_started,
                 no_spend_proven=provider_rejection_proves_no_spend(exc),
@@ -188,18 +182,10 @@ async def probe_guardrail_model(*, guardrail_id: str, model: str, tenant: str, p
                     response=response,
                     duration_ms=int((time.perf_counter() - started) * 1000),
                     usage_event_key=usage_event_key,
-                    budget_reservations=budget_reservations,
                     provider_dispatch_attempt=provider_dispatch_attempt,
                     credential_version_reference=provider_credential_reference(provider_kwargs),
                     charge_plan=charge_plan,
                 )
-            )
-        finally:
-            await _release_budget_reservation_bundle(
-                budget_reservations,
-                model=model,
-                operation="guardrail_probe",
-                raise_on_exhaustion=False,
             )
         if not getattr(response, "choices", None):
             raise ValueError(f"Guardrail model {model!r} returned an empty probe response")

@@ -14,15 +14,6 @@ from framework.observability.usage_context import LLMUsageContext
 pytestmark = pytest.mark.unit
 
 
-def _release_payload() -> dict:
-    return {
-        "usage_event_key": "usage-1",
-        "provider": "openai",
-        "model_name": "openai/gpt-5.4-mini",
-        "reservations": [{"key": "tenant-budget", "reservation_id": "reservation-1"}],
-    }
-
-
 def _price_snapshot(*, ceiling: str = "0.25") -> AttemptPriceSnapshot:
     return AttemptPriceSnapshot(
         provider="openai",
@@ -69,7 +60,6 @@ def _dispatch_payload(
         "phase": phase,
         "tenant_id": "tenant-a",
         "usage_event_key": "usage-1",
-        "budget_reservation_release": _release_payload(),
         "dispatch_evidence": {
             "provider": "openai",
             "model_name": "openai/gpt-5.4-mini",
@@ -97,46 +87,29 @@ async def test_stale_dispatch_never_invents_charge_or_releases_uncertain_exposur
 ):
     session = AsyncMock()
     result = MagicMock()
-    result.mappings.return_value.one_or_none.return_value = (
-        None if durable_phase is None else {"phase": durable_phase, "enrolled": False}
-    )
+    result.mappings.return_value.one_or_none.return_value = None if durable_phase is None else {"phase": durable_phase}
     session.execute.return_value = result
-    enqueue = AsyncMock()
     monkeypatch.setattr(dispatch, "get_current_tenant", lambda: "tenant-a")
-    monkeypatch.setattr(dispatch, "enqueue_outbox_in_session", enqueue)
     with pytest.raises(dispatch.TerminalOutboxError, match="uncertain exposure retained"):
-        await dispatch.release_stale_provider_dispatch_attempt(_dispatch_payload(phase=payload_phase), session=session)
-    enqueue.assert_not_awaited()
+        await dispatch.drain_stale_provider_dispatch_attempt(_dispatch_payload(phase=payload_phase), session=session)
 
 
 @pytest.mark.parametrize("phase", ["settled", "rejected"])
-@pytest.mark.parametrize("enrolled", [True, False])
-async def test_only_durable_legacy_terminal_outcome_authorizes_legacy_release(monkeypatch, phase, enrolled):
+async def test_durable_terminal_outcome_completes_legacy_dispatch_row(monkeypatch, phase):
     session = AsyncMock()
     result = MagicMock()
-    result.mappings.return_value.one_or_none.return_value = {"phase": phase, "enrolled": enrolled}
+    result.mappings.return_value.one_or_none.return_value = {"phase": phase}
     session.execute.return_value = result
-    enqueue = AsyncMock()
     monkeypatch.setattr(dispatch, "get_current_tenant", lambda: "tenant-a")
-    monkeypatch.setattr(dispatch, "enqueue_outbox_in_session", enqueue)
-    await dispatch.release_stale_provider_dispatch_attempt(_dispatch_payload(), session=session)
-    if enrolled:
-        enqueue.assert_not_awaited()
-    else:
-        enqueue.assert_awaited_once_with(session, dispatch.HANDLER_RELEASE_LLM_BUDGET_RESERVATIONS, _release_payload())
+    await dispatch.drain_stale_provider_dispatch_attempt(_dispatch_payload(), session=session)
 
 
-async def test_dispatch_arm_delegates_live_reservation_without_releasing_it(
+async def test_dispatch_arm_admits_attempt_with_redacted_evidence(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     attempt = dispatch.ProviderDispatchAttempt(attempt_id="dispatch-1", tenant_id="tenant-a", usage_event_key="usage-1")
-    reservations = litellm_service._BudgetReservationBundle(
-        tenant=litellm_service._BudgetReservation("tenant-budget", Decimal("0.25"), "reservation-1")
-    )
     arm = AsyncMock(return_value=attempt)
-    release = AsyncMock()
     monkeypatch.setattr(litellm_service, "arm_provider_dispatch_attempt", arm)
-    monkeypatch.setattr(litellm_service, "_adjust_budget_counter_with_retry_or_raise", release)
     fence, authority = object(), object()
     admit = AsyncMock(return_value=True)
     monkeypatch.setattr("framework.budget.funder_runtime.runtime_authority", lambda: authority)
@@ -153,7 +126,6 @@ async def test_dispatch_arm_delegates_live_reservation_without_releasing_it(
         requested_model_name="openai/chat-latest",
         resolved_model_name="openai/gpt-5.4-mini",
         usage_event_key="usage-1",
-        budget_reservations=reservations,
         price_snapshot=_price_snapshot(),
         provider_request_id="provider-request-1",
         request_params={
@@ -173,12 +145,9 @@ async def test_dispatch_arm_delegates_live_reservation_without_releasing_it(
 
     assert result is attempt
     admit.assert_awaited_once_with(get_async_session, authority, attempt, fence, enforce=False)
-    release.assert_not_awaited()
     assert arm.await_args.kwargs["dispatchable"] is False
     admit.assert_awaited_once()
     assert admit.await_args.args[1:] == (authority, attempt, fence)
-    assert reservations.release_delegated is True
-    assert arm.await_args.kwargs["budget_reservation_release"] == _release_payload()
     evidence = arm.await_args.kwargs["dispatch_evidence"]
     assert evidence["funding"]["tenant_id"] == "tenant-a"
     assert evidence["funding"]["context"]["funderSubject"]["subjectId"] == "hq-a"

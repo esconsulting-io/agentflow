@@ -49,7 +49,6 @@ async def test_predispatch_database_failure_does_not_enqueue_provider_usage(monk
         provider_started=provider_started,
         no_spend_proven=False,
         provider_request_id=None,
-        budget_reservations=None,
         provider_dispatch_attempt=attempt,
     )
     enqueue.assert_not_awaited()

@@ -149,7 +149,7 @@ async def test_raw_embedding_usage_fails_when_success_response_omits_billable_us
     usage_event.assert_not_awaited()
 
 
-async def test_raw_embedding_usage_requires_durable_enqueue_even_without_reservation():
+async def test_raw_embedding_usage_requires_durable_enqueue():
     from framework.llm.litellm_service import LLMUsageAccountingError, record_raw_embedding_usage
 
     response = SimpleNamespace(usage=SimpleNamespace(prompt_tokens=7, total_tokens=7))
@@ -174,7 +174,6 @@ async def test_raw_embedding_usage_requires_durable_enqueue_even_without_reserva
 async def test_openrouter_embedding_without_lossless_receipt_fails_without_usage():
     from framework.llm.litellm_service import (
         ProviderCostReceiptMissingError,
-        _BudgetReservationBundle,
         record_raw_embedding_usage,
     )
 
@@ -183,7 +182,6 @@ async def test_openrouter_embedding_without_lossless_receipt_fails_without_usage
         request_id="req-embedding-1",
         usage=SimpleNamespace(prompt_tokens=11, total_tokens=11, cost=0.0000042),
     )
-    reservations = _BudgetReservationBundle()
 
     with (
         patch("framework.llm.litellm_service.record_llm_usage_event", new_callable=AsyncMock) as usage_event,
@@ -195,7 +193,6 @@ async def test_openrouter_embedding_without_lossless_receipt_fails_without_usage
             model="openrouter/openai/text-embedding-3-small",
             response=response,
             duration_ms=12,
-            budget_reservations=reservations,
             credential_version_reference="sha256:credential-version",
             metadata={"embedding_input_count": 1},
             charge_plan=_raw_embedding_charge_plan(

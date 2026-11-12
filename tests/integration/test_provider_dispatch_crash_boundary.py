@@ -141,7 +141,6 @@ async def _crash_after_arming(
         json.dumps(
             {
                 "usage_event_key": usage_event_key,
-                "budget_reservation_release": None,
                 "dispatch_evidence": _dispatch_evidence(
                     snapshot_ceiling_usd=snapshot_ceiling_usd,
                     reservation_ceiling_usd=reservation_ceiling_usd,

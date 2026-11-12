@@ -65,7 +65,7 @@ async def test_tool_schema_validation_precedes_capacity_reservation(method_name:
     with (
         patch("framework.llm.litellm_service.resolve_tenant_model", side_effect=_identity_model),
         patch("framework.llm.litellm_service._resolve_cached_litellm_credentials", credentials),
-        patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", capacity),
+        patch("framework.llm.litellm_service.admit_llm_request", capacity),
         pytest.raises(TypeError, match="not JSON serializable"),
     ):
         await getattr(service, method_name)(

@@ -27,7 +27,7 @@ def _mock_budget():
         return None
 
     with patch(
-        "framework.knowledge.embedders.litellm_embedder.check_and_reserve_tenant_capacity",
+        "framework.knowledge.embedders.litellm_embedder.admit_llm_request",
         side_effect=_noop,
     ):
         yield

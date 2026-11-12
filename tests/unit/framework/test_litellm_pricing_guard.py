@@ -205,8 +205,6 @@ def _resolved_credentials():
 
 @pytest.fixture(autouse=True)
 def isolate_provider_dispatch_intent():
-    from framework.llm.litellm_service import _BudgetReservationBundle
-
     with (
         patch(
             "framework.llm.litellm_service.arm_provider_dispatch_accounting",
@@ -217,8 +215,8 @@ def isolate_provider_dispatch_intent():
             new=AsyncMock(return_value=_resolved_credentials()),
         ),
         patch(
-            "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
-            new=AsyncMock(return_value=_BudgetReservationBundle()),
+            "framework.llm.litellm_service.admit_llm_request",
+            new=AsyncMock(return_value=None),
         ),
     ):
         yield
@@ -402,7 +400,7 @@ async def test_non_stream_provider_failure_exits_tracing_span_with_redacted_exce
             "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
             new=AsyncMock(return_value=_resolved_credentials()),
         ),
-        patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
+        patch("framework.llm.litellm_service.admit_llm_request", new=AsyncMock()),
         patch("framework.llm.litellm_service.install_shared_http_client"),
         patch("framework.llm.litellm_service.install_shared_responses_client"),
         patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _model, **params: params),
@@ -467,7 +465,7 @@ async def test_chat_preflight_failures_do_not_report_provider_dispatch(failure_s
             new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-4o")),
         ),
         patch("framework.llm.litellm_service._resolve_cached_litellm_credentials", new=credential_result),
-        patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=capacity_result),
+        patch("framework.llm.litellm_service.admit_llm_request", new=capacity_result),
         patch("framework.llm.litellm_service.install_shared_http_client"),
         patch("framework.llm.litellm_service.install_shared_responses_client"),
         patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _model, **params: params),
@@ -495,7 +493,7 @@ async def test_chat_preflight_failures_do_not_report_provider_dispatch(failure_s
 
 
 async def test_stream_open_requests_usage_and_unstarted_close_parks_uncertain_spend():
-    from framework.llm.litellm_service import LiteLLMService, _BudgetReservation, _BudgetReservationBundle
+    from framework.llm.litellm_service import LiteLLMService
 
     class FakeStream:
         def __init__(self):
@@ -531,9 +529,6 @@ async def test_stream_open_requests_usage_and_unstarted_close_parks_uncertain_sp
     raw_stream = FakeStream()
     span_context = FakeSpanContext()
     finish_span = MagicMock()
-    reservations = _BudgetReservationBundle(
-        tenant=_BudgetReservation(key="budget_reservation:tenant-a:2099-01", amount=1.0)
-    )
 
     with (
         patch(
@@ -545,8 +540,8 @@ async def test_stream_open_requests_usage_and_unstarted_close_parks_uncertain_sp
             new=AsyncMock(return_value=_resolved_credentials()),
         ),
         patch(
-            "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
-            new=AsyncMock(return_value=reservations),
+            "framework.llm.litellm_service.admit_llm_request",
+            new=AsyncMock(return_value=None),
         ),
         patch("framework.llm.litellm_service._record_failed_provider_attempt", new=AsyncMock()) as failed_attempt,
         patch("framework.llm.litellm_service.install_shared_http_client"),
@@ -578,7 +573,6 @@ async def test_stream_open_requests_usage_and_unstarted_close_parks_uncertain_sp
     payload = failed_attempt.await_args.kwargs
     assert payload["error_type"] == "StreamNotConsumed"
     assert payload["provider_started"] is True
-    assert payload["budget_reservations"] is reservations
     assert payload["provider_request_id"].startswith("agentflow-")
     assert raw_stream.closed is True
     assert span_context.exited is True
@@ -586,7 +580,7 @@ async def test_stream_open_requests_usage_and_unstarted_close_parks_uncertain_sp
 
 
 async def test_chat_stream_unstarted_close_finishes_spans_when_settlement_fails():
-    from framework.llm.litellm_service import LiteLLMService, _BudgetReservation, _BudgetReservationBundle
+    from framework.llm.litellm_service import LiteLLMService
 
     class FakeStream:
         def __init__(self):
@@ -622,9 +616,6 @@ async def test_chat_stream_unstarted_close_finishes_spans_when_settlement_fails(
     raw_stream = FakeStream()
     span_context = FakeSpanContext()
     finish_span = MagicMock()
-    reservations = _BudgetReservationBundle(
-        tenant=_BudgetReservation(key="budget_reservation:tenant-a:2099-01", amount=1.0)
-    )
 
     with (
         patch(
@@ -636,8 +627,8 @@ async def test_chat_stream_unstarted_close_finishes_spans_when_settlement_fails(
             new=AsyncMock(return_value=_resolved_credentials()),
         ),
         patch(
-            "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
-            new=AsyncMock(return_value=reservations),
+            "framework.llm.litellm_service.admit_llm_request",
+            new=AsyncMock(return_value=None),
         ),
         patch(
             "framework.llm.litellm_service._record_failed_provider_attempt",
@@ -673,7 +664,7 @@ async def test_chat_stream_unstarted_close_finishes_spans_when_settlement_fails(
 
 
 async def test_responses_stream_unstarted_close_parks_uncertain_spend_and_finishes_spans():
-    from framework.llm.litellm_service import LiteLLMService, _BudgetReservation, _BudgetReservationBundle
+    from framework.llm.litellm_service import LiteLLMService
 
     class FakeStream:
         def __init__(self):
@@ -709,9 +700,6 @@ async def test_responses_stream_unstarted_close_parks_uncertain_spend_and_finish
     raw_stream = FakeStream()
     span_context = FakeSpanContext()
     finish_span = MagicMock()
-    reservations = _BudgetReservationBundle(
-        tenant=_BudgetReservation(key="budget_reservation:tenant-a:2099-01", amount=1.0)
-    )
 
     with (
         patch(
@@ -723,8 +711,8 @@ async def test_responses_stream_unstarted_close_parks_uncertain_spend_and_finish
             new=AsyncMock(return_value=_resolved_credentials()),
         ),
         patch(
-            "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
-            new=AsyncMock(return_value=reservations),
+            "framework.llm.litellm_service.admit_llm_request",
+            new=AsyncMock(return_value=None),
         ),
         patch("framework.llm.litellm_service._record_failed_provider_attempt", new=AsyncMock()) as failed_attempt,
         patch("framework.llm.litellm_service.install_shared_http_client"),
@@ -754,7 +742,6 @@ async def test_responses_stream_unstarted_close_parks_uncertain_spend_and_finish
     payload = failed_attempt.await_args.kwargs
     assert payload["error_type"] == "StreamNotConsumed"
     assert payload["provider_started"] is True
-    assert payload["budget_reservations"] is reservations
     assert payload["provider_request_id"].startswith("agentflow-")
     assert raw_stream.closed is True
     assert span_context.exited is True
@@ -772,7 +759,7 @@ async def test_managed_stream_logs_unstarted_close_failure():
             self.closed = True
 
     def _on_unstarted_close():
-        raise RuntimeError("budget release failed")
+        raise RuntimeError("settlement failed")
 
     raw_stream = FakeStream()
     managed_stream = litellm_service._ManagedStream(
@@ -820,7 +807,7 @@ async def test_create_chat_completion_blocks_byo_remap_to_unpriced_model():
         return SimpleNamespace(model="custom/byo-unpriced")
 
     with (
-        patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new_callable=AsyncMock),
+        patch("framework.llm.litellm_service.admit_llm_request", new_callable=AsyncMock),
         patch(
             "framework.llm.litellm_service.resolve_tenant_model",
             new_callable=AsyncMock,
@@ -855,7 +842,7 @@ async def test_create_chat_completion_checks_pricing_for_pre_resolved_model():
     )
 
     with (
-        patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new_callable=AsyncMock),
+        patch("framework.llm.litellm_service.admit_llm_request", new_callable=AsyncMock),
         patch("framework.llm.litellm_service.resolve_tenant_model", new_callable=AsyncMock) as resolve_model,
         patch("litellm.acompletion", new_callable=AsyncMock) as acompletion,
         pytest.raises(ModelPricingMissingError),

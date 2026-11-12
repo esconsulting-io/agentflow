@@ -1446,7 +1446,6 @@ async def _admit_provider_batch_attempt(
                 # One attempt per processing claim: a re-claimed job never reuses
                 # an earlier claim's admission.
                 usage_event_key=f"provider_batch_usage_{ownership.job_id}:{ownership.token}",
-                budget_reservations=None,
                 operation=PROVIDER_BATCH_DISPATCH_OPERATION,
                 charge_plan=charge_plan,
                 request_params={

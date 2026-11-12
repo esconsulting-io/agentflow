@@ -98,7 +98,7 @@ async def test_memory_preflight_uses_materialized_embedding_card_without_paid_di
     monkeypatch.setattr(litellm_service, "_code_catalog_rate_card", lookup)
     monkeypatch.setattr(litellm_service.config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", "postgresql://test")
     monkeypatch.setattr(litellm_service, "arm_provider_dispatch_accounting", dispatch)
-    monkeypatch.setattr(litellm_service, "check_and_reserve_tenant_capacity", reserve)
+    monkeypatch.setattr(litellm_service, "admit_llm_request", reserve)
 
     if embedding_priced:
         await embedding.validate_memory_embedding_pricing("memory-tenant")

@@ -23,7 +23,6 @@ pytestmark = pytest.mark.unit
 @pytest.fixture(autouse=True)
 def _budgeted_probe_boundary(monkeypatch: pytest.MonkeyPatch):
     attempt = SimpleNamespace()
-    reservations = SimpleNamespace()
     charge_plan = ProviderChargePlan(
         installation_id="installation-test",
         billing_scope_id="billing-scope-test",
@@ -34,19 +33,16 @@ def _budgeted_probe_boundary(monkeypatch: pytest.MonkeyPatch):
         request_dimensions={},
     )
     calls = {
-        "capacity": AsyncMock(return_value=reservations),
+        "capacity": AsyncMock(return_value=None),
         "arm": AsyncMock(return_value=attempt),
-        "release": AsyncMock(),
         "capture": AsyncMock(return_value=charge_plan),
         "success": AsyncMock(return_value=True),
         "failure": AsyncMock(return_value=True),
         "attempt": attempt,
-        "reservations": reservations,
         "charge_plan": charge_plan,
     }
-    monkeypatch.setattr(model_probe, "check_and_reserve_tenant_capacity", calls["capacity"])
+    monkeypatch.setattr(model_probe, "admit_llm_request", calls["capacity"])
     monkeypatch.setattr(model_probe, "arm_provider_dispatch_accounting", calls["arm"])
-    monkeypatch.setattr(model_probe, "_release_budget_reservation_bundle", calls["release"])
     monkeypatch.setattr(model_probe, "capture_provider_charge_plan", calls["capture"])
     monkeypatch.setattr(model_probe, "record_raw_chat_completion_usage", calls["success"])
     monkeypatch.setattr(model_probe, "record_provider_attempt_failure", calls["failure"])
@@ -336,7 +332,6 @@ async def test_probe_validates_the_active_policy_verdict(
     completion.assert_awaited_once()
     # Invalid output still incurred the real provider call and must be accounted exactly once.
     _budgeted_probe_boundary["success"].assert_awaited_once()
-    _budgeted_probe_boundary["release"].assert_awaited_once()
 
 
 @pytest.mark.asyncio

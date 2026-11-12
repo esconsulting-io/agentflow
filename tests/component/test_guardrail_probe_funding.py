@@ -48,16 +48,14 @@ def probe_boundary(monkeypatch: pytest.MonkeyPatch):
     completion = AsyncMock()
     failure = AsyncMock(return_value=True)
     fence = AsyncMock(side_effect=AuthorityUnavailable("offline funding fence stopped before external I/O"))
-    capacity = AsyncMock(wraps=paid.check_and_reserve_tenant_capacity)
-    release = AsyncMock(wraps=paid._release_budget_reservation_bundle)
+    capacity = AsyncMock(wraps=paid.admit_llm_request)
     monkeypatch.setattr(
         model_probe, "get_tenant_llm_service", lambda: SimpleNamespace(resolve_litellm_credentials=credentials)
     )
     monkeypatch.setattr(model_probe, "install_shared_http_client", lambda _litellm: None)
     monkeypatch.setattr(model_probe.litellm, "acompletion", completion)
     monkeypatch.setattr(model_probe, "record_provider_attempt_failure", failure)
-    monkeypatch.setattr(model_probe, "check_and_reserve_tenant_capacity", capacity)
-    monkeypatch.setattr(model_probe, "_release_budget_reservation_bundle", release)
+    monkeypatch.setattr(model_probe, "admit_llm_request", capacity)
     monkeypatch.setattr(paid, "_check_llm_rate_limit_for_user", AsyncMock())
     monkeypatch.setattr(funder_first_use, "ensure_runtime_fence", fence)
     monkeypatch.setattr(
@@ -83,7 +81,6 @@ def probe_boundary(monkeypatch: pytest.MonkeyPatch):
             completion=completion,
             failure=failure,
             capacity=capacity,
-            release=release,
             fence=fence,
         )
     finally:
@@ -130,8 +127,6 @@ async def test_probe_resolves_tenant_funder_at_real_paid_fence(probe_boundary, a
     assert probe_boundary.failure.await_args.kwargs["context"].budget_context is actual
     assert probe_boundary.failure.await_args.kwargs["provider_started"] is False
     probe_boundary.completion.assert_not_awaited()
-    probe_boundary.release.assert_awaited_once()
-    assert probe_boundary.release.await_args.args[0] is probe_boundary.failure.await_args.kwargs["budget_reservations"]
     # The focused correction must not strip sealed foreground funding globally.
     sealed = _extension_context("account")
     with budget_context_scope(expected):
@@ -155,7 +150,6 @@ async def test_probe_resolver_failure_stops_before_paid_work(probe_boundary, res
     probe_boundary.fence.assert_not_awaited()
     probe_boundary.completion.assert_not_awaited()
     probe_boundary.failure.assert_not_awaited()
-    probe_boundary.release.assert_not_awaited()
 
 
 @pytest.mark.parametrize("provider_failure", [False, True])
@@ -224,8 +218,6 @@ async def test_extension_priced_probe_keeps_funding_and_prices_through_settlemen
     accounting.assert_awaited_once()
     assert accounting.await_args.kwargs["context"] is arm.await_args.kwargs["context"]
     assert accounting.await_args.kwargs["provider_dispatch_attempt"] is arm.return_value
-    probe_boundary.release.assert_awaited_once()
-    assert probe_boundary.release.await_args.args[0] is arm.await_args.kwargs["budget_reservations"]
     probe_boundary.completion.assert_awaited_once()
     probe_boundary.fence.assert_not_awaited()  # This case isolates settlement; the case above owns real admission.
 
