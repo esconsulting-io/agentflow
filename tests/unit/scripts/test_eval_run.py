@@ -162,18 +162,6 @@ async def test_resolve_eval_auth_dev_bypass_uses_internal_eval_route_without_cre
 
 
 @pytest.mark.asyncio
-async def test_check_graphql_skips_only_for_local_dev_bypass(monkeypatch, capsys) -> None:
-    monkeypatch.delenv("GRAPHQL_DEFAULT_URL", raising=False)
-    monkeypatch.delenv("TASKS_GRAPHQL_URL", raising=False)
-
-    assert await eval_run._check_graphql(eval_run.EvalRequestAuth(mode="dev-bypass")) is True
-    assert "not checked in local dev-bypass mode" in capsys.readouterr().out
-
-    assert await eval_run._check_graphql(eval_run.EvalRequestAuth(mode="none")) is False
-    assert "GRAPHQL_DEFAULT_URL not set" in capsys.readouterr().out
-
-
-@pytest.mark.asyncio
 async def test_resolve_eval_auth_explicit_m2m_requires_complete_config(monkeypatch) -> None:
     for key in (
         "EVAL_M2M_TOKEN",

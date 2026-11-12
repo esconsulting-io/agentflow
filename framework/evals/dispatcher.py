@@ -23,6 +23,7 @@ from framework.database.connection import get_async_session
 from framework.database.migration_models import EvaluationEnvironmentSession
 from framework.evals.actor import eval_actor_name, eval_actor_subject
 from framework.evals.builtin_environments import register_builtin_eval_environments
+from framework.evals.eval_accounts import resolve_eval_record_key
 from framework.exceptions import ToolExecutionError
 from framework.extensions.eval_environments import (
     EvalEnvironmentArgumentPhase,
@@ -119,7 +120,8 @@ class RowClip:
 @dataclass(frozen=True, slots=True)
 class RowFilters:
     rows: str
-    count: str
+    # The result key holding the matching row count; None for a result that carries no count.
+    count: str | None
     arguments: dict[str, RowFilter]
     order: RowOrder | None = None
     page: RowPage | None = None
@@ -141,9 +143,9 @@ class EvalInteraction:
     # rule scoped to other arguments. Search-shaped tools declare their empty result here; exact lookups and writes
     # declare none, so a wrong argument stays a visible mismatch.
     no_match: bool = False
-    # Applies the call's ``field_filters`` to ``result["records"]`` over exactly these fields (row key -> live
-    # field id and value type), so a filtered list returns the matching rows and their count. A filter this cannot
-    # evaluate is an argument mismatch, never the unfiltered list.
+    # Applies the call's ``filters`` ({field, op, value, value2} objects) to ``result["records"]`` over exactly these
+    # fields (row key -> live field name and value type), so a filtered list returns the matching rows and their
+    # count. A filter this cannot evaluate is an argument mismatch, never the unfiltered list.
     field_filters: dict[str, FilterableField] | None = None
     # Narrows ``result[rows]`` by the call's own arguments (a date window, a name, listed ids), so a search returns
     # only the rows the live tool would. These arguments filter rows; they never take part in query matching.
@@ -370,21 +372,21 @@ def _parse_row_filters(index: int, item: dict[str, Any]) -> RowFilters:
     if (
         item["access"] != "read"
         or not isinstance(declared, dict)
-        or not {"rows", "count", "arguments"} <= set(declared) <= _ROW_FILTER_KEYS
+        or not {"rows", "arguments"} <= set(declared) <= _ROW_FILTER_KEYS
         or not isinstance(result, dict)
         or not isinstance(result.get(declared["rows"]), list)
-        or type(result.get(declared["count"])) is not int
+        or ("count" in declared and type(result.get(declared["count"])) is not int)
         or not isinstance(declared["arguments"], dict)
         or not declared["arguments"]
     ):
-        raise ValueError(f"interactions[{index}] row_filters needs rows, count, and arguments over a read result")
+        raise ValueError(f"interactions[{index}] row_filters needs rows and arguments over a read result")
     arguments = {
         _exact_string(argument, f"interactions[{index}].row_filters argument"): _parse_row_filter(index, argument, spec)
         for argument, spec in declared["arguments"].items()
     }
     return RowFilters(
         rows=declared["rows"],
-        count=declared["count"],
+        count=declared.get("count"),
         arguments=arguments,
         order=_parse_row_order(index, declared["order"]) if "order" in declared else None,
         page=_parse_row_page(index, declared["page"]) if "page" in declared else None,
@@ -1068,69 +1070,55 @@ def _task_update_fields(
 _RECORD_OBJECT_TYPES = frozenset({"accounts", "contacts", "opportunities"})
 
 
-def _record_fields_from_arguments(tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-    """Resolve update_record / update_record_field request fields for environment echo-back."""
-    if tool_name == "update_record":
-        fields = arguments.get("fields")
-        if isinstance(fields, dict):
-            return dict(fields)
-    if tool_name == "update_record_field":
-        field_id = arguments.get("field_id")
-        if isinstance(field_id, str) and field_id.strip():
-            return {field_id: arguments.get("value")}
-    return {}
-
-
 def _apply_record_write_echo(
     *,
     tool_name: str,
     arguments: dict[str, Any],
     result: Any,
     data_updates: dict[str, Any],
+    initial_state: dict[str, Any],
 ) -> tuple[Any, dict[str, Any]]:
-    """Echo submitted record fields in environment write responses and session state."""
-    if tool_name not in {"update_record", "update_record_field"}:
+    """Echo an update_records call: one result per submitted record, and its fields written to session state."""
+    if tool_name != "update_records" or not isinstance(result, dict):
         return result, data_updates
-    request_fields = _record_fields_from_arguments(tool_name, arguments)
-    if not request_fields:
-        return result, data_updates
-    if not isinstance(result, dict):
-        return result, data_updates
-
+    object_type = arguments.get("object_type")
+    updates = arguments.get("updates")
+    records = initial_state.get(object_type) if isinstance(object_type, str) else None
+    if object_type not in _RECORD_OBJECT_TYPES or not isinstance(records, dict) or not isinstance(updates, list):
+        raise EvalEnvironmentDispatchError(
+            "update_records needs an object_type and a list of updates.",
+            tool_name=tool_name,
+            error_type="EVAL_ENVIRONMENT_ARGUMENT_MISMATCH",
+            details={"actual_arguments": arguments},
+        )
     echoed = copy.deepcopy(result)
     updated_data = copy.deepcopy(data_updates)
-
-    record_id = arguments.get("record_id")
-    if not isinstance(record_id, str):
-        record_id = echoed.get("record_id")
-
-    object_type = arguments.get("object_type")
-    if not isinstance(object_type, str) or object_type not in _RECORD_OBJECT_TYPES:
-        for candidate in _RECORD_OBJECT_TYPES:
-            if candidate in updated_data:
-                object_type = candidate
-                break
-
-    record = echoed.get("record")
-    if isinstance(record, dict):
-        record.update(request_fields)
-    elif isinstance(record_id, str):
-        echoed["record"] = {"id": record_id, **request_fields}
-
-    if isinstance(object_type, str) and isinstance(record_id, str):
-        bucket = updated_data.setdefault(object_type, {})
-        if not isinstance(bucket, dict):
-            bucket = {}
-            updated_data[object_type] = bucket
-        entry = bucket.get(record_id)
-        if isinstance(entry, dict):
-            entry.update(request_fields)
-        else:
-            bucket[record_id] = copy.deepcopy(request_fields)
-
-    if tool_name == "update_record_field" and "value" in arguments:
-        echoed["value"] = arguments["value"]
-
+    bucket = updated_data.setdefault(object_type, {})
+    results = []
+    for index, update in enumerate(updates):
+        record_id = update.get("record_id") if isinstance(update, dict) else None
+        fields = update.get("fields") if isinstance(update, dict) else None
+        key = resolve_eval_record_key(record_id, records=records) if isinstance(record_id, str) else None
+        if key is None or not isinstance(fields, dict):
+            raise EvalEnvironmentDispatchError(
+                f"No {object_type} record has id {record_id!r}.",
+                tool_name=tool_name,
+                error_type="NOT_FOUND",
+            )
+        bucket.setdefault(key, {}).update(fields)
+        results.append(
+            {
+                "index": index,
+                "ok": True,
+                "syncly_persisted": True,
+                "outcome_unknown": False,
+                "id": record_id,
+                "error": None,
+                "name": records[key]["name"],
+                "fields": fields,
+            }
+        )
+    echoed["results"] = results
     return echoed, updated_data
 
 
@@ -1316,14 +1304,9 @@ def _apply_task_state_to_result(
 
 
 _FILTER_VALUE_TYPES = frozenset({"string", "number", "date"})
-_FIELD_FILTER_KEYS = frozenset({"field", "field_kind", "operator", "value", "value2"})
-_EQUALITY_OPERATORS = frozenset({"eq", "is", "in"})
-_NEGATED_EQUALITY_OPERATORS = frozenset({"neq", "is_not", "not_in"})
-_TEXT_OPERATORS = {
-    "contains": lambda actual, needle: needle in actual,
-    "starts_with": lambda actual, needle: actual.startswith(needle),
-    "ends_with": lambda actual, needle: actual.endswith(needle),
-}
+_FIELD_FILTER_KEYS = frozenset({"field", "op", "value", "value2"})
+_EQUALITY_OPERATORS = frozenset({"eq", "in"})
+_NEGATED_EQUALITY_OPERATORS = frozenset({"neq", "not_in"})
 _RANGE_OPERATORS = {
     "gt": lambda actual, bound: actual > bound,
     "gte": lambda actual, bound: actual >= bound,
@@ -1356,21 +1339,17 @@ def _filter_value(value_type: str, value: Any) -> Any:
 def _row_filter(fields: dict[str, FilterableField], raw_filter: Any) -> Callable[[dict[str, Any]], bool]:
     """Validate one live-contract field filter and return the row predicate it means."""
     if not isinstance(raw_filter, dict) or set(raw_filter) - _FIELD_FILTER_KEYS:
-        raise _FieldFilterMismatch("each field filter is an object of field, field_kind, operator, value, value2")
-    if raw_filter.get("field_kind") not in {None, "builtin"}:
-        raise _FieldFilterMismatch("only builtin fields are filterable in this environment")
+        raise _FieldFilterMismatch("each filter is an object of field, op, value, value2")
     field_ref = raw_filter.get("field")
-    if isinstance(field_ref, dict):
-        field_ref = field_ref.get("name", field_ref.get("id"))
     matches = [
         (row_key, field)
         for row_key, field in fields.items()
         if isinstance(field_ref, str) and field_ref.lower() in {row_key.lower(), field.field_id.lower()}
     ]
     if not matches:
-        raise _FieldFilterMismatch(f"field {raw_filter.get('field')!r} is not filterable in this environment")
+        raise _FieldFilterMismatch(f"field {field_ref!r} is not filterable in this environment")
     ((row_key, field),) = matches
-    operator = raw_filter.get("operator")
+    operator = raw_filter.get("op")
     value = raw_filter.get("value")
 
     # Mirrors the live backend: is_empty is missing-or-blank, is_not_empty is present.
@@ -1388,21 +1367,16 @@ def _row_filter(fields: dict[str, FilterableField], raw_filter: Any) -> Callable
         return lambda row: (
             (row.get(row_key) is not None and _filter_value(field.value_type, row[row_key]) in accepted) != negated
         )
-    text_operator = operator.removeprefix("not_") if isinstance(operator, str) else None
-    if text_operator in _TEXT_OPERATORS:
+    if operator == "contains":
         if field.value_type != "string" or not isinstance(value, str) or not value:
-            raise _FieldFilterMismatch(f"{operator} needs a non-empty string value on a string field")
-        compare = _TEXT_OPERATORS[text_operator]
-        negated = operator != text_operator
-        return lambda row: (
-            (isinstance(row.get(row_key), str) and compare(row[row_key].lower(), value.lower())) != negated
-        )
+            raise _FieldFilterMismatch("contains needs a non-empty string value on a string field")
+        return lambda row: isinstance(row.get(row_key), str) and value.lower() in row[row_key].lower()
     if operator == "between":
         bounds = [("gte", value), ("lte", raw_filter.get("value2"))]
     elif operator in _RANGE_OPERATORS:
         bounds = [(operator, value)]
     else:
-        raise _FieldFilterMismatch(f"operator {operator!r} is not a list_records filter operator")
+        raise _FieldFilterMismatch(f"op {operator!r} is not a filter operator")
     checks = [(_RANGE_OPERATORS[name], _filter_value(field.value_type, bound)) for name, bound in bounds]
     return lambda row: (
         row.get(row_key) is not None
@@ -1411,18 +1385,18 @@ def _row_filter(fields: dict[str, FilterableField], raw_filter: Any) -> Callable
 
 
 def _filter_records(expected: EvalInteraction, tool_name: str, arguments: dict[str, Any], result: Any) -> Any:
-    """Apply the call's ``field_filters`` to an interaction that declares its filterable fields."""
-    raw_filters = arguments.get("field_filters")
+    """Apply the call's ``filters`` to an interaction that declares its filterable fields."""
+    raw_filters = arguments.get("filters")
     if expected.field_filters is None or not raw_filters:
         return result
     try:
         if not isinstance(raw_filters, list):
-            raise _FieldFilterMismatch("field_filters must be a list")
+            raise _FieldFilterMismatch("filters must be a list")
         predicates = [_row_filter(expected.field_filters, raw_filter) for raw_filter in raw_filters]
         records = [row for row in result["records"] if all(predicate(row) for predicate in predicates)]
     except _FieldFilterMismatch as exc:
         raise EvalEnvironmentDispatchError(
-            f"Eval environment cannot apply field_filters for {tool_name!r}: {exc}.",
+            f"Eval environment cannot apply filters for {tool_name!r}: {exc}.",
             tool_name=tool_name,
             error_type="EVAL_ENVIRONMENT_ARGUMENT_MISMATCH",
             details={
@@ -1502,7 +1476,8 @@ def _filter_rows(expected: EvalInteraction, tool_name: str, arguments: dict[str,
             details={"actual_arguments": arguments},
         ) from exc
     total = page.pop("total", len(rows))
-    return {**result, declared.rows: rows, declared.count: total, **page}
+    counted = {declared.count: total} if declared.count is not None else {}
+    return {**result, declared.rows: rows, **counted, **page}
 
 
 def _clip_rows(clip: RowClip, arguments: dict[str, Any], rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -1614,6 +1589,7 @@ def _apply_interaction(
         arguments=arguments,
         result=result,
         data_updates=data_updates,
+        initial_state=environment.initial_state,
     )
     if expected.access == "write":
         _deep_merge_state(session.state_updates, data_updates)

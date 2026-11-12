@@ -814,3 +814,57 @@ async def test_business_egress_guards_block_before_network(monkeypatch):
             rest_post_json=post_json,
         )
     assert post_called is False
+
+
+@pytest.mark.asyncio
+async def test_declared_filters_narrow_rows_and_a_result_without_a_count_keeps_none(tmp_path, monkeypatch):
+    """Fails when a list ignores the call's ``filters``, an unknown op returns the unfiltered rows, or a row filter
+    adds a count to a result that has none."""
+    rows = [{"id": "r-1", "stage": "Open", "amount": 10}, {"id": "r-2", "stage": "Won", "amount": 30}]
+    _write_environment(
+        tmp_path,
+        "filtered",
+        live_tools=[],
+        interactions=[
+            {
+                "tool": "list_rows",
+                "arguments": {},
+                "result": {"total": 2, "records": rows},
+                "access": "read",
+                "is_default": True,
+                "field_filters": {
+                    "stage": {"id": "stage", "type": "string"},
+                    "amount": {"id": "amount", "type": "number"},
+                },
+            },
+            {
+                "tool": "read_rows",
+                "arguments": {},
+                "result": {"records": rows},
+                "access": "read",
+                "is_default": True,
+                "row_filters": {
+                    "rows": "records",
+                    "arguments": {"ids": {"operator": "in", "row": "id", "type": "string"}},
+                },
+            },
+        ],
+    )
+    register_test_eval_environment(monkeypatch, tmp_path / "filtered")
+
+    async def dispatch(tool_name: str, arguments: dict) -> dict:
+        return await dispatcher.dispatch_eval_environment_tool(
+            eval_environment="filtered", conversation_id="filtered-rows", tool_name=tool_name, arguments=arguments
+        )
+
+    assert await dispatch("list_rows", {"filters": [{"field": "amount", "op": "gte", "value": 20}]}) == {
+        "total": 1,
+        "records": [rows[1]],
+    }
+    assert (await dispatch("list_rows", {"filters": [{"field": "stage", "op": "neq", "value": "Won"}]}))["records"] == [
+        rows[0]
+    ]
+    with pytest.raises(dispatcher.EvalEnvironmentDispatchError) as exc_info:
+        await dispatch("list_rows", {"filters": [{"field": "stage", "op": "starts_with", "value": "O"}]})
+    assert exc_info.value.error_type == "EVAL_ENVIRONMENT_ARGUMENT_MISMATCH"
+    assert await dispatch("read_rows", {"ids": ["r-2"]}) == {"records": [rows[1]]}

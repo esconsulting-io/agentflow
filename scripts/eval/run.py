@@ -199,7 +199,7 @@ def _first_env(*keys: str) -> str | None:
 
 def _default_user_auth_token() -> str | None:
     """Return the default bearer token for user-auth eval runs."""
-    return _first_env("EVAL_AUTH_TOKEN", "GRAPHQL_DEFAULT_BEARER_TOKEN", "BEARER_TOKEN")
+    return _first_env("EVAL_AUTH_TOKEN", "BEARER_TOKEN")
 
 
 def _default_m2m_token_url() -> str | None:
@@ -687,68 +687,6 @@ async def _wait_for_server(
     return False
 
 
-async def _check_graphql(auth: EvalRequestAuth) -> bool:
-    """Verify the GraphQL API is reachable and the bearer token is valid when required."""
-    if auth.mode == "dev-bypass":
-        print(f"  {_WARN} GraphQL API: not checked in local dev-bypass mode")
-        return True
-    if auth.mode == "m2m" and not os.getenv("INTERNAL_API_TOKEN"):
-        print(f"  {_PASS} GraphQL API: skipped in m2m mode (server-side credentials expected)")
-        return True
-
-    gql_url = os.getenv("GRAPHQL_DEFAULT_URL") or os.getenv("TASKS_GRAPHQL_URL")
-    if not gql_url:
-        print(f"  {_FAIL} GraphQL API: GRAPHQL_DEFAULT_URL not set")
-        return False
-
-    headers = {"Content-Type": "application/json"}
-    if auth.mode == "m2m":
-        token = _first_env("INTERNAL_API_TOKEN")
-        if not token:
-            print(f"  {_FAIL} GraphQL API: INTERNAL_API_TOKEN not set for M2M/internal proxy auth")
-            return False
-        if not auth.tenant or not auth.user_id:
-            print(f"  {_FAIL} GraphQL API: missing M2M tenant/user context")
-            return False
-        auth_scheme = os.getenv("GRAPHQL_AUTH_SCHEME", "Bearer").strip()
-        headers["Authorization"] = f"{auth_scheme} {token}"
-        headers[SNC_TENANT_HEADER] = auth.tenant
-        headers[SNC_USERID_HEADER] = auth.user_id
-    else:
-        token = _first_env("GRAPHQL_DEFAULT_BEARER_TOKEN", "BEARER_TOKEN")
-        if not token:
-            print(f"  {_FAIL} GraphQL API: GRAPHQL_DEFAULT_BEARER_TOKEN not set")
-            return False
-        headers["Authorization"] = f"Bearer {token}"
-
-    async with httpx.AsyncClient() as gql_client:
-        try:
-            resp = await gql_client.post(
-                gql_url,
-                json={"query": "{ __typename }"},
-                headers=headers,
-                timeout=10.0,
-            )
-            data = resp.json()
-            if resp.status_code == 200 and "data" in data:
-                mode_label = "internal proxy auth" if auth.mode == "m2m" else "bearer token valid"
-                print(f"  {_PASS} GraphQL API: reachable, {mode_label}")
-                return True
-            errors = data.get("errors", [])
-            msg = errors[0].get("message", str(data)) if errors else str(data)
-            if resp.status_code == 401 or "unauthorized" in msg.lower() or "jwt" in msg.lower():
-                print(f"  {_FAIL} GraphQL API: token expired or invalid — {msg[:120]}")
-            else:
-                print(f"  {_FAIL} GraphQL API: HTTP {resp.status_code} — {msg[:120]}")
-            return False
-        except httpx.ConnectError:
-            print(f"  {_FAIL} GraphQL API: connection refused at {gql_url}")
-            return False
-        except (OSError, ValueError) as exc:
-            print(f"  {_FAIL} GraphQL API: {exc}")
-            return False
-
-
 async def _check_openai() -> bool:
     """Verify the OpenAI API key is set and valid."""
     key = os.getenv("OPENAI_API_KEY")
@@ -829,18 +767,17 @@ async def _check_model_access(
         return False
 
 
-async def run_preflight(client: httpx.AsyncClient, base_url: str, auth: EvalRequestAuth) -> bool:
+async def run_preflight(client: httpx.AsyncClient, base_url: str) -> bool:
     """Run all preflight checks. Returns True if hard dependencies pass."""
     print("\n--- Preflight ---")
 
-    server_ok, gql_ok, openai_ok = await asyncio.gather(
+    server_ok, openai_ok = await asyncio.gather(
         _check_server(client, base_url),
-        _check_graphql(auth),
         _check_openai(),
     )
     perplexity_ok = await _check_perplexity()
 
-    all_hard = server_ok and gql_ok and openai_ok
+    all_hard = server_ok and openai_ok
     if not all_hard:
         print(f"\n  {_FAIL} Preflight failed — fix the errors above before running evals.")
     else:
@@ -2280,7 +2217,7 @@ async def main():
             print(f"ERROR: {exc}", file=sys.stderr)
             sys.exit(1)
 
-        if not args.skip_preflight and not await run_preflight(client, args.base_url, eval_auth):
+        if not args.skip_preflight and not await run_preflight(client, args.base_url):
             sys.exit(1)
 
         if args.model and not await _check_model_access(client, args.base_url, eval_auth, args.model):
