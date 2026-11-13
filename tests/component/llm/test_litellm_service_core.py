@@ -2506,16 +2506,28 @@ async def test_non_stream_openrouter_records_provider_reported_actual_cost(servi
 
 
 @pytest.mark.asyncio
-async def test_non_stream_unknown_served_model_records_a_ceiling_and_returns(service):
-    """A served snapshot the card never saw is priced at the requested entry, flagged."""
+async def test_non_stream_paid_call_without_an_exact_price_records_a_card_ceiling_and_returns(service):
+    """The provider has been paid. An execution AgentFlow cannot price exactly is bounded, never dropped.
+
+    The served snapshot is absent from the captured card, so the exact price is
+    missing; the ceiling prices the observed tokens at the requested model's
+    validated entry and the durable usage envelope carries it as an unsettled
+    ``estimated_ceiling`` naming that card.
+    """
     fake_response = SimpleNamespace(
         model="openai/gpt-5.4-provider-drift",
         choices=[SimpleNamespace(message=SimpleNamespace(content="hi", tool_calls=None))],
-        usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5),
+        usage=SimpleNamespace(prompt_tokens=1000, completion_tokens=200),
     )
 
+    @contextlib.asynccontextmanager
+    async def fake_tenant_context(_tenant_id: str):
+        yield
+
     with (
+        _authenticated_user("auth0|alice", "tenant-123"),
         patch("framework.llm.litellm_service.litellm") as mock_litellm,
+        patch("framework.database.connection.tenant_context", fake_tenant_context),
         patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _m, **p: p),
         patch(
             "framework.llm.litellm_service.resolve_tenant_model",
@@ -2529,7 +2541,14 @@ async def test_non_stream_unknown_served_model_records_a_ceiling_and_returns(ser
             "framework.llm.litellm_service.admit_llm_request",
             new=AsyncMock(return_value=None),
         ),
-        patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock) as usage_event,
+        patch(
+            "framework.llm.litellm_service.record_llm_request_snapshot",
+            new=AsyncMock(return_value=None),
+        ),
+        patch(
+            "framework.llm.litellm_service._enqueue_llm_usage_event_payload",
+            new=AsyncMock(return_value=True),
+        ) as enqueue_usage,
         patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
         patch("framework.llm.litellm_service.finish_llm_span"),
         patch("framework.llm.litellm_service.annotate_llmobs_span"),
@@ -2547,17 +2566,27 @@ async def test_non_stream_unknown_served_model_records_a_ceiling_and_returns(ser
             temperature=0.7,
             stream=False,
             tenant_id="tenant-123",
+            usage_event_key="usage-unpriced-served-model",
         )
 
-    assert response is not None
-    usage_event.assert_awaited_once()
-    recorded = usage_event.await_args.kwargs
-    charge = recorded["execution_charge"]
-    assert charge is not None
-    assert charge.source == "estimated_ceiling"
-    assert recorded["total_cost_usd"] == charge.total
-    assert recorded["served_model_name"] == "openai/gpt-5.4-provider-drift"
-    assert recorded["pricing_basis"]["ceiling_basis"] == "captured_rate_card"
+    assert response is fake_response
+    enqueue_usage.assert_awaited_once()
+    payload = enqueue_usage.await_args.kwargs["payload"]
+    assert payload["usage_event_key"] == "usage-unpriced-served-model"
+    assert payload["success"] is True
+    assert payload["requested_model_name"] == "openai/gpt-5.4"
+    assert payload["served_model_name"] == "openai/gpt-5.4-provider-drift"
+    assert payload["input_tokens"] == 1000
+    assert payload["output_tokens"] == 200
+    # gpt-5.4 standard tier: 1000 input tokens at $0.0025/1K plus 200 output tokens at $0.015/1K.
+    assert Decimal(payload["total_cost_usd"]) == Decimal("0.0055")
+    assert payload["charge_source"] == "estimated_ceiling"
+    assert payload["rate_card_id"] == _local_charge_plan("openai/gpt-5.4").rate_card_id
+    assert payload["rate_card_id"] == payload["charge_source_reference"]
+    assert sum((Decimal(line["amount"]) for line in payload["billable_line_items"]), Decimal(0)) == Decimal("0.0055")
+    assert payload["pricing_basis"]["cost_source"] == "estimated_ceiling"
+    assert payload["pricing_basis"]["ceiling_basis"] == "captured_rate_card"
+    assert payload["pricing_basis"]["ceiling_priced_model"] == "openai/gpt-5.4"
 
 
 @pytest.mark.asyncio
@@ -2768,11 +2797,20 @@ def test_rate_card_pricing_preserves_mixed_anthropic_cache_write_ttls():
 
 
 @pytest.mark.asyncio
-async def test_non_stream_xai_completion_without_exact_receipt_never_uses_catalog_cost(service):
+@pytest.mark.parametrize(
+    ("model", "usage"),
+    [
+        ("xai/grok-4", SimpleNamespace(prompt_tokens=0, completion_tokens=0)),
+        # LiteLLM narrows OpenRouter's JSON cost to a float, which is not an exact receipt.
+        ("openrouter/openai/gpt-5.4-nano", SimpleNamespace(prompt_tokens=100, completion_tokens=20, cost=0.0007)),
+    ],
+)
+async def test_non_stream_exact_receipt_provider_without_receipt_raises_and_records_nothing(service, model, usage):
+    """A receipt-authoritative provider captures no rate card, so a missing receipt has no ceiling basis."""
     fake_response = SimpleNamespace(
-        model="xai/grok-4",
+        model=model.removeprefix("openrouter/"),
         choices=[SimpleNamespace(message=SimpleNamespace(content="hi", tool_calls=None))],
-        usage=SimpleNamespace(prompt_tokens=0, completion_tokens=0),
+        usage=usage,
     )
 
     with (
@@ -2784,7 +2822,7 @@ async def test_non_stream_xai_completion_without_exact_receipt_never_uses_catalo
         ),
         patch(
             "framework.llm.litellm_service.resolve_tenant_model",
-            new=AsyncMock(return_value=SimpleNamespace(model="xai/grok-4")),
+            new=AsyncMock(return_value=SimpleNamespace(model=model)),
         ),
         patch(
             "framework.llm.litellm_service.admit_llm_request",
@@ -2805,7 +2843,7 @@ async def test_non_stream_xai_completion_without_exact_receipt_never_uses_catalo
         with pytest.raises(ProviderCostReceiptMissingError):
             await service.create_chat_completion(
                 messages=[{"role": "user", "content": "hello"}],
-                model="xai/grok-4",
+                model=model,
                 temperature=0.7,
                 stream=False,
                 tenant_id="tenant-123",

@@ -113,8 +113,12 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "M57-background-title-funding-context",
         "app/endpoints/conversation_title_generation.py",
-        "with budget_context_scope(budget_context):",
-        "with budget_context_scope(None):",
+        "with budget_context_scope(budget_context):\n"
+        "                await title_service.generate_title(\n"
+        "                    seed_message,",
+        "with budget_context_scope(None):\n"
+        "                await title_service.generate_title(\n"
+        "                    seed_message,",
         "Background conversation titles fall back to the authentication funder after the chat task handoff.",
         ("tests/unit/endpoints/test_title_budget_context.py",),
     ),
@@ -446,11 +450,11 @@ MUTATIONS: tuple[Mutation, ...] = (
         '    nothing to record and its original error stands.\n    """\n'
         "    return None\n"
         "    if charge_plan is not None and charge_plan.rate_card is not None:",
-        "A paid response from an unknown served model loses its captured-rate-card charge "
-        "instead of recording an estimated ceiling.",
+        "A provider that was paid for a call AgentFlow cannot price exactly has its charge left unknown "
+        "instead of bounded at the captured rate card, so real spend never reaches the ledger.",
         (
             "tests/component/llm/test_litellm_service_core.py::"
-            "test_non_stream_unknown_served_model_records_a_ceiling_and_returns",
+            "test_non_stream_paid_call_without_an_exact_price_records_a_card_ceiling_and_returns",
         ),
     ),
     Mutation(
@@ -549,8 +553,10 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "M35-durable-completion-token-fence",
         "framework/memory/maintenance_progress.py",
-        "AND p.claim_token = :token AND p.completed_seq = :after_seq",
-        "AND p.completed_seq = :after_seq",
+        "WHERE p.conversation_id = :conversation AND p.operation = :operation\n"
+        "                  AND p.claim_token = :token AND p.completed_seq = :after_seq",
+        "WHERE p.conversation_id = :conversation AND p.operation = :operation\n"
+        "                  AND p.completed_seq = :after_seq",
         "A stale worker can complete another worker's claim.",
         (
             "tests/integration/test_maintenance_progress.py::test_duplicate_claims_and_stale_completion_preserve_independent_cursors",
@@ -603,11 +609,39 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "M40-empty-wiki-response-is-not-completion",
         "framework/wiki/sleep_time_curator.py",
+        "                _WikiCreate,\n"
+        "                max_tokens=3500,\n"
+        "                on_provider_dispatch=mark_provider_dispatch_started,\n"
+        "            )\n"
         '            if content_payload is None:\n                outcome("wiki_skipped_empty_response")',
+        "                _WikiCreate,\n"
+        "                max_tokens=3500,\n"
+        "                on_provider_dispatch=mark_provider_dispatch_started,\n"
+        "            )\n"
         '            if content_payload is None:\n                outcome("wiki_unchanged")',
-        "A missing provider response is mistaken for a successful unchanged review.",
+        "A missing provider response to a wiki page creation is mistaken for a successful unchanged review.",
         (
-            "tests/unit/framework/test_wiki_sleep_time_curator.py::test_empty_content_response_is_not_completed_as_unchanged",
+            "tests/unit/framework/test_wiki_sleep_time_curator.py::"
+            "test_empty_content_response_is_not_completed_as_unchanged[create]",
+        ),
+    ),
+    Mutation(
+        "M40b-empty-wiki-update-response-is-not-completion",
+        "framework/wiki/sleep_time_curator.py",
+        "                _WikiUpdate,\n"
+        "                max_tokens=3500,\n"
+        "                on_provider_dispatch=mark_provider_dispatch_started,\n"
+        "            )\n"
+        '            if content_payload is None:\n                outcome("wiki_skipped_empty_response")',
+        "                _WikiUpdate,\n"
+        "                max_tokens=3500,\n"
+        "                on_provider_dispatch=mark_provider_dispatch_started,\n"
+        "            )\n"
+        '            if content_payload is None:\n                outcome("wiki_unchanged")',
+        "A missing provider response to a wiki page update is mistaken for a successful unchanged review.",
+        (
+            "tests/unit/framework/test_wiki_sleep_time_curator.py::"
+            "test_empty_content_response_is_not_completed_as_unchanged[update]",
         ),
     ),
     Mutation(
