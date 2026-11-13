@@ -25,7 +25,14 @@ from app.scope_headers import (
     selected_scope_ref_from_headers,
 )
 from config import settings as config_settings
-from config.settings import AUTH0_CLAIM_KEY, AUTH0_CLAIM_NAMESPACE, local_development_features_enabled, settings
+from config.settings import (
+    AUTH0_CLAIM_KEY,
+    AUTH0_CLAIM_NAMESPACE,
+    AUTH0_LEGACY_CLAIM_KEY,
+    AUTH0_LEGACY_CLAIM_NAMESPACES,
+    local_development_features_enabled,
+    settings,
+)
 from framework.budget import BudgetContext, tenant_budget_context
 from framework.context.tool_context import set_auth_principal, set_tenant_context
 from framework.database.connection import set_current_tenant, validate_tenant_name
@@ -93,14 +100,12 @@ def _normalize_claim_namespace(namespace: str) -> str:
 
 
 AUTH0_KEY_PREFIX = _normalize_claim_namespace(AUTH0_CLAIM_NAMESPACE)
-_LEGACY_AUTH0_CLAIM_KEY = "syncly"
-_LEGACY_AUTH0_CLAIM_NAMESPACES = ("https://syncly.us/",)
 
 
 def _claim_prefixes() -> tuple[str, ...]:
     """Return distinct claim namespace prefixes (longest-first)."""
     prefixes: list[str] = []
-    for prefix in (AUTH0_KEY_PREFIX, AUTH0_CLAIM_NAMESPACE.strip(), *_LEGACY_AUTH0_CLAIM_NAMESPACES):
+    for prefix in (AUTH0_KEY_PREFIX, AUTH0_CLAIM_NAMESPACE.strip(), *AUTH0_LEGACY_CLAIM_NAMESPACES):
         if prefix and prefix not in prefixes:
             prefixes.append(prefix)
     return tuple(sorted(prefixes, key=len, reverse=True))
@@ -661,11 +666,13 @@ def _extract_user_token_tenant(claims: dict) -> str | None:
     return tenant_value.strip() if isinstance(tenant_value, str) and tenant_value.strip() else None
 
 
-def _syncly_claims(claims: dict) -> dict:
+def _claim_object(claims: dict) -> dict:
     value = claims.get(AUTH0_CLAIM_KEY)
     if isinstance(value, dict):
         return value
-    legacy_value = claims.get(_LEGACY_AUTH0_CLAIM_KEY)
+    if AUTH0_LEGACY_CLAIM_KEY is None:
+        return {}
+    legacy_value = claims.get(AUTH0_LEGACY_CLAIM_KEY)
     return legacy_value if isinstance(legacy_value, dict) else {}
 
 
@@ -690,16 +697,16 @@ def _extract_delegated_actor_claim(claims: dict, claim_name: str) -> object | No
     return None
 
 
-def _extract_auth_service_claim(claims: dict, claim_name: str, *, syncly_name: str | None = None) -> str | None:
+def _extract_auth_service_claim(claims: dict, claim_name: str, *, custom_claim_name: str | None = None) -> str | None:
     claim_value = claims.get(claim_name)
     if isinstance(claim_value, str) and claim_value.strip():
         return claim_value.strip()
 
-    syncly_value = _syncly_claims(claims).get(syncly_name or claim_name)
-    if isinstance(syncly_value, str) and syncly_value.strip():
-        return syncly_value.strip()
+    custom_value = _claim_object(claims).get(custom_claim_name or claim_name)
+    if isinstance(custom_value, str) and custom_value.strip():
+        return custom_value.strip()
 
-    return _extract_namespaced_claim(claims, syncly_name or claim_name)
+    return _extract_namespaced_claim(claims, custom_claim_name or claim_name)
 
 
 class _AccountContextClaims(TypedDict):
@@ -716,7 +723,7 @@ def _extract_account_context_claims(claims: dict) -> _AccountContextClaims:
     """Normalize signed account context across accepted user-token formats."""
 
     return {
-        "account_id": _extract_auth_service_claim(claims, "account_id", syncly_name="tenant_id"),
+        "account_id": _extract_auth_service_claim(claims, "account_id", custom_claim_name="tenant_id"),
         "authorized_account_id": _extract_auth_service_claim(claims, "authorized_account_id"),
         "parent_account_id": _extract_auth_service_claim(claims, "parent_account_id"),
         "root_account_id": _extract_auth_service_claim(claims, "root_account_id"),
@@ -1687,10 +1694,11 @@ def parse_special_keys(payload: dict) -> dict:
             detail=f"Invalid token: {AUTH0_CLAIM_KEY} claim is not an object.",
         )
     parsed_claims = dict(existing_claims)
-    legacy_claims = payload.get(_LEGACY_AUTH0_CLAIM_KEY)
-    if AUTH0_CLAIM_KEY != _LEGACY_AUTH0_CLAIM_KEY and isinstance(legacy_claims, dict):
-        for key, value in legacy_claims.items():
-            parsed_claims.setdefault(key, value)
+    if AUTH0_LEGACY_CLAIM_KEY is not None and AUTH0_LEGACY_CLAIM_KEY != AUTH0_CLAIM_KEY:
+        legacy_claims = payload.get(AUTH0_LEGACY_CLAIM_KEY)
+        if isinstance(legacy_claims, dict):
+            for key, value in legacy_claims.items():
+                parsed_claims.setdefault(key, value)
     payload[AUTH0_CLAIM_KEY] = parsed_claims
 
     prefixes = _claim_prefixes()
@@ -1699,7 +1707,7 @@ def parse_special_keys(payload: dict) -> dict:
             if key.startswith(prefix):
                 parsed_key = key.removeprefix(prefix).lstrip("/")
                 if parsed_key:
-                    if prefix in _LEGACY_AUTH0_CLAIM_NAMESPACES and prefix not in (
+                    if prefix in AUTH0_LEGACY_CLAIM_NAMESPACES and prefix not in (
                         AUTH0_KEY_PREFIX,
                         AUTH0_CLAIM_NAMESPACE.strip(),
                     ):

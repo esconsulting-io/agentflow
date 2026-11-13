@@ -160,9 +160,23 @@ def _web_base_url_env() -> str | None:
 DEFAULT_AGENT_MAX_TOKENS = 16384
 DEFAULT_GUARDRAIL_REQUEST_TIMEOUT = _positive_int_env("GUARDRAIL_LLM_TIMEOUT_SECONDS", "15")
 DEFAULT_GUARDRAIL_BACKGROUND_REQUEST_TIMEOUT = _positive_int_env("GUARDRAIL_BACKGROUND_LLM_TIMEOUT_SECONDS", "120")
-GOAL_FEATURE_TENANT_ALLOWLIST = frozenset(
-    tenant.strip() for tenant in os.getenv("GOAL_FEATURE_TENANT_ALLOWLIST", "syncly").split(",") if tenant.strip()
-)
+
+
+def _goal_feature_tenant_allowlist_env() -> frozenset[str] | None:
+    """Read the tenants allowed to use goals; ``None`` (unset) means every tenant may use them."""
+    name = "GOAL_FEATURE_TENANT_ALLOWLIST"
+    raw = os.getenv(name)
+    if raw is None:
+        return None
+    tenants = raw.split(",")
+    if any(not tenant or tenant != tenant.strip() for tenant in tenants):
+        raise ValueError(f"{name} must be a comma-separated list of exact tenant names when set")
+    if len(set(tenants)) != len(tenants):
+        raise ValueError(f"{name} cannot contain duplicate tenant names")
+    return frozenset(tenants)
+
+
+GOAL_FEATURE_TENANT_ALLOWLIST = _goal_feature_tenant_allowlist_env()
 GOAL_CONTINUATION_STALE_AFTER_SECONDS = int(os.getenv("GOAL_CONTINUATION_STALE_AFTER_SECONDS", str(7 * 24 * 60 * 60)))
 GOAL_TIMED_CONTINUATION_STALE_GRACE_SECONDS = int(os.getenv("GOAL_TIMED_CONTINUATION_STALE_GRACE_SECONDS", "300"))
 GOAL_CONTINUATION_RECONCILE_LIMIT = int(os.getenv("GOAL_CONTINUATION_RECONCILE_LIMIT", "25"))
@@ -580,6 +594,44 @@ if not AUTH0_CLAIM_NAMESPACE.strip():
     )
 if not AUTH0_CLAIM_KEY.strip():
     raise RuntimeError("AUTH0_CLAIM_KEY must be a non-empty claim key.")
+
+
+def _auth0_legacy_claim_key_env() -> str | None:
+    """Read the optional second claim-object key accepted alongside ``AUTH0_CLAIM_KEY``; unset accepts none."""
+    name = "AUTH0_LEGACY_CLAIM_KEY"
+    raw = os.getenv(name)
+    if raw is None:
+        return None
+    if not raw or raw != raw.strip():
+        raise RuntimeError(f"{name} must be a non-empty claim key without surrounding whitespace when set")
+    return raw
+
+
+def _auth0_legacy_claim_namespaces_env() -> tuple[str, ...]:
+    """Read optional extra claim namespaces accepted alongside ``AUTH0_CLAIM_NAMESPACE``; unset accepts none."""
+    name = "AUTH0_LEGACY_CLAIM_NAMESPACES"
+    raw = os.getenv(name)
+    if raw is None:
+        return ()
+    namespaces = raw.split(",")
+    for namespace in namespaces:
+        parsed = urlsplit(namespace)
+        if (
+            namespace != namespace.strip()
+            or parsed.scheme not in {"http", "https"}
+            or not parsed.netloc
+            or not namespace.endswith("/")
+        ):
+            raise RuntimeError(
+                f"{name} must be a comma-separated list of http(s) claim namespaces, each ending in '/', when set"
+            )
+    if len(set(namespaces)) != len(namespaces):
+        raise RuntimeError(f"{name} cannot contain duplicate namespaces")
+    return tuple(namespaces)
+
+
+AUTH0_LEGACY_CLAIM_KEY = _auth0_legacy_claim_key_env()
+AUTH0_LEGACY_CLAIM_NAMESPACES = _auth0_legacy_claim_namespaces_env()
 
 
 # ============ CONTENT PACKS ============

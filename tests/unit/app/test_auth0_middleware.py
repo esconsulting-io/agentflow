@@ -32,6 +32,15 @@ def _configured_auth0_issuer(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(auth0_middleware.settings, "AUTH0_ISSUER", "https://tenant.auth0.test/")
 
 
+_LEGACY_CLAIM_KEY = "legacy"
+_LEGACY_CLAIM_NAMESPACE = "https://legacy.test/"
+
+
+def _configure_legacy_claims(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(auth0_middleware, "AUTH0_LEGACY_CLAIM_KEY", _LEGACY_CLAIM_KEY)
+    monkeypatch.setattr(auth0_middleware, "AUTH0_LEGACY_CLAIM_NAMESPACES", (_LEGACY_CLAIM_NAMESPACE,))
+
+
 def _credentials() -> HTTPAuthorizationCredentials:
     return HTTPAuthorizationCredentials(scheme="Bearer", credentials="test-token")
 
@@ -100,12 +109,13 @@ def _principal(
     )
 
 
-def test_extract_token_scopes_combines_standard_and_namespaced_permissions():
+def test_extract_token_scopes_combines_standard_and_namespaced_permissions(monkeypatch):
+    _configure_legacy_claims(monkeypatch)
     claims = {
         "scope": "agentflow:chat shared",
         "permissions": ["agentflow:conversations", "shared"],
         "https://useagentflow.co/permissions": ["agentflow:admin"],
-        "https://syncly.us/permissions": ["agentflow:branding:write"],
+        f"{_LEGACY_CLAIM_NAMESPACE}permissions": ["agentflow:branding:write"],
     }
 
     assert auth0_middleware._extract_token_scopes(claims) == [
@@ -1471,24 +1481,41 @@ def test_parse_special_keys_accepts_namespace_without_trailing_slash(monkeypatch
     assert "https://tenant.example.com/tenant_id" not in parsed
 
 
-def test_parse_special_keys_accepts_legacy_syncly_namespace_with_agentflow_defaults():
+def test_parse_special_keys_ignores_legacy_claims_when_not_configured(monkeypatch):
+    monkeypatch.setattr(auth0_middleware, "AUTH0_LEGACY_CLAIM_KEY", None)
+    monkeypatch.setattr(auth0_middleware, "AUTH0_LEGACY_CLAIM_NAMESPACES", ())
     payload = {
         "sub": canonical_test_user_id("auth0|user-1"),
-        "https://syncly.us/tenant": "tenant-good",
-        "https://syncly.us/tenant_id": "tenant-id-1",
+        f"{_LEGACY_CLAIM_NAMESPACE}tenant": "tenant-legacy",
+        _LEGACY_CLAIM_KEY: {"tenant_id": "tenant-id-legacy"},
+    }
+
+    parsed = auth0_middleware.parse_special_keys(payload)
+
+    assert parsed["agentflow"] == {}
+    assert parsed[f"{_LEGACY_CLAIM_NAMESPACE}tenant"] == "tenant-legacy"
+
+
+def test_parse_special_keys_accepts_configured_legacy_namespace(monkeypatch):
+    _configure_legacy_claims(monkeypatch)
+    payload = {
+        "sub": canonical_test_user_id("auth0|user-1"),
+        f"{_LEGACY_CLAIM_NAMESPACE}tenant": "tenant-good",
+        f"{_LEGACY_CLAIM_NAMESPACE}tenant_id": "tenant-id-1",
     }
 
     parsed = auth0_middleware.parse_special_keys(payload)
 
     assert parsed["agentflow"] == {"tenant": "tenant-good", "tenant_id": "tenant-id-1"}
-    assert "https://syncly.us/tenant" not in parsed
-    assert "https://syncly.us/tenant_id" not in parsed
+    assert f"{_LEGACY_CLAIM_NAMESPACE}tenant" not in parsed
+    assert f"{_LEGACY_CLAIM_NAMESPACE}tenant_id" not in parsed
 
 
-def test_parse_special_keys_accepts_legacy_syncly_claim_object_with_agentflow_defaults():
+def test_parse_special_keys_accepts_configured_legacy_claim_object(monkeypatch):
+    _configure_legacy_claims(monkeypatch)
     payload = {
         "sub": canonical_test_user_id("auth0|user-1"),
-        "syncly": {"tenant": "tenant-good", "tenant_id": "tenant-id-1"},
+        _LEGACY_CLAIM_KEY: {"tenant": "tenant-good", "tenant_id": "tenant-id-1"},
     }
 
     parsed = auth0_middleware.parse_special_keys(payload)
@@ -1496,11 +1523,12 @@ def test_parse_special_keys_accepts_legacy_syncly_claim_object_with_agentflow_de
     assert parsed["agentflow"] == {"tenant": "tenant-good", "tenant_id": "tenant-id-1"}
 
 
-def test_parse_special_keys_preserves_primary_claim_object_precedence_over_legacy_syncly_claims():
+def test_parse_special_keys_preserves_primary_claim_object_precedence_over_legacy_claims(monkeypatch):
+    _configure_legacy_claims(monkeypatch)
     payload = {
         "sub": canonical_test_user_id("auth0|user-1"),
         "agentflow": {"tenant": "tenant-primary", "tenant_id": "tenant-id-primary"},
-        "syncly": {"tenant": "tenant-legacy", "tenant_id": "tenant-id-legacy", "role": "admin"},
+        _LEGACY_CLAIM_KEY: {"tenant": "tenant-legacy", "tenant_id": "tenant-id-legacy", "role": "admin"},
     }
 
     parsed = auth0_middleware.parse_special_keys(payload)
@@ -1512,20 +1540,21 @@ def test_parse_special_keys_preserves_primary_claim_object_precedence_over_legac
     }
 
 
-def test_parse_special_keys_preserves_primary_namespace_precedence_over_legacy_syncly_namespace():
+def test_parse_special_keys_preserves_primary_namespace_precedence_over_legacy_namespace(monkeypatch):
+    _configure_legacy_claims(monkeypatch)
     payload = {
         "sub": canonical_test_user_id("auth0|user-1"),
         f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant": "tenant-primary",
-        "https://syncly.us/tenant": "tenant-legacy",
-        "https://syncly.us/tenant_id": "tenant-id-legacy",
+        f"{_LEGACY_CLAIM_NAMESPACE}tenant": "tenant-legacy",
+        f"{_LEGACY_CLAIM_NAMESPACE}tenant_id": "tenant-id-legacy",
     }
 
     parsed = auth0_middleware.parse_special_keys(payload)
 
     assert parsed["agentflow"] == {"tenant": "tenant-primary", "tenant_id": "tenant-id-legacy"}
     assert f"{auth0_middleware.AUTH0_KEY_PREFIX}tenant" not in parsed
-    assert "https://syncly.us/tenant" not in parsed
-    assert "https://syncly.us/tenant_id" not in parsed
+    assert f"{_LEGACY_CLAIM_NAMESPACE}tenant" not in parsed
+    assert f"{_LEGACY_CLAIM_NAMESPACE}tenant_id" not in parsed
 
 
 def test_extract_machine_token_tenant_accepts_namespace_without_trailing_slash(monkeypatch):

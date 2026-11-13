@@ -305,3 +305,91 @@ def test_evaluation_chat_timeout_defaults_to_ten_minutes_and_is_configurable(val
     else:
         assert result.returncode == 0, result.stderr
         assert result.stdout.strip().splitlines()[-1] == expected
+
+
+def _import_with_env(code: str, **values: str | None) -> subprocess.CompletedProcess[str]:
+    environment = os.environ.copy()
+    environment["PYTHON_DOTENV_DISABLED"] = "1"
+    for name, value in values.items():
+        environment.pop(name, None)
+        if value is not None:
+            environment[name] = value
+    return subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=Path(__file__).parents[3],
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [
+        (None, "contoso=True fabrikam=True"),
+        ("contoso", "contoso=True fabrikam=False"),
+        ("contoso,fabrikam", "contoso=True fabrikam=True"),
+        ("", None),
+        ("contoso, fabrikam", None),
+        ("contoso,,fabrikam", None),
+        ("contoso,contoso", None),
+    ],
+)
+def test_goals_are_on_for_every_tenant_unless_an_allowlist_restricts_them(value, expected):
+    result = _import_with_env(
+        "from framework.goals.feature_policy import is_goal_feature_enabled as on; "
+        'print(f\'contoso={on("contoso")} fabrikam={on("fabrikam")}\')',
+        GOAL_FEATURE_TENANT_ALLOWLIST=value,
+    )
+    if expected is None:
+        assert result.returncode != 0
+        assert "GOAL_FEATURE_TENANT_ALLOWLIST" in result.stderr
+    else:
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip().splitlines()[-1] == expected
+
+
+_LEGACY_CLAIM_PROBE = (
+    "from app.middleware.auth0_middleware import parse_special_keys; "
+    "print(parse_special_keys({"
+    "'https://legacy.example.com/tenant': 'contoso', 'legacy': {'role': 'admin'}"
+    '})["agentflow"])'
+)
+
+
+def test_legacy_auth0_claims_are_not_accepted_by_default():
+    result = _import_with_env(_LEGACY_CLAIM_PROBE, AUTH0_LEGACY_CLAIM_KEY=None, AUTH0_LEGACY_CLAIM_NAMESPACES=None)
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip().splitlines()[-1] == "{}"
+
+
+def test_configured_legacy_auth0_claims_are_accepted():
+    result = _import_with_env(
+        _LEGACY_CLAIM_PROBE,
+        AUTH0_LEGACY_CLAIM_KEY="legacy",
+        AUTH0_LEGACY_CLAIM_NAMESPACES="https://legacy.example.com/",
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip().splitlines()[-1] == "{'role': 'admin', 'tenant': 'contoso'}"
+
+
+@pytest.mark.parametrize(
+    "name, value",
+    [
+        ("AUTH0_LEGACY_CLAIM_KEY", ""),
+        ("AUTH0_LEGACY_CLAIM_KEY", " legacy"),
+        ("AUTH0_LEGACY_CLAIM_NAMESPACES", ""),
+        ("AUTH0_LEGACY_CLAIM_NAMESPACES", "https://legacy.example.com"),
+        ("AUTH0_LEGACY_CLAIM_NAMESPACES", "legacy.example.com/"),
+        ("AUTH0_LEGACY_CLAIM_NAMESPACES", "https://a.example.com/, https://b.example.com/"),
+        ("AUTH0_LEGACY_CLAIM_NAMESPACES", "https://a.example.com/,https://a.example.com/"),
+    ],
+)
+def test_malformed_legacy_auth0_claim_settings_fail_startup(name, value):
+    result = _import_with_env("import config.settings", **{name: value})
+
+    assert result.returncode != 0
+    assert name in result.stderr

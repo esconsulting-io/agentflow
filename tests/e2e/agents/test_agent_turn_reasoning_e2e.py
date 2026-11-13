@@ -12,8 +12,8 @@ whose OpenAI, Anthropic and xAI base URLs point at ``reasoning_capture_proxy.py 
 whose Datadog agent URL points at ``reasoning_capture_proxy.py trace``, all writing to
 ``AGENTFLOW_E2E_CAPTURE_DIR``; ``AGENTFLOW_E2E_SERVER_LOG`` is the server's JSON log.
 Server env for spans: ``DD_TRACE_ENABLED=true DD_TRACE_API_VERSION=v0.4
-DD_LLMOBS_ENABLED=true DD_LLMOBS_OVERRIDE_ORIGIN=<trace sink URL> DD_PATCH_MODULES=openai_agents:false``; goals need
-``GOAL_FEATURE_TENANT_ALLOWLIST=<tenant>``. Wire assertions read the captured provider request bodies; each agent's
+DD_LLMOBS_ENABLED=true DD_LLMOBS_OVERRIDE_ORIGIN=<trace sink URL> DD_PATCH_MODULES=openai_agents:false``. Wire
+assertions read the captured provider request bodies; each agent's
 OpenAI turns are identified by the ``prompt_cache_key`` AgentFlow derives from the agent name.
 """
 

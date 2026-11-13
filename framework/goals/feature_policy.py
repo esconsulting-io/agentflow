@@ -10,7 +10,10 @@ class GoalFeatureDisabledError(PermissionError):
 
 
 def is_goal_feature_enabled(tenant_name: str | None) -> bool:
-    return isinstance(tenant_name, str) and tenant_name in GOAL_FEATURE_TENANT_ALLOWLIST
+    """Goals are on for every tenant unless ``GOAL_FEATURE_TENANT_ALLOWLIST`` restricts them."""
+    if not isinstance(tenant_name, str):
+        return False
+    return GOAL_FEATURE_TENANT_ALLOWLIST is None or tenant_name in GOAL_FEATURE_TENANT_ALLOWLIST
 
 
 def require_goal_feature_enabled(tenant_name: str | None) -> None:

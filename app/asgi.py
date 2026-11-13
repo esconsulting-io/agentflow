@@ -152,14 +152,7 @@ app = FastAPI(
 _cors_raw = os.getenv("CORS_ALLOWED_ORIGINS", "")
 _cors_origins = [o.strip() for o in _cors_raw.split(",") if o.strip()]
 
-_DEFAULT_CORS_ORIGIN_REGEX = (
-    r"^https://[a-z0-9-]+(\.next)?\.useagentflow\.co$"
-    r"|^https://[a-z0-9-]+\.agentflow-staging\.useagentflow\.co$"
-    r"|^https://[a-z0-9-]+(\.next)?\.syncly\.us$"
-    r"|^https?://[a-z0-9-]+(\.next)?\.(syncly-dev\.net|syncly-dev\.us)$"
-    r"|^https://[a-z0-9-]+\.syncly-staging\.us$"
-    r"|^http://(localhost|127\.0\.0\.1):\d+$"
-)
+_DEFAULT_CORS_ORIGIN_REGEX = r"^http://(localhost|127\.0\.0\.1):\d+$"
 _CORS_ORIGIN_REGEX = os.getenv("CORS_ALLOWED_ORIGIN_REGEX", _DEFAULT_CORS_ORIGIN_REGEX)
 # Response headers the API contract tells cross-origin browser clients to read.
 _CORS_EXPOSE_HEADERS = ("Retry-After", AGENTFLOW_ERROR_CODE_HEADER)

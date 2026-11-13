@@ -4567,7 +4567,8 @@ def test_update_conversation_strips_title_whitespace():
 # ---------------------------------------------------------------------------
 
 
-def test_start_conversation_goal_rejects_tenant_without_goals():
+def test_start_conversation_goal_rejects_tenant_outside_goal_allowlist(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(feature_policy, "GOAL_FEATURE_TENANT_ALLOWLIST", frozenset({"contoso"}))
     app = _build_test_app(_test_user)
     client = TestClient(app)
 
@@ -4586,7 +4587,8 @@ def test_start_conversation_goal_rejects_tenant_without_goals():
     create_mock.assert_not_awaited()
 
 
-def test_get_conversation_goal_overview_rejects_tenant_without_goals():
+def test_get_conversation_goal_overview_rejects_tenant_outside_goal_allowlist(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(feature_policy, "GOAL_FEATURE_TENANT_ALLOWLIST", frozenset({"contoso"}))
     app = _build_test_app(_test_user)
     client = TestClient(app)
 
