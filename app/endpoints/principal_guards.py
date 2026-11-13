@@ -70,7 +70,7 @@ def is_dev_bypass_principal(current_principal: AuthenticatedPrincipal) -> bool:
     identity = current_principal.identity
     if identity.subject == _DEV_BYPASS_USER_ID:
         return True
-    # ``snc-userid`` can replace the subject while the local-dev issuer stays put.
+    # ``x-agentflow-user-id`` (or ``snc-userid``) can replace the subject while the local-dev issuer stays put.
     return identity.provider == _DEV_BYPASS_PROVIDER and identity.issuer == _DEV_BYPASS_ISSUER
 
 

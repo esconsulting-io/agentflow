@@ -285,7 +285,7 @@ def main() -> int:
     parser.add_argument("--conversations", type=int, default=200)
     parser.add_argument("--turns", type=int, default=3, help="User/agent message pairs per conversation")
     parser.add_argument("--agent-name", default="MainAgent")
-    parser.add_argument("--tenant", help="snc-tenant header for local dev-bypass servers")
+    parser.add_argument("--tenant", help="x-agentflow-tenant header for local dev-bypass servers")
     parser.add_argument("--api-only", action="store_true", help="No database access: conversations stay empty")
     parser.add_argument("--manifest", type=Path, help="Write the dataset manifest here")
     parser.add_argument("--refresh-reporting", action="store_true", help="Refresh local reporting coverage only")
@@ -299,7 +299,7 @@ def main() -> int:
     if os.getenv("AUTH_TOKEN"):
         headers["Authorization"] = f"Bearer {os.environ['AUTH_TOKEN']}"
     if args.tenant:
-        headers["snc-tenant"] = args.tenant
+        headers["x-agentflow-tenant"] = args.tenant
     manifest = asyncio.run(
         seed(
             base_url=args.base_url,

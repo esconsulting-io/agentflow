@@ -148,7 +148,8 @@ change the owner encoded in existing accounting evidence.
 - **Where it gets set.** `app/middleware/auth0_middleware.py`
   extracts the `tenant` claim from the Auth0 JWT custom claims (user
   principals) or matches a machine token's `tenant` claim against the
-  `snc-tenant` header (machine principals), then calls
+  `x-agentflow-tenant` header (machine principals; `snc-tenant` is also
+  accepted, and both names with different values are rejected), then calls
   `_apply_tenant_context(...)` before the endpoint handler runs.
 - **Request-scoped identity.** `framework/context/tool_context.py`
   keeps parallel ContextVars for bearer token, tenant id, user id,

@@ -1436,7 +1436,7 @@ async def test_get_current_user_dev_bypass_honors_identity_headers_in_local_dev(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("header_name", ["snc-tenant", "snc-userid"])
+@pytest.mark.parametrize("header_name", ["x-agentflow-tenant", "x-agentflow-user-id", "snc-tenant", "snc-userid"])
 async def test_get_current_user_dev_bypass_rejects_padded_identity_header(monkeypatch, header_name):
     monkeypatch.setattr(auth0_middleware.settings, "DEV_AUTH_BYPASS", True)
     monkeypatch.setenv("DEV_TENANT_NAME", "dev-tenant")

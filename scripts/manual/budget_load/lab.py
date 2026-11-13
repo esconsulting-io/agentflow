@@ -96,7 +96,7 @@ _runtime_locks: dict[tuple[str, str], asyncio.Lock] = {}
 
 async def client(tenant: Tenant, user: str) -> httpx.AsyncClient:
     if tenant.auth == "dev":
-        headers = {"snc-tenant": tenant.db, "snc-userid": user}
+        headers = {"x-agentflow-tenant": tenant.db, "x-agentflow-user-id": user}
     else:
         # One runtime session per lab user, as a real client holds one session.
         async with _runtime_locks.setdefault((tenant.db, user), asyncio.Lock()):

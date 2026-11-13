@@ -62,7 +62,7 @@ The required lifetime is the stage duration plus `drain_seconds` plus a 150-seco
 With Fabrikam's five-minute M2M sessions, use 30- or 60-second stages rather than the 300-second default.
 An unsupported duration fails before fixture creation. Long fixture preparation renews sessions independently;
 the runner obtains fresh stage credentials after preparation without changing the authenticated owner or scope.
-No `snc-userid` impersonation header is sent. A local development bypass is not hosted authentication proof.
+No `x-agentflow-user-id` impersonation header is sent. A local development bypass is not hosted authentication proof.
 
 Keep bearer tokens out of manifest arguments and files committed to Git. The manifest contains credential
 command references, never literal bearer tokens. Temporary k6 plans are private and outside result artifacts;

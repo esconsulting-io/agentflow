@@ -85,8 +85,8 @@ DEFAULT_SERVER_WAIT_S = float(os.environ.get("EVAL_SERVER_WAIT_SECONDS", "120"))
 SERVER_CHECK_INTERVAL_S = 2.0
 DEFAULT_CLIENT_TIMEZONE = os.environ.get("EVAL_CLIENT_TIMEZONE", "UTC")
 REASONING_EFFORTS = frozenset({"none", "low", "medium", "high", "xhigh", "max"})
-SNC_TENANT_HEADER = "snc-tenant"
-SNC_USERID_HEADER = "snc-userid"
+TENANT_HEADER = "x-agentflow-tenant"
+USER_ID_HEADER = "x-agentflow-user-id"
 EVAL_ENVIRONMENT_HEADER = "X-AgentFlow-Eval-Environment"
 EVAL_GUARDRAILS_HEADER = "X-AgentFlow-Eval-Guardrails"
 STATIC_AGENT_IDS_BY_NAME = {
@@ -426,7 +426,7 @@ async def _resolve_eval_auth(client: httpx.AsyncClient, args: argparse.Namespace
         return EvalRequestAuth(
             mode="m2m",
             token=provided_m2m_token,
-            headers={SNC_TENANT_HEADER: tenant, SNC_USERID_HEADER: user_id},
+            headers={TENANT_HEADER: tenant, USER_ID_HEADER: user_id},
             tenant=tenant,
             user_id=user_id,
         )
@@ -467,7 +467,7 @@ async def _resolve_eval_auth(client: httpx.AsyncClient, args: argparse.Namespace
     return EvalRequestAuth(
         mode="m2m",
         token=token,
-        headers={SNC_TENANT_HEADER: tenant, SNC_USERID_HEADER: user_id},
+        headers={TENANT_HEADER: tenant, USER_ID_HEADER: user_id},
         tenant=tenant,
         user_id=user_id,
     )
@@ -2084,8 +2084,8 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Auth mode for eval replay; dev-bypass targets /internal/evals on a local DEV_AUTH_BYPASS server",
     )
     parser.add_argument("--auth-token", default=None, help="Bearer token for user-auth replay or pre-minted M2M token")
-    parser.add_argument("--m2m-tenant", default=None, help=f"Tenant header value for M2M mode ({SNC_TENANT_HEADER})")
-    parser.add_argument("--m2m-user-id", default=None, help=f"User ID header value for M2M mode ({SNC_USERID_HEADER})")
+    parser.add_argument("--m2m-tenant", default=None, help=f"Tenant header value for M2M mode ({TENANT_HEADER})")
+    parser.add_argument("--m2m-user-id", default=None, help=f"User ID header value for M2M mode ({USER_ID_HEADER})")
     parser.add_argument("--m2m-auth0-domain", default=None, help="Auth0 domain for M2M token minting")
     parser.add_argument("--m2m-client-id", default=None, help="Auth0 client ID for M2M token minting")
     parser.add_argument("--m2m-client-secret", default=None, help="Auth0 client secret for M2M token minting")

@@ -34,8 +34,8 @@ export function reportPerOperation(names) {
 export function headers(userId) {
   const result = { "Content-Type": "application/json" };
   if (__ENV.AUTH_TOKEN) result.Authorization = `Bearer ${__ENV.AUTH_TOKEN}`;
-  if (__ENV.TENANT) result["snc-tenant"] = __ENV.TENANT;
-  if (userId || __ENV.USER_ID) result["snc-userid"] = userId || __ENV.USER_ID;
+  if (__ENV.TENANT) result["x-agentflow-tenant"] = __ENV.TENANT;
+  if (userId || __ENV.USER_ID) result["x-agentflow-user-id"] = userId || __ENV.USER_ID;
   return result;
 }
 

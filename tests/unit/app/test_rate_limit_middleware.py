@@ -71,7 +71,9 @@ async def test_spoofable_tenant_header_is_ignored(monkeypatch):
 
     monkeypatch.setattr(rate_limit, "verified_tenant_from_token", _verified)
 
-    request = _request({"snc-tenant": "tenant-header", "x-tenant-name": "other-header"})
+    request = _request(
+        {"x-agentflow-tenant": "tenant-header", "snc-tenant": "tenant-header", "x-tenant-name": "other-header"}
+    )
 
     assert await _bucket_identity(request) == "ip:203.0.113.7"
 

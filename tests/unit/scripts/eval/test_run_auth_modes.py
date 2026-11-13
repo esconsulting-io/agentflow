@@ -63,8 +63,8 @@ async def test_build_auth_context_m2m_mode_mints_token_and_sets_headers(monkeypa
     assert ctx.mode == "m2m"
     assert ctx.endpoint_prefix == "/internal/evals"
     assert ctx.headers["Authorization"] == "Bearer m2m-token"
-    assert ctx.headers[run_module.SNC_TENANT_HEADER] == "contoso"
-    assert ctx.headers[run_module.SNC_USERID_HEADER] == "auth0|runner"
+    assert ctx.headers[run_module.TENANT_HEADER] == "contoso"
+    assert ctx.headers[run_module.USER_ID_HEADER] == "auth0|runner"
     mint_mock.assert_awaited_once()
     kwargs = mint_mock.await_args.kwargs
     assert kwargs["token_url"] == "https://contoso-dev.us.auth0.com/oauth/token"
@@ -125,8 +125,8 @@ async def test_replay_turn_uses_internal_eval_endpoint_for_m2m_mode():
         endpoint_prefix="/internal/evals",
         headers={
             "Authorization": "Bearer m2m-token",
-            run_module.SNC_TENANT_HEADER: "contoso",
-            run_module.SNC_USERID_HEADER: "auth0|runner",
+            run_module.TENANT_HEADER: "contoso",
+            run_module.USER_ID_HEADER: "auth0|runner",
         },
     )
 
@@ -154,8 +154,8 @@ async def test_replay_turn_uses_internal_eval_endpoint_for_m2m_mode():
     assert client.last_stream["json"]["client_timezone"] == "UTC"
     assert "debug" not in client.last_stream["json"]
     assert client.last_stream["headers"]["Authorization"] == "Bearer m2m-token"
-    assert client.last_stream["headers"][run_module.SNC_TENANT_HEADER] == "contoso"
-    assert client.last_stream["headers"][run_module.SNC_USERID_HEADER] == "auth0|runner"
+    assert client.last_stream["headers"][run_module.TENANT_HEADER] == "contoso"
+    assert client.last_stream["headers"][run_module.USER_ID_HEADER] == "auth0|runner"
     assert result.agent_id == "agent-123"
     assert result.agent_name == "MainAgent"
     assert result.root_agent_name == "MainAgent"
@@ -597,7 +597,7 @@ async def test_list_available_agents_uses_internal_endpoint_for_m2m():
     auth_ctx = run_module.AuthContext(
         mode="m2m",
         endpoint_prefix="/internal/evals",
-        headers={"Authorization": "Bearer token", run_module.SNC_TENANT_HEADER: "contoso"},
+        headers={"Authorization": "Bearer token", run_module.TENANT_HEADER: "contoso"},
     )
 
     agents = await run_module._list_available_agents(client, "https://agent.example.com", auth_ctx)
@@ -631,7 +631,7 @@ async def test_list_available_agents_can_include_subagents_for_m2m():
     auth_ctx = run_module.AuthContext(
         mode="m2m",
         endpoint_prefix="/internal/evals",
-        headers={"Authorization": "Bearer token", run_module.SNC_TENANT_HEADER: "contoso"},
+        headers={"Authorization": "Bearer token", run_module.TENANT_HEADER: "contoso"},
     )
 
     await run_module._list_available_agents(

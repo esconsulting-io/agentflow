@@ -68,8 +68,10 @@ The `end` event of that request looked like this (abridged):
 
 Continue the same conversation by sending the `conversation_id` from
 `stream_accepted` with a new `message_id`. Under dev bypass in a development
-environment, the `snc-tenant` and `snc-userid` request headers select a
-different tenant database and user id for one request. Interactive request and
+environment, the `x-agentflow-tenant` and `x-agentflow-user-id` request headers
+select a different tenant database and user id for one request (the
+`snc-tenant` / `snc-userid` names are also accepted; sending both names with
+different values is rejected with 400). Interactive request and
 response schemas are at `$BASE/docs`.
 
 ## Running on the host

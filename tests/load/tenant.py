@@ -29,7 +29,7 @@ killed outright, the ledger still names the tenant:
 Authentication is a bearer token for the throwaway tenant, because a token
 carries its tenant. ``AUTH_TOKEN_COMMAND`` is run with ``LOAD_TENANT`` set and
 must print a token for a tenant administrator of that tenant; the harness knows
-nothing about the identity provider. ``--dev-bypass`` uses the ``snc-tenant``
+nothing about the identity provider. ``--dev-bypass`` uses the ``x-agentflow-tenant``
 header instead and only works against a local development server.
 """
 
@@ -102,7 +102,7 @@ def bearer_token(tenant: str) -> str | None:
 def client_for(entry: dict[str, Any]) -> httpx.Client:
     tenant = entry["tenant"]
     if entry["dev_bypass"]:
-        headers = {"snc-tenant": tenant}
+        headers = {"x-agentflow-tenant": tenant}
     else:
         token = bearer_token(tenant)
         if not token:
@@ -138,7 +138,7 @@ def drain(client: httpx.Client, entry: dict[str, Any], *, seconds: float) -> Non
     """Cancel what the load left running and let end-of-turn writes finish before the database goes."""
     identities: list[dict[str, str]] = [{}]
     if entry["dev_bypass"]:
-        identities += [{"snc-userid": f"loadtest|user-{index}"} for index in range(entry["chat_users"])]
+        identities += [{"x-agentflow-user-id": f"loadtest|user-{index}"} for index in range(entry["chat_users"])]
     cancelled = 0
     for headers in identities:
         response = client.post("/api/v1/cancel/all", headers=headers)
@@ -345,7 +345,7 @@ def main() -> int:
     run.add_argument("--conversations", type=int, default=200, help="Conversations in the seeded dataset")
     run.add_argument("--chat-users", type=int, default=50, help="Dev-bypass users the chat profile spreads over")
     run.add_argument("--drain-seconds", type=float, default=10, help="Settle time after load stops")
-    run.add_argument("--dev-bypass", action="store_true", help="Local development server: snc-tenant header")
+    run.add_argument("--dev-bypass", action="store_true", help="Local development server: x-agentflow-tenant header")
     run.add_argument(
         "--teardown",
         choices=(TEARDOWN_API, TEARDOWN_DATABASE),

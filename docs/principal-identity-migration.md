@@ -58,8 +58,8 @@ reconstructed. Migration `0167` removes that retired table.
   `actor_issuer` when acting on behalf of a human.
 - Runtime sessions: signed `principal_provider`, `principal_issuer`,
   `principal_subject`, and the matching canonical `user_id`.
-- Machine tokens: verified tenant claim; `snc-tenant` is optional and, when
-  supplied, must match the signed claim.
+- Machine tokens: verified tenant claim; `x-agentflow-tenant` (or `snc-tenant`)
+  is optional and, when supplied, must match the signed claim.
 
 Tenant administrators are authorized exclusively from signed
 `agentflow:admin` permissions for both user and machine principals. Customer

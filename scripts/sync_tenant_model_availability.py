@@ -31,7 +31,7 @@ from typing import Any
 import urllib.error
 import urllib.request
 
-SNC_TENANT_HEADER = "snc-tenant"
+TENANT_HEADER = "x-agentflow-tenant"
 
 
 def _request_json(
@@ -47,7 +47,7 @@ def _request_json(
     if token:
         headers["Authorization"] = f"Bearer {token.strip()}"
     if tenant:
-        headers[SNC_TENANT_HEADER] = tenant
+        headers[TENANT_HEADER] = tenant
     data = None
     if body is not None:
         headers["Content-Type"] = "application/json"

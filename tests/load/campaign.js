@@ -66,7 +66,7 @@ export default function () {
   const turn = Math.floor(index / PLAN.tenants.length);
   const actor = tenant.actors[turn % tenant.actors.length];
   const requestId = `load_${PLAN.run_id}_${PLAN.stage_id}_${index}`;
-  const headers = { "Content-Type": "application/json", Authorization: `Bearer ${actor.token}`, "snc-tenant": tenant.name,
+  const headers = { "Content-Type": "application/json", Authorization: `Bearer ${actor.token}`, "x-agentflow-tenant": tenant.name,
     "X-Request-ID": requestId };
   const tags = { tenant: tenant.name };
   attempts.add(1, tags);

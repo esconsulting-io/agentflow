@@ -61,7 +61,7 @@ class CampaignStandIn:
             return JSONResponse({"error": "expired credential"}, status_code=401)
         tenant, user = request.headers.get("Authorization", "").removeprefix("Bearer ").split(":")
         # The controlled bearer contract deliberately refuses header impersonation and wrong-tenant credentials.
-        if tenant != request.headers.get("snc-tenant") or request.headers.get("snc-userid"):
+        if tenant != request.headers.get("x-agentflow-tenant") or request.headers.get("x-agentflow-user-id"):
             return JSONResponse({"error": "wrong identity"}, status_code=403)
         path, method = request.url.path, request.method
         measured = "k6/" in request.headers.get("user-agent", "").lower()

@@ -104,7 +104,7 @@ def eval_actor_request_headers(*, auth_mode: str) -> dict[str, str]:
     """Optional client headers for eval replay.
 
     The server binds the synthetic business persona separately from native ownership.
-    Do not send ``snc-userid`` on dev-bypass replay: that header overrides the
+    Do not send ``x-agentflow-user-id`` or ``snc-userid`` on dev-bypass replay: either header overrides the
     mock dev principal's subject and disables the bypass guard.
     """
     _ = auth_mode

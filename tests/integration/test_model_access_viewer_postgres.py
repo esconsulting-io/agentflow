@@ -105,7 +105,7 @@ async def test_saved_policy_api_is_projected_isolated_and_readonly(monkeypatch, 
                     response = await client.get(
                         "/api/v1/llm/model-access",
                         params={"tenant": tenant_b, "scope_id": tenant_b},
-                        headers={"snc-tenant": tenant_b, "x-agentflow-scope-id": tenant_b},
+                        headers={"x-agentflow-tenant": tenant_b, "x-agentflow-scope-id": tenant_b},
                     )
                 assert response.status_code == 200, response.text
                 assert response.json() == {

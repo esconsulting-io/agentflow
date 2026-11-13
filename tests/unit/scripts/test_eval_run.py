@@ -130,7 +130,7 @@ async def test_resolve_eval_auth_auto_prefers_m2m_when_configured(monkeypatch) -
 
     assert auth.mode == "m2m"
     assert auth.token == "machine-token"
-    assert auth.headers == {"snc-tenant": "tenant-good", "snc-userid": "service-user"}
+    assert auth.headers == {"x-agentflow-tenant": "tenant-good", "x-agentflow-user-id": "service-user"}
     client.post.assert_awaited_once()
 
 
@@ -198,14 +198,14 @@ def test_build_request_headers_includes_machine_context() -> None:
     auth = eval_run.EvalRequestAuth(
         mode="m2m",
         token="machine-token",
-        headers={"snc-tenant": "tenant-good", "snc-userid": "service-user"},
+        headers={"x-agentflow-tenant": "tenant-good", "x-agentflow-user-id": "service-user"},
     )
 
     headers = eval_run._build_request_headers(auth)
 
     assert headers["Authorization"] == "Bearer machine-token"
-    assert headers["snc-tenant"] == "tenant-good"
-    assert headers["snc-userid"] == "service-user"
+    assert headers["x-agentflow-tenant"] == "tenant-good"
+    assert headers["x-agentflow-user-id"] == "service-user"
 
 
 def test_results_tsv_escapes_newlines_in_description(tmp_path) -> None:

@@ -1,7 +1,7 @@
 """Real-PG contract tests for live workflow-chat (journey-node) conversations.
 
 A journey kickoff is a non-stream m2m ``POST /agents/{id}/chat`` whose machine
-principal carries the delegated owner in the ``snc-userid`` header. The
+principal carries the delegated owner in the ``x-agentflow-user-id`` header. The
 conversation row, owner grant, and visibility grants are committed by
 ``_resolve_or_create_conversation`` before the agent run starts, so the SPA
 must be able to:

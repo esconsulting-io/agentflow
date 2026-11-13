@@ -95,7 +95,7 @@ class CampaignAPI:
         # The API authenticates the token and validates tenant selection. Never override the user id.
         with httpx.Client(
             base_url=self.config.base_url,
-            headers={"Authorization": f"Bearer {credential.token}", "snc-tenant": tenant},
+            headers={"Authorization": f"Bearer {credential.token}", "x-agentflow-tenant": tenant},
             timeout=130,
             follow_redirects=False,
             trust_env=False,

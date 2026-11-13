@@ -66,8 +66,26 @@ AUTH_SERVICE_USER_EXCHANGE_TOKEN_USE = "user_exchange"
 
 
 security = HTTPBearer(auto_error=False)
-SNC_TENANT_HEADER = "snc-tenant"
-SNC_USERID_HEADER = "snc-userid"
+
+
+@dataclass(frozen=True)
+class IdentityHeader:
+    """A request identity header, read under its AgentFlow name or its accepted ``snc-*`` alias."""
+
+    name: str
+    alias: str
+
+
+@dataclass(frozen=True)
+class IdentityHeaderValue:
+    """The raw value of an identity header and the header name the caller sent it under."""
+
+    sent_as: str
+    value: str
+
+
+TENANT_HEADER = IdentityHeader(name="x-agentflow-tenant", alias="snc-tenant")
+USER_ID_HEADER = IdentityHeader(name="x-agentflow-user-id", alias="snc-userid")
 
 
 @dataclass(frozen=True)
@@ -119,6 +137,39 @@ def _require_unpadded_header(value: str | None, *, header_name: str) -> str:
             detail=f"{header_name} header must be a non-empty string without padding.",
         )
     return value
+
+
+def read_identity_header(request: Request | None, header: IdentityHeader) -> IdentityHeaderValue | None:
+    """Return the raw identity header value sent under ``header.name`` or ``header.alias``.
+
+    Both names may be sent together only with byte-identical values; differing values are
+    rejected with 400 because the caller's intended identity is ambiguous.
+    """
+    if request is None:
+        return None
+    named_value = request.headers.get(header.name)
+    alias_value = request.headers.get(header.alias)
+    if named_value is not None and alias_value is not None and named_value != alias_value:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Conflicting {header.name} and {header.alias} headers: send one value under {header.name}.",
+        )
+    if named_value is not None:
+        return IdentityHeaderValue(sent_as=header.name, value=named_value)
+    if alias_value is not None:
+        return IdentityHeaderValue(sent_as=header.alias, value=alias_value)
+    return None
+
+
+def _require_unpadded_identity_header(header: IdentityHeaderValue) -> str:
+    return _require_unpadded_header(header.value, header_name=header.sent_as)
+
+
+def _optional_identity_header_value(request: Request | None, header: IdentityHeader) -> str | None:
+    sent = read_identity_header(request, header)
+    if sent is None or not sent.value.strip():
+        return None
+    return sent.value.strip()
 
 
 def _issuer_cache_key(issuer: str) -> str:
@@ -562,7 +613,7 @@ async def _resolve_admin_provider_tenant(request: Request | None, principal: Aut
         tenant_name = validate_tenant_name(mapping.tenant_name)
     except ValueError as exc:
         raise HTTPException(403, "Admin tenant mapping is invalid.") from exc
-    requested_tenant = _optional_header_value(request, SNC_TENANT_HEADER)
+    requested_tenant = _optional_identity_header_value(request, TENANT_HEADER)
     if requested_tenant is not None and requested_tenant != tenant_name:
         raise HTTPException(403, "Requested tenant does not match the verified mapping.")
     return principal.model_copy(update={"tenant_name": tenant_name, "tenant_id": mapping.tenant_id or tenant_name})
@@ -884,14 +935,14 @@ async def _get_machine_principal(request: Request, token: str, claims: dict | No
         claims.get("sub"),
         invalid_detail="Invalid machine token: missing authenticated service subject.",
     )
-    raw_declared_user_id = request.headers.get(SNC_USERID_HEADER)
-    if raw_declared_user_id is not None:
-        declared_user_id = _require_unpadded_header(raw_declared_user_id, header_name=SNC_USERID_HEADER)
-        # The legacy header attests the verified service identity; it never selects an on-behalf-of user.
+    declared_user_header = read_identity_header(request, USER_ID_HEADER)
+    if declared_user_header is not None:
+        declared_user_id = _require_unpadded_identity_header(declared_user_header)
+        # The user-id header attests the verified service identity; it never selects an on-behalf-of user.
         if declared_user_id != user_id:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"{SNC_USERID_HEADER} header must match the authenticated machine subject.",
+                detail=f"{declared_user_header.sent_as} header must match the authenticated machine subject.",
             )
     token_tenant = _extract_machine_token_tenant(claims)
     if not token_tenant:
@@ -899,16 +950,11 @@ async def _get_machine_principal(request: Request, token: str, claims: dict | No
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Machine token is missing required tenant claim.",
         )
-    raw_header_tenant = request.headers.get(SNC_TENANT_HEADER)
-    header_tenant_name = (
-        _require_unpadded_header(raw_header_tenant, header_name=SNC_TENANT_HEADER)
-        if raw_header_tenant is not None
-        else None
-    )
-    if header_tenant_name is not None and token_tenant != header_tenant_name:
+    tenant_header = read_identity_header(request, TENANT_HEADER)
+    if tenant_header is not None and token_tenant != _require_unpadded_identity_header(tenant_header):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"Machine token tenant claim does not match {SNC_TENANT_HEADER} header.",
+            detail=f"Machine token tenant claim does not match {tenant_header.sent_as} header.",
         )
     credential_identity = _principal_ref(claims=claims, provider="auth0", subject=user_id, kind="service")
     actor_claims = {
@@ -1516,7 +1562,7 @@ async def _resolve_verified_user_tenant_override(
     verified_principal: AuthPrincipal | None = None,
 ) -> tuple[str, str | None]:
     """Resolve a provider-verified tenant override for scoped admin UI calls."""
-    requested_tenant = _optional_header_value(request, SNC_TENANT_HEADER)
+    requested_tenant = _optional_identity_header_value(request, TENANT_HEADER)
     if request is None or requested_tenant is None or requested_tenant == base_tenant_name:
         return base_tenant_name, None
 
@@ -1733,12 +1779,12 @@ async def _get_dev_user(request: Request | None = None) -> AuthenticatedPrincipa
     tenant_name = os.environ.get("DEV_TENANT_NAME")
     user_id = DEFAULT_LOCAL_DEV_SUBJECT
     if request is not None and local_development_features_enabled():
-        requested_tenant = request.headers.get(SNC_TENANT_HEADER)
+        requested_tenant = read_identity_header(request, TENANT_HEADER)
         if requested_tenant is not None:
-            tenant_name = _require_unpadded_header(requested_tenant, header_name=SNC_TENANT_HEADER)
-        requested_user_id = request.headers.get(SNC_USERID_HEADER)
+            tenant_name = _require_unpadded_identity_header(requested_tenant)
+        requested_user_id = read_identity_header(request, USER_ID_HEADER)
         if requested_user_id is not None:
-            user_id = _require_unpadded_header(requested_user_id, header_name=SNC_USERID_HEADER)
+            user_id = _require_unpadded_identity_header(requested_user_id)
     if not tenant_name:
         raise RuntimeError(
             "DEV_TENANT_NAME must be set when DEV_AUTH_BYPASS is enabled. "
@@ -1843,8 +1889,9 @@ async def _get_current_principal(
     client-credentials machine token.
 
     Auth-service tokens carry tenant/user context in claims. Legacy Auth0 M2M
-    tokens still require `snc-tenant` + `snc-userid`; if they carry a tenant
-    claim, it must match the requested tenant header.
+    tokens still require `x-agentflow-tenant` + `x-agentflow-user-id` (the
+    `snc-tenant` / `snc-userid` names are also accepted); if they carry a
+    tenant claim, it must match the requested tenant header.
     """
     if settings.DEV_AUTH_BYPASS and not credentials:
         logger.debug("Dev auth bypass enabled (no credentials) - returning mock dev user principal")
