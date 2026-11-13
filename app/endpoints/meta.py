@@ -31,13 +31,8 @@ from framework.llm.model_registry import (
     supported_reasoning_efforts_payload,
     supports_vision,
 )
-from framework.llm.provider_model_access import (
-    PROVIDER_MODEL_ACCESS_PICKER_DEADLINE_SECONDS,
-    ProviderModelAccess,
-    resolve_provider_model_access,
-)
+from framework.llm.provider_model_access import ProviderModelAccess, resolve_scope_provider_access
 from framework.logging.enhanced_logger import get_logger
-from framework.services.bedrock_llm import BEDROCK_PROVIDER_ID, BedrockModelDiscoveryError
 from framework.services.tenant_llm_service import (
     TenantLLMService,
     TenantProviderConfigurationSnapshot,
@@ -157,59 +152,17 @@ async def tenant_model_payloads(principal: AuthenticatedPrincipal) -> list[dict]
         if resolved is not None:
             helpers_by_model.setdefault(resolved.model, []).append(helper.value)
 
-    # One probe per provider, bounded so a slow provider cannot hold up the
-    # picker. This execution-qualified surface fails closed when a supported
-    # provider cannot establish positive access.
-    access_by_model = await resolve_provider_model_access(
+    # One probe per provider plus exact Bedrock target discovery, concurrently
+    # and bounded so a slow provider cannot hold up the picker. This
+    # execution-qualified surface fails closed when a supported provider cannot
+    # establish positive access.
+    access_by_model = await resolve_scope_provider_access(
+        tenant_service,
         tenant_id=principal.tenant_name,
         model_ids=list(model_ids),
         credential_mode=policy.mode,
         provider_snapshot=TenantProviderConfigurationSnapshot(principal.tenant_name, tuple(configs)),
-        deadline_s=PROVIDER_MODEL_ACCESS_PICKER_DEADLINE_SECONDS,
     )
-    bedrock_model_ids = [
-        model_id for model_id in model_ids if get_model_provider(model_id, default="") == BEDROCK_PROVIDER_ID
-    ]
-    if bedrock_model_ids:
-        try:
-            accessible_bedrock_ids = await tenant_service.get_bedrock_accessible_model_ids(
-                principal.tenant_name,
-                model_ids=bedrock_model_ids,
-                credential_mode=policy.mode,
-                provider_snapshot=TenantProviderConfigurationSnapshot(principal.tenant_name, tuple(configs)),
-                deadline_s=PROVIDER_MODEL_ACCESS_PICKER_DEADLINE_SECONDS,
-            )
-        except (BedrockModelDiscoveryError, RuntimeError, ValueError) as exc:
-            logger.warning(
-                "Bedrock access could not be verified while building the tenant model catalog",
-                data={"tenant_id": principal.tenant_name, "error": str(exc)},
-            )
-            access_by_model.update(
-                {
-                    model_id: ProviderModelAccess(
-                        accessible=None,
-                        reason="Bedrock access could not be verified for this exact inference target.",
-                    )
-                    for model_id in bedrock_model_ids
-                }
-            )
-        else:
-            access_by_model.update(
-                {
-                    model_id: ProviderModelAccess(
-                        accessible=model_id in accessible_bedrock_ids,
-                        reason=(
-                            None
-                            if model_id in accessible_bedrock_ids
-                            else (
-                                "Bedrock did not list this exact inference target for the resolved credentials "
-                                "and region."
-                            )
-                        ),
-                    )
-                    for model_id in bedrock_model_ids
-                }
-            )
 
     available_models: list[dict] = []
     for model_str in sort_model_ids_for_display(model_ids):

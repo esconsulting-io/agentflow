@@ -10,7 +10,6 @@ import pytest
 
 from app.endpoints import llm, meta
 from config import settings as config_settings
-from framework.llm import provider_model_access
 from framework.llm.model_registry import (
     get_agentflow_model_catalog_ids,
     get_image_generation_model_ids,
@@ -129,7 +128,6 @@ def test_code_owned_catalog_matches_both_model_apis_without_control_database(mon
         return_value=([], tenant_policy, helper_assignments("openai/gpt-5.4-mini"))
     )
     monkeypatch.setattr(meta, "get_tenant_llm_service", lambda: tenant_service)
-    monkeypatch.setattr(meta, "resolve_provider_model_access", provider_model_access.resolve_provider_model_access)
     tenant_response = client.get("/api/v1/models")
     assert tenant_response.status_code == 200
     assert current_release_ids.isdisjoint(item["id"] for item in tenant_response.json())
