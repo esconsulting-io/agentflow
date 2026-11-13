@@ -242,7 +242,6 @@ async def update_agent_lab_auto_state(
     updated = await ConversationService.update_conversation(
         conversation.id,
         metadata={
-            **conversation.metadata,
             AGENT_LAB_METADATA_KEY: {
                 **payload,
                 "auto": auto.model_dump(exclude_none=True),

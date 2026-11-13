@@ -925,7 +925,7 @@ def test_conversation_to_session_caps_experiments_without_deleting_data():
 
 
 @pytest.mark.asyncio
-async def test_update_candidate_overrides_persists_response_format_and_preserves_metadata(monkeypatch):
+async def test_update_candidate_overrides_persists_response_format_and_writes_only_lab_metadata(monkeypatch):
     now = datetime.utcnow()
     metadata = {
         "unrelated": {"preserved": True},
@@ -1044,7 +1044,7 @@ async def test_update_candidate_overrides_persists_response_format_and_preserves
     assert response.candidates[1].runtime_overrides.response_format == _strict_response_format()
     assert [message.id for message in response.messages] == ["labmsg_1"]
     persisted_metadata = update_conversation.call_args.kwargs["metadata"]
-    assert persisted_metadata["unrelated"] == {"preserved": True}
+    assert set(persisted_metadata) == {AGENT_LAB_METADATA_KEY}
     assert persisted_metadata[AGENT_LAB_METADATA_KEY]["custom"] == "preserved"
     assert persisted_metadata[AGENT_LAB_METADATA_KEY]["candidates"][0].get("runtime_overrides") is None
     assert persisted_metadata[AGENT_LAB_METADATA_KEY]["candidates"][1]["runtime_overrides"] == {

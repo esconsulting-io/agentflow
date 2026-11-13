@@ -2927,7 +2927,6 @@ async def update_agent_lab_candidate_overrides(
     updated = await ConversationService.update_conversation(
         session_id,
         metadata={
-            **conversation.metadata,
             AGENT_LAB_METADATA_KEY: {
                 **payload,
                 "candidates": [_stored_candidate_payload(candidate) for candidate in updated_candidates],
