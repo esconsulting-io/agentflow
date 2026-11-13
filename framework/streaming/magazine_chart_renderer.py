@@ -17,8 +17,7 @@ an f-string. No template files, no placeholder syntax, no load-time caching —
 the chart geometry and styling live next to the math that drives them.
 
 Typography is locked to ``Inter, Arial, sans-serif`` so magazine charts read
-as the same object as charts elsewhere in the snc-spa app (SRevenueRiskChart,
-RevenueMetricTrend, the report-card renderers). Colors and text fills inherit
+as the same object as the charts a chat client renders elsewhere. Colors and text fills inherit
 from the magazine theme via CSS variables so charts stay cohesive with the
 spread they appear on.
 """

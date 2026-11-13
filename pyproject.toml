@@ -108,7 +108,7 @@ agentflow-audit-artifact-collisions = "scripts.audit_artifact_catalog_collisions
 
 [tool.uv]
 default-groups = ["dev"]
-required-version = "==0.13.4"
+required-version = ">=0.13.4,<0.14"
 package = true
 # Security floors for transitive dependencies. These are not direct imports;
 # they are pinned here so a re-lock cannot quietly drop back to a version with a

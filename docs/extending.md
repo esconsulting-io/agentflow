@@ -1,22 +1,153 @@
 # Extending AgentFlow
 
-Every piece of content an agent consumes lives in one of four top-level
-directories, and every addition is a single folder. The pattern is the same
-whether you're adding static guidance, a live-data block, a structured output
-type, or a playbook:
+Build your agents, tools, prompts, skills, and knowledge bases in an **extension**: a Python package that names an
+`AgentFlowExtension` descriptor and is loaded by module path from `AGENTFLOW_EXTENSION_MODULES`. Fork AgentFlow Core
+only to contribute to the framework itself; product, customer, and deployment content belongs in an extension.
+
+An extension contributes two kinds of things:
+
+- **Code**, registered by the descriptor's `register()` callback: agent classes, `@tool` functions, default tool
+  assignments, auth and integration providers, API routers, scheduled jobs.
+- **Content**, read from the descriptor's `content_root`, one folder per item, in the same layout Core uses for its
+  built-ins:
 
 ```
-prompts/static/<name>/PROMPT.md      # static prompt block (markdown + YAML frontmatter)
-prompts/dynamic/<name>/PROMPT.py     # dynamic prompt block (@prompt_block async fn)
-artifacts/<type>/ARTIFACT.py         # structured output the LLM emits (@artifact fn)
-skills/<name>/SKILL.md               # on-demand playbook loaded by the agent
-knowledge_bases/<name>/KB.yaml       # code-managed KB template or seed recipe
-eval_question_sets/<name>.json       # read-only, extension-shipped eval questions and expected answers
+content/prompts/static/<name>/PROMPT.md      # static prompt block (markdown + YAML frontmatter)
+content/prompts/dynamic/<name>/PROMPT.py     # dynamic prompt block (@prompt_block async fn)
+content/artifacts/<type>/ARTIFACT.py         # structured output the LLM emits (@artifact fn)
+content/skills/<name>/SKILL.md               # on-demand playbook loaded by the agent
+content/knowledge_bases/<name>/KB.yaml       # code-managed KB template or seed recipe
+content/eval_question_sets/<name>.json       # read-only, extension-shipped eval questions and expected answers
 ```
 
-Folder name = canonical identifier. Template folders (`prompts/static/_template/`,
-`prompts/dynamic/_template/`, `artifacts/_template/`, `skills/_template/`,
-`knowledge_bases/_template/`) exist as copy-starting-points.
+Folder name = canonical identifier. Template folders (`prompts/static/_template/`, `prompts/dynamic/_template/`,
+`artifacts/_template/`, `skills/_template/`, `knowledge_bases/_template/`) in Core are copy-starting-points, and
+`scripts/new_content.py` scaffolds artifacts, prompts, skills, and KB templates from them.
+
+## Walkthrough: the hello extension
+
+[`examples/hello_extension/`](../examples/hello_extension/) is a complete, runnable extension:
+
+```
+examples/hello_extension/hello_extension/
+  extension.py                                   # the descriptor AgentFlow loads
+  agent.py                                       # HelloAgent, a sub-agent of MainAgent
+  tools.py                                       # the pick_greeting tool
+  content/prompts/static/hello_role/PROMPT.md    # HelloAgent's role prompt block
+  content/skills/greeting-etiquette/SKILL.md     # an on-demand playbook for HelloAgent
+  content/knowledge_bases/hello_docs/KB.yaml     # a KB template tenant admins can create from
+```
+
+`extension.py` is the whole composition boundary:
+
+```python
+from pathlib import Path
+
+from framework.extensions import AgentFlowExtension
+
+
+def register() -> None:
+    from framework.agents.agent_factory import AgentFactory
+    from framework.extensions import register_agent_tool_defaults
+    from hello_extension import tools as _tools  # imports the @tool definitions
+    from hello_extension.agent import HelloAgent
+
+    AgentFactory.register_implementation("HelloAgent", HelloAgent)
+    register_agent_tool_defaults("HelloAgent", {"pick_greeting"})
+
+
+extension = AgentFlowExtension(
+    id="hello-extension",
+    version="0.1.0",
+    register=register,
+    content_root=Path(__file__).resolve().parent / "content",
+)
+```
+
+Run it against the local stack from the [README quick start](../README.md#quick-start). On the host:
+
+```bash
+export PYTHONPATH="$PWD/examples/hello_extension"
+export AGENTFLOW_EXTENSION_MODULES=hello_extension.extension
+make db-migrate            # migrations plus the catalog sync, which now includes HelloAgent
+uv run python -m uvicorn main:app --port 8000 --log-config config/uvicorn_logging.json
+```
+
+With Docker Compose, mount the package into the API container and set the same two variables in `.env`
+(`PYTHONPATH` must name the path inside the container).
+
+HelloAgent is now in the catalog with `pick_greeting`, the `greeting-etiquette` skill, and the `hello_role` prompt
+block assigned, and MainAgent can delegate to it. Chat with it directly as in [First chat](../README.md#first-chat):
+
+```bash
+AGENT_ID=$(curl -s "$BASE/api/v1/agents" | jq -r '.[] | select(.name == "HelloAgent") | .id')
+curl -N -X POST "$BASE/api/v1/agents/$AGENT_ID/chat" -H 'Content-Type: application/json' \
+  -d '{"message": "Greet Ada in French.", "message_id": "hello-1"}'
+```
+
+The `end` event's `content.result` is `Bonjour, Ada!`, produced by a `pick_greeting` call.
+`tests/integration/test_hello_extension_example.py` runs the catalog sync with this extension against a fresh
+tenant database and checks every assignment.
+
+## Adding an agent
+
+An agent is a class decorated with `@agent` (a root agent a user chats with) or `@sub_agent` (a worker that one or
+more parent agents delegate to; sub-agents can also be chat roots). Core registers its built-in agents from
+`agents/`; an extension registers its own in `register()`:
+
+```python
+from config.settings import MAIN_AGENT_NAME
+from framework.agents.sub_agent import SubAgent
+from framework.decorators import sub_agent
+
+
+@sub_agent(
+    agent_id="ed477293-5999-46eb-b650-d900103c595d",  # stable UUID; generate one per agent and never change it
+    name="HelloAgent",
+    parents=[MAIN_AGENT_NAME],  # agents that can delegate to this one
+    description="Greets a person by name in a requested language. Delegate any request to greet someone.",
+    icon="chat",  # a key from framework.ui_icon_contract.UI_ICON_KEYS
+    icon_type="heroicon",
+    label="Hello",
+    verbosity="low",
+)
+class HelloAgent(SubAgent):
+    """Greets people in the language they ask for."""
+```
+
+```python
+def register() -> None:
+    from framework.agents.agent_factory import AgentFactory
+    from framework.extensions import register_agent_tool_defaults
+    from hello_extension.agent import HelloAgent
+
+    AgentFactory.register_implementation("HelloAgent", HelloAgent)
+    register_agent_tool_defaults("HelloAgent", {"pick_greeting"})
+```
+
+What each piece does:
+
+- **Identity.** `name` is the catalog key that prompt blocks, skills, KB templates, and tool defaults refer to.
+  `agent_id` is the agent's id in every tenant database, so it must be stable. `description` is what a parent agent
+  reads when deciding to delegate.
+- **Instructions.** Agents carry no prompt text in code. Give the agent its role with a prompt block whose
+  frontmatter targets it (`agents: [HelloAgent]`); it also receives the shared Core blocks.
+- **Tools.** `register_agent_tool_defaults` assigns tools when a tenant's catalog converges. The framework adds the
+  tools an agent's resources require (for example `load_skill` once a skill is assigned).
+- **Skills and knowledge bases.** A skill whose frontmatter lists the agent in `agents:` is assigned to it, and so
+  is a knowledge base created from a KB template that lists it.
+- **Relationships.** `parents=` creates the delegation edges. `register_agent_relationship_defaults` adds or
+  excludes edges for an installation (see
+  [Installation-owned system-agent relationships](#installation-owned-system-agent-relationships)).
+- **Model settings.** `llm_config`, `voice`, `style`, and `verbosity` set the agent's defaults; tenant admins can
+  override response preferences per agent.
+
+Tenants receive the agent the next time their catalog converges: at startup for pre-warmed tenants, on first use,
+or through `make db-migrate` / `scripts/sync_system_catalog.py`. `uv run python scripts/inspect_agent.py HelloAgent` lists its prompt blocks without a database;
+`GET /api/v1/agents/{agent_id}/manifest` shows the full assigned catalog of a running server.
+
+The sections below show each content kind using Core's own folders (`prompts/`, `skills/`, ...). In an extension the
+same folders live under `content_root`.
 
 ---
 
@@ -39,6 +170,10 @@ Q1 = Feb–Apr, Q2 = May–Jul, Q3 = Aug–Oct, Q4 = Nov–Jan.
 ```
 
 That's it. At startup, discovery registers the block. `uv run python scripts/inspect_agent.py MainAgent` shows it. To pin render order (when it matters — e.g. identity blocks go before instructions), prefix the folder with a number: `prompts/15-fiscal_year/`. The number is stripped from the name but sets the `order` field.
+
+Tenant admins manage the prompt block library through `/api/v1/prompt-blocks/{prompt_block_id}` (CRUD plus
+`impact`, `revert`, `preview`, `invalidate-cache`). An agent's ordered composition is
+`GET`/`PUT /api/v1/agents/{agent_id}/prompt-blocks`, previewed with `POST /api/v1/agents/{agent_id}/prompt-blocks/preview`.
 
 ## Adding a dynamic prompt block
 
@@ -197,7 +332,7 @@ The catalog of available skills is injected into the system prompt via the `avai
 A tool declares the skills that teach it with `@tool(required_skills=(...))`, and such a tool also depends on
 `load_skill`. Selecting `create_html_canvas`, `create_motion_html_canvas`, `create_podcast_episode`, or `planning`
 includes `html-canvas`, `motion-html-canvas`, `podcast-production`, or `planning`, respectively, plus
-transitive skill companions. The Skills panel shows these as **Included by** rather than saving
+transitive skill companions. The skills API reports these as included by the owning tool rather than saving
 extra selections. Their `load_skill` capability and the playbooks’ declared tools converge with the
 owning tool. Selecting the skill instead supplies its declared tools through the existing assignment
 path. Removing the final independent tool/skill root releases derived access; explicit choices stay.
@@ -207,7 +342,7 @@ Selecting optional Planning includes its playbook; neither Planning nor its play
 on new agents.
 
 This is deliberately **not** an inverse index of every skill’s `required_tools`: a tool used in a
-specialized workflow does not require every workflow that mentions it. The 66-tool audit below
+specialized workflow does not require every workflow that mentions it. The table below
 covers the complete bundled catalog. Canvas/podcast/plan creation need these playbooks; standalone
 `update_plan` can update an existing plan using its own schema and does not grant plan creation.
 The 14 goal tools retain goal-scoped guidance rather than granting it to ordinary runs. Authoring
@@ -233,7 +368,7 @@ async def enrich_account(account_id: str) -> dict: ...
 
 ### Tool source and assignment requirements
 
-The SPA labels code-supplied tools **Standard**. The persisted source contract remains
+Clients label code-supplied tools **Standard**. The persisted source contract remains
 `system`, `custom`, `mcp_server`, or `toolkit`; source describes who provides a tool,
 not whether an agent needs it. New-agent recommendations are optional selections.
 `save_as_file` is recommended for user-created agents and included in the shared
@@ -279,8 +414,8 @@ for every tool in a toolkit import. Catalog GET/count surfaces continue reportin
 
 ### Complete bundled-tool disposition
 
-All 66 `@tool` definitions under `tools/` were reviewed. Standard is origin; these are independent
-attachment policies. New source tools need an explicit disposition before adding a requirement.
+Every bundled `@tool` under `tools/` has one of these attachment policies. Standard is origin; these are
+independent attachment policies. New source tools need an explicit disposition before adding a requirement.
 
 | Family | Tools | Attachment policy |
 | --- | --- | --- |
@@ -304,13 +439,8 @@ attachment policies. New source tools need an explicit disposition before adding
 
 Internal reflection stays flag-gated outside the catalog. `load_data`, `list_tables`, and `python_runner` are
 unregistered helpers in this checkout, so they are not attachable.
-Tenant-created tools, imported MCP tools, toolkits, and extension tools retain their own catalogs;
-no tenant-specific tool was automatically promoted to Standard. External tenant catalogs were not enumerated.
-
-Deploy the backend coherently across API and worker instances before updating the SPA.
-Older catalog writers do not recognize the new managed-grant marker. Before rolling back
-to those writers, restore saved opt-outs and remove the new managed grants; otherwise an
-older writer can prune that provenance. Do not run mixed versions of these catalog writers.
+Tenant-created tools, imported MCP tools, toolkits, and extension tools keep their own catalogs and are never
+labelled Standard. Run one version of the catalog writers across API and worker instances.
 
 ## Adding a mention type
 
@@ -498,7 +628,10 @@ startup.
 
 ### Code module
 
-Use one small composition module in the customer-owned package:
+Use one small composition module in the customer-owned package. This one shows every registration path at once;
+functions it calls but does not define (`customer_current_user`, `customer_configuration_is_available`) and the
+`customer_agentflow.*` modules stand for your own code. [The hello extension](#walkthrough-the-hello-extension)
+is the runnable minimum.
 
 ```python
 from pathlib import Path
@@ -676,6 +809,17 @@ Supported extension capabilities are:
 | Deterministic eval environments | `register_eval_environment(EvalEnvironmentContribution(...))` in `register()` |
 | Prompt blocks, artifacts, skills, KBs, mentions, entity resolvers | descriptor `content_root` |
 | Extension-owned tenant schema | descriptor `migrations=ExtensionMigrationSet(versions_root=...)` |
+
+### Shared chat preferences
+
+An extension can opt its installation into shared chat preferences with
+`AgentFlowExtension(..., tenant_chat_settings=True)`. Without it, each user owns their chat preferences. If any loaded
+extension opts in, `/api/v1/settings` reads and chat execution use `tenant_config.chat_settings`; PATCH and reset
+require tenant-admin authority, and responses have `user_id: null`. HQ/account overrides overlay this baseline.
+Shared preferences start from application defaults; existing personal settings are neither copied nor deleted, and
+turning the flag off restores them. The `edit_settings` tool's user scope rejects writes in shared mode; tenant admins
+use the settings API. The flag covers the complete chat-preferences document, including personalization, appearance,
+memory, and default chat agent. Agent display names remain independently tenant-owned.
 
 ### Installation-owned system-agent relationships
 

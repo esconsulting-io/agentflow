@@ -33,12 +33,12 @@ To add a new artifact:
      validated content to a compact preview dict for message history: a
      non-empty ``title``, facts about the content, and a ``preview`` key
      holding a short verbatim excerpt of it.
-  9. Build the frontend component at
-     ``snc-spa/src/features/agentflow/components/chat/action-artifacts/components/MyTypeTag.vue``
-     and add the component import to ``ACTION_ARTIFACT_REGISTRY`` in
-     ``snc-spa/src/features/agentflow/components/chat/action-artifacts/registry.ts``.
-     Backend metadata should own labels, icons, display mode, and action
-     semantics wherever possible.
+  9. Render the type in your client. ``GET /api/v1/artifact-types`` lists
+     each type's label, icon, display mode, actions, and render spec; ``icon``
+     is a key from ``framework.ui_icon_contract.UI_ICON_KEYS``. Backend
+     metadata should own labels, icons, display mode, and action semantics
+     wherever possible, so a client needs type-specific code only for the
+     content body.
  10. If a tool creates this artifact, return ordinary JSON containing its
      exact ID in ``artifact_ids``. Tools do not present artifacts; the receiving
      agent chooses which IDs to reference in its response.

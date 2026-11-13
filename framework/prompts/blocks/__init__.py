@@ -33,9 +33,18 @@ def _discover_prompt_roots(roots: list[Path]) -> None:
                 logger.warning(f"Prompt discovery error at {path}: {error}")
 
 
+_discovered_extension_prompt_roots: set[Path] = set()
+
+
 def discover_extension_prompts() -> None:
-    """Discover descriptor-owned prompts after extensions are registered."""
-    _discover_prompt_roots(extension_prompt_roots())
+    """Discover descriptor-owned prompts after extensions are registered.
+
+    Startup paths call this both when this package is first imported and again
+    once extension registration completes; each root is scanned only once.
+    """
+    new_roots = [root for root in extension_prompt_roots() if root not in _discovered_extension_prompt_roots]
+    _discover_prompt_roots(new_roots)
+    _discovered_extension_prompt_roots.update(new_roots)
 
 
 _discover_prompt_roots(

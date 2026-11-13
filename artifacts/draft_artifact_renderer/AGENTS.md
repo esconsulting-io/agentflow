@@ -81,8 +81,8 @@ direct A2MDX creation. Use `/from-draft/{draft_id}` to land a conversational dra
 ## Catalog row contract (from `ArtifactTypeCreateRequest`)
 
 `name` (snake_case, ≤ 64), `description` (1–1024, no surrounding whitespace),
-`label` (1–255, no surrounding whitespace), `icon` (must be an exact `SIcon.iconMap` key —
-dropdown must be the SPA whitelist), `default_status`, `in_progress_status`,
+`label` (1–255, no surrounding whitespace), `icon` (must be an exact key from
+`framework.ui_icon_contract.UI_ICON_KEYS`), `default_status`, `in_progress_status`,
 `actions: dict[str, str|None]`, `requires_review`, `review_resolves_on`,
 `supports_streaming`, `display_mode: "panel"|"inline"`, `summarizer_name?`,
 `mdx_source?: str`, `example_data?: dict`. `PUT` for an MDX row is restricted to
@@ -106,8 +106,8 @@ action names must match `^[a-z0-9_]+$`.
    editor falls back to chat-driven authoring for the v1 release.
 6. Save button → `POST /artifact-types/from-draft/{draft_id}`.
 7. Catalog refresh + agent-attachment step (`POST /agents/{id}/artifacts/{artifact_id}`).
-8. Icon dropdown must offer canonical `SIcon.iconMap` keys. Use the dropdown's
-   current whitelist rather than duplicating it here. Add new icons on both sides.
+8. Icon dropdown must offer keys from `framework.ui_icon_contract.UI_ICON_KEYS`. Adding an icon adds it to that
+   set and to every client's glyph map.
 
 ## Auth gating
 

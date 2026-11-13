@@ -1,21 +1,8 @@
-# AgentFlow Installation Control Migrations
+# Retired installation control-database migrations
 
-These migrations belong to one AgentFlow installation, not to tenant databases.
-Set `AGENTFLOW_CONTROL_DATABASE_URL` to its dedicated PostgreSQL database and
-`AGENTFLOW_INSTALLATION_ID` to the installation's stable UUID, then run:
+This lineage defined the schema of a shared installation control database that held model-catalog snapshots and
+provider rate cards. AgentFlow no longer reads or writes that database: model definitions and prices come from the
+code-owned model registry, and each tenant database owns its own accounting.
 
-```bash
-make db-migrate-model-catalog
-```
-
-The application loads the newest validated snapshot from
-`model_catalog_snapshots`. A newly migrated empty control database is seeded by
-the application's first validated live refresh. A local JSON mirror may be
-restored for diagnosis during a configured database outage, but readiness stays
-closed because paid execution still requires the reachable control database.
-
-The migration command also reconciles immutable provider-global rate cards from
-an existing validated catalog head. This keeps upgrades from the pre-rate-card
-schema usable without requiring a successful external catalog refresh during
-the deployment window; an empty catalog remains empty until the first live
-refresh.
+The revisions stay in the tree as a record of the retired schema. No command applies them, and a new installation
+never needs them.

@@ -2,68 +2,113 @@
 
 FastAPI backend for a production AI agent framework. Modular agents with
 tool sharing, knowledge bases (RAG with PGVector), SSE streaming,
-database-per-tenant isolation, and cooperative cancellation.
+database-per-tenant isolation, and cooperative cancellation. This repository is
+the backend only; clients talk to it over HTTP and Server-Sent Events.
 
-## Quick start (health/docs only)
+## Quick start
 
-The fastest way to get a server up. Requires Python 3.11 or 3.12 and
-[`uv`](https://docs.astral.sh/uv/). This boots the API process and is useful
-for import, health, and OpenAPI checks; real agent chat needs the local stack
-in the next section.
-
-```bash
-uv sync --locked                   # install dependencies
-cp .env.sample .env                # set OPENAI_API_KEY for LLM-backed calls
-AGENTFLOW_ALLOW_NO_DATABASE=true uv run python -m uvicorn main:app --reload --port 8000 --log-config config/uvicorn_logging.json
-```
-
-Smoke-test the running server:
+Requirements: Python 3.11 or 3.12, Docker, an API key for one LLM provider, and
+[`uv`](https://docs.astral.sh/uv/) 0.13.x (run `uv self update 0.13.4` if yours
+is another version; CI and Docker use 0.13.4).
 
 ```bash
-curl http://localhost:8000/health  # liveness: {"status": "healthy", ...}
-curl http://localhost:8000/ready   # readiness: 503 without a reachable DB
-open http://localhost:8000/docs    # OpenAPI explorer
-```
-
-Leaving `DATABASE_URL` unset is only for explicit health/docs-only mode.
-Tenant-backed routes such as `POST /api/v1/agents/{agent_id}/chat` require
-PostgreSQL, migrations, and authentication or explicit local dev bypass.
-`DEV_AUTH_BYPASS=true` is guarded to non-production environments.
-
-## Quick start (full — PostgreSQL + Redis via Docker)
-
-Use this for agent chat, conversations, artifacts, and multi-tenant work.
-Requires Docker.
-
-```bash
+uv sync --locked
 cp .env.sample .env
-# Edit .env:
-# OPENAI_API_KEY=sk-proj-...
-# OPENROUTER_API_KEY=sk-or-v1-...   # optional platform default for OpenRouter chat models
-# DATABASE_URL=postgresql://postgres:postgres@postgres:5432/agentflow
-# DEV_AUTH_BYPASS=true
-# DEV_TENANT_NAME=agentflow
-# DEV_USER_ID=local-dev
-# TENANT=agentflow
-# TENANT_NAMES=agentflow
-# PREWARM_TENANTS=agentflow
-make dev-db                        # starts dev api + postgres + redis
-make db-migrate-docker             # apply Alembic migrations
-make health                        # confirm http://localhost:8001 is up
-make doctor                        # diagnoses http://localhost:8001 by default
 ```
 
-`make dev-db` uses `docker/docker-start.sh dev --with-db` under the hood.
-The development container listens on `http://localhost:8001`; production
-`make start` listens on `http://localhost:8000`. `make help` lists every
-available target. Non-Docker local PostgreSQL is an option via `make db-setup`
-(runs `scripts/local-postgres-setup.sh`).
+Uncomment the **Minimal local setup** block at the top of `.env`: set
+`OPENAI_API_KEY` (or another provider key) and keep the Docker values for
+`DATABASE_URL`, the dev auth bypass, and the tenant name `agentflow`. Then start
+PostgreSQL, Redis, and the hot-reload API:
+
+```bash
+make dev-db                # API on http://localhost:8001, PostgreSQL and Redis in Docker
+make db-migrate-docker     # Alembic migrations plus the system catalog sync
+make health                # liveness
+curl http://localhost:8001/ready   # 200 once the tenant database is migrated and bootstrapped
+```
+
+`make doctor` diagnoses a failing setup, and `make help` lists every target.
+To run the API on the host instead, see [Running on the host](#running-on-the-host).
+
+## First chat
+
+With `DEV_AUTH_BYPASS=true`, a request without a bearer token acts as
+`DEV_USER_ID` in the `DEV_TENANT_NAME` tenant. Agent ids are per-tenant UUIDs,
+so look up the built-in `MainAgent` first:
+
+```bash
+BASE=http://localhost:8001
+AGENT_ID=$(curl -s "$BASE/api/v1/agents" | jq -r '.[] | select(.name == "MainAgent") | .id')
+
+curl -N -X POST "$BASE/api/v1/agents/$AGENT_ID/chat" \
+  -H 'Content-Type: application/json' \
+  -d '{"message": "Say hello in five words.", "message_id": "first-chat-1"}'
+```
+
+`message` and `message_id` (a client-chosen id for this turn) are the only
+required fields. The response is a Server-Sent Events stream: each event is an
+`id:` line and a `data:` line holding one JSON object whose `type` says what it
+is. A first turn produces, in order:
+
+| `type` | Meaning |
+|---|---|
+| `stream_accepted` | `content.conversation_id` names the new conversation; `content.recovery_stream` is the URL to resume the stream after a disconnect. |
+| `stream_run_started` | The run is admitted. |
+| `delta` with `content.type == "tool_progress"` | Preparation progress (`Loading conversation...`). |
+| `start` | The agent began its turn. |
+| `delta` with a string `content` | Answer text, chunk by chunk. |
+| `end` | `content.result` is the full answer; `content.success`, token counts, and cost close the turn. |
+
+The `end` event of that request looked like this (abridged):
+
+```json
+{"type": "end", "content": {"result": "Hello! How can I help?", "success": true, "llm_calls": 1, "models_used": ["openai/gpt-5.4-nano"]}}
+```
+
+Continue the same conversation by sending the `conversation_id` from
+`stream_accepted` with a new `message_id`. Under dev bypass in a development
+environment, the `snc-tenant` and `snc-userid` request headers select a
+different tenant database and user id for one request. Interactive request and
+response schemas are at `$BASE/docs`.
+
+## Running on the host
+
+Point `.env` at services reachable from your machine, then migrate and start
+Uvicorn:
+
+```bash
+# .env: DATABASE_URL=postgresql://postgres:postgres@localhost:5432/agentflow
+#       REDIS_URL=redis://localhost:6379/0
+make db-migrate
+uv run python -m uvicorn main:app --reload --port 8000 --log-config config/uvicorn_logging.json
+```
+
+Redis is required: budget admission is fail-closed, so every LLM request is
+refused with `503` until `REDIS_URL` is reachable. Set `ENCRYPTION_KEY`
+(`openssl rand -hex 32`) before saving provider keys or other tenant secrets
+through the API. `make db-setup` creates a local PostgreSQL database with
+pgvector without Docker.
+
+### Health/docs-only mode
+
+To inspect imports, `/health`, and the OpenAPI explorer without a database:
+
+```bash
+AGENTFLOW_ALLOW_NO_DATABASE=true uv run python -m uvicorn main:app --port 8000 --log-config config/uvicorn_logging.json
+curl http://localhost:8000/health  # 200 {"status": "healthy"}
+curl http://localhost:8000/ready   # 503 {"ready": false, "reason": "database not configured"}
+open http://localhost:8000/docs
+```
+
+Tenant-backed routes such as chat need PostgreSQL, migrations, and
+authentication or the local dev bypass. `DEV_AUTH_BYPASS=true` is refused
+outside development environments.
 
 ### Fully local knowledge-base uploads
 
-Knowledge-base source files normally use tenant-scoped AWS S3 buckets. For
-local uploads, start the optional LocalStack S3 service and point the
-API at it through the existing endpoint override:
+Knowledge-base source files use tenant-scoped S3 buckets. For local uploads,
+start the optional LocalStack S3 service and point the API at it:
 
 ```bash
 make local-s3-start
@@ -80,27 +125,43 @@ make s3-create-bucket TENANT=agentflow S3_ENDPOINT_URL="$S3_ENDPOINT_URL" \
 
 Use `http://localstack:4566` instead when the API itself runs in Docker Compose.
 Restart the API after changing the endpoint because tenant S3 clients are cached
-for the process lifetime. The default LocalStack Community container keeps its
-objects only for the current emulator session; after restarting it, reprovision
-the tenant bucket and upload the test files again. Removing `S3_ENDPOINT_URL`
-and restarting the API returns it to AWS S3. A LocalStack image with licensed
-snapshot persistence can be selected through `LOCALSTACK_IMAGE` without an
-application-code change.
+for the process lifetime. The LocalStack Community container keeps objects only
+for the current emulator session; after restarting it, reprovision the tenant
+bucket and upload the test files again. `LOCALSTACK_IMAGE` selects a different
+LocalStack image.
 
 ### Attachment upload limits
 
 Chat attachments accept up to **100 MiB (104,857,600 bytes) per file** and
 25 files per message. `GET /api/v1/attachments/policy` is the authoritative
-client contract; the Python and TypeScript SDKs expose it as
-`client.attachments.get_policy()`. The UI labels binary sizes as MB.
+client contract.
 
 Keep `AGENTFLOW_MAX_REQUEST_BODY_BYTES` and any upstream proxy body limit
-above the per-file cap to allow multipart overhead; the API defaults to
-104 MiB. Upload requests include parsing time, so clients must allow enough
-time for both transfer and processing. Storage acceptance does not imply
-that an entire file fits in model context: inline text remains bounded at
-50,000 tokens per file, with paginated `read_attachment` access to the original.
-Image vision processing retains its separate 20 MiB limit.
+above the per-file cap to allow multipart overhead; the API accepts 104 MiB
+unless configured otherwise. Upload requests include parsing time, so clients
+must allow enough time for both transfer and processing. Inline text stays
+bounded at 50,000 tokens per file, with paginated `read_attachment` access to
+the original. Image vision processing has a separate 20 MiB limit.
+
+## Building on AgentFlow
+
+Build your agents, tools, prompts, skills, and knowledge bases in an
+**extension**: a Python package that AgentFlow loads by module path from
+`AGENTFLOW_EXTENSION_MODULES`. Fork this repository only to contribute to the
+framework itself.
+
+[`examples/hello_extension/`](examples/hello_extension/) is a runnable
+extension with one agent, one tool, one prompt block, one skill, and one
+knowledge-base template. [`docs/extending.md`](docs/extending.md) walks through
+it, including [adding an agent](docs/extending.md#adding-an-agent), and
+documents every extension point.
+
+Inspect what an agent has registered:
+
+```bash
+uv run python scripts/inspect_agent.py MainAgent
+# or: GET /api/v1/agents/{agent_id}/manifest
+```
 
 ## Architecture
 
@@ -109,22 +170,15 @@ end-to-end: routing, auth, tenant context, prompt assembly, LLM call,
 streaming, tool dispatch/approval, and the persistence outbox. That
 document names the source files that own each step.
 
-High-level pointers:
-
-- `main.py` — uvicorn shim.
-- `app/asgi.py` — FastAPI app, middleware, router mounting.
-- `app/endpoints/` — HTTP surface (`execution.py` for `/api/v1/agents/{agent_id}/chat`).
-- `framework/` — the engine (agents, tools, prompts, LLM, KB, services).
-- `framework/bootstrap/` — application startup and tenant system-data convergence.
-- `agents/` — concrete agent classes; `agents/__init__.py` registers them.
-- `tools/` — tool implementations grouped by domain.
+- `main.py`: uvicorn shim.
+- `app/asgi.py`: FastAPI app, middleware, router mounting.
+- `app/endpoints/`: HTTP surface (`execution.py` for `/api/v1/agents/{agent_id}/chat`).
+- `framework/`: the engine (agents, tools, prompts, LLM, KB, services).
+- `framework/bootstrap/`: application startup and tenant system-data convergence.
+- `agents/`: built-in agent classes; `agents/__init__.py` registers them.
+- `tools/`: built-in tool implementations grouped by domain.
 
 ## Common commands
-
-The CI path runs through `scripts/run_ci_tests.sh`, which first enforces unconditional skip policy via
-`scripts/check_unconditional_test_skips.py` before running pytest. GitHub Actions verifies `uv.lock`, runs pip-audit,
-bandit, and a gitleaks secret scan, runs ruff check plus `ruff format --check` only on changed Python files, gates
-pyright as a zero-error regression check, and publishes JUnit-based test summaries under `test-reports/`.
 
 ```bash
 # Format & lint
@@ -133,96 +187,29 @@ uv run ruff check . --fix && uv run ruff format .
 # Type check
 uv run pyright
 
-# Tests (pytest is the source of truth; see tests/README.md)
+# Tests (see tests/README.md)
 make test-quick
 make test-unit-parallel
 uv run pytest tests/integration tests/security -m "not real_api and not live" --no-cov
 uv run bash scripts/run_ci_tests.sh
 
 # Migrations (Alembic)
-make db-migrate                    # main database
-uv run python scripts/migrate_tenants.py # tenant-aware deployment runner; needs DATABASE_URL or AURORA_*
-uv run alembic heads               # detect migration conflicts
+make db-migrate                           # the database in DATABASE_URL
+uv run python scripts/migrate_tenants.py  # every configured tenant database
+uv run alembic heads                      # detect migration conflicts
 
-# Dependency management
-uv lock                            # regenerate uv.lock after pyproject changes
-uv lock --check                    # verify lockfile is current (CI runs this)
+# Dependencies
+uv lock            # regenerate uv.lock after pyproject changes (use uv 0.13.4)
+uv lock --check    # verify the lockfile is current (CI runs this)
 ```
-
-CI and Docker pin `uv==0.13.4`; keep your local `uv` on the same version
-to avoid lockfile drift.
-
-## Extending
-
-Every extension point is a decorator or a folder under a known
-top-level directory, discovered at import time. Full reference:
-[`.cursor/rules/02-agents-and-tools.mdc`](.cursor/rules/02-agents-and-tools.mdc).
-Worked examples: [`docs/extending.md`](docs/extending.md).
-
-| Kind | Folder | Canonical file |
-|---|---|---|
-| Tool | `tools/<domain>/*.py` | function with `@tool(...)`; bundled consumers live in `agents/tool_defaults.py` |
-| Agent / sub-agent | `agents/<name>.py` | `@agent` / `@sub_agent`, registered in `agents/__init__.py` |
-| Prompt block (static) | `prompts/static/<name>/` | `PROMPT.md` (YAML frontmatter + body) |
-| Prompt block (dynamic) | `prompts/dynamic/<name>/` | `PROMPT.py` with `@prompt_block` (folder name used by default) |
-| Artifact type | `artifacts/<type>/` | `ARTIFACT.py` with `@artifact` |
-| Skill | `skills/<name>/` | `SKILL.md` or tenant-rendered `SKILL.md.j2` (YAML frontmatter + playbook) |
-| Code-managed KB | `knowledge_bases/<name>/` | `KB.yaml` |
-
-Installation base content lives under any path in `AGENTFLOW_BASE_CONTENT_PATHS`
-(comma-separated). Base content loads before AgentFlow's generic built-ins, so
-it can replace prompt, skill, artifact, and KB-template defaults by using the
-same folder names. Configured `AgentFlowExtension` descriptors own additive
-content roots; they load last, and name collisions are skipped with a WARN log.
-Descriptors may also contribute a packaged, single-head Alembic versions root.
-Core migrates its lineage first, then extension lineages in deterministic order;
-each extension has an isolated PostgreSQL schema and version table, and all
-configured heads participate in readiness.
-
-An extension can opt its installation into shared chat preferences with
-`AgentFlowExtension(..., tenant_chat_settings=True)`. The default is `False`,
-preserving per-user preferences. If any loaded extension
-opts in, `/api/v1/settings` reads and chat execution use `tenant_config.chat_settings`;
-PATCH and reset require tenant-admin authority, and responses have `user_id: null`.
-HQ/account overrides continue to overlay this baseline. Apply migration
-`0251_tenant_chat_settings` before enabling the flag. Shared preferences start
-from application defaults; existing personal settings are neither copied nor deleted.
-Turning the flag off restores the existing per-user settings. The `edit_settings`
-tool's user scope rejects writes in shared mode; tenant admins use the settings API.
-This flag covers the complete chat-preferences document, including personalization,
-appearance, memory, and default chat agent. Agent display names remain independently
-tenant-owned. Downgrading the migration removes the shared document.
-
-Inspect what a given agent has registered:
-
-```bash
-uv run python scripts/inspect_agent.py MainAgent
-# or: GET /api/v1/agents/{agent_id}/manifest
-```
-
-The tenant-admin prompt block library is `/api/v1/prompt-blocks/{prompt_block_id}`
-(CRUD plus `impact`, `revert`, `preview`, `invalidate-cache`). An agent's ordered
-composition is `GET`/`PUT /api/v1/agents/{agent_id}/prompt-blocks`, previewed with
-`POST /api/v1/agents/{agent_id}/prompt-blocks/preview`.
 
 ## Further reading
 
-- [`CONTRIBUTING.md`](CONTRIBUTING.md) — development setup, checks, and pull request expectations.
-- [`docs/releasing.md`](docs/releasing.md) — the installable package and tagged alpha releases.
-- [`CLAUDE.md`](CLAUDE.md) / [`AGENTS.md`](AGENTS.md) — decorator cheat sheet,
-  commands, key files, large-file refactor candidates (same file via symlink).
-- [`docs/architecture.md`](docs/architecture.md) — request lifecycle,
-  module boundaries, multi-tenancy, streaming durability.
-- [`docs/deployment.md`](docs/deployment.md) — local, Docker, and ECS
-  deployment runbooks, env matrix, auth modes, readiness checks.
-- [`docs/troubleshooting.md`](docs/troubleshooting.md) — common startup,
-  migration, auth, and streaming failures.
-- [`docs/extending.md`](docs/extending.md) — folder-per-item worked examples.
-- [`scripts/eval/`](scripts/eval/) — Python eval pipeline (run → judge → upload).
-- Hosted eval dashboard: [`esconsulting-io/agentflow-evals`](https://github.com/esconsulting-io/agentflow-evals) — owns
-  datasets, schedules, and queued batches. This repository retains the Python eval executor under `scripts/eval/`;
-  configured runners claim dashboard jobs rather than scheduling a separate fixed suite in AgentFlow CI.
-- [`.cursor/rules/`](.cursor/rules/) — conventions, API patterns, KB, testing.
-- [`.github/workflows/`](.github/workflows/) — CI (`ci.yml`), image publication
-  (`publish-image.yml`), daily PR digest (`daily-pr-digest.yml`), and Code Reviewer PR review
-  (`code-reviewer.yml`; see [`docs/code-reviewer.md`](docs/code-reviewer.md)).
+- [`docs/README.md`](docs/README.md): index of the documentation.
+- [`CONTRIBUTING.md`](CONTRIBUTING.md): development setup, checks, and pull request expectations.
+- [`docs/deployment.md`](docs/deployment.md): Docker and container deployments, environment matrix, auth modes,
+  readiness.
+- [`docs/troubleshooting.md`](docs/troubleshooting.md): common startup, migration, auth, and streaming failures.
+- [`AGENTS.md`](AGENTS.md): conventions and a decorator cheat sheet for coding agents and contributors
+  (`CLAUDE.md` is the same file).
+- [`SECURITY.md`](SECURITY.md): how to report a vulnerability.

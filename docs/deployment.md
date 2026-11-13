@@ -1,7 +1,7 @@
 # AgentFlow Deployment Guide
 
-This guide is the go-forward path for running AgentFlow locally, in Docker,
-and in ECS. There is no `agentflow db upgrade` CLI in this backend repo; use
+This guide covers running AgentFlow locally, in Docker, and as a
+multi-process container deployment. There is no `agentflow db upgrade` CLI in this backend repo; use
 the Make targets and scripts below.
 
 ## Local Full Stack
@@ -24,7 +24,12 @@ the Make targets and scripts below.
    TENANT=agentflow
    TENANT_NAMES=agentflow
    PREWARM_TENANTS=agentflow
+   ENCRYPTION_KEY=...   # openssl rand -hex 32; needed to save tenant secrets
    ```
+
+   Docker Compose points the API at its Redis service. A host-run server also
+   needs `REDIS_URL=redis://localhost:6379/0`: budget admission is fail-closed,
+   so every LLM request is refused with `503` until Redis is reachable.
 
 4. Start Postgres, Redis, and the hot-reload API:
 
@@ -48,21 +53,15 @@ the Make targets and scripts below.
    open http://localhost:8001/docs
    ```
 
-AgentFlow execution billing identities remain installation-global. For every
-non-local deployment, set `AGENTFLOW_CONTROL_DATABASE_URL` on application services
-and migration tasks, keeping `DATABASE_URL`/`AURORA_*` for tenant databases.
-`scripts/migrate_tenants.py` still applies the control-database lineage before
-tenant migrations. Existing rate-card and catalog snapshot rows are retained as
-historical evidence; startup no longer loads or refreshes them for pricing.
+6. Send a first chat: see [First chat](../README.md#first-chat) in the README.
 
-`/ready` checks the code-owned catalog and independently checks configured control
-DB health. Loss of that DB still produces `503 control database unavailable`
-because installation/provider identity has not yet moved to tenant storage.
-No catalog refresh, snapshot replica poll, or pricing-table lookup is required to
-serve reviewed prices. The catalog refresh and rollback HTTP routes are removed;
-`GET /api/v1/llm/catalog` remains tenant-admin readable. Price changes require a
-reviewed code release. Retained snapshot migration utilities are historical
-maintenance surfaces, not runtime pricing controls.
+Each tenant database owns its own accounting; there is no shared installation
+database. `/ready` returns `200` once the application has bootstrapped, the
+tenant database is reachable and fully migrated, and every pre-warmed tenant is
+ready. Otherwise it returns `503` with a `reason`. Prices come from the reviewed
+code-owned catalog: no catalog refresh, snapshot poll, or pricing-table lookup is
+needed to serve them, and a price change is a code release.
+`GET /api/v1/llm/catalog` is readable by tenant admins.
 
 ### Code-owned standard pricing
 
@@ -72,7 +71,7 @@ Custom/scope-bound price selection, the rate-card importer, runtime refresh/roll
 and pricing-store readiness are removed. No pricing database or LiteLLM rate fallback
 is consulted. Existing `scope_bound` and `unconfigured` markers do not select a price
 and do not require a tenant re-save. Stored billing identities and historical rate cards
-are retained; registration still checks installation, provider, and ownership identity.
+are retained as history.
 
 The LLM configuration API accepts only the optional constant `standard_list`; it no longer
 allows selecting custom prices. All configuration responses report `standard_list`.
@@ -85,9 +84,6 @@ OpenAI embedding models and xAI TTS. Titan embedding and rerank models have no r
 operation price and are unavailable. Add exact prices, units, provenance and tests through
 review before enabling them; do not copy a live LiteLLM price map into runtime state.
 
-The control database is still required for accounting
-identity, independent of pricing. Do not remove its secret or health gate in this release.
-
 ## Health/Docs-Only Mode
 
 Use this only to inspect imports, `/health`, or OpenAPI without a database.
@@ -98,7 +94,8 @@ uv sync --locked
 AGENTFLOW_ALLOW_NO_DATABASE=true uv run python -m uvicorn main:app --reload --port 8000 --log-config config/uvicorn_logging.json
 ```
 
-Do not run migrations or deployment jobs in this mode. Migration commands fail
+`/health` returns `200` and `/ready` returns `503` with reason `database not configured`, so a load balancer never
+routes traffic to such a replica. Do not run migrations or deployment jobs in this mode. Migration commands fail
 when `DATABASE_URL` is missing unless `AGENTFLOW_ALLOW_NO_DATABASE=true` is set.
 
 ## Docker vs Host Database URLs
@@ -125,20 +122,18 @@ DATABASE_URL=postgresql://postgres:postgres@localhost:5432/agentflow uv run pyth
 
 ## Production Deployments
 
-Application deploys are split across two repositories:
+AgentFlow ships as one Docker image (`Dockerfile`). Your deployment tooling
+owns the infrastructure; this repository does not. A rollout has these steps:
 
-1. This repo builds and publishes the AgentFlow Docker image with
-   `.github/workflows/publish-image.yml`.
-2. `esconsulting-io/agentflow-infra` owns the Terraform/ECS rollout with
-   `.github/workflows/terraform-deploy.yml`.
-3. The infra workflow defaults to `strict-maintenance`: it stops both
-   application services, runs the tenant-aware ECS migration task, and only
-   then promotes the new API and worker task definitions. That task must receive
-   the same `AGENTFLOW_CONTROL_DATABASE_URL` secret as the services; its
-   `scripts/migrate_tenants.py` command migrates the global catalog before all
-   tenant lineages. Select `compatible`
-   only when every migration in the image is safe against the running revision;
-   destructive migrations require `strict-maintenance`.
+1. Build the image from this repository (or publish it with
+   `.github/workflows/publish-image.yml` in a repository configured for it).
+2. Run the tenant-aware migration task from the same image:
+   `python scripts/migrate_tenants.py`. Use a strict-maintenance rollout (stop
+   the API and worker services, migrate, then start the new image) unless every
+   migration in the image is safe against the running revision; destructive
+   migrations always require it.
+3. Start the API and worker services with explicit `WORKER_MODE` values (see
+   [Process roles](#process-roles)).
 4. Smoke-test `/health`, `/ready`, and a versioned API route after rollout.
 
 ### Exact execution-spend cutover checks
@@ -252,13 +247,9 @@ their admission hold and are never converted into estimated spend or deleted by
 the stale-attempt worker. Alert on them and retain the evidence; provider-cost
 reconciliation is outside this phase.
 
-On push to `main`, `publish-image.yml` publishes the dev image and triggers the
-dev `agentflow-infra` deploy with the exact image tag it just pushed. Manual
-production runs of `publish-image.yml` publish the prod image and then trigger
-the prod `agentflow-infra` deploy with that same image tag.
-
-The app repo's `dev` and `prod` GitHub environments must provide
-`WORKFLOW_DISPATCH_TOKEN` so the image workflow can dispatch the infra workflow.
+`publish-image.yml` can hand the exact image tag it pushed to a separate
+deployment workflow. It dispatches that workflow with `WORKFLOW_DISPATCH_TOKEN`
+from the selected GitHub environment.
 
 ### Process roles
 
@@ -307,28 +298,21 @@ than temporarily restoring the ambiguous default.
 
 ### Tenant Provisioning
 
-Create net-new tenants through the manual `.github/workflows/provision-tenant.yml`
-workflow in this repository. Select `dev` or `prod`, enter the lowercase tenant
-slug, and repeat it in `confirm_tenant`. The selected GitHub environment provides
-the production approval boundary and `WORKFLOW_DISPATCH_TOKEN`.
-
-The app workflow dispatches the matching `agentflow-infra` workflow and waits for
-it to finish. Infra verifies the AWS account, reuses the active AgentFlow service
-network, and runs the Terraform-managed migration task with:
+Provision a new tenant by running this command in a migration task built from
+the active application image:
 
 ```text
 python -m framework.database.tenant_provisioning <tenant>
 ```
 
 That command creates and hardens the tenant S3 bucket, creates the PostgreSQL
-database, runs Alembic migrations, and bootstraps system data. The executor
-refuses to run when the migration-task image differs from the active API image,
-and it does not update or restart ECS services. Tenant bootstrap therefore does
-not require an Auth0 Management API client or an AgentFlow machine token; Auth0
-organization setup and membership remain separate identity-plane operations.
+database, runs Alembic migrations, and bootstraps system data. It does not
+restart application services. Tenant bootstrap does not require an Auth0
+Management API client or an AgentFlow machine token; Auth0 organization setup
+and membership remain separate identity-plane operations.
 
-`.github/workflows/publish-image.yml` publishes the application image; the
-`agentflow-infra` repository remains the only deployment authority for ECS.
+`.github/workflows/provision-tenant.yml` runs the same command through a
+separate deployment workflow, for installations configured for it.
 
 ### Revision 0169 claim-fencing deployment
 
@@ -533,8 +517,9 @@ so attempted changes fail with a clear message.
 | `AURORA_ENDPOINT`, `AURORA_USERNAME`, `AURORA_PASSWORD` | Production | API, migrations | Preferred tenant database connection settings. |
 | `DATABASE_URL` | Local/fallback | API, migrations | Fallback DSN when `AURORA_*` is not set. |
 | `AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED` | Optional, defaults to `true` | API, workers | Set to `false` only after release and provisioning own catalog convergence for every tenant. Startup and lazy agent/tool loads then read persisted catalog data. Use the existing provisioning or explicit catalog sync path before accepting traffic. Keep older catalog-writing tasks out of service during the ownership cutover. |
-| `AGENTFLOW_CONTROL_DATABASE_URL` | Every non-local deployment | API, workers, control migration | Dedicated installation-control PostgreSQL DSN for installation/provider billing identities and retained historical catalog data. Still required outside local development; runtime prices come from code. Do not point it at a tenant database. |
-| `AGENTFLOW_INSTALLATION_ID` | With control database | API, workers, control migration | Stable canonical non-nil UUID identifying this AgentFlow installation and owning its provider billing scopes, credential versions, rate cards, and execution charges. |
+| `AGENTFLOW_RETIRED_DATABASE_NAMES` | Optional, defaults to `agentflow_control` | API, workers, migrations | Database names excluded from tenant discovery. A legacy `AGENTFLOW_CONTROL_DATABASE_URL`, when set, adds its database name to this list and is otherwise unused. |
+| `REDIS_URL` | Yes | API, workers | Shared Redis for budget admission, rate limits, and cancellation. LLM requests are refused with `503` while it is unset or unreachable. |
+| `ENCRYPTION_KEY` | Yes | API, workers | 64 hex characters (`openssl rand -hex 32`). Encrypts tenant secrets: provider keys saved through the API, external API keys, MCP OAuth tokens, Slack credentials, and toolkit secrets. |
 | `DB_HEALTHCHECK_DATABASE` | Optional | API | Database used by `/ready` before a tenant is bound. Defaults to `postgres`; it does not exclude that database from tenant discovery. |
 | `DB_POOL_SIZE`, `DB_MAX_OVERFLOW` | Optional | API, workers | Per-tenant SQLAlchemy pool budget per process. Worst-case slots are roughly `replicas * warm tenants * DB_POOL_SIZE` held while idle, plus `replicas * bursting tenants * DB_MAX_OVERFLOW` borrowed during bursts (overflow connections close on return), plus one readiness slot per process. Defaults: `5` and `10`. Size against ~80% of the server's `max_connections`; past that, add pgbouncer rather than lowering tenant capacity. Pool env vars are strict: malformed values fail startup instead of silently falling back. |
 | `USAGE_METRICS_DEADLINE_SECONDS` | Optional | API | Opt-in deadline for `GET /api/v1/admin/usage/metrics`, including principal-name enrichment. The report runs 28 aggregate queries on at most 4 sessions: 2 queries per session (14 pool checkouts), or 1 query per session (28 checkouts) when `DB_TENANT_REGISTRY_ENABLED=true`. A nonempty user rollup adds at most one batched profile query and checkout. Unset, empty, or `0` (default) means no deadline: a slow or overlapping report returns `200`. A positive number of seconds covers all reporting-gate waits, pool waits, aggregate queries, and profile enrichment in one budget; a report still unfinished then is cancelled and returns `504` with `Retry-After: 30`. Negative or non-numeric values fail startup. The same deadline applies to `GET /api/v1/admin/usage/latency-stages`. |

@@ -1,4 +1,4 @@
-"""Canonical KB icon keys shared with the companion UI SIcon wire contract."""
+"""Icon keys accepted for knowledge bases: a subset of ``framework.ui_icon_contract.UI_ICON_KEYS``."""
 
 KB_UI_ICON_KEYS = frozenset(
     {
@@ -90,9 +90,9 @@ KB_UI_ICON_KEYS = frozenset(
 
 
 def validate_kb_icon(value: str | None) -> str | None:
-    """Validate an exact, non-legacy SIcon key without normalizing it."""
+    """Validate an exact, non-legacy UI icon key without normalizing it."""
     if value is None:
         return None
     if not isinstance(value, str) or value not in KB_UI_ICON_KEYS:
-        raise ValueError(f"icon must be an exact supported SIcon key; got {value!r}")
+        raise ValueError(f"icon must be an exact supported UI icon key; got {value!r}")
     return value

@@ -86,9 +86,16 @@ def main() -> int:
     parser.add_argument("--json", action="store_true", help="Emit JSON instead of a human-readable table")
     args = parser.parse_args()
 
-    # Trigger content + tool discovery so local inspection matches startup.
+    # Compose configured extensions, then trigger content + tool discovery so local inspection matches startup.
+    from framework.extensions import load_configured_extensions
+
+    load_configured_extensions()
+
     import framework.prompts  # noqa: F401
+    from framework.prompts.blocks import discover_extension_prompts
     import framework.skills  # noqa: F401
+
+    discover_extension_prompts()
     from framework.toolkits.discovery import import_toolkit_modules
     from framework.tools.discovery import import_tool_modules
 

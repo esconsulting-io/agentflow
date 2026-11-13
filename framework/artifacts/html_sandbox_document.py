@@ -4,9 +4,9 @@ An exported ``.html`` file is opened top-level by whoever receives it, so it
 carries the same isolation the chat renderer applies: a Content-Security-Policy
 emitted before any artifact byte, and the artifact itself inside a sandboxed
 ``srcdoc`` child frame that the wrapper's ``frame-src about:`` keeps from
-navigating to a remote URL. The document is byte-for-byte what the snc-spa
-``buildSandboxedHtml`` produces for the same policy, so a file saved by the
-server and a file downloaded from chat behave identically.
+navigating to a remote URL. A chat client that renders HTML artifacts builds
+the same document for the same policy, so a file saved by the server and a file
+downloaded from chat behave identically.
 """
 
 from __future__ import annotations

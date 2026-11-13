@@ -761,6 +761,12 @@ class _App:
         return self._tenant_readiness
 
 
+@pytest.fixture
+def database_url_configured(monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", "postgresql://agentflow:agentflow@127.0.0.1:1/readiness_probe")
+
+
+@pytest.mark.usefixtures("database_url_configured")
 class TestReadinessGatedOnAppInit:
     @pytest.mark.asyncio
     async def test_not_ready_until_application_initialized(self, monkeypatch):
@@ -867,6 +873,24 @@ class TestReadinessGatedOnAppInit:
         with pytest.raises(RuntimeError, match="DATABASE_URL"):
             await readiness_check()
 
+
+@pytest.mark.asyncio
+async def test_health_docs_only_mode_without_database_is_not_ready(monkeypatch):
+    """A replica started with AGENTFLOW_ALLOW_NO_DATABASE and no database
+    configuration answers /ready with 503, never a 500."""
+    from fastapi.testclient import TestClient
+
+    from app.asgi import app
+
+    for name in ("DATABASE_URL", "AURORA_ENDPOINT", "AURORA_USERNAME", "AURORA_PASSWORD"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(app.state, "application", _App(initialized=True), raising=False)
+
+    response = TestClient(app).get("/ready")
+
+    assert response.status_code == 503
+    assert response.json() == {"ready": False, "reason": "database not configured"}
+
     @pytest.mark.asyncio
     async def test_initialized_but_startup_tenant_unready_is_not_ready(self, monkeypatch):
         from app.asgi import app, readiness_check
@@ -927,6 +951,7 @@ class TestReadinessGatedOnAppInit:
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("database_url_configured")
 @pytest.mark.parametrize("retired_url", ["", "postgresql://127.0.0.1:1/agentflow_control"])
 async def test_ready_uses_tenant_and_code_catalog_health_without_control_database(monkeypatch, retired_url):
     from app.asgi import app, readiness_check

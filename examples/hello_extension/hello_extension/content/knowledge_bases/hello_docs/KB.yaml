@@ -1,0 +1,24 @@
+schema_version: 1
+kind: knowledge_base_template
+template_only: true
+name: Hello Extension Docs
+description: The tenant's public website, offered as a template a tenant admin can create.
+agents: [HelloAgent]
+source:
+  type: website
+  url_from: tenant.website_url
+  crawl:
+    max_depth: 2
+    max_pages: 10
+    delay_seconds: 1.0
+    include_patterns: []
+    exclude_patterns: []
+defaults:
+  tags: [documentation, website]
+  group: Knowledge Bases
+  icon: web-crawl
+  icon_color: blue
+  chunking:
+    strategy: html
+    chunk_size: 1200
+    overlap_percentage: 0.125

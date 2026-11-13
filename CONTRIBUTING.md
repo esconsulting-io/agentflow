@@ -1,19 +1,25 @@
 # Contributing to AgentFlow
 
 Thank you for helping improve AgentFlow. This guide covers local setup, the checks a change must pass, and what a
-pull request needs.
+pull request needs. Everyone taking part follows the [code of conduct](CODE_OF_CONDUCT.md). Report security issues
+privately as described in [SECURITY.md](SECURITY.md), not in a public issue.
+
+This repository is AgentFlow Core. To build your own agents, tools, and content, write an extension instead of
+changing Core: see [`docs/extending.md`](docs/extending.md) and the runnable
+[`examples/hello_extension/`](examples/hello_extension/).
 
 ## Development setup
 
-Requirements: Python 3.11 or 3.12, [`uv`](https://docs.astral.sh/uv/) 0.13.4 (CI and Docker pin this version),
-Docker for PostgreSQL (with pgvector) and Redis, and an API key for at least one LLM provider.
+Requirements: Python 3.11 or 3.12, [`uv`](https://docs.astral.sh/uv/) 0.13.x (CI and Docker pin 0.13.4; use that
+version when you regenerate `uv.lock`), Docker for PostgreSQL (with pgvector) and Redis, and an API key for at least
+one LLM provider.
 
 ```bash
 uv sync --locked
 cp .env.sample .env
 ```
 
-Edit `.env` for local development:
+Uncomment the minimal block at the top of `.env`:
 
 ```bash
 OPENAI_API_KEY=sk-...                 # docker/docker-start.sh requires this key
@@ -24,6 +30,7 @@ DEV_USER_ID=local-dev
 TENANT=agentflow
 TENANT_NAMES=agentflow
 PREWARM_TENANTS=agentflow
+ENCRYPTION_KEY=...                    # openssl rand -hex 32; needed to save tenant secrets
 ```
 
 Then start the stack and apply migrations:
@@ -34,9 +41,10 @@ make db-migrate-docker     # Alembic migrations plus the system catalog sync
 make health
 ```
 
-To run the API on the host instead, point `DATABASE_URL` and `REDIS_URL` at reachable services, run
-`make db-migrate`, then start Uvicorn as shown in the [README](README.md). `.env.sample` documents every setting;
-everything other than the database, Redis, the dev auth bypass, and one provider key is optional.
+[First chat](README.md#first-chat) in the README sends a request to the running stack. To run the API on the host
+instead, point `DATABASE_URL` and `REDIS_URL` at reachable services, run `make db-migrate`, then start Uvicorn as
+shown in the README. `.env.sample` documents every setting; everything other than the database, Redis, the dev auth
+bypass, and one provider key is optional.
 
 ## Project conventions
 
@@ -79,4 +87,6 @@ Add Alembic revisions under `migrations/versions/` with a reversible `downgrade`
 
 - Keep each pull request to one change, with a description of what changed, why, and which tests ran.
 - Update the documentation that describes the behavior you changed.
-- A reviewer must approve before merge.
+- Fill in the [pull request template](.github/PULL_REQUEST_TEMPLATE.md).
+- A reviewer must approve before merge. The automated AI code review runs only on branches in this repository, so
+  pull requests from forks do not get it.

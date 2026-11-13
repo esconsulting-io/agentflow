@@ -68,7 +68,7 @@ def _env_flag(name: str) -> bool | None:
     raise RuntimeError(f"{name} must be one of: {', '.join(sorted(_TRUE_VALUES | _FALSE_VALUES))}")
 
 
-def _database_configured() -> bool:
+def database_configured() -> bool:
     if os.getenv("DATABASE_URL"):
         return True
     # Use truthiness for all three Aurora pieces so an explicit empty
@@ -290,7 +290,7 @@ class Application:
 
     @staticmethod
     def _enforce_database_startup_policy() -> None:
-        if _database_configured():
+        if database_configured():
             return
         if _allow_start_without_database():
             logger.warning(

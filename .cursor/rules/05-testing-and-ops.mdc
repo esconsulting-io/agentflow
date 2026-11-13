@@ -292,7 +292,7 @@ scripts/migrate_all_databases.sh
 ```
 
 ### Before Creating Migrations
-1. `git pull origin dev`
+1. Update your branch from the default branch
 2. `alembic heads` — must show single head
 3. If multiple heads, merge before creating new migration
 4. Always review auto-generated migrations
@@ -301,7 +301,7 @@ scripts/migrate_all_databases.sh
 ### Migration Backward Compatibility
 Every revision declares module-level `backward_compatible = True | False` (enforced by
 `tests/unit/framework/test_alembic_revision_graph.py`). `True` means the previous release's code still works on the
-upgraded schema, so dev-next migrates while that release serves and rolls the new one in without downtime; any pending
+upgraded schema, so a deployment migrates while that release serves and rolls the new one in without downtime; any pending
 `False` revision keeps the maintenance hold. Ship renames, drops, type changes, and new constraints as expand/contract:
 add + dual-write in one release, remove in a later one. Full rules: `migrations/README.md`.
 
@@ -394,44 +394,6 @@ Configured in `.pre-commit-config.yaml` (14+ hooks):
 ## CI Test Selection Guard
 `scripts/run_ci_tests.sh` runs `scripts/check_unconditional_test_skips.py` before pytest so new unconditional skip markers must be allowlisted in `tests/policies/unconditional_skip_allowlist.txt`.
 
-## Daily PR Digest Workflow
-`.github/workflows/daily-pr-digest.yml` is a scheduled / manual digest run that delegates to the
-shared reusable workflow `esconsulting-io/actions/.github/workflows/daily-pr-digest.yml@main`.
-It runs on cron (`0 13 * * *`) and via `workflow_dispatch` (`digest_date`, `dry_run` inputs), pins
-`digest_timezone: UTC`, and defaults to the previous completed UTC day so merges after the scheduled run are included
-the next day. The shared action enriches merged-PR metadata, requests a categorized model summary, validates the model
-result, and falls back to a deterministic summary when the provider or response fails. Reruns and dated backfills update
-the existing bot-owned Slack message instead of posting a duplicate; provider fallback is delivered and then fails the
-run so degraded output stays visible.
-
-The caller inherits repository and organization Actions secrets into the reusable workflow. The organization must grant
-this repository access to `SYNCLINATOR_PROVIDER_API_KEY`, optional `SYNCLINATOR_CF_AIG_TOKEN`, and `SLACK_BOT_TOKEN`;
-environment secrets are not available unless the reusable-workflow job is explicitly bound to that environment. The
-provider key is required for every run. The Slack token is required only for non-dry runs; `dry_run: true` prints the
-rendered digest without posting. Non-dry runs fail closed when Slack configuration, history lookup, update, or posting
-fails. Because logic is owned by the shared action, edits should target inputs, secrets, or caller policy rather than
-reintroducing repo-local digest scripts.
-
-## Code Reviewer PR Review Workflow
-`.github/workflows/code-reviewer.yml` is a PR review workflow that runs on non-draft `pull_request` events
-(`opened`, `reopened`, `synchronize`, `ready_for_review`). The repo workflow invokes the org-owned action
-`esconsulting-io/code-reviewer@main` so PRs use the latest reviewer, checks out with
-`persist-credentials: false`, passes explicit base/head SHAs to the action, posts one sticky top-level summary comment,
-does not post inline comments, and uploads `.review` output as the `code-reviewer-dry-run` artifact. Configure
-`OPENROUTER_API_KEY` as a repository or organization Actions secret. Code Reviewer behavior lives in the fork action;
-keep repo-local changes limited to trigger policy, permissions, and documented inputs rather than reintroducing
-repo-local review scripts.
-
-## PR Babysitting Review Gate
-When babysitting an AgentFlow PR, do not claim that comments are clean from `reviewDecision` alone or from an
-empty inline-thread list. Inspect every current GitHub review surface after each push: `gh pr view` for
-`statusCheckRollup`, `latestReviews`, and top-level `comments`, plus GraphQL `reviewThreads(first:100)` for inline
-thread resolution/outdated state. Treat Bugbot, Copilot, Code Reviewer, Synclinator, `github-actions`, and human
-reviewer comments as active feedback until each actionable item is fixed or explicitly replied to. Sticky bot summary
-comments count as reviewer comments even when inline comments are disabled. A PR is babysat only when required checks
-are green, unresolved review threads are zero, and current top-level reviewer/bot comments contain no unaddressed
-actionable findings.
-
 ## Debugging
 ```python
 # Logging
@@ -484,7 +446,7 @@ Reference responses describe expected behavior (not specific data). Tool calls a
 
 Run `python -m scripts.eval.tool_map` to see current tool-agent assignments.
 
-## Eval Dashboard (REQUIRED)
+## Eval Dashboard (optional)
 
 ### Knowledge-base scoring
 
@@ -497,12 +459,8 @@ have exactly one annotation; the provider schema and local audit both reject mis
 Keep routing, answer grounding, provider availability and retrieval relevance separate. Curated counterfactuals
 calibrate the scorer; they are not new agent executions, held-out results or repeated-baseline certification.
 
-The evals dashboard lives in a separate repo:
-[`esconsulting-io/agentflow-evals`](https://github.com/esconsulting-io/agentflow-evals)
-(Cloudflare Worker + React + D1). Deploy from that repo's `.github/workflows/deploy.yml`.
-
-All eval runs MUST be uploaded to the evals dashboard configured by
-`EVALS_DASHBOARD_URL`. This happens
+The evals dashboard is an optional separate service. When `EVALS_DASHBOARD_URL` is configured, eval runs are
+uploaded to it. This happens
 automatically when using `scripts/eval/experiment.py` or `scripts/meta_loop.py`.
 
 If running eval components manually, upload after scoring:

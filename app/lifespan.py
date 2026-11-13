@@ -424,9 +424,9 @@ async def _discover_worker_tenant_names() -> frozenset[str]:
     """Resolve worker tenants off the event loop using the shared precedence."""
     global _worker_tenant_discovery_task
 
-    from framework.bootstrap.startup import _database_configured
+    from framework.bootstrap.startup import database_configured
 
-    if not _explicit_worker_tenant_configured() and not _database_configured():
+    if not _explicit_worker_tenant_configured() and not database_configured():
         return frozenset()
 
     from framework.tenant_discovery import resolve_business_tenants

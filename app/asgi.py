@@ -918,7 +918,8 @@ async def readiness_check():
        ALB from routing the first chat request to a replica whose
        lifespan has only just started, so users don't pay the full
        agent-graph bootstrap on the request hot path.
-    2. The tenant database is reachable and fully migrated.
+    2. A database is configured, and the tenant database is reachable and
+       fully migrated.
     3. When a global model-catalog database is configured, the accounting
        authority is reachable and the catalog service has a validated active
        snapshot. A local LKG cannot make paid execution ready by itself.
@@ -933,6 +934,13 @@ async def readiness_check():
     # masked into a "not ready" response.
     if application is None or not application.is_initialized():
         return _unready({"ready": False, "reason": "application not initialized"})
+
+    from framework.bootstrap.startup import database_configured
+
+    # Health/docs-only mode (``AGENTFLOW_ALLOW_NO_DATABASE``) starts without a
+    # database: the replica is alive but cannot serve chat traffic.
+    if not database_configured():
+        return _unready({"ready": False, "reason": "database not configured"})
 
     from framework.database.connection import (
         DATABASE_CONNECTIVITY_ERRORS,

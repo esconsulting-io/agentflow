@@ -105,7 +105,7 @@ async def test_worker_tenant_discovery_is_cached_for_all_polling_loops(monkeypat
         to_thread_calls += 1
         return function()
 
-    monkeypatch.setattr("framework.bootstrap.startup._database_configured", lambda: True)
+    monkeypatch.setattr("framework.bootstrap.startup.database_configured", lambda: True)
     monkeypatch.setattr("framework.tenant_discovery.resolve_business_tenants", resolve_tenants)
     monkeypatch.setattr(lifespan_module.asyncio, "to_thread", to_thread)
     monkeypatch.setattr(
@@ -141,7 +141,7 @@ async def test_worker_tenant_discovery_times_out(monkeypatch):
         await release_discovery.wait()
         return function()
 
-    monkeypatch.setattr("framework.bootstrap.startup._database_configured", lambda: True)
+    monkeypatch.setattr("framework.bootstrap.startup.database_configured", lambda: True)
     monkeypatch.setattr("framework.tenant_discovery.resolve_business_tenants", lambda: ["tenant-a"])
     monkeypatch.setattr(lifespan_module.asyncio, "to_thread", delayed_discovery)
     monkeypatch.setattr(lifespan_module, "_WORKER_TENANT_DISCOVERY_TIMEOUT_SECONDS", 0.001)

@@ -123,7 +123,8 @@ ENVIRONMENT=development
 DEV_AUTH_BYPASS=true
 DEV_TENANT_NAME=agentflow
 DEV_USER_ID=local-dev
-SECRET_KEY=$(openssl rand -hex 32)
+# Master key for tenant secrets saved through the API (64 hex characters)
+ENCRYPTION_KEY=$(openssl rand -hex 32)
 
 # Performance Settings
 WORKERS=1

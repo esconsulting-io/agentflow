@@ -15,12 +15,12 @@ _MIGRATION_CANONICAL_ICON_KEYS = tuple(sorted({*_ICON_MIGRATION._ICON_RENAMES.va
 
 @pytest.mark.parametrize("icon", ["book-open", "book_open", "document-text", "unknown", " book "])
 def test_create_icon_validation_rejects_legacy_and_unknown_keys(icon: str) -> None:
-    with pytest.raises(HTTPException, match="exact supported SIcon key"):
+    with pytest.raises(HTTPException, match="exact supported UI icon key"):
         validate_kb_icon_request(icon)
 
 
 def test_update_icon_validation_rejects_legacy_key() -> None:
-    with pytest.raises(ValidationError, match="exact supported SIcon key"):
+    with pytest.raises(ValidationError, match="exact supported UI icon key"):
         UpdateKnowledgeBaseRequest(icon="book-open")
 
 

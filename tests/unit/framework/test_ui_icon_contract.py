@@ -10,115 +10,15 @@ import pytest
 
 from framework.artifacts.timeline_icons import TIMELINE_ICON_KEYS
 from framework.knowledge.icon_contract import KB_UI_ICON_KEYS
+from framework.ui_icon_contract import UI_ICON_KEYS
 from tests.utils.source_index import repository_python_trees
 
 pytestmark = pytest.mark.unit
 
-BUILTIN_UI_ICON_KEYS = frozenset(
-    {
-        "agentic-playbook",
-        "artificial-intelligence",
-        "article",
-        "aws_s3",
-        "bar_chart",
-        "beaker",
-        "bell_alert",
-        "bolt",
-        "book",
-        "building_office",
-        "business_center",
-        "calculator",
-        "calendar",
-        "calendar_days",
-        "calendar_month",
-        "calendar_today",
-        "chat",
-        "chat_bubble_left_right",
-        "chats",
-        "check_circle",
-        "checklist",
-        "circle_stack",
-        "clipboard_document_check",
-        "clock",
-        "cloud",
-        "code_bracket",
-        "command_line",
-        "cpu_chip",
-        "currency_dollar",
-        "dashboard",
-        "database",
-        "description",
-        "document_magnifying_glass",
-        "document_text",
-        "email",
-        "error",
-        "event_available",
-        "eye",
-        "film",
-        "flag",
-        "folder",
-        "globe_alt",
-        "gmail",
-        "google_calendar",
-        "google_drive",
-        "group",
-        "image",
-        "insights",
-        "keyword-tag",
-        "kpi",
-        "linear",
-        "link",
-        "list_bullet",
-        "lock",
-        "magnifying_glass",
-        "map",
-        "map_pin",
-        "mark_email_unread",
-        "newspaper",
-        "paid",
-        "pause",
-        "pencil_square",
-        "perplexity",
-        "person",
-        "phone",
-        "pie_chart",
-        "play",
-        "plug-2",
-        "plus",
-        "plus_circle",
-        "presentation_chart_bar",
-        "progress-circle-3-of-4",
-        "python_brand",
-        "queue_list",
-        "save",
-        "search",
-        "sec_seal",
-        "show_chart",
-        "slack",
-        "slack-agent",
-        "snowflake_brand",
-        "sparkles",
-        "table",
-        "table_cells",
-        "timeline",
-        "trash",
-        "ui-card",
-        "user",
-        "user_circle",
-        "user_plus",
-        "view_column",
-        "waveform-lines",
-        "warning",
-        "web-crawl",
-        "wrench_screwdriver",
-        "x_circle",
-        "youtube",
-    }
-)
 
 _ROOT = Path(__file__).resolve().parents[3]
-_PYTHON_ICON_ROOTS = ("agents", "app", "artifacts", "content_packs", "framework", "tools")
-_YAML_ICON_ROOTS = ("content_packs", "knowledge_bases")
+_PYTHON_ICON_ROOTS = ("agents", "app", "artifacts", "content_packs", "examples", "framework", "tools")
+_YAML_ICON_ROOTS = ("content_packs", "examples", "knowledge_bases")
 _YAML_ICON_PATTERN = re.compile(r"^\s*icon:\s*[\"']?([^\"'\s#]+)")
 
 
@@ -205,21 +105,21 @@ def _bundled_icon_literals() -> dict[str, list[str]]:
 
 def test_bundled_icon_literals_are_approved_wire_contract_keys() -> None:
     locations = _bundled_icon_literals()
-    unsupported = {icon: paths for icon, paths in sorted(locations.items()) if icon not in BUILTIN_UI_ICON_KEYS}
+    unsupported = {icon: paths for icon, paths in sorted(locations.items()) if icon not in UI_ICON_KEYS}
 
     assert unsupported == {}, (
-        "Bundled icon metadata must use exact snc-spa SIcon.iconMap keys. "
+        "Bundled icon metadata must use exact framework.ui_icon_contract.UI_ICON_KEYS keys. "
         "Fix the producer; do not add normalization or compatibility aliases."
     )
 
 
-def test_kb_write_icon_keys_are_exact_sicon_contract_keys() -> None:
-    assert KB_UI_ICON_KEYS <= BUILTIN_UI_ICON_KEYS
+def test_kb_write_icon_keys_are_exact_ui_icon_contract_keys() -> None:
+    assert KB_UI_ICON_KEYS <= UI_ICON_KEYS
     assert {"book-open", "book_open", "document-text"}.isdisjoint(KB_UI_ICON_KEYS)
 
 
-def test_timeline_icon_keys_are_exact_sicon_contract_keys() -> None:
-    assert TIMELINE_ICON_KEYS <= BUILTIN_UI_ICON_KEYS
+def test_timeline_icon_keys_are_exact_ui_icon_contract_keys() -> None:
+    assert TIMELINE_ICON_KEYS <= UI_ICON_KEYS
 
 
 @pytest.mark.parametrize(

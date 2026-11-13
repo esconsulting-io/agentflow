@@ -252,11 +252,11 @@ cover `crm` (`crm.py`), `slack` (`slack.py`), `emails` / `email_thread` (`emails
 XML-like attributes. The mention prompt blocks (`prompts/static/85-mentions/PROMPT.md`,
 `prompts/static/99-ui_core/PROMPT.md`) accept the corresponding mention `type` values
 `account`, `contact`, `opportunity`, `meeting`, `email`, `email_thread`, and `channel`.
-All bundled UI `icon` values are exact wire-contract keys consumed by `snc-spa`'s `SIcon`. The approved
-producer vocabulary and source audit live in `tests/unit/framework/test_ui_icon_contract.py`. Never normalize
-icon names or add compatibility aliases; fix the producer to emit the canonical key. For a genuinely new
-bundled icon, first register the renderer key in the SPA, then update both repositories' contract tests. Use
-`keyword-tag` as the generic/default mention icon.
+All bundled UI `icon` values are exact keys from `framework/ui_icon_contract.py` (`UI_ICON_KEYS`); clients map each
+key to a glyph. `tests/unit/framework/test_ui_icon_contract.py` audits every bundled producer against that set. Never
+normalize icon names or add compatibility aliases; fix the producer to emit the canonical key. A genuinely new icon is
+a contract change: add it to `UI_ICON_KEYS` and to every client's glyph map. Use `keyword-tag` as the generic/default
+mention icon.
 
 ## KB.yaml / system_kb(...) — Knowledge Base Declaration
 

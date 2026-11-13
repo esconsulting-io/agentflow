@@ -1,39 +1,14 @@
 {
-    "permissions": {
-      "allow": [
-        "Bash(cat)",
-        "Bash(cd)",
-        "Bash(cp)",
-        "Bash(find)",
-        "Bash(git )",
-        "Bash(gh )",
-        "Bash(grep)",
-        "Bash(ast-grep)",
-        "Bash(ls:*)",
-        "Bash(mkdir)",
-        "Bash(mv)",
-        "Bash(rm)",
-        "Bash(sed)",
-        "Bash(python3)",
-        "Bash(pip install)",
-        "Bash(awk)",
-        "Bash(tree)",
-        "Bash(ruff)",
-        "Bash(black)",
-        "WebFetch(domain:docs.anthropic.com)",
-        "WebFetch(domain:github.com)",
-        "WebFetch(domain:docs.pytest.org)",
-        "Edit",
-        "Write",
-        "Bash",
-        "Search",
-        "Read",
-        "List",
-        "Search",
-        "Read",
-        "WebSearch"
-      ],
-      "deny": [],
-      "ask": []
-    }
+  "permissions": {
+    "allow": [
+      "Read",
+      "Bash(git status:*)",
+      "Bash(git diff:*)",
+      "Bash(git log:*)",
+      "Bash(git show:*)",
+      "Bash(ls:*)"
+    ],
+    "deny": [],
+    "ask": []
+  }
 }

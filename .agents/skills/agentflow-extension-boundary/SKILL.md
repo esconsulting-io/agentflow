@@ -33,7 +33,7 @@ Do not reuse a historical inventory as current truth.
 Classify each affected surface as exactly one of:
 
 - **Core primitive:** generic execution, discovery, validation, tenancy, auth boundaries, streaming, persistence, extension contracts, migration orchestration, or readiness machinery.
-- **Core-supported integration:** provider-specific behavior that Core supports, documents, tests, and upgrades for every deployment.
+- **Core-supported integration:** provider-specific behavior that Core maintainers support, document, test, and upgrade for every installation.
 - **Customer extension:** customer-specific policy, vocabulary, adapters, agents, tools, prompts, artifacts, skills, mentions, routes, credentials, jobs, model policy, or UI contracts.
 - **Delivery/infrastructure:** source locks, image composition, registries, workflows, environment wiring, deployment promotion, or optional pristine mirrors.
 - **Historical compatibility state:** immutable core migrations, persisted identifiers, or data that must remain readable.
