@@ -115,6 +115,7 @@ from framework.guardrails.execution import (
     resolve_guardrail_execution_plan,
 )
 from framework.guardrails.parsing import guardrail_conversation_context
+from framework.guardrails.response_remediation import correct_published_answer, replace_published_answer
 from framework.knowledge.retrieval_mode import (
     KB_RETRIEVAL_TOOL_NAMES,
     resolve_retrieval_mode,
@@ -7080,8 +7081,8 @@ class Agent(PromptMixin, Executable):
         context: ExecutionContext,
         run_id: str | None,
         conversation_context: tuple[dict[str, str], ...] = (),
-    ) -> None:
-        """Run non-blocking guardrails as audit checks without changing output."""
+    ) -> GuardrailEvaluation | None:
+        """Record the result of a non-blocking check."""
         started = time.perf_counter()
         try:
             evaluation = await evaluate_guardrails(
@@ -7117,7 +7118,7 @@ class Agent(PromptMixin, Executable):
                 event="guardrail.background_evaluation_failed",
                 data={"stage": stage, "error_type": type(exc).__name__},
             )
-            return
+            return None
 
         metric = {
             "passed": evaluation.passed,
@@ -7140,6 +7141,7 @@ class Agent(PromptMixin, Executable):
                 event="guardrail.background_metadata_failed",
                 data={"stage": stage, "error_type": type(exc).__name__},
             )
+        return evaluation
 
     def _schedule_background_response_guardrails(
         self,
@@ -7154,15 +7156,99 @@ class Agent(PromptMixin, Executable):
         # The evaluation outlives the turn, so it must not inherit the turn's root-turn authority.
         with detached_root_turn():
             fire_and_forget(
-                self._evaluate_background_guardrails(
+                self._review_published_response(
                     content=content,
                     guardrails=guardrails,
-                    stage="response",
                     context=context,
-                    run_id=run_state.guardrail_run_id,
-                    conversation_context=context.guardrail_dialogue,
+                    run_state=run_state,
+                    turn=run_state.turn_state.completed_assistant_turn,
                 ),
                 description=f"response-guardrails:{context.call_id}",
+            )
+
+    async def _review_published_response(
+        self,
+        *,
+        content: str,
+        guardrails: tuple[GuardrailRuntime, ...],
+        context: ExecutionContext,
+        run_state: _RunState,
+        turn: ChatTurnResult | None,
+    ) -> None:
+        dialogue = context.guardrail_dialogue
+        evaluation = await self._evaluate_background_guardrails(
+            content=content,
+            guardrails=guardrails,
+            stage="response",
+            context=context,
+            run_id=run_state.guardrail_run_id,
+            conversation_context=dialogue,
+        )
+        if (
+            evaluation is None
+            or evaluation.passed
+            or turn is None
+            or turn.content_start_seq is None
+            or not context.conversation_id
+            or not context.root_call_id
+            or context.parent_call_id
+            or run_state.request_context.origin_type != "user_chat"
+            or run_state.params.response_format is not None
+        ):
+            return
+        replacement = evaluation.replacement_message
+        blocked = True
+        try:
+            tenant = get_tenant_id()
+            model = (
+                run_state.resolved_tenant_model.model
+                if run_state.resolved_tenant_model is not None
+                else run_state.params.model or self.config.llm_config.get("model")
+            )
+            if not evaluation.end_turn and tenant and isinstance(model, str):
+                try:
+                    revised = await correct_published_answer(
+                        tenant=tenant,
+                        conversation_id=context.conversation_id,
+                        root_call_id=context.root_call_id,
+                        model=model,
+                        answer=content,
+                        feedback=evaluation.feedback,
+                        policies=tuple(rule.policy for rule in guardrails if rule.policy),
+                        dialogue=dialogue,
+                    )
+                    checked = await evaluate_guardrails(
+                        revised,
+                        guardrails + run_state.guardrail_execution_plan.response_blocking,
+                        stage="response",
+                        tenant=tenant,
+                        conversation_id=context.conversation_id,
+                        root_call_id=context.root_call_id,
+                        conversation_context=dialogue,
+                        model_policy=None,
+                    )
+                    if checked.passed:
+                        replacement, blocked = revised, False
+                except Exception as exc:  # noqa: BLE001 - the detached review cannot fail the completed turn
+                    logger.warning(
+                        "Background guardrail correction failed; using the configured failure message",
+                        event="guardrail.background_correction_failed",
+                        data={"error_type": type(exc).__name__},
+                    )
+            if replacement:
+                await replace_published_answer(
+                    conversation_id=context.conversation_id,
+                    root_call_id=context.root_call_id,
+                    seq=turn.content_start_seq,
+                    original=turn.content,
+                    replacement=replacement,
+                    blocked=blocked,
+                )
+        except Exception as exc:  # noqa: BLE001 - the detached review cannot fail the completed turn
+            logger.warning(
+                "Background guardrail remediation failed",
+                event="guardrail.background_remediation_failed",
+                data={"error_type": type(exc).__name__},
             )
 
     async def _finish_with_generation_failure_explanation(

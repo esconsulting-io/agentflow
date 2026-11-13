@@ -26,6 +26,7 @@ from framework.database.base import ConversationPartData
 from framework.database.connection import get_database
 from framework.database.migration_models import ArtifactModel, Conversation, ConversationPart
 from framework.database.postgresql import PostgreSQLDatabase
+from framework.guardrails.response_remediation import replace_published_answer
 from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import build_execution_part_id, build_execution_response_part_id
@@ -482,4 +483,88 @@ async def test_model_output_with_nul_characters_persists_as_replacement_characte
             None,
             {"page": "line\ufffd\ufffdend"},
         ),
+    ]
+
+
+async def test_background_guardrail_updates_only_the_active_answer(processing_tenant) -> None:
+    """A late verdict cannot mutate either a retired response or its regenerated replacement."""
+    database = await _make_database()
+    suffix = uuid4().hex
+    conversation_id = f"guardrail_{suffix}"
+    root = f"agent_{suffix}"
+    part_id = f"answer_{suffix}"
+    async with database.async_session_factory() as session, session.begin():
+        session.add(
+            Conversation(id=conversation_id, origin_type="user_chat", title="Guardrail test", extra_metadata={})
+        )
+        await session.flush()
+        session.add(
+            ConversationPart(
+                id=part_id,
+                conversation_id=conversation_id,
+                part_type="agent_text",
+                seq=1,
+                root_call_id=root,
+                content="original",
+                display_metadata={},
+                extra_metadata={"final_response": True},
+            )
+        )
+    assert await replace_published_answer(
+        conversation_id=conversation_id,
+        root_call_id=root,
+        seq=1,
+        original="original",
+        replacement="corrected",
+        blocked=False,
+    )
+    # Regenerate a different, still-unreviewed answer while its verdict is pending.
+    pending_root = f"{root}_pending"
+    async with database.async_session_factory() as session, session.begin():
+        session.add(
+            ConversationPart(
+                id=f"{part_id}_pending",
+                conversation_id=conversation_id,
+                part_type="agent_text",
+                seq=2,
+                root_call_id=pending_root,
+                content="pending",
+                display_metadata={},
+                extra_metadata={"final_response": True},
+            )
+        )
+    await database.mark_conversation_parts_replaced_by_root_call_ids(conversation_id, [pending_root])
+    async with database.async_session_factory() as session, session.begin():
+        session.add(
+            ConversationPart(
+                id=f"{part_id}_new",
+                conversation_id=conversation_id,
+                part_type="agent_text",
+                seq=3,
+                root_call_id=f"{root}_new",
+                content="corrected",
+                display_metadata={},
+                extra_metadata={"final_response": True},
+            )
+        )
+    assert not await replace_published_answer(
+        conversation_id=conversation_id,
+        root_call_id=pending_root,
+        seq=2,
+        original="pending",
+        replacement="late failure",
+        blocked=True,
+    )
+    async with database.async_session_factory() as session:
+        rows = (
+            await session.execute(
+                sa.select(ConversationPart.id, ConversationPart.content, ConversationPart.replaced_at)
+                .where(ConversationPart.conversation_id == conversation_id)
+                .order_by(ConversationPart.seq)
+            )
+        ).all()
+    assert [(row.id, row.content, row.replaced_at is not None) for row in rows] == [
+        (part_id, "corrected", False),
+        (f"{part_id}_pending", "pending", True),
+        (f"{part_id}_new", "corrected", False),
     ]

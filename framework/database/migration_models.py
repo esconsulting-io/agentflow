@@ -2256,8 +2256,7 @@ class GuardrailModel(Base):
     __table_args__ = (
         CheckConstraint("cadence_count BETWEEN 1 AND 10000", name="check_guardrails_cadence_count"),
         CheckConstraint(
-            "response_violation_action = 'correct' OR "
-            "(response_violation_action = 'replace' AND stage = 'response' AND execution_mode = 'blocking')",
+            "response_violation_action = 'correct' OR (response_violation_action = 'replace' AND stage = 'response')",
             name="check_guardrails_response_violation_action",
         ),
         CheckConstraint("slug ~ '^[a-z0-9_]+$'", name="check_guardrails_slug"),
@@ -3322,8 +3321,7 @@ class AgentGuardrails(Base):
     __table_args__ = (
         CheckConstraint("cadence_count BETWEEN 1 AND 10000", name="check_agent_guardrails_cadence_count"),
         CheckConstraint(
-            "response_violation_action = 'correct' OR "
-            "(response_violation_action = 'replace' AND stage = 'response' AND execution_mode = 'blocking')",
+            "response_violation_action = 'correct' OR (response_violation_action = 'replace' AND stage = 'response')",
             name="check_agent_guardrails_response_violation_action",
         ),
         CheckConstraint(

@@ -187,14 +187,14 @@ def _validate_guardrail_replacement_message(value: object) -> str:
 
 
 def _validate_guardrail_execution_controls(
-    stage: object, execution_mode: object, cadence_count: object, response_violation_action: object
+    stage: object, cadence_count: object, response_violation_action: object
 ) -> None:
     if type(cadence_count) is not int or not 1 <= cadence_count <= 10000:
         raise ValueError("cadence_count must be an integer from 1 to 10000")
     if response_violation_action == "correct":
         return
-    if response_violation_action != "replace" or stage != "response" or execution_mode != "blocking":
-        raise ValueError("Ending a run on violation is available only for blocking response guardrails")
+    if response_violation_action != "replace" or stage != "response":
+        raise ValueError("Ending a run on violation is available only for response guardrails")
 
 
 def _validate_guardrail_cadence(value: object) -> GuardrailCadence:
@@ -752,7 +752,7 @@ async def create_guardrail(
     tenant = get_current_tenant()
     if tenant is None:
         raise RuntimeError("Tenant context is required")
-    _validate_guardrail_execution_controls(stage, execution_mode, cadence_count, response_violation_action)
+    _validate_guardrail_execution_controls(stage, cadence_count, response_violation_action)
     models = await _get_available_guardrail_models(tenant)
     _validate_guardrail_model(model, models)
     rule_id = uuid4()
@@ -852,9 +852,7 @@ async def set_guardrail_setting(
     current = await db.get_db_guardrail(slug=key)
     if current is None:
         raise LookupError(f"Guardrail '{key}' not found")
-    _validate_guardrail_execution_controls(
-        current["stage"], current["execution_mode"], cadence_count, response_violation_action
-    )
+    _validate_guardrail_execution_controls(current["stage"], cadence_count, response_violation_action)
     if (
         cleaned_model is not None
         and cleaned_policy is not None
@@ -997,9 +995,7 @@ async def assign_agent_guardrail(
             if settings.response_violation_action is not None
             else snapshot.get("response_violation_action", "correct")
         )
-        _validate_guardrail_execution_controls(
-            catalog["stage"], catalog["execution_mode"], cadence_count, violation_action
-        )
+        _validate_guardrail_execution_controls(catalog["stage"], cadence_count, violation_action)
         cleaned = GuardrailInstanceSettings(
             policy=cleaned_policy,
             replacement_message=_validate_guardrail_replacement_message(settings.replacement_message),

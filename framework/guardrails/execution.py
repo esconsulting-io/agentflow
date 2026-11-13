@@ -271,9 +271,7 @@ async def evaluate_guardrails(
     terminal_rules = {
         item.slug: item.replacement_message
         for item in guardrails
-        if item.stage == "response"
-        and item.execution_mode == "blocking"
-        and item.response_violation_action == "replace"
+        if item.stage == "response" and item.response_violation_action == "replace"
     }
     llm_guardrails = [item for item in guardrails if item.evaluator_type == "llm"]
     results = [_evaluate_deterministic(content, item) for item in deterministic]
