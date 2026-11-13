@@ -87,13 +87,16 @@ class SlackSettingsResponse(BaseModel):
     provisioning: SlackProvisioningStatus | None = None
 
 
+SlackBotScope = Annotated[str, Field(pattern=r"^[a-z_]+(?::[a-z_.]+)*$")]
+
+
 class SlackBotRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     agent_id: str = Field(min_length=1, max_length=255)
     name: str = Field(min_length=1, max_length=255)
     commands: list[Annotated[str, Field(pattern=r"^/[a-z0-9_-]{1,31}$")]] = Field(default_factory=list)
-    bot_scopes: list[Annotated[str, Field(pattern=r"^[a-z_]+(?::[a-z_.]+)*$")]] = Field(min_length=1)
+    bot_scopes: list[SlackBotScope] = Field(min_length=1)
     is_active: bool = True
 
     @field_validator("commands", "bot_scopes")
@@ -102,6 +105,12 @@ class SlackBotRequest(BaseModel):
         if len(values) != len(set(values)):
             raise ValueError("Values must be unique")
         return values
+
+
+class SlackBotUpdateRequest(SlackBotRequest):
+    """Keep unconfigured bots editable without inventing requested permissions."""
+
+    bot_scopes: list[SlackBotScope]
 
 
 class SlackBotResponse(SlackBotRequest):
@@ -131,7 +140,7 @@ async def create_slack_bot(
 @router.put("/bots/{bot_id}", response_model=SlackBotResponse)
 async def update_slack_bot(
     bot_id: uuid.UUID,
-    body: SlackBotRequest,
+    body: SlackBotUpdateRequest,
     current_user: AuthenticatedPrincipal = Depends(_require_slack_admin),
 ) -> SlackBotResponse:
     return await _save_bot(bot_id, body, current_user)

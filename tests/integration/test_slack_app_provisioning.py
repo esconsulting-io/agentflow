@@ -697,3 +697,40 @@ async def test_bot_selector_uses_public_names_without_exposing_credentials(owned
     assert profiles[second_id]["display_name"] == "Pic Studio"
     assert profiles[second_id]["bot_scopes"] == []
     assert all("credentials" not in key for row in profiles.values() for key in row)
+
+
+@pytest.mark.parametrize("scopes", [[], ["chat:write", "users:read"]])
+async def test_bot_updates_preserve_permissions_and_persist_enabled_state(owned_tenant, scopes):
+    from app.endpoints.slack_admin import SlackBotUpdateRequest, list_slack_bots, update_slack_bot
+    from tests.fixtures.principals import authenticated_principal_fixture
+
+    bot_id = await create_bot()
+    async with get_async_session() as session:
+        bot = await session.get(SlackBot, bot_id)
+        bot.commands = []
+        bot.bot_scopes = scopes
+        bot.credentials_metadata = {"bot_display_name": "Support assistant"}
+        agent_id = bot.agent_id
+        await session.commit()
+    principal = authenticated_principal_fixture(user_id="admin", tenant_name=owned_tenant)
+    for active in (True, False, True):
+        body = SlackBotUpdateRequest(
+            agent_id=agent_id,
+            name="Research assistant",
+            commands=[],
+            bot_scopes=scopes,
+            is_active=active,
+        )
+        result = await update_slack_bot(bot_id, body, current_user=principal)
+        assert result.bot_scopes == scopes
+        assert result.is_active is active
+        # A fresh read must retain the setting without adding permissions or changing credentials.
+        reloaded = next(bot for bot in await list_slack_bots(current_user=principal) if bot.id == bot_id)
+        assert reloaded.bot_scopes == scopes
+        assert reloaded.is_active is active
+        assert reloaded.display_name == "Support assistant"
+        async with get_async_session() as session:
+            saved = await session.get(SlackBot, bot_id)
+            assert saved.commands == []
+            assert saved.encrypted_credentials == {}
+            assert saved.credentials_metadata == {"bot_display_name": "Support assistant"}

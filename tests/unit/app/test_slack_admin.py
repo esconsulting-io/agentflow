@@ -708,6 +708,59 @@ def test_mention_only_bot_creation_preserves_canonical_slack_scope_and_rejects_s
         save.assert_not_awaited()
 
 
+@pytest.mark.parametrize("scopes", [[], ["chat:write", "users:read"]])
+@pytest.mark.parametrize("active", [False, True])
+def test_bot_update_preserves_empty_or_configured_scopes(monkeypatch, scopes, active):
+    bot_id = uuid4()
+    payload = {
+        "agent_id": "agent-selected",
+        "name": "Support assistant",
+        "commands": [],
+        "bot_scopes": scopes,
+        "is_active": active,
+    }
+    save = AsyncMock(return_value=SimpleNamespace(id=bot_id, **payload))
+    factory = Mock(return_value=SimpleNamespace(save_bot=save))
+    monkeypatch.setattr(slack_admin, "get_slack_integration_service", factory)
+    monkeypatch.setattr(
+        slack_admin.SlackAppProvisioningService,
+        "get_bot_appearance",
+        AsyncMock(return_value=SimpleNamespace(display_name="Support assistant")),
+    )
+
+    response = _api_client(_admin_user()).put(f"/api/v1/admin/slack/bots/{bot_id}", json=payload)
+
+    assert response.status_code == 200
+    assert response.json()["bot_scopes"] == scopes
+    assert response.json()["is_active"] is active
+    factory.assert_called_once_with(bot_id)
+    save.assert_awaited_once_with(tenant_id="tenant-a", updated_by_user_id=_ADMIN_ID, **payload)
+
+
+@pytest.mark.parametrize("scopes", [None, "chat:write", [""], ["app_mentions.read"], ["chat:write", "chat:write"]])
+def test_bot_update_rejects_invalid_scopes_before_saving(monkeypatch, scopes):
+    factory = Mock()
+    monkeypatch.setattr(slack_admin, "get_slack_integration_service", factory)
+    response = _api_client(_admin_user()).put(
+        f"/api/v1/admin/slack/bots/{uuid4()}",
+        json={"agent_id": "agent-selected", "name": "Support assistant", "bot_scopes": scopes},
+    )
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"][:2] == ["body", "bot_scopes"]
+    factory.assert_not_called()
+
+
+def test_bot_creation_still_requires_a_scope(monkeypatch):
+    factory = Mock()
+    monkeypatch.setattr(slack_admin, "get_slack_integration_service", factory)
+    response = _api_client(_admin_user()).post(
+        "/api/v1/admin/slack/bots",
+        json={"agent_id": "agent-selected", "name": "Support assistant", "bot_scopes": []},
+    )
+    assert response.status_code == 422
+    factory.assert_not_called()
+
+
 def test_bot_icon_upload_and_display_name_use_authenticated_tenant(monkeypatch):
     bot_id = uuid4()
     appearance = slack_admin.SlackBotAppearance(display_name="Pic", image_data_url=None)
