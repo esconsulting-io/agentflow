@@ -2008,6 +2008,8 @@ class _ConversationPartsMixin:
                                 ConversationPart.conversation_id == conversation_id,
                                 ConversationPart.seq >= from_seq,
                                 ConversationPart.root_call_id.is_not(None),
+                                # The admitted replacement prompt already carries the new writer's root.
+                                ConversationPart.id.is_distinct_from(preserve_part_id),
                                 ConversationPart.replaced_at.is_(None),
                             )
                             .distinct()

@@ -135,7 +135,7 @@ constraint-dependencies = [
     # extension. Reaches us through aiohttp.
     "multidict>=6.9.1",
     # CVE-2026-114603: bound W3C tracestate parsing reached through ddtrace.
-    "opentelemetry-api>=1.45.1",
+    "opentelemetry-api>=1.45.2",
     # CVE-2026-49476 and CVE-2026-49477: Crafted CSS selectors can cause
     # unbounded allocation or catastrophic regex backtracking. Reaches us
     # through Beautiful Soup.

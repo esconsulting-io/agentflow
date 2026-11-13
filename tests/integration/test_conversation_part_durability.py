@@ -486,7 +486,7 @@ async def test_model_output_with_nul_characters_persists_as_replacement_characte
     ]
 
 
-async def test_background_guardrail_updates_only_the_active_answer(processing_tenant) -> None:
+async def test_background_guardrail_updates_only_the_active_answer(owned_agent_runtime) -> None:
     """A late verdict cannot mutate either a retired response or its regenerated replacement."""
     database = await _make_database()
     suffix = uuid4().hex
@@ -495,7 +495,15 @@ async def test_background_guardrail_updates_only_the_active_answer(processing_te
     part_id = f"answer_{suffix}"
     async with database.async_session_factory() as session, session.begin():
         session.add(
-            Conversation(id=conversation_id, origin_type="user_chat", title="Guardrail test", extra_metadata={})
+            Conversation(
+                id=conversation_id,
+                origin_type="user_chat",
+                title="Guardrail test",
+                owner_user_id=get_user_id(),
+                agent_id=get_agent_id(),
+                extra_metadata={},
+                next_conversation_part_seq=5,
+            )
         )
         await session.flush()
         session.add(
@@ -533,19 +541,46 @@ async def test_background_guardrail_updates_only_the_active_answer(processing_te
                 extra_metadata={"final_response": True},
             )
         )
-    await database.mark_conversation_parts_replaced_by_root_call_ids(conversation_id, [pending_root])
+    new_root = f"{root}_new"
+    new_input_id = f"user_{suffix}"
+    new_answer_id = f"{part_id}_new"
     async with database.async_session_factory() as session, session.begin():
         session.add(
             ConversationPart(
-                id=f"{part_id}_new",
+                id=new_input_id,
                 conversation_id=conversation_id,
-                part_type="agent_text",
+                part_type="user",
                 seq=3,
-                root_call_id=f"{root}_new",
-                content="corrected",
+                root_call_id=new_root,
+                content="regenerate the answer",
                 display_metadata={},
-                extra_metadata={"final_response": True},
+                extra_metadata={},
             )
+        )
+    owner_id = get_user_id()
+    assert owner_id is not None
+    await ConversationService.upsert_grant(
+        conversation_id=conversation_id,
+        grantee_type="user",
+        grantee_id=owner_id,
+        access_level="editor",
+        granted_by_user_id=owner_id,
+    )
+    async with _actual_writer(conversation_id, new_root):
+        assert (
+            await ConversationService.mark_parts_replaced_from_seq(conversation_id, 2, preserve_part_id=new_input_id)
+            == 1
+        )
+        await ExecutionService.begin_assistant_message_state(
+            conversation_id=conversation_id,
+            call_id=new_root,
+            parent_call_id=None,
+            root_call_id=new_root,
+            seq=4,
+            part_id=new_answer_id,
+        )
+        await ExecutionService.checkpoint_assistant_message_state(
+            part_id=new_answer_id, content="regenerated", stream_state="completed"
         )
     assert not await replace_published_answer(
         conversation_id=conversation_id,
@@ -566,5 +601,6 @@ async def test_background_guardrail_updates_only_the_active_answer(processing_te
     assert [(row.id, row.content, row.replaced_at is not None) for row in rows] == [
         (part_id, "corrected", False),
         (f"{part_id}_pending", "pending", True),
-        (f"{part_id}_new", "corrected", False),
+        (new_input_id, "regenerate the answer", False),
+        (new_answer_id, "regenerated", False),
     ]
