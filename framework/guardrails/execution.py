@@ -35,6 +35,7 @@ from framework.guardrails.definition import (
     GuardrailEvaluatorType,
     GuardrailExecutionMode,
     GuardrailStage,
+    is_custom_guardrail_slug,
     validate_guardrail_evaluator_settings,
 )
 from framework.guardrails.definitions import load_guardrail_definitions
@@ -136,9 +137,9 @@ def _runtime_from_row(
     definitions: Mapping[str, GuardrailDefinition],
 ) -> GuardrailRuntime:
     slug = row.get("slug")
-    if not isinstance(slug, str) or slug not in definitions:
+    if not isinstance(slug, str) or (slug not in definitions and not is_custom_guardrail_slug(slug)):
         raise ValueError(f"Unknown guardrail instance: {slug!r}")
-    definition = definitions[slug]
+    definition = definitions.get(slug)
     stage = row.get("stage")
     if stage not in GUARDRAIL_STAGES:
         raise ValueError(f"Guardrail {slug!r} has invalid stage")
@@ -146,7 +147,7 @@ def _runtime_from_row(
     if execution_mode not in GUARDRAIL_EXECUTION_MODES:
         raise ValueError(f"Guardrail {slug!r} has invalid execution_mode")
     evaluator_type = row.get("evaluator_type")
-    if evaluator_type not in GUARDRAIL_EVALUATOR_TYPES:
+    if evaluator_type not in GUARDRAIL_EVALUATOR_TYPES or (definition is None and evaluator_type != "llm"):
         raise ValueError(f"Guardrail {slug!r} has invalid evaluator_type")
     cadence = row.get("cadence")
     if cadence not in GUARDRAIL_CADENCES:
@@ -177,9 +178,9 @@ def _runtime_from_row(
         model=model,
         config=config,
         replacement_message=replacement_message,
-        deterministic_evaluator=definition.deterministic_evaluator if evaluator_type == "deterministic" else None,
-        user_prompt_only=definition.user_prompt_only,
-        mandatory=definition.mandatory,
+        deterministic_evaluator=definition.deterministic_evaluator if definition else None,
+        user_prompt_only=definition.user_prompt_only if definition else False,
+        mandatory=definition.mandatory if definition else False,
         available=available,
     )
 

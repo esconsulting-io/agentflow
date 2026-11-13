@@ -7,7 +7,7 @@ name = "agentflow-backend"
 version = "0.2.0"
 description = "FastAPI backend for the AgentFlow runtime."
 readme = "README.md"
-requires-python = ">=3.11,<3.13"
+requires-python = ">=3.11.5,<3.13"
 license = "LicenseRef-Proprietary"
 authors = [{ name = "AgentFlow", email = "engineering@useagentflow.co" }]
 keywords = ["agentflow", "agents", "llm", "backend"]
@@ -139,7 +139,7 @@ constraint-dependencies = [
     # CVE-2026-49476 and CVE-2026-49477: Crafted CSS selectors can cause
     # unbounded allocation or catastrophic regex backtracking. Reaches us
     # through Beautiful Soup.
-    "soupsieve>=2.8.4",
+    "soupsieve>=4.0",
     # CVE-2026-113713 and GHSA-cx6f-vjhg-g3cc: unsafe seeding and shell prompts.
     # Reaches us through pre-commit.
     "virtualenv>=21.14.13",

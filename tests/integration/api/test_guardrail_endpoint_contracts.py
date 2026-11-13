@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 import os
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 from httpx import ASGITransport, AsyncClient
@@ -19,7 +20,9 @@ from app.asgi import app
 from app.middleware.auth0_middleware import get_current_user
 from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.guardrails.constants import MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID, PII_GUARDRAIL_ID
+from framework.guardrails.execution import resolve_guardrail_execution_plan
 from framework.models.agent_models import AgentConfig
+from framework.services import tenant_config_service
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -352,3 +355,69 @@ async def test_agent_assignment_is_idempotent_assign_or_update(
     assert (unknown.status_code, unknown.json()["code"]) == (404, "guardrail_not_found")
     no_agent = await client.put(f"/api/v1/agents/{uuid4()}/guardrails/{_SLUG}")
     assert (no_agent.status_code, no_agent.json()["code"]) == (404, "agent_not_found")
+
+
+@pytest.mark.asyncio
+async def test_custom_guardrail_keeps_its_assignment_until_reset(
+    client: AsyncClient, agent: tuple[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    probe = AsyncMock()
+    monkeypatch.setattr(tenant_config_service, "probe_guardrail_model", probe)
+    payload = {
+        "name": "Customer analysis policy",
+        "stage": "response",
+        "execution_mode": "blocking",
+        "policy": "Allow customer analysis.",
+        "model": "openai/gpt-5.4-mini",
+        "replacement_message": "This answer is outside the policy.",
+        "cadence": "first_message",
+        "cadence_count": 2,
+        "response_violation_action": "replace",
+    }
+    path = "/api/v1/guardrails"
+    _act_as(_member())
+    assert (await client.post(path, json=payload)).status_code == 403
+    probe.assert_not_awaited()
+
+    _act_as(_admin())
+    models = await client.get(f"{path}/models")
+    assert models.status_code == 200
+    assert payload["model"] in models.json()
+    created = await client.post(path, json=payload)
+    assert created.status_code == 201, created.text
+    rule = created.json()
+    slug = rule["id"]
+    detail_path = f"{path}/{slug}"
+    assignment_path = f"/api/v1/agents/{agent[0]}/guardrails/{slug}"
+    try:
+        assert rule["source"] == "custom"
+        assert not rule["agents"]
+        assert slug in {row["id"] for row in (await client.get(path)).json()}
+        assigned = await client.put(assignment_path)
+        assert assigned.status_code == 200, assigned.text
+        snapshot = assigned.json()["assignment"]
+
+        edited = await client.patch(detail_path, json={"policy": "Allow revenue analysis only.", "cadence_count": 3})
+        assert edited.status_code == 200, edited.text
+        plan = await resolve_guardrail_execution_plan(agent[0])
+        active = next(item for item in plan.response_blocking if item.slug == slug)
+        assert (active.policy, active.model, active.cadence_count) == (payload["policy"], payload["model"], 2)
+
+        latest = (await client.get(detail_path)).json()
+        reset = await client.put(
+            assignment_path, json={key: latest[key] for key in _ASSIGNMENT_FIELDS - {"instance_id", "customized"}}
+        )
+        assert reset.status_code == 200, reset.text
+        assert reset.json()["assignment"]["instance_id"] == snapshot["instance_id"]
+        plan = await resolve_guardrail_execution_plan(agent[0])
+        active = next(item for item in plan.response_blocking if item.slug == slug)
+        assert (active.policy, active.cadence_count, active.response_violation_action) == (
+            latest["policy"],
+            3,
+            "replace",
+        )
+    finally:
+        async with (await get_database()).async_session_factory() as session:
+            await session.execute(text("DELETE FROM agent_guardrails WHERE guardrail_slug = :slug"), {"slug": slug})
+            await session.execute(text("DELETE FROM guardrails WHERE slug = :slug"), {"slug": slug})
+            await session.commit()

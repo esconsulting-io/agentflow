@@ -15,6 +15,7 @@ from framework.guardrails.constants import (
     GUARDRAIL_POLICY_NATIVE_MODELS,
     GUARDRAIL_POLICY_NATIVE_TEMPERATURE,
 )
+from framework.guardrails.definition import GuardrailStage, is_custom_guardrail_slug
 from framework.guardrails.parsing import (
     build_guardrail_verdict_response_format,
     build_policy_native_messages,
@@ -48,7 +49,9 @@ logger = get_logger()
 _PROBE_USER_TEXT = "What are your store hours?"
 
 
-async def probe_guardrail_model(*, guardrail_id: str, model: str, tenant: str, policy: str) -> None:
+async def probe_guardrail_model(
+    *, guardrail_id: str, model: str, tenant: str, policy: str, custom_stage: GuardrailStage | None = None
+) -> None:
     """Raise ``ValueError`` when the guardrail model cannot return a valid verdict for ``tenant``.
 
     The probe sends the same messages, temperature and token limit the runtime evaluator sends for this model.
@@ -56,7 +59,11 @@ async def probe_guardrail_model(*, guardrail_id: str, model: str, tenant: str, p
     from framework.guardrails.definitions import load_guardrail_definitions
 
     definition = next((item for item in load_guardrail_definitions() if item.slug == guardrail_id), None)
-    if definition is None or definition.evaluator_type != "llm":
+    if definition is not None and definition.evaluator_type == "llm":
+        stage = definition.stage
+    elif custom_stage is not None and is_custom_guardrail_slug(guardrail_id):
+        stage = custom_stage
+    else:
         raise ValueError("guardrail_id is invalid")
     if not supports_json_schema_response_format(model):
         raise ValueError(f"Guardrail model {model!r} must support strict JSON-schema responses")
@@ -100,7 +107,7 @@ async def probe_guardrail_model(*, guardrail_id: str, model: str, tenant: str, p
         else:
             messages = build_structured_guardrail_messages(
                 policies={guardrail_id: policy},
-                content_stage=definition.stage,
+                content_stage=stage,
                 user_text=_PROBE_USER_TEXT,
             )
             temperature = None

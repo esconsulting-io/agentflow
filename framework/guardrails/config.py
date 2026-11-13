@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from jsonschema import Draft202012Validator
 
-from framework.guardrails.definition import GuardrailDefinition
+from framework.guardrails.definition import GuardrailDefinition, empty_guardrail_config_schema
 
 
-def validate_guardrail_config(definition: GuardrailDefinition, value: object) -> dict[str, object]:
+def validate_guardrail_config(definition: GuardrailDefinition | None, value: object) -> dict[str, object]:
     """Return ``value`` itself — not a copy — once it satisfies the schema.
 
     A real ``dict`` both ways: jsonschema's ``"object"`` type check is an
@@ -17,7 +17,8 @@ def validate_guardrail_config(definition: GuardrailDefinition, value: object) ->
     """
     if not isinstance(value, dict):
         raise ValueError("config must be an object")
-    error = next(Draft202012Validator(definition.config_schema).iter_errors(value), None)
+    schema = definition.config_schema if definition else empty_guardrail_config_schema()
+    error = next(Draft202012Validator(schema).iter_errors(value), None)
     if error is not None:
         path = ".".join(str(segment) for segment in error.absolute_path)
         field = f"config.{path}" if path else "config"

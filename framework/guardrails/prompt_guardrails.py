@@ -31,6 +31,7 @@ from framework.guardrails.constants import (
     GUARDRAIL_STATES,
     GuardrailEvaluationStatus,
 )
+from framework.guardrails.definition import is_custom_guardrail_slug
 from framework.guardrails.parsing import (
     build_guardrail_verdict_response_format,
     build_policy_native_messages,
@@ -379,8 +380,10 @@ def _group_guardrails_by_model(
     grouped: dict[tuple[str, bool, str], dict[str, GuardrailRuntimeSettings]] = {}
     for guardrail_id, settings in guardrail_settings.items():
         model = settings["model"]
-        native_rule = guardrail_id if model in GUARDRAIL_POLICY_NATIVE_MODELS else ""
-        grouped.setdefault((model, guardrail_id in context_rule_ids, native_rule), {})[guardrail_id] = settings
+        isolated_rule = (
+            guardrail_id if model in GUARDRAIL_POLICY_NATIVE_MODELS or is_custom_guardrail_slug(guardrail_id) else ""
+        )
+        grouped.setdefault((model, guardrail_id in context_rule_ids, isolated_rule), {})[guardrail_id] = settings
     return grouped
 
 
@@ -464,7 +467,11 @@ async def evaluate_guardrail_policies(
         )
 
     context_rule_ids = (
-        (set(resolved_settings) if content_stage == "response" else {ADHERENCE_GUARDRAIL_ID})
+        (
+            set(resolved_settings)
+            if content_stage == "response"
+            else ({ADHERENCE_GUARDRAIL_ID} | {slug for slug in resolved_settings if is_custom_guardrail_slug(slug)})
+        )
         if conversation_context
         else set()
     )

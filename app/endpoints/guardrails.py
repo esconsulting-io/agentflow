@@ -1,7 +1,7 @@
 """Guardrail API endpoints.
 
-Guardrail definitions are code-defined: the path id is the definition's stable slug, and there is no create or
-delete. The tenant's settings for a definition are the guardrail's update (``PATCH /guardrails/{guardrail_id}``).
+The catalog holds built-in definitions and workspace LLM guardrails, identified by stable slugs.
+Tenant settings are updated through ``PATCH /guardrails/{guardrail_id}``.
 Agent assignment (``/agents/{agent_id}/guardrails``) is built by ``agent_assignment_router``; each assignment is an
 agent-owned instance whose settings the optional PUT body sets. Errors are ``ApiError`` bodies.
 
@@ -27,15 +27,17 @@ from framework.agents.new_agent_template import new_agent_default_guardrail_ids
 from framework.database.connection import get_database
 from framework.guardrails.constants import GUARDRAIL_POLICY_MAX_LENGTH, GUARDRAIL_REPLACEMENT_MESSAGE_MAX_LENGTH
 from framework.guardrails.definition import GuardrailCadence
-from framework.guardrails.definitions import load_guardrail_definitions
 from framework.services.catalog_agent_associations import AgentRef, visible_agent_associations
 from framework.services.tenant_config_service import (
     GuardrailInstanceSettings,
     GuardrailUnavailableError,
     agent_guardrail_instance_payload,
     assign_agent_guardrail,
+    create_guardrail,
     get_guardrail_setting,
     get_guardrail_settings,
+    list_guardrail_models,
+    require_guardrail_catalog_row,
     set_guardrail_setting,
 )
 
@@ -55,12 +57,6 @@ def _guardrail_not_found(guardrail_id: str) -> ApiError:
     )
 
 
-def _require_guardrail(guardrail_id: str) -> None:
-    """Raise ``guardrail_not_found`` unless ``guardrail_id`` is a code-defined guardrail slug."""
-    if guardrail_id not in {definition.slug for definition in load_guardrail_definitions()}:
-        raise _guardrail_not_found(guardrail_id)
-
-
 # Slugs are exact strings; existence is checked after authorization, so an unknown slug is a 404.
 GuardrailId = Annotated[str, Field(min_length=1, max_length=64, pattern=r"^\S+$")]
 GuardrailIdPath = Annotated[GuardrailId, Path(description="The guardrail id (its stable slug)")]
@@ -78,7 +74,7 @@ GuardrailModel = Annotated[str, Field(min_length=1, max_length=128, pattern=r"^\
 
 
 class GuardrailSummary(CatalogResourceBase):
-    """A code-defined guardrail with the tenant's settings. ``source`` is always ``system``."""
+    """A built-in or workspace-authored guardrail with the tenant’s settings."""
 
     stage: GuardrailStage
     execution_mode: GuardrailExecutionMode
@@ -137,6 +133,21 @@ class AgentGuardrail(GuardrailSummary):
     assignment: GuardrailAssignment
 
 
+class GuardrailCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    name: Annotated[str, Field(min_length=1, max_length=255)]
+    description: Annotated[str, Field(max_length=1024)] = ""
+    stage: GuardrailStage
+    execution_mode: GuardrailExecutionMode
+    policy: GuardrailPolicy
+    model: GuardrailModel
+    replacement_message: GuardrailReplacementMessage
+    cadence: GuardrailCadence = "every_turn"
+    cadence_count: GuardrailCadenceCount = 1
+    response_violation_action: GuardrailResponseViolationAction = "correct"
+
+
 class GuardrailUpdateRequest(BaseModel):
     """Partial update of the tenant's settings. Omitted fields keep their values."""
 
@@ -192,7 +203,7 @@ def _summary_values(setting: Mapping[str, Any], *, agents: list[AgentRef], edita
         "id": setting["id"],
         "name": setting["label"],
         "description": setting["description"],
-        "source": "system",
+        "source": setting.get("source", "system"),
         "available": setting["available"],
         "editable": editable,
         "default_for_new_agent": setting["id"] in new_agent_default_guardrail_ids(),
@@ -236,7 +247,10 @@ async def _visible_agents(
 
 
 async def _written_detail(guardrail_id: str, current_user: AuthenticatedPrincipal) -> GuardrailDetail:
-    setting = await get_guardrail_setting(guardrail_id)
+    try:
+        setting = await get_guardrail_setting(guardrail_id)
+    except LookupError:
+        raise _guardrail_not_found(guardrail_id) from None
     agents = (await _visible_agents([guardrail_id], current_user))[guardrail_id]
     return _detail(setting, agents=agents, editable=True)
 
@@ -266,6 +280,27 @@ async def list_guardrails(
     ]
 
 
+@router.get("/guardrails/models", summary="List models eligible for guardrail creation")
+async def get_guardrail_models(current_user: CurrentUser) -> list[str]:
+    await _require_guardrail_admin(current_user)
+    return list(await list_guardrail_models())
+
+
+@router.post(
+    "/guardrails",
+    summary="Create a workspace LLM guardrail",
+    status_code=status.HTTP_201_CREATED,
+    responses=api_error_responses(403, 422),
+)
+async def post_guardrail(request: GuardrailCreateRequest, current_user: CurrentUser) -> GuardrailDetail:
+    await _require_guardrail_admin(current_user)
+    try:
+        setting = await create_guardrail(**request.model_dump(), updated_by=current_user.user_id)
+    except ValueError as exc:
+        raise _invalid(str(exc)) from None
+    return _detail(setting, agents=[], editable=True)
+
+
 @router.get(
     "/guardrails/{guardrail_id}",
     summary="Get a guardrail",
@@ -273,9 +308,11 @@ async def list_guardrails(
     responses=api_error_responses(403, 404),
 )
 async def get_guardrail(guardrail_id: GuardrailIdPath, current_user: CurrentUser) -> GuardrailDetail:
-    _require_guardrail(guardrail_id)
     editable = await _is_guardrail_admin(current_user)
-    setting = await get_guardrail_setting(guardrail_id)
+    try:
+        setting = await get_guardrail_setting(guardrail_id)
+    except LookupError:
+        raise _guardrail_not_found(guardrail_id) from None
     agents = (await _visible_agents([guardrail_id], current_user))[guardrail_id]
     return _detail(setting, agents=agents, editable=editable)
 
@@ -291,8 +328,10 @@ async def update_guardrail(
 ) -> GuardrailDetail:
     """Update the tenant's settings, including availability, in one write."""
     await _require_guardrail_admin(current_user)
-    _require_guardrail(guardrail_id)
-    current = await get_guardrail_setting(guardrail_id)
+    try:
+        current = await get_guardrail_setting(guardrail_id)
+    except LookupError:
+        raise _guardrail_not_found(guardrail_id) from None
     changed = request.model_fields_set
 
     def merged(field: str, setting_key: str | None = None) -> Any:
@@ -366,7 +405,6 @@ async def _assign_guardrail(
     current_user: AuthenticatedPrincipal,
     body: GuardrailAssignmentSettings | None,
 ) -> AgentGuardrail:
-    _require_guardrail(guardrail_id)
     settings = None
     if body is not None:
         settings = GuardrailInstanceSettings(
@@ -382,6 +420,8 @@ async def _assign_guardrail(
         )
     try:
         await assign_agent_guardrail(agent.id, guardrail_id, settings=settings, updated_by=current_user.user_id)
+    except LookupError:
+        raise _guardrail_not_found(guardrail_id) from None
     except GuardrailUnavailableError as exc:
         raise ApiError(status.HTTP_409_CONFLICT, "guardrail_unavailable", str(exc)) from None
     except ValueError as exc:
@@ -391,7 +431,10 @@ async def _assign_guardrail(
 
 
 async def _unassign_guardrail(agent: AgentRef, guardrail_id: str, _current_user: AuthenticatedPrincipal) -> None:
-    _require_guardrail(guardrail_id)
+    try:
+        await require_guardrail_catalog_row(guardrail_id)
+    except LookupError:
+        raise _guardrail_not_found(guardrail_id) from None
     await (await get_database()).unassign_guardrail(agent.id, guardrail_id)
 
 
