@@ -87,7 +87,7 @@ def main() -> int:
     args = parser.parse_args()
 
     # Compose configured extensions, then trigger content + tool discovery so local inspection matches startup.
-    from framework.extensions import load_configured_extensions
+    from framework.extensions.loader import load_configured_extensions
 
     load_configured_extensions()
 

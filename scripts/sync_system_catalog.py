@@ -30,7 +30,7 @@ def _resolve_tenant_name(database_url: str) -> str | None:
 
 def register_runtime_catalog_modules() -> None:
     """Import code-defined runtime modules needed by bootstrap catalog sync."""
-    from framework.extensions import load_configured_extensions
+    from framework.extensions.loader import load_configured_extensions
 
     load_configured_extensions()
 

@@ -7,23 +7,15 @@ from dataclasses import dataclass
 from pathlib import Path
 import re
 
+from framework.content_paths import SUPPORTED_CONTENT_SUBDIRS
+
 EXTENSION_API_VERSION = 1
 EXTENSION_EXPORT_NAME = "extension"
-SUPPORTED_EXTENSION_CONTENT_SUBDIRS = (
-    "prompts",
-    "artifacts",
-    "skills",
-    "knowledge_bases",
-    "mentions",
-    "entity_resolvers",
-    "context/resolvers",
-    "eval_question_sets",
-)
+SUPPORTED_EXTENSION_CONTENT_SUBDIRS = (*SUPPORTED_CONTENT_SUBDIRS, "eval_question_sets")
 
-_EXTENSION_ID_RE = re.compile(r"^[a-z][a-z0-9-]*$")
-_VERSION_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?$")
-_EVAL_QUESTION_SET_ID_RE = re.compile(r"^[a-z][a-z0-9_-]*$")
-_EVAL_ENVIRONMENT_NAME_RE = re.compile(r"^[a-z][a-z0-9_-]*$")
+_KEBAB_NAME_RE = re.compile(r"[a-z][a-z0-9-]*")
+_KEBAB_OR_SNAKE_NAME_RE = re.compile(r"[a-z][a-z0-9_-]*")
+_VERSION_RE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?")
 
 
 class InvalidExtensionError(ValueError):
@@ -56,14 +48,16 @@ class EvaluationQuestionSetContribution:
     eval_environment: str | None = None
 
     def __post_init__(self) -> None:
-        if not isinstance(self.id, str) or not _EVAL_QUESTION_SET_ID_RE.fullmatch(self.id):
-            raise InvalidExtensionError("evaluation question-set id must be lowercase snake_case")
+        if not isinstance(self.id, str) or not _KEBAB_OR_SNAKE_NAME_RE.fullmatch(self.id):
+            raise InvalidExtensionError(
+                "evaluation question-set id must be a lowercase identifier using underscores or dashes"
+            )
         if not isinstance(self.name, str) or not self.name or self.name != self.name.strip():
             raise InvalidExtensionError("evaluation question-set name must be a non-empty exact string")
         if not isinstance(self.scenario_file, Path) or not self.scenario_file.is_absolute():
             raise InvalidExtensionError("evaluation question-set scenario_file must be an absolute path")
         if self.eval_environment is not None and (
-            not isinstance(self.eval_environment, str) or not _EVAL_ENVIRONMENT_NAME_RE.fullmatch(self.eval_environment)
+            not isinstance(self.eval_environment, str) or not _KEBAB_OR_SNAKE_NAME_RE.fullmatch(self.eval_environment)
         ):
             raise InvalidExtensionError("evaluation question-set eval_environment must be a lowercase identifier")
 
@@ -77,6 +71,8 @@ class AgentFlowExtension:
     skills, knowledge bases, mentions, and entity resolvers through the existing
     content discovery pipeline. ``migrations`` contributes only packaged revision
     files; AgentFlow owns their environment and execution.
+    ``evaluation_question_sets`` contributes read-only evaluation scenarios whose
+    files live under ``content_root/eval_question_sets``.
     ``tenant_chat_settings`` opts the installation into shared chat preferences;
     the default preserves user-owned preferences.
     """
@@ -93,7 +89,7 @@ class AgentFlowExtension:
     def __post_init__(self) -> None:
         if type(self.tenant_chat_settings) is not bool:
             raise InvalidExtensionError("extension tenant_chat_settings must be a boolean")
-        if not isinstance(self.id, str) or not _EXTENSION_ID_RE.fullmatch(self.id):
+        if not isinstance(self.id, str) or not _KEBAB_NAME_RE.fullmatch(self.id):
             raise InvalidExtensionError("extension id must be lowercase kebab-case")
         if not isinstance(self.version, str) or not _VERSION_RE.fullmatch(self.version):
             raise InvalidExtensionError("extension version must be a semantic version such as 1.2.3")

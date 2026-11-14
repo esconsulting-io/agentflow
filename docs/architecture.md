@@ -383,7 +383,7 @@ lineages and catalog bootstrap.
   integration id and exposes only state, install, and connection-test
   operations.
 - **HTTP endpoints.** Trusted install-time extensions register `APIRouter`
-  instances through `register_extension_api_router`. Each contribution chooses
+  instances through `register_api_router`. Each contribution chooses
   the customer-facing `/api/v1` namespace or a fixed machine/provider path
   explicitly. Lifespan startup mounts routers after extension registration and
   rejects duplicate or parameter-equivalent method/path contracts before

@@ -27,8 +27,9 @@ from framework.bootstrap.composition import validate_composition
 from framework.bootstrap.resource_catalog import RenderedSkill, sync_resource_defaults
 from framework.budget.policy_initialization import initialize_budget_policies_in_session
 from framework.database.connection import get_current_tenant
-from framework.extensions import load_configured_extensions, snapshot_budget_policy_defaults
+from framework.extensions.budget_context import snapshot_budget_policy_defaults
 from framework.extensions.contributions import extension_contribution_registry
+from framework.extensions.loader import load_configured_extensions
 from framework.guardrails.constants import GUARDRAIL_POLICY_NATIVE_MODELS
 from framework.guardrails.definitions import GuardrailDefinition, load_guardrail_definitions
 from framework.knowledge.system_kbs import load_tenant_system_kb_specs, sync_system_kb_catalog

@@ -3,12 +3,12 @@
 import pytest
 
 from framework.budget.policy import BudgetPolicyDocument
-from framework.extensions import snapshot_budget_policy_defaults
 from framework.extensions.budget_context import (
     budget_primary_context_provider_registry,
     register_budget_policy_template_default,
     restore_budget_contributions,
     snapshot_budget_contributions,
+    snapshot_budget_policy_defaults,
 )
 
 

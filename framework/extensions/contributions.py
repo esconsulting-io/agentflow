@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping
 import copy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from datetime import datetime
 from enum import StrEnum
 import inspect
@@ -17,7 +17,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from croniter import CroniterBadDateError, croniter
 from fastapi import APIRouter
 
-from framework.base_client import BaseClientSingleton, register_client
+from framework import base_client
+from framework.base_client import BaseClientSingleton
 from framework.extensions.model_pricing import (
     ExtensionModelPricingContributionError,
     ExtensionModelPricingProvenance,
@@ -33,18 +34,38 @@ ExtensionReadinessCheck = Callable[[], None]
 ExtensionScheduledJobHandler = Callable[[str, dict[str, Any]], Awaitable[dict[str, Any] | None]]
 ExtensionShutdownHook = Callable[[], Awaitable[None]]
 
-_TOOL_NAME_RE = re.compile(r"^[a-z][a-z0-9_]*$")
-_ARTIFACT_NAME_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
-_CHECK_ID_RE = re.compile(r"^[a-z][a-z0-9_.-]*$")
-_ROUTER_ID_RE = re.compile(r"^[a-z][a-z0-9_.-]*$")
-_CLIENT_NAME_RE = re.compile(r"^[a-z][a-z0-9_-]*$")
-_JOB_TYPE_RE = re.compile(r"^[a-z][a-z0-9_]*$")
-_HOOK_ID_RE = re.compile(r"^[a-z][a-z0-9_.-]*$")
-_STREAMING_TAG_RE = re.compile(r"^[a-z][a-z0-9_]*$")
+_DOTTED_ID_RE = re.compile(r"[a-z][a-z0-9_.-]*")
+_SNAKE_NAME_RE = re.compile(r"[a-z][a-z0-9_]*")
+_KEBAB_OR_SNAKE_NAME_RE = re.compile(r"[a-z][a-z0-9_-]*")
+_ARTIFACT_NAME_RE = re.compile(r"[a-z_][a-z0-9_]*")
+
+_AGENT_NAMES = "non-empty exact AgentFlow agent names"
+_TOOL_NAMES = "lowercase snake_case tool names"
+_ARTIFACT_NAMES = "lowercase snake_case artifact names"
+_TAG_NAMES = "lowercase snake_case tag names"
 
 
 class ExtensionContributionError(ValueError):
     """Raised when an extension declares an invalid contribution."""
+
+
+def _is_exact_agent_name(name: object) -> bool:
+    return isinstance(name, str) and bool(name) and name == name.strip()
+
+
+def _exact_names(
+    field_name: str, values: Iterable[str], is_valid: Callable[[str], object], expected: str
+) -> tuple[str, ...]:
+    """Return contributed names after rejecting a bare string, invalid names, and duplicates."""
+    if isinstance(values, str):
+        raise ExtensionContributionError(f"{field_name} must be an iterable of {expected}, not a string")
+    names = tuple(values)
+    invalid_names = sorted(repr(name) for name in names if not isinstance(name, str) or not is_valid(name))
+    if invalid_names:
+        raise ExtensionContributionError(f"{field_name} must contain {expected}: {invalid_names}")
+    if len(names) != len(set(names)):
+        raise ExtensionContributionError(f"{field_name} must not contain duplicates")
+    return names
 
 
 class ExtensionReadinessError(RuntimeError):
@@ -124,44 +145,67 @@ class ResourcePolicyContribution:
     admin_only: bool
 
 
-@dataclass(frozen=True, slots=True)
-class ExtensionContributionSnapshot:
-    resource_policies: Mapping[tuple[str, str], ResourcePolicyContribution]
-    agent_tool_defaults: Mapping[str, frozenset[str]]
-    agent_artifact_defaults: Mapping[str, frozenset[str]]
-    agent_relationship_defaults: Mapping[str, frozenset[str]]
-    agent_relationship_exclusions: Mapping[str, frozenset[str]]
-    api_routers: Mapping[str, ExtensionApiRouterContribution]
-    readiness_checks: Mapping[str, ExtensionReadinessCheck]
-    client_overrides: Mapping[str, BaseClientSingleton]
-    scheduled_jobs: Mapping[str, ExtensionScheduledJobContribution]
-    shutdown_hooks: Mapping[str, ExtensionShutdownHook]
-    platform_model_policies: Mapping[str, ExtensionPlatformModelPolicyContribution]
-    streaming_tags: Mapping[str, ExtensionStreamingTagsContribution]
-    catalog_exposure_policies: Mapping[str, CatalogExposurePolicyContribution]
-    tool_runtime_policies: Mapping[str, ToolRuntimePolicyContribution]
+@dataclass(slots=True)
+class ExtensionContributionState:
+    """Every contribution map the registry holds."""
+
+    resource_policies: dict[tuple[str, str], ResourcePolicyContribution] = field(default_factory=dict)
+    agent_tool_defaults: dict[str, frozenset[str]] = field(default_factory=dict)
+    agent_artifact_defaults: dict[str, frozenset[str]] = field(default_factory=dict)
+    agent_relationship_defaults: dict[str, frozenset[str]] = field(default_factory=dict)
+    agent_relationship_exclusions: dict[str, frozenset[str]] = field(default_factory=dict)
+    api_routers: dict[str, ExtensionApiRouterContribution] = field(default_factory=dict)
+    readiness_checks: dict[str, ExtensionReadinessCheck] = field(default_factory=dict)
+    client_overrides: dict[str, BaseClientSingleton] = field(default_factory=dict)
+    scheduled_jobs: dict[str, ExtensionScheduledJobContribution] = field(default_factory=dict)
+    shutdown_hooks: dict[str, ExtensionShutdownHook] = field(default_factory=dict)
+    platform_model_policies: dict[str, ExtensionPlatformModelPolicyContribution] = field(default_factory=dict)
+    streaming_tags: dict[str, ExtensionStreamingTagsContribution] = field(default_factory=dict)
+    catalog_exposure_policies: dict[str, CatalogExposurePolicyContribution] = field(default_factory=dict)
+    tool_runtime_policies: dict[str, ToolRuntimePolicyContribution] = field(default_factory=dict)
+
+    def copy(self) -> ExtensionContributionState:
+        return ExtensionContributionState(**{item.name: dict(getattr(self, item.name)) for item in fields(self)})
 
 
 class ExtensionContributionRegistry:
     """Process-wide contributions from explicitly configured extensions."""
 
     def __init__(self) -> None:
-        self._resource_policies: dict[tuple[str, str], ResourcePolicyContribution] = {}
-        self._agent_tool_defaults: dict[str, frozenset[str]] = {}
-        self._agent_artifact_defaults: dict[str, frozenset[str]] = {}
-        self._agent_relationship_defaults: dict[str, frozenset[str]] = {}
-        self._agent_relationship_exclusions: dict[str, frozenset[str]] = {}
-        self._api_routers: dict[str, ExtensionApiRouterContribution] = {}
-        self._readiness_checks: dict[str, ExtensionReadinessCheck] = {}
-        self._client_overrides: dict[str, BaseClientSingleton] = {}
-        self._scheduled_jobs: dict[str, ExtensionScheduledJobContribution] = {}
-        self._shutdown_hooks: dict[str, ExtensionShutdownHook] = {}
-        self._platform_model_policies: dict[str, ExtensionPlatformModelPolicyContribution] = {}
-        self._streaming_tags: dict[str, ExtensionStreamingTagsContribution] = {}
-        self._catalog_exposure_policies: dict[str, CatalogExposurePolicyContribution] = {}
-        self._tool_runtime_policies: dict[str, ToolRuntimePolicyContribution] = {}
-        self._disabled_runtime_tools: frozenset[str] = frozenset()
+        self._state = ExtensionContributionState()
         self._lock = threading.RLock()
+        self._refresh_read_views()
+
+    def _refresh_read_views(self) -> None:
+        """Rebuild the immutable views that request-path reads use without the lock; callers hold the lock."""
+        model_policies = [
+            self._state.platform_model_policies[policy_id] for policy_id in sorted(self._state.platform_model_policies)
+        ]
+        self._model_specs = MappingProxyType(
+            {model_id: spec for policy in model_policies for model_id, spec in policy.model_specs.items()}
+        )
+        self._model_pricing = MappingProxyType(
+            {
+                model_id: provenance
+                for policy in model_policies
+                for model_id, provenance in policy.production_model_pricing.items()
+            }
+        )
+        self._model_replacements = MappingProxyType(
+            {
+                source_id: target_id
+                for policy in model_policies
+                for source_id, target_id in policy.platform_model_replacements.items()
+            }
+        )
+        catalog_policies = self._state.catalog_exposure_policies.values()
+        self._hidden_catalog_tools = frozenset(name for policy in catalog_policies for name in policy.hidden_tools)
+        self._hidden_catalog_artifacts = frozenset(
+            name for policy in catalog_policies for name in policy.hidden_artifacts
+        )
+        self._disabled_runtime_tools = frozenset(
+            name for policy in self._state.tool_runtime_policies.values() for name in policy.disabled_tools
+        )
 
     def register_resource_policy(
         self,
@@ -174,71 +218,66 @@ class ExtensionContributionRegistry:
     ) -> None:
         if resource_type not in {"skill", "artifact_type"}:
             raise ExtensionContributionError("resource_type must be skill or artifact_type")
-        if not isinstance(resource_name, str) or not re.fullmatch(r"[a-z][a-z0-9_-]*", resource_name):
+        if not isinstance(resource_name, str) or not _KEBAB_OR_SNAKE_NAME_RE.fullmatch(resource_name):
             raise ExtensionContributionError("resource_name must be an exact resource identifier")
         if type(admin_only) is not bool:
             raise ExtensionContributionError("admin_only must be boolean")
-        selections: list[tuple[str, ...]] = []
-        for values in (default_agents, excluded_agents):
-            if isinstance(values, str):
-                raise ExtensionContributionError("agent names must be an iterable of exact names")
-            names = tuple(values)
-            if any(not isinstance(name, str) or not name or name != name.strip() for name in names):
-                raise ExtensionContributionError("agent names must be non-empty exact names")
-            if len(names) != len(set(names)):
-                raise ExtensionContributionError("agent names must not contain duplicates")
-            selections.append(names)
-        defaults, exclusions = selections
+        defaults = _exact_names("default_agents", default_agents, _is_exact_agent_name, _AGENT_NAMES)
+        exclusions = _exact_names("excluded_agents", excluded_agents, _is_exact_agent_name, _AGENT_NAMES)
         if set(defaults) & set(exclusions):
             raise ExtensionContributionError("default and excluded agents must not overlap")
         policy = ResourcePolicyContribution(defaults, exclusions, admin_only)
         key = (resource_type, resource_name)
         with self._lock:
-            existing = self._resource_policies.get(key)
+            existing = self._state.resource_policies.get(key)
             if existing is not None and existing != policy:
                 raise ExtensionContributionError(f"resource policy {key!r} is already registered")
-            self._resource_policies[key] = policy
+            self._state.resource_policies[key] = policy
 
     def resource_policy(self, resource_type: str, resource_name: str) -> ResourcePolicyContribution | None:
         with self._lock:
-            return self._resource_policies.get((resource_type, resource_name))
+            return self._state.resource_policies.get((resource_type, resource_name))
 
     def resource_policies(self) -> Mapping[tuple[str, str], ResourcePolicyContribution]:
         with self._lock:
-            return dict(self._resource_policies)
+            return dict(self._state.resource_policies)
 
     def validate_resource_policies(
         self, *, agent_names: Collection[str], skill_names: Collection[str], artifact_names: Collection[str]
     ) -> None:
         resources = {"skill": set(skill_names), "artifact_type": set(artifact_names)}
         agents = set(agent_names)
-        for (kind, name), policy in self.resource_policies().items():
-            if name not in resources[kind] or (set(policy.default_agents) | set(policy.excluded_agents)) - agents:
-                raise ExtensionContributionError(f"Resource policy {(kind, name)!r} references unregistered resources")
+        policies = self.resource_policies()
+        unknown_resources = sorted(key for key in policies if key[1] not in resources[key[0]])
+        unknown_agents_by_resource = {
+            key: sorted((set(policy.default_agents) | set(policy.excluded_agents)) - agents)
+            for key, policy in sorted(policies.items())
+            if (set(policy.default_agents) | set(policy.excluded_agents)) - agents
+        }
+        if unknown_resources or unknown_agents_by_resource:
+            raise ExtensionContributionError(
+                "Resource policies reference unregistered resources: "
+                f"unknown_resources={unknown_resources}, unknown_agents_by_resource={unknown_agents_by_resource}"
+            )
 
     def register_tool_runtime_policy(self, policy_id: str, *, disabled_tools: Iterable[str]) -> None:
         """Add an installation restriction, independent of catalog visibility or assignments."""
-        if not isinstance(policy_id, str) or not _HOOK_ID_RE.fullmatch(policy_id):
+        if not isinstance(policy_id, str) or not _DOTTED_ID_RE.fullmatch(policy_id):
             raise ExtensionContributionError("policy_id must be a lowercase identifier using dots or dashes")
-        if isinstance(disabled_tools, str):
-            raise ExtensionContributionError("disabled_tools must be an iterable of exact names")
-        names = tuple(disabled_tools)
-        if not names or any(not isinstance(name, str) or not _TOOL_NAME_RE.fullmatch(name) for name in names):
-            raise ExtensionContributionError("disabled_tools must contain lowercase snake_case tool names")
-        if len(names) != len(set(names)):
-            raise ExtensionContributionError("disabled_tools must not contain duplicates")
+        names = _exact_names("disabled_tools", disabled_tools, _SNAKE_NAME_RE.fullmatch, _TOOL_NAMES)
+        if not names:
+            raise ExtensionContributionError("disabled_tools must not be empty")
         contribution = ToolRuntimePolicyContribution(policy_id, frozenset(names))
         with self._lock:
-            existing = self._tool_runtime_policies.get(policy_id)
+            existing = self._state.tool_runtime_policies.get(policy_id)
             if existing == contribution:
                 return
             if existing is not None:
                 raise ExtensionContributionError(f"tool runtime policy {policy_id!r} is already registered")
-            self._tool_runtime_policies[policy_id] = contribution
-            self._disabled_runtime_tools = self._disabled_runtime_tools | contribution.disabled_tools
+            self._state.tool_runtime_policies[policy_id] = contribution
+            self._refresh_read_views()
 
     def is_tool_runtime_enabled(self, tool_name: str) -> bool:
-        """Check the immutable union without persistence or per-call rebuilding."""
         return tool_name not in self._disabled_runtime_tools
 
     def register_catalog_exposure_policy(
@@ -254,33 +293,12 @@ class ExtensionContributionRegistry:
         deploy before the core version that introduces a resource and remain
         installed after a later core version removes it.
         """
-        if not isinstance(policy_id, str) or not _HOOK_ID_RE.fullmatch(policy_id):
+        if not isinstance(policy_id, str) or not _DOTTED_ID_RE.fullmatch(policy_id):
             raise ExtensionContributionError("policy_id must be a lowercase identifier using dots or dashes")
-        if isinstance(hidden_tools, str) or isinstance(hidden_artifacts, str):
-            raise ExtensionContributionError("hidden_tools and hidden_artifacts must be iterables of exact names")
-
-        tools = tuple(hidden_tools)
-        artifacts = tuple(hidden_artifacts)
+        tools = _exact_names("hidden_tools", hidden_tools, _SNAKE_NAME_RE.fullmatch, _TOOL_NAMES)
+        artifacts = _exact_names("hidden_artifacts", hidden_artifacts, _ARTIFACT_NAME_RE.fullmatch, _ARTIFACT_NAMES)
         if not tools and not artifacts:
             raise ExtensionContributionError("a catalog exposure policy must hide at least one tool or artifact")
-        invalid_tools = sorted(
-            repr(name) for name in tools if not isinstance(name, str) or not _TOOL_NAME_RE.fullmatch(name)
-        )
-        if invalid_tools:
-            raise ExtensionContributionError(
-                f"hidden_tools must contain lowercase snake_case tool names: {invalid_tools}"
-            )
-        invalid_artifacts = sorted(
-            repr(name) for name in artifacts if not isinstance(name, str) or not _ARTIFACT_NAME_RE.fullmatch(name)
-        )
-        if invalid_artifacts:
-            raise ExtensionContributionError(
-                f"hidden_artifacts must contain lowercase snake_case artifact names: {invalid_artifacts}"
-            )
-        if len(tools) != len(set(tools)):
-            raise ExtensionContributionError("hidden_tools must not contain duplicates")
-        if len(artifacts) != len(set(artifacts)):
-            raise ExtensionContributionError("hidden_artifacts must not contain duplicates")
 
         contribution = CatalogExposurePolicyContribution(
             policy_id=policy_id,
@@ -288,12 +306,13 @@ class ExtensionContributionRegistry:
             hidden_artifacts=frozenset(artifacts),
         )
         with self._lock:
-            existing = self._catalog_exposure_policies.get(policy_id)
+            existing = self._state.catalog_exposure_policies.get(policy_id)
             if existing == contribution:
                 return
             if existing is not None:
                 raise ExtensionContributionError(f"catalog exposure policy {policy_id!r} is already registered")
-            self._catalog_exposure_policies[policy_id] = contribution
+            self._state.catalog_exposure_policies[policy_id] = contribution
+            self._refresh_read_views()
 
     def register_platform_model_policy(
         self,
@@ -304,7 +323,7 @@ class ExtensionContributionRegistry:
         production_model_pricing: Mapping[str, ExtensionModelPricingSource] | None = None,
     ) -> None:
         """Collect one policy; completed-union validation runs after all extension callbacks."""
-        if not isinstance(policy_id, str) or not _HOOK_ID_RE.fullmatch(policy_id):
+        if not isinstance(policy_id, str) or not _DOTTED_ID_RE.fullmatch(policy_id):
             raise ExtensionContributionError("policy_id must be a lowercase identifier using dots or dashes")
         if (
             not isinstance(model_specs, Mapping)
@@ -315,8 +334,8 @@ class ExtensionContributionRegistry:
                 "model_specs, platform_model_replacements, and production_model_pricing must be mappings"
             )
 
-        # ModelSpec remains mutable for historical callers. Keep registry-owned
-        # copies so extension module globals cannot alter a registered schedule.
+        # ModelSpec is mutable; registry-owned copies keep extension module globals
+        # from altering a registered schedule.
         specs = copy.deepcopy(dict(model_specs))
         replacements = dict(platform_model_replacements)
         pricing_sources = dict(production_model_pricing or {})
@@ -324,6 +343,7 @@ class ExtensionContributionRegistry:
             raise ExtensionContributionError("a platform model policy must contribute specs or replacements")
 
         from framework.llm.model_registry import (
+            PROVIDER_ALIASES,
             ModelSpec,
             get_supported_model_ids,
             is_provider_qualified_catalog_model_id,
@@ -341,7 +361,7 @@ class ExtensionContributionRegistry:
         invalid_spec_providers = sorted(
             model_id
             for model_id, spec in specs.items()
-            if spec.provider != ("google" if model_id.startswith("gemini/") else model_id.partition("/")[0])
+            if spec.provider != PROVIDER_ALIASES.get(route_prefix := model_id.partition("/")[0], route_prefix)
         )
         if invalid_spec_providers:
             raise ExtensionContributionError(
@@ -394,7 +414,7 @@ class ExtensionContributionRegistry:
             )
 
         with self._lock:
-            existing = self._platform_model_policies.get(policy_id)
+            existing = self._state.platform_model_policies.get(policy_id)
             contribution = ExtensionPlatformModelPolicyContribution(
                 policy_id=policy_id,
                 model_specs=MappingProxyType(specs),
@@ -407,7 +427,9 @@ class ExtensionContributionRegistry:
                 raise ExtensionContributionError(f"extension platform model policy {policy_id!r} is already registered")
 
             existing_specs = {
-                model_id for registered in self._platform_model_policies.values() for model_id in registered.model_specs
+                model_id
+                for registered in self._state.platform_model_policies.values()
+                for model_id in registered.model_specs
             }
             core_model_ids = set(get_supported_model_ids()) - existing_specs
             duplicate_core_specs = sorted(set(specs) & core_model_ids)
@@ -415,7 +437,8 @@ class ExtensionContributionRegistry:
                 raise ExtensionContributionError(
                     f"extension model specs duplicate existing code-owned model ids: {duplicate_core_specs}"
                 )
-            self._platform_model_policies[policy_id] = contribution
+            self._state.platform_model_policies[policy_id] = contribution
+            self._refresh_read_views()
 
     def validate_platform_model_policies(self) -> None:
         """Validate cross-extension model ownership against the completed union."""
@@ -423,7 +446,8 @@ class ExtensionContributionRegistry:
 
         with self._lock:
             policies = tuple(
-                self._platform_model_policies[policy_id] for policy_id in sorted(self._platform_model_policies)
+                self._state.platform_model_policies[policy_id]
+                for policy_id in sorted(self._state.platform_model_policies)
             )
 
             spec_owners: dict[str, list[str]] = {}
@@ -468,20 +492,15 @@ class ExtensionContributionRegistry:
                 )
 
     def register_agent_tool_defaults(self, agent_name: str, tool_names: Iterable[str]) -> None:
-        if not isinstance(agent_name, str) or not agent_name or agent_name != agent_name.strip():
+        if not _is_exact_agent_name(agent_name):
             raise ExtensionContributionError("agent_name must be a non-empty exact AgentFlow agent name")
-        additions = frozenset(tool_names)
+        additions = frozenset(_exact_names("tool_names", tool_names, _SNAKE_NAME_RE.fullmatch, _TOOL_NAMES))
         if not additions:
             raise ExtensionContributionError("tool_names must not be empty")
-        invalid_names = sorted(
-            repr(name) for name in additions if not isinstance(name, str) or not _TOOL_NAME_RE.fullmatch(name)
-        )
-        if invalid_names:
-            raise ExtensionContributionError(
-                f"tool_names must contain lowercase snake_case tool names: {invalid_names}"
-            )
         with self._lock:
-            self._agent_tool_defaults[agent_name] = self._agent_tool_defaults.get(agent_name, frozenset()) | additions
+            self._state.agent_tool_defaults[agent_name] = (
+                self._state.agent_tool_defaults.get(agent_name, frozenset()) | additions
+            )
 
     def register_agent_relationship_defaults(
         self,
@@ -490,41 +509,24 @@ class ExtensionContributionRegistry:
         *,
         excluded_child_agent_names: Iterable[str] = (),
     ) -> None:
-        if (
-            not isinstance(parent_agent_name, str)
-            or not parent_agent_name
-            or parent_agent_name != parent_agent_name.strip()
-        ):
+        if not _is_exact_agent_name(parent_agent_name):
             raise ExtensionContributionError("parent_agent_name must be a non-empty exact AgentFlow agent name")
-        selections: list[frozenset[str]] = []
-        for field_name, values in (
-            ("child_agent_names", child_agent_names),
-            ("excluded_child_agent_names", excluded_child_agent_names),
-        ):
-            if isinstance(values, str):
-                raise ExtensionContributionError(f"{field_name} must be an iterable of exact AgentFlow agent names")
-            names = tuple(values)
-            invalid_names = sorted(
-                repr(name) for name in names if not isinstance(name, str) or not name or name != name.strip()
-            )
-            if invalid_names:
-                raise ExtensionContributionError(
-                    f"{field_name} must contain non-empty exact AgentFlow agent names: {invalid_names}"
-                )
-            selections.append(frozenset(names))
-        children, exclusions = selections
+        children = frozenset(_exact_names("child_agent_names", child_agent_names, _is_exact_agent_name, _AGENT_NAMES))
+        exclusions = frozenset(
+            _exact_names("excluded_child_agent_names", excluded_child_agent_names, _is_exact_agent_name, _AGENT_NAMES)
+        )
         if not children and not exclusions:
             raise ExtensionContributionError("child_agent_names and excluded_child_agent_names must not both be empty")
         if parent_agent_name in children or parent_agent_name in exclusions:
             raise ExtensionContributionError("an agent relationship cannot make an agent its own child")
         with self._lock:
             if children:
-                self._agent_relationship_defaults[parent_agent_name] = (
-                    self._agent_relationship_defaults.get(parent_agent_name, frozenset()) | children
+                self._state.agent_relationship_defaults[parent_agent_name] = (
+                    self._state.agent_relationship_defaults.get(parent_agent_name, frozenset()) | children
                 )
             if exclusions:
-                self._agent_relationship_exclusions[parent_agent_name] = (
-                    self._agent_relationship_exclusions.get(parent_agent_name, frozenset()) | exclusions
+                self._state.agent_relationship_exclusions[parent_agent_name] = (
+                    self._state.agent_relationship_exclusions.get(parent_agent_name, frozenset()) | exclusions
                 )
 
     def register_api_router(
@@ -534,7 +536,7 @@ class ExtensionContributionRegistry:
         *,
         mount: ExtensionApiRouterMount,
     ) -> None:
-        if not isinstance(router_id, str) or not _ROUTER_ID_RE.fullmatch(router_id):
+        if not isinstance(router_id, str) or not _DOTTED_ID_RE.fullmatch(router_id):
             raise ExtensionContributionError("router_id must be a lowercase identifier using dots or dashes")
         if not isinstance(router, APIRouter):
             raise ExtensionContributionError("router must be a fastapi.APIRouter")
@@ -542,32 +544,24 @@ class ExtensionContributionRegistry:
             raise ExtensionContributionError("mount must be ExtensionApiRouterMount.API_V1 or FIXED_PATH")
         contribution = ExtensionApiRouterContribution(router_id=router_id, router=router, mount=mount)
         with self._lock:
-            existing = self._api_routers.get(router_id)
+            existing = self._state.api_routers.get(router_id)
             if existing == contribution:
                 return
             if existing is not None:
                 raise ExtensionContributionError(f"extension API router {router_id!r} is already registered")
-            self._api_routers[router_id] = contribution
+            self._state.api_routers[router_id] = contribution
 
     def register_agent_artifact_defaults(self, agent_name: str, artifact_names: Iterable[str]) -> None:
-        if not isinstance(agent_name, str) or not agent_name or agent_name != agent_name.strip():
+        if not _is_exact_agent_name(agent_name):
             raise ExtensionContributionError("agent_name must be a non-empty exact AgentFlow agent name")
-        values = tuple(artifact_names)
-        if not values:
-            raise ExtensionContributionError("artifact_names must not be empty")
-        if len(values) != len(set(values)):
-            raise ExtensionContributionError("artifact_names must not contain duplicates")
-        invalid_names = sorted(
-            repr(name) for name in values if not isinstance(name, str) or not _ARTIFACT_NAME_RE.fullmatch(name)
+        additions = frozenset(
+            _exact_names("artifact_names", artifact_names, _ARTIFACT_NAME_RE.fullmatch, _ARTIFACT_NAMES)
         )
-        if invalid_names:
-            raise ExtensionContributionError(
-                f"artifact_names must contain lowercase snake_case artifact names: {invalid_names}"
-            )
+        if not additions:
+            raise ExtensionContributionError("artifact_names must not be empty")
         with self._lock:
-            additions = frozenset(values)
-            self._agent_artifact_defaults[agent_name] = (
-                self._agent_artifact_defaults.get(agent_name, frozenset()) | additions
+            self._state.agent_artifact_defaults[agent_name] = (
+                self._state.agent_artifact_defaults.get(agent_name, frozenset()) | additions
             )
 
     def register_streaming_tags(
@@ -578,21 +572,11 @@ class ExtensionContributionRegistry:
         unbuffered_tags: Iterable[str] = (),
     ) -> None:
         """Declare extension-owned UI tags and their stream handling mode."""
-        if not isinstance(owner_id, str) or not _HOOK_ID_RE.fullmatch(owner_id):
+        if not isinstance(owner_id, str) or not _DOTTED_ID_RE.fullmatch(owner_id):
             raise ExtensionContributionError("owner_id must be a lowercase identifier using dots or dashes")
 
-        buffered = tuple(buffered_tags)
-        unbuffered = tuple(unbuffered_tags)
-        for field_name, values in (("buffered_tags", buffered), ("unbuffered_tags", unbuffered)):
-            if len(values) != len(set(values)):
-                raise ExtensionContributionError(f"{field_name} must not contain duplicates")
-            invalid_names = sorted(
-                repr(name) for name in values if not isinstance(name, str) or not _STREAMING_TAG_RE.fullmatch(name)
-            )
-            if invalid_names:
-                raise ExtensionContributionError(
-                    f"{field_name} must contain lowercase snake_case tag names: {invalid_names}"
-                )
+        buffered = _exact_names("buffered_tags", buffered_tags, _SNAKE_NAME_RE.fullmatch, _TAG_NAMES)
+        unbuffered = _exact_names("unbuffered_tags", unbuffered_tags, _SNAKE_NAME_RE.fullmatch, _TAG_NAMES)
         overlap = sorted(set(buffered) & set(unbuffered))
         if overlap:
             raise ExtensionContributionError(f"streaming tags cannot be both buffered and unbuffered: {overlap}")
@@ -605,46 +589,46 @@ class ExtensionContributionRegistry:
             unbuffered_tags=frozenset(unbuffered),
         )
         with self._lock:
-            existing = self._streaming_tags.get(owner_id)
+            existing = self._state.streaming_tags.get(owner_id)
             if existing == contribution:
                 return
             if existing is not None:
                 raise ExtensionContributionError(f"extension streaming tags {owner_id!r} are already registered")
             claimed_tags = {
                 tag
-                for registered in self._streaming_tags.values()
+                for registered in self._state.streaming_tags.values()
                 for tag in registered.buffered_tags | registered.unbuffered_tags
             }
             duplicate_tags = sorted(claimed_tags & (set(buffered) | set(unbuffered)))
             if duplicate_tags:
                 raise ExtensionContributionError(f"streaming tags already have an owner: {duplicate_tags}")
-            self._streaming_tags[owner_id] = contribution
+            self._state.streaming_tags[owner_id] = contribution
 
     def register_readiness_check(self, check_id: str, check: ExtensionReadinessCheck) -> None:
-        if not isinstance(check_id, str) or not _CHECK_ID_RE.fullmatch(check_id):
+        if not isinstance(check_id, str) or not _DOTTED_ID_RE.fullmatch(check_id):
             raise ExtensionContributionError("check_id must be a lowercase identifier using dots or dashes")
         if not callable(check):
             raise ExtensionContributionError("readiness check must be callable")
         with self._lock:
-            existing = self._readiness_checks.get(check_id)
+            existing = self._state.readiness_checks.get(check_id)
             if existing is check:
                 return
             if existing is not None:
                 raise ExtensionContributionError(f"readiness check {check_id!r} is already registered")
-            self._readiness_checks[check_id] = check
+            self._state.readiness_checks[check_id] = check
 
-    def register_client_override(self, client_name: str, singleton: BaseClientSingleton) -> None:
-        if not isinstance(client_name, str) or not _CLIENT_NAME_RE.fullmatch(client_name):
+    def register_client(self, client_name: str, singleton: BaseClientSingleton) -> None:
+        if not isinstance(client_name, str) or not _KEBAB_OR_SNAKE_NAME_RE.fullmatch(client_name):
             raise ExtensionContributionError("client_name must be a lowercase identifier")
         if not isinstance(singleton, BaseClientSingleton):
             raise ExtensionContributionError("singleton must be a BaseClientSingleton")
         with self._lock:
-            existing = self._client_overrides.get(client_name)
+            existing = self._state.client_overrides.get(client_name)
             if existing is singleton:
                 return
             if existing is not None:
                 raise ExtensionContributionError(f"extension client {client_name!r} is already registered")
-            self._client_overrides[client_name] = singleton
+            self._state.client_overrides[client_name] = singleton
 
     def register_scheduled_job(
         self,
@@ -654,7 +638,7 @@ class ExtensionContributionRegistry:
         timezone: str,
         handler: ExtensionScheduledJobHandler,
     ) -> None:
-        if not isinstance(job_type, str) or not _JOB_TYPE_RE.fullmatch(job_type):
+        if not isinstance(job_type, str) or not _SNAKE_NAME_RE.fullmatch(job_type):
             raise ExtensionContributionError("job_type must be a lowercase snake_case identifier")
         if (
             not isinstance(schedule, str)
@@ -684,122 +668,93 @@ class ExtensionContributionRegistry:
             handler=handler,
         )
         with self._lock:
-            existing = self._scheduled_jobs.get(job_type)
+            existing = self._state.scheduled_jobs.get(job_type)
             if existing == contribution:
                 return
             if existing is not None:
                 raise ExtensionContributionError(f"extension scheduled job {job_type!r} is already registered")
-            self._scheduled_jobs[job_type] = contribution
+            self._state.scheduled_jobs[job_type] = contribution
 
     def register_shutdown_hook(self, hook_id: str, hook: ExtensionShutdownHook) -> None:
-        if not isinstance(hook_id, str) or not _HOOK_ID_RE.fullmatch(hook_id):
+        if not isinstance(hook_id, str) or not _DOTTED_ID_RE.fullmatch(hook_id):
             raise ExtensionContributionError("hook_id must be a lowercase identifier using dots or dashes")
         if not callable(hook) or not inspect.iscoroutinefunction(hook):
             raise ExtensionContributionError("shutdown hook must be an async callable")
         with self._lock:
-            existing = self._shutdown_hooks.get(hook_id)
+            existing = self._state.shutdown_hooks.get(hook_id)
             if existing is hook:
                 return
             if existing is not None:
                 raise ExtensionContributionError(f"extension shutdown hook {hook_id!r} is already registered")
-            self._shutdown_hooks[hook_id] = hook
+            self._state.shutdown_hooks[hook_id] = hook
 
     def apply_client_overrides(self) -> None:
         """Install extension clients after built-in import-time discovery completes."""
         with self._lock:
-            overrides = tuple(sorted(self._client_overrides.items()))
+            overrides = tuple(sorted(self._state.client_overrides.items()))
         for client_name, singleton in overrides:
-            register_client(client_name, singleton, replace=True)
+            base_client.register_client(client_name, singleton, replace=True)
 
     def client_overrides(self) -> Mapping[str, BaseClientSingleton]:
         with self._lock:
-            return dict(self._client_overrides)
+            return dict(self._state.client_overrides)
 
     def scheduled_jobs(self) -> tuple[ExtensionScheduledJobContribution, ...]:
         with self._lock:
-            return tuple(self._scheduled_jobs[job_type] for job_type in sorted(self._scheduled_jobs))
+            return tuple(self._state.scheduled_jobs[job_type] for job_type in sorted(self._state.scheduled_jobs))
 
     def shutdown_hooks(self) -> tuple[tuple[str, ExtensionShutdownHook], ...]:
         with self._lock:
-            return tuple(sorted(self._shutdown_hooks.items()))
+            return tuple(sorted(self._state.shutdown_hooks.items()))
 
     def platform_model_specs(self) -> dict[str, ModelSpec]:
-        with self._lock:
-            return {
-                model_id: spec
-                for policy_id in sorted(self._platform_model_policies)
-                for model_id, spec in self._platform_model_policies[policy_id].model_specs.items()
-            }
+        return dict(self._model_specs)
 
     def platform_model_spec(self, model_id: str) -> ModelSpec | None:
-        """Return one exact contributed model spec without rebuilding the full map."""
-        with self._lock:
-            for policy_id in sorted(self._platform_model_policies):
-                spec = self._platform_model_policies[policy_id].model_specs.get(model_id)
-                if spec is not None:
-                    return spec
-        return None
+        return self._model_specs.get(model_id)
 
     def production_model_pricing_for_model(self, model_id: str) -> ExtensionModelPricingProvenance | None:
-        """Return pricing provenance for one exact model without rebuilding the full map."""
-        with self._lock:
-            for policy_id in sorted(self._platform_model_policies):
-                provenance = self._platform_model_policies[policy_id].production_model_pricing.get(model_id)
-                if provenance is not None:
-                    return provenance
-        return None
+        return self._model_pricing.get(model_id)
 
     def platform_model_replacements(self) -> dict[str, str]:
-        with self._lock:
-            return {
-                source_id: target_id
-                for policy_id in sorted(self._platform_model_policies)
-                for source_id, target_id in self._platform_model_policies[policy_id].platform_model_replacements.items()
-            }
+        return dict(self._model_replacements)
 
     def agent_tool_defaults(self) -> dict[str, frozenset[str]]:
         with self._lock:
-            return dict(self._agent_tool_defaults)
+            return dict(self._state.agent_tool_defaults)
 
     def agent_relationship_defaults(self) -> dict[str, frozenset[str]]:
         with self._lock:
-            return dict(self._agent_relationship_defaults)
+            return dict(self._state.agent_relationship_defaults)
 
     def agent_relationship_exclusions(self) -> dict[str, frozenset[str]]:
         with self._lock:
-            return dict(self._agent_relationship_exclusions)
+            return dict(self._state.agent_relationship_exclusions)
 
     def api_routers(self) -> tuple[ExtensionApiRouterContribution, ...]:
         with self._lock:
-            return tuple(self._api_routers[router_id] for router_id in sorted(self._api_routers))
+            return tuple(self._state.api_routers[router_id] for router_id in sorted(self._state.api_routers))
 
     def agent_artifact_defaults(self) -> dict[str, frozenset[str]]:
         with self._lock:
-            return dict(self._agent_artifact_defaults)
+            return dict(self._state.agent_artifact_defaults)
 
     def streaming_tags(self) -> tuple[ExtensionStreamingTagsContribution, ...]:
         with self._lock:
-            return tuple(self._streaming_tags[owner_id] for owner_id in sorted(self._streaming_tags))
+            return tuple(self._state.streaming_tags[owner_id] for owner_id in sorted(self._state.streaming_tags))
 
     def catalog_exposure_policies(self) -> tuple[CatalogExposurePolicyContribution, ...]:
         with self._lock:
             return tuple(
-                self._catalog_exposure_policies[policy_id] for policy_id in sorted(self._catalog_exposure_policies)
+                self._state.catalog_exposure_policies[policy_id]
+                for policy_id in sorted(self._state.catalog_exposure_policies)
             )
 
     def hidden_catalog_tool_names(self) -> frozenset[str]:
-        with self._lock:
-            return frozenset(
-                tool_name for policy in self._catalog_exposure_policies.values() for tool_name in policy.hidden_tools
-            )
+        return self._hidden_catalog_tools
 
     def hidden_catalog_artifact_names(self) -> frozenset[str]:
-        with self._lock:
-            return frozenset(
-                artifact_name
-                for policy in self._catalog_exposure_policies.values()
-                for artifact_name in policy.hidden_artifacts
-            )
+        return self._hidden_catalog_artifacts
 
     def validate_streaming_tags(self, *, reserved_tags: Collection[str]) -> None:
         """Reject extension tags claimed by core or registered artifacts."""
@@ -807,7 +762,7 @@ class ExtensionContributionRegistry:
         with self._lock:
             claimed = {
                 tag
-                for contribution in self._streaming_tags.values()
+                for contribution in self._state.streaming_tags.values()
                 for tag in contribution.buffered_tags | contribution.unbuffered_tags
             }
         collisions = sorted(reserved & claimed)
@@ -823,7 +778,7 @@ class ExtensionContributionRegistry:
         agents = frozenset(registered_agent_names)
         tools = frozenset(registered_tool_names)
         with self._lock:
-            defaults = dict(self._agent_tool_defaults)
+            defaults = dict(self._state.agent_tool_defaults)
 
         unknown_agents = sorted(set(defaults) - agents)
         unknown_tools_by_agent = {
@@ -838,8 +793,8 @@ class ExtensionContributionRegistry:
     def validate_agent_relationship_defaults(self, *, registered_agent_names: Collection[str]) -> None:
         registered = frozenset(registered_agent_names)
         with self._lock:
-            defaults = dict(self._agent_relationship_defaults)
-            exclusions = dict(self._agent_relationship_exclusions)
+            defaults = dict(self._state.agent_relationship_defaults)
+            exclusions = dict(self._state.agent_relationship_exclusions)
         parents = set(defaults) | set(exclusions)
         unknown_parents = sorted(parents - registered)
         unknown_children_by_parent = {
@@ -873,7 +828,7 @@ class ExtensionContributionRegistry:
         agents = frozenset(registered_agent_names)
         artifacts = frozenset(registered_artifact_names)
         with self._lock:
-            defaults = dict(self._agent_artifact_defaults)
+            defaults = dict(self._state.agent_artifact_defaults)
 
         unknown_agents = sorted(set(defaults) - agents)
         unknown_artifacts_by_agent = {
@@ -889,7 +844,7 @@ class ExtensionContributionRegistry:
 
     def validate_readiness(self) -> None:
         with self._lock:
-            checks = tuple(sorted(self._readiness_checks.items()))
+            checks = tuple(sorted(self._state.readiness_checks.items()))
         for check_id, check in checks:
             try:
                 result = check()
@@ -899,56 +854,14 @@ class ExtensionContributionRegistry:
                 safe_error = redact_text(str(exc))
                 raise ExtensionReadinessError(f"Extension readiness check {check_id!r} failed: {safe_error}") from exc
 
-    def snapshot(self) -> ExtensionContributionSnapshot:
+    def snapshot(self) -> ExtensionContributionState:
         with self._lock:
-            return ExtensionContributionSnapshot(
-                resource_policies=dict(self._resource_policies),
-                agent_tool_defaults=dict(self._agent_tool_defaults),
-                agent_artifact_defaults=dict(self._agent_artifact_defaults),
-                agent_relationship_defaults=dict(self._agent_relationship_defaults),
-                agent_relationship_exclusions=dict(self._agent_relationship_exclusions),
-                api_routers=dict(self._api_routers),
-                readiness_checks=dict(self._readiness_checks),
-                client_overrides=dict(self._client_overrides),
-                scheduled_jobs=dict(self._scheduled_jobs),
-                shutdown_hooks=dict(self._shutdown_hooks),
-                platform_model_policies=dict(self._platform_model_policies),
-                streaming_tags=dict(self._streaming_tags),
-                catalog_exposure_policies=dict(self._catalog_exposure_policies),
-                tool_runtime_policies=dict(self._tool_runtime_policies),
-            )
+            return self._state.copy()
 
-    def restore(self, snapshot: ExtensionContributionSnapshot) -> None:
+    def restore(self, snapshot: ExtensionContributionState) -> None:
         with self._lock:
-            self._resource_policies = dict(snapshot.resource_policies)
-            self._agent_tool_defaults.clear()
-            self._agent_tool_defaults.update(snapshot.agent_tool_defaults)
-            self._agent_artifact_defaults.clear()
-            self._agent_artifact_defaults.update(snapshot.agent_artifact_defaults)
-            self._agent_relationship_defaults.clear()
-            self._agent_relationship_defaults.update(snapshot.agent_relationship_defaults)
-            self._agent_relationship_exclusions.clear()
-            self._agent_relationship_exclusions.update(snapshot.agent_relationship_exclusions)
-            self._api_routers.clear()
-            self._api_routers.update(snapshot.api_routers)
-            self._readiness_checks.clear()
-            self._readiness_checks.update(snapshot.readiness_checks)
-            self._client_overrides.clear()
-            self._client_overrides.update(snapshot.client_overrides)
-            self._scheduled_jobs.clear()
-            self._scheduled_jobs.update(snapshot.scheduled_jobs)
-            self._shutdown_hooks.clear()
-            self._shutdown_hooks.update(snapshot.shutdown_hooks)
-            self._platform_model_policies.clear()
-            self._platform_model_policies.update(snapshot.platform_model_policies)
-            self._streaming_tags.clear()
-            self._streaming_tags.update(snapshot.streaming_tags)
-            self._catalog_exposure_policies.clear()
-            self._catalog_exposure_policies.update(snapshot.catalog_exposure_policies)
-            self._tool_runtime_policies = dict(snapshot.tool_runtime_policies)
-            self._disabled_runtime_tools = frozenset(
-                name for policy in self._tool_runtime_policies.values() for name in policy.disabled_tools
-            )
+            self._state = snapshot.copy()
+            self._refresh_read_views()
 
 
 extension_contribution_registry = ExtensionContributionRegistry()
@@ -1012,7 +925,7 @@ def register_agent_relationship_defaults(
     )
 
 
-def register_extension_api_router(
+def register_api_router(
     router_id: str,
     router: APIRouter,
     *,
@@ -1027,7 +940,7 @@ def register_agent_artifact_defaults(agent_name: str, artifact_names: Iterable[s
     extension_contribution_registry.register_agent_artifact_defaults(agent_name, artifact_names)
 
 
-def register_extension_streaming_tags(
+def register_streaming_tags(
     owner_id: str,
     *,
     buffered_tags: Iterable[str] = (),
@@ -1041,17 +954,17 @@ def register_extension_streaming_tags(
     )
 
 
-def register_extension_readiness_check(check_id: str, check: ExtensionReadinessCheck) -> None:
+def register_readiness_check(check_id: str, check: ExtensionReadinessCheck) -> None:
     """Register a synchronous, side-effect-free configuration check."""
     extension_contribution_registry.register_readiness_check(check_id, check)
 
 
-def register_extension_client(client_name: str, singleton: BaseClientSingleton) -> None:
+def register_client(client_name: str, singleton: BaseClientSingleton) -> None:
     """Contribute a client that takes ownership after built-in discovery."""
-    extension_contribution_registry.register_client_override(client_name, singleton)
+    extension_contribution_registry.register_client(client_name, singleton)
 
 
-def register_extension_scheduled_job(
+def register_scheduled_job(
     job_type: str,
     *,
     schedule: str,
@@ -1067,12 +980,12 @@ def register_extension_scheduled_job(
     )
 
 
-def register_extension_shutdown_hook(hook_id: str, hook: ExtensionShutdownHook) -> None:
+def register_shutdown_hook(hook_id: str, hook: ExtensionShutdownHook) -> None:
     """Register one bounded async cleanup callback owned by an extension."""
     extension_contribution_registry.register_shutdown_hook(hook_id, hook)
 
 
-def register_extension_platform_model_policy(
+def register_platform_model_policy(
     policy_id: str,
     *,
     model_specs: Mapping[str, ModelSpec],
@@ -1089,33 +1002,23 @@ def register_extension_platform_model_policy(
 
 
 __all__ = [
-    "register_resource_policy",
-    "CatalogExposurePolicyContribution",
-    "ToolRuntimePolicyContribution",
-    "ExtensionApiRouterContribution",
     "ExtensionApiRouterMount",
     "ExtensionContributionError",
+    "ExtensionModelPricingSource",
     "ExtensionReadinessCheck",
-    "ExtensionReadinessError",
-    "ExtensionScheduledJobContribution",
     "ExtensionScheduledJobHandler",
     "ExtensionShutdownHook",
-    "ExtensionPlatformModelPolicyContribution",
-    "ExtensionModelPricingProvenance",
-    "ExtensionModelPricingSource",
-    "build_extension_model_pricing_provenance",
-    "ExtensionStreamingTagsContribution",
-    "extension_contribution_registry",
     "register_agent_artifact_defaults",
     "register_agent_relationship_defaults",
     "register_agent_tool_defaults",
+    "register_api_router",
     "register_catalog_exposure_policy",
+    "register_client",
+    "register_platform_model_policy",
+    "register_readiness_check",
+    "register_resource_policy",
+    "register_scheduled_job",
+    "register_shutdown_hook",
+    "register_streaming_tags",
     "register_tool_runtime_policy",
-    "register_extension_api_router",
-    "register_extension_client",
-    "register_extension_readiness_check",
-    "register_extension_platform_model_policy",
-    "register_extension_scheduled_job",
-    "register_extension_shutdown_hook",
-    "register_extension_streaming_tags",
 ]

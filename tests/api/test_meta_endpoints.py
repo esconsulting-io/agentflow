@@ -17,7 +17,7 @@ from app.middleware.public_routes import public_docs_enabled
 from framework.database.connection import set_current_tenant
 from framework.extensions.contributions import (
     extension_contribution_registry,
-    register_extension_platform_model_policy,
+    register_platform_model_policy,
 )
 from framework.llm.model_registry import (
     ModelSpec,
@@ -319,7 +319,7 @@ async def test_fabrikam_extension_candidates_intersect_exact_bedrock_inventory(
     model_ids = {sonnet_id, haiku_id, nova_pro_id, nova_lite_id, embed_id}
     snapshot = extension_contribution_registry.snapshot()
     try:
-        register_extension_platform_model_policy(
+        register_platform_model_policy(
             "fabrikam-static-catalog-test",
             model_specs={
                 model_id: ModelSpec(

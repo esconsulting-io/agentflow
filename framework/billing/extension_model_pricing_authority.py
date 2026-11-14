@@ -8,12 +8,10 @@ from typing import Literal
 
 from framework.billing.model_spec_pricing import model_spec_rate_card_entries
 from framework.billing.provider_rate_cards import ProviderRateCard
-from framework.extensions.contributions import (
-    ExtensionModelPricingProvenance,
-    ExtensionModelPricingSource,
-)
 from framework.extensions.model_pricing import (
     ExtensionModelPricingContributionError,
+    ExtensionModelPricingProvenance,
+    ExtensionModelPricingSource,
     build_extension_model_pricing_provenance,
 )
 from framework.llm.model_registry import get_code_model_spec, get_extension_model_pricing_provenance, get_model_provider

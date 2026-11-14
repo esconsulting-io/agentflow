@@ -247,7 +247,7 @@ class TenantProvisioner:
         tenants retain their saved selections. Failure uses the provisioner's
         existing caller-owned rollback contract.
         """
-        from framework.extensions import load_configured_extensions
+        from framework.extensions.loader import load_configured_extensions
         from framework.llm.model_registry import get_default_enabled_model_ids
 
         tenant = validate_tenant_name(tenant)

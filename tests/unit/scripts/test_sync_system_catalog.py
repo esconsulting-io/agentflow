@@ -9,8 +9,8 @@ from sqlalchemy.exc import SQLAlchemyError
 from config import settings as config_settings
 from framework.bootstrap.tenant_bootstrap import BootstrapResult, TenantBootstrapDeferred, TenantBootstrapError
 from framework.database.connection import get_current_tenant, set_current_tenant
-from framework.extensions import extension_registry
 from framework.extensions.contributions import extension_contribution_registry
+from framework.extensions.registry import extension_registry
 from framework.plugins import plugin_registry
 from framework.registry import tool_registry
 from scripts import sync_system_catalog
@@ -33,6 +33,8 @@ def test_maintenance_discovers_extension_tools(tmp_path: Path, monkeypatch: pyte
     extensions_snapshot = extension_registry.snapshot()
     contributions_snapshot = extension_contribution_registry.snapshot()
     providers_snapshot = plugin_registry.snapshot()
+    # Restoring drops any composition an earlier test remembered for another configuration.
+    extension_registry.restore(extensions_snapshot)
     try:
         sync_system_catalog.register_runtime_catalog_modules()
 

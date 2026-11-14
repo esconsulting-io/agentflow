@@ -22,7 +22,7 @@ from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.context.tool_context import set_tenant_context
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database
-from framework.extensions.contributions import extension_contribution_registry, register_extension_streaming_tags
+from framework.extensions.contributions import extension_contribution_registry, register_streaming_tags
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from framework.streaming.artifact_middleware import ArtifactMiddleware
@@ -207,7 +207,7 @@ async def test_extension_unbuffered_tag_ref_expands_when_split(conversation_id):
     cache_id = await _cache(conversation_id, {"items": [{"id": "item_1"}]}, tool_name="any_cached_tool")
     snapshot = extension_contribution_registry.snapshot()
     try:
-        register_extension_streaming_tags("test.ui", unbuffered_tags=("customer_feed",))
+        register_streaming_tags("test.ui", unbuffered_tags=("customer_feed",))
         invalidate_artifact_type_caches()
         chunks = ["Feed:\n", "<customer", "_feed", f' ref="{cache_id}"', " />", " after"]
 

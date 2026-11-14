@@ -90,7 +90,7 @@ def test_worker_bootstrap_loads_customer_modules_before_tenant_convergence():
         AgentFactory.clear_registrations()
         with (
             patch("agents.register_agent_implementations", side_effect=register_core_agent),
-            patch("framework.extensions.load_configured_extensions") as load_configured_extensions,
+            patch("framework.extensions.loader.load_configured_extensions") as load_configured_extensions,
         ):
             AgentFactory.ensure_implementations_registered()
 

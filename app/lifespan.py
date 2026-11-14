@@ -112,7 +112,7 @@ async def lifespan(app: FastAPI):
 
     # Load extension-contributed code prices before validating the catalog;
     # Application.startup repeats this idempotently for non-ASGI callers.
-    from framework.extensions import load_configured_extensions
+    from framework.extensions.loader import load_configured_extensions
 
     load_configured_extensions()
     await _initialize_model_catalog_readiness()

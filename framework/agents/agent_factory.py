@@ -78,7 +78,7 @@ class AgentFactory:
             raise RuntimeError("Failed to import agent implementations bootstrap module 'agents'.") from exc
 
         register_agent_implementations()
-        from framework.extensions import load_configured_extensions
+        from framework.extensions.loader import load_configured_extensions
 
         load_configured_extensions()
         if not cls._implementations:

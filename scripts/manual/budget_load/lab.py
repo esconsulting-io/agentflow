@@ -757,7 +757,7 @@ async def wait_ready(child: OwnedProcess, port: int) -> None:
 
 async def prepare_tenants() -> None:
     from framework.database.tenant_provisioning import TenantProvisioner
-    from framework.extensions import load_extensions
+    from framework.extensions.loader import load_extensions
 
     if (
         os.environ.get("BUDGET_ACCOUNTING_INTERNAL_NETWORK") != "true"

@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from pathlib import Path
-
 from pydantic import ValidationError
 import pytest
 
@@ -16,21 +14,22 @@ from framework.budget import (
 )
 from framework.extensions import (
     BudgetReportingEntitlement,
-    get_budget_policy_template_default,
     register_budget_guardrail_identity_contributor,
     register_budget_policy_template_default,
     register_budget_primary_context_provider,
     register_budget_reporting_entitlement_provider,
     register_budget_reporting_subject_label_provider,
+)
+from framework.extensions.budget_context import (
+    get_budget_policy_template_default,
     resolve_budget_context,
     resolve_budget_primary_context,
     resolve_budget_reporting_entitlement,
     resolve_budget_reporting_subject_labels,
+    restore_budget_contributions,
+    snapshot_budget_contributions,
 )
-from framework.extensions.budget_context import restore_budget_contributions, snapshot_budget_contributions
 from framework.extensions.contributions import ExtensionContributionError
-from framework.extensions.loader import ExtensionLoadError, load_extensions
-from framework.extensions.registry import ExtensionRegistry
 from framework.plugins.contracts import AuthPrincipal, ScopeRef
 
 pytestmark = pytest.mark.unit
@@ -284,38 +283,6 @@ def test_policy_template_defaults_are_idempotent_but_not_overwritable() -> None:
             "independent-account",
             BudgetPolicyDocument(monthly_cap_usd="200"),
         )
-
-
-def test_failed_extension_registration_restores_every_budget_contribution(
-    tmp_path: Path,
-    monkeypatch,
-) -> None:
-    module = tmp_path / "broken_budget_extension.py"
-    module.write_text(
-        "\n".join(
-            [
-                "from framework.budget import BudgetContext, BudgetPolicyDocument, BudgetSubject",
-                "from framework.extensions import AgentFlowExtension",
-                "from framework.extensions import register_budget_policy_template_default",
-                "async def provider(**kwargs):",
-                (
-                    "    return BudgetContext(provider='broken', "
-                    "primarySubject=BudgetSubject(provider='broken', subjectType='account', subjectId='a'))"
-                ),
-                "def register():",
-                "    register_budget_policy_template_default('broken', BudgetPolicyDocument(monthly_cap_usd='1'))",
-                "    raise RuntimeError('registration failed')",
-                "extension = AgentFlowExtension(id='broken-budget', version='1.0.0', register=register)",
-            ]
-        ),
-        encoding="utf-8",
-    )
-    monkeypatch.syspath_prepend(str(tmp_path))
-
-    with pytest.raises(ExtensionLoadError, match="registration failed"):
-        load_extensions(["broken_budget_extension"], registry=ExtensionRegistry())
-
-    assert get_budget_policy_template_default("broken") is None
 
 
 @pytest.mark.asyncio

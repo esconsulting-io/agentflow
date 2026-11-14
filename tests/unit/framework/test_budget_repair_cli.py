@@ -196,7 +196,7 @@ async def test_wrong_environment_refuses_before_extension_or_database_work(monke
     database = AsyncMock(side_effect=AssertionError("must not open database"))
     extensions = MagicMock(side_effect=AssertionError("must not load extensions"))
     monkeypatch.setattr(cli, "get_database", database)
-    monkeypatch.setattr("framework.extensions.load_configured_extensions", extensions)
+    monkeypatch.setattr("framework.extensions.loader.load_configured_extensions", extensions)
     args = cli.parse_args(["inventory", "--tenant", "tenant", "--environment", "other", "--period", "2026-10-01"])
     with pytest.raises(RepairRefused, match="target_binding_mismatch"):
         await cli.run(args)

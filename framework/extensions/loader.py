@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 import importlib
+from pathlib import Path
 import re
 
-from framework.extensions.budget_context import restore_budget_contributions, snapshot_budget_contributions
 from framework.extensions.contracts import (
     EXTENSION_API_VERSION,
     EXTENSION_EXPORT_NAME,
@@ -15,11 +15,11 @@ from framework.extensions.contracts import (
     AgentFlowExtension,
 )
 from framework.extensions.contributions import extension_contribution_registry
-from framework.extensions.eval_environments import eval_environment_registry
-from framework.extensions.registry import ExtensionRegistry, LoadedExtension, extension_registry
-from framework.knowledge.sources.public_fetch_policy import (
-    restore_public_fetch_policies,
-    snapshot_public_fetch_policies,
+from framework.extensions.registry import (
+    DuplicateExtensionError,
+    ExtensionRegistry,
+    LoadedExtension,
+    extension_registry,
 )
 from framework.plugins.defaults import register_default_providers
 from framework.plugins.registry import PluginProviderSelection, PluginRegistry, plugin_registry
@@ -35,18 +35,13 @@ class ExtensionLoadError(RuntimeError):
 
 @dataclass(frozen=True, slots=True)
 class ExtensionLoadResult:
-    """Summary of extensions loaded from explicitly configured modules."""
+    """Extensions loaded from explicitly configured modules."""
 
-    loaded_extensions: tuple[LoadedExtension, ...] = ()
-    failed_modules: dict[str, str] = field(default_factory=dict)
+    loaded_extensions: tuple[LoadedExtension, ...]
 
     @property
     def loaded_count(self) -> int:
         return len(self.loaded_extensions)
-
-    @property
-    def failed_count(self) -> int:
-        return len(self.failed_modules)
 
 
 def _normalize_module_names(module_names: list[str] | tuple[str, ...]) -> tuple[str, ...]:
@@ -66,17 +61,21 @@ def _normalize_module_names(module_names: list[str] | tuple[str, ...]) -> tuple[
     return tuple(normalized)
 
 
-def _validate_content_root(module_name: str, descriptor: AgentFlowExtension) -> None:
-    content_root = descriptor.content_root
-    if content_root is None:
-        return
-    if not content_root.is_absolute():
-        raise ValueError(f"{module_name}.{EXTENSION_EXPORT_NAME}.content_root must be an absolute path")
-    resolved = content_root.resolve()
+def _resolve_directory(module_name: str, field_path: str, path: Path) -> Path:
+    if not path.is_absolute():
+        raise ValueError(f"{module_name}.{EXTENSION_EXPORT_NAME}.{field_path} must be an absolute path")
+    resolved = path.resolve()
     if not resolved.exists():
-        raise ValueError(f"{module_name}.{EXTENSION_EXPORT_NAME}.content_root does not exist: {resolved}")
+        raise ValueError(f"{module_name}.{EXTENSION_EXPORT_NAME}.{field_path} does not exist: {resolved}")
     if not resolved.is_dir():
-        raise ValueError(f"{module_name}.{EXTENSION_EXPORT_NAME}.content_root is not a directory: {resolved}")
+        raise ValueError(f"{module_name}.{EXTENSION_EXPORT_NAME}.{field_path} is not a directory: {resolved}")
+    return resolved
+
+
+def _validate_content_root(module_name: str, descriptor: AgentFlowExtension) -> None:
+    if descriptor.content_root is None:
+        return
+    resolved = _resolve_directory(module_name, "content_root", descriptor.content_root)
     if not any((resolved / subdir).is_dir() for subdir in SUPPORTED_EXTENSION_CONTENT_SUBDIRS):
         supported = ", ".join(SUPPORTED_EXTENSION_CONTENT_SUBDIRS)
         raise ValueError(
@@ -97,28 +96,8 @@ def _validate_content_root(module_name: str, descriptor: AgentFlowExtension) -> 
             )
 
 
-def _validate_migrations_root(module_name: str, descriptor: AgentFlowExtension) -> None:
-    migrations = descriptor.migrations
-    if migrations is None:
-        return
-    versions_root = migrations.versions_root
-    if not versions_root.is_absolute():
-        raise ValueError(f"{module_name}.{EXTENSION_EXPORT_NAME}.migrations.versions_root must be an absolute path")
-    resolved = versions_root.resolve()
-    if not resolved.exists():
-        raise ValueError(f"{module_name}.{EXTENSION_EXPORT_NAME}.migrations.versions_root does not exist: {resolved}")
-    if not resolved.is_dir():
-        raise ValueError(
-            f"{module_name}.{EXTENSION_EXPORT_NAME}.migrations.versions_root is not a directory: {resolved}"
-        )
-
-
-def _load_descriptors(
-    module_names: tuple[str, ...],
-) -> tuple[list[LoadedExtension], dict[str, str]]:
-    candidates: list[LoadedExtension] = []
-    failures: dict[str, str] = {}
-    ids: dict[str, str] = {}
+def _load_descriptors(module_names: tuple[str, ...]) -> tuple[LoadedExtension, ...]:
+    candidates: dict[str, LoadedExtension] = {}
     for module_name in module_names:
         try:
             module = importlib.import_module(module_name)
@@ -130,121 +109,76 @@ def _load_descriptors(
                     f"extension {descriptor.id!r} uses api_version={descriptor.api_version}; "
                     f"this AgentFlow runtime supports api_version={EXTENSION_API_VERSION}"
                 )
-            other_module = ids.get(descriptor.id)
-            if other_module is not None:
-                raise ValueError(f"extension id {descriptor.id!r} is also declared by {other_module!r}")
+            other = candidates.get(descriptor.id)
+            if other is not None:
+                raise ValueError(f"extension id {descriptor.id!r} is also declared by {other.module_name!r}")
             _validate_content_root(module_name, descriptor)
-            _validate_migrations_root(module_name, descriptor)
-            ids[descriptor.id] = module_name
-            candidates.append(LoadedExtension(module_name=module_name, descriptor=descriptor))
+            if descriptor.migrations is not None:
+                _resolve_directory(module_name, "migrations.versions_root", descriptor.migrations.versions_root)
         except Exception as exc:  # noqa: BLE001 - importing customer code can raise arbitrary errors
-            failures[module_name] = redact_text(f"{type(exc).__name__}: {exc}")
-    return candidates, failures
+            safe_error = redact_text(f"{type(exc).__name__}: {exc}")
+            raise ExtensionLoadError(
+                f"Failed to load AgentFlow extension module {module_name!r}: {safe_error}"
+            ) from exc
+        candidates[descriptor.id] = LoadedExtension(module_name=module_name, descriptor=descriptor)
+    return tuple(candidates.values())
 
 
-def discover_extensions(
-    module_names: list[str] | tuple[str, ...],
-    *,
-    raise_on_failure: bool = True,
-) -> ExtensionLoadResult:
+def discover_extensions(module_names: list[str] | tuple[str, ...]) -> ExtensionLoadResult:
     """Load and validate descriptors without invoking registration callbacks."""
-    candidates, failures = _load_descriptors(_normalize_module_names(module_names))
-    if failures and raise_on_failure:
-        details = "; ".join(f"{name}: {error}" for name, error in sorted(failures.items()))
-        raise ExtensionLoadError(f"Failed to discover AgentFlow extensions: {details}")
-    loaded = tuple(candidate for candidate in candidates if candidate.module_name not in failures)
-    return ExtensionLoadResult(loaded_extensions=loaded, failed_modules=failures)
+    return ExtensionLoadResult(loaded_extensions=_load_descriptors(_normalize_module_names(module_names)))
 
 
 def load_extensions(
     module_names: list[str] | tuple[str, ...],
     *,
     registry: ExtensionRegistry = extension_registry,
-    raise_on_failure: bool = True,
 ) -> ExtensionLoadResult:
-    """Load descriptors, then explicitly register each extension once."""
-    candidates, failures = _load_descriptors(_normalize_module_names(module_names))
+    """Load descriptors, then explicitly register each extension once; any failure raises."""
+    candidates = _load_descriptors(_normalize_module_names(module_names))
 
+    # Every descriptor is registered before any callback runs, so callbacks and
+    # reentrant loads observe the complete set of content roots.
+    pending: list[LoadedExtension] = []
     for loaded in candidates:
-        existing = registry.get(loaded.descriptor.id)
-        if existing is not None and existing == loaded:
-            continue
-        if existing is not None:
-            failures[loaded.module_name] = redact_text(
-                f"DuplicateExtensionError: extension id {loaded.descriptor.id!r} "
-                f"is already declared by {existing.module_name!r}"
-            )
-
-    if failures and raise_on_failure:
-        details = "; ".join(f"{name}: {error}" for name, error in sorted(failures.items()))
-        raise ExtensionLoadError(f"Failed to load AgentFlow extensions: {details}")
-
-    registry_snapshot = registry.snapshot()
-    budget_contribution_snapshot = snapshot_budget_contributions()
-    extension_contribution_snapshot = extension_contribution_registry.snapshot()
-    eval_environment_snapshot = eval_environment_registry.snapshot()
-    public_fetch_policy_snapshot = snapshot_public_fetch_policies()
-
-    def restore_registration_state() -> None:
-        registry.restore(registry_snapshot)
-        restore_budget_contributions(budget_contribution_snapshot)
-        extension_contribution_registry.restore(extension_contribution_snapshot)
-        eval_environment_registry.restore(eval_environment_snapshot)
-        restore_public_fetch_policies(public_fetch_policy_snapshot)
-
-    pending_registration_ids: set[str] = set()
-    for loaded in candidates:
-        if loaded.module_name in failures:
-            continue
-        existing = registry.get(loaded.descriptor.id)
-        if existing is None:
-            registry.register(loaded)
-            pending_registration_ids.add(loaded.descriptor.id)
-
-    loaded_extensions: list[LoadedExtension] = []
-    for loaded in candidates:
-        if loaded.module_name in failures:
-            continue
-        existing = registry.get(loaded.descriptor.id)
-        if loaded.descriptor.id not in pending_registration_ids:
-            if existing is not None:
-                loaded_extensions.append(existing)
-            continue
+        if registry.get(loaded.descriptor.id) is None:
+            pending.append(loaded)
         try:
-            if loaded.descriptor.register is not None:
-                token = _registration_in_progress.set(True)
-                try:
-                    result = loaded.descriptor.register()
-                finally:
-                    _registration_in_progress.reset(token)
-                if result is not None:
-                    raise TypeError("extension register callbacks must return None")
-            loaded_extensions.append(loaded)
+            registry.register(loaded)
+        except DuplicateExtensionError as exc:
+            raise ExtensionLoadError(f"Failed to load AgentFlow extensions: {redact_text(str(exc))}") from exc
+
+    for loaded in pending:
+        if loaded.descriptor.register is None:
+            continue
+        token = _registration_in_progress.set(True)
+        try:
+            result = loaded.descriptor.register()
+            if result is not None:
+                raise TypeError("extension register callbacks must return None")
         except Exception as exc:  # noqa: BLE001 - customer registration can raise arbitrary errors
-            restore_registration_state()
-            failures[loaded.module_name] = redact_text(f"{type(exc).__name__}: {exc}")
-            # Import/decorator side effects are not transactionally reversible,
-            # so startup still must not continue.
+            safe_error = redact_text(f"{type(exc).__name__}: {exc}")
             raise ExtensionLoadError(
                 f"Failed to register AgentFlow extension {loaded.descriptor.id!r} "
-                f"from {loaded.module_name!r}: {failures[loaded.module_name]}"
+                f"from {loaded.module_name!r}: {safe_error}"
             ) from exc
+        finally:
+            _registration_in_progress.reset(token)
 
     # Import-time consumers can reenter discovery while a callback is still
     # contributing providers and policies. The outer load validates the composition.
     if _registration_in_progress.get():
-        return ExtensionLoadResult(loaded_extensions=tuple(loaded_extensions), failed_modules=failures)
+        return ExtensionLoadResult(loaded_extensions=candidates)
 
     try:
         extension_contribution_registry.validate_platform_model_policies()
     except Exception as exc:  # noqa: BLE001 - composed extension validation must fail startup
-        restore_registration_state()
         safe_error = redact_text(f"{type(exc).__name__}: {exc}")
         raise ExtensionLoadError(
             f"Failed to validate composed AgentFlow extension model policies: {safe_error}"
         ) from exc
 
-    return ExtensionLoadResult(loaded_extensions=tuple(loaded_extensions), failed_modules=failures)
+    return ExtensionLoadResult(loaded_extensions=candidates)
 
 
 def load_configured_extensions(
@@ -254,7 +188,22 @@ def load_configured_extensions(
     registry: ExtensionRegistry = extension_registry,
     provider_registry: PluginRegistry = plugin_registry,
 ) -> ExtensionLoadResult:
-    """Compose configured extensions and validate the resulting provider selection; a failing extension raises."""
+    """Compose configured extensions and validate the resulting provider selection; a failing extension raises.
+
+    Without arguments this composes the process configuration once: later calls return the
+    first result until the extension registry is restored. Explicit arguments always compose.
+    """
+    configured = (
+        module_names is None
+        and provider_selection is None
+        and registry is extension_registry
+        and provider_registry is plugin_registry
+    )
+    if configured:
+        composed = registry.configured_result()
+        if composed is not None:
+            return composed
+
     if module_names is None or provider_selection is None:
         from config import settings as config_settings
 
@@ -274,6 +223,8 @@ def load_configured_extensions(
     if not _registration_in_progress.get():
         provider_registry.validate_provider_selection(provider_selection)
         extension_contribution_registry.validate_readiness()
+        if configured:
+            registry.remember_configured_result(result)
     return result
 
 

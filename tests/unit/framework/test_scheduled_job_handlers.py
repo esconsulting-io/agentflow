@@ -532,7 +532,7 @@ async def test_kb_processing_reaper_honors_config_threshold_override(monkeypatch
 
 @pytest.mark.asyncio
 async def test_extension_scheduled_job_specs_and_handlers_compose_deterministically():
-    from framework.extensions import register_extension_scheduled_job
+    from framework.extensions import register_scheduled_job
     from framework.extensions.contributions import extension_contribution_registry
     from framework.workers import scheduled_job_worker
 
@@ -546,8 +546,8 @@ async def test_extension_scheduled_job_specs_and_handlers_compose_deterministica
     handler_snapshot = dict(scheduled_job_worker._HANDLERS)
     scheduled_job_worker._HANDLERS.clear()
     try:
-        register_extension_scheduled_job("z_customer_refresh", schedule="0 9 * * *", timezone="UTC", handler=z_handler)
-        register_extension_scheduled_job("a_customer_refresh", schedule="0 8 * * *", timezone="UTC", handler=a_handler)
+        register_scheduled_job("z_customer_refresh", schedule="0 9 * * *", timezone="UTC", handler=z_handler)
+        register_scheduled_job("a_customer_refresh", schedule="0 8 * * *", timezone="UTC", handler=a_handler)
 
         specs = handlers.get_scheduled_job_specs()
         handlers.register_all_handlers()
@@ -565,7 +565,7 @@ async def test_extension_scheduled_job_specs_and_handlers_compose_deterministica
 @pytest.mark.parametrize("job_type", ["kb_processing_reaper", "conversation_topics"])
 def test_extension_scheduled_jobs_cannot_replace_builtins(monkeypatch: pytest.MonkeyPatch, job_type):
     from framework.bootstrap.composition import validate_composition
-    from framework.extensions import ExtensionContributionError, register_extension_scheduled_job
+    from framework.extensions import ExtensionContributionError, register_scheduled_job
     from framework.extensions.contributions import extension_contribution_registry
     from framework.workers import scheduled_job_worker
 
@@ -575,7 +575,7 @@ def test_extension_scheduled_jobs_cannot_replace_builtins(monkeypatch: pytest.Mo
     snapshot = extension_contribution_registry.snapshot()
     handler_snapshot = dict(scheduled_job_worker._HANDLERS)
     try:
-        register_extension_scheduled_job(job_type, schedule="0 8 * * *", timezone="UTC", handler=replacement)
+        register_scheduled_job(job_type, schedule="0 8 * * *", timezone="UTC", handler=replacement)
 
         with pytest.raises(ExtensionContributionError, match=f"collide.*{job_type}"):
             handlers.get_scheduled_job_specs()

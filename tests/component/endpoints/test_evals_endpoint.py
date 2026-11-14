@@ -21,11 +21,8 @@ from framework.database.base import EXPERIMENT_ORIGIN_TYPE, ConversationPartData
 from framework.evals.context import active_eval_attempt
 from framework.evals.datasets import QuestionTurn
 from framework.evals.judge_input import JUDGE_SECTION_HEADINGS, JudgeTurn, build_judge_message
-from framework.extensions import (
-    EvalEnvironmentAttemptResources,
-    EvalEnvironmentContribution,
-    eval_environment_registry,
-)
+from framework.extensions import EvalEnvironmentAttemptResources, EvalEnvironmentContribution
+from framework.extensions.eval_environments import eval_environment_registry
 from framework.identity.principal import PrincipalRef
 from framework.llm.model_registry import ReasoningConfig, get_default_enabled_model_ids, get_model_spec
 from framework.services import conversation_trace_service

@@ -32,8 +32,8 @@ from framework.bootstrap.tenant_bootstrap import TenantBootstrapDeferred, Tenant
 from framework.content_validation import log_content_summary
 from framework.context.discovery import import_context_modules
 from framework.database.connection import close_database, get_database, tenant_context
-from framework.extensions import load_configured_extensions
 from framework.extensions.contributions import extension_contribution_registry
+from framework.extensions.loader import load_configured_extensions
 from framework.knowledge.vectordb.pgvector_db import close_shared_pools
 from framework.llm.batch_service import BatchLLMService
 from framework.llm.litellm_service import LiteLLMService

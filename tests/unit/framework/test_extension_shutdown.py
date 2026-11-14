@@ -4,7 +4,7 @@ import asyncio
 
 import pytest
 
-from framework.extensions import register_extension_shutdown_hook
+from framework.extensions import register_shutdown_hook
 from framework.extensions.contributions import ExtensionContributionError, extension_contribution_registry
 from framework.extensions.shutdown import run_extension_shutdown_hooks
 
@@ -30,9 +30,9 @@ async def test_extension_shutdown_hooks_run_once_within_one_deadline() -> None:
     async def close_second() -> None:
         calls.append("second")
 
-    register_extension_shutdown_hook("customer.first", close_first)
-    register_extension_shutdown_hook("customer.second", close_second)
-    register_extension_shutdown_hook("customer.first", close_first)
+    register_shutdown_hook("customer.first", close_first)
+    register_shutdown_hook("customer.second", close_second)
+    register_shutdown_hook("customer.first", close_first)
 
     assert await run_extension_shutdown_hooks(timeout_seconds=1) == ()
     assert sorted(calls) == ["first", "second"]
@@ -51,9 +51,9 @@ async def test_extension_shutdown_reports_failures_and_timeout_without_skipping_
     async def hang() -> None:
         await asyncio.Event().wait()
 
-    register_extension_shutdown_hook("customer.fail", fail)
-    register_extension_shutdown_hook("customer.finish", finish)
-    register_extension_shutdown_hook("customer.hang", hang)
+    register_shutdown_hook("customer.fail", fail)
+    register_shutdown_hook("customer.finish", finish)
+    register_shutdown_hook("customer.hang", hang)
 
     failures = await run_extension_shutdown_hooks(timeout_seconds=0.01)
 
@@ -72,11 +72,11 @@ def test_extension_shutdown_hooks_reject_invalid_or_duplicate_owners() -> None:
         return None
 
     with pytest.raises(ExtensionContributionError, match="hook_id"):
-        register_extension_shutdown_hook("Customer Hook", close)
+        register_shutdown_hook("Customer Hook", close)
 
-    register_extension_shutdown_hook("customer.close", close)
+    register_shutdown_hook("customer.close", close)
     with pytest.raises(ExtensionContributionError, match="already registered"):
-        register_extension_shutdown_hook("customer.close", replacement)
+        register_shutdown_hook("customer.close", replacement)
 
     with pytest.raises(ExtensionContributionError, match="async callable"):
-        register_extension_shutdown_hook("customer.sync", lambda: None)  # type: ignore[arg-type]
+        register_shutdown_hook("customer.sync", lambda: None)  # type: ignore[arg-type]

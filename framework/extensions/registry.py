@@ -6,8 +6,12 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 import threading
+from typing import TYPE_CHECKING
 
 from framework.extensions.contracts import AgentFlowExtension
+
+if TYPE_CHECKING:
+    from framework.extensions.loader import ExtensionLoadResult
 
 
 class DuplicateExtensionError(RuntimeError):
@@ -27,6 +31,7 @@ class ExtensionRegistry:
 
     def __init__(self) -> None:
         self._extensions: dict[str, LoadedExtension] = {}
+        self._configured_result: ExtensionLoadResult | None = None
         self._lock = threading.RLock()
 
     def register(self, loaded: LoadedExtension) -> None:
@@ -59,6 +64,15 @@ class ExtensionRegistry:
         """An installation opts into shared settings when any loaded extension requests it."""
         return any(loaded.descriptor.tenant_chat_settings for loaded in self.list())
 
+    def configured_result(self) -> ExtensionLoadResult | None:
+        """The completed composition of the process configuration, once it has run."""
+        with self._lock:
+            return self._configured_result
+
+    def remember_configured_result(self, result: ExtensionLoadResult) -> None:
+        with self._lock:
+            self._configured_result = result
+
     def snapshot(self) -> Mapping[str, LoadedExtension]:
         with self._lock:
             return dict(self._extensions)
@@ -67,6 +81,7 @@ class ExtensionRegistry:
         with self._lock:
             self._extensions.clear()
             self._extensions.update(snapshot)
+            self._configured_result = None
 
 
 extension_registry = ExtensionRegistry()

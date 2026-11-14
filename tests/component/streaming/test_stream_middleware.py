@@ -27,7 +27,7 @@ import pytest
 
 from framework.artifacts.authored_content import AuthoredArtifactValidationError
 from framework.artifacts.defaults import _DEFAULTS, ArtifactDefault, register_default
-from framework.extensions import register_extension_streaming_tags
+from framework.extensions import register_streaming_tags
 from framework.extensions.contributions import extension_contribution_registry
 from framework.streaming.artifact_middleware import (
     MAX_BUFFER_SIZE,
@@ -582,7 +582,7 @@ class TestUIComponentBuffering:
     async def test_extension_buffered_tag_uses_registered_stream_contract(self, middleware):
         snapshot = extension_contribution_registry.snapshot()
         try:
-            register_extension_streaming_tags("test.ui", buffered_tags=("customer_card",))
+            register_streaming_tags("test.ui", buffered_tags=("customer_card",))
             invalidate_artifact_type_caches()
 
             result1 = await middleware.process_chunk("Before <customer_card>")
@@ -601,7 +601,7 @@ class TestUIComponentBuffering:
         artifact_type = "streaming_collision_artifact"
         try:
             _register_test_artifact(artifact_type)
-            register_extension_streaming_tags("test.ui", unbuffered_tags=(artifact_type,))
+            register_streaming_tags("test.ui", unbuffered_tags=(artifact_type,))
 
             with pytest.raises(ValueError, match="reserved tags"):
                 get_all_buffered_tags()
@@ -1817,7 +1817,7 @@ class TestUnbufferedStreamingTags:
     async def test_extension_unbuffered_tag_chunks_pass_through(self, middleware):
         snapshot = extension_contribution_registry.snapshot()
         try:
-            register_extension_streaming_tags("test.ui", unbuffered_tags=("customer_feed",))
+            register_streaming_tags("test.ui", unbuffered_tags=("customer_feed",))
             invalidate_artifact_type_caches()
             chunk1 = 'Before <customer_feed>[{"id":"item_1"'
             chunk2 = ',{"id":"item_2"}]</customer_feed> after'

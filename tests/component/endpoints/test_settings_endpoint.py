@@ -11,8 +11,8 @@ import pytest
 
 from app.endpoints import settings as settings_endpoint
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
-from framework.extensions import AgentFlowExtension, ExtensionRegistry
-from framework.extensions.registry import LoadedExtension
+from framework.extensions import AgentFlowExtension
+from framework.extensions.registry import ExtensionRegistry, LoadedExtension
 from framework.services.settings_service import SettingsService
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 

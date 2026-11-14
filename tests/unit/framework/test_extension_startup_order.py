@@ -11,8 +11,8 @@ import pytest
 
 from config import settings as config_settings
 from framework.bootstrap.startup import Application
-from framework.extensions import extension_registry
 from framework.extensions.contributions import extension_contribution_registry
+from framework.extensions.registry import extension_registry
 from framework.llm import http_client
 from framework.llm.litellm_service import close_litellm_request_cache
 from framework.plugins import plugin_registry
@@ -80,6 +80,8 @@ async def test_startup_registers_extension_prompts_after_prompt_discovery_alread
     extensions_snapshot = extension_registry.snapshot()
     contributions_snapshot = extension_contribution_registry.snapshot()
     providers_snapshot = plugin_registry.snapshot()
+    # Restoring drops any composition an earlier test remembered for another configuration.
+    extension_registry.restore(extensions_snapshot)
     shared_http_client_before = http_client._shared_client
     request_cache_before = litellm.cache
     application = Application()

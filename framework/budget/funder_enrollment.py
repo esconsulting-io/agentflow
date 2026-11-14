@@ -13,8 +13,8 @@ from framework.budget.funder_reconciliation import RECONCILIATION_ACTOR
 from framework.budget.funder_runtime import claim_funding_provider
 from framework.budget.policy_initialization import initialize_budget_policies_in_session
 from framework.database.connection import get_current_tenant
-from framework.extensions import load_configured_extensions, snapshot_budget_policy_defaults
-from framework.extensions.budget_context import resolve_budget_primary_context
+from framework.extensions.budget_context import resolve_budget_primary_context, snapshot_budget_policy_defaults
+from framework.extensions.loader import load_configured_extensions
 from framework.plugins.contracts import AuthPrincipal
 from framework.plugins.registry import DEFAULT_PROVIDER_ID
 

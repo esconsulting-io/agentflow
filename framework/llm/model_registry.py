@@ -21,7 +21,7 @@ from framework.llm.utils import extract_provider
 from framework.logging.enhanced_logger import get_logger
 
 if TYPE_CHECKING:
-    from framework.extensions.contributions import ExtensionModelPricingProvenance
+    from framework.extensions.model_pricing import ExtensionModelPricingProvenance
 
 logger = get_logger()
 
@@ -964,7 +964,7 @@ DEEPSEEK_V4_REASONING_MODELS: frozenset[str] = frozenset(
 
 
 # LiteLLM route prefixes that map to a different application provider key.
-_PROVIDER_ALIASES = {"gemini": "google"}
+PROVIDER_ALIASES = {"gemini": "google"}
 
 
 _CODE_CATALOG_PATH = Path(__file__).with_name("catalog") / "models.json"
@@ -1640,7 +1640,7 @@ def get_model_provider(model: str, *, default: str | None = "openai") -> str | N
     if spec:
         return spec.provider
     provider = extract_provider(model, default=default)
-    return _PROVIDER_ALIASES.get(provider, provider) if provider else provider
+    return PROVIDER_ALIASES.get(provider, provider) if provider else provider
 
 
 def get_default_reasoning_effort(model: str) -> str | None:

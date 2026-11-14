@@ -49,7 +49,7 @@ from framework.security.redaction import redact_text
 async def run(args: argparse.Namespace) -> None:
     # Scoped cap ownership is an extension contribution, also on operator and
     # financial-only worker paths that do not start the ASGI application.
-    from framework.extensions import load_configured_extensions
+    from framework.extensions.loader import load_configured_extensions
 
     if args.action in {"inventory", "repair", "blockers", "hold-exposure", "exclude-exposure"}:
         target = InventoryTarget(args.tenant, args.environment, args.period)

@@ -161,7 +161,7 @@ def _build_migration_plan(module_names: tuple[str, ...]) -> MigrationPlan:
     core_revisions = frozenset(revision.revision for revision in core_script.walk_revisions())
 
     try:
-        discovered = discover_extensions(module_names, raise_on_failure=True)
+        discovered = discover_extensions(module_names)
     except ExtensionLoadError as exc:
         raise ExtensionMigrationError(f"Configured extension descriptors are invalid: {exc}") from exc
     extension_targets: list[MigrationTarget] = []

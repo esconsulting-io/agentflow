@@ -1488,12 +1488,12 @@ def test_delete_llm_configuration_returns_validation_error(monkeypatch):
 
 @pytest.fixture
 def registered_embedding_model():
-    from framework.extensions import register_extension_platform_model_policy
+    from framework.extensions import register_platform_model_policy
     from framework.extensions.contributions import extension_contribution_registry
 
     snapshot = extension_contribution_registry.snapshot()
     model_id = "openai/extension-embedding-v1"
-    register_extension_platform_model_policy(
+    register_platform_model_policy(
         "embedding-options-fixture",
         model_specs={
             model_id: ModelSpec(

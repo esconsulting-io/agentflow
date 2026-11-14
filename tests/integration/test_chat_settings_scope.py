@@ -14,8 +14,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from framework.database.connection import get_current_tenant, parse_database_url, tenant_context
 from framework.database.migration_models import UserSettings
 from framework.database.postgresql import PostgreSQLDatabase
-from framework.extensions import AgentFlowExtension, ExtensionRegistry
-from framework.extensions.registry import LoadedExtension
+from framework.extensions import AgentFlowExtension
+from framework.extensions.registry import ExtensionRegistry, LoadedExtension
 from framework.services import settings_service, tenant_config_service
 from framework.services.settings_service import DEFAULT_SETTINGS, SettingsPatch, SettingsService
 

@@ -36,7 +36,7 @@ from config.settings import (
     AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED,
 )
 
-_SUPPORTED_CONTENT_SUBDIRS = (
+SUPPORTED_CONTENT_SUBDIRS = (
     "prompts",
     "artifacts",
     "skills",
@@ -45,7 +45,7 @@ _SUPPORTED_CONTENT_SUBDIRS = (
     "entity_resolvers",
     "context/resolvers",
 )
-_SUPPORTED_CONTENT_SUBDIRS_DESCRIPTION = ", ".join(_SUPPORTED_CONTENT_SUBDIRS)
+_SUPPORTED_CONTENT_SUBDIRS_DESCRIPTION = ", ".join(SUPPORTED_CONTENT_SUBDIRS)
 
 
 def resolve_base_content_roots() -> tuple[Path, ...]:
@@ -69,7 +69,7 @@ def resolve_base_content_roots() -> tuple[Path, ...]:
         if not path.is_dir():
             problems.append(f"AGENTFLOW_BASE_CONTENT_PATHS entry is not a directory: {path}")
             continue
-        if not any((path / subdir).is_dir() for subdir in _SUPPORTED_CONTENT_SUBDIRS):
+        if not any((path / subdir).is_dir() for subdir in SUPPORTED_CONTENT_SUBDIRS):
             problems.append(
                 "AGENTFLOW_BASE_CONTENT_PATHS entry contains no supported content subdirectories "
                 f"({_SUPPORTED_CONTENT_SUBDIRS_DESCRIPTION}): {path}"
@@ -83,7 +83,7 @@ def resolve_base_content_roots() -> tuple[Path, ...]:
 
 def resolve_extension_content_roots() -> tuple[Path, ...]:
     """Return the content roots owned by loaded extension descriptors."""
-    from framework.extensions import extension_registry
+    from framework.extensions.registry import extension_registry
 
     return extension_registry.content_roots()
 
@@ -211,4 +211,5 @@ __all__ = [
     "extension_skill_roots",
     "resolve_base_content_roots",
     "resolve_extension_content_roots",
+    "SUPPORTED_CONTENT_SUBDIRS",
 ]

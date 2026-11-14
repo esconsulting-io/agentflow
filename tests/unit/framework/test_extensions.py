@@ -12,13 +12,10 @@ import pytest
 
 from framework import base_client as base_client_module, content_paths
 from framework.agents.agent_factory import AgentFactory
-from framework.base_client import BaseClientSingleton, get_client, register_client
+from framework.base_client import BaseClientSingleton, get_client
 from framework.extensions import (
     AgentFlowExtension,
     ExtensionApiRouterMount,
-    ExtensionLoadError,
-    ExtensionLoadResult,
-    ExtensionRegistry,
     InvalidExtensionError,
     RequestUserProfile,
     SharedIntegrationActionRequest,
@@ -30,16 +27,14 @@ from framework.extensions import (
     WorkflowEventWaitCancellation,
     WorkflowEventWaitHandle,
     WorkflowEventWaitRequest,
-    load_configured_extensions,
-    load_extensions,
+    register_api_router,
     register_catalog_exposure_policy,
-    register_extension_api_router,
-    register_extension_client,
-    register_extension_platform_model_policy,
-    register_extension_scheduled_job,
-    register_extension_streaming_tags,
+    register_client,
+    register_platform_model_policy,
     register_resource_policy,
+    register_scheduled_job,
     register_shared_integration_provider,
+    register_streaming_tags,
     register_workflow_event_provider,
 )
 from framework.extensions.catalog_exposure import is_artifact_exposed_in_catalog, is_tool_exposed_in_catalog
@@ -51,8 +46,15 @@ from framework.extensions.contributions import (
     register_agent_artifact_defaults,
     register_agent_relationship_defaults,
     register_agent_tool_defaults,
-    register_extension_readiness_check,
+    register_readiness_check,
 )
+from framework.extensions.loader import (
+    ExtensionLoadError,
+    ExtensionLoadResult,
+    load_configured_extensions,
+    load_extensions,
+)
+from framework.extensions.registry import ExtensionRegistry
 from framework.extensions.request_profiles import request_user_profile_provider_registry
 from framework.extensions.workflow_events import workflow_event_provider_registry
 from framework.integrations.shared_provider import shared_integration_provider_registry
@@ -324,19 +326,19 @@ def test_core_does_not_install_shared_integration_or_workflow_event_providers() 
 
 
 def test_extension_registers_strict_scheduled_jobs_in_deterministic_order() -> None:
-    register_extension_scheduled_job(
+    register_scheduled_job(
         "weekly_digest",
         schedule="0 8 * * 1",
         timezone="Asia/Dubai",
         handler=_scheduled_job_handler,
     )
-    register_extension_scheduled_job(
+    register_scheduled_job(
         "account_refresh",
         schedule="0 6 * * *",
         timezone="UTC",
         handler=_scheduled_job_handler,
     )
-    register_extension_scheduled_job(
+    register_scheduled_job(
         "weekly_digest",
         schedule="0 8 * * 1",
         timezone="Asia/Dubai",
@@ -378,14 +380,14 @@ def test_extension_registers_strict_scheduled_jobs_in_deterministic_order() -> N
 )
 def test_extension_scheduled_jobs_reject_ambiguous_contracts(kwargs, message) -> None:
     with pytest.raises(ExtensionContributionError, match=message):
-        register_extension_scheduled_job(**kwargs, handler=_scheduled_job_handler)
+        register_scheduled_job(**kwargs, handler=_scheduled_job_handler)
 
 
 def test_extension_scheduled_jobs_reject_different_duplicate_owners() -> None:
     async def replacement(_tenant_id: str, _config: dict[str, object]) -> dict[str, object]:
         return {"processed": 1}
 
-    register_extension_scheduled_job(
+    register_scheduled_job(
         "account_refresh",
         schedule="0 6 * * *",
         timezone="UTC",
@@ -393,7 +395,7 @@ def test_extension_scheduled_jobs_reject_different_duplicate_owners() -> None:
     )
 
     with pytest.raises(ExtensionContributionError, match="already registered"):
-        register_extension_scheduled_job(
+        register_scheduled_job(
             "account_refresh",
             schedule="0 6 * * *",
             timezone="UTC",
@@ -406,7 +408,7 @@ def test_extension_scheduled_jobs_require_async_handlers() -> None:
         return {"processed": 0}
 
     with pytest.raises(ExtensionContributionError, match="async callable"):
-        register_extension_scheduled_job(
+        register_scheduled_job(
             "account_refresh",
             schedule="0 6 * * *",
             timezone="UTC",
@@ -462,7 +464,7 @@ def test_extension_descriptor_owns_every_supported_content_root(tmp_path: Path):
         result = load_extensions(["full_surface_extension"], registry=registry)
         assert result.loaded_extensions[0].descriptor == descriptor
 
-        from framework.extensions import extension_registry
+        from framework.extensions.registry import extension_registry
 
         registry_snapshot = extension_registry.snapshot()
         extension_registry.restore(registry.snapshot())
@@ -538,7 +540,7 @@ def test_reentrant_extension_loading_validates_only_completed_registration(provi
         )
 
     def register() -> None:
-        register_extension_readiness_check("customer.registration", check_ready)
+        register_readiness_check("customer.registration", check_ready)
         load()  # Import-time consumers may request the same composition again.
         if provide_auth:
             providers.register_provider("runtime_auth", "customer", auth)
@@ -622,8 +624,8 @@ def register():
     from framework.agents.agent_factory import AgentFactory
     from framework.extensions import (
         register_agent_tool_defaults,
-        register_extension_api_router,
-        register_extension_readiness_check,
+        register_api_router,
+        register_readiness_check,
             register_integration_manifest,
         register_integration_probe,
         register_request_user_profile_provider,
@@ -638,7 +640,7 @@ def register():
     register_request_user_profile_provider(load_request_user_profile)
     AgentFactory.register_implementation("CustomerAgent", CustomerAgent)
     register_agent_tool_defaults("CustomerAgent", {"customer_lookup"})
-    register_extension_api_router("customer.api", api_router, mount=ExtensionApiRouterMount.API_V1)
+    register_api_router("customer.api", api_router, mount=ExtensionApiRouterMount.API_V1)
     register_integration_probe("customer_system", probe)
     register_integration_manifest(
         IntegrationManifest(
@@ -659,7 +661,7 @@ def register():
             capabilities=("records",),
         )
     )
-    register_extension_readiness_check("customer.configuration", lambda: None)
+    register_readiness_check("customer.configuration", lambda: None)
 
 
 extension = AgentFlowExtension(id="customer", version="1.2.3", register=register)
@@ -779,16 +781,10 @@ def test_extension_loader_rejects_unsupported_api_and_bad_content_root(tmp_path:
         _remove_modules("missing_content")
 
 
-def test_extension_registration_failure_is_fatal_and_redacted_even_in_non_strict_mode(
-    tmp_path: Path,
-    monkeypatch,
-):
-    registry = ExtensionRegistry()
-    policies_before = snapshot_public_fetch_policies()
+def test_extension_registration_failure_is_fatal_and_redacted(tmp_path: Path, monkeypatch):
     (tmp_path / "broken_registration.py").write_text(
-        "from framework.extensions import AgentFlowExtension, register_public_fetch_policy\n"
+        "from framework.extensions import AgentFlowExtension\n"
         "def register():\n"
-        "    register_public_fetch_policy('rollback.example.test', user_agent='Example contact@example.test')\n"
         "    raise RuntimeError('Authorization: Bearer customer-secret-token')\n"
         "extension = AgentFlowExtension(id='broken', version='1.0.0', register=register)\n",
         encoding="utf-8",
@@ -797,11 +793,9 @@ def test_extension_registration_failure_is_fatal_and_redacted_even_in_non_strict
 
     try:
         with pytest.raises(ExtensionLoadError) as exc_info:
-            load_extensions(["broken_registration"], registry=registry, raise_on_failure=False)
+            load_extensions(["broken_registration"], registry=ExtensionRegistry())
         assert "broken" in str(exc_info.value)
         assert "customer-secret-token" not in str(exc_info.value)
-        assert registry.list() == ()
-        assert snapshot_public_fetch_policies() == policies_before
     finally:
         _remove_modules("broken_registration")
 
@@ -810,7 +804,7 @@ def test_extension_readiness_failure_is_redacted():
     def fail_readiness() -> None:
         raise RuntimeError("Authorization: Bearer customer-secret-token")
 
-    register_extension_readiness_check("customer.credentials", fail_readiness)
+    register_readiness_check("customer.credentials", fail_readiness)
 
     with pytest.raises(ExtensionReadinessError) as exc_info:
         load_configured_extensions(
@@ -837,8 +831,8 @@ def test_extension_api_router_registration_is_idempotent():
     router = APIRouter()
     router.add_api_route("/customer", lambda: {"ok": True}, methods=["GET"])
 
-    register_extension_api_router("customer.v1", router, mount=ExtensionApiRouterMount.API_V1)
-    register_extension_api_router("customer.v1", router, mount=ExtensionApiRouterMount.API_V1)
+    register_api_router("customer.v1", router, mount=ExtensionApiRouterMount.API_V1)
+    register_api_router("customer.v1", router, mount=ExtensionApiRouterMount.API_V1)
 
     assert extension_contribution_registry.api_routers()[0].router is router
 
@@ -848,9 +842,9 @@ async def test_extension_client_override_applies_after_builtin_registration() ->
     built_in = _NamedClientSingleton("built-in")
     extension = _NamedClientSingleton("extension")
 
-    register_extension_client("customer_runtime", extension)
-    register_extension_client("customer_runtime", extension)
-    register_client("customer_runtime", built_in, replace=True)
+    register_client("customer_runtime", extension)
+    register_client("customer_runtime", extension)
+    base_client_module.register_client("customer_runtime", built_in, replace=True)
 
     assert await get_client("customer_runtime") == "built-in"
     assert extension_contribution_registry.client_overrides() == {"customer_runtime": extension}
@@ -861,14 +855,14 @@ async def test_extension_client_override_applies_after_builtin_registration() ->
 
 
 def test_extension_client_override_rejects_invalid_or_duplicate_ownership() -> None:
-    register_extension_client("customer_runtime", _NamedClientSingleton("first"))
+    register_client("customer_runtime", _NamedClientSingleton("first"))
 
     with pytest.raises(ExtensionContributionError, match="already registered"):
-        register_extension_client("customer_runtime", _NamedClientSingleton("second"))
+        register_client("customer_runtime", _NamedClientSingleton("second"))
     with pytest.raises(ExtensionContributionError, match="client_name"):
-        register_extension_client("Customer Runtime", _NamedClientSingleton("invalid"))
+        register_client("Customer Runtime", _NamedClientSingleton("invalid"))
     with pytest.raises(ExtensionContributionError, match="BaseClientSingleton"):
-        register_extension_client("other_runtime", object())  # type: ignore[arg-type]
+        register_client("other_runtime", object())  # type: ignore[arg-type]
 
 
 def test_extension_platform_model_policy_replaces_platform_ids_without_removing_byo_support() -> None:
@@ -886,7 +880,7 @@ def test_extension_platform_model_policy_replaces_platform_ids_without_removing_
         released_at="2025-10-15",
     )
 
-    register_extension_platform_model_policy(
+    register_platform_model_policy(
         "customer-bedrock",
         model_specs={profile_model_id: profile_spec},
         platform_model_replacements={direct_model_id: profile_model_id},
@@ -944,7 +938,7 @@ def _pricing_source(*, effective_at: datetime | None = None) -> ExtensionModelPr
 def test_extension_model_pricing_is_default_deny() -> None:
     unpriced_model_id = "bedrock/us.customer-unpriced"
     priced_model_id = "bedrock/us.customer-priced"
-    register_extension_platform_model_policy(
+    register_platform_model_policy(
         "customer-bedrock",
         model_specs={
             unpriced_model_id: _priced_extension_spec(),
@@ -969,12 +963,12 @@ def test_extension_model_pricing_is_default_deny() -> None:
 
 def test_extension_model_pricing_digest_is_canonical_and_load_order_independent() -> None:
     model_id = "bedrock/us.customer-priced"
-    register_extension_platform_model_policy(
+    register_platform_model_policy(
         "z-unrelated",
         model_specs={"bedrock/us.unrelated": _priced_extension_spec()},
         platform_model_replacements={},
     )
-    register_extension_platform_model_policy(
+    register_platform_model_policy(
         "customer-bedrock",
         model_specs={model_id: _priced_extension_spec()},
         platform_model_replacements={},
@@ -991,13 +985,13 @@ def test_extension_model_pricing_digest_is_canonical_and_load_order_independent(
             platform_model_policies={},
         )
     )
-    register_extension_platform_model_policy(
+    register_platform_model_policy(
         "customer-bedrock",
         model_specs={model_id: _priced_extension_spec(input_rate="0.0030")},
         platform_model_replacements={},
         production_model_pricing={model_id: _pricing_source()},
     )
-    register_extension_platform_model_policy(
+    register_platform_model_policy(
         "a-unrelated",
         model_specs={"bedrock/us.unrelated": _priced_extension_spec()},
         platform_model_replacements={},
@@ -1022,7 +1016,7 @@ def test_extension_model_pricing_digest_changes_with_material_source_facts() -> 
         extension_contribution_registry.restore(
             replace(extension_contribution_registry.snapshot(), platform_model_policies={})
         )
-        register_extension_platform_model_policy(
+        register_platform_model_policy(
             "customer-bedrock",
             model_specs={
                 model_id: _priced_extension_spec(
@@ -1047,7 +1041,7 @@ def test_extension_model_pricing_digest_changes_with_material_source_facts() -> 
 
 def test_extension_model_pricing_rejects_conflicting_provenance_for_one_policy() -> None:
     model_id = "bedrock/us.customer-priced"
-    register_extension_platform_model_policy(
+    register_platform_model_policy(
         "customer-bedrock",
         model_specs={model_id: _priced_extension_spec()},
         platform_model_replacements={},
@@ -1055,7 +1049,7 @@ def test_extension_model_pricing_rejects_conflicting_provenance_for_one_policy()
     )
 
     with pytest.raises(ExtensionContributionError, match="already registered"):
-        register_extension_platform_model_policy(
+        register_platform_model_policy(
             "customer-bedrock",
             model_specs={model_id: _priced_extension_spec()},
             platform_model_replacements={},
@@ -1082,7 +1076,7 @@ def test_extension_model_pricing_rejects_conflicting_provenance_for_one_policy()
 )
 def test_extension_model_pricing_rejects_invalid_authorization(model_specs, production_model_pricing, message) -> None:
     with pytest.raises(ExtensionContributionError, match=message):
-        register_extension_platform_model_policy(
+        register_platform_model_policy(
             "customer-bedrock",
             model_specs=model_specs,
             platform_model_replacements={},
@@ -1099,7 +1093,7 @@ def test_extension_model_pricing_requires_every_dispatch_rate_bucket(missing_buc
     incomplete_rates[missing_bucket] = None
 
     with pytest.raises(ExtensionContributionError, match="non-null input/output/cached/cache_write"):
-        register_extension_platform_model_policy(
+        register_platform_model_policy(
             "customer-bedrock",
             model_specs={model_id: replace(spec, cost_per_1k_tokens=incomplete_rates)},
             platform_model_replacements={},
@@ -1121,7 +1115,7 @@ async def test_extension_embedding_model_registration_updates_runtime_eligibilit
     curated_ids = get_supported_embedding_model_ids()
     assert embedding_model_id not in curated_ids
 
-    register_extension_platform_model_policy(
+    register_platform_model_policy(
         "customer-embeddings",
         model_specs={embedding_model_id: embedding_spec},
         platform_model_replacements={},
@@ -1159,12 +1153,12 @@ def test_extension_platform_model_policy_rejects_duplicate_ownership_after_compo
         released_at="2026-01-01",
     )
 
-    register_extension_platform_model_policy(
+    register_platform_model_policy(
         "customer-bedrock",
         model_specs={profile_model_id: profile_spec},
         platform_model_replacements={direct_model_id: profile_model_id},
     )
-    register_extension_platform_model_policy(
+    register_platform_model_policy(
         "other-customer-bedrock",
         model_specs={"bedrock/us.other-profile": profile_spec},
         platform_model_replacements={direct_model_id: "bedrock/us.other-profile"},
@@ -1178,7 +1172,7 @@ def test_extension_platform_model_policy_rejects_duplicate_spec_ownership_after_
     profile_spec = _priced_extension_spec()
 
     for policy_id in ("first-customer", "second-customer"):
-        register_extension_platform_model_policy(
+        register_platform_model_policy(
             policy_id,
             model_specs={profile_model_id: profile_spec},
             platform_model_replacements={},
@@ -1192,7 +1186,7 @@ def test_extension_platform_model_policy_rejects_duplicate_spec_ownership_after_
 def test_extension_platform_model_policy_rejects_invalid_targets_after_composition() -> None:
     direct_model_id = "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"
     profile_model_id = "bedrock/us.customer-profile"
-    register_extension_platform_model_policy(
+    register_platform_model_policy(
         "customer-bedrock",
         model_specs={
             profile_model_id: ModelSpec(
@@ -1236,7 +1230,7 @@ def test_extension_model_policy_validation_uses_the_completed_union_in_any_load_
     replacement_module.extension = AgentFlowExtension(
         id="replacement-policy",
         version="1.0.0",
-        register=lambda: register_extension_platform_model_policy(
+        register=lambda: register_platform_model_policy(
             "replacement-policy",
             model_specs={},
             platform_model_replacements={direct_model_id: profile_model_id},
@@ -1246,7 +1240,7 @@ def test_extension_model_policy_validation_uses_the_completed_union_in_any_load_
     model_module.extension = AgentFlowExtension(
         id="model-spec",
         version="1.0.0",
-        register=lambda: register_extension_platform_model_policy(
+        register=lambda: register_platform_model_policy(
             "model-spec",
             model_specs={profile_model_id: profile_spec},
             platform_model_replacements={},
@@ -1275,7 +1269,7 @@ def test_extension_model_policy_validation_rejects_targets_missing_from_the_comp
     module.extension = AgentFlowExtension(
         id="missing-model-target",
         version="1.0.0",
-        register=lambda: register_extension_platform_model_policy(
+        register=lambda: register_platform_model_policy(
             "missing-model-target",
             model_specs={},
             platform_model_replacements={direct_model_id: profile_model_id},
@@ -1288,8 +1282,6 @@ def test_extension_model_policy_validation_rejects_targets_missing_from_the_comp
     finally:
         _remove_modules(module.__name__)
 
-    assert registry.list() == ()
-    assert extension_contribution_registry.platform_model_replacements() == {}
     assert isinstance(exc_info.value.__cause__, ExtensionContributionError)
 
 
@@ -1298,11 +1290,11 @@ def test_extension_api_router_rejects_implicit_or_malformed_registration() -> No
 
     router = APIRouter()
     with pytest.raises(ExtensionContributionError, match="router_id"):
-        register_extension_api_router("Customer API", router, mount=ExtensionApiRouterMount.API_V1)
+        register_api_router("Customer API", router, mount=ExtensionApiRouterMount.API_V1)
     with pytest.raises(ExtensionContributionError, match="mount must be ExtensionApiRouterMount"):
-        register_extension_api_router("customer.api", router, mount="api_v1")  # type: ignore[arg-type]
+        register_api_router("customer.api", router, mount="api_v1")  # type: ignore[arg-type]
     with pytest.raises(ExtensionContributionError, match="fastapi.APIRouter"):
-        register_extension_api_router("customer.api", object(), mount=ExtensionApiRouterMount.API_V1)  # type: ignore[arg-type]
+        register_api_router("customer.api", object(), mount=ExtensionApiRouterMount.API_V1)  # type: ignore[arg-type]
 
 
 def test_extension_agent_artifact_defaults_are_typed_and_idempotent():
@@ -1315,12 +1307,12 @@ def test_extension_agent_artifact_defaults_are_typed_and_idempotent():
 
 
 def test_extension_streaming_tags_are_typed_owned_and_idempotent():
-    register_extension_streaming_tags(
+    register_streaming_tags(
         "customer.ui",
         buffered_tags=("customer_card",),
         unbuffered_tags=("customer_feed",),
     )
-    register_extension_streaming_tags(
+    register_streaming_tags(
         "customer.ui",
         buffered_tags=("customer_card",),
         unbuffered_tags=("customer_feed",),
@@ -1337,13 +1329,13 @@ def test_extension_streaming_tags_are_typed_owned_and_idempotent():
     assert contribution.buffered_tags == frozenset({"customer_card"})
     assert contribution.unbuffered_tags == frozenset({"customer_feed"})
     with pytest.raises(ExtensionContributionError, match="already registered"):
-        register_extension_streaming_tags("customer.ui", buffered_tags=("other_card",))
+        register_streaming_tags("customer.ui", buffered_tags=("other_card",))
     with pytest.raises(ExtensionContributionError, match="already have an owner"):
-        register_extension_streaming_tags("other.ui", buffered_tags=("customer_card",))
+        register_streaming_tags("other.ui", buffered_tags=("customer_card",))
 
 
 def test_extension_streaming_tags_reject_reserved_tags():
-    register_extension_streaming_tags("customer.ui", buffered_tags=("customer_card",))
+    register_streaming_tags("customer.ui", buffered_tags=("customer_card",))
 
     with pytest.raises(ExtensionContributionError, match="reserved tags"):
         extension_contribution_registry.validate_streaming_tags(reserved_tags={"customer_card"})
@@ -1360,7 +1352,7 @@ def test_extension_streaming_tags_reject_reserved_tags():
 )
 def test_extension_streaming_tags_reject_invalid_contracts(kwargs):
     with pytest.raises(ExtensionContributionError):
-        register_extension_streaming_tags("customer.ui", **kwargs)
+        register_streaming_tags("customer.ui", **kwargs)
 
 
 @pytest.mark.parametrize("artifact_names", [[], ["Bad Artifact"], ["report", "report"]])

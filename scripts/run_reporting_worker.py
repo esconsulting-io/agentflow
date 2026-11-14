@@ -13,7 +13,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from framework.billing.usage_summary import handle_usage_summary_daily
-from framework.extensions import load_configured_extensions
+from framework.extensions.loader import load_configured_extensions
 from framework.logging.enhanced_logger import get_logger
 from framework.workers.scheduled_job_worker import ScheduledJobLane, poll_tenant, register_job_handler
 

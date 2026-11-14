@@ -653,10 +653,10 @@ from framework.extensions import (
     register_agent_relationship_defaults,
     register_agent_tool_defaults,
     register_catalog_exposure_policy,
-    register_extension_api_router,
-    register_extension_readiness_check,
-    register_extension_scheduled_job,
-    register_extension_shutdown_hook,
+    register_api_router,
+    register_readiness_check,
+    register_scheduled_job,
+    register_shutdown_hook,
     register_integration_manifest,
     register_integration_manifest_bindings,
     register_integration_probe,
@@ -715,7 +715,7 @@ def register() -> None:
         hidden_tools={"internal_admin_probe"},
         hidden_artifacts={"internal_audit_record"},
     )
-    register_extension_api_router(
+    register_api_router(
         "customer.api",
         api_router,
         mount=ExtensionApiRouterMount.API_V1,
@@ -743,14 +743,14 @@ def register() -> None:
             capabilities=("records",),
         )
     )
-    register_extension_readiness_check("customer_system.configuration", require_configuration)
-    register_extension_scheduled_job(
+    register_readiness_check("customer_system.configuration", require_configuration)
+    register_scheduled_job(
         "customer_account_refresh",
         schedule="0 6 * * *",
         timezone="UTC",
         handler=refresh_customer_accounts,
     )
-    register_extension_shutdown_hook("customer_system.connections", close_customer_connections)
+    register_shutdown_hook("customer_system.connections", close_customer_connections)
 
 
 extension = AgentFlowExtension(
@@ -796,14 +796,14 @@ Supported extension capabilities are:
 | Workflow event catalog and external goal waits | `register_workflow_event_provider(...)` in `register()` |
 | Shared integration actions and grants | `register_shared_integration_provider(...)` in `register()` |
 | Native integration provisioning | `register_native_integration_provisioner(...)` in `framework.extensions` |
-| Shared client singleton ownership | `register_extension_client(...)` in `framework.extensions` |
+| Shared client singleton ownership | `register_client(...)` in `framework.extensions` |
 | Default agent-tool and agent-relationship assignments and readiness | contribution helpers in `framework.extensions` |
 | Client catalog exposure | `register_catalog_exposure_policy(...)` with exact tool and artifact names |
-| Trusted HTTP endpoints | `register_extension_api_router(...)` with an explicit `API_V1` or `FIXED_PATH` mount |
-| Scheduled jobs | `register_extension_scheduled_job(...)` with an exact cron, timezone, and async handler |
-| Bounded process cleanup | `register_extension_shutdown_hook(...)` with a stable id and async callback |
-| Installation platform-model policy | `register_extension_platform_model_policy(...)` with code-owned specs and exact platform replacements |
-| UI streaming tags | `register_extension_streaming_tags(...)` with each extension-owned tag declared as buffered or unbuffered |
+| Trusted HTTP endpoints | `register_api_router(...)` with an explicit `API_V1` or `FIXED_PATH` mount |
+| Scheduled jobs | `register_scheduled_job(...)` with an exact cron, timezone, and async handler |
+| Bounded process cleanup | `register_shutdown_hook(...)` with a stable id and async callback |
+| Installation platform-model policy | `register_platform_model_policy(...)` with code-owned specs and exact platform replacements |
+| UI streaming tags | `register_streaming_tags(...)` with each extension-owned tag declared as buffered or unbuffered |
 | Request user-profile enrichment | `register_request_user_profile_provider` in `framework.extensions` |
 | Deterministic eval environments | `register_eval_environment(EvalEnvironmentContribution(...))` in `register()` |
 | Prompt blocks, artifacts, skills, KBs, mentions, entity resolvers | descriptor `content_root` |
@@ -908,12 +908,12 @@ selection. The replaced core IDs remain registered, so tenants using their own
 provider credentials can still select them explicitly:
 
 ```python
-from framework.extensions import register_extension_platform_model_policy
+from framework.extensions import register_platform_model_policy
 from framework.llm.model_registry import ModelSpec
 
 PROFILE_ID = "bedrock/us.vendor.model-profile"
 
-register_extension_platform_model_policy(
+register_platform_model_policy(
     "customer-bedrock",
     model_specs={
         PROFILE_ID: ModelSpec(
@@ -1065,7 +1065,7 @@ order. A policy must hide at least one resource, and duplicate names within one
 registration are rejected.
 
 Extensions that own a client used by `@depends_on_client(...)` contribute its
-`BaseClientSingleton` through `register_extension_client(...)`. AgentFlow
+`BaseClientSingleton` through `register_client(...)`. AgentFlow
 records that ownership during extension registration and applies it only after
 all built-in tool modules have loaded, so a later import cannot silently
 reclaim the client name. Re-registering the same object is idempotent; two

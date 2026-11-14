@@ -189,7 +189,7 @@ def _load_registered_eval_environments() -> None:
 
     register_builtin_eval_environments()
     if config_settings.AGENTFLOW_EXTENSION_MODULES:
-        load_extensions(config_settings.AGENTFLOW_EXTENSION_MODULES, raise_on_failure=True)
+        load_extensions(config_settings.AGENTFLOW_EXTENSION_MODULES)
 
 
 def _registered_dataset(dataset_id: str) -> tuple[str, Path | None] | None:

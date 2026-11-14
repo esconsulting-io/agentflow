@@ -25,12 +25,12 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 def bedrock_profile_catalog():
     from framework.extensions.contributions import (
         extension_contribution_registry,
-        register_extension_platform_model_policy,
+        register_platform_model_policy,
     )
     from framework.llm.model_registry import ModelSpec
 
     previous = extension_contribution_registry.snapshot()
-    register_extension_platform_model_policy(
+    register_platform_model_policy(
         "qa-bedrock-profile",
         model_specs={
             "bedrock/us.anthropic.claude-sonnet-4-6": ModelSpec(

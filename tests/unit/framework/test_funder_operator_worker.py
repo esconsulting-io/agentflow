@@ -18,7 +18,7 @@ async def test_worker_loads_extensions_and_limits_tenant_discovery(monkeypatch):
         assert tuple(tenants()) == ("qa-only",)
 
     worker = AsyncMock(side_effect=financial_worker)
-    monkeypatch.setattr("framework.extensions.load_configured_extensions", loaded)
+    monkeypatch.setattr("framework.extensions.loader.load_configured_extensions", loaded)
     monkeypatch.setattr("framework.workers.funder_recovery_worker.run_funder_recovery_worker", worker)
     monkeypatch.setattr(operator, "REDIS_URL", "redis://unused:6379")
     database = AsyncMock(side_effect=AssertionError("operator must not open a generic database lane"))
@@ -31,7 +31,8 @@ async def test_worker_loads_extensions_and_limits_tenant_discovery(monkeypatch):
 @pytest.mark.asyncio
 async def test_extension_failure_prevents_worker_start(monkeypatch):
     monkeypatch.setattr(
-        "framework.extensions.load_configured_extensions", MagicMock(side_effect=RuntimeError("extension failed"))
+        "framework.extensions.loader.load_configured_extensions",
+        MagicMock(side_effect=RuntimeError("extension failed")),
     )
     worker = AsyncMock()
     monkeypatch.setattr("framework.workers.funder_recovery_worker.run_funder_recovery_worker", worker)

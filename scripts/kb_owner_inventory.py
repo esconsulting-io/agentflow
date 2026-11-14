@@ -571,7 +571,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         # classification evidence. Discovery failures must stop the rollout;
         # silently omitting a configured declaration would make a legitimate
         # system KB impossible to classify without fabricated evidence.
-        from framework.extensions import load_configured_extensions
+        from framework.extensions.loader import load_configured_extensions
 
         load_configured_extensions()
         tenants = list(dict.fromkeys(args.tenants or resolve_tenants()))

@@ -197,7 +197,7 @@ def _invalidate_all_middleware_tag_caches() -> None:
 #   3. For self-closing tags (also listed in SELF_CLOSING_TAGS), emits the
 #      complete `<tag .../>` atomically — SELF_CLOSING_PATTERN runs first.
 # Extension-owned tags are added at runtime through
-# ``register_extension_streaming_tags``. Core stays unaware of the concrete
+# ``register_streaming_tags``. Core stays unaware of the concrete
 # renderer vocabulary.
 INLINE_VISUAL_ARTIFACT_TYPES = frozenset(
     {

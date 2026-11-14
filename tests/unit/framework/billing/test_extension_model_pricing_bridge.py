@@ -9,7 +9,7 @@ import pytest
 
 from config import settings as config_settings
 from framework.billing.provider_dispatch_attempt import ProviderDispatchAttempt
-from framework.extensions import ExtensionModelPricingSource, register_extension_platform_model_policy
+from framework.extensions import ExtensionModelPricingSource, register_platform_model_policy
 from framework.extensions.contributions import extension_contribution_registry
 from framework.llm.model_registry import ModelSpec
 
@@ -26,7 +26,7 @@ def restore_extensions():
 
 
 def _register_priced_model() -> None:
-    register_extension_platform_model_policy(
+    register_platform_model_policy(
         "fabrikam-bedrock",
         model_specs={
             _MODEL: ModelSpec(

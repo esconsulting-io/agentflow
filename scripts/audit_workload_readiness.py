@@ -13,7 +13,7 @@ import sqlalchemy as sa
 
 from framework.database.connection import close_database, get_database, tenant_context
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
-from framework.extensions import load_configured_extensions
+from framework.extensions.loader import load_configured_extensions
 from framework.extensions.shutdown import run_extension_shutdown_hooks
 from framework.integrations.native_provisioners import native_integration_provisioner_registry
 from framework.security.redaction import redact_text
