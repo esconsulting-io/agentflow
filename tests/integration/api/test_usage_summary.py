@@ -207,7 +207,6 @@ async def test_scoped_daily_hourly_and_live_reporting_preserves_funder_and_attri
     from framework.billing.scoped_usage_summary import load_scoped_usage_summary
     from framework.billing.usage_summary import refresh_usage_summary_day, refresh_usage_summary_hour
     from framework.budget.context import BudgetContext, BudgetLineageRef, BudgetSubject
-    import framework.extensions.budget_context as extension_reporting
     from framework.extensions.budget_context import BudgetReportingEntitlement
 
     now = datetime(2026, 9, 7, 12, 30, tzinfo=timezone.utc)
@@ -265,7 +264,6 @@ async def test_scoped_daily_hourly_and_live_reporting_preserves_funder_and_attri
     async def entitlement_provider(**_kwargs):
         return selected
 
-    monkeypatch.setattr(extension_reporting, "resolve_budget_reporting_entitlement", entitlement_provider)
     import app.endpoints.budget as budget_endpoints
 
     monkeypatch.setattr(budget_endpoints, "resolve_budget_reporting_entitlement", entitlement_provider)

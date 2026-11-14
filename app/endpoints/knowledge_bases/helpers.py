@@ -20,10 +20,10 @@ from app.middleware.auth0_middleware import (
     AuthenticatedPrincipal,
     selected_scope_from_headers,
 )
+from framework.budget.contributed_context import resolve_budget_context
 from framework.database.connection import get_database
 from framework.database.migration_models import KnowledgeBaseModel
 from framework.execution.scoped_runtime import has_runtime_scope_context, runtime_resource_is_enabled
-from framework.extensions.budget_context import resolve_budget_context
 from framework.knowledge.access_policy import (
     can_read_knowledge_base as _can_read_knowledge_base,
     read_policy_sql_predicate,

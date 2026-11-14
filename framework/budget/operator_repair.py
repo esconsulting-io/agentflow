@@ -21,6 +21,11 @@ import sqlalchemy as sa
 from config import settings as config
 from framework.billing.canonical_json import canonical_json_digest
 from framework.budget.context import BudgetContext
+from framework.budget.contributed_context import (
+    resolve_budget_primary_context,
+    resolve_scoped_budget_funding,
+    snapshot_budget_policy_defaults,
+)
 from framework.budget.funder_authority import FunderFence, FunderRedisAuthority
 from framework.budget.funder_cutover import cutover_funder, legacy_snapshot_in_session
 from framework.budget.funder_delivery import SessionFactory, bounded_session, fence_from_row
@@ -32,12 +37,7 @@ from framework.budget.initialization_status import inspect_budget_initialization
 from framework.budget.policy_initialization import initialize_budget_policies_in_session
 from framework.budget.policy_store import get_active_budget_policy_in_session
 from framework.database.connection import get_current_tenant, validate_tenant_name
-from framework.extensions.budget_context import (
-    ScopedBudgetFundingDefinition,
-    resolve_budget_primary_context,
-    resolve_scoped_budget_funding,
-    snapshot_budget_policy_defaults,
-)
+from framework.extensions.budget_context import ScopedBudgetFundingDefinition
 from framework.plugins.contracts import AuthPrincipal, ScopeOption, ScopePath, ScopeRef
 from framework.plugins.registry import DEFAULT_PROVIDER_ID
 

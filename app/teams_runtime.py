@@ -2,9 +2,9 @@
 
 from app.endpoints.execution import BaseAgentRequest, chat_with_agent
 from framework.budget.context import BudgetGuardrailIdentity
+from framework.budget.contributed_context import attach_budget_actor
 from framework.budget.principals import TEAMS_BOT_PROVIDER, is_chat_bot_principal
 from framework.budget.providers import tenant_budget_context
-from framework.extensions.budget_context import attach_budget_actor
 from framework.identity.principal import AuthenticatedPrincipal, parse_canonical_principal_id
 from framework.plugins.principal_adapter import to_plugin_auth_principal
 from framework.teams.events import TeamsChannelMessage

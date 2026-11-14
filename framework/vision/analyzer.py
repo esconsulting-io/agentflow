@@ -6,9 +6,9 @@ import base64
 from typing import Any
 
 from framework.budget.context import BudgetContext, get_current_budget_context
+from framework.budget.contributed_context import resolve_budget_context
 from framework.context.tool_context import get_auth_principal, get_tenant_id
 from framework.execution.runtime_session_tokens import RUNTIME_SESSION_TOKEN_USE
-from framework.extensions.budget_context import resolve_budget_context
 from framework.llm.model_registry import background_reasoning_for_model
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext

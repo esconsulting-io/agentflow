@@ -30,9 +30,9 @@ async def prepare_scoped_cap_changes_in_session(
     The extension maps identities without I/O. Policy heads are locked before
     authority rows, in the same order used by template edits and cutover.
     """
+    from framework.budget.contributed_context import resolve_scoped_budget_funding
     from framework.budget.identity import canonical_budget_subject_key_for
     from framework.budget.policy_store import get_active_budget_policy_in_session
-    from framework.extensions.budget_context import resolve_scoped_budget_funding
 
     definition = resolve_scoped_budget_funding(scope=scope, document=document)
     tenant = get_current_tenant()

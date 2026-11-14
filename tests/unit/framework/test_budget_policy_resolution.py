@@ -160,8 +160,8 @@ async def test_tenant_seeded_context_resolves_a_user_counter_once_identity_is_bo
     the request.
     """
 
+    from framework.budget.contributed_context import attach_budget_guardrail_identity
     from framework.budget.providers import tenant_budget_context
-    from framework.extensions.budget_context import attach_budget_guardrail_identity
     from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef
 
     principal = AuthenticatedPrincipal(

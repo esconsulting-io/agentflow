@@ -76,7 +76,14 @@ async def test_worker_initializes_missing_registered_policy_before_enrollment(mo
     monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
     template = "extension-" + uuid.uuid4().hex
     context = tenant_budget_context("budget-disposable").model_copy(update={"policy_template_id": template})
-    monkeypatch.setattr(registry, "_policy_template_defaults", {template: BudgetPolicyDocument(monthly_cap_usd="137")})
+    monkeypatch.setattr(
+        registry,
+        "_state",
+        replace(
+            registry.snapshot_budget_contributions(),
+            policy_template_defaults={template: BudgetPolicyDocument(monthly_cap_usd="137")},
+        ),
+    )
     from unittest.mock import AsyncMock
 
     from framework.budget import funder_enrollment
@@ -341,6 +348,7 @@ async def test_withdrawn_extension_funder_fails_closed_until_an_admin_reenrolls(
     from app.endpoints import budget
     from framework.budget import funder_runtime
     from framework.budget.context import BudgetContext, BudgetSubject
+    from framework.budget.contributed_context import resolve_budget_primary_context
     from framework.budget.funder_authority import AuthorityUnavailable
     from framework.budget.funder_enrollment import reconcile_missing_tenant_budget
     from framework.budget.policy import BudgetPolicyDocument
@@ -348,7 +356,6 @@ async def test_withdrawn_extension_funder_fails_closed_until_an_admin_reenrolls(
     from framework.extensions.budget_context import (
         register_budget_policy_template_default,
         register_budget_primary_context_provider,
-        resolve_budget_primary_context,
         restore_budget_contributions,
         snapshot_budget_contributions,
     )

@@ -10,7 +10,7 @@ from pydantic import ValidationError
 import pytest
 
 from framework.budget import BudgetContext, BudgetSubject
-from framework.extensions.budget_context import attach_budget_actor
+from framework.budget.contributed_context import attach_budget_actor
 from framework.extensions.contributions import ExtensionContributionError
 
 

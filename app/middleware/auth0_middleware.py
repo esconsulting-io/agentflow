@@ -868,7 +868,7 @@ async def _bind_principal_with_budget_identity(
     the signed snapshot with its identity already resolved, and re-deriving it
     per request would let a later identity change outrank the sealed one.
     """
-    from framework.extensions.budget_context import attach_budget_guardrail_identity
+    from framework.budget.contributed_context import attach_budget_guardrail_identity
 
     budget_context = await attach_budget_guardrail_identity(
         principal=principal,

@@ -13,9 +13,9 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 
 from framework.budget.audit import audit_budget_change
+from framework.budget.contributed_context import validate_scoped_budget_definition
 from framework.database.migration_models import ScopedConfigOverrideModel
 from framework.execution.runtime_sessions import revoke_runtime_snapshots_for_scope_in_session
-from framework.extensions.budget_context import validate_scoped_budget_definition
 from framework.plugins.contracts import ScopeRef, ScopeWriteRequest
 from framework.services._scoped_storage_common import (
     DatabaseProvider,

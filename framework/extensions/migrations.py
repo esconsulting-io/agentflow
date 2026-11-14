@@ -15,12 +15,12 @@ from alembic.script import Script, ScriptDirectory
 from alembic.script.revision import ResolutionError
 from alembic.util import CommandError
 
+from framework.extensions.contracts import _KEBAB_NAME_RE
 from framework.extensions.loader import ExtensionLoadError, discover_extensions
 
 _CORE_TARGET_ID = "core"
 _SCHEMA_PREFIX = "agentflow_ext_"
 _SCHEMA_DIGEST_LENGTH = 49
-_EXTENSION_ID_RE = re.compile(r"^[a-z][a-z0-9-]*$")
 _REVISION_ID_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 
 
@@ -39,7 +39,7 @@ class MigrationTarget:
     known_revisions: frozenset[str] = frozenset()
 
     def __post_init__(self) -> None:
-        if not isinstance(self.target_id, str) or not _EXTENSION_ID_RE.fullmatch(self.target_id):
+        if not isinstance(self.target_id, str) or not _KEBAB_NAME_RE.fullmatch(self.target_id):
             raise ExtensionMigrationError("migration target_id must be lowercase kebab-case")
         if not isinstance(self.head, str) or not self.head:
             raise ExtensionMigrationError("migration target head must be a non-empty string")
@@ -69,7 +69,7 @@ class MigrationPlan:
 
 def extension_migration_schema(extension_id: str) -> str:
     """Derive a deterministic PostgreSQL schema identifier within 63 bytes."""
-    if not isinstance(extension_id, str) or not _EXTENSION_ID_RE.fullmatch(extension_id):
+    if not isinstance(extension_id, str) or not _KEBAB_NAME_RE.fullmatch(extension_id):
         raise ValueError("extension_id must be lowercase kebab-case")
     # Use the complete extension id as the digest input. The 196-bit suffix
     # consumes PostgreSQL's identifier budget without prefix truncation risk.
@@ -99,8 +99,8 @@ def _core_config() -> Config:
 
 
 def _extension_config(target: MigrationTarget) -> Config:
-    if target.versions_root is None or target.version_table_schema is None:
-        raise ExtensionMigrationError(f"Extension migration target {target.target_id!r} is incomplete")
+    # MigrationTarget.__post_init__ requires both lineage fields on every extension target.
+    assert target.versions_root is not None and target.version_table_schema is not None
     config = Config()
     config.set_main_option("script_location", str(_extension_environment_root()))
     config.set_main_option("version_locations", str(target.versions_root))
@@ -223,8 +223,8 @@ def revision_backward_compatible(script: Script) -> bool:
 def _target_script_directory(target: MigrationTarget) -> ScriptDirectory:
     if target.is_core:
         return ScriptDirectory.from_config(_core_config())
-    if target.versions_root is None:
-        raise ExtensionMigrationError(f"Extension migration target {target.target_id!r} is incomplete")
+    # MigrationTarget.__post_init__ requires versions_root on every extension target.
+    assert target.versions_root is not None
     return _extension_script_directory(target.versions_root)
 
 
@@ -236,7 +236,7 @@ def pending_revisions(target: MigrationTarget, recorded_revisions: Sequence[str]
     """
     script = _target_script_directory(target)
     try:
-        # Alembic's upgrade planner: the exact steps ``command.upgrade(config, "head")`` runs.
+        # Alembic's private upgrade planner, as ``command.upgrade`` runs it; pyproject.toml bounds alembic for it.
         steps = script._upgrade_revs(target.head, tuple(recorded_revisions))
     except CommandError as exc:
         raise ExtensionMigrationError(

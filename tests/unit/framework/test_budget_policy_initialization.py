@@ -1,21 +1,22 @@
 """The composition snapshot is stable, validated and detached from registry state."""
 
+from dataclasses import replace
+
 import pytest
 
+from framework.budget.contributed_context import snapshot_budget_policy_defaults
 from framework.budget.policy import BudgetPolicyDocument
 from framework.extensions.budget_context import (
-    budget_primary_context_provider_registry,
     register_budget_policy_template_default,
     restore_budget_contributions,
     snapshot_budget_contributions,
-    snapshot_budget_policy_defaults,
 )
 
 
 def test_policy_snapshot_includes_builtin_and_is_detached():
     original = snapshot_budget_contributions()
     try:
-        budget_primary_context_provider_registry.restore(None)
+        restore_budget_contributions(replace(original, primary_context_provider=None))
         register_budget_policy_template_default("zz-test", BudgetPolicyDocument(monthly_cap_usd="17"))
         snapshot = snapshot_budget_policy_defaults()
         assert [name for name, _ in snapshot] == sorted(name for name, _ in snapshot)
@@ -31,7 +32,7 @@ def test_policy_snapshot_includes_builtin_and_is_detached():
 def test_extension_composition_only_initializes_its_registered_templates():
     original = snapshot_budget_contributions()
     try:
-        budget_primary_context_provider_registry.restore(lambda **_kwargs: None)
+        restore_budget_contributions(replace(original, primary_context_provider=lambda **_kwargs: None))
         assert "default" not in dict(snapshot_budget_policy_defaults())
         register_budget_policy_template_default("default", BudgetPolicyDocument(monthly_cap_usd="13"))
         assert dict(snapshot_budget_policy_defaults())["default"].monthly_cap_usd == 13

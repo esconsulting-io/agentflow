@@ -48,9 +48,9 @@ async def operator_stack(monkeypatch):
             guardrail_identity_contributor=None,
             reporting_entitlement_provider=None,
             reporting_subject_label_provider=None,
-            policy_template_defaults=(),
-            scoped_budget_validators=(),
-            scoped_budget_funding_resolvers=(),
+            policy_template_defaults={},
+            scoped_budget_validators={},
+            scoped_budget_funding_resolvers={},
         )
     )
     monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")

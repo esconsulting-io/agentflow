@@ -219,9 +219,9 @@ async def _lock_repair_context(
     explicit repair caller additionally fences the inspected owner document.
     """
     from framework.billing.canonical_json import canonical_json_digest
+    from framework.budget.contributed_context import resolve_scoped_budget_funding
     from framework.budget.policy import require_single_funder_policy
     from framework.budget.policy_store import get_active_budget_policy_in_session
-    from framework.extensions.budget_context import resolve_scoped_budget_funding
     from framework.services.scoped_config_override_service import ScopedConfigOverrideService
 
     if canonical_budget_subject_key(context) != fence.subject_key:

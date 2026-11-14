@@ -176,7 +176,7 @@ async def cutover_funder(
     async with bounded_session(sessions) as session:
         await require_recovery_role(session)
         if cap_scope is not None:
-            from framework.extensions.budget_context import resolve_scoped_budget_funding
+            from framework.budget.contributed_context import resolve_scoped_budget_funding
             from framework.services.scoped_config_override_service import ScopedConfigOverrideService
 
             # Same scope -> policy -> authority lock order as a scoped edit.

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from dataclasses import replace
 from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -12,6 +13,7 @@ import pytest
 from framework.attachments import ingestion as ingestion_module
 from framework.attachments.parsers import ImageParser
 from framework.budget.context import BudgetContext, BudgetGuardrailIdentity, BudgetSubject, budget_context_scope
+from framework.budget.contributed_context import attach_budget_guardrail_identity
 from framework.context.tool_context import (
     build_service_principal,
     clear_context,
@@ -36,8 +38,9 @@ def _tenant_model_policy(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture(autouse=True)
 def image_owner():
     snapshot = extensions.snapshot_budget_contributions()
-    extensions.budget_primary_context_provider_registry.restore(None)
-    extensions.budget_guardrail_identity_contributor_registry.restore(None)
+    extensions.restore_budget_contributions(
+        replace(snapshot, primary_context_provider=None, guardrail_identity_contributor=None)
+    )
     principal = authenticated_principal_fixture(user_id="image-owner", tenant_name="image-tenant")
     set_tenant_context(principal.tenant_name)
     set_auth_principal(principal)
@@ -180,7 +183,7 @@ async def test_image_parser_preserves_trusted_funding_without_resolution(image_r
     context = tenant_funding().model_copy(
         update={"funder_subject": BudgetSubject(provider="example", subjectType="hq_pool", subjectId="sealed-hq")}
     )
-    context = await extensions.attach_budget_guardrail_identity(principal=image_owner, context=context)
+    context = await attach_budget_guardrail_identity(principal=image_owner, context=context)
 
     async def unexpected_resolution(**_kwargs):
         raise AssertionError("trusted image funding must not be re-resolved")

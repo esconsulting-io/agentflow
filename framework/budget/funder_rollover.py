@@ -9,6 +9,7 @@ import uuid
 import sqlalchemy as sa
 
 from config import settings as config
+from framework.budget.contributed_context import resolve_scoped_budget_funding
 from framework.budget.funder_authority import AuthorityUnavailable, FunderRedisAuthority
 from framework.budget.funder_cutover import cutover_funder
 from framework.budget.funder_delivery import SessionFactory, bounded_session, fence_from_row, require_tenant
@@ -17,7 +18,6 @@ from framework.budget.funder_reconciliation import RECONCILIATION_ACTOR
 from framework.budget.identity import BudgetPeriod, TenantShardIdentity
 from framework.budget.policy_store import get_active_budget_policy_in_session
 from framework.database.connection import get_current_tenant
-from framework.extensions.budget_context import resolve_scoped_budget_funding
 from framework.logging.enhanced_logger import get_logger
 from framework.plugins.contracts import ScopeRef
 

@@ -1,6 +1,7 @@
 """Tenant-owned probes must use the configured funder before paid dispatch."""
 
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -43,7 +44,7 @@ def probe_boundary(monkeypatch: pytest.MonkeyPatch):
     previous_tenant = get_current_tenant()
     set_current_tenant(TENANT)
     snapshot = contributions.snapshot_budget_contributions()
-    contributions.budget_primary_context_provider_registry.restore(None)
+    contributions.restore_budget_contributions(replace(snapshot, primary_context_provider=None))
     credentials = AsyncMock(return_value=ResolvedLiteLLMCredentials({}))
     completion = AsyncMock()
     failure = AsyncMock(return_value=True)

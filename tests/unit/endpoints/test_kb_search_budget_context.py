@@ -1,4 +1,5 @@
 import asyncio
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -39,7 +40,9 @@ async def test_search_provider_uses_verified_funder_not_generic_authentication(
         enabledGuardrailKinds=(),
     )
     resolve = AsyncMock(return_value=context)
-    monkeypatch.setattr(extensions.budget_primary_context_provider_registry, "get", lambda: resolve)
+    monkeypatch.setattr(
+        extensions, "_state", replace(extensions.snapshot_budget_contributions(), primary_context_provider=resolve)
+    )
     principal = authenticated_principal_fixture(user_id="search-owner", tenant_name="tenant-a")
     if funding == "sealed":
         principal = principal.model_copy(

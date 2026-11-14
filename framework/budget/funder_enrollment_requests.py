@@ -15,13 +15,13 @@ import sqlalchemy as sa
 
 from config import settings as config
 from framework.budget.context import BudgetContext
+from framework.budget.contributed_context import resolve_budget_primary_context
 from framework.budget.funder_authority import AuthorityUnavailable, FunderFence, FunderRedisAuthority
 from framework.budget.funder_delivery import SessionFactory, bounded_session, require_tenant
 from framework.budget.funder_rebuild import require_recovery_role
 from framework.budget.funder_reconciliation import RECONCILIATION_ACTOR
 from framework.budget.identity import TenantShardIdentity, canonical_budget_subject_key
 from framework.database.connection import get_current_tenant
-from framework.extensions.budget_context import resolve_budget_primary_context
 from framework.logging.enhanced_logger import get_logger
 from framework.plugins.contracts import AuthPrincipal, ScopeOption, ScopePath
 from framework.plugins.registry import DEFAULT_PROVIDER_ID

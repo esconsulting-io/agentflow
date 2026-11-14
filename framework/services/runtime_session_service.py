@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validat
 
 import config.settings as config_settings
 from framework.budget import BudgetContext
+from framework.budget.contributed_context import resolve_budget_context
 from framework.database.connection import get_database, tenant_context, validate_tenant_name
 from framework.execution.runtime_session_tokens import (
     RUNTIME_SESSION_TOKEN_USE,
@@ -25,7 +26,6 @@ from framework.execution.runtime_session_tokens import (
 )
 from framework.execution.runtime_sessions import RuntimeSessionSnapshot
 from framework.execution.scoped_runtime import validate_runtime_effective_config
-from framework.extensions.budget_context import resolve_budget_context
 from framework.identity.principal import PrincipalRef, extract_standard_profile_name
 from framework.knowledge_bases.registry import list_unbound_knowledge_base_ids
 from framework.logging.enhanced_logger import get_logger

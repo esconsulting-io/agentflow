@@ -12,6 +12,12 @@ from framework.budget import (
     budget_context_scope,
     get_current_budget_context,
 )
+from framework.budget.contributed_context import (
+    resolve_budget_context,
+    resolve_budget_primary_context,
+    resolve_budget_reporting_entitlement,
+    resolve_budget_reporting_subject_labels,
+)
 from framework.extensions import (
     BudgetReportingEntitlement,
     register_budget_guardrail_identity_contributor,
@@ -22,10 +28,6 @@ from framework.extensions import (
 )
 from framework.extensions.budget_context import (
     get_budget_policy_template_default,
-    resolve_budget_context,
-    resolve_budget_primary_context,
-    resolve_budget_reporting_entitlement,
-    resolve_budget_reporting_subject_labels,
     restore_budget_contributions,
     snapshot_budget_contributions,
 )

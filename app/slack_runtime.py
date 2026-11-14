@@ -11,10 +11,10 @@ from starlette.responses import StreamingResponse
 from app.endpoints.execution import BaseAgentRequest, chat_with_agent
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.budget.context import BudgetGuardrailIdentity
+from framework.budget.contributed_context import attach_budget_actor, resolve_budget_context
 from framework.budget.principals import is_slack_bot_principal
 from framework.budget.providers import tenant_budget_context
 from framework.database.connection import set_current_tenant
-from framework.extensions.budget_context import attach_budget_actor, resolve_budget_context
 from framework.identity.principal import parse_canonical_principal_id
 from framework.plugins.principal_adapter import to_plugin_auth_principal
 from framework.services.agent_chat_runtime import resolve_agent_db_id_by_name_or_id

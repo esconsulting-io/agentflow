@@ -28,6 +28,11 @@ from app.endpoints.scope_selection import principal_with_verified_scope, resolve
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from config.settings import LLM_BUDGET_PER_USER
 from framework.budget.context import BudgetContext, BudgetSubject
+from framework.budget.contributed_context import (
+    resolve_budget_context,
+    resolve_budget_reporting_entitlement,
+    resolve_budget_reporting_subject_labels,
+)
 from framework.budget.effective_policy import resolve_effective_budget_policy
 from framework.budget.policy import BudgetCounterRule, BudgetPolicyDocument, registered_counter_rule_types
 from framework.budget.policy_store import (
@@ -42,12 +47,7 @@ from framework.budget.policy_store import (
 )
 from framework.budget.providers import tenant_budget_context
 from framework.database.connection import get_current_tenant, get_database
-from framework.extensions.budget_context import (
-    BudgetReportingEntitlement,
-    resolve_budget_context,
-    resolve_budget_reporting_entitlement,
-    resolve_budget_reporting_subject_labels,
-)
+from framework.extensions.budget_context import BudgetReportingEntitlement
 from framework.llm.litellm_service import next_month_reset_utc
 from framework.plugins.contracts import (
     PluginProviderUnavailableError,

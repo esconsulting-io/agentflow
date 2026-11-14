@@ -9,7 +9,7 @@ from typing import Any
 
 import litellm
 
-from framework.extensions.budget_context import resolve_budget_primary_context
+from framework.budget.contributed_context import resolve_budget_primary_context
 from framework.guardrails.constants import (
     GUARDRAIL_POLICY_NATIVE_MAX_TOKENS,
     GUARDRAIL_POLICY_NATIVE_MODELS,

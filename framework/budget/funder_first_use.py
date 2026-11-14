@@ -199,8 +199,8 @@ async def _create_empty_pool(
     async with bounded_session(sessions) as session:
         # Match scope editor -> policy editor -> authority ordering.
         if owner is not None:
+            from framework.budget.contributed_context import resolve_scoped_budget_funding
             from framework.budget.identity import canonical_budget_subject_key_for
-            from framework.extensions.budget_context import resolve_scoped_budget_funding
             from framework.services.scoped_config_override_service import ScopedConfigOverrideService
 
             await ScopedConfigOverrideService._lock(session, owner.provider, owner.scope_type, owner.scope_id)
