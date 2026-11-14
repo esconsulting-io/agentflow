@@ -67,7 +67,6 @@ async def test_assigned_tool_list_is_one_bounded_read_with_fresh_overrides(monke
         user_id=canonical_test_user_id("dev|local-dev-user"),
         tenant_name=os.environ["TENANT"],
         token_scopes=[],
-        raw_token=None,
     )
     app.dependency_overrides[get_current_user] = lambda: admin
 

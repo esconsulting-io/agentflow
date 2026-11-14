@@ -45,7 +45,6 @@ async def test_mcp_server_batch_lookups_use_constant_queries_and_preserve_persis
         tenant_name=TENANT,
         principal_type="machine",
         token_scopes=["agentflow:admin", "tools:write"],
-        raw_token=None,
     )
     caller_user_id = principal.user_id
     other_user_id = authenticated_principal_fixture(
@@ -54,7 +53,6 @@ async def test_mcp_server_batch_lookups_use_constant_queries_and_preserve_persis
         tenant_name=TENANT,
         principal_type="machine",
         token_scopes=[],
-        raw_token=None,
     ).user_id
     servers = []
 

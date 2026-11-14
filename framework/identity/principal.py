@@ -12,8 +12,7 @@ valid equal subjects from colliding across trusted issuers or principal kinds.
 from __future__ import annotations
 
 from base64 import urlsafe_b64decode, urlsafe_b64encode
-from collections.abc import Mapping
-from typing import Any, Literal, cast
+from typing import Any, Literal, cast, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator, model_validator
 
@@ -25,25 +24,6 @@ PrincipalKind = Literal["human", "service", "system"]
 LOCAL_DEV_PROVIDER = "agentflow-dev"
 LOCAL_DEV_ISSUER = "agentflow://local-development"
 DEFAULT_LOCAL_DEV_SUBJECT = "dev|local-dev-user"
-
-
-def _optional_profile_text(value: object) -> str | None:
-    if not isinstance(value, str):
-        return None
-    value = value.strip()
-    return value or None
-
-
-def extract_standard_profile_name(claims: Mapping[str, Any]) -> str | None:
-    """Extract canonical OIDC profile claims without provider-specific aliases."""
-    first_name = _optional_profile_text(claims.get("given_name"))
-    last_name = _optional_profile_text(claims.get("family_name"))
-    name = (
-        _optional_profile_text(claims.get("name"))
-        or " ".join(part for part in (first_name, last_name) if part).strip()
-        or None
-    )
-    return name
 
 
 def _required_text(value: str, field_name: str) -> str:
@@ -63,12 +43,18 @@ def _decode_segment(value: str) -> str:
         raise ValueError("invalid canonical principal ID segment") from exc
 
 
-def canonical_principal_id(*, provider: str, issuer: str, subject: str, kind: PrincipalKind) -> str:
-    """Derive the durable principal key from verified identity facts."""
-    provider = _required_text(provider, "provider")
+def normalize_issuer(issuer: str) -> str:
+    """Return the issuer without trailing slashes; reject padded or empty issuers."""
     issuer = _required_text(issuer, "issuer").rstrip("/")
     if not issuer:
         raise ValueError("issuer must contain a non-empty value after removing trailing separators")
+    return issuer
+
+
+def canonical_principal_id(*, provider: str, issuer: str, subject: str, kind: PrincipalKind) -> str:
+    """Derive the durable principal key from verified identity facts."""
+    provider = _required_text(provider, "provider")
+    issuer = normalize_issuer(issuer)
     subject = _required_text(subject, "subject")
     return f"afp:v1:{kind}:{_segment(provider)}:{_segment(issuer)}:{_segment(subject)}"
 
@@ -77,7 +63,7 @@ def parse_canonical_principal_id(value: str) -> PrincipalRef:
     """Parse and verify a canonical principal ID without repairing it."""
     value = _required_text(value, "user_id")
     parts = value.split(":")
-    if len(parts) != 6 or parts[:2] != ["afp", "v1"] or parts[2] not in {"human", "service", "system"}:
+    if len(parts) != 6 or parts[:2] != ["afp", "v1"] or parts[2] not in get_args(PrincipalKind):
         raise ValueError("user_id is not a canonical AgentFlow principal ID")
     ref = PrincipalRef(
         kind=cast(PrincipalKind, parts[2]),
@@ -103,12 +89,9 @@ class PrincipalRef(BaseModel):
     @field_validator("provider", "issuer", "subject")
     @classmethod
     def _validate_required_text(cls, value: str, info) -> str:
-        value = _required_text(value, info.field_name)
         if info.field_name == "issuer":
-            value = value.rstrip("/")
-            if not value:
-                raise ValueError("issuer must contain a non-empty value after removing trailing separators")
-        return value
+            return normalize_issuer(value)
+        return _required_text(value, info.field_name)
 
     @computed_field
     @property
@@ -175,7 +158,7 @@ class AuthenticatedPrincipal(BaseModel):
     runtime_context: dict[str, Any] = Field(default_factory=dict)
     runtime_model_policy_overlay: dict[str, Any] | None = Field(default=None, exclude=True, repr=False)
     token_claims: dict[str, Any] = Field(default_factory=dict)
-    raw_token: str | None = Field(default=None, repr=False)
+    #: Present in stored evaluation-job principal snapshots; never set or read.
     admin_tenant_name: str | None = None
 
     @model_validator(mode="after")
@@ -208,8 +191,3 @@ class AuthenticatedPrincipal(BaseModel):
     @property
     def principal_kind(self) -> PrincipalKind:
         return self.identity.kind
-
-    @computed_field
-    @property
-    def token_subject(self) -> str:
-        return (self.credential_identity or self.identity).subject

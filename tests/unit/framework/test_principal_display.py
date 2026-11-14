@@ -1,29 +1,17 @@
 """Malformed/misattributed historical labels never become a person's identity."""
 
 from datetime import datetime, timezone
-from types import SimpleNamespace
-from unittest.mock import AsyncMock
 from uuid import uuid4
 
 from pydantic import ValidationError
 import pytest
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.identity.display import ProfileObservation, authenticated_profile_observation
-from framework.identity.display_backfill import backfill_profile_page
 from framework.identity.principal import DelegatedActor, PrincipalRef
 from framework.services.runtime_scope_policy_snapshot_service import canonical_scope_partition
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = pytest.mark.unit
-
-
-async def test_ledger_actor_labels_are_not_accepted_as_identity_profile_evidence():
-    session = AsyncMock(spec=AsyncSession)
-    session.execute.return_value = SimpleNamespace(mappings=lambda: SimpleNamespace(all=lambda: []))
-    with pytest.raises(ValueError, match="Unsupported principal profile backfill source"):
-        await backfill_profile_page(session, tenant_name="profiles", source="llm_usage_events")
-    session.execute.assert_not_awaited()
 
 
 def test_runtime_requests_cannot_reassert_an_old_snapshot_as_a_new_name():

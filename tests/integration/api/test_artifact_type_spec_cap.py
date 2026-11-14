@@ -39,7 +39,6 @@ async def admin(children) -> AsyncIterator[tuple[BackgroundChildren, AsyncClient
         tenant_name=harness.tenant,
         principal_type="user",
         token_scopes=["agentflow:admin"],
-        raw_token=None,
     )
     try:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:

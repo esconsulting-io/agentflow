@@ -141,7 +141,6 @@ async def test_mapping_receives_verified_provider_principal(configured, monkeypa
     )
     principal = await auth._get_current_user(req, HTTPAuthorizationCredentials(scheme="Bearer", credentials="opaque"))
     assert principal.tenant_name == "product"
-    assert principal.admin_tenant_name == ("control" if has_control_tenant else None)
     passed = mapping_provider.resolve_tenant_mapping.call_args.kwargs["principal"]
     assert passed == configured.authenticate.return_value
     resolver.resolve_validated_scope_path.assert_awaited_once_with(principal=passed, path=path)

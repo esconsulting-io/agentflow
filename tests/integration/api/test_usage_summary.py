@@ -273,7 +273,6 @@ async def test_scoped_daily_hourly_and_live_reporting_preserves_funder_and_attri
         email="admin@example.com",
         tenant_name=TENANT,
         token_scopes=[],
-        raw_token=None,
         runtime_budget_context=pooled,
     )
     async with authed_client as client:
@@ -632,7 +631,6 @@ def authed_client():
         email="admin@example.com",
         tenant_name=TENANT,
         token_scopes=[],
-        raw_token=None,
     )
     try:
         yield AsyncClient(transport=ASGITransport(app=app), base_url="http://test")

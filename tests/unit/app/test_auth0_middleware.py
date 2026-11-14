@@ -441,7 +441,7 @@ async def test_get_current_user_accepts_auth_service_user_token(monkeypatch):
 
     assert principal.principal_type == "user"
     assert principal.identity.subject == canonical_test_user_id("auth0|user-1")
-    assert principal.token_subject == canonical_test_user_id("auth0|user-1")
+    assert principal.credential_identity.subject == canonical_test_user_id("auth0|user-1")
     assert principal.name == "User Name"
     assert principal.tenant_name == "tenant-good"
     assert principal.account_id == "acct-1"
@@ -450,7 +450,6 @@ async def test_get_current_user_accepts_auth_service_user_token(monkeypatch):
     assert principal.deployment_env == "dev"
     assert principal.token_use == "user_exchange"
     assert principal.token_scopes == ("agentflow:chat", "accounts:read", "accounts:write")
-    assert principal.raw_token == token
     assert seen == ["tenant-good"]
     assert tenant_context == ("tenant-good", principal.user_id)
 
@@ -492,11 +491,10 @@ async def test_get_current_principal_accepts_auth_service_machine_without_snc_he
     assert principal.principal_type == "machine"
     assert principal.identity.subject == "svc-client@clients"
     assert principal.auth0_client_id == "svc-client-id"
-    assert principal.token_subject == "svc-client@clients"
+    assert principal.credential_identity.subject == "svc-client@clients"
     assert principal.tenant_name == "tenant-good"
     assert principal.account_id == "acct-1"
     assert principal.token_scopes == ("agentflow:conversations",)
-    assert principal.raw_token is None
     assert tenant_context == ("tenant-good", principal.user_id)
 
 
@@ -694,7 +692,7 @@ async def test_auth0_user_token_uses_verified_subject_as_canonical_user_id(monke
         pass
 
     assert user.identity.subject == canonical_test_user_id("auth0|subject-user")
-    assert user.token_subject == canonical_test_user_id("auth0|subject-user")
+    assert user.credential_identity.subject == canonical_test_user_id("auth0|subject-user")
     assert get_usage_principal_id() == user.user_id
     assert tenant_context == ("tenant-good", user.user_id)
 
@@ -756,7 +754,6 @@ async def test_get_current_user_ignores_scope_tenant_override_when_mapping_provi
         plugin_registry.restore(snapshot)
 
     assert user.tenant_name == "contoso"
-    assert user.admin_tenant_name is None
     assert seen == ["contoso"]
     assert provider.calls == []
 
@@ -796,7 +793,6 @@ async def test_get_current_user_applies_verified_scope_tenant_override(monkeypat
         plugin_registry.restore(snapshot)
 
     assert user.tenant_name == "contoso_sandbox"
-    assert user.admin_tenant_name == "contoso"
     assert seen == ["contoso_sandbox"]
     assert len(provider.calls) == 1
     principal, scope = provider.calls[0]
@@ -1030,7 +1026,7 @@ async def test_auth0_machine_token_accepts_signed_delegated_actor(monkeypatch, _
     )
     assert principal.delegated_actor is not None
     assert principal.principal_type == "user"
-    assert principal.token_subject == "trusted-control-plane@clients"
+    assert principal.credential_identity.subject == "trusted-control-plane@clients"
 
 
 @pytest.mark.asyncio
@@ -1127,7 +1123,7 @@ async def test_get_current_principal_accepts_machine_with_claim_only_tenant(monk
     assert principal.email is None
     assert principal.name == "svc-client-id"
     assert principal.tenant_name == "tenant-good"
-    assert principal.token_subject == "svc-client@clients"
+    assert principal.credential_identity.subject == "svc-client@clients"
     assert seen == ["tenant-good"]
 
 
@@ -1213,7 +1209,7 @@ async def test_get_current_principal_verifies_machine_token_exactly_once(monkeyp
 
     assert principal.principal_type == "machine"
     assert principal.identity.subject == "svc-client@clients"
-    assert principal.token_subject == "svc-client@clients"
+    assert principal.credential_identity.subject == "svc-client@clients"
     assert verify_calls == ["machine"]
 
 
@@ -1655,7 +1651,7 @@ async def test_auth_service_user_exchange_preserves_authenticated_actor_user_id(
         pass
 
     assert user.identity.subject == canonical_test_user_id("auth0|originating-user")
-    assert user.token_subject == canonical_test_user_id("auth0|exchange-token-subject")
+    assert user.credential_identity.subject == canonical_test_user_id("auth0|exchange-token-subject")
     assert get_usage_principal_id() == user.user_id
     assert tenant_context == ("tenant-good", user.user_id)
 
@@ -1743,7 +1739,7 @@ async def test_signed_user_exchange_actor_reaches_usage_attribution(monkeypatch,
     assert recorded is True
     assert principal.token_use == "user_exchange"
     assert principal.tenant_name == "tenant-good"
-    assert principal.token_subject == "auth0|owner-1"
+    assert principal.credential_identity.subject == "auth0|owner-1"
     assert principal.token_scopes == ("agentflow:conversations",)
     assert principal.delegated_actor is not None
     assert principal.delegated_actor.identity == actor_identity
@@ -1809,7 +1805,6 @@ async def test_auth_service_user_exchange_without_actor_uses_authenticated_subje
     try:
         principal = await auth0_middleware._build_auth_service_principal(
             claims,
-            raw_token="token",
             allow_machine=False,
         )
         tenant_context = get_tenant_context()
@@ -1817,7 +1812,7 @@ async def test_auth_service_user_exchange_without_actor_uses_authenticated_subje
         pass
 
     assert principal.identity.subject == canonical_test_user_id("auth0|authenticated-user")
-    assert principal.token_subject == canonical_test_user_id("auth0|authenticated-user")
+    assert principal.credential_identity.subject == canonical_test_user_id("auth0|authenticated-user")
     assert get_usage_principal_id() == principal.user_id
     assert tenant_context == ("tenant-good", principal.user_id)
 
@@ -1848,7 +1843,7 @@ async def test_auth_service_machine_uses_authenticated_service_subject(monkeypat
         pass
 
     assert principal.identity.subject == "contoso-api@clients"
-    assert principal.token_subject == "contoso-api@clients"
+    assert principal.credential_identity.subject == "contoso-api@clients"
     assert get_usage_principal_id() == principal.user_id
     assert tenant_context == ("tenant-good", principal.user_id)
 
@@ -1866,7 +1861,6 @@ async def test_auth_service_machine_rejects_actor_user_id_claim():
     with pytest.raises(HTTPException) as exc_info:
         await auth0_middleware._build_auth_service_principal(
             claims,
-            raw_token="token",
             allow_machine=True,
         )
 
@@ -1923,7 +1917,7 @@ async def test_runtime_session_uses_signed_canonical_user_id(monkeypatch, _reset
         pass
 
     assert user.identity.subject == "oidc|originating-user"
-    assert user.token_subject == "oidc|originating-user"
+    assert user.credential_identity.subject == "oidc|originating-user"
     assert user.name == "Runtime User"
     assert get_usage_principal_id() == user.user_id
     assert tenant_context == ("tenant-good", user.user_id)
@@ -2002,13 +1996,13 @@ async def test_runtime_machine_session_uses_authenticated_service_subject(
     )
 
     try:
-        principal = await auth0_middleware._build_runtime_session_principal(claims, raw_token="token")
+        principal = await auth0_middleware._build_runtime_session_principal(claims)
         tenant_context = get_tenant_context()
     finally:
         pass
 
     assert principal.identity.subject == "runtime-service|credential-subject"
-    assert principal.token_subject == "runtime-service|credential-subject"
+    assert principal.credential_identity.subject == "runtime-service|credential-subject"
     assert principal.runtime_budget_context == tenant_budget_context("tenant-good")
     assert get_usage_principal_id() == principal.user_id
     assert tenant_context == ("tenant-good", principal.user_id)
@@ -2046,7 +2040,7 @@ async def test_runtime_session_rejects_legacy_embedded_context_without_snapshot(
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _: None)
 
     with pytest.raises(HTTPException) as exc_info:
-        await auth0_middleware._build_runtime_session_principal(claims, raw_token="token")
+        await auth0_middleware._build_runtime_session_principal(claims)
 
     assert exc_info.value.status_code == 401
     assert exc_info.value.detail == "Runtime session is stale or invalid."
@@ -2063,7 +2057,7 @@ async def test_runtime_session_rejects_stale_opaque_snapshot(monkeypatch, _reset
     monkeypatch.setattr(auth0_middleware, "_load_runtime_snapshot", stale_snapshot)
 
     with pytest.raises(HTTPException) as exc_info:
-        await auth0_middleware._build_runtime_session_principal(_opaque_runtime_claims(), raw_token="token")
+        await auth0_middleware._build_runtime_session_principal(_opaque_runtime_claims())
 
     assert exc_info.value.status_code == 401
     assert exc_info.value.detail == "Runtime session is stale or invalid."
@@ -2078,7 +2072,7 @@ async def test_runtime_session_reports_snapshot_store_outage_as_retryable(monkey
     monkeypatch.setattr(auth0_middleware, "_load_runtime_snapshot", unavailable_snapshot)
 
     with pytest.raises(HTTPException) as exc_info:
-        await auth0_middleware._build_runtime_session_principal(_opaque_runtime_claims(), raw_token="token")
+        await auth0_middleware._build_runtime_session_principal(_opaque_runtime_claims())
 
     assert exc_info.value.status_code == 503
     assert exc_info.value.detail == "Runtime session verification is temporarily unavailable."
@@ -2129,7 +2123,7 @@ async def test_runtime_session_rejects_missing_or_invalid_budget_context(
     _install_runtime_snapshot(monkeypatch, payload, include_budget_context=False, scoped=True)
 
     with pytest.raises(HTTPException) as exc_info:
-        await auth0_middleware._build_runtime_session_principal(claims, raw_token="token")
+        await auth0_middleware._build_runtime_session_principal(claims)
 
     assert exc_info.value.status_code == 401
     assert exc_info.value.detail == detail
@@ -2166,7 +2160,7 @@ async def test_runtime_session_rejects_non_object_effective_config(
     )
 
     with pytest.raises(HTTPException) as exc_info:
-        await auth0_middleware._build_runtime_session_principal(claims, raw_token="token")
+        await auth0_middleware._build_runtime_session_principal(claims)
 
     assert exc_info.value.status_code == 401
     assert exc_info.value.detail == ("Invalid runtime session token: effectiveConfig violates the settings contract.")
@@ -2240,7 +2234,7 @@ async def test_machine_token_sets_usage_context_to_service(monkeypatch, _reset_u
     )
 
     assert user.identity.subject == "svc-client@clients"
-    assert user.token_subject == "svc-client@clients"
+    assert user.credential_identity.subject == "svc-client@clients"
     assert get_usage_principal_id() == user.user_id
     assert get_usage_principal_type() == "service"
 

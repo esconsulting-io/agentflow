@@ -85,7 +85,6 @@ def _principal(subject: str):
         tenant_name=os.environ["TENANT"],
         principal_type="user",
         token_scopes=[],
-        raw_token=None,
     )
 
 

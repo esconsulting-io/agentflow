@@ -128,7 +128,6 @@ async def _user_principal() -> AuthenticatedPrincipal:
         name="Example User",
         principal_type="user",
         token_scopes=["agentflow:admin"],
-        raw_token="user-token",
         runtime_budget_context=tenant_budget_context("tenant-a"),
     )
 

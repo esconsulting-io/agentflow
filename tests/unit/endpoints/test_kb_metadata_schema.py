@@ -26,7 +26,6 @@ async def schema(monkeypatch, metadata):
         user_id=canonical_test_user_id("auth0|metadata-reader"),
         email="reader@example.com",
         tenant_name="test-tenant",
-        raw_token=None,
     )
     result = await endpoint.get_kb_metadata_schema(
         http_request=Request({"type": "http", "headers": []}),

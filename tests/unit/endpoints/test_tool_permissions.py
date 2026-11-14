@@ -17,7 +17,6 @@ def _principal(*, principal_type: str, scopes: list[str]) -> AuthenticatedPrinci
         tenant_name="test-tenant",
         principal_type=principal_type,  # type: ignore[arg-type]
         token_scopes=scopes,
-        raw_token=None,
     )
 
 

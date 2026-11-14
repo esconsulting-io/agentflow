@@ -25,7 +25,6 @@ def _machine_principal(*, tenant: str = "tenant-a", scopes: list[str] | None = N
         tenant_name=tenant,
         principal_type="machine",
         token_scopes=["agentflow:admin"] if scopes is None else scopes,
-        raw_token=None,
     )
 
 

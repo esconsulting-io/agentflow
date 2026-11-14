@@ -30,7 +30,6 @@ def _principal(
     *,
     principal_type: str = "user",
     scopes: list[str] | None = None,
-    raw_token: str | None = "fake-jwt",
 ) -> AuthenticatedPrincipal:
     identity = PrincipalRef(
         provider="auth0",
@@ -44,7 +43,6 @@ def _principal(
         email="principal@example.com",
         tenant_name="contoso",
         token_scopes=scopes or [],
-        raw_token=raw_token,
     )
 
 
@@ -59,7 +57,7 @@ async def test_request_tool_context_marks_tenant_admin_user():
 
 async def test_request_tool_context_leaves_machine_principal_unprivileged():
     await set_request_tool_context(
-        current_user=_principal(principal_type="machine", raw_token=None),
+        current_user=_principal(principal_type="machine"),
         credentials=SimpleNamespace(credentials="token"),
     )
 
@@ -68,7 +66,7 @@ async def test_request_tool_context_leaves_machine_principal_unprivileged():
 
 async def test_request_tool_context_marks_scoped_machine_principal_as_tenant_admin():
     await set_request_tool_context(
-        current_user=_principal(principal_type="machine", scopes=["agentflow:admin"], raw_token=None),
+        current_user=_principal(principal_type="machine", scopes=["agentflow:admin"]),
         credentials=SimpleNamespace(credentials="token"),
     )
 

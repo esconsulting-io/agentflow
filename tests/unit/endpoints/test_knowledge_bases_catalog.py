@@ -36,7 +36,6 @@ def _user(*, admin: bool = False) -> AuthenticatedPrincipal:
         email="kb-user@example.com",
         tenant_name="test-tenant",
         token_scopes=["agentflow:admin"] if admin else [],
-        raw_token=None,
     )
 
 
@@ -46,7 +45,6 @@ def _scoped_user(*, admin: bool = False) -> AuthenticatedPrincipal:
         email="kb-user@example.com",
         tenant_name="test-tenant",
         token_scopes=["agentflow:admin"] if admin else [],
-        raw_token=None,
         runtime_provider="external",
         runtime_scope_path=({"provider": "external", "scopeType": "account", "scopeId": "account-1"},),
         runtime_context={

@@ -24,7 +24,6 @@ async def backfill(tenant: str, batch_size: int) -> None:
                 after, accepted = await backfill_profile_page(
                     session,
                     tenant_name=tenant,
-                    source="runtime_session_snapshots",
                     after=after,
                     limit=batch_size,
                 )

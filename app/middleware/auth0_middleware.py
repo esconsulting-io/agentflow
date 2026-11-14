@@ -44,12 +44,12 @@ from framework.execution.runtime_session_tokens import (
     runtime_session_secret,
 )
 from framework.execution.scoped_runtime import runtime_resource_decisions, validate_runtime_effective_config
+from framework.identity.display import extract_standard_profile_name
 from framework.identity.principal import (
     DEFAULT_LOCAL_DEV_SUBJECT,
     AuthenticatedPrincipal,
     DelegatedActor,
     PrincipalRef,
-    extract_standard_profile_name,
     local_dev_principal_ref,
 )
 from framework.logging.enhanced_logger import get_logger
@@ -816,7 +816,7 @@ def _verified_issuer(claims: dict, *, fallback: str | None = None, detail: str) 
     issuer = claims.get("iss") or fallback
     if not isinstance(issuer, str) or not issuer.strip():
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=detail)
-    return issuer.strip().rstrip("/")
+    return _issuer_cache_key(issuer)
 
 
 def _principal_ref(*, claims: dict, provider: str, subject: str, kind: Literal["human", "service"]) -> PrincipalRef:
@@ -1032,7 +1032,6 @@ async def _get_machine_principal(request: Request, token: str, claims: dict | No
 async def _build_auth_service_principal(
     claims: dict,
     *,
-    raw_token: str,
     allow_machine: bool,
 ) -> AuthenticatedPrincipal:
     subject = _require_authenticated_principal_id(
@@ -1118,7 +1117,6 @@ async def _build_auth_service_principal(
             **_extract_account_context_claims(claims),
             runtime_budget_context=tenant_budget_context(tenant_name),
             token_claims=dict(claims),
-            raw_token=raw_token if principal_type == "user" else None,
         )
     )
 
@@ -1248,11 +1246,7 @@ async def _validate_runtime_snapshot_scope(
         ) from exc
 
 
-async def _build_runtime_session_principal(
-    claims: dict,
-    *,
-    raw_token: str,
-) -> AuthenticatedPrincipal:
+async def _build_runtime_session_principal(claims: dict) -> AuthenticatedPrincipal:
     _require_authenticated_principal_id(
         claims.get("sub"),
         invalid_detail="Invalid runtime session token: missing subject",
@@ -1455,7 +1449,6 @@ async def _build_runtime_session_principal(
         runtime_budget_context=budget_context,
         runtime_context=dict(runtime_context),
         token_claims=dict(claims),
-        raw_token=raw_token if principal_type == "user" else None,
     )
     try:
         runtime_resource_decisions(principal)
@@ -1560,15 +1553,15 @@ async def _resolve_verified_user_tenant_override(
     claims: dict,
     raw_token: str,
     verified_principal: AuthPrincipal | None = None,
-) -> tuple[str, str | None]:
+) -> str:
     """Resolve a provider-verified tenant override for scoped admin UI calls."""
     requested_tenant = _optional_identity_header_value(request, TENANT_HEADER)
     if request is None or requested_tenant is None or requested_tenant == base_tenant_name:
-        return base_tenant_name, None
+        return base_tenant_name
 
     configured_provider_id = _configured_tenant_mapping_provider_id()
     if not _tenant_override_mapping_enabled(configured_provider_id):
-        return base_tenant_name, None
+        return base_tenant_name
 
     try:
         requested_tenant = validate_tenant_name(requested_tenant)
@@ -1639,7 +1632,7 @@ async def _resolve_verified_user_tenant_override(
             detail="Requested tenant override is not authorized for the selected scope.",
         )
 
-    return requested_tenant, base_tenant_name
+    return requested_tenant
 
 
 async def _build_user_principal(
@@ -1686,8 +1679,7 @@ async def _build_user_principal(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="User account has an invalid tenant mapping. Contact your administrator.",
         ) from exc
-    admin_tenant_name: str | None = None
-    tenant_name, admin_tenant_name = await _resolve_verified_user_tenant_override(
+    tenant_name = await _resolve_verified_user_tenant_override(
         request=request,
         subject=subject,
         base_tenant_name=base_tenant_name,
@@ -1719,8 +1711,6 @@ async def _build_user_principal(
             token_scopes=verified_principal.scopes if verified_principal else tuple(_extract_token_scopes(user_info)),
             **_extract_account_context_claims(user_info),
             token_claims=dict(claims),
-            raw_token=raw_token,
-            admin_tenant_name=admin_tenant_name,
             runtime_budget_context=tenant_budget_context(tenant_name),
         )
     )
@@ -1867,7 +1857,7 @@ async def _get_current_user(
     if kind == "machine":
         raise HTTPException(403, MACHINE_TOKEN_ON_USER_PATH_DETAIL)
     if kind == "auth_service":
-        return await _build_auth_service_principal(claims, raw_token=token, allow_machine=False)
+        return await _build_auth_service_principal(claims, allow_machine=False)
     return await _principal_from_verified(request, token, kind, claims)
 
 
@@ -1947,9 +1937,9 @@ async def _principal_from_verified(
             identity_claims, raw_token=token, request=request, verified_principal=principal
         )
     if kind == "auth_service":
-        return await _build_auth_service_principal(claims, raw_token=token, allow_machine=True)
+        return await _build_auth_service_principal(claims, allow_machine=True)
     if kind == "runtime":
-        return await _build_runtime_session_principal(claims, raw_token=token)
+        return await _build_runtime_session_principal(claims)
     if kind == "machine":
         return await _get_machine_principal(request, token, claims=claims)
 

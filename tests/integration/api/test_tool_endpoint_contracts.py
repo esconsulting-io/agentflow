@@ -83,7 +83,6 @@ def _principal(subject: str):
         tenant_name=os.environ["TENANT"],
         principal_type="user",
         token_scopes=[],
-        raw_token=None,
     )
 
 
@@ -349,7 +348,6 @@ def _admin_machine(*scopes: str):
         tenant_name=os.environ["TENANT"],
         principal_type="machine",
         token_scopes=["agentflow:admin", *scopes],
-        raw_token=None,
     )
 
 

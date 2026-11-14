@@ -95,7 +95,7 @@ class Asked:
 
 def _client(harness: BackgroundChildren, user_id: str) -> AsyncClient:
     app.dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
-        user_id=user_id, tenant_name=harness.tenant, principal_type="user", token_scopes=[], raw_token=None
+        user_id=user_id, tenant_name=harness.tenant, principal_type="user", token_scopes=[]
     )
     return AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
 

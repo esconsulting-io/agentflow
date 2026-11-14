@@ -8,14 +8,13 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.identity.display import ProfileObservation, record_profiles
-from framework.identity.principal import parse_canonical_principal_id
+from framework.identity.principal import normalize_issuer, parse_canonical_principal_id
 
 
 async def backfill_profile_page(
     session: AsyncSession,
     *,
     tenant_name: str,
-    source: str,
     after: UUID | None = None,
     limit: int = 500,
 ) -> tuple[UUID | None, int]:
@@ -23,8 +22,6 @@ async def backfill_profile_page(
     # Ledger actor labels can name a delegated service rather than the human.
     # Refreshed snapshots also copy an old profile without observing it again.
     # Only the initial generation proves when this principal profile was seen.
-    if source != "runtime_session_snapshots":
-        raise ValueError("Unsupported principal profile backfill source")
     if not 1 <= limit <= 5000:
         raise ValueError("Profile backfill limit must be between 1 and 5000")
     rows = (
@@ -54,7 +51,7 @@ async def backfill_profile_page(
             runtime_principal = document["runtime"]["principal"]
             if (
                 runtime_principal["provider"],
-                runtime_principal["issuer"].rstrip("/"),
+                normalize_issuer(runtime_principal["issuer"]),
                 runtime_principal["subject"],
                 {"user": "human", "admin": "human", "machine": "service", "service": "service"}.get(
                     runtime_principal["principalType"]

@@ -1,8 +1,9 @@
 """Display-only observations of verified principals; never authorization data."""
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime
-from typing import Literal
+import json
+from typing import Any, Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 import sqlalchemy as sa
@@ -47,6 +48,25 @@ class ProfileObservation(BaseModel):
         return value
 
 
+def _optional_profile_text(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    return value or None
+
+
+def extract_standard_profile_name(claims: Mapping[str, Any]) -> str | None:
+    """Extract canonical OIDC profile claims without provider-specific aliases."""
+    first_name = _optional_profile_text(claims.get("given_name"))
+    last_name = _optional_profile_text(claims.get("family_name"))
+    name = (
+        _optional_profile_text(claims.get("name"))
+        or " ".join(part for part in (first_name, last_name) if part).strip()
+        or None
+    )
+    return name
+
+
 def _require_tenant(tenant_name: str) -> None:
     if get_current_tenant() != tenant_name:
         raise PermissionError("Principal profiles must use the authenticated tenant database")
@@ -56,12 +76,9 @@ async def record_profiles(session: AsyncSession, observations: Sequence[ProfileO
     """One ordered upsert per batch, including replayed historical observations."""
     if not observations:
         return
-    import json
-
     rows: dict[tuple[str, str, str], ProfileObservation] = {}
     for item in observations:
         _require_tenant(item.tenant_name)
-        parse_canonical_principal_id(item.principal_id)
         key = (item.tenant_name, item.principal_id, item.scope_partition_key)
         if key not in rows or (item.source == "verified_auth", item.observed_at) > (
             rows[key].source == "verified_auth",
@@ -145,9 +162,10 @@ def authenticated_profile_observation(
         return None
     # Runtime refresh and later requests reuse a sealed old profile. Only an
     # external exchange records that profile; replay must not outrank a new login.
-    if principal.token_use == "runtime_session" or not principal.name or len(principal.name.strip()) > 512:
+    if principal.token_use == "runtime_session" or principal.name is None:
         return None
-    if not principal.name.strip():
+    display_name = principal.name.strip()
+    if not display_name or len(display_name) > 512:
         return None
     return ProfileObservation(
         tenant_name=principal.tenant_name,
@@ -157,7 +175,7 @@ def authenticated_profile_observation(
             principal.tenant_name,
             list(principal.runtime_scope_path),
         ),
-        display_name=principal.name.strip(),
+        display_name=display_name,
         source="verified_auth",
         observed_at=observed_at,
     )

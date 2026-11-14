@@ -28,7 +28,6 @@ def _principal(
     principal_type: str = "user",
     scopes: list[str] | None = None,
     auth0_user_id: str = "auth0|test",
-    raw_token: str | None = "fake-jwt",
     tenant_name: str = "test-tenant",
 ) -> AuthenticatedPrincipal:
     kind = "service" if principal_type == "machine" else "human"
@@ -44,7 +43,6 @@ def _principal(
         email="test@example.com",
         tenant_name=tenant_name,
         token_scopes=scopes or [],
-        raw_token=raw_token,
     )
 
 
@@ -83,7 +81,7 @@ async def test_dev_bypass_user_treated_as_admin(monkeypatch):
     """``DEV_AUTH_BYPASS`` users get admin without a signed token."""
     monkeypatch.setattr("app.endpoints.principal_guards.settings.DEV_AUTH_BYPASS", True)
     await require_tenant_admin_principal(
-        _principal(auth0_user_id="dev|local-dev-user", raw_token=None),
+        _principal(auth0_user_id="dev|local-dev-user"),
         detail="Tenant admin required.",
     )
 
@@ -101,7 +99,7 @@ async def test_dev_bypass_user_id_rejected_without_dev_auth_bypass(monkeypatch):
     monkeypatch.setattr("app.endpoints.principal_guards.settings.DEV_AUTH_BYPASS", False)
     with pytest.raises(HTTPException) as exc_info:
         await require_tenant_admin_principal(
-            _principal(auth0_user_id="dev|local-dev-user", raw_token="real-jwt"),
+            _principal(auth0_user_id="dev|local-dev-user"),
             detail="Tenant admin required.",
         )
     assert exc_info.value.status_code == 403
@@ -115,7 +113,7 @@ async def test_dev_bypass_user_id_rejected_without_dev_auth_bypass(monkeypatch):
 @pytest.mark.asyncio
 async def test_machine_with_admin_scope_accepted():
     await require_tenant_admin_principal(
-        _principal(principal_type="machine", scopes=["agentflow:admin"], raw_token=None),
+        _principal(principal_type="machine", scopes=["agentflow:admin"]),
         detail="Tenant admin required.",
     )
 
@@ -124,7 +122,7 @@ async def test_machine_with_admin_scope_accepted():
 async def test_machine_without_admin_scope_rejected():
     with pytest.raises(HTTPException) as exc_info:
         await require_tenant_admin_principal(
-            _principal(principal_type="machine", scopes=["agentflow:conversations"], raw_token=None),
+            _principal(principal_type="machine", scopes=["agentflow:conversations"]),
             detail="Tenant admin required.",
         )
     assert exc_info.value.status_code == 403
@@ -141,7 +139,7 @@ async def test_system_principal_is_never_tenant_admin():
 async def test_machine_with_namespace_wildcard_accepted():
     """``agentflow:*`` covers ``agentflow:admin`` via hierarchical match."""
     await require_tenant_admin_principal(
-        _principal(principal_type="machine", scopes=["agentflow:*"], raw_token=None),
+        _principal(principal_type="machine", scopes=["agentflow:*"]),
         detail="Tenant admin required.",
     )
 
@@ -158,7 +156,6 @@ async def test_tenant_setting_guard_accepts_narrow_scoped_user_and_machine(princ
         _principal(
             principal_type=principal_type,
             scopes=[BRANDING_WRITE_SCOPE],
-            raw_token=None if principal_type == "machine" else "fake-jwt",
         ),
         required_scope=BRANDING_WRITE_SCOPE,
         detail="Branding permission required.",
@@ -178,7 +175,7 @@ async def test_tenant_setting_guard_preserves_signed_admin_scope_fallback():
 @pytest.mark.parametrize("scope", ["agentflow:branding:*", "agentflow:*"])
 async def test_tenant_setting_guard_inherits_hierarchical_wildcards(scope: str):
     await require_tenant_scope_or_admin_principal(
-        _principal(principal_type="machine", scopes=[scope], raw_token=None),
+        _principal(principal_type="machine", scopes=[scope]),
         required_scope=BRANDING_WRITE_SCOPE,
         detail="Branding permission required.",
     )
@@ -226,7 +223,7 @@ async def test_is_tenant_admin_principal_accepts_admin_user():
 @pytest.mark.asyncio
 async def test_is_tenant_admin_principal_accepts_admin_machine():
     assert await is_tenant_admin_principal(
-        _principal(principal_type="machine", scopes=["agentflow:admin"], raw_token=None),
+        _principal(principal_type="machine", scopes=["agentflow:admin"]),
         detail="Tenant admin required.",
     )
 
@@ -235,7 +232,7 @@ async def test_is_tenant_admin_principal_accepts_admin_machine():
 async def test_is_tenant_admin_user_principal_rejects_machines():
     """Machine tokens, even with admin scope, aren't ``user`` principals."""
     assert not await is_tenant_admin_user_principal(
-        _principal(principal_type="machine", scopes=["agentflow:admin"], raw_token=None),
+        _principal(principal_type="machine", scopes=["agentflow:admin"]),
         detail="Tenant admin required.",
     )
 
@@ -283,7 +280,7 @@ def test_require_machine_principal_still_rejects_local_dev_bypass(monkeypatch: p
 def test_require_scoped_machine_principal_rejects_missing_scope():
     with pytest.raises(HTTPException) as exc_info:
         require_scoped_machine_principal(
-            _principal(principal_type="machine", scopes=["agentflow:conversations"], raw_token=None),
+            _principal(principal_type="machine", scopes=["agentflow:conversations"]),
             required_scope="agentflow:llm-key:resolve",
             detail="Machine required.",
         )
@@ -294,19 +291,19 @@ def test_require_scoped_machine_principal_rejects_missing_scope():
 
 def test_require_scoped_machine_principal_accepts_exact_and_wildcard_scopes():
     require_scoped_machine_principal(
-        _principal(principal_type="machine", scopes=["agentflow:llm-key:resolve"], raw_token=None),
+        _principal(principal_type="machine", scopes=["agentflow:llm-key:resolve"]),
         required_scope="agentflow:llm-key:resolve",
         detail="Machine required.",
     )
     require_scoped_machine_principal(
-        _principal(principal_type="machine", scopes=["agentflow:*"], raw_token=None),
+        _principal(principal_type="machine", scopes=["agentflow:*"]),
         required_scope="agentflow:llm-key:resolve",
         detail="Machine required.",
     )
 
 
 def test_principal_has_scope_accepts_hierarchical_wildcards():
-    principal = _principal(principal_type="machine", scopes=["agentflow:conversations:*"], raw_token=None)
+    principal = _principal(principal_type="machine", scopes=["agentflow:conversations:*"])
 
     assert principal_has_scope(principal, "agentflow:conversations")
     assert principal_has_scope(principal, "agentflow:conversations:all")

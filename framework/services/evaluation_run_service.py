@@ -910,7 +910,7 @@ class EvaluationRunService:
         return principal.model_dump(
             mode="json",
             exclude_computed_fields=True,
-            exclude={"raw_token", "runtime_budget_context"},
+            exclude={"admin_tenant_name", "runtime_budget_context"},
         )
 
     @staticmethod

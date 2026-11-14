@@ -60,7 +60,6 @@ def viewer_client():
         tenant_name=TENANT,
         principal_type="user",
         token_scopes=[],
-        raw_token=None,
     )
     try:
         yield AsyncClient(transport=ASGITransport(app=app), base_url="http://test")

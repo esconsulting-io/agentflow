@@ -59,7 +59,6 @@ def _auth_principal(
     client_id: str | None = None,
     scopes: tuple[str, ...] = (),
     token_use: str | None = None,
-    raw_token: str | None = None,
 ) -> AuthenticatedPrincipal:
     effective_identity = PrincipalRef(
         provider="agentflow-test",
@@ -85,7 +84,6 @@ def _auth_principal(
         auth0_client_id=client_id,
         token_scopes=scopes,
         token_use=token_use,
-        raw_token=raw_token,
     )
 
 
@@ -102,7 +100,6 @@ def test_set_full_context_preserves_exact_values():
         subject="user-a",
         user_id="user-a",
         tenant_id="tenant-a",
-        raw_token="token123",
     )
     set_full_context(
         bearer_token="token123",

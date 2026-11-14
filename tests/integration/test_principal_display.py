@@ -111,19 +111,13 @@ async def test_auth_observation_survives_session_cleanup_and_backfill_is_idempot
             sa.text("DELETE FROM runtime_session_snapshots WHERE session_family=:family"),
             {"family": snapshot.session_family},
         )
-        first, accepted = await backfill_profile_page(
-            session, tenant_name=tenant, source="runtime_session_snapshots", limit=1
-        )
+        first, accepted = await backfill_profile_page(session, tenant_name=tenant, limit=1)
         assert first is not None and accepted == 1
-        assert await backfill_profile_page(
-            session, tenant_name=tenant, source="runtime_session_snapshots", after=first
-        ) == (
+        assert await backfill_profile_page(session, tenant_name=tenant, after=first) == (
             None,
             0,
         )
-        assert await backfill_profile_page(
-            session, tenant_name=tenant, source="runtime_session_snapshots", limit=1
-        ) == (
+        assert await backfill_profile_page(session, tenant_name=tenant, limit=1) == (
             first,
             1,
         )
@@ -166,7 +160,7 @@ async def test_historical_backfill_does_not_treat_an_old_session_refresh_as_a_ne
     await capture(uuid4(), "New Name")
     await capture(old_family, "Old Name")
     async with db.async_session_factory() as session, session.begin():
-        await backfill_profile_page(session, tenant_name=tenant, source="runtime_session_snapshots")
+        await backfill_profile_page(session, tenant_name=tenant)
         profiles = await load_principal_displays(
             session,
             tenant_name=tenant,

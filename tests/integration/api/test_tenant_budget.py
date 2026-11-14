@@ -192,7 +192,6 @@ def authed_client(enrolled_budget):
         tenant_name=TENANT,
         principal_type="user",
         token_scopes=[],
-        raw_token=None,
         runtime_budget_context=enrolled_budget[0],
     )
     try:

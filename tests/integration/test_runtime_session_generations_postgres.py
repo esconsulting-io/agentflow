@@ -462,7 +462,7 @@ async def test_machine_session_restores_identity_partition_settings_and_budget(m
             claims = await auth._verify_runtime_session_token(result.accessToken)
             assert claims["exp"] == result.expiresAt
             assert claims["exp"] - claims["iat"] == min(lifetime, 300)
-            principal = await auth._build_runtime_session_principal(claims, raw_token=result.accessToken)
+            principal = await auth._build_runtime_session_principal(claims)
             assert principal.user_id == old.user_id == identity.user_id
             assert principal.credential_identity == old.credential_identity
             assert principal.auth0_client_id == old.auth0_client_id == "client-id"

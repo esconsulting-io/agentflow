@@ -221,7 +221,7 @@ async def test_machine_token_verified_exactly_once_across_middleware_and_princip
             kind="service",
         ).user_id
     )
-    assert principal.token_subject == "svc-client@clients"
+    assert principal.credential_identity.subject == "svc-client@clients"
     assert spies.calls == {"user": 0, "machine": 1, "auth_service": 0}
 
 

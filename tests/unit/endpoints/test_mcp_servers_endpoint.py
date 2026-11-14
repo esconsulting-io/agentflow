@@ -82,7 +82,6 @@ def _principal(
         tenant_name="agentflow",
         principal_type=principal_type,
         token_scopes=scopes or ["agentflow:admin", "tools:write"],
-        raw_token=None,
     )
 
 
@@ -1666,7 +1665,6 @@ def _user_principal(
         principal_type="user",
         token_use="user_exchange" if admin else None,
         token_scopes=["agentflow:admin", "tools:write"] if admin else [],
-        raw_token=None,
     )
 
 

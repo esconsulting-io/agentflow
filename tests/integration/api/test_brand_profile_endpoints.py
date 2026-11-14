@@ -105,7 +105,6 @@ def admin_client():
         tenant_name=TENANT,
         principal_type="user",
         token_scopes=[],
-        raw_token=None,
     )
     app.dependency_overrides[get_current_user] = lambda: principal
     app.dependency_overrides[get_current_principal] = lambda: principal

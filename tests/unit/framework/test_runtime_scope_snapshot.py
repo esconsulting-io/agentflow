@@ -11,7 +11,7 @@ from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot, req
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 
-def test_queued_scope_snapshot_restores_the_proxy_principal_without_credentials() -> None:
+def test_queued_scope_snapshot_restores_the_proxy_principal() -> None:
     scope_path = ({"provider": "bridge", "scopeType": "account", "scopeId": "account-17"},)
     effective_config = {"settings": {"model": {"selectedChatAgentId": "agent-17"}}}
     runtime_context = {"provider": "bridge", "scopePath": list(scope_path), "effectiveConfig": effective_config}
@@ -22,7 +22,6 @@ def test_queued_scope_snapshot_restores_the_proxy_principal_without_credentials(
         runtime_scope_path=({**scope_path[0], "displayName": "Account 17", "metadata": {"region": "west"}},),
         runtime_effective_config=effective_config,
         runtime_context=runtime_context,
-        raw_token="must-not-be-serialized",
     )
     snapshot = RuntimeScopeSnapshot.capture(source)
     assert snapshot is not None
@@ -40,8 +39,6 @@ def test_queued_scope_snapshot_restores_the_proxy_principal_without_credentials(
     assert proxy.runtime_scope_path == scope_path
     assert proxy.runtime_effective_config == effective_config
     assert proxy.runtime_context == runtime_context
-    assert proxy.raw_token is None
-    assert "must-not-be-serialized" not in json.dumps(metadata)
 
 
 def test_legacy_jobs_without_scope_snapshot_fail_closed_and_unscoped_is_explicit() -> None:

@@ -1599,7 +1599,6 @@ async def test_machine_chat_approval_authority_matches_legacy(configured_runtime
     token = response.json()["accessToken"]
     runtime = await auth0_middleware._build_runtime_session_principal(
         await auth0_middleware._verify_runtime_session_token(token),
-        raw_token=token,
     )
     legacy = await auth0_middleware._get_machine_principal(
         Request({"type": "http", "headers": []}),

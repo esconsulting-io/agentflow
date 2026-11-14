@@ -87,7 +87,6 @@ def authed_client():
         email="admin@example.com",
         tenant_name=TENANT,
         token_scopes=[],
-        raw_token=None,
     )
     try:
         yield AsyncClient(transport=ASGITransport(app=app), base_url="http://test")

@@ -26,7 +26,8 @@ from framework.execution.runtime_session_tokens import (
 )
 from framework.execution.runtime_sessions import RuntimeSessionSnapshot
 from framework.execution.scoped_runtime import validate_runtime_effective_config
-from framework.identity.principal import PrincipalRef, extract_standard_profile_name
+from framework.identity.display import extract_standard_profile_name
+from framework.identity.principal import PrincipalRef
 from framework.knowledge_bases.registry import list_unbound_knowledge_base_ids
 from framework.logging.enhanced_logger import get_logger
 from framework.plugins.contracts import (

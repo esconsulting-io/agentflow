@@ -21,14 +21,12 @@ def _principal(
     *,
     scopes: list[str] | None = None,
     auth0_user_id: str = canonical_test_user_id("auth0|user"),
-    raw_token: str | None = None,
 ) -> AuthenticatedPrincipal:
     return authenticated_principal_fixture(
         user_id=auth0_user_id,
         email="user@example.com",
         tenant_name="tenant-a",
         token_scopes=scopes or [],
-        raw_token=raw_token,
     )
 
 

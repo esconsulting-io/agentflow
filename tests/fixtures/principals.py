@@ -81,7 +81,6 @@ def set_full_context_fixture(
     principal = auth_principal or authenticated_principal_fixture(
         user_id=user_id,
         tenant_name=tenant_id,
-        raw_token=bearer_token,
     )
     set_full_context(
         bearer_token=bearer_token,
