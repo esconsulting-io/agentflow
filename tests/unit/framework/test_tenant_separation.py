@@ -653,7 +653,7 @@ class TestGlobalToolRegistryTenantState:
         tool_registry.register_tool(scoped_tool)
         tool_registry.register_tool(global_tool)
 
-        assert tool_registry.get_tool("scoped_tool") is scoped_tool
+        assert tool_registry.get_tool("scoped_tool") is global_tool
 
     def test_internal_reflection_capability_is_not_a_catalog_definition(self, tool_registry):
         from tools.internal.reflection import get_reflection_tool

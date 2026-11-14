@@ -86,8 +86,8 @@ Every extension point is a single decorator or function call, all evaluated at i
 
 | Decorator / Call | Purpose | Registers into | When it fires |
 |---|---|---|---|
-| `@agent(...)` | Configure the main agent class | `cls._agent_config` (read by `AgentFactory`) | Import of `agents/main_agent.py` |
-| `@sub_agent(..., parents=[MAIN_AGENT_NAME])` | Configure a sub-agent + declare its parent(s) | `cls._agent_config`, `cls._parent_agent_names` | Import of `agents/<sub>.py` |
+| `@agent(...)` | Configure the main agent class | `cls._agent_config` (read by `AgentFactory`), `cls._agent_definition` | Import of `agents/main_agent.py` |
+| `@sub_agent(..., parents=[MAIN_AGENT_NAME])` | Configure a sub-agent + declare its parent(s) | `cls._agent_config`, `cls._sub_agent_definition` (parents, handoff model, approval, evictability, progress) | Import of `agents/<sub>.py` |
 | `@tool(..., auth=..., supports_async=..., cache="never", required_artifacts=..., required_skills=...)` | Register a callable tool definition with explicit auth/async/result-cache contracts and the artifact types and skills it needs (a tool with `required_skills` also depends on `load_skill`); bundled consumers are declared in `agents/tool_defaults.py` | `tool_registry` | Import of `tools/**.py` |
 | `@artifact(name="...", ...)` in `artifacts/<type>/ARTIFACT.py` | Register an artifact type + its summarizer + its teaching prompt | `_DEFAULTS` + `_SUMMARIZERS` + `_STRICT_TYPES` | Import of the `ARTIFACT.py` during discovery |
 | `register_cached_tool(tool_name=..., summarizer=fn)` next to `@artifact` | Wire a tool's result cache to use the sibling artifact summarizer (replaces the old `@tool(cache_ref=True)` kwarg) | `_REGISTRY` in `framework.tools.result_summarizers` | Same import as `@artifact` |

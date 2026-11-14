@@ -1,28 +1,23 @@
-"""
-Sub-agent decorator for configuring SubAgent classes with tool capabilities.
-@sub_agent(name="ResearchAgent", parents=[MAIN_AGENT_NAME], ...)
-
-Note: With DB-first architecture, the `parents` parameter is used by bootstrap
-to populate agent_subagents. No in-memory registration occurs at decoration
-time.
-"""
+"""The ``@sub_agent`` decorator: declare a ``SubAgent`` class's configuration and delegation contract."""
 
 from collections.abc import Callable
-import inspect
-from typing import Any
+from typing import Any, TypeVar
 
 from pydantic import BaseModel
 
+from framework.agents.sub_agent import SubAgent, SubAgentDefinition
 from framework.artifacts.defaults import normalize_progress_phrases
-from framework.decorators.exceptions import InvalidAgentDefinitionError
+from framework.content_layout import validate_agent_names
+from framework.decorators.agent import build_agent_config
+from framework.decorators.exceptions import InvalidDefinitionError
 from framework.decorators.tool import ApprovalConfigInput, _process_approval_config
-from framework.llm.model_registry import build_llm_config
-from framework.models.agent_models import AgentConfig
 from framework.personalization import DEFAULT_SUB_AGENT_VERBOSITY
+from framework.registry import tool_registry
+
+SubAgentClass = TypeVar("SubAgentClass", bound=type[SubAgent])
 
 
 def sub_agent(
-    cls: type | None = None,
     *,
     agent_id: str | None = None,
     name: str | None = None,
@@ -36,112 +31,108 @@ def sub_agent(
     voice: str | None = None,
     style: str | None = None,
     verbosity: str | None = DEFAULT_SUB_AGENT_VERBOSITY,
-    additional_context_for_prompt: dict[str, Any] | None = None,
     exclude_prompt_block_ids: tuple[str, ...] | list[str] = (),
     enable_reflection: bool = False,
     max_reflection_attempts: int | None = None,
     reflection_model: str | None = None,
     tenant_configurable_llm: bool = False,
     require_approval: ApprovalConfigInput = False,
-    evictable: bool | None = None,
+    evictable: bool = True,
     progress_updates: tuple[Any, ...] | list[Any] = (),
-    progress_update_interval_seconds: float = 4.0,
-    randomize_progress: bool = False,
-) -> Callable:
+) -> Callable[[SubAgentClass], SubAgentClass]:
+    """Declare a ``SubAgent`` class's code-owned configuration and delegation contract.
+
+    The decorator stores an ``AgentConfig`` on ``cls._agent_config`` and a ``SubAgentDefinition`` on
+    ``cls._sub_agent_definition``, and records the sub-agent's ``evictable`` flag in the tool registry. The class is
+    registered separately, through ``AgentFactory.register_implementation``; tenant bootstrap links it under each of
+    ``parents``. An argument left as ``None`` keeps the ``AgentConfig`` default.
+
+    Args:
+        agent_id: Agent id (UUID) to persist the sub-agent under.
+        name: Sub-agent name. Defaults to the class name.
+        label: Display label, used when the tenant has not renamed the sub-agent.
+        description: Description parents see in the delegation tool. Defaults to the first line of the class
+            docstring.
+        parents: Name, or list of names, of the agents that may delegate to this sub-agent.
+        input_model: Pydantic model that replaces the default ``message`` handoff schema.
+        llm_config: LLM settings, such as ``model`` and ``response_format``. Without a ``model`` the tenant's
+            model selection picks one per run.
+        icon: Icon key for UI display.
+        icon_type: Icon type. Defaults to "heroicon".
+        voice: Default response voice.
+        style: Default response style.
+        verbosity: Default response verbosity. Defaults to ``DEFAULT_SUB_AGENT_VERBOSITY``.
+        exclude_prompt_block_ids: Configurable prompt blocks left out of the seeded defaults. They stay in the
+            catalog for tenant customization.
+        enable_reflection: Whether a reflection judge reviews the sub-agent's answers.
+        max_reflection_attempts: Maximum reflection attempts per answer.
+        reflection_model: Model the reflection judge uses. Defaults to the tenant's reflection model.
+        tenant_configurable_llm: Whether the tenant owns the sub-agent's ``llm_config``; bootstrap then preserves
+            tenant updates.
+        require_approval: Whether delegating needs user approval: a bool, an ``ApprovalConfig``, or the
+            ``ApprovalConfig`` fields as a dict. A tenant setting can override it.
+        evictable: Whether conversation hydration may replace a large, stale result of this sub-agent with an
+            eviction marker.
+        progress_updates: ``ProgressPhrase`` entries (or ``(phase, status)`` pairs) shown in rotation while the
+            sub-agent runs.
+
+    Raises:
+        InvalidDefinitionError: The class is not a ``SubAgent``, or the arguments do not form a valid
+            ``AgentConfig`` or ``SubAgentDefinition``.
+
+    Example::
+
+        @sub_agent(name="ResearchAgent", description="Researches companies.", parents=[MAIN_AGENT_NAME])
+        class ResearchAgent(SubAgent):
+            pass
     """
-    Decorator to configure a SubAgent class. Validates SubAgent inheritance,
-    builds an AgentConfig, and stores it as cls._agent_config. The `parents`
-    parameter is stored as cls._parent_agent_names for bootstrap to populate
-    agent_subagents.
 
-    ``tenant_configurable_llm`` opts a system sub-agent into tenant-owned
-    ``llm_config`` updates that bootstrap preserves. ``exclude_prompt_block_ids``
-    removes configurable blocks from seeded defaults while keeping them
-    catalog-visible for tenant customization.
-    """
-
-    def decorator(cls: type) -> type:
-        from framework.agents.sub_agent import SubAgent
-
+    def decorator(cls: SubAgentClass) -> SubAgentClass:
         agent_name = name or cls.__name__
-        agent_description = description
-        if agent_description is None:
-            docstring = inspect.getdoc(cls)
-            agent_description = docstring.split("\n")[0].strip() if docstring else f"Sub-agent: {agent_name}"
 
         if not issubclass(cls, SubAgent):
-            raise InvalidAgentDefinitionError(agent_name, f"Class '{cls.__name__}' must inherit from SubAgent")
-        if not isinstance(tenant_configurable_llm, bool):
-            raise InvalidAgentDefinitionError(agent_name, "tenant_configurable_llm must be a boolean")
+            raise InvalidDefinitionError("sub-agent", agent_name, f"class '{cls.__name__}' must inherit from SubAgent")
+        if type(tenant_configurable_llm) is not bool:
+            raise InvalidDefinitionError("sub-agent", agent_name, "tenant_configurable_llm must be a boolean")
+        if type(evictable) is not bool:
+            raise InvalidDefinitionError("sub-agent", agent_name, "evictable must be a boolean")
+        if input_model is not None and not (isinstance(input_model, type) and issubclass(input_model, BaseModel)):
+            raise InvalidDefinitionError("sub-agent", agent_name, "input_model must be a pydantic BaseModel subclass")
 
-        from framework.content_layout import validate_agent_names
-
-        parent_names = validate_agent_names(parents, field_name="parents", allow_single=True)
-
-        try:
-            valid_input_model = input_model is None or issubclass(input_model, BaseModel)
-        except TypeError:
-            valid_input_model = False
-        if not valid_input_model:
-            raise InvalidAgentDefinitionError(agent_name, "input_model must be a pydantic BaseModel subclass")
-
-        approval_config = _process_approval_config(require_approval, agent_name)
-
-        from framework.decorators._prompt_assembly import build_agent_config_kwargs
-
-        config_kwargs = build_agent_config_kwargs(
+        cls._agent_config = build_agent_config(
+            "sub-agent",
+            cls,
             agent_name=agent_name,
-            agent_description=agent_description,
+            description=description,
             icon=icon,
             icon_type=icon_type,
-            label=label,
             enable_reflection=enable_reflection,
-            reflection_model=reflection_model,
-            additional_context_for_prompt=additional_context_for_prompt,
-            llm_config=build_llm_config(llm_config if llm_config is not None else {}),
-            max_reflection_attempts=max_reflection_attempts,
-            voice=voice,
-            style=style,
-            verbosity=verbosity,
-            agent_id=agent_id,
+            optional_settings={
+                "llm_config": llm_config,
+                "max_reflection_attempts": max_reflection_attempts,
+                "reflection_model": reflection_model,
+                "voice": voice,
+                "style": style,
+                "verbosity": verbosity,
+                "id": agent_id,
+                "label": label,
+                "tenant_configurable_llm": tenant_configurable_llm,
+                "exclude_prompt_block_ids": exclude_prompt_block_ids,
+            },
         )
-
-        config_kwargs["tenant_configurable_llm"] = tenant_configurable_llm
-        config_kwargs["exclude_prompt_block_ids"] = exclude_prompt_block_ids
-
-        cls._agent_config = AgentConfig(**config_kwargs)
-
-        if label is not None:
-            cls._sub_agent_tool_label = label
-
-        if approval_config is not None:
-            cls._approval_config = approval_config
-
-        cls._parent_agent_names = parent_names
-        if input_model is not None:
-            cls._sub_agent_input_model = input_model
-
-        cls._sub_agent_evictable = bool(evictable) if evictable is not None else True
-        from framework.registry import tool_registry
-
-        tool_registry.register_sub_agent_evictability(agent_name, cls._sub_agent_evictable)
-
-        # Declarative inline progress copy — surfaced by ``SubAgent._do``
-        # while the per-turn loop runs. Normalized once at decoration time so
-        # construction-time validation errors fire at import.
-        if progress_update_interval_seconds <= 0:
-            raise ValueError(
-                f"@sub_agent {agent_name!r} progress_update_interval_seconds must be greater than zero; "
-                f"got {progress_update_interval_seconds!r}"
+        try:
+            definition = SubAgentDefinition(
+                parents=tuple(validate_agent_names(parents, field_name="parents", allow_single=True)),
+                input_model=input_model,
+                approval_config=_process_approval_config(require_approval),
+                evictable=evictable,
+                progress_phrases=normalize_progress_phrases(progress_updates, owner_label="@sub_agent"),
             )
-        cls._sub_agent_progress_phrases = normalize_progress_phrases(
-            progress_updates, owner_label=f"@sub_agent {agent_name!r}"
-        )
-        cls._sub_agent_progress_interval = float(progress_update_interval_seconds)
-        cls._sub_agent_progress_randomize = bool(randomize_progress)
+        except (ValueError, TypeError) as exc:
+            raise InvalidDefinitionError("sub-agent", agent_name, str(exc)) from exc
+        cls._sub_agent_definition = definition
+        tool_registry.register_sub_agent_evictability(agent_name, definition.evictable)
 
         return cls
 
-    if cls is None:
-        return decorator
-    return decorator(cls)
+    return decorator

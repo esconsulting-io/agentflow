@@ -325,7 +325,7 @@ class TenantToolState:
                     tool_specs.append(
                         {
                             "name": tool_name,
-                            "description": tool.description or f"Tool: {tool_name}",
+                            "description": tool.description,
                             "configuration": config_payload,
                         }
                     )
@@ -586,24 +586,19 @@ class GlobalToolRegistry:
         for hook in hooks:
             hook(tool)
 
-    def register_tool(self, tool: Tool) -> Tool:
+    def register_tool(self, tool: Tool) -> None:
         """
         Register a tool in the global registry.
 
-        If a tool with the same name already exists, returns the existing instance
-        to ensure shared usage across all agents.
-
-        Args:
-            tool: Tool instance to register
-        Returns:
-            The registered tool instance (may be existing if name matches)
+        A name registered again by the same implementation (same function module and
+        qualname, or the same ``function_code``) replaces the registered instance under
+        both its name and its id. A name registered by a different implementation, or an
+        id already held by another name, raises ``ValueError``.
         """
-        registered_tool: Tool
         with self._lock:
             tool_name = tool.name
-
-            if tool_name in self._tools_by_name:
-                existing_tool = self._tools_by_name[tool_name]
+            existing_tool = self._tools_by_name.get(tool_name)
+            if existing_tool is not None:
                 existing_key = _tool_implementation_key(existing_tool)
                 new_key = _tool_implementation_key(tool)
                 if existing_key != new_key or (existing_key is None and existing_tool.id != tool.id):
@@ -611,30 +606,25 @@ class GlobalToolRegistry:
                         f"Conflicting tool registration for '{tool_name}'. "
                         f"Existing implementation={existing_key}, new implementation={new_key}"
                     )
-                logger.debug(
-                    f"Tool '{tool_name}' already registered, returning existing instance (ID: {existing_tool.id})"
+
+            existing_by_id = self._tools_by_id.get(tool.id)
+            if existing_by_id is not None and existing_by_id.name != tool_name:
+                raise ValueError(
+                    f"Conflicting tool ID registration for '{tool.id}'. "
+                    f"Existing name={existing_by_id.name}, new name={tool_name}"
                 )
 
-                registered_tool = existing_tool
+            if existing_tool is not None:
+                self._tools_by_id = {
+                    tool_id: registered
+                    for tool_id, registered in self._tools_by_id.items()
+                    if registered is not existing_tool
+                }
+            self._tools_by_name[tool_name] = tool
+            self._tools_by_id[tool.id] = tool
+            logger.debug(f"Registered tool '{tool_name}' (ID: {tool.id})")
 
-            else:
-                if tool.id in self._tools_by_id:
-                    existing_by_id = self._tools_by_id[tool.id]
-                    if existing_by_id.name != tool_name:
-                        raise ValueError(
-                            f"Conflicting tool ID registration for '{tool.id}'. "
-                            f"Existing name={existing_by_id.name}, new name={tool_name}"
-                        )
-
-                # Register new tool
-                self._tools_by_name[tool_name] = tool
-                self._tools_by_id[tool.id] = tool
-
-                logger.debug(f"Registered new tool '{tool_name}' (ID: {tool.id})")
-                registered_tool = tool
-
-        self._run_tool_registration_hooks(registered_tool)
-        return registered_tool
+        self._run_tool_registration_hooks(tool)
 
     def get_tool(self, name_or_id: str) -> Tool | None:
         """Get a tool by name or ID."""

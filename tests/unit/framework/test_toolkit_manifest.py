@@ -58,6 +58,7 @@ def test_build_toolkit_manifest_includes_integration_dependencies(isolated_servi
         integration_dependencies=(ToolIntegrationDependency(provider_id="perplexity", capability="web_search"),),
     )
     async def toolkit_dependency_tool(query: str) -> str:
+        """Fixture toolkit dependency tool."""
         return query
 
     manifest = build_toolkit_manifest(

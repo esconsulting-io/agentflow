@@ -13,6 +13,7 @@ import pytest
 from framework import tool
 from framework.agents.agent import Agent
 from framework.base_client import depends_on_client
+from framework.decorators.exceptions import InvalidDefinitionError
 from framework.exceptions import ToolError, ToolExecutionError, ToolValidationError
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.approval_models import ApprovalConfig
@@ -185,6 +186,7 @@ class TestToolDecorator:
     def test_tool_decorator_registers_a_definition_without_consumers(self, isolated_service_registry):  # noqa: ARG002
         @tool(name="decorator_global_tool")
         async def empty_global_tool():
+            """Fixture empty global tool."""
             return "empty"
 
         assert tool_registry.get_tool("decorator_global_tool") is empty_global_tool.get()
@@ -192,6 +194,7 @@ class TestToolDecorator:
     def test_tool_tags_preserve_exact_values(self, isolated_service_registry):  # noqa: ARG002
         @tool(name="tagged_test_tool", tags=["crm", "records"])
         async def tagged_function() -> str:
+            """Fixture tagged function."""
             return "ok"
 
         assert tagged_function.get().tags == ["crm", "records"]
@@ -212,25 +215,25 @@ class TestToolDecorator:
         assert "DecoratorResult" not in description
 
     @pytest.mark.parametrize(
-        ("tags", "error_type", "expected"),
+        ("tags", "expected"),
         [
-            ("crm", TypeError, "tags must be a list"),
-            (["crm", "crm"], ValueError, "duplicate value 'crm'"),
-            ([" crm"], ValueError, "cannot contain leading or trailing whitespace"),
-            ([""], ValueError, "cannot be blank"),
+            ("crm", "tags must be a list"),
+            (["crm", "crm"], "duplicate value 'crm'"),
+            ([" crm"], "cannot contain leading or trailing whitespace"),
+            ([""], "cannot be blank"),
         ],
     )
     def test_tool_tags_reject_repaired_values(
         self,
         isolated_service_registry,  # noqa: ARG002
         tags: object,
-        error_type: type[Exception],
         expected: str,
     ):
-        with pytest.raises(error_type, match=expected):
+        with pytest.raises(InvalidDefinitionError, match=expected):
 
             @tool(name="bad_tagged_test_tool", tags=tags)  # type: ignore[arg-type]
             async def tagged_function() -> str:
+                """Fixture tagged function."""
                 return "ok"
 
     def test_depends_on_client_metadata_with_tool_first_order(self, isolated_service_registry):  # noqa: ARG002
@@ -239,6 +242,7 @@ class TestToolDecorator:
         @depends_on_client("graphql")
         @tool(name="client_dependency_outer_tool")
         async def client_dependency_outer_tool() -> str:
+            """Fixture client dependency outer tool."""
             return "ok"
 
         tool_instance = client_dependency_outer_tool.get()
@@ -252,18 +256,10 @@ class TestToolDecorator:
         @tool(name="client_dependency_inner_tool")
         @depends_on_client("youtube")
         async def client_dependency_inner_tool() -> str:
+            """Fixture client dependency inner tool."""
             return "ok"
 
         assert client_dependency_inner_tool.get().client_dependencies == ("youtube",)
-
-    def test_tool_client_dependencies_accepts_single_name(self, isolated_service_registry):  # noqa: ARG002
-        """@tool(client_dependencies=...) accepts a single dependency name."""
-
-        @tool(name="client_dependency_argument_tool", client_dependencies="graphql")
-        async def client_dependency_argument_tool() -> str:
-            return "ok"
-
-        assert client_dependency_argument_tool.get().client_dependencies == ("graphql",)
 
     def test_always_cache_hint_applies_when_cache_registration_happens_first(self, isolated_service_registry):  # noqa: ARG002
         from framework.tools import result_summarizers
@@ -329,6 +325,7 @@ class TestToolDecorator:
             ),
         )
         async def integration_dependency_tool() -> str:
+            """Fixture integration dependency tool."""
             return "ok"
 
         tool_instance = integration_dependency_tool.get()
@@ -368,6 +365,7 @@ class TestToolDecorator:
                 integration_dependencies=({"provider_id": "not/a/provider"},),
             )
             async def invalid_integration_dependency_tool() -> str:
+                """Fixture invalid integration dependency tool."""
                 return "ok"
 
     def test_duplicate_decorator_name_with_different_function_raises(self, isolated_service_registry):  # noqa: ARG002
@@ -376,26 +374,27 @@ class TestToolDecorator:
 
         @tool(name=unique_name)
         async def first_tool(value: int):
+            """Fixture first tool."""
             return value
 
-        with pytest.raises(ValueError, match="Duplicate @tool registration"):
+        with pytest.raises(ValueError, match="Conflicting tool registration"):
 
             @tool(name=unique_name)
             async def second_tool(value: int):
+                """Fixture second tool."""
                 return value + 1
 
         assert tool_registry.get_tool(unique_name) is first_tool.get()
 
-    def test_redecorating_same_tool_identity_refreshes_schema_cache(self, isolated_service_registry):  # noqa: ARG002
+    def test_redecorating_same_tool_identity_replaces_registered_instance(self, isolated_service_registry):  # noqa: ARG002
         unique_name = "redecorated_contract_tool"
 
-        @tool(name=unique_name, description="Old description")
+        @tool(name=unique_name, description="Old description", tags=["old"], evictable=True)
         async def reloadable_contract_tool(old_value: int) -> int:
             return old_value
 
         instance = reloadable_contract_tool.get()
-        old_schema = instance.input_schema_openai
-        assert old_schema["properties"]["old_value"]["type"] == "integer"
+        assert instance.input_schema_openai["properties"]["old_value"]["type"] == "integer"
 
         async def replacement(new_value: str, limit: int = 1) -> str:
             return f"{new_value}:{limit}"
@@ -404,12 +403,16 @@ class TestToolDecorator:
         replacement.__qualname__ = instance.func.__qualname__
 
         redecorated = tool(name=unique_name, description="New description")(replacement)
+        replaced = redecorated.get()
 
-        assert redecorated.get() is instance
-        assert instance.description.startswith("New description")
-        assert set(instance.input_schema_openai["properties"]) == {"new_value", "limit"}
-        assert instance.input_schema_openai is not old_schema
-        assert instance.get_tool_definition()["function"]["description"].startswith("New description")
+        assert replaced is not instance
+        assert tool_registry.get_tool(unique_name) is replaced
+        assert tool_registry.get_tool(replaced.id) is replaced
+        assert tool_registry.get_tool(instance.id) is None
+        assert replaced.tags == []
+        assert replaced.evictable is False
+        assert set(replaced.input_schema_openai["properties"]) == {"new_value", "limit"}
+        assert replaced.get_tool_definition()["function"]["description"].startswith("New description")
 
     def test_tool_with_complex_types(self, isolated_service_registry):  # noqa: ARG002
         """Test tool with complex parameter types."""
@@ -446,6 +449,7 @@ class TestToolDecorator:
             ),
         )
         async def retrying_function():
+            """Fixture retrying function."""
             return "ok"
 
         tool_instance = retrying_function.get()
@@ -646,6 +650,7 @@ class TestToolDecorator:
 
         @tool(name="timed_tool", timeout=600)
         async def timed_function():
+            """Fixture timed function."""
             return "ok"
 
         assert timed_function.get().timeout == 600
@@ -655,6 +660,7 @@ class TestToolDecorator:
 
         @tool(name="evictable_tool", evictable=True)
         async def evictable_function():
+            """Fixture evictable function."""
             return "ok"
 
         assert evictable_function.get().evictable is True
@@ -665,6 +671,7 @@ class TestToolDecorator:
 
         @tool(name="non_evictable_tool")
         async def non_evictable_function():
+            """Fixture non evictable function."""
             return "ok"
 
         assert non_evictable_function.get().evictable is False
@@ -675,10 +682,12 @@ class TestToolDecorator:
 
         @tool(name="dict_approval_tool", require_approval={"timeout_seconds": 120, "escalate_on_timeout": True})
         async def dict_approval_function():
+            """Fixture dict approval function."""
             return "ok"
 
         @tool(name="model_approval_tool", require_approval=ApprovalConfig(timeout_seconds=180))
         async def model_approval_function():
+            """Fixture model approval function."""
             return "ok"
 
         dict_config = dict_approval_function.get().approval_config
@@ -693,6 +702,7 @@ class TestToolDecorator:
     def test_tool_approval_defaults_to_no_timeout(self, isolated_service_registry):  # noqa: ARG002
         @tool(name="approval_without_timeout", require_approval=True)
         async def approval_without_timeout():
+            """Fixture approval without timeout."""
             return "ok"
 
         approval_config = approval_without_timeout.get().approval_config
@@ -704,10 +714,11 @@ class TestToolDecorator:
     def test_tool_approval_config_rejects_non_bool_scalars(self, isolated_service_registry):  # noqa: ARG002
         """Integer falsy values are not the same API contract as require_approval=False."""
 
-        with pytest.raises(TypeError, match="require_approval"):
+        with pytest.raises(InvalidDefinitionError, match="require_approval"):
 
             @tool(name="invalid_scalar_approval_tool", require_approval=0)
             async def invalid_scalar_approval_function():
+                """Fixture invalid scalar approval function."""
                 return "ok"
 
     def test_duplicate_tool_names_fail_loudly(self, isolated_service_registry):  # noqa: ARG002
@@ -715,12 +726,14 @@ class TestToolDecorator:
 
         @tool(name="duplicate_name_tool")
         async def first_function():
+            """Fixture first function."""
             return "first"
 
-        with pytest.raises(ValueError, match="Duplicate @tool registration"):
+        with pytest.raises(ValueError, match="Conflicting tool registration"):
 
             @tool(name="duplicate_name_tool")
             async def second_function():
+                """Fixture second function."""
                 return "second"
 
 
@@ -1291,6 +1304,7 @@ class TestGlobalToolRegistry:
 
             @tool(name=name)
             async def list_function():
+                """Fixture list function."""
                 return "listed"
 
         all_tools = tool_registry.list_all_tools()
@@ -1310,6 +1324,7 @@ class TestGlobalToolRegistry:
             # Create a tool
             @tool(name="clearable_tool")
             async def clearable_function():
+                """Fixture clearable function."""
                 return "clearable"
 
             # Verify tool is registered
@@ -1357,10 +1372,12 @@ class TestAgentToolRegistration:
 
         @tool(name="listable_tool_1")
         async def listable_function_1():
+            """Fixture listable function 1."""
             return "result_1"
 
         @tool(name="listable_tool_2")
         async def listable_function_2():
+            """Fixture listable function 2."""
             return "result_2"
 
         agent = Agent(name="ListingTestAgent")
@@ -1400,6 +1417,7 @@ class TestAgentToolRegistration:
 
         @tool(name="accessible_tool")
         async def accessible_function():
+            """Fixture accessible function."""
             return "accessible"
 
         agent = Agent(name="AccessTestAgent")

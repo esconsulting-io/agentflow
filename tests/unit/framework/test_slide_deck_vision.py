@@ -157,7 +157,7 @@ async def test_invalid_original_checksum_is_nonretryable_before_asset_reads(
     "source", ["attached_document:899fc198-e411-428f-bac2-a3a21470e851", " file ", "kb://bad/path/extra"]
 )
 async def test_malformed_slide_source_is_a_nonretryable_validation_error(authorized_deck, source):
-    tool = Tool(name="view_slides", description="Inspect slides", func=_view_slides, strict_runtime_contract=True)
+    tool = Tool(name="view_slides", description="Inspect slides", func=_view_slides.func, strict_runtime_contract=True)
     events = [
         event
         async for event in tool.run(
@@ -177,7 +177,7 @@ async def test_malformed_slide_source_is_a_nonretryable_validation_error(authori
 @pytest.mark.asyncio
 async def test_zoom_reaches_dispatch_with_overview_and_preserves_automatic_context(authorized_deck):
     crop = slide_deck.SlideCrop(left=0.5, top=0.0, right=1.0, bottom=1.0)
-    tool = Tool(name="view_slides", description="Inspect slides", func=_view_slides, strict_runtime_contract=True)
+    tool = Tool(name="view_slides", description="Inspect slides", func=_view_slides.func, strict_runtime_contract=True)
     events = [
         event
         async for event in tool.run(
@@ -235,7 +235,7 @@ async def test_zoom_reaches_dispatch_with_overview_and_preserves_automatic_conte
 
 @pytest.mark.asyncio
 async def test_invalid_zoom_geometry_is_rejected_before_any_source_read(authorized_deck):
-    tool = Tool(name="view_slides", description="Inspect slides", func=_view_slides, strict_runtime_contract=True)
+    tool = Tool(name="view_slides", description="Inspect slides", func=_view_slides.func, strict_runtime_contract=True)
     events = [
         event
         async for event in tool.run(

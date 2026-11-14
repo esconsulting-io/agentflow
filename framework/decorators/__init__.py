@@ -1,20 +1,23 @@
-"""
-Tool and Agent Decorator Framework
+"""Decorators that define agents, sub-agents and tools: ``@agent``, ``@sub_agent`` and ``@tool``.
 
-This package provides decorators for defining agents, sub-agents, and tools.
+Example::
 
-Usage:
-    from framework.decorators import tool, agent, sub_agent
+    from framework.decorators import agent, sub_agent, tool
 
-    @tool()
-    def my_tool(x: int) -> str:
+    @tool(auth="internal")
+    def format_number(x: int) -> str:
+        '''Format a number as text.
+
+        Args:
+            x: Number to format.
+        '''
         return str(x)
 
-    @agent(name="MyAgent")
+    @agent(name="MyAgent", description="My agent")
     class MyAgent(Agent):
         pass
 
-    @sub_agent(description="My sub-agent")
+    @sub_agent(description="My sub-agent", parents=["MyAgent"])
     class MySubAgent(SubAgent):
         pass
 """

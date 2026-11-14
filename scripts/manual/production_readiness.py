@@ -143,11 +143,12 @@ class ProductionReadinessValidator:
             agent = Agent(name="HealthCheckAgent", description="Basic health check")
 
             # Test tool registration
-            @tool
+            @tool()
             def health_check_tool(message: str) -> str:
+                """Echo a health-check message."""
                 return f"Health check: {message}"
 
-            agent.register_tool(health_check_tool._tool)
+            agent.register_tool(health_check_tool.get())
 
             # Test basic execution
             events = []
@@ -191,8 +192,9 @@ class ProductionReadinessValidator:
 
         try:
             # Test tool calling
-            @tool
+            @tool()
             def core_test_tool(operation: str, value: int) -> str:
+                """Double or square a value."""
                 if operation == "double":
                     return f"Result: {value * 2}"
                 elif operation == "square":
@@ -201,7 +203,7 @@ class ProductionReadinessValidator:
                     return f"Unknown operation: {operation}"
 
             agent = Agent(name="CoreTestAgent", description="Core functionality test")
-            agent.register_tool(core_test_tool._tool)
+            agent.register_tool(core_test_tool.get())
 
             # Test with specific input
             events = []
@@ -266,8 +268,9 @@ class ProductionReadinessValidator:
 
         try:
             # Test mathematical operations
-            @tool
+            @tool()
             def math_tool(operation: str, a: float, b: float) -> str:
+                """Add or multiply two numbers."""
                 if operation == "add":
                     return f"The sum is {a + b}"
                 elif operation == "multiply":
@@ -276,7 +279,7 @@ class ProductionReadinessValidator:
                     return f"Unknown operation: {operation}"
 
             agent = Agent(name="MathTestAgent", description="Mathematical testing")
-            agent.register_tool(math_tool._tool)
+            agent.register_tool(math_tool.get())
 
             # Test specific calculations
             test_cases = [
@@ -343,8 +346,9 @@ class ProductionReadinessValidator:
 
         try:
             # Test error handling with a tool that can fail
-            @tool
+            @tool()
             def error_test_tool(action: str) -> str:
+                """Fail on demand to exercise error handling."""
                 if action == "fail":
                     raise ValueError("Intentional test failure")
                 elif action == "succeed":
@@ -353,7 +357,7 @@ class ProductionReadinessValidator:
                     return f"Unknown action: {action}"
 
             agent = Agent(name="ErrorTestAgent", description="Error handling test")
-            agent.register_tool(error_test_tool._tool)
+            agent.register_tool(error_test_tool.get())
 
             # Test successful execution first
             events = []
@@ -487,17 +491,19 @@ class ProductionReadinessValidator:
 
         try:
             # Test multiple tool integration
-            @tool
+            @tool()
             def integration_tool_a(data: str) -> str:
+                """Integration check tool A."""
                 return f"Processed by A: {data}"
 
-            @tool
+            @tool()
             def integration_tool_b(data: str) -> str:
+                """Integration check tool B."""
                 return f"Processed by B: {data}"
 
             agent = Agent(name="IntegrationTestAgent", description="Integration testing")
-            agent.register_tool(integration_tool_a._tool)
-            agent.register_tool(integration_tool_b._tool)
+            agent.register_tool(integration_tool_a.get())
+            agent.register_tool(integration_tool_b.get())
 
             # Test tool coordination
             events = []
@@ -550,15 +556,16 @@ class ProductionReadinessValidator:
 
         try:
             # Test realistic scenario
-            @tool
+            @tool()
             def data_processor(data: str, format_type: str = "json") -> str:
+                """Process a data payload."""
                 if format_type == "json":
                     return f'{{"processed": "{data}", "timestamp": "2024-01-01T00:00:00Z"}}'
                 else:
                     return f"Processed: {data}"
 
             agent = Agent(name="ProductionTestAgent", description="Production scenario testing")
-            agent.register_tool(data_processor._tool)
+            agent.register_tool(data_processor.get())
 
             # Test complex scenario
             events = []

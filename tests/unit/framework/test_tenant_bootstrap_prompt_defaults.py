@@ -620,7 +620,7 @@ async def test_sync_relationships_prunes_stale_edge_when_subagent_has_no_parents
         pass
 
     class _ChildAgent(SubAgent):
-        _parent_agent_names: list[str] = []
+        pass
 
     fake_session = _FakeRelationshipSyncSession()
     fake_db = SimpleNamespace(async_session_factory=_FakeSessionFactory(fake_session))
@@ -648,7 +648,7 @@ async def test_sync_relationships_includes_extension_defaults(monkeypatch):
         pass
 
     class _ChildAgent(SubAgent):
-        _parent_agent_names: list[str] = []
+        pass
 
     fake_session = _FakeRelationshipSyncSession()
     fake_db = SimpleNamespace(async_session_factory=_FakeSessionFactory(fake_session))

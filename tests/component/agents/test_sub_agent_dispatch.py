@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -217,7 +218,7 @@ class _ControlCollisionHandoffInput(BaseModel):
 
 
 class _TypedHandoffSubAgent(SubAgent):
-    _sub_agent_input_model = _TypedHandoffInput
+    _sub_agent_definition = dataclasses.replace(SubAgent._sub_agent_definition, input_model=_TypedHandoffInput)
 
     def __init__(self, name: str = "TypedHandoff"):
         super().__init__(name=name, description="Requires typed handoff input")
@@ -234,7 +235,7 @@ class _TypedHandoffSubAgent(SubAgent):
 
 
 class _CaptureInputSubAgent(SubAgent):
-    _sub_agent_input_model = _NullableHandoffInput
+    _sub_agent_definition = dataclasses.replace(SubAgent._sub_agent_definition, input_model=_NullableHandoffInput)
 
     def __init__(self, name: str = "CaptureInput"):
         super().__init__(name=name, description="Captures validated handoff input")
@@ -253,11 +254,13 @@ class _CaptureInputSubAgent(SubAgent):
 
 
 class _VoiceStyleCaptureInputSubAgent(_CaptureInputSubAgent):
-    _sub_agent_input_model = _VoiceStyleHandoffInput
+    _sub_agent_definition = dataclasses.replace(SubAgent._sub_agent_definition, input_model=_VoiceStyleHandoffInput)
 
 
 class _ControlCollisionCaptureInputSubAgent(_CaptureInputSubAgent):
-    _sub_agent_input_model = _ControlCollisionHandoffInput
+    _sub_agent_definition = dataclasses.replace(
+        SubAgent._sub_agent_definition, input_model=_ControlCollisionHandoffInput
+    )
 
 
 @pytest.mark.asyncio

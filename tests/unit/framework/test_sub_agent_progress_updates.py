@@ -10,6 +10,11 @@ import pytest
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
 
+@pytest.fixture(autouse=True)
+def _fast_progress_interval(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("framework.tools.progress.PROGRESS_UPDATE_INTERVAL_SECONDS", 0.05)
+
+
 async def test_sub_agent_decorator_stores_progress_phrases() -> None:
     """``@sub_agent`` populates the class-level progress attributes."""
     from framework.agents.sub_agent import SubAgent
@@ -22,16 +27,12 @@ async def test_sub_agent_decorator_stores_progress_phrases() -> None:
             ProgressPhrase(phase="x", status="x-status"),
             ProgressPhrase(phase="y", status="y-status"),
         ),
-        progress_update_interval_seconds=2.5,
-        randomize_progress=True,
     )
     class TestProgressSubAgent(SubAgent):
         """Test sub-agent."""
 
-    assert len(TestProgressSubAgent._sub_agent_progress_phrases) == 2
-    assert TestProgressSubAgent._sub_agent_progress_phrases[0].phase == "x"
-    assert TestProgressSubAgent._sub_agent_progress_interval == 2.5
-    assert TestProgressSubAgent._sub_agent_progress_randomize is True
+    assert len(TestProgressSubAgent._sub_agent_definition.progress_phrases) == 2
+    assert TestProgressSubAgent._sub_agent_definition.progress_phrases[0].phase == "x"
 
 
 async def test_builtin_sub_agents_declare_progress_phrases() -> None:
@@ -47,7 +48,7 @@ async def test_builtin_sub_agents_declare_progress_phrases() -> None:
     )
 
     for sub_agent_class in sub_agent_classes:
-        phrases = getattr(sub_agent_class, "_sub_agent_progress_phrases", ())
+        phrases = sub_agent_class._sub_agent_definition.progress_phrases
         assert len(phrases) >= 2, f"{sub_agent_class.__name__} must declare progress_updates"
         assert all(phrase.phase and phrase.status for phrase in phrases)
 
@@ -64,25 +65,9 @@ async def test_sub_agent_decorator_normalizes_tuple_form() -> None:
     class TestTupleSubAgent(SubAgent):
         """Test sub-agent."""
 
-    phrases = TestTupleSubAgent._sub_agent_progress_phrases
+    phrases = TestTupleSubAgent._sub_agent_definition.progress_phrases
     assert phrases[0].phase == "step"
     assert phrases[0].status == "Stepping..."
-
-
-async def test_sub_agent_decorator_rejects_invalid_interval() -> None:
-    """Zero or negative interval raises at decoration time."""
-    from framework.agents.sub_agent import SubAgent
-    from framework.decorators import sub_agent
-
-    with pytest.raises(ValueError, match="greater than zero"):
-
-        @sub_agent(
-            name="BadIntervalSubAgent",
-            progress_updates=(("a", "alpha"),),
-            progress_update_interval_seconds=0,
-        )
-        class _BadIntervalSubAgent(SubAgent):
-            """Test sub-agent."""
 
 
 async def test_sub_agent_do_wraps_inner_events_with_progress(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -124,8 +109,6 @@ async def test_sub_agent_do_wraps_inner_events_with_progress(monkeypatch: pytest
             ProgressPhrase(phase="thinking", status="Thinking..."),
             ProgressPhrase(phase="working", status="Working..."),
         ),
-        progress_update_interval_seconds=0.05,
-        randomize_progress=False,
     )
     class ProgressDoTestSubAgent(SubAgent):
         """Test sub-agent."""
@@ -225,8 +208,6 @@ async def test_sub_agent_drains_pending_progress_on_completion(monkeypatch: pyte
     @sub_agent(
         name="DrainTestSubAgent",
         progress_updates=(ProgressPhrase(phase="ignored", status="Stub overrides me"),),
-        progress_update_interval_seconds=0.05,
-        randomize_progress=False,
     )
     class DrainTestSubAgent(SubAgent):
         """Test sub-agent."""

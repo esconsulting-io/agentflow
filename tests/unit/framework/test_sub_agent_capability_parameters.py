@@ -118,7 +118,7 @@ class TestSubAgentCapabilityParameters:
     def test_sub_agent_partial_llm_config_adds_no_model(self):
         @sub_agent(name="PartialLlmConfigSubAgent", parents=["MainAgent"], llm_config={"temperature": 0.7})
         class PartialLlmConfigSubAgent(SubAgent):
-            pass
+            """Fixture PartialLlmConfigSubAgent."""
 
         sub = PartialLlmConfigSubAgent()
 
@@ -192,7 +192,7 @@ class TestSubAgentCapabilityParameters:
 
             @sub_agent(name="ParentAgentsAliasSubAgent", parent_agents=["MainAgent"])
             class ParentAgentsAliasSubAgent(SubAgent):
-                pass
+                """Fixture ParentAgentsAliasSubAgent."""
 
     def test_sub_agent_rejects_agent_alias(self):
         """The tool-scoping agent= spelling is not valid for sub-agent topology."""
@@ -200,20 +200,20 @@ class TestSubAgentCapabilityParameters:
 
             @sub_agent(name="AgentAliasSubAgent", agent=["MainAgent"])
             class AgentAliasSubAgent(SubAgent):
-                pass
+                """Fixture AgentAliasSubAgent."""
 
     def test_sub_agent_empty_parents_clears_inherited_parent_names(self):
         """An explicit empty parents list should override inherited topology."""
 
         @sub_agent(name="InheritedParentSubAgent", parents=["MainAgent"])
         class InheritedParentSubAgent(SubAgent):
-            pass
+            """Fixture InheritedParentSubAgent."""
 
         @sub_agent(name="HiddenInheritedParentSubAgent", parents=[])
         class HiddenInheritedParentSubAgent(InheritedParentSubAgent):
-            pass
+            """Fixture HiddenInheritedParentSubAgent."""
 
-        assert HiddenInheritedParentSubAgent._parent_agent_names == []
+        assert HiddenInheritedParentSubAgent._sub_agent_definition.parents == ()
 
     def test_sub_agent_evictable_defaults_to_true(self):
         """Sub-agent outputs are large synthesis answers; the @sub_agent
@@ -221,10 +221,9 @@ class TestSubAgentCapabilityParameters:
 
         @sub_agent(name="DefaultEvictableSubAgent", parents=["MainAgent"])
         class DefaultEvictableSubAgent(SubAgent):
-            pass
+            """Fixture DefaultEvictableSubAgent."""
 
-        assert DefaultEvictableSubAgent._sub_agent_evictable is True
-        assert DefaultEvictableSubAgent().evictable is True
+        assert DefaultEvictableSubAgent._sub_agent_definition.evictable is True
         assert tool_registry.is_evictable("DefaultEvictableSubAgent") is True
 
     def test_sub_agent_evictable_can_be_disabled(self):
@@ -232,10 +231,9 @@ class TestSubAgentCapabilityParameters:
 
         @sub_agent(name="NonEvictableSubAgent", parents=["MainAgent"], evictable=False)
         class NonEvictableSubAgent(SubAgent):
-            pass
+            """Fixture NonEvictableSubAgent."""
 
-        assert NonEvictableSubAgent._sub_agent_evictable is False
-        assert NonEvictableSubAgent().evictable is False
+        assert NonEvictableSubAgent._sub_agent_definition.evictable is False
         assert tool_registry.is_evictable("NonEvictableSubAgent") is False
 
     def test_sub_agent_typed_handoff_schema(self):

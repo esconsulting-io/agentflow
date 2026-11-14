@@ -3,19 +3,15 @@ Generic framework contract tests.
 
 Validates cross-cutting invariants that individual tool tests miss:
 - LLMParams accepts every response_format shape the framework itself produces
-- DecoratedToolFunction forwards attribute writes to the underlying Tool instance
 - All registered tools satisfy basic structural contracts after import
 """
 
 import contextlib
 import re
 from typing import Any
-import uuid
 
 import pytest
 
-from config.settings import DEFAULT_EXECUTABLE_TIMEOUT
-from framework import tool
 from framework.llm.response_formats import strict_json_schema
 from framework.models.core_models import LLMParams
 
@@ -53,47 +49,7 @@ class TestLLMParamsResponseFormatContract:
 
 
 # ---------------------------------------------------------------------------
-# 2. DecoratedToolFunction must forward attribute access to Tool instance
-# ---------------------------------------------------------------------------
-
-
-class TestDecoratedToolAttributeForwarding:
-    def _make_tool(self):
-        name = f"_dtf_test_{uuid.uuid4().hex[:8]}"
-
-        @tool(name=name)
-        def dummy() -> str:
-            """Dummy."""
-            return "ok"
-
-        return dummy
-
-    def test_timeout_write_reaches_tool_instance(self):
-        decorated = self._make_tool()
-        tool_obj = decorated.get()
-        assert tool_obj.timeout == DEFAULT_EXECUTABLE_TIMEOUT
-        decorated.timeout = 999.0
-        assert tool_obj.timeout == 999.0
-
-    def test_timeout_read_returns_tool_value(self):
-        decorated = self._make_tool()
-        decorated.get().timeout = 42.0
-        assert decorated.timeout == 42.0
-
-    def test_own_attrs_stay_on_wrapper(self):
-        decorated = self._make_tool()
-        original_func = decorated.func
-        decorated.func = "should stay on wrapper"
-        assert decorated.func == "should stay on wrapper"
-        decorated.func = original_func
-
-    def test_get_returns_same_instance(self):
-        decorated = self._make_tool()
-        assert decorated.get() is decorated.tool_instance
-
-
-# ---------------------------------------------------------------------------
-# 3. All registered tools satisfy basic structural invariants
+# 2. All registered tools satisfy basic structural invariants
 # ---------------------------------------------------------------------------
 
 

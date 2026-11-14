@@ -204,7 +204,7 @@ async def test_gemini_call_leaves_shared_tool_schemas_as_emitted(service):
     ``load_wiki`` schema in place (``type: [string, null]`` -> ``anyOf: [{string, nullable}]``),
     so every later OpenAI request in the process was told ``query``/``cursor`` could not be
     null, and gpt-5.4 filled them with ``"/"`` placeholders until its turns ran out."""
-    tool_definition = load_wiki.get_tool_definition()
+    tool_definition = load_wiki.get().get_tool_definition()
     emitted = copy.deepcopy(tool_definition)
     response = SimpleNamespace(
         choices=[SimpleNamespace(message=SimpleNamespace(content="ok", tool_calls=None))],
@@ -229,5 +229,5 @@ async def test_gemini_call_leaves_shared_tool_schemas_as_emitted(service):
         )
 
     mock_litellm.acompletion.assert_awaited_once()
-    assert load_wiki.get_tool_definition() == emitted
+    assert load_wiki.get().get_tool_definition() == emitted
     assert emitted["function"]["parameters"]["properties"]["query"]["type"] == ["string", "null"]

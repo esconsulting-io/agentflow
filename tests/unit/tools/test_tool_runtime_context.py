@@ -17,7 +17,7 @@ from framework.context.tool_context import (
     is_interactive_client,
     set_interactive_client,
 )
-from framework.exceptions import MalformedSchemaError
+from framework.decorators.exceptions import InvalidDefinitionError
 from framework.execution.runtime_context import RuntimeContext
 from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
 from framework.models.executable import EventType
@@ -29,26 +29,29 @@ pytestmark = pytest.mark.unit
 
 
 def test_decorated_tool_rejects_untyped_hidden_kwargs(isolated_service_registry) -> None:  # noqa: ARG001
-    with pytest.raises(MalformedSchemaError, match=r"may not declare \*\*kwargs"):
+    with pytest.raises(InvalidDefinitionError, match=r"may not declare \*\*kwargs"):
 
         @tool(name="untyped_runtime_kwargs_fixture")
         async def untyped_runtime_kwargs_fixture(query: str, **kwargs: object) -> str:  # noqa: ARG001
+            """Fixture untyped runtime kwargs fixture."""
             return query
 
 
 def test_decorated_tool_rejects_legacy_hidden_runtime_parameters(isolated_service_registry) -> None:  # noqa: ARG001
-    with pytest.raises(MalformedSchemaError, match="legacy hidden runtime parameters: call_id"):
+    with pytest.raises(InvalidDefinitionError, match="legacy hidden runtime parameters: call_id"):
 
         @tool(name="legacy_call_id_fixture")
         async def legacy_call_id_fixture(query: str, call_id: str | None = None) -> str:  # noqa: ARG001
+            """Fixture legacy call id fixture."""
             return query
 
 
 def test_decorated_tool_rejects_unmarked_runtime_parameter(isolated_service_registry) -> None:  # noqa: ARG001
-    with pytest.raises(MalformedSchemaError, match="must be annotated as ToolRuntimeContext"):
+    with pytest.raises(InvalidDefinitionError, match="must be annotated as ToolRuntimeContext"):
 
         @tool(name="unmarked_runtime_fixture")
         async def unmarked_runtime_fixture(query: str, *, runtime: object) -> str:  # noqa: ARG001
+            """Fixture unmarked runtime fixture."""
             return query
 
 
@@ -63,6 +66,7 @@ def test_tool_run_requires_explicit_runtime() -> None:
 async def test_injected_runtime_is_hidden_from_schema_and_supplied_at_execution(isolated_service_registry) -> None:  # noqa: ARG001
     @tool(name="typed_runtime_injection_fixture")
     async def typed_runtime_injection_fixture(query: str, *, runtime: ToolRuntimeContext) -> dict[str, object]:
+        """Fixture typed runtime injection fixture."""
         return {
             "query": query,
             "call_id": runtime.execution.call_id,
@@ -106,6 +110,7 @@ async def test_injected_runtime_is_hidden_from_schema_and_supplied_at_execution(
 async def test_injected_runtime_never_appears_in_error_inputs(isolated_service_registry) -> None:  # noqa: ARG001
     @tool(name="runtime_error_inputs_fixture")
     async def runtime_error_inputs_fixture(query: str, *, runtime: ToolRuntimeContext) -> None:  # noqa: ARG001
+        """Fixture runtime error inputs fixture."""
         raise RuntimeError("boom")
 
     events = [
@@ -132,18 +137,20 @@ async def test_injected_runtime_never_appears_in_error_inputs(isolated_service_r
 )
 def test_injected_runtime_must_be_required_keyword_only(isolated_service_registry, declaration: str) -> None:  # noqa: ARG001
     if declaration == "positional":
-        with pytest.raises(MalformedSchemaError, match="must be keyword-only"):
+        with pytest.raises(InvalidDefinitionError, match="must be keyword-only"):
 
             @tool(name="positional_runtime_fixture")
             async def positional_runtime_fixture(runtime: ToolRuntimeContext) -> None:
+                """Fixture positional runtime fixture."""
                 return None
 
     else:
         fallback = build_tool_runtime_context(call_id="fallback")
-        with pytest.raises(MalformedSchemaError, match="may not declare a default"):
+        with pytest.raises(InvalidDefinitionError, match="may not declare a default"):
 
             @tool(name="defaulted_runtime_fixture")
             async def defaulted_runtime_fixture(*, runtime: ToolRuntimeContext = fallback) -> None:
+                """Fixture defaulted runtime fixture."""
                 return None
 
 
@@ -263,6 +270,7 @@ async def test_tool_run_keeps_runtime_scope_in_worker_across_cross_task_iteratio
 
     @tool(name="cross_task_runtime_scope_fixture")
     async def cross_task_runtime_scope_fixture() -> AsyncIterator[dict[str, object]]:
+        """Fixture cross task runtime scope fixture."""
         yield {
             "agent_id": get_agent_id(),
             "conversation_id": get_conversation_id(),
@@ -319,6 +327,7 @@ async def test_tool_run_populates_runtime_with_registered_cancellation_token(iso
 
     @tool(name="runtime_cancellation_fixture")
     async def runtime_cancellation_fixture(*, runtime: ToolRuntimeContext) -> bool:
+        """Fixture runtime cancellation fixture."""
         nonlocal seen_token
         seen_token = runtime.cancellation_token
         return seen_token is not None
@@ -341,6 +350,7 @@ async def test_tool_run_populates_runtime_with_registered_cancellation_token(iso
 async def test_runtime_tool_failure_surfaces_the_tool_exception(isolated_service_registry) -> None:  # noqa: ARG001
     @tool(name="runtime_failure_fixture")
     async def runtime_failure_fixture(ref: str, *, runtime: ToolRuntimeContext) -> None:  # noqa: ARG001
+        """Fixture runtime failure fixture."""
         raise RuntimeError("upload refused: bucket missing")
 
     events = [
@@ -377,6 +387,7 @@ async def test_tool_run_rejects_conflicting_cancellation_tokens() -> None:
 def test_tool_cache_mode_is_explicit_and_validated(isolated_service_registry) -> None:  # noqa: ARG001
     @tool(name="default_cache_mode_fixture")
     async def default_cache_mode_fixture() -> None:
+        """Fixture default cache mode fixture."""
         return None
 
     assert default_cache_mode_fixture.get().cache == "never"
@@ -385,6 +396,7 @@ def test_tool_cache_mode_is_explicit_and_validated(isolated_service_registry) ->
 
         @tool(name="invalid_cache_mode_fixture", cache="sometimes")  # type: ignore[arg-type]
         async def invalid_cache_mode_fixture() -> None:
+            """Fixture invalid cache mode fixture."""
             return None
 
 

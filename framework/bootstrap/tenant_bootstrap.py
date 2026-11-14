@@ -406,7 +406,7 @@ async def _sync_relationships(db: Any) -> int:
     for child_name, cls in implementations.items():
         if not issubclass(cls, SubAgentBase):
             continue
-        for parent_name in getattr(cls, "_parent_agent_names", []):
+        for parent_name in cls._sub_agent_definition.parents:
             parent_children.setdefault(parent_name, set()).add(child_name)
 
     from framework.extensions.contributions import extension_contribution_registry

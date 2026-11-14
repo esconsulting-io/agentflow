@@ -288,7 +288,7 @@ class RealLLMIntegrationTester:
             print("\n🔧 Testing real tool calling...")
 
             # Create a specialized tool that LLM CANNOT solve without calling it
-            @tool
+            @tool()
             def secret_database_lookup(query_id: str) -> str:
                 """Look up secret information from a private database that only this tool can access.
 
@@ -312,7 +312,7 @@ class RealLLMIntegrationTester:
 
             # Create agent with tool
             agent = Agent(name="RealToolAgent", description="Agent for real tool testing")
-            agent.register_tool(secret_database_lookup._tool)
+            agent.register_tool(secret_database_lookup.get())
             conversation_id = await self._create_conversation("Real LLM tool conversation")
 
             # Test tool calling

@@ -28,7 +28,7 @@ def test_mainagent_relationship_sync_uses_explicit_parent_agent_metadata():
     for name, cls in implementations.items():
         if not issubclass(cls, SubAgent):
             continue
-        if "MainAgent" not in getattr(cls, "_parent_agent_names", []):
+        if "MainAgent" not in cls._sub_agent_definition.parents:
             continue
         agent_data = _build_agent_data(name, cls._agent_config.model_dump())
         child_names.append(agent_data["name"])
@@ -175,7 +175,7 @@ def test_subagent_decorator_persists_model_opt_in_and_default_exclusions(monkeyp
         exclude_prompt_block_ids=("citations", "current_conversation"),
     )
     class RecommendationContractAgent(SubAgent):
-        pass
+        """Fixture RecommendationContractAgent."""
 
     assert RecommendationContractAgent._agent_config.tenant_configurable_llm is True
     assert RecommendationContractAgent._agent_config.exclude_prompt_block_ids == (

@@ -1002,6 +1002,16 @@ def _reflection_rejection_metadata(reflection_history: list[dict[str, Any]]) -> 
     return metadata
 
 
+@dataclasses.dataclass(frozen=True, slots=True)
+class AgentDefinition:
+    """Code-owned access policy that ``@agent`` declares for an agent class.
+
+    ``admin_only`` agents are listed and run only for a verified control-plane admin.
+    """
+
+    admin_only: bool
+
+
 class Agent(PromptMixin, Executable):
     """
     Agent with tool management, sub-agent delegation, and LLM conversation.
@@ -1013,6 +1023,7 @@ class Agent(PromptMixin, Executable):
     """
 
     _agent_config: ClassVar[AgentConfig | None] = None
+    _agent_definition: ClassVar[AgentDefinition] = AgentDefinition(admin_only=False)
 
     def _turn_status_event(
         self, context: ExecutionContext, content: dict[str, Any], *, seq: int | None = None
@@ -1201,7 +1212,7 @@ class Agent(PromptMixin, Executable):
         """
         from framework.agents.access import can_access_admin_agents
 
-        if getattr(type(self), "_admin_only", False) and not can_access_admin_agents(get_auth_principal()):
+        if type(self)._agent_definition.admin_only and not can_access_admin_agents(get_auth_principal()):
             raise PermissionError("Tenant admin permission required for this agent.")
         previous_agent_id = get_agent_id()
         previous_agent_name = get_agent_name()

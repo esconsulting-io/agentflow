@@ -193,7 +193,7 @@ async def _run(
     async with asyncio.timeout(30):
         events = [
             event
-            async for event in tool_function.tool_instance.run(
+            async for event in tool_function.get().run(
                 input=arguments,
                 conversation_id=conversation_id,
                 runtime=build_tool_runtime_context(

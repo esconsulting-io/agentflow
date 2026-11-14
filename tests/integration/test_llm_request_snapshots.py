@@ -515,7 +515,7 @@ class TestRequestSnapshotRedaction:
 
     @pytest.mark.asyncio
     async def test_calculator_tool_description_survives_snapshot_redaction(self):
-        tool_schema = calculator._tool.get_tool_definition()
+        tool_schema = calculator.get().get_tool_definition()
         expected_tools_hash = _sha256(_redacted_canonical_bytes([tool_schema]))
 
         ctx = SimpleNamespace(call_id="call_calculator_schema")

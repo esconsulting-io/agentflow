@@ -628,7 +628,7 @@ def create_unique_tool_copy(tool_function):
     import uuid
 
     # Get the original tool instance
-    original_tool = tool_function._tool
+    original_tool = tool_function.get()
 
     # Create a deep copy with unique ID
     tool_copy = copy.deepcopy(original_tool)

@@ -375,7 +375,7 @@ def _has_declared_progress(tool_obj: Any, *, is_sub_agent: bool) -> bool:
     if tool_obj is None:
         return False
     if is_sub_agent:
-        return bool(getattr(type(tool_obj), "_sub_agent_progress_phrases", ()))
+        return bool(type(tool_obj)._sub_agent_definition.progress_phrases)
     progress_updates = getattr(tool_obj, "progress_updates", None)
     if progress_updates is None:
         # Lightweight test doubles or custom executable shims may stream their

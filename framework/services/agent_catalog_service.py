@@ -344,8 +344,8 @@ async def list_agent_catalog(registry: "DatabaseBackedRegistry") -> list[tuple[A
             entry = agent_catalog_entry(config)
             if (
                 config.is_system_agent
-                and entry.role == ExecutionType.SUB_AGENT
-                and not getattr(entry.implementation, "_parent_agent_names", [])
+                and issubclass(entry.implementation, SubAgent)
+                and not entry.implementation._sub_agent_definition.parents
             ):
                 continue
             cfg = entry.config

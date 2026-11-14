@@ -36,21 +36,15 @@ after an agent has presented that artifact with an artifact marker.
 | Surface | Cadence knob | Default | Mechanism |
 |---|---|---|---|
 | `@artifact(progress_updates=(...))` | `progress_update_interval_bytes=` | `1600` | Byte-interval — advances as XML body bytes stream in (`framework/streaming/artifact_middleware.py`). |
-| `@tool(progress_updates=(...))` | `progress_update_interval_seconds=` | `4.0` | Time-interval — background task wrapping `Tool._tool_work_event_stream` (which drives `_execute_with_retry` then `_emit_result_events`) so the rotation spans both coroutine and async-generator tools. |
-| `@sub_agent(progress_updates=(...))` | `progress_update_interval_seconds=` | `4.0` | Time-interval — background task wrapping `SubAgent._do`'s `super()._do(...)` iteration. |
+| `@tool(progress_updates=(...))` | `PROGRESS_UPDATE_INTERVAL_SECONDS` (`framework/tools/progress.py`) | `4.0` | Time-interval — background task wrapping `Tool._tool_work_event_stream` (which drives `_execute_with_retry` then `_emit_result_events`) so the rotation spans both coroutine and async-generator tools. |
+| `@sub_agent(progress_updates=(...))` | `PROGRESS_UPDATE_INTERVAL_SECONDS` (`framework/tools/progress.py`) | `4.0` | Time-interval — background task wrapping `SubAgent._do`'s `super()._do(...)` iteration. |
 
 All three share the same `progress_updates: tuple[ProgressPhrase, ...]` field shape.
 
-## Sequential vs randomized
+## Phrase order
 
-```python
-randomize_progress = False  # default — index 0 → N, clamps at last entry
-randomize_progress = True  # random.choice each tick, never repeats the previous entry
-```
-
-Artifacts default to sequential because phase index roughly mirrors generation progress.
-Tools and sub-agents default to sequential too; sub-agents whose work spans multiple
-loose phases can opt into randomized for flavor variety.
+Every surface walks the declared phrases in order (index 0 → N) and stays on the last entry,
+so the phase index roughly mirrors progress through the work.
 
 ## When to use it
 
@@ -148,10 +142,10 @@ class ResearchAgent(SubAgent):
 ## Migration note
 
 Bespoke `random.choice(STATUS_LINES)` patterns scattered across **sub-agent** files
-should migrate to `randomize_progress=True` on the decorator. The unified pattern:
+should migrate to `progress_updates=(...)` on the decorator. The unified pattern:
 
 - One declaration site (decorator), one tuple.
-- One source of truth for the cadence (`progress_update_interval_seconds`).
+- One source of truth for the cadence (`PROGRESS_UPDATE_INTERVAL_SECONDS`).
 - One emission path (the framework's `DeclarativeProgressEmitter`).
 
 For tools that already yield their own `ToolProgress` deltas at meaningful boundaries,
@@ -164,8 +158,6 @@ prefer those yields over decorator rotation — see "When NOT to use it" above.
 - **Duplicating the artifact's `status_label` writes in the chat status** — the
   artifact panel already shows the panel-header copy; the inline chat status is a
   *separate* surface for variety. Do not mirror them.
-- **`progress_updates=()` with `progress_update_interval_seconds=0`** — both no-op
-  and the latter raises. Pick one: either declare phrases or don't.
 - **Inline `ProgressPhrase(...)` strings that read like commit messages** — declared
   copy should sound like a present-tense action the system is currently doing, not a
   past-tense changelog entry.

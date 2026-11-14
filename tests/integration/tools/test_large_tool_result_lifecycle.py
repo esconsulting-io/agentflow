@@ -144,6 +144,7 @@ async def _source_tool(kind, payload, monkeypatch):
 
     @server.tool(name="document")
     def document() -> dict[str, str]:
+        """Fixture document."""
         return payload
 
     app = server.streamable_http_app()

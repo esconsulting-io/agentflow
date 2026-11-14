@@ -97,7 +97,7 @@ def set_client_dependencies(target: Any, client_names: str | Iterable[str]) -> t
     dependencies = _normalize_client_names((*get_client_dependencies(target), *incoming))
     setattr(target, CLIENT_DEPENDENCIES_ATTR, dependencies)
 
-    tool_instance = getattr(target, "tool_instance", None) or getattr(target, "_tool", None)
+    tool_instance = getattr(target, "tool_instance", None)
     if tool_instance is not None and tool_instance is not target:
         setattr(tool_instance, CLIENT_DEPENDENCIES_ATTR, dependencies)
         if hasattr(tool_instance, "client_dependencies"):

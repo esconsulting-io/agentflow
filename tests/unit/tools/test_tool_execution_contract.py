@@ -12,7 +12,7 @@ from pydantic import Field, create_model as create_pydantic_model
 import pytest
 
 from framework.context.tool_context import clear_context, ensure_request_cache
-from framework.decorators.tool import extract_param_descriptions
+from framework.decorators.tool import parse_tool_docstring
 from framework.exceptions import MalformedSchemaError, ToolExecutionError, ToolValidationError
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.executable import Event, EventType, ExecutionContext
@@ -194,7 +194,7 @@ def test_signature_schema_prefers_docstring_then_annotated_descriptions():
     model = create_model_from_signature(
         schema_source,
         "schema_source",
-        param_descriptions=extract_param_descriptions(schema_source.__doc__ or "", tool_name="schema_source"),
+        param_descriptions=parse_tool_docstring(schema_source.__doc__ or "")[1],
     )
     assert model is not None
 
@@ -207,8 +207,8 @@ def test_signature_schema_prefers_docstring_then_annotated_descriptions():
 
 def test_tool_docstring_args_without_summary_fail_instead_of_dropping_descriptions():
     """Fails when an Args-first docstring again yields a schema with no parameter descriptions (load_wiki did)."""
-    with pytest.raises(MalformedSchemaError, match="'args_first'"):
-        extract_param_descriptions("Args:\n    query: Search term.", tool_name="args_first")
+    with pytest.raises(ValueError, match="Args section that parses to no parameters"):
+        parse_tool_docstring("Args:\n    query: Search term.")
 
 
 def test_signature_schema_uses_effective_nested_annotated_description():
@@ -342,20 +342,6 @@ def test_tool_registration_rejects_empty_schema_for_public_parameters():
             func=needs_query,
             args_schema={"type": "object", "properties": {}, "required": []},
         )
-
-
-def test_refresh_function_contract_rejects_public_parameters_without_schema(monkeypatch):
-    def no_params() -> str:
-        return "ok"
-
-    def needs_query(query: str) -> str:
-        return query
-
-    tool = Tool(name=f"refresh_empty_schema_{uuid.uuid4().hex}", description="empty refresh schema", func=no_params)
-    monkeypatch.setattr(tool, "_generate_schema", lambda: None)
-
-    with pytest.raises(MalformedSchemaError, match="declares public parameters"):
-        tool.refresh_function_contract(func=needs_query, description="needs query", param_descriptions={})
 
 
 @pytest.mark.asyncio

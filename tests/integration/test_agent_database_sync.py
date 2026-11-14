@@ -4,6 +4,7 @@ Verifies the system agents declared in `agents/` are mirrored into the
 database with their stable decorator-supplied IDs.
 """
 
+import dataclasses
 import os
 from uuid import uuid4
 
@@ -255,7 +256,7 @@ async def test_relationship_exclusion_converges_without_removing_other_parents(i
         pass
 
     class Research(SubAgent):
-        _parent_agent_names = ["MainAgent"]
+        _sub_agent_definition = dataclasses.replace(SubAgent._sub_agent_definition, parents=("MainAgent",))
 
     names = (
         "MainAgent",

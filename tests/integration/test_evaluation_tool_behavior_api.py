@@ -27,9 +27,8 @@ async def test_invalid_mock_cannot_be_saved(requires_database):
     async def read_tickets() -> TicketCount:
         raise AssertionError("Saving a question set must never run a real tool")
 
-    tool = tool_registry.register_tool(
-        Tool(name=f"read_tickets_{uuid4().hex}", description="Tickets", func=read_tickets)
-    )
+    tool = Tool(name=f"read_tickets_{uuid4().hex}", description="Tickets", func=read_tickets)
+    tool_registry.register_tool(tool)
     principal = authenticated_principal_fixture(user_id=f"template-{uuid4().hex}", tenant_name=os.environ["TENANT"])
     async with get_async_session() as session:
         session.add(ToolModel(id=UUID(str(tool.id)), name=tool.name, source="system"))

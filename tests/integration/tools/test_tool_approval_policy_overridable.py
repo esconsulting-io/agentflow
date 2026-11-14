@@ -99,7 +99,7 @@ def _approval_requests(events: list[Any]) -> list[Any]:
 @pytest.mark.parametrize("policy_form", ["string", "never_list"])
 @pytest.mark.parametrize(
     "declared",
-    [_MANDATORY, _process_approval_config({"enabled": True, "policy_overridable": False}, "dict_form")],
+    [_MANDATORY, _process_approval_config({"enabled": True, "policy_overridable": False})],
     ids=["model", "decorator_dict"],
 )
 async def test_never_policy_cannot_skip_mandatory_approval(policy_form: str, declared: ApprovalConfig) -> None:

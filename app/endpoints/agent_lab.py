@@ -649,7 +649,7 @@ def _internal_system_sub_agent_names() -> set[str]:
             is_sub_agent = issubclass(implementation, SubAgentBase)
         except TypeError:
             continue
-        if is_sub_agent and not getattr(implementation, "_parent_agent_names", []):
+        if is_sub_agent and not implementation._sub_agent_definition.parents:
             internal_names.add(agent_name)
     return internal_names
 

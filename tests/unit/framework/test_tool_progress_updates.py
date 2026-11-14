@@ -13,6 +13,11 @@ from framework.tools.runtime_context import build_tool_runtime_context
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
 
+@pytest.fixture(autouse=True)
+def _fast_progress_interval(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("framework.tools.progress.PROGRESS_UPDATE_INTERVAL_SECONDS", 0.05)
+
+
 async def test_tool_decorator_normalizes_progress_phrases() -> None:
     """Decorator accepts ProgressPhrase and (phase, status) tuple entries."""
     from framework import tool
@@ -26,14 +31,13 @@ async def test_tool_decorator_normalizes_progress_phrases() -> None:
         ),
     )
     async def _tool() -> str:
+        """Fixture tool."""
         return "ok"
 
     tool_instance = _tool.get()
     assert len(tool_instance.progress_updates) == 2
     assert tool_instance.progress_updates[0].phase == "a"
     assert tool_instance.progress_updates[1].status == "beta"
-    assert tool_instance.progress_update_interval_seconds == 4.0
-    assert tool_instance.randomize_progress is False
 
 
 async def test_tool_decorator_rejects_invalid_progress_phrase() -> None:
@@ -47,50 +51,12 @@ async def test_tool_decorator_rejects_invalid_progress_phrase() -> None:
             progress_updates=(("", "empty-phase"),),
         )
         async def _bad() -> str:
+            """Fixture bad."""
             return "x"
 
 
-async def test_tool_redecoration_preserves_legacy_retry_resilience(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Existing-tool retry sync failures remain non-fatal during hot-reload re-decoration."""
-    from framework import tool
-
-    async def _body() -> str:
-        return "ok"
-
-    decorated = tool(name="_test_tool_redecorate_retry_resilience")(_body)
-    tool_instance = decorated.get()
-
-    def _raise_retry_config() -> None:
-        raise ValueError("legacy retry manager rejected config")
-
-    monkeypatch.setattr(tool_instance, "_setup_retry_config", _raise_retry_config)
-
-    redecorated = tool(
-        name="_test_tool_redecorate_retry_resilience",
-        retry_config={"max_retries": 1},
-    )(_body)
-
-    assert redecorated.get() is tool_instance
-
-
-async def test_tool_redecoration_still_rejects_invalid_progress_phrase() -> None:
-    """Progress phrase validation errors must not be swallowed by re-decoration resilience."""
-    from framework import tool
-
-    async def _body() -> str:
-        return "ok"
-
-    tool(name="_test_tool_redecorate_invalid_progress")(_body)
-
-    with pytest.raises(ValueError, match="non-empty phase and status"):
-        tool(
-            name="_test_tool_redecorate_invalid_progress",
-            progress_updates=(("", "bad"),),
-        )(_body)
-
-
 async def test_declarative_progress_emitter_sequential_walk() -> None:
-    """Sequential mode walks index 0 → N then clamps at the last entry."""
+    """The emitter walks index 0 → N then clamps at the last entry."""
     from framework.artifacts import ProgressPhrase
     from framework.tools.progress import DeclarativeProgressEmitter
 
@@ -99,9 +65,7 @@ async def test_declarative_progress_emitter_sequential_walk() -> None:
             ProgressPhrase(phase="a", status="one"),
             ProgressPhrase(phase="b", status="two"),
             ProgressPhrase(phase="c", status="three"),
-        ],
-        interval_seconds=0.01,
-        randomize=False,
+        ]
     )
     emitter.start()
     try:
@@ -121,40 +85,12 @@ async def test_declarative_progress_emitter_sequential_walk() -> None:
     assert out[4] == ("c", "three")
 
 
-async def test_declarative_progress_emitter_randomized_no_immediate_repeats() -> None:
-    """Randomized mode never picks the same index twice in a row."""
-    from framework.artifacts import ProgressPhrase
-    from framework.tools.progress import DeclarativeProgressEmitter
-
-    emitter = DeclarativeProgressEmitter(
-        [ProgressPhrase(phase=f"p{i}", status=f"s{i}") for i in range(4)],
-        interval_seconds=0.01,
-        randomize=True,
-    )
-    emitter.start()
-    try:
-        phases: list[str] = []
-        for _ in range(8):
-            payload = await asyncio.wait_for(emitter.queue.get(), timeout=1.0)
-            phases.append(payload.phase)
-    finally:
-        await emitter.stop()
-
-    # Consecutive entries must differ.
-    for prev, curr in zip(phases, phases[1:], strict=False):
-        assert prev != curr, f"randomize mode repeated {prev!r} immediately"
-
-
 async def test_declarative_progress_emitter_single_phrase_is_stable() -> None:
     """A single declared phrase keeps emitting itself forever."""
     from framework.artifacts import ProgressPhrase
     from framework.tools.progress import DeclarativeProgressEmitter
 
-    emitter = DeclarativeProgressEmitter(
-        [ProgressPhrase(phase="only", status="only one")],
-        interval_seconds=0.01,
-        randomize=True,
-    )
+    emitter = DeclarativeProgressEmitter([ProgressPhrase(phase="only", status="only one")])
     emitter.start()
     try:
         out: list[str] = []
@@ -190,8 +126,6 @@ async def test_tool_do_emits_declared_progress_events() -> None:
             ProgressPhrase(phase="a", status="alpha"),
             ProgressPhrase(phase="b", status="beta"),
         ),
-        progress_update_interval_seconds=0.05,
-        randomize_progress=False,
     )
 
     collected: list[Any] = []
@@ -289,8 +223,6 @@ async def test_async_generator_tool_emits_full_progress_rotation() -> None:
             ProgressPhrase(phase="b", status="beta"),
             ProgressPhrase(phase="c", status="gamma"),
         ),
-        progress_update_interval_seconds=0.05,
-        randomize_progress=False,
     )
 
     collected: list[Any] = []
@@ -341,7 +273,6 @@ async def test_external_cancellation_cleans_up_execute_task() -> None:
         func=_blocked_body,
         secure_execution=False,
         progress_updates=(ProgressPhrase(phase="wait", status="Waiting..."),),
-        progress_update_interval_seconds=0.05,
     )
 
     async def _runner() -> None:
@@ -406,8 +337,6 @@ async def test_concurrent_tool_calls_have_isolated_progress_streams() -> None:
             ProgressPhrase(phase="b", status="beta"),
             ProgressPhrase(phase="c", status="gamma"),
         ),
-        progress_update_interval_seconds=0.05,
-        randomize_progress=False,
     )
 
     context_a = ExecutionContext(
@@ -517,8 +446,6 @@ async def test_emitter_task_cancelled_when_tool_body_raises() -> None:
             ProgressPhrase(phase="b", status="beta"),
             ProgressPhrase(phase="c", status="gamma"),
         ),
-        progress_update_interval_seconds=0.05,
-        randomize_progress=False,
     )
 
     context = ExecutionContext(

@@ -474,8 +474,6 @@ class Tool(Executable):
         automated_runs: bool = True,
         # Declarative inline progress copy — auto-rotated on a background timer.
         progress_updates: "tuple[Any, ...] | list[Any]" = (),
-        progress_update_interval_seconds: float = 4.0,
-        randomize_progress: bool = False,
         # Pure pre-I/O argument check; eval-environment mocks run it before lookup.
         argument_validator: Callable[[dict[str, Any]], object] | None = None,
         strict_runtime_contract: bool = False,
@@ -599,13 +597,6 @@ class Tool(Executable):
         # Declarative progress copy — normalized to ``ProgressPhrase`` once at
         # construction. The decorator may pass tuples/dicts for convenience.
         self.progress_updates = normalize_progress_phrases(progress_updates, owner_label=f"Tool {name!r}")
-        if progress_update_interval_seconds <= 0:
-            raise ValueError(
-                f"Tool {name!r} progress_update_interval_seconds must be greater than zero; "
-                f"got {progress_update_interval_seconds!r}"
-            )
-        self.progress_update_interval_seconds = float(progress_update_interval_seconds)
-        self.randomize_progress = bool(randomize_progress)
         self.argument_validator = argument_validator
         self.strict_runtime_contract = strict_runtime_contract
 
@@ -783,29 +774,6 @@ class Tool(Executable):
         for param_name in self._param_names:
             if param_name in RESERVED_TOOL_EXECUTION_PARAM_NAMES:
                 raise _reserved_param_error(self.name, param_name)
-
-    def refresh_function_contract(
-        self,
-        *,
-        func: Callable,
-        description: str,
-        param_descriptions: dict[str, str],
-    ) -> None:
-        """Refresh hot-reloaded function metadata and public schema."""
-        self.func = func
-        self.description = description
-        self.param_descriptions = dict(param_descriptions)
-        self._is_async = inspect.iscoroutinefunction(self.func)
-        self._analyze_function_signature()
-        self.args_schema = self._generate_schema()
-        self._args_schema_from_signature = True
-        if self._has_public_params and self.args_schema is None:
-            raise MalformedSchemaError(
-                f"Tool '{self.name}' declares public parameters but no parameter schema could be generated",
-                details={"tool_name": self.name, "parameters": self._param_names},
-            )
-        self.inferred_content_type = self._infer_content_type()
-        self._invalidate_openai_schema_cache()
 
     def _generate_schema(self) -> type | None:
         """Generate parameter schema from function signature."""
@@ -2204,11 +2172,7 @@ class Tool(Executable):
         """
         emitter: DeclarativeProgressEmitter | None = None
         if self.progress_updates:
-            emitter = DeclarativeProgressEmitter(
-                self.progress_updates,
-                interval_seconds=self.progress_update_interval_seconds,
-                randomize=self.randomize_progress,
-            )
+            emitter = DeclarativeProgressEmitter(self.progress_updates)
             emitter.start()
 
         execution_started_at = time.monotonic()

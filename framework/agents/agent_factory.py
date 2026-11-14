@@ -414,7 +414,9 @@ class AgentFactory:
         default_config: ApprovalConfig | None = None
         if agent_data.is_system_agent:
             cls.ensure_implementations_registered()
-            default_config = getattr(cls._implementations.get(agent_data.name), "_approval_config", None)
+            implementation = cls._implementations.get(agent_data.name)
+            if implementation is not None and issubclass(implementation, SubAgent):
+                default_config = implementation._sub_agent_definition.approval_config
 
         if "require_approval" not in metadata:
             return default_config
@@ -697,7 +699,8 @@ class AgentFactory:
     def is_admin_only(cls, agent_name: str) -> bool:
         """Read access restrictions from code, never mutable tenant metadata."""
         cls.ensure_implementations_registered()
-        return getattr(cls._implementations.get(agent_name), "_admin_only", False) is True
+        implementation = cls._implementations.get(agent_name)
+        return implementation is not None and implementation._agent_definition.admin_only
 
     @classmethod
     def clear_registrations(cls) -> None:

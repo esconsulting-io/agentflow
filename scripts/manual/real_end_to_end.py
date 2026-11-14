@@ -309,7 +309,7 @@ class RealEndToEndTester:
             print("\n🔧 Testing real tool execution...")
 
             # Create real tool
-            @tool
+            @tool()
             def real_calculator(a: float, b: float, operation: str = "add") -> str:
                 """Real calculator for end-to-end testing."""
                 if operation == "add":
@@ -327,7 +327,7 @@ class RealEndToEndTester:
                 description="Agent for real tool testing",
                 llm_config={"max_tokens": 150, "temperature": 0.1},
             )
-            agent.register_tool(real_calculator._tool)
+            agent.register_tool(real_calculator.get())
 
             # Validate real services
             self.ensure_no_mocks_present()

@@ -189,6 +189,7 @@ def test_research_sub_agent_defaults_to_evictable():
 def test_non_evictable_tool_is_never_evicted_regardless_of_size():
     @tool(name="hydration_retention_non_evictable_probe")
     async def hydration_retention_non_evictable_probe() -> str:
+        """Fixture hydration retention non evictable probe."""
         return "ok"
 
     history = [

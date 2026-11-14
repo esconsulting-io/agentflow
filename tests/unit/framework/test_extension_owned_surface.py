@@ -161,7 +161,7 @@ def test_generic_distribution_excludes_extension_owned_runtime_surface() -> None
     implementations = AgentFactory.list_implementations()
     assert _EXTENSION_AGENT_NAMES.isdisjoint(implementations)
     assert _EXTENSION_AGENT_NAMES.isdisjoint(SYSTEM_AGENT_TOOL_DEFAULTS)
-    assert _EXTENSION_AGENT_NAMES.isdisjoint(DefaultSubAgent._parent_agent_names)
+    assert _EXTENSION_AGENT_NAMES.isdisjoint(DefaultSubAgent._sub_agent_definition.parents)
 
     registered_tools = {tool.name for tool in tool_registry.list_all_tools()}
     assert registered_tools.isdisjoint(_EXTENSION_TOOL_NAMES)

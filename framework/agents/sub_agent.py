@@ -17,22 +17,25 @@ import asyncio
 from collections.abc import AsyncGenerator, AsyncIterator
 import contextlib
 import copy
+import dataclasses
 from datetime import datetime
 from enum import Enum
 from functools import cached_property, lru_cache
 import json
-from typing import Any, Literal, Optional, cast
+from typing import Any, ClassVar, Literal, Optional, cast
 import uuid
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, create_model
 
 from framework.agents._models import CompletionMode, validate_sub_agent_completion_mode
 from framework.agents.agent import Agent
+from framework.artifacts.defaults import ProgressPhrase
 from framework.context.tool_context import get_personalization, set_personalization
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.guardrails.execution import GuardrailExecutionPlan
 from framework.llm.model_registry import ReasoningConfig, normalize_supported_model_id
 from framework.logging.enhanced_logger import get_logger
+from framework.models.approval_models import ApprovalConfig
 from framework.models.enums import ExecutionType
 from framework.models.executable import Event, ExecutionContext, progress_delta_event
 from framework.personalization import (
@@ -153,15 +156,15 @@ def _sub_agent_control_fields() -> dict[str, tuple[Any, Any]]:
     }
 
 
-def _control_field_names(implementation: type) -> frozenset[str]:
-    custom_input_model = getattr(implementation, "_sub_agent_input_model", None)
+def _control_field_names(implementation: type["SubAgent"]) -> frozenset[str]:
+    custom_input_model = implementation._sub_agent_definition.input_model
     if custom_input_model is None:
         return _SUB_AGENT_CONTROL_FIELD_NAMES
     return frozenset(name for name in _SUB_AGENT_CONTROL_FIELD_NAMES if name not in custom_input_model.model_fields)
 
 
-def _args_schema(implementation: type, name: str) -> type[BaseModel]:
-    custom_input_model = getattr(implementation, "_sub_agent_input_model", None)
+def _args_schema(implementation: type["SubAgent"], name: str) -> type[BaseModel]:
+    custom_input_model = implementation._sub_agent_definition.input_model
     model_factory = cast(Any, create_model)
     if custom_input_model is not None:
         if "completion_mode" in custom_input_model.model_fields:
@@ -203,7 +206,7 @@ def _args_schema(implementation: type, name: str) -> type[BaseModel]:
     )
 
 
-def _input_schema_openai(implementation: type, name: str) -> dict[str, Any]:
+def _input_schema_openai(implementation: type["SubAgent"], name: str) -> dict[str, Any]:
     schema = get_parameter_schema_clean(_args_schema(implementation, name))
     hidden_fields = _LLM_HIDDEN_CONTROL_FIELD_NAMES & _control_field_names(implementation)
     properties = schema.get("properties")
@@ -230,20 +233,46 @@ def _tool_definition(name: str, description: str | None, parameters: dict[str, A
 
 
 @lru_cache(maxsize=512)
-def _catalog_input_schema_openai(implementation: type) -> dict[str, Any]:
+def _catalog_input_schema_openai(implementation: type["SubAgent"]) -> dict[str, Any]:
     # Agent names only label the generated model; cleaned parameters belong to its implementation.
     return _input_schema_openai(implementation, implementation.__name__)
 
 
-def sub_agent_tool_definition(implementation: type, *, name: str, description: str | None) -> dict[str, Any]:
+def sub_agent_tool_definition(
+    implementation: type["SubAgent"], *, name: str, description: str | None
+) -> dict[str, Any]:
     """``SubAgent.get_tool_definition()`` from metadata alone, without an instance."""
     return copy.deepcopy(_tool_definition(name, description, _catalog_input_schema_openai(implementation)))
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class SubAgentDefinition:
+    """Delegation contract that ``@sub_agent`` declares for a sub-agent class.
+
+    ``parents`` are the agents bootstrap links this sub-agent under; ``input_model`` replaces the default
+    ``message`` handoff schema; ``approval_config`` is the delegation approval default a tenant setting can override;
+    ``evictable`` lets the hydration sweep stub stale results; ``progress_phrases`` rotate as inline status while
+    the sub-agent runs.
+    """
+
+    parents: tuple[str, ...]
+    input_model: type[BaseModel] | None
+    approval_config: ApprovalConfig | None
+    evictable: bool
+    progress_phrases: tuple[ProgressPhrase, ...]
 
 
 class SubAgent(Agent):
     """Sub-agent callable as a tool by parent agents."""
 
     _default_icon = "group"
+    _sub_agent_definition: ClassVar[SubAgentDefinition] = SubAgentDefinition(
+        parents=(),
+        input_model=None,
+        approval_config=None,
+        evictable=True,
+        progress_phrases=(),
+    )
 
     # Display-surface parity with ``Tool`` so readers of the unified tool
     # registry can use direct attribute access on any entry. These are the
@@ -273,13 +302,8 @@ class SubAgent(Agent):
         # Mirror that on SubAgent so tool-registry consumers never coerce None → [] at a call site.
         self.tags: list[str] = []
         # Part of the tool-protocol surface: ToolManager reads approval_config
-        # via getattr (on Tool this is a constructor arg; on SubAgent the
-        # @sub_agent decorator stores it as a class attribute).
-        self.approval_config = getattr(type(self), "_approval_config", None)
-        # Sub-agent outputs are large synthesis answers; default to evictable
-        # so the hydration sweep stubs them after the next user turn. The
-        # @sub_agent decorator stores the per-class flag as ``_sub_agent_evictable``.
-        self.evictable = bool(getattr(type(self), "_sub_agent_evictable", True))
+        # (on Tool this is a constructor arg; on SubAgent it comes from the class definition).
+        self.approval_config = type(self)._sub_agent_definition.approval_config
 
     @property
     def id(self) -> str:
@@ -461,7 +485,7 @@ class SubAgent(Agent):
         ):
             reasoning = ReasoningConfig.model_validate(reasoning)
         validate_sub_agent_completion_mode(completion_mode, blocking=blocking if blocking is not None else True)
-        if payload_kwargs and getattr(type(self), "_sub_agent_input_model", None) is None:
+        if payload_kwargs and type(self)._sub_agent_definition.input_model is None:
             unexpected_fields = ", ".join(sorted(payload_kwargs))
             raise ValueError(
                 f"{self.name} accepts only `message` and sub-agent control fields; "
@@ -579,17 +603,13 @@ class SubAgent(Agent):
         ``ToolProgress`` payload from the declared rotation.
         """
         message = input
-        phrases = getattr(type(self), "_sub_agent_progress_phrases", ())
+        phrases = type(self)._sub_agent_definition.progress_phrases
         if not phrases:
             async for event in super()._do(message, context, **kwargs):
                 yield event
             return
 
-        emitter = DeclarativeProgressEmitter(
-            phrases,
-            interval_seconds=getattr(type(self), "_sub_agent_progress_interval", 4.0),
-            randomize=getattr(type(self), "_sub_agent_progress_randomize", False),
-        )
+        emitter = DeclarativeProgressEmitter(phrases)
         emitter.start()
 
         # ``async def ... yield ...`` returns an ``AsyncGenerator``; the

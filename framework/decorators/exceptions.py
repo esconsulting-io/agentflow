@@ -1,17 +1,12 @@
-"""
-Shared exceptions for the decorators module.
+"""The error ``@tool``, ``@agent`` and ``@sub_agent`` raise for a definition they cannot build."""
 
-This module contains exception classes used across agent and sub-agent decorators
-to avoid duplication and provide consistent error handling.
-"""
+from typing import Literal
 
-
-class InvalidAgentDefinitionError(Exception):
-    """Exception raised for invalid agent definitions."""
-
-    def __init__(self, agent_name: str, message: str):
-        super().__init__(f"Invalid agent definition for '{agent_name}': {message}")
-        self.agent_name = agent_name
+DefinitionKind = Literal["tool", "agent", "sub-agent"]
 
 
-__all__ = ["InvalidAgentDefinitionError"]
+class InvalidDefinitionError(ValueError):
+    """A tool, agent or sub-agent whose decorator arguments or docstring do not form a valid definition."""
+
+    def __init__(self, kind: DefinitionKind, name: str, message: str):
+        super().__init__(f"Invalid {kind} '{name}': {message}")

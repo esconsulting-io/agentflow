@@ -103,7 +103,7 @@ removes only managed grants, preserving explicit selections and restoring earlie
 such as reflection are not catalog tools or `agent_tools` assignments; their agent config flag is the sole gate. API
 `tool_count` fields count active direct assignments only, excluding flag-only capabilities and related sub-agents.
 
-Key parameters: `name`, `label`, `description`, `parents` (parent agent names), `llm_config`, `icon`, `icon_type`, `enable_reflection`, `require_approval`, `additional_context_for_prompt`, `evictable` (defaults to `True`; see *Sub-Agent Output Eviction* below), plus `voice`, `style`, and `verbosity` defaults pulled from `framework/personalization.py`. Prompt text is blocks-only: use targeted Prompt Builder blocks instead of the retired `system_prompt` / `custom_instructions` fields. Parent agents can override a sub-agent invocation's `voice` / `style` / `verbosity` per call through the sub-agent tool schema. Planning is instruction-driven and exposed through normally registered tools. Retrieval is not an agent capability flag: request-scoped KB context comes from the `knowledge_bases` request field, and direct/model-callable retrieval is exposed through normally registered or assigned tools.
+Key parameters: `name`, `label`, `description`, `parents` (parent agent names), `llm_config`, `icon`, `icon_type`, `enable_reflection`, `require_approval`, `evictable` (defaults to `True`; see *Sub-Agent Output Eviction* below), plus `voice`, `style`, and `verbosity` defaults pulled from `framework/personalization.py`. Prompt text is blocks-only: use targeted Prompt Builder blocks instead of the retired `system_prompt` / `custom_instructions` fields. Parent agents can override a sub-agent invocation's `voice` / `style` / `verbosity` per call through the sub-agent tool schema. Planning is instruction-driven and exposed through normally registered tools. Retrieval is not an agent capability flag: request-scoped KB context comes from the `knowledge_bases` request field, and direct/model-callable retrieval is exposed through normally registered or assigned tools.
 
 ### Sub-Agent Output Eviction
 Sub-agent invocations satisfy the tool-protocol surface but bypass the `register_cached_tool` summarizer registry, so
@@ -154,7 +154,7 @@ from framework import ToolRuntimeContext, tool
 async def search_records(query: str, limit: int = 10, *, runtime: ToolRuntimeContext) -> dict: ...
 ```
 
-Supports bare usage (`@tool` with no args) for simple cases. Assign bundled consumers in `agents/tool_defaults.py`.
+Always called with parentheses (`@tool()` when no arguments are needed). Assign bundled consumers in `agents/tool_defaults.py`.
 Additional params: `icon_color`, `icon_variant`, `timeline_source`, `require_approval`, `retry_config`,
 `timeout` (per-tool execution timeout in seconds, overrides the framework default of 300s — `create_html_canvas`
 and `create_motion_html_canvas` set `timeout=600`), `auth`, `supports_async`, `inject_context_on_error`,
@@ -317,7 +317,7 @@ tenant `artifacts` table:
   `ArtifactProgress` deltas and how a registered artifact marker renders. They do not make a producing tool present
   the artifact; the agent response must contain `<artifact ref="art_xxx" />`.
   The same `progress_updates=(ProgressPhrase(...),)` field also exists on `@tool`
-  and `@sub_agent` (time-based cadence via `progress_update_interval_seconds`);
+  and `@sub_agent` (time-based cadence via `PROGRESS_UPDATE_INTERVAL_SECONDS`);
   see `.cursor/rules/08-status-progress.mdc`.
 
 Event actions can declare a Pydantic `summary_schema` via

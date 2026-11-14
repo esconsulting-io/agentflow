@@ -2,6 +2,7 @@
 
 import asyncio
 from contextlib import asynccontextmanager
+import dataclasses
 from hashlib import sha256
 import json
 from types import SimpleNamespace
@@ -87,7 +88,7 @@ class _Handoff(BaseModel):
 
 
 class _HandoffChild(SubAgent):
-    _sub_agent_input_model = _Handoff
+    _sub_agent_definition = dataclasses.replace(SubAgent._sub_agent_definition, input_model=_Handoff)
 
 
 @pytest.mark.asyncio

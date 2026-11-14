@@ -140,7 +140,7 @@ async def test_any_agent_can_generate_a_normal_image_artifact_and_attachment(pro
     monkeypatch.setattr("framework.attachments.ingestion.get_s3_service", lambda _tenant: storage)
     events = [
         event
-        async for event in image_tool.generate_image.tool_instance.run(
+        async for event in image_tool.generate_image.get().run(
             input={"prompt": "a mountain at sunrise", "title": "Sunrise"},
             runtime=build_tool_runtime_context(
                 call_id="image-tool-" + uuid.uuid4().hex,
