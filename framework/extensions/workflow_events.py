@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-import threading
 from typing import Literal, Protocol, runtime_checkable
 
 from framework.extensions.contracts import ExtensionContributionError
+from framework.utils.single_provider import SingleProviderRegistry
 
 GoalWorkflowPrimitiveType = Literal["delay", "wait_until", "wait_for_any"]
 
@@ -63,37 +63,23 @@ class WorkflowEventProvider(Protocol):
     async def cancel_external_wait(self, request: WorkflowEventWaitCancellation) -> None: ...
 
 
-class WorkflowEventProviderRegistry:
+class WorkflowEventProviderRegistry(SingleProviderRegistry[WorkflowEventProvider]):
     """Process-wide registry for the single configured workflow-event provider."""
 
-    def __init__(self) -> None:
-        self._provider: WorkflowEventProvider | None = None
-        self._lock = threading.RLock()
-
-    def register(self, provider: WorkflowEventProvider) -> None:
+    def _check(self, provider: object) -> None:
         if not isinstance(provider, WorkflowEventProvider):
             raise ExtensionContributionError("workflow event provider must implement WorkflowEventProvider")
-        with self._lock:
-            if self._provider is not None:
-                raise DuplicateWorkflowEventProviderError("a workflow event provider is already registered")
-            self._provider = provider
+
+    def _duplicate_error(self) -> Exception:
+        return DuplicateWorkflowEventProviderError("a workflow event provider is already registered")
 
     def require(self) -> WorkflowEventProvider:
-        with self._lock:
-            provider = self._provider
+        provider = self.get()
         if provider is None:
             raise WorkflowEventProviderUnavailableError(
                 "No workflow event provider is configured; external event waits are unavailable"
             )
         return provider
-
-    def snapshot(self) -> WorkflowEventProvider | None:
-        with self._lock:
-            return self._provider
-
-    def restore(self, provider: WorkflowEventProvider | None) -> None:
-        with self._lock:
-            self._provider = provider
 
 
 workflow_event_provider_registry = WorkflowEventProviderRegistry()

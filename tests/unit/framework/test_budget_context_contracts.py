@@ -184,7 +184,8 @@ async def test_budget_contributions_are_single_owner_and_primary_bound() -> None
         return await primary_provider(**kwargs)
 
     register_budget_primary_context_provider(primary_provider)
-    register_budget_primary_context_provider(primary_provider)
+    with pytest.raises(ExtensionContributionError, match="already registered"):
+        register_budget_primary_context_provider(primary_provider)
     with pytest.raises(ExtensionContributionError, match="already registered"):
         register_budget_primary_context_provider(competing_provider)
 
@@ -274,13 +275,14 @@ async def test_reporting_subject_labels_preserve_opaque_identity() -> None:
     assert [subject.display_name for subject in labeled] == ["Label 0", "Label 1"]
 
 
-def test_policy_template_defaults_are_idempotent_but_not_overwritable() -> None:
+def test_policy_template_defaults_are_registered_once() -> None:
     original = BudgetPolicyDocument(monthly_cap_usd="100")
-    register_budget_policy_template_default("independent-account", original)
     register_budget_policy_template_default("independent-account", original)
 
     assert get_budget_policy_template_default("independent-account") == original
-    with pytest.raises(ExtensionContributionError, match="different default"):
+    with pytest.raises(ExtensionContributionError, match="already has a default"):
+        register_budget_policy_template_default("independent-account", original)
+    with pytest.raises(ExtensionContributionError, match="already has a default"):
         register_budget_policy_template_default(
             "independent-account",
             BudgetPolicyDocument(monthly_cap_usd="200"),

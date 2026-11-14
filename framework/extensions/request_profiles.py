@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-import threading
 
 from framework.extensions.contracts import ExtensionContributionError, _is_exact_string
+from framework.utils.single_provider import SingleProviderRegistry
 
 
 @dataclass(frozen=True, slots=True)
@@ -29,31 +29,15 @@ class RequestUserProfile:
 RequestUserProfileProvider = Callable[[], Awaitable[RequestUserProfile | None]]
 
 
-class RequestUserProfileProviderRegistry:
+class RequestUserProfileProviderRegistry(SingleProviderRegistry[RequestUserProfileProvider]):
     """Process-wide owner of the optional request user-profile provider."""
 
-    def __init__(self) -> None:
-        self._provider: RequestUserProfileProvider | None = None
-        self._lock = threading.RLock()
-
-    def register(self, provider: RequestUserProfileProvider) -> None:
+    def _check(self, provider: object) -> None:
         if not callable(provider):
             raise ExtensionContributionError("request user-profile provider must be callable")
-        with self._lock:
-            if self._provider is not None:
-                raise ExtensionContributionError("request user-profile provider is already registered")
-            self._provider = provider
 
-    def get(self) -> RequestUserProfileProvider | None:
-        with self._lock:
-            return self._provider
-
-    def snapshot(self) -> RequestUserProfileProvider | None:
-        return self.get()
-
-    def restore(self, provider: RequestUserProfileProvider | None) -> None:
-        with self._lock:
-            self._provider = provider
+    def _duplicate_error(self) -> Exception:
+        return ExtensionContributionError("request user-profile provider is already registered")
 
 
 request_user_profile_provider_registry = RequestUserProfileProviderRegistry()

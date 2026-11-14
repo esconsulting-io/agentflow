@@ -172,10 +172,7 @@ def _register_single_owner(field_name: str, contribution_name: str, provider: ob
     if not callable(provider):
         raise ExtensionContributionError(f"{contribution_name} must be callable")
     with _lock:
-        existing = getattr(_state, field_name)
-        if existing is provider:
-            return
-        if existing is not None:
+        if getattr(_state, field_name) is not None:
             raise ExtensionContributionError(f"{contribution_name} is already registered")
         setattr(_state, field_name, provider)
 
@@ -191,8 +188,7 @@ def _register_for_provider(field_name: str, contribution_name: str, provider_id:
         raise ExtensionContributionError(f"{contribution_name} must be a synchronous callable")
     with _lock:
         registrations = getattr(_state, field_name)
-        existing = registrations.get(provider_id)
-        if existing is not None and existing is not contribution:
+        if provider_id in registrations:
             raise ExtensionContributionError(f"{contribution_name} for provider {provider_id!r} is already registered")
         registrations[provider_id] = contribution
 
@@ -236,9 +232,8 @@ def register_budget_policy_template_default(template_id: str, document: BudgetPo
     if not isinstance(document, BudgetPolicyDocument):
         raise ExtensionContributionError("budget policy template default must be BudgetPolicyDocument")
     with _lock:
-        existing = _state.policy_template_defaults.get(template_id)
-        if existing is not None and existing != document:
-            raise ExtensionContributionError(f"budget policy template {template_id!r} already has a different default")
+        if template_id in _state.policy_template_defaults:
+            raise ExtensionContributionError(f"budget policy template {template_id!r} already has a default")
         _state.policy_template_defaults[template_id] = document
 
 

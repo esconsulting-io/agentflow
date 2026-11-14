@@ -9,8 +9,9 @@ duplicates so extension load order cannot silently select a different owner.
 from __future__ import annotations
 
 from dataclasses import dataclass
-import threading
 from typing import Any, Protocol, runtime_checkable
+
+from framework.utils.single_provider import SingleProviderRegistry
 
 
 class SharedIntegrationProviderError(RuntimeError):
@@ -103,35 +104,21 @@ class SharedIntegrationProvider(Protocol):
     async def resolve_grants(self, request: SharedIntegrationGrantRequest) -> SharedIntegrationGrantResult: ...
 
 
-class SharedIntegrationProviderRegistry:
+class SharedIntegrationProviderRegistry(SingleProviderRegistry[SharedIntegrationProvider]):
     """Thread-safe single-provider registry used during extension composition."""
 
-    def __init__(self) -> None:
-        self._provider: SharedIntegrationProvider | None = None
-        self._lock = threading.RLock()
-
-    def register(self, provider: SharedIntegrationProvider) -> None:
+    def _check(self, provider: object) -> None:
         if not isinstance(provider, SharedIntegrationProvider):
             raise TypeError("shared integration provider must implement execute_action and resolve_grants")
-        with self._lock:
-            if self._provider is not None:
-                raise DuplicateSharedIntegrationProviderError("a shared integration provider is already registered")
-            self._provider = provider
+
+    def _duplicate_error(self) -> Exception:
+        return DuplicateSharedIntegrationProviderError("a shared integration provider is already registered")
 
     def require(self) -> SharedIntegrationProvider:
-        with self._lock:
-            provider = self._provider
+        provider = self.get()
         if provider is None:
             raise SharedIntegrationProviderUnavailableError("no shared integration provider is registered")
         return provider
-
-    def snapshot(self) -> SharedIntegrationProvider | None:
-        with self._lock:
-            return self._provider
-
-    def restore(self, provider: SharedIntegrationProvider | None) -> None:
-        with self._lock:
-            self._provider = provider
 
 
 def parse_shared_integration_grant_result(payload: Any) -> SharedIntegrationGrantResult:
