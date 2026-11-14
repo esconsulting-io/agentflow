@@ -315,10 +315,11 @@ def test_oauth_token_needs_refresh_already_expired_is_true() -> None:
 # --------------------------------------------------------------------------- #
 
 
-async def test_refresh_rotates_refresh_token_and_persists(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("resource", [ENDPOINT_URL, "https://api.example.com"])
+async def test_refresh_rotates_refresh_token_and_persists(monkeypatch: pytest.MonkeyPatch, resource: str) -> None:
     server = _server()
     store = _FakeStore()
-    credential = _credential(server_id=server.id)
+    credential = _credential(server_id=server.id, payload={**_oauth_payload(), "resource": resource})
     store.put(credential)
     store.install(monkeypatch)
 
@@ -327,7 +328,7 @@ async def test_refresh_rotates_refresh_token_and_persists(monkeypatch: pytest.Mo
         body = dict(httpx.QueryParams(request.content.decode()))
         assert body["grant_type"] == "refresh_token"
         assert body["refresh_token"] == "old-refresh"
-        assert body["resource"] == ENDPOINT_URL
+        assert body["resource"] == resource
         return _token_response(
             {
                 "access_token": "new-access",
@@ -346,6 +347,7 @@ async def test_refresh_rotates_refresh_token_and_persists(monkeypatch: pytest.Mo
     assert payload["tokens"]["access_token"] == "new-access"
     assert payload["tokens"]["refresh_token"] == "rotated-refresh"
     assert payload["token_endpoint"] == TOKEN_ENDPOINT
+    assert payload["resource"] == resource
     assert refreshed.status == "active"
     assert store.upserts[0]["expected_oauth_grant_id"] == credential.oauth_grant_id
     assert refreshed.oauth_grant_id == credential.oauth_grant_id

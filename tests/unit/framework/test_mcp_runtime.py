@@ -2448,16 +2448,18 @@ async def test_mcp_service_create_wraps_server_record_validation_errors() -> Non
         )
 
 
+@pytest.mark.parametrize("resource_override", [None, "https://api.example.com"])
 @pytest.mark.asyncio
 async def test_mcp_service_update_derives_credential_scopes_from_auth_type(
     monkeypatch: pytest.MonkeyPatch,
+    resource_override: str | None,
 ) -> None:
     server = _server(
         auth_type="oauth",
         allowed_credential_scopes=("user",),
     )
 
-    async def _get_server(_server_id: str, *, session=None):  # noqa: ANN001
+    async def _get_server(_server_id: str, *, session=None, for_update=False):  # noqa: ANN001
         return server
 
     class _Result:
@@ -2466,22 +2468,29 @@ async def test_mcp_service_update_derives_credential_scopes_from_auth_type(
     class _Session:
         def __init__(self) -> None:
             self.params: dict[str, Any] | None = None
+            self.invalidated_server_ids: list[str] = []
 
         async def execute(self, statement, params):  # noqa: ANN001
             if "UPDATE mcp_servers" in str(statement):
                 self.params = params
+            if "SET status = 'needs_reauth'" in str(statement):
+                self.invalidated_server_ids.append(params["server_id"])
             return _Result()
 
     monkeypatch.setattr(McpService, "get_server", _get_server)
     session = _Session()
 
-    updated = await McpService.update_server(server.id, display_name="Renamed", session=cast(Any, session))
+    updated = await McpService.update_server(
+        server.id, display_name="Renamed", oauth_resource=resource_override, session=cast(Any, session)
+    )
 
     assert updated is server
     assert session.params is not None
     assert session.params["auth_type"] == "oauth"
     assert session.params["allowed_credential_scopes"] == ["user"]
     assert session.params["default_credential_scope"] == "user"
+    assert session.params["oauth_resource"] == resource_override
+    assert session.invalidated_server_ids == ([server.id] if resource_override else [])
 
 
 @pytest.mark.asyncio

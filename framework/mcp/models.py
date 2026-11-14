@@ -16,6 +16,7 @@ import uuid
 from jsonschema.exceptions import SchemaError
 from jsonschema.protocols import Validator
 from jsonschema.validators import validator_for
+from mcp.shared.auth_utils import resource_url_from_server_url
 from referencing import Registry
 
 from framework.knowledge.sources.url_safety import UnsafeUrlError, is_public_ip, parse_http_url
@@ -499,6 +500,7 @@ class McpServerRecord:
     oauth_issuer: str | None = None
     oauth_client_id: str | None = None
     oauth_scopes: str | None = None
+    oauth_resource: str | None = None
     has_oauth_client_secret: bool = False
     last_catalog: dict[str, Any] | None = None
     catalog_digest: str | None = None
@@ -559,6 +561,14 @@ class McpServerRecord:
                 "oauth_scopes",
                 validate_oauth_scopes_string(self.oauth_scopes, field_name="server.oauth_scopes"),
             )
+        if self.oauth_resource is not None:
+            if auth_type != "oauth":
+                raise ValueError("server.oauth_resource requires auth_type='oauth'")
+            object.__setattr__(
+                self,
+                "oauth_resource",
+                validate_https_url(self.oauth_resource, field_name="server.oauth_resource"),
+            )
         if (self.oauth_issuer is None) != (self.oauth_client_id is None):
             raise ValueError("server.oauth_issuer and server.oauth_client_id must be configured together")
         if auth_type != "oauth" and any(
@@ -571,6 +581,10 @@ class McpServerRecord:
             raise ValueError("server.has_oauth_client_secret must be a boolean")
         if self.has_oauth_client_secret and self.oauth_issuer is None:
             raise ValueError("server.has_oauth_client_secret requires OAuth issuer/client configuration")
+
+    @property
+    def oauth_resource_indicator(self) -> str:
+        return self.oauth_resource or resource_url_from_server_url(self.endpoint_url)
 
 
 @dataclass(frozen=True)

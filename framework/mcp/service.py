@@ -77,6 +77,7 @@ _DISCOVERY_CONFIGURATION_COLUMNS = (
     "oauth_issuer",
     "oauth_client_id",
     "oauth_scopes",
+    "oauth_resource",
     "oauth_client_secret_encrypted",
 )
 
@@ -110,6 +111,7 @@ def _row_to_server(row: Any) -> McpServerRecord:
         oauth_issuer=getattr(row, "oauth_issuer", None),
         oauth_client_id=getattr(row, "oauth_client_id", None),
         oauth_scopes=getattr(row, "oauth_scopes", None),
+        oauth_resource=getattr(row, "oauth_resource", None),
         has_oauth_client_secret=getattr(row, "oauth_client_secret_encrypted", None) is not None,
         last_catalog=row.last_catalog,
         catalog_digest=row.catalog_digest,
@@ -576,6 +578,7 @@ class McpService:
         oauth_client_id: str | None = None,
         oauth_client_secret: str | None = None,
         oauth_scopes: str | None = None,
+        oauth_resource: str | None = None,
         session: AsyncSession | None = None,
     ) -> McpServerRecord:
         try:
@@ -605,6 +608,7 @@ class McpService:
                 oauth_issuer=oauth_issuer,
                 oauth_client_id=oauth_client_id,
                 oauth_scopes=oauth_scopes,
+                oauth_resource=oauth_resource,
                 has_oauth_client_secret=oauth_client_secret is not None,
             )
         except (TypeError, ValueError) as exc:
@@ -621,13 +625,13 @@ class McpService:
                     INSERT INTO mcp_servers (
                         id, name, display_name, description, icon, endpoint_url, available, auth_type,
                         allowed_credential_scopes, default_credential_scope, tenant_context_header,
-                        oauth_issuer, oauth_client_id, oauth_client_secret_encrypted, oauth_scopes,
+                        oauth_issuer, oauth_client_id, oauth_client_secret_encrypted, oauth_scopes, oauth_resource,
                         created_at, updated_at
                     )
                     VALUES (
                         :id, :name, :display_name, :description, :icon, :endpoint_url, :available, :auth_type,
                         :allowed_credential_scopes, :default_credential_scope, :tenant_context_header,
-                        :oauth_issuer, :oauth_client_id, :oauth_client_secret_encrypted, :oauth_scopes,
+                        :oauth_issuer, :oauth_client_id, :oauth_client_secret_encrypted, :oauth_scopes, :oauth_resource,
                         :created_at, :updated_at
                     )
                     RETURNING *
@@ -648,6 +652,7 @@ class McpService:
                     "oauth_client_id": server.oauth_client_id,
                     "oauth_client_secret_encrypted": oauth_client_secret_encrypted,
                     "oauth_scopes": server.oauth_scopes,
+                    "oauth_resource": server.oauth_resource,
                     "created_at": utc_now_naive(),
                     "updated_at": utc_now_naive(),
                 },
@@ -663,12 +668,18 @@ class McpService:
         return server
 
     @staticmethod
-    async def get_server(server_id: str, *, session: AsyncSession | None = None) -> McpServerRecord | None:
+    async def get_server(
+        server_id: str, *, session: AsyncSession | None = None, for_update: bool = False
+    ) -> McpServerRecord | None:
         server_uuid = _require_uuid(server_id, field_name="server_id")
 
         async def fetch(read_session: AsyncSession) -> McpServerRecord | None:
             result = await read_session.execute(
-                sa.text("SELECT * FROM mcp_servers WHERE id = :server_id"),
+                sa.text(
+                    "SELECT * FROM mcp_servers WHERE id = :server_id FOR UPDATE"
+                    if for_update
+                    else "SELECT * FROM mcp_servers WHERE id = :server_id"
+                ),
                 {"server_id": server_uuid},
             )
             row = result.fetchone()
@@ -747,7 +758,7 @@ class McpService:
                 sa.text(
                     "SELECT id::text AS id, name, display_name, description, endpoint_url, available, auth_type, "
                     "allowed_credential_scopes, default_credential_scope, tenant_context_header, icon, "
-                    "oauth_issuer, oauth_client_id, oauth_scopes, "
+                    "oauth_issuer, oauth_client_id, oauth_scopes, oauth_resource, "
                     "oauth_client_secret_encrypted IS NOT NULL AS has_oauth_client_secret, "
                     "catalog_digest, last_discovered_at, "
                     "CASE WHEN jsonb_typeof(last_catalog->'tools') = 'array' "
@@ -786,13 +797,14 @@ class McpService:
         oauth_client_id: Any = _UNSET,
         oauth_client_secret: Any = _UNSET,
         oauth_scopes: Any = _UNSET,
+        oauth_resource: Any = _UNSET,
         available: Any = _UNSET,
         session: AsyncSession | None = None,
     ) -> McpServerRecord | None:
         server_uuid = _require_uuid(server_id, field_name="server_id")
 
         async def update(write_session: AsyncSession) -> McpServerRecord | None:
-            current = await McpService.get_server(server_uuid, session=write_session)
+            current = await McpService.get_server(server_uuid, session=write_session, for_update=True)
             if current is None:
                 return None
 
@@ -807,10 +819,13 @@ class McpService:
                     next_oauth_issuer = validate_https_url(next_oauth_issuer, field_name="oauth_issuer")
                 next_oauth_client_id = current.oauth_client_id if oauth_client_id is _UNSET else oauth_client_id
                 next_oauth_scopes = current.oauth_scopes if oauth_scopes is _UNSET else oauth_scopes
+                next_oauth_resource = current.oauth_resource if oauth_resource is _UNSET else oauth_resource
                 if resolved_auth_type != "oauth":
                     next_oauth_issuer = None
                     next_oauth_client_id = None
                     next_oauth_scopes = None
+                    if oauth_resource is _UNSET:
+                        next_oauth_resource = None
                 if next_oauth_scopes is not None:
                     next_oauth_scopes = validate_oauth_scopes_string(next_oauth_scopes)
                 secret_provided = oauth_client_secret is not _UNSET
@@ -836,6 +851,7 @@ class McpService:
                     oauth_issuer=next_oauth_issuer,
                     oauth_client_id=next_oauth_client_id,
                     oauth_scopes=next_oauth_scopes,
+                    oauth_resource=next_oauth_resource,
                     has_oauth_client_secret=next_has_secret,
                     last_catalog=current.last_catalog,
                     catalog_digest=current.catalog_digest,
@@ -874,6 +890,7 @@ class McpService:
                         oauth_issuer = :oauth_issuer,
                         oauth_client_id = :oauth_client_id,
                         oauth_scopes = :oauth_scopes,
+                        oauth_resource = :oauth_resource,
                         oauth_client_secret_encrypted = CASE
                             WHEN :rewrite_secret THEN :oauth_client_secret_encrypted
                             ELSE oauth_client_secret_encrypted
@@ -898,6 +915,7 @@ class McpService:
                     "oauth_issuer": next_server.oauth_issuer,
                     "oauth_client_id": next_server.oauth_client_id,
                     "oauth_scopes": next_server.oauth_scopes,
+                    "oauth_resource": next_server.oauth_resource,
                     "rewrite_secret": rewrite_secret,
                     "oauth_client_secret_encrypted": secret_ciphertext,
                     "endpoint_changed": endpoint_changed,
@@ -926,6 +944,20 @@ class McpService:
                         "auth_type": next_server.auth_type,
                         "updated_at": utc_now_naive(),
                     },
+                )
+            if (
+                current.auth_type == next_server.auth_type == "oauth"
+                and current.oauth_resource != next_server.oauth_resource
+                and current.oauth_resource_indicator != next_server.oauth_resource_indicator
+            ):
+                await write_session.execute(
+                    sa.text("""
+                        UPDATE mcp_credentials
+                        SET status = 'needs_reauth', updated_at = :updated_at
+                        WHERE server_id = :server_id
+                          AND auth_type = 'oauth' AND status IN ('active', 'pending_projection')
+                    """),
+                    {"server_id": server_uuid, "updated_at": utc_now_naive()},
                 )
             if invalidates_imported_tools:
                 await McpService.mark_imported_tools_catalog_status(
@@ -1197,6 +1229,15 @@ class McpService:
         credential_id = str(uuid.uuid4())
 
         async def write(write_session: AsyncSession) -> McpCredentialRecord:
+            if status == "pending_projection":
+                current = await McpService.get_server(server_uuid, session=write_session, for_update=True)
+                if (
+                    current is None
+                    or current.auth_type != "oauth"
+                    or payload is None
+                    or payload.get("resource") != current.oauth_resource_indicator
+                ):
+                    raise McpServiceError("MCP OAuth resource changed during sign-in; reconnect to continue")
             if legacy_static_transition:
                 transition = await write_session.execute(
                     sa.text("""

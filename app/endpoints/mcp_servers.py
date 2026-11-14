@@ -105,6 +105,9 @@ class McpServerCreateRequest(BaseModel):
     oauth_client_id: str | None = None
     oauth_client_secret: str | None = Field(default=None, repr=False)
     oauth_scopes: str | None = None
+    oauth_resource: str | None = Field(
+        default=None, description="OAuth resource indicator. Null uses the MCP endpoint URL."
+    )
 
     @field_validator("name")
     @classmethod
@@ -152,6 +155,9 @@ class McpServerUpdateRequest(BaseModel):
     oauth_client_id: str | None = None
     oauth_client_secret: str | None = Field(default=None, repr=False)
     oauth_scopes: str | None = None
+    oauth_resource: str | None = Field(
+        default=None, description="OAuth resource indicator. Null uses the MCP endpoint URL."
+    )
     available: StrictBool | None = Field(
         default=None, description="Whether the server's tools are offered in runs in this workspace."
     )
@@ -211,6 +217,7 @@ class McpServer(BaseModel):
     oauth_issuer: str | None
     oauth_client_id: str | None
     oauth_scopes: str | None
+    oauth_resource: str | None = None
     has_oauth_client_secret: bool
     catalog_digest: str | None
     last_discovered_at: datetime | None
@@ -775,6 +782,7 @@ def _server_response(
         oauth_issuer=server.oauth_issuer,
         oauth_client_id=server.oauth_client_id,
         oauth_scopes=server.oauth_scopes,
+        oauth_resource=server.oauth_resource,
         has_oauth_client_secret=server.has_oauth_client_secret,
         catalog_digest=server.catalog_digest,
         last_discovered_at=server.last_discovered_at,
@@ -964,6 +972,7 @@ async def create_mcp_server(request: McpServerCreateRequest, current_user: Curre
             oauth_client_id=request.oauth_client_id,
             oauth_client_secret=request.oauth_client_secret,
             oauth_scopes=request.oauth_scopes,
+            oauth_resource=request.oauth_resource,
         )
     except IntegrityError as exc:
         raise ApiError(

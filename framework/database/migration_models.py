@@ -2974,6 +2974,7 @@ class McpServer(Base):
     oauth_client_id = Column(Text, nullable=True)
     oauth_client_secret_encrypted = Column(Text, nullable=True)
     oauth_scopes = Column(Text, nullable=True)
+    oauth_resource = Column(Text, nullable=True)
     last_catalog = Column(JSONB, nullable=True)
     catalog_digest = Column(String(64), nullable=True)
     last_discovered_at = Column(DateTime, nullable=True)

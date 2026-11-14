@@ -78,6 +78,10 @@ Re-authorizing is running the flow again — it replaces the user's grant in pla
 - Servers that don't support RFC 7591 dynamic client registration need the pre-registered client
   configured on the MCP server record (`oauth_issuer`, `oauth_client_id`, write-only
   `oauth_client_secret`, optional `oauth_scopes`).
+- Set `oauth_resource` on an OAuth MCP server when its provider requires a resource indicator different from the
+  MCP endpoint URL. The value must be an HTTPS URL. Leaving it unset, or clearing it with `null`, uses the
+  MCP endpoint URL. Changing the effective indicator through this setting requires reconnecting that server.
+  Authorization, code exchange, and refresh all use the indicator selected when the grant was created.
 
 ## Principal requirements
 

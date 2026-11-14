@@ -542,11 +542,13 @@ async def test_resolve_client_errors_without_client_or_registration() -> None:
 # --------------------------------------------------------------------------- #
 
 
-async def test_start_authorization_persists_state_and_builds_url() -> None:
+@pytest.mark.parametrize("configured_resource", [None, "https://api.example.com"])
+async def test_start_authorization_persists_state_and_builds_url(configured_resource: str | None) -> None:
     server = _server(
         oauth_issuer=AUTH_ISSUER,
         oauth_client_id="client-abc",
         oauth_scopes="read write",
+        oauth_resource=configured_resource,
     )
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -584,8 +586,9 @@ async def test_start_authorization_persists_state_and_builds_url() -> None:
     assert "code_challenge=" in result.authorization_url
     assert "code_challenge_method=S256" in result.authorization_url
     assert f"state={result.state}" in result.authorization_url
-    # RFC 8707 resource is the canonical MCP endpoint URL.
-    assert "resource=https%3A%2F%2Fmcpdemo.tools%2Fmcp" in result.authorization_url
+    expected_resource = configured_resource or ENDPOINT_URL
+    assert httpx.URL(result.authorization_url).params["resource"] == expected_resource
+    assert decrypted["resource"] == expected_resource
     assert "scope=read+write" in result.authorization_url
 
 
@@ -640,7 +643,7 @@ def _seed_state(
             },
             "token_endpoint": f"{AUTH_ISSUER}/token",
             "authorization_server": AUTH_ISSUER,
-            "resource": server.endpoint_url,
+            "resource": server.oauth_resource_indicator,
             "scopes": scopes,
             "grant_types_supported": grant_types_supported,
         }
@@ -686,8 +689,12 @@ def _capture_upsert(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     "grants,refreshable",
     [(None, True), (["authorization_code"], False), (["authorization_code", "refresh_token"], True)],
 )
-async def test_exchange_happy_path_persists_credential(monkeypatch: pytest.MonkeyPatch, grants, refreshable) -> None:
-    server = _server()
+@pytest.mark.parametrize("configured_resource", [None, "https://api.example.com"])
+async def test_exchange_happy_path_persists_credential(
+    monkeypatch: pytest.MonkeyPatch, grants, refreshable, configured_resource: str | None
+) -> None:
+    server = _server(oauth_resource=configured_resource)
+    expected_resource = configured_resource or ENDPOINT_URL
     store: dict[str, _FakeState] = {}
     _seed_state(store, server=server, credential_scope="user", user_id="auth0|owner", grant_types_supported=grants)
     captured = _capture_upsert(monkeypatch)
@@ -699,7 +706,7 @@ async def test_exchange_happy_path_persists_credential(monkeypatch: pytest.Monke
         assert body["grant_type"] == "authorization_code"
         assert body["code"] == "auth-code-1"
         assert body["code_verifier"].startswith("verifier-")
-        assert body["resource"] == server.endpoint_url
+        assert body["resource"] == expected_resource
         return _json_response(
             {
                 "access_token": "tok-access",
@@ -742,7 +749,7 @@ async def test_exchange_happy_path_persists_credential(monkeypatch: pytest.Monke
     assert payload["tokens"]["refresh_token"] == "tok-refresh"
     assert payload["tokens"]["scope"] == "read write"
     assert payload["tokens"]["expires_at"].endswith("+00:00")
-    assert payload["resource"] == server.endpoint_url
+    assert payload["resource"] == expected_resource
     assert payload["authorization_server"] == AUTH_ISSUER
     # token_endpoint is now persisted at exchange time for the runtime refresh path.
     assert payload["token_endpoint"] == f"{AUTH_ISSUER}/token"

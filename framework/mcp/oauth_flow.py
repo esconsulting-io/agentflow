@@ -41,7 +41,6 @@ from mcp.shared.auth import (
     OAuthToken,
     ProtectedResourceMetadata,
 )
-from mcp.shared.auth_utils import resource_url_from_server_url
 import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -512,10 +511,6 @@ async def resolve_client(
     return _ResolvedClient(client_info=client_info)
 
 
-def _resource_for_server(server: McpServerRecord) -> str:
-    return resource_url_from_server_url(server.endpoint_url)
-
-
 def _scope_for_flow(*, server: McpServerRecord, discovered: _DiscoveredAuthorizationServer) -> str | None:
     if server.oauth_scopes is not None:
         return server.oauth_scopes
@@ -568,7 +563,7 @@ async def start_authorization(
             await http.aclose()
 
     pkce = PKCEParameters.generate()
-    resource = _resource_for_server(server)
+    resource = server.oauth_resource_indicator
     scope = _scope_for_flow(server=server, discovered=discovered)
     client_info_dump = resolved.client_info.model_dump(by_alias=True, mode="json", exclude_none=True)
     encrypted_payload = encrypt_mcp_credential_payload(

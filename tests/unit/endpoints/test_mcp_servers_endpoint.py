@@ -1411,6 +1411,7 @@ async def test_create_mcp_server_with_oauth_round_trips_without_leaking_secret(
             oauth_issuer=kwargs["oauth_issuer"],
             oauth_client_id=kwargs["oauth_client_id"],
             oauth_scopes=kwargs["oauth_scopes"],
+            oauth_resource=kwargs["oauth_resource"],
             has_oauth_client_secret=kwargs["oauth_client_secret"] is not None,
         )
         served[server.id] = server
@@ -1430,6 +1431,7 @@ async def test_create_mcp_server_with_oauth_round_trips_without_leaking_secret(
                 "oauth_client_id": "client-abc",
                 "oauth_client_secret": "super-secret-value",
                 "oauth_scopes": "read write",
+                "oauth_resource": "https://api.example.com",
             },
         )
 
@@ -1444,6 +1446,7 @@ async def test_create_mcp_server_with_oauth_round_trips_without_leaking_secret(
     assert body["oauth_issuer"] == "https://auth.tools/"
     assert body["oauth_client_id"] == "client-abc"
     assert body["oauth_scopes"] == "read write"
+    assert body["oauth_resource"] == "https://api.example.com"
     assert body["has_oauth_client_secret"] is True
 
 
