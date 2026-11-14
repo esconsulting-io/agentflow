@@ -142,11 +142,11 @@ class TestDatabaseBackedRegistryTenantIsolation:
     async def test_tenant_bootstrap_error_propagates(self, registry):
         """Fatal tenant bootstrap failures must not silently seed a registry cache."""
         from framework.agents.registry_errors import TenantRegistryUnavailable
-        from framework.bootstrap.tenant_bootstrap import BootstrapResult, TenantBootstrapError
+        from framework.bootstrap.tenant_bootstrap import TenantBootstrapError
 
         db = AsyncMock()
         db.list_agent_identities = AsyncMock(return_value=[])
-        bootstrap_error = TenantBootstrapError(BootstrapResult(errors=["agent upsert failed"]))
+        bootstrap_error = TenantBootstrapError("tenant_a", "system agents", RuntimeError("agent upsert failed"))
 
         async def fake_get_database():
             return db
@@ -770,10 +770,10 @@ class TestTenantAgnosticStartup:
             patch.dict("os.environ", {}, clear=True),
             patch("framework.agents.agent_factory.AgentFactory") as mock_factory,
             patch("agents.register_agent_implementations"),
-            patch("framework.content_validation.validate_and_summarize"),
+            patch("framework.content_validation.log_content_summary"),
             patch.object(app, "_create_litellm_service", new_callable=AsyncMock),
             patch.object(app, "_load_application_tools", new_callable=AsyncMock),
-            patch.object(app, "_validate_composed_registries"),
+            patch("framework.bootstrap.composition.validate_composition"),
         ):
             mock_factory.list_implementations.return_value = {}
 
@@ -812,10 +812,10 @@ class TestTenantAgnosticStartup:
             ),
             patch("framework.agents.agent_factory.AgentFactory") as mock_factory,
             patch("agents.register_agent_implementations"),
-            patch("framework.content_validation.validate_and_summarize"),
+            patch("framework.content_validation.log_content_summary"),
             patch.object(app, "_create_litellm_service", new_callable=AsyncMock),
             patch.object(app, "_load_application_tools", new_callable=AsyncMock),
-            patch.object(app, "_validate_composed_registries"),
+            patch("framework.bootstrap.composition.validate_composition"),
         ):
             mock_factory.list_implementations.return_value = {}
 
@@ -845,10 +845,10 @@ class TestTenantAgnosticStartup:
             ),
             patch("framework.agents.agent_factory.AgentFactory") as mock_factory,
             patch("agents.register_agent_implementations"),
-            patch("framework.content_validation.validate_and_summarize"),
+            patch("framework.content_validation.log_content_summary"),
             patch.object(app, "_create_litellm_service", new_callable=AsyncMock),
             patch.object(app, "_load_application_tools", new_callable=AsyncMock),
-            patch.object(app, "_validate_composed_registries"),
+            patch("framework.bootstrap.composition.validate_composition"),
             patch.object(app, "_prewarm_tenant", side_effect=record_unready_tenant),
             pytest.raises(RuntimeError, match=r"Startup tenant pre-warming failed: agentflow"),
         ):
@@ -866,9 +866,8 @@ class TestTenantAgnosticStartup:
 
     @pytest.mark.asyncio
     async def test_startup_calls_content_validator_after_agent_registration(self):
-        """Phase 1 must register agent implementations BEFORE content validation,
-        otherwise ``_validate_targeting`` would warn on every block since no
-        agents would be known yet."""
+        """Phase 1 must register agent implementations BEFORE composition validation,
+        otherwise every content target would be an unknown agent."""
         from framework.bootstrap.startup import Application
 
         app = Application()
@@ -877,23 +876,23 @@ class TestTenantAgnosticStartup:
         def _track_register():
             call_order.append("register_agent_implementations")
 
-        def _track_validate(*, strict: bool):
-            call_order.append("validate_and_summarize")
+        def _track_validate(_registered):
+            call_order.append("validate_composition")
 
         with (
             patch.dict("os.environ", {}, clear=True),
             patch("framework.agents.agent_factory.AgentFactory") as mock_factory,
             patch("agents.register_agent_implementations", side_effect=_track_register),
-            patch("framework.content_validation.validate_and_summarize", side_effect=_track_validate),
+            patch("framework.content_validation.log_content_summary"),
             patch.object(app, "_create_litellm_service", new_callable=AsyncMock),
             patch.object(app, "_load_application_tools", new_callable=AsyncMock),
-            patch.object(app, "_validate_composed_registries"),
+            patch("framework.bootstrap.composition.validate_composition", side_effect=_track_validate),
         ):
             mock_factory.list_implementations.return_value = {}
 
             await app.startup()
 
-        assert call_order == ["register_agent_implementations", "validate_and_summarize"]
+        assert call_order == ["register_agent_implementations", "validate_composition"]
 
 
 # ===========================================================================

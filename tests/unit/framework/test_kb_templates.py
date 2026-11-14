@@ -325,7 +325,7 @@ def test_kb_template_rejects_repaired_manifest_values(
             template.to_system_kb_kwargs("contoso")
 
 
-def test_load_kb_templates_skips_invalid_entries_by_default(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_load_kb_templates_raises_on_an_invalid_entry(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     from framework.knowledge import kb_templates
 
     default_root = tmp_path / "empty_default"
@@ -345,20 +345,11 @@ source:
         encoding="utf-8",
     )
 
-    warnings: list[str] = []
-
-    def spy(message, *args, **kwargs):
-        warnings.append(str(message))
-
     monkeypatch.setattr(kb_templates, "default_kb_template_root", lambda: default_root)
     monkeypatch.setattr(kb_templates, "extension_knowledge_base_roots", lambda: [customer_root])
-    monkeypatch.setattr(kb_templates.logger, "warning", spy)
-
-    assert kb_templates.load_kb_templates() == []
-    assert any("Skipping invalid KB template" in message for message in warnings)
 
     with pytest.raises(ValueError, match="schema_version must be 1"):
-        kb_templates.load_kb_templates(strict=True)
+        kb_templates.load_kb_templates()
 
 
 class _FakeVectorDB:

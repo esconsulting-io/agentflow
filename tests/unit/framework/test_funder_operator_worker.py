@@ -13,7 +13,7 @@ async def test_worker_loads_extensions_and_limits_tenant_discovery(monkeypatch):
     loaded = MagicMock()
 
     async def financial_worker(redis_url, tenants):
-        loaded.assert_called_once_with(raise_on_failure=True)
+        loaded.assert_called_once_with()
         assert redis_url == "redis://unused:6379"
         assert tuple(tenants()) == ("qa-only",)
 

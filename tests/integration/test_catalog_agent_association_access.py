@@ -59,7 +59,7 @@ async def test_catalog_associations_filter_private_agents_without_roundtrip_grow
     paths = {"skill": "skills", "artifact_type": "artifact-types", "knowledge_base": "knowledge-bases"}
     kb_config = build_kb_config_dict(KnowledgeBase(name=prefix, description="Owned fixture", tenant=processing_tenant))
 
-    @agent(name=f"{prefix}-protected-fixture", admin_only=True)
+    @agent(name=f"{prefix}-protected-fixture", admin_only=True, icon="cpu_chip")
     class ProtectedCatalogAgent(RuntimeAgent):
         """Test-owned policy fixture independent of extension implementations."""
 

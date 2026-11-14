@@ -55,7 +55,6 @@ def _sync_catalog_with_example(tenant: str) -> None:
         "TENANT": tenant,
         "PYTHONPATH": os.pathsep.join((str(_REPO_ROOT), str(_EXAMPLE_ROOT))),
         "AGENTFLOW_EXTENSION_MODULES": "hello_extension.extension",
-        "AGENTFLOW_STRICT_DISCOVERY": "true",
     }
     completed = subprocess.run(
         [sys.executable, "scripts/sync_system_catalog.py"],
@@ -134,10 +133,7 @@ async def test_example_extension_converges_agent_tool_prompt_and_skill(migrated_
 
 
 def test_example_extension_kb_template_parses_strictly() -> None:
-    templates = scan_kb_template_root(
-        _EXAMPLE_ROOT / "hello_extension" / "content" / "knowledge_bases",
-        strict=True,
-    )
+    templates = scan_kb_template_root(_EXAMPLE_ROOT / "hello_extension" / "content" / "knowledge_bases")
 
     assert [(template.name, template.template_only, template.agents) for template in templates] == [
         ("Hello Extension Docs", True, ("HelloAgent",))

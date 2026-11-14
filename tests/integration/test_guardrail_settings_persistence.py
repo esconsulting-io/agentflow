@@ -10,6 +10,7 @@ import pytest
 from sqlalchemy import text
 
 from framework.bootstrap import tenant_bootstrap
+from framework.database.connection import get_current_tenant
 from framework.guardrails import execution
 from framework.guardrails.constants import (
     ADHERENCE_GUARDRAIL_ID,
@@ -101,7 +102,7 @@ async def test_unavailable_guardrail_suspends_custom_agent_instances_without_rew
         await db.update_agent_configuration(
             agent.id, {"description": "Edited while unavailable"}, guardrail_ids=[catalog["id"]]
         )
-        await tenant_bootstrap._sync_guardrail_catalog(db)
+        await tenant_bootstrap._sync_guardrail_catalog(db, get_current_tenant())
         still_disabled = {item["id"]: item for item in await get_guardrail_settings()}
         assert still_disabled[MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID]["available"] is False
 
@@ -362,7 +363,7 @@ async def test_bootstrap_refreshes_untouched_system_default_snapshot(
             )
             await session.commit()
 
-        await tenant_bootstrap._sync_guardrail_catalog(db)
+        await tenant_bootstrap._sync_guardrail_catalog(db, get_current_tenant())
 
         catalog_after = await db.get_db_guardrail(slug=PII_GUARDRAIL_ID)
         instance = await db.get_agent_guardrail_instance(agent_id, PII_GUARDRAIL_ID)

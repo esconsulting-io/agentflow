@@ -38,8 +38,7 @@ async def _agent(name: str):
 
 
 async def _bootstrapped() -> None:
-    result = await bootstrap_tenant(await get_database())
-    assert not result.errors, result.errors
+    await bootstrap_tenant(await get_database())
 
 
 async def test_admin_reasoning_on_system_agents_survives_bootstrap(processing_tenant: str) -> None:

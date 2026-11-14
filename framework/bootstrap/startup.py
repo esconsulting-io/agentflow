@@ -20,7 +20,6 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from config.settings import (
     AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED,
-    AGENTFLOW_STRICT_DISCOVERY,
     LLM_STREAM_FIRST_CHUNK_TIMEOUT,
     MAIN_AGENT_NAME,
     NON_PRODUCTION_ENVIRONMENTS,
@@ -170,18 +169,13 @@ class Application:
 
         extension_contribution_registry.apply_client_overrides()
 
-        self._validate_composed_registries(registered)
+        from framework.bootstrap.composition import validate_composition
 
-        # Step 3b: Validate every registered content item's agent targeting
-        # and emit the one-line startup summary (prompt/artifact/skill counts).
-        try:
-            from framework.content_validation import validate_and_summarize
+        validate_composition(registered)
 
-            validate_and_summarize(strict=AGENTFLOW_STRICT_DISCOVERY)
-        except (ImportError, RuntimeError, ValueError) as e:
-            if AGENTFLOW_STRICT_DISCOVERY:
-                raise
-            logger.warning(f"Content validation failed: {e}")
+        from framework.content_validation import log_content_summary
+
+        log_content_summary()
 
         # Step 4: Create registry instance (empty — per-tenant data loads lazily)
         self.registry = DatabaseBackedRegistry(llm_service=self.llm_service)
@@ -228,48 +222,6 @@ class Application:
         self._initialized = True
         logger.info("AgentFlow startup completed successfully")
         self._log_startup_summary()
-
-    @staticmethod
-    def _validate_composed_registries(registered_agents: dict[str, type]) -> None:
-        """Validate built-in and customer registrations as one startup composition."""
-        from agents.tool_defaults import validate_system_agent_tool_defaults
-        from framework.artifacts.defaults import load_artifact_defaults
-        from framework.extensions.contributions import extension_contribution_registry
-        from framework.integrations.manifests import validate_integration_manifest_agent_bindings
-        from framework.integrations.probes import validate_integration_probe_bindings
-        from framework.registry import tool_registry
-        from framework.streaming.artifact_parsers import UI_COMPONENT_TAGS, UNBUFFERED_UI_COMPONENT_TAGS
-        from framework.workers.scheduled_job_handlers import get_scheduled_job_specs
-
-        registered_tool_names = {tool.name for tool in tool_registry.list_all_tools()}
-        validate_integration_manifest_agent_bindings(registered_agents.keys())
-        validate_system_agent_tool_defaults(registered_tool_names)
-        extension_contribution_registry.validate_agent_tool_defaults(
-            registered_agent_names=registered_agents,
-            registered_tool_names=registered_tool_names,
-        )
-        extension_contribution_registry.validate_agent_relationship_defaults(
-            registered_agent_names=registered_agents,
-        )
-        artifact_defaults = load_artifact_defaults()
-        from framework.skills.defaults import load_skill_defaults
-
-        extension_contribution_registry.validate_resource_policies(
-            agent_names=registered_agents,
-            skill_names={default.name for default in load_skill_defaults()},
-            artifact_names={default.name for default in artifact_defaults},
-        )
-        extension_contribution_registry.validate_agent_artifact_defaults(
-            registered_agent_names=registered_agents,
-            registered_artifact_names={default.name for default in artifact_defaults},
-        )
-        extension_contribution_registry.validate_streaming_tags(
-            reserved_tags={default.name for default in artifact_defaults}
-            | UI_COMPONENT_TAGS
-            | UNBUFFERED_UI_COMPONENT_TAGS,
-        )
-        get_scheduled_job_specs()
-        validate_integration_probe_bindings()
 
     @staticmethod
     def _startup_tenant_names() -> list[str]:
@@ -448,59 +400,32 @@ class Application:
         """Load code-based application tools (from decorators). Tenant-agnostic."""
         # Only load code-based tools. Tenant-specific tool assignments and
         # user-created tools are loaded lazily via TenantToolState.
-        try:
-            from framework.tools.discovery import import_tool_modules
+        from framework.tools.discovery import import_tool_modules
 
-            discovery = import_tool_modules("tools", raise_on_failure=AGENTFLOW_STRICT_DISCOVERY)
-            logger.info(f"Loaded {discovery.loaded_count} code-based tool modules")
-            if discovery.failed_count:
-                logger.warning(f"Failed to load {discovery.failed_count} tool modules: {discovery.failed_modules}")
+        discovery = import_tool_modules("tools")
+        logger.info(f"Loaded {discovery.loaded_count} code-based tool modules")
 
-            from framework.toolkits.discovery import import_toolkit_modules
+        from framework.toolkits.discovery import import_toolkit_modules
 
-            toolkit_discovery = import_toolkit_modules(raise_on_failure=AGENTFLOW_STRICT_DISCOVERY)
-            logger.info(f"Loaded {toolkit_discovery.loaded_count} ToolKit modules")
-            if toolkit_discovery.failed_count:
-                logger.warning(
-                    f"Failed to load {toolkit_discovery.failed_count} ToolKit modules: "
-                    f"{toolkit_discovery.failed_modules}"
-                )
+        toolkit_discovery = import_toolkit_modules()
+        logger.info(f"Loaded {toolkit_discovery.loaded_count} ToolKit modules")
 
-            from framework.mentions.defaults import load_mention_definitions
+        from framework.mentions.defaults import load_mention_definitions
 
-            mention_discovery = load_mention_definitions(strict=AGENTFLOW_STRICT_DISCOVERY)
-            if mention_discovery.loaded_count:
-                logger.info(f"Loaded {mention_discovery.loaded_count} mention content modules")
-            if mention_discovery.failed_count:
-                if AGENTFLOW_STRICT_DISCOVERY:
-                    raise RuntimeError(
-                        f"Failed to load {mention_discovery.failed_count} mention content modules: "
-                        f"{mention_discovery.failed_modules}"
-                    )
-                logger.warning(
-                    f"Failed to load {mention_discovery.failed_count} mention content modules: "
-                    f"{mention_discovery.failed_modules}"
-                )
+        mention_discovery = load_mention_definitions()
+        if mention_discovery.loaded_count:
+            logger.info(f"Loaded {mention_discovery.loaded_count} mention content modules")
 
-            # Discover entity resolvers.
-            from framework.context.discovery import import_context_modules
+        # Discover entity resolvers.
+        from framework.context.discovery import import_context_modules
 
-            ctx_discovery = import_context_modules()
-            if ctx_discovery.loaded_count:
-                logger.info(f"Loaded {ctx_discovery.loaded_count} context modules")
-            if ctx_discovery.failed_count:
-                if AGENTFLOW_STRICT_DISCOVERY:
-                    raise RuntimeError(
-                        f"Failed to load {ctx_discovery.failed_count} context modules: {ctx_discovery.failed_modules}"
-                    )
-                logger.warning(
-                    f"Failed to load {ctx_discovery.failed_count} context modules: {ctx_discovery.failed_modules}"
-                )
-
-        except (ImportError, RuntimeError, ValueError) as e:
-            if AGENTFLOW_STRICT_DISCOVERY:
-                raise
-            logger.warning(f"Error loading code-based tools: {e}")
+        ctx_discovery = import_context_modules()
+        if ctx_discovery.loaded_count:
+            logger.info(f"Loaded {ctx_discovery.loaded_count} context modules")
+        if ctx_discovery.failed_count:
+            raise RuntimeError(
+                f"Failed to load {ctx_discovery.failed_count} context modules: {ctx_discovery.failed_modules}"
+            )
 
     def _log_startup_summary(self) -> None:
         """Log startup summary information."""

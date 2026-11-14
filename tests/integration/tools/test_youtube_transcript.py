@@ -114,8 +114,7 @@ async def tenant() -> AsyncIterator[str]:
     try:
         await provisioner.run_migrations(name)
         async with tenant_context(name):
-            result = await bootstrap_tenant(await get_database())
-        assert result.errors == []
+            await bootstrap_tenant(await get_database())
         yield name
     finally:
         entry = _tenant_database_registry.detach_for_testing(name)

@@ -1,12 +1,13 @@
 """
 System knowledge base registry.
 
-``system_kb()`` registration calls populate ``SYSTEM_KB_SPECS`` at import time.
-Prefer ``knowledge_bases/<name>/KB.yaml`` for code-managed seeds; the direct
-function remains the lower-level API used by the template loader.
-``sync_system_kb_catalog(db)`` upserts those specs into ``knowledge_bases`` and
-creates missing default ``agent_knowledge_bases`` rows — called by
-``bootstrap_tenant`` on startup and first tenant access.
+``system_kb()`` registration calls populate the framework-wide ``SYSTEM_KB_SPECS``
+at import time. Prefer ``knowledge_bases/<name>/KB.yaml`` for code-managed seeds:
+``load_tenant_system_kb_specs(tenant)`` returns the framework specs plus the specs
+built from the templates that apply to that tenant, as a value that never touches
+the framework registry. ``sync_system_kb_catalog(db, specs)`` upserts those specs
+into ``knowledge_bases`` and creates missing default ``agent_knowledge_bases`` rows
+— called by ``bootstrap_tenant`` on startup and first tenant access.
 Source indexing is intentionally separate: call ``reindex_system_kb_sources()``
 from an explicit operational job when crawling, embedding, or vector writes are allowed.
 
@@ -37,6 +38,7 @@ from sqlalchemy.exc import DBAPIError
 from framework.content_layout import validate_agent_names
 from framework.knowledge.constants import DEFAULT_CHUNK_SIZE
 from framework.knowledge.exceptions import KnowledgeBaseError
+from framework.knowledge.kb_templates import load_system_kb_template_kwargs
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.processing_status import get_processing_status, with_processing_status, write_processing_status
 from framework.llm.litellm_errors import litellm_exception_types
@@ -105,7 +107,7 @@ def system_kb(
     icon_color: str = "blue",
     **config_overrides: Any,
 ) -> None:
-    """Register a system knowledge base spec.
+    """Register a framework-wide system knowledge base spec.
 
     Args:
         id: Stable UUID for this KB.
@@ -122,37 +124,83 @@ def system_kb(
         icon_color: Icon color for UI display.
         **config_overrides: Override any key from ``_DEFAULT_CONFIG``.
     """
-    merged_config = {
-        **_DEFAULT_CONFIG,
-        "tags": _validate_system_kb_tags(tags),
-        "icon": icon,
-        "icon_color": icon_color,
-        **config_overrides,
-    }
+    _add_spec(
+        SYSTEM_KB_SPECS,
+        _build_spec(
+            id=id,
+            name=name,
+            description=description,
+            agents=agents,
+            is_public=is_public,
+            source_path=source_path,
+            tags=tags,
+            icon=icon,
+            icon_color=icon_color,
+            **config_overrides,
+        ),
+    )
 
-    candidate = SystemKBSpec(
+
+def _build_spec(
+    *,
+    id: str,
+    name: str,
+    description: str,
+    agents: list[str] | None,
+    is_public: bool = True,
+    source_path: str | None = None,
+    tags: list[str] | None = None,
+    icon: str = "database",
+    icon_color: str = "blue",
+    **config_overrides: Any,
+) -> SystemKBSpec:
+    return SystemKBSpec(
         id=id,
         name=name,
         description=description,
         agents=tuple(validate_agent_names(agents)),
         is_public=is_public,
         source_path=source_path,
-        config=merged_config,
+        config={
+            **_DEFAULT_CONFIG,
+            "tags": _validate_system_kb_tags(tags),
+            "icon": icon,
+            "icon_color": icon_color,
+            **config_overrides,
+        },
     )
-    existing = SYSTEM_KB_SPECS.get(name)
+
+
+def _add_spec(specs_by_name: dict[str, SystemKBSpec], candidate: SystemKBSpec) -> None:
+    """Add ``candidate``; names and ids are unique, and re-adding an identical spec is a no-op."""
+    existing = specs_by_name.get(candidate.name)
     if existing is not None:
         if existing == candidate:
             return
         raise ValueError(
-            f"Duplicate system_kb registration for name {name!r}. "
+            f"Duplicate system_kb registration for name {candidate.name!r}. "
             "Knowledge base names are unique; rename the KB or remove the conflicting registration."
         )
 
-    duplicate_id = next((spec.name for spec in SYSTEM_KB_SPECS.values() if spec.id == id), None)
+    duplicate_id = next((spec.name for spec in specs_by_name.values() if spec.id == candidate.id), None)
     if duplicate_id is not None:
-        raise ValueError(f"Duplicate system_kb id {id!r} for {name!r}; already used by {duplicate_id!r}.")
+        raise ValueError(
+            f"Duplicate system_kb id {candidate.id!r} for {candidate.name!r}; already used by {duplicate_id!r}."
+        )
 
-    SYSTEM_KB_SPECS[name] = candidate
+    specs_by_name[candidate.name] = candidate
+
+
+async def load_tenant_system_kb_specs(tenant_name: str) -> list[SystemKBSpec]:
+    """Return the framework specs plus the specs of the KB templates that apply to ``tenant_name``.
+
+    Template bindings resolve against the current tenant's ``tenant_config``. Name and id uniqueness is
+    validated over the combined list; the framework registry is not modified.
+    """
+    specs_by_name = dict(SYSTEM_KB_SPECS)
+    for template_kwargs in await load_system_kb_template_kwargs(tenant_name):
+        _add_spec(specs_by_name, _build_spec(**template_kwargs))
+    return list(specs_by_name.values())
 
 
 def _validate_system_kb_tags(tags: list[str] | None) -> list[str]:
@@ -177,15 +225,6 @@ def _validate_system_kb_tags(tags: list[str] | None) -> list[str]:
 
 
 # ---------------------------------------------------------------------------
-# System KB definitions
-#
-# Tenant-specific code-managed KBs live as KB.yaml templates and are loaded by
-# framework/bootstrap/seed_kbs.py. Call ``register_seed_kbs(tenant_name)``
-# during tenant bootstrap to register any KBs appropriate for that tenant.
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
 # DB sync
 # ---------------------------------------------------------------------------
 
@@ -197,16 +236,15 @@ class SystemKBCatalogBusy(RuntimeError):
     """Raised when catalog convergence cannot safely run yet."""
 
 
-async def sync_system_kb_catalog(db: Any, specs: list[SystemKBSpec] | None = None) -> dict[str, int]:
+async def sync_system_kb_catalog(db: Any, specs: list[SystemKBSpec]) -> dict[str, int]:
     """Sync system KB specs into ``knowledge_bases`` and ``agent_knowledge_bases``.
 
     Catalog metadata converges to code specs. ``agents`` supplies initial
     assignment defaults only: existing active or inactive rows are tenant-owned
     and are never overwritten or pruned while the KB remains in the catalog.
 
-    ``specs`` defaults to a snapshot of the global ``SYSTEM_KB_SPECS``. Callers
-    that share the global registry across concurrent tenants should pass their
-    own snapshot (taken under a lock). This catalog operation is deploy-safe:
+    ``specs`` is the tenant's complete spec list (``load_tenant_system_kb_specs``);
+    a system KB missing from it is deactivated. This catalog operation is deploy-safe:
     it performs database metadata/assignment writes only and never constructs a
     KnowledgeBase, crawler, embedder, or vector index.
 
@@ -214,9 +252,6 @@ async def sync_system_kb_catalog(db: Any, specs: list[SystemKBSpec] | None = Non
     for the bounded acquisition window. Callers must treat that result as
     incomplete rather than caching bootstrap success.
     """
-    if specs is None:
-        specs = list(SYSTEM_KB_SPECS.values())
-
     kbs_upserted = 0
     kbs_deactivated = 0
     assignments_created = 0
@@ -417,14 +452,9 @@ async def sync_system_kb_catalog(db: Any, specs: list[SystemKBSpec] | None = Non
     }
 
 
-async def sync_system_kbs(db: Any, specs: list[SystemKBSpec] | None = None) -> dict[str, int]:
-    """Compatibility wrapper for deploy-safe system KB catalog convergence."""
-    return await sync_system_kb_catalog(db, specs=specs)
-
-
 async def reindex_system_kb_sources(
     db: Any,
-    specs: list[SystemKBSpec] | None = None,
+    specs: list[SystemKBSpec],
     *,
     force_rebuild: bool = False,
 ) -> dict[str, int]:
@@ -434,9 +464,6 @@ async def reindex_system_kb_sources(
     cache-fingerprint rebuilds, embeddings, and vector writes. Deploy migration
     and bootstrap paths must use ``sync_system_kb_catalog`` instead.
     """
-    if specs is None:
-        specs = list(SYSTEM_KB_SPECS.values())
-
     catalog_stats = await sync_system_kb_catalog(db, specs=specs)
     if catalog_stats.get("skipped_locked"):
         raise SystemKBCatalogBusy("System KB catalog sync is already running; retry reindexing after it completes")

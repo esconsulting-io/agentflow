@@ -55,7 +55,7 @@ async def run(args: argparse.Namespace) -> None:
         target = InventoryTarget(args.tenant, args.environment, args.period)
         if target.environment != config.settings.ENVIRONMENT:
             raise RepairRefused("target_binding_mismatch")
-    load_configured_extensions(raise_on_failure=True)
+    load_configured_extensions()
     if args.action == "worker":
         from framework.workers.funder_recovery_worker import run_funder_recovery_worker
 

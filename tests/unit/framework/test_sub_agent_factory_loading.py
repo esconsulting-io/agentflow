@@ -265,7 +265,7 @@ async def test_system_sub_agent_approval_override_is_reported_and_enforced(
     enforces.
     """
 
-    @sub_agent(name="ApprovalGateSubAgent", parents=["Parent"], require_approval=decorator_default)
+    @sub_agent(name="ApprovalGateSubAgent", parents=["Parent"], require_approval=decorator_default, icon="cpu_chip")
     class ApprovalGateSubAgent(SubAgent):
         """Sub-agent whose delegation approval is tenant-configurable."""
 
@@ -309,6 +309,7 @@ async def test_system_sub_agent_approval_override_keeps_the_decorator_timeout(mo
         name="ApprovalTimeoutSubAgent",
         parents=["Parent"],
         require_approval={"enabled": False, "timeout_seconds": 120},
+        icon="cpu_chip",
     )
     class ApprovalTimeoutSubAgent(SubAgent):
         """Sub-agent with an explicit approval timeout."""

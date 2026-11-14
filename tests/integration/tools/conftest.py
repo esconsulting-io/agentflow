@@ -69,8 +69,7 @@ async def tenant(provider: DeterministicEmbeddingProvider, budget_runtime: None)
     try:
         await provisioner.run_migrations(name)
         async with tenant_context(name):
-            result = await bootstrap_tenant(await get_database())
-            assert result.errors == []
+            await bootstrap_tenant(await get_database())
             shard = TenantShardIdentity.from_tenant_database(
                 environment=config.settings.ENVIRONMENT, tenant_database=name
             )

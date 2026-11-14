@@ -564,7 +564,7 @@ async def test_extension_scheduled_job_specs_and_handlers_compose_deterministica
 
 @pytest.mark.parametrize("job_type", ["kb_processing_reaper", "conversation_topics"])
 def test_extension_scheduled_jobs_cannot_replace_builtins(monkeypatch: pytest.MonkeyPatch, job_type):
-    from framework.bootstrap.startup import Application
+    from framework.bootstrap.composition import validate_composition
     from framework.extensions import ExtensionContributionError, register_extension_scheduled_job
     from framework.extensions.contributions import extension_contribution_registry
     from framework.workers import scheduled_job_worker
@@ -591,7 +591,7 @@ def test_extension_scheduled_jobs_cannot_replace_builtins(monkeypatch: pytest.Mo
         monkeypatch.setattr(integration_probes, "validate_integration_probe_bindings", lambda: None)
         monkeypatch.setattr(artifact_defaults, "load_artifact_defaults", lambda **_kwargs: [])
         with pytest.raises(ExtensionContributionError, match=f"collide.*{job_type}"):
-            Application._validate_composed_registries({})
+            validate_composition({})
     finally:
         scheduled_job_worker._HANDLERS.clear()
         scheduled_job_worker._HANDLERS.update(handler_snapshot)

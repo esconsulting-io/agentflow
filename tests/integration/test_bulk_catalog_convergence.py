@@ -13,7 +13,7 @@ from sqlalchemy import event, text
 from framework.artifacts.defaults import ArtifactDefault
 from framework.bootstrap.resource_catalog import sync_resource_defaults
 from framework.bootstrap.tenant_bootstrap import _sync_prompt_defaults, _sync_sub_agent_counts
-from framework.database.connection import get_database
+from framework.database.connection import get_current_tenant, get_database
 from framework.database.migration_models import Agent, PromptBlock, PromptConfig, SkillModel
 from framework.models.enums import ExecutionType
 from framework.registry import TenantToolState, tool_registry
@@ -56,8 +56,8 @@ async def test_prompt_seed_and_count_convergence_share_agent_locks(processing_te
         lambda: dict.fromkeys(names.values(), SubAgent),
     )
     # Exercise real seed row locks/config persistence with an intentionally empty catalog.
-    monkeypatch.setattr("framework.prompts.catalog.build_agent_prompt_block_catalog", lambda **_kwargs: [])
-    monkeypatch.setattr("framework.prompts.catalog.default_prompt_block_ids", lambda _catalog, **_kwargs: [])
+    monkeypatch.setattr("framework.bootstrap.tenant_bootstrap.build_agent_prompt_block_catalog", lambda **_kwargs: [])
+    monkeypatch.setattr("framework.bootstrap.tenant_bootstrap.default_prompt_block_ids", lambda _catalog, **_kwargs: [])
     async with db.async_session_factory() as session:
         session.add_all([Agent(id=agent_id, name=name, is_system_agent=True) for agent_id, name in names.items()])
         session.add(Agent(id=user_agent_id, name="bootstrap-lock-user", is_system_agent=False, sub_agent_count=77))
@@ -103,7 +103,7 @@ async def test_prompt_seed_and_count_convergence_share_agent_locks(processing_te
             list_prompt_blocks=db.list_prompt_blocks,
             seed_agent_prompt_snapshot_in_session=pause_after_first_seed,
         )
-        seed_task = asyncio.create_task(_sync_prompt_defaults(seed_db))
+        seed_task = asyncio.create_task(_sync_prompt_defaults(seed_db, get_current_tenant()))
         tasks.append(seed_task)
         await asyncio.wait_for(first_seeded.wait(), timeout=5)
         count_task = asyncio.create_task(_sync_sub_agent_counts(SimpleNamespace(async_session_factory=count_session)))
@@ -115,7 +115,7 @@ async def test_prompt_seed_and_count_convergence_share_agent_locks(processing_te
         release_seed.set()
         seeded, counted = await asyncio.wait_for(asyncio.gather(*tasks), timeout=5)
         assert seeded == system_count + 1
-        assert counted == system_count
+        assert counted == 1  # Only the parent's count changed.
         assert len(count_statements) == 3  # Exact IDs, one ordered lock set, one update, independent of cardinality.
         async with db.async_session_factory() as session:
             result = await session.execute(
@@ -141,7 +141,9 @@ async def test_prompt_seed_preserves_user_choice_committed_while_waiting(process
     """Neither config nor owned bodies may be read before the writer finishes."""
     db = await get_database()
     agent_id, block_name = str(uuid4()), f"bootstrap_choice_{uuid4().hex}"
-    monkeypatch.setattr("framework.prompts.catalog.default_prompt_block_ids", lambda _catalog, **_kwargs: [block_name])
+    monkeypatch.setattr(
+        "framework.bootstrap.tenant_bootstrap.default_prompt_block_ids", lambda _catalog, **_kwargs: [block_name]
+    )
     async with db.async_session_factory() as session:
         session.add(Agent(id=agent_id, name="BootstrapChoice", is_system_agent=False))
         await session.flush()
@@ -178,7 +180,7 @@ async def test_prompt_seed_preserves_user_choice_committed_while_waiting(process
                 list_prompt_blocks=db.list_prompt_blocks,
                 seed_agent_prompt_snapshot_in_session=db.seed_agent_prompt_snapshot_in_session,
             )
-            task = asyncio.create_task(_sync_prompt_defaults(seed_db))
+            task = asyncio.create_task(_sync_prompt_defaults(seed_db, get_current_tenant()))
             pid = await asyncio.wait_for(pids.get(), timeout=5)
             async with db.async_session_factory() as observer:
                 assert await _wait_until_blocked(observer, pid, writer_pid) == wait_at
@@ -247,7 +249,7 @@ async def test_prompt_seed_converges_defaults_and_preserves_tenant_composition(p
     )
 
     try:
-        await _sync_prompt_defaults(db)
+        await _sync_prompt_defaults(db, get_current_tenant())
 
         configs = {
             agent_id: await db.get_prompt_config(agent_id, None) for agent_id in (custom_id, missing_id, stale_id)

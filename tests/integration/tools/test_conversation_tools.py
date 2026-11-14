@@ -66,8 +66,7 @@ async def tenant() -> AsyncIterator[Tenant]:
         await provisioner.run_migrations(name)
         async with tenant_context(name):
             db = await get_database()
-            result = await bootstrap_tenant(db)
-            assert result.errors == []
+            await bootstrap_tenant(db)
             main_agent = await db.get_agent_by_name("MainAgent")
             research_agent = await db.get_agent_by_name("ResearchAgent")
         assert main_agent is not None and research_agent is not None

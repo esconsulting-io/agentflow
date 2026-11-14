@@ -1,4 +1,4 @@
-"""Bootstrap must refuse a slug-id system agent with an actionable error.
+"""Bootstrap must refuse a slug-id system agent with an actionable error and stop there.
 
 ``agents.id`` is varchar and bootstrap's system-agent upsert keys on name, so
 a stray slug-id row that claims a system agent's name (toolkit import, fixture
@@ -57,6 +57,10 @@ async def test_bootstrap_names_the_slug_id_row_instead_of_crashing_on_a_cast():
     message = str(excinfo.value)
     # The failure must be the diagnosable refusal, carrying the row to fix —
     # not the untraceable uuid-cast crash it used to be.
+    assert excinfo.value.step == "resource catalog"
     assert IMPOSTOR_ID in message
     assert "non-UUID" in message
     assert "invalid input syntax" not in message
+    # Bootstrap stops at the failing step: no later step writes the tenant.
+    async with db.async_session_factory() as session:
+        assert await session.scalar(sa.text("SELECT count(*) FROM scheduled_jobs")) == 0

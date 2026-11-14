@@ -19,7 +19,7 @@ def build_agent_config(
     *,
     agent_name: str,
     description: str | None,
-    icon: str | None,
+    icon: str,
     icon_type: str | None,
     enable_reflection: bool,
     optional_settings: dict[str, Any],
@@ -62,7 +62,7 @@ def agent(
     name: str | None = None,
     description: str | None = None,
     llm_config: dict[str, Any] | None = None,
-    icon: str | None = None,
+    icon: str,
     icon_type: str | None = None,
     label: str | None = None,
     admin_only: bool = False,
@@ -85,7 +85,7 @@ def agent(
         description: Agent description. Defaults to the first line of the class docstring.
         llm_config: LLM settings, such as ``model`` and ``response_format``. Without a ``model`` the tenant's
             model selection picks one per run.
-        icon: Icon key for UI display.
+        icon: ``SIcon`` icon key for UI display.
         icon_type: Icon type. Defaults to "heroicon".
         label: Display label, used when the tenant has not renamed the agent.
         admin_only: Whether only a verified control-plane admin may list and run the agent. Customer runtime
@@ -103,7 +103,7 @@ def agent(
 
     Example::
 
-        @agent(name="ResearchAgent", description="Researches companies.")
+        @agent(name="ResearchAgent", description="Researches companies.", icon="magnifying_glass")
         class ResearchAgent(Agent):
             pass
     """

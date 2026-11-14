@@ -103,9 +103,8 @@ def _resolve_reindex_tenants(explicit_tenants: Sequence[str] | None) -> list[str
 
 
 async def _reindex_tenant(tenant_name: str, *, force_rebuild: bool) -> dict[str, int]:
-    from framework.bootstrap.tenant_bootstrap import load_tenant_system_kb_specs
     from framework.database.connection import get_database, tenant_context
-    from framework.knowledge.system_kbs import reindex_system_kb_sources
+    from framework.knowledge.system_kbs import load_tenant_system_kb_specs, reindex_system_kb_sources
 
     async with tenant_context(tenant_name):
         db = await get_database()

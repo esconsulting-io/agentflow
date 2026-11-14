@@ -166,7 +166,7 @@ async def test_provision_tenant_canonicalizes_tenant_before_each_step():
     "boom",
     [
         RuntimeError("bootstrap blew up"),
-        TenantBootstrapError(BootstrapResult(errors=["Budget policy initialization failed: retained evidence"])),
+        TenantBootstrapError("acme", "budget policies", RuntimeError("retained evidence")),
     ],
 )
 async def test_provision_tenant_propagates_bootstrap_failure(boom):
@@ -190,42 +190,6 @@ async def test_provision_tenant_propagates_bootstrap_failure(boom):
         await provisioner.provision_tenant("acme")
     assert raised.value is boom
     assert get_current_tenant() is None
-
-
-@pytest.mark.asyncio
-async def test_seed_default_data_logs_structured_bootstrap_failure_details():
-    """Fatal bootstrap errors raise, but per-error and warning details stay visible in logs."""
-    provisioner = TenantProvisioner()
-    fake_db = SimpleNamespace()
-    bootstrap_error = TenantBootstrapError(
-        BootstrapResult(errors=["Agent upsert failed: write failed"], warnings=["Prompt default sync failed: soft"])
-    )
-    log_messages: dict[str, list[str]] = {"error": [], "warning": [], "info": []}
-
-    class FakeLogger:
-        def error(self, message: str, **kwargs):  # noqa: ARG002
-            log_messages["error"].append(message)
-
-        def warning(self, message: str, **kwargs):  # noqa: ARG002
-            log_messages["warning"].append(message)
-
-        def info(self, message: str, **kwargs):  # noqa: ARG002
-            log_messages["info"].append(message)
-
-    with (
-        patch("framework.database.connection.get_database", AsyncMock(return_value=fake_db)),
-        patch("framework.bootstrap.tenant_bootstrap.bootstrap_tenant", AsyncMock(side_effect=bootstrap_error)),
-        patch("framework.database.tenant_provisioning.logger", FakeLogger()),
-        pytest.raises(TenantBootstrapError),
-    ):
-        await provisioner.seed_default_data("acme")
-
-    assert "Bootstrap error for 'acme': Agent upsert failed: write failed" in log_messages["error"]
-    assert "Bootstrap warning for 'acme': Prompt default sync failed: soft" in log_messages["warning"]
-    assert any(
-        message.startswith("Failed to bootstrap system data for tenant 'acme'") for message in log_messages["error"]
-    )
-    assert get_current_tenant() is None, "contextvar must be restored to its pre-call value"
 
 
 @pytest.mark.asyncio

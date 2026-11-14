@@ -29,6 +29,7 @@ pytestmark = [
     description="Test sub-agent for capability parameter testing",
     parents=["MainAgent"],
     enable_reflection=False,
+    icon="cpu_chip",
 )
 class CapabilitySubAgentForTest(SubAgent):
     """Test sub-agent that should accept capability parameters."""
@@ -41,6 +42,7 @@ class CapabilitySubAgentForTest(SubAgent):
     description="Test sub-agent for approval configuration",
     parents=["MainAgent"],
     require_approval={"timeout_seconds": 120},
+    icon="cpu_chip",
 )
 class ApprovalSubAgentForTest(SubAgent):
     """Test sub-agent that requires approval when exposed as a tool."""
@@ -60,6 +62,7 @@ class TypedHandoffInput(BaseModel):
     description="Test sub-agent for typed handoff",
     parents=["MainAgent"],
     input_model=TypedHandoffInput,
+    icon="cpu_chip",
 )
 class TypedHandoffSubAgentForTest(SubAgent):
     """Test sub-agent with a custom handoff schema."""
@@ -116,7 +119,9 @@ class TestSubAgentCapabilityParameters:
         assert "model" not in sub.config.llm_config
 
     def test_sub_agent_partial_llm_config_adds_no_model(self):
-        @sub_agent(name="PartialLlmConfigSubAgent", parents=["MainAgent"], llm_config={"temperature": 0.7})
+        @sub_agent(
+            name="PartialLlmConfigSubAgent", parents=["MainAgent"], llm_config={"temperature": 0.7}, icon="cpu_chip"
+        )
         class PartialLlmConfigSubAgent(SubAgent):
             """Fixture PartialLlmConfigSubAgent."""
 
@@ -190,7 +195,7 @@ class TestSubAgentCapabilityParameters:
         """Sub-agent parent topology has exactly one spelling: parents."""
         with pytest.raises(TypeError, match="parent_agents"):
 
-            @sub_agent(name="ParentAgentsAliasSubAgent", parent_agents=["MainAgent"])
+            @sub_agent(name="ParentAgentsAliasSubAgent", parent_agents=["MainAgent"], icon="cpu_chip")
             class ParentAgentsAliasSubAgent(SubAgent):
                 """Fixture ParentAgentsAliasSubAgent."""
 
@@ -198,18 +203,18 @@ class TestSubAgentCapabilityParameters:
         """The tool-scoping agent= spelling is not valid for sub-agent topology."""
         with pytest.raises(TypeError, match="agent"):
 
-            @sub_agent(name="AgentAliasSubAgent", agent=["MainAgent"])
+            @sub_agent(name="AgentAliasSubAgent", agent=["MainAgent"], icon="cpu_chip")
             class AgentAliasSubAgent(SubAgent):
                 """Fixture AgentAliasSubAgent."""
 
     def test_sub_agent_empty_parents_clears_inherited_parent_names(self):
         """An explicit empty parents list should override inherited topology."""
 
-        @sub_agent(name="InheritedParentSubAgent", parents=["MainAgent"])
+        @sub_agent(name="InheritedParentSubAgent", parents=["MainAgent"], icon="cpu_chip")
         class InheritedParentSubAgent(SubAgent):
             """Fixture InheritedParentSubAgent."""
 
-        @sub_agent(name="HiddenInheritedParentSubAgent", parents=[])
+        @sub_agent(name="HiddenInheritedParentSubAgent", parents=[], icon="cpu_chip")
         class HiddenInheritedParentSubAgent(InheritedParentSubAgent):
             """Fixture HiddenInheritedParentSubAgent."""
 
@@ -219,7 +224,7 @@ class TestSubAgentCapabilityParameters:
         """Sub-agent outputs are large synthesis answers; the @sub_agent
         decorator defaults ``evictable`` to True (opposite of @tool)."""
 
-        @sub_agent(name="DefaultEvictableSubAgent", parents=["MainAgent"])
+        @sub_agent(name="DefaultEvictableSubAgent", parents=["MainAgent"], icon="cpu_chip")
         class DefaultEvictableSubAgent(SubAgent):
             """Fixture DefaultEvictableSubAgent."""
 
@@ -229,7 +234,7 @@ class TestSubAgentCapabilityParameters:
     def test_sub_agent_evictable_can_be_disabled(self):
         """Individual sub-agents can opt out of eviction with evictable=False."""
 
-        @sub_agent(name="NonEvictableSubAgent", parents=["MainAgent"], evictable=False)
+        @sub_agent(name="NonEvictableSubAgent", parents=["MainAgent"], evictable=False, icon="cpu_chip")
         class NonEvictableSubAgent(SubAgent):
             """Fixture NonEvictableSubAgent."""
 

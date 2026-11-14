@@ -113,7 +113,6 @@ def _run_startup_script(tmp_path: Path, *, module_name: str, script: str) -> Non
         {
             "AGENTFLOW_ALLOW_NO_DATABASE": "true",
             "AGENTFLOW_EXTENSION_MODULES": module_name,
-            "AGENTFLOW_STRICT_DISCOVERY": "true",
             "PYTHONPATH": os.pathsep.join((str(tmp_path), environment.get("PYTHONPATH", ""))),
         }
     )
@@ -145,10 +144,12 @@ def test_zero_extension_catalog_exposes_main_agent_authoring_without_a_dedicated
             return None
 
         async def start():
+            import framework.bootstrap.composition as composition
+
+            composition.validate_composition = lambda registered: None
             application = Application()
             application._create_litellm_service = no_op
             application._load_application_tools = no_op
-            application._validate_composed_registries = lambda registered: None
             application._startup_tenant_names = lambda: ()
             await application.startup()
 

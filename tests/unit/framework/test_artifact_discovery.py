@@ -36,16 +36,6 @@ def _spy_on_logger_warnings(monkeypatch, module) -> list[str]:
 
 
 @pytest.fixture
-def strict_discovery(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("config.settings.AGENTFLOW_STRICT_DISCOVERY", True)
-
-
-@pytest.fixture
-def lenient_discovery(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("config.settings.AGENTFLOW_STRICT_DISCOVERY", False)
-
-
-@pytest.fixture
 def isolated_registries():
     """Snapshot the module-level artifact registries and restore after the test.
 
@@ -571,20 +561,7 @@ def summarize(content):
         load_artifact_defaults(root=tmp_path)
         assert "should_not_register" not in _SUMMARIZERS
 
-    def test_missing_artifact_py_is_silent_in_default_mode(
-        self, isolated_registries, lenient_discovery, tmp_path: Path, monkeypatch
-    ):
-        # Empty <type>/ folders are benign (e.g. scaffolded before the
-        # ARTIFACT.py is written). Default mode must not spam warnings.
-        from framework.artifacts import defaults
-
-        (tmp_path / "no_py_file").mkdir()
-        warnings = _spy_on_logger_warnings(monkeypatch, defaults)
-
-        defaults.load_artifact_defaults(root=tmp_path)
-        assert warnings == []
-
-    def test_strict_raises_on_missing_artifact_py(self, isolated_registries, strict_discovery, tmp_path: Path):
+    def test_missing_artifact_py_raises(self, isolated_registries, tmp_path: Path):
         (tmp_path / "no_py_file").mkdir()
 
         from framework.artifacts.defaults import load_artifact_defaults
@@ -592,18 +569,7 @@ def summarize(content):
         with pytest.raises(ValueError, match="Missing ARTIFACT.py"):
             load_artifact_defaults(root=tmp_path)
 
-    def test_import_failure_logs_warning_default(
-        self, isolated_registries, lenient_discovery, tmp_path: Path, monkeypatch
-    ):
-        from framework.artifacts import defaults
-
-        _write_artifact_py(tmp_path / "broken", "raise RuntimeError('boom')")
-        warnings = _spy_on_logger_warnings(monkeypatch, defaults)
-
-        defaults.load_artifact_defaults(root=tmp_path)
-        assert any("Skipping invalid artifact" in m for m in warnings)
-
-    def test_import_failure_raises_in_strict(self, isolated_registries, strict_discovery, tmp_path: Path):
+    def test_import_failure_raises(self, isolated_registries, tmp_path: Path):
         _write_artifact_py(tmp_path / "broken", "raise RuntimeError('boom')")
 
         from framework.artifacts.defaults import load_artifact_defaults
@@ -639,33 +605,7 @@ def summarize(content):
         assert "idempotent" in _DEFAULTS
         assert not any("idempotent" in message and "shadows" in message for message in warnings)
 
-    def test_folder_name_must_match_name_kwarg(
-        self, isolated_registries, lenient_discovery, tmp_path: Path, monkeypatch
-    ):
-        # Common bug: dev copies _template/, renames the folder, forgets to
-        # update @artifact(name=...). The decorator registers under the
-        # template's placeholder name while the folder says something else.
-        # Default mode: warn loudly so it's noticed.
-        from framework.artifacts import defaults
-
-        _write_artifact_py(
-            tmp_path / "renamed_folder",
-            """
-from framework.artifacts import artifact
-
-
-@artifact(description="Fixture artifact.", name="wrong_name", label="Mismatched")
-def summarize(content):
-    '''Fixture tag contract.'''
-    return {}
-""",
-        )
-        warnings = _spy_on_logger_warnings(monkeypatch, defaults)
-
-        defaults.load_artifact_defaults(root=tmp_path)
-        assert any("renamed_folder" in m for m in warnings), warnings
-
-    def test_folder_name_mismatch_raises_in_strict(self, isolated_registries, strict_discovery, tmp_path: Path):
+    def test_folder_name_mismatch_raises(self, isolated_registries, tmp_path: Path):
         from framework.artifacts.defaults import load_artifact_defaults
 
         _write_artifact_py(
@@ -764,10 +704,8 @@ def summarize(content):
         monkeypatch.setattr(
             artifact_defaults_module,
             "_scan_artifact_root",
-            lambda base, *, strict, layer="framework": (
-                None
-                if base == artifact_defaults_module._default_artifacts_root()
-                else _real_scan(base, strict=strict, layer=layer)
+            lambda base, *, layer="framework": (
+                None if base == artifact_defaults_module._default_artifacts_root() else _real_scan(base, layer=layer)
             ),
         )
         monkeypatch.setattr(artifact_defaults_module, "extension_artifact_roots", lambda: [extension_root])
@@ -811,10 +749,8 @@ def summarize(content):
         monkeypatch.setattr(
             artifact_defaults_module,
             "_scan_artifact_root",
-            lambda base, *, strict, layer="framework": (
-                None
-                if base == artifact_defaults_module._default_artifacts_root()
-                else _real_scan(base, strict=strict, layer=layer)
+            lambda base, *, layer="framework": (
+                None if base == artifact_defaults_module._default_artifacts_root() else _real_scan(base, layer=layer)
             ),
         )
         monkeypatch.setattr(artifact_defaults_module, "extension_artifact_roots", lambda: [extension_root])
@@ -893,8 +829,8 @@ def summarize(content):
         monkeypatch.setattr(
             artifact_defaults_module,
             "_scan_artifact_root",
-            lambda base, *, strict, layer="framework": (
-                _real_scan(base, strict=strict, layer=layer)
+            lambda base, *, layer="framework": (
+                _real_scan(base, layer=layer)
                 if base == base_root
                 else (
                     _DEFAULTS.setdefault(
@@ -946,7 +882,7 @@ from framework.artifacts.defaults import _scan_artifact_root as _real_scan  # no
 
 
 def test_unknown_artifact_reads_bound_discovery_and_notice_new_roots(isolated_registries, monkeypatch, tmp_path):
-    """Tenant types avoid repeated filesystem scans without hiding new extensions or strict errors."""
+    """Tenant types avoid repeated filesystem scans without hiding new extensions or discovery errors."""
     from framework.artifacts import defaults
     from framework.artifacts.action_metadata import resolve_artifact_action_surface
 
@@ -1000,63 +936,3 @@ def summarize(content, _type):
     _write_artifact_py(extension_root / "invalid_discovery_fixture", "raise ValueError('invalid artifact definition')")
     with pytest.raises(ValueError, match="invalid artifact definition"):
         defaults.load_artifact_defaults()
-
-
-def test_lazy_lookup_retries_an_artifact_whose_import_was_skipped(
-    isolated_registries, lenient_discovery, monkeypatch, tmp_path
-):
-    """A non-strict scan that skipped a failing import is not remembered as complete (finding 1721-1)."""
-    from framework.artifacts import defaults
-
-    framework_root = tmp_path / "framework"
-    framework_root.mkdir()
-    extension_root = tmp_path / "extension"
-    broken = tmp_path / "broken"
-    broken.write_text("1")
-    _write_artifact_py(
-        extension_root / "flaky_locked_fixture",
-        f"""
-from pathlib import Path
-
-if Path({str(broken)!r}).exists():
-    raise ImportError("cannot import name X from partially initialized module")
-
-from framework.artifacts import artifact
-
-@artifact(
-    description="Server-owned type",
-    name="flaky_locked_fixture",
-    label="Flaky",
-    llm_authored=False,
-    server_managed_state_keys=frozenset({{"locked"}}),
-)
-def summarize(content, _type):
-    return {{}}
-""",
-    )
-    monkeypatch.setattr(defaults, "_DISCOVERED_ROOTS", None)
-    monkeypatch.setattr(defaults, "base_artifact_roots", lambda: [])
-    monkeypatch.setattr(defaults, "_default_artifacts_root", lambda: framework_root)
-    monkeypatch.setattr(defaults, "extension_artifact_roots", lambda: [extension_root])
-    scanned = []
-    original = defaults._scan_artifact_root
-
-    def scan(root, **kwargs):
-        scanned.append(root)
-        return original(root, **kwargs)
-
-    monkeypatch.setattr(defaults, "_scan_artifact_root", scan)
-
-    assert defaults.get_artifact_default("flaky_locked_fixture") is None
-    assert defaults.is_llm_authored_artifact_type("flaky_locked_fixture") is True
-    assert len(scanned) == 4
-
-    broken.unlink()
-    assert defaults.is_llm_authored_artifact_type("flaky_locked_fixture") is False
-    assert defaults.artifact_server_managed_state_keys("flaky_locked_fixture") == frozenset({"locked"})
-    assert len(scanned) == 6
-
-    # Once the scan completes cleanly, unknown tenant types stop rescanning again.
-    assert defaults.get_artifact_default("tenant_custom_type") is None
-    assert defaults.get_artifact_default("another_tenant_custom_type") is None
-    assert len(scanned) == 6

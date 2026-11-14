@@ -86,7 +86,6 @@ async def test_bootstrap_persists_extension_policies_without_redis(tenant_databa
         "_delete_orphaned_system_agents",
         "_report_reserved_attribution_name_collisions",
         "_sync_relationships",
-        "_sync_tenant_tools",
         "_sync_guardrail_catalog",
         "_sync_sub_agent_counts",
         "_sync_prompt_defaults",
@@ -94,10 +93,11 @@ async def test_bootstrap_persists_extension_policies_without_redis(tenant_databa
     ):
         monkeypatch.setattr(tenant_bootstrap, method, AsyncMock(return_value=0))
     monkeypatch.setattr(tenant_bootstrap, "_sync_resource_catalog", AsyncMock(return_value=(0, 0)))
-    monkeypatch.setattr(tenant_bootstrap, "load_tenant_system_kb_specs", AsyncMock(return_value=[]))
-    monkeypatch.setattr("framework.knowledge.system_kbs.sync_system_kb_catalog", AsyncMock(return_value={}))
-    monkeypatch.setattr(tenant_bootstrap.AgentFactory, "ensure_implementations_registered", lambda: None)
-    monkeypatch.setattr("framework.extensions.load_configured_extensions", lambda: None)
+    monkeypatch.setattr(tenant_bootstrap.tool_registry, "sync_system_tools_to_db", AsyncMock(return_value=0))
+    monkeypatch.setattr(
+        tenant_bootstrap, "_sync_knowledge_bases", AsyncMock(return_value={"kbs_upserted": 0, "skipped_locked": 0})
+    )
+    monkeypatch.setattr(tenant_bootstrap, "_register_code_definitions", AsyncMock())
     monkeypatch.setattr(
         "framework.database.connection.get_database",
         AsyncMock(return_value=SimpleNamespace(async_session_factory=sessions)),
@@ -117,7 +117,7 @@ async def test_bootstrap_persists_extension_policies_without_redis(tenant_databa
         async with sessions() as session:
             await session.execute(text("DELETE FROM budget_policy_active WHERE policy_id=:id"), {"id": policy_id})
             await session.commit()
-        with pytest.raises(tenant_bootstrap.TenantBootstrapError, match="Budget policy initialization failed"):
+        with pytest.raises(tenant_bootstrap.TenantBootstrapError, match="failed at step 'budget policies'"):
             await provisioner.seed_default_data(name)
         other_name, other_sessions = tenant_databases[1]
         monkeypatch.setattr(

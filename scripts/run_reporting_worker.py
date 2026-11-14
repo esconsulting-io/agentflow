@@ -21,7 +21,7 @@ logger = get_logger()
 
 
 async def run(tenant: str, *, once: bool = False) -> None:
-    load_configured_extensions(raise_on_failure=True)
+    load_configured_extensions()
     register_job_handler("usage_summary_daily", handle_usage_summary_daily)
     logger.info("Reporting-only worker started", data={"tenant": tenant, "once": once})
     while True:

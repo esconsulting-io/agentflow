@@ -105,7 +105,7 @@ async def test_active_receipts_revalidate_current_authority_without_query_fanout
     # The parent may receive selected draft IDs, but storage/API/trace metadata
     # must never fetch or copy the artifact's private body.
     secret = "PRIVATE-UNPRESENTED-ARTIFACT-BODY"
-    assert (await bootstrap_tenant(db)).errors == []
+    await bootstrap_tenant(db)
     with bound_scope_partition(state.partition):
         child_scope = ArtifactAuthoringScope(state.cid, state.call_id, "original_root")
         draft = await _create_report(child_scope, body=secret)

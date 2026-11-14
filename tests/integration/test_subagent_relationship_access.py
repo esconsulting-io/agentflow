@@ -50,7 +50,7 @@ async def relationship_catalog(processing_tenant, monkeypatch):
     # not consume or rename another test's MainAgent row in the shared database.
     monkeypatch.setattr(agent_catalog_service, "MAIN_AGENT_NAME", names[ids["parent"]])
 
-    @agent(name=f"{prefix}-protected", admin_only=True)
+    @agent(name=f"{prefix}-protected", admin_only=True, icon="cpu_chip")
     class ProtectedRelationshipAgent(RuntimeAgent):
         """Owned code policy, independent of installed extension agents."""
 

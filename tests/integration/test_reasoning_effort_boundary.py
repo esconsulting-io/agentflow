@@ -93,7 +93,7 @@ def _current_agent_registry() -> Any:
 @pytest_asyncio.fixture
 async def admin_client(bootstrapped_tenant: str, monkeypatch) -> AsyncIterator[tuple[httpx.AsyncClient, Any]]:
     db = await get_database()
-    assert (await bootstrap_tenant(db)).errors == []
+    await bootstrap_tenant(db)
     registry = DatabaseBackedRegistry()
     monkeypatch.setattr(agents, "get_agent_registry", lambda: registry)
     previous = _current_agent_registry()

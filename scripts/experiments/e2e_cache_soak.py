@@ -530,9 +530,7 @@ async def provision_tenant(tenant: str) -> None:
     await provisioner.run_migrations(tenant)
     async with tenant_context(tenant):
         database = await get_database()
-        result = await bootstrap_tenant(database)
-        if result.errors:
-            raise SystemExit(f"tenant bootstrap failed: {result.errors}")
+        await bootstrap_tenant(database)
 
 
 async def drop_tenant(tenant: str, dsn: str) -> None:

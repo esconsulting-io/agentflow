@@ -78,7 +78,7 @@ async def _async_main(args: argparse.Namespace) -> int:
         selected = [tenant for tenant in configured if tenant not in excluded]
         if not selected:
             raise ValueError("No business tenant databases selected")
-        load_configured_extensions(raise_on_failure=True)
+        load_configured_extensions()
         defaults = load_artifact_defaults()
         if not defaults:
             raise ValueError("No code artifact defaults discovered")

@@ -21,12 +21,9 @@ from framework.knowledge.sources.public_fetch_policy import (
     restore_public_fetch_policies,
     snapshot_public_fetch_policies,
 )
-from framework.logging.enhanced_logger import get_logger
 from framework.plugins.defaults import register_default_providers
 from framework.plugins.registry import PluginProviderSelection, PluginRegistry, plugin_registry
 from framework.security.redaction import redact_text
-
-logger = get_logger()
 
 _MODULE_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$")
 _registration_in_progress: ContextVar[bool] = ContextVar("extension_registration_in_progress", default=False)
@@ -256,10 +253,9 @@ def load_configured_extensions(
     provider_selection: PluginProviderSelection | None = None,
     registry: ExtensionRegistry = extension_registry,
     provider_registry: PluginRegistry = plugin_registry,
-    raise_on_failure: bool | None = None,
 ) -> ExtensionLoadResult:
-    """Compose configured extensions and validate the resulting provider selection."""
-    if module_names is None or provider_selection is None or raise_on_failure is None:
+    """Compose configured extensions and validate the resulting provider selection; a failing extension raises."""
+    if module_names is None or provider_selection is None:
         from config import settings as config_settings
 
         if module_names is None:
@@ -272,16 +268,9 @@ def load_configured_extensions(
                 scope_resolver_provider=config_settings.AGENTFLOW_SCOPE_RESOLVER_PROVIDER,
                 tenant_mapping_provider=config_settings.AGENTFLOW_TENANT_MAPPING_PROVIDER,
             )
-        if raise_on_failure is None:
-            raise_on_failure = config_settings.AGENTFLOW_STRICT_DISCOVERY
 
     register_default_providers(provider_registry)
-    result = load_extensions(module_names, registry=registry, raise_on_failure=raise_on_failure)
-    if result.failed_count:
-        logger.warning(
-            f"Failed to load {result.failed_count} AgentFlow extensions",
-            data={"failed_modules": result.failed_modules},
-        )
+    result = load_extensions(module_names, registry=registry)
     if not _registration_in_progress.get():
         provider_registry.validate_provider_selection(provider_selection)
         extension_contribution_registry.validate_readiness()

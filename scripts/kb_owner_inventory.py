@@ -113,14 +113,12 @@ def _declared_system_kb_ids(tenant: str) -> frozenset[str]:
     from framework.knowledge.kb_templates import load_kb_templates
     from framework.knowledge.system_kbs import SYSTEM_KB_SPECS
 
-    templates = load_kb_templates()
-    all_template_ids = {template.id for template in templates if template.id is not None}
     template_ids = {
         template.id
-        for template in templates
+        for template in load_kb_templates()
         if template.id is not None and not template.template_only and template.applies_to_tenant(tenant)
     }
-    framework_ids = {spec.id for spec in SYSTEM_KB_SPECS.values() if spec.id not in all_template_ids}
+    framework_ids = {spec.id for spec in SYSTEM_KB_SPECS.values()}
     return frozenset(framework_ids | template_ids)
 
 
@@ -575,7 +573,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         # system KB impossible to classify without fabricated evidence.
         from framework.extensions import load_configured_extensions
 
-        load_configured_extensions(raise_on_failure=True)
+        load_configured_extensions()
         tenants = list(dict.fromkeys(args.tenants or resolve_tenants()))
         if not tenants:
             raise OwnerInventoryError("No active tenant databases were resolved")

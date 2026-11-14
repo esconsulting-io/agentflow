@@ -1,7 +1,8 @@
 """Set-based convergence of bundled resources; tenant choices stay authoritative."""
 
+from dataclasses import dataclass
 import json
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
@@ -10,10 +11,22 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from framework.artifacts.defaults import ArtifactDefault
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
 from framework.logging.enhanced_logger import get_logger
+from framework.services.execution_guard import acquire_locks
 from framework.skills.defaults import SkillDefault
+
+if TYPE_CHECKING:
+    from framework.database.postgresql import PostgreSQLDatabase
 
 logger = get_logger()
 _BATCH_SIZE = 256
+
+
+@dataclass(frozen=True)
+class RenderedSkill:
+    """A brand-templated skill's body and files rendered for one tenant."""
+
+    body: str
+    files: dict[str, str]
 
 
 async def _upsert_defaults(
@@ -52,14 +65,20 @@ async def _upsert_defaults(
     return accepted
 
 
+def _stored_skill(default: SkillDefault, rendered_overrides: dict[str, RenderedSkill]) -> RenderedSkill:
+    override = rendered_overrides.get(default.id)
+    return RenderedSkill(body=default.body, files=default.files) if override is None else override
+
+
 async def sync_resource_defaults(
-    db: Any,
+    db: "PostgreSQLDatabase",
     skills: list[SkillDefault],
     artifacts: list[ArtifactDefault],
-    rendered: dict[str, tuple[str, dict[str, str]]],
+    rendered_overrides: dict[str, RenderedSkill],
 ) -> tuple[list[SkillDefault], list[ArtifactDefault]]:
+    """Upsert skill and artifact defaults; ``rendered_overrides`` replaces a skill's body and files by skill id."""
     try:
-        return await _sync_resource_defaults(db, skills, artifacts, rendered)
+        return await _sync_resource_defaults(db, skills, artifacts, rendered_overrides)
     except IntegrityError as exc:
         if sqlstate(exc) != PG_UNIQUE_VIOLATION:
             raise
@@ -67,14 +86,14 @@ async def sync_resource_defaults(
         # snapshot. Rerun once: the name check now sees that row and skips only
         # the colliding default instead of failing every default with it.
         logger.warning("Retrying system resource convergence after a concurrent same-name tenant create")
-    return await _sync_resource_defaults(db, skills, artifacts, rendered)
+    return await _sync_resource_defaults(db, skills, artifacts, rendered_overrides)
 
 
 async def _sync_resource_defaults(
-    db: Any,
+    db: "PostgreSQLDatabase",
     skills: list[SkillDefault],
     artifacts: list[ArtifactDefault],
-    rendered: dict[str, tuple[str, dict[str, str]]],
+    rendered_overrides: dict[str, RenderedSkill],
 ) -> tuple[list[SkillDefault], list[ArtifactDefault]]:
     if not skills and not artifacts:
         return [], []
@@ -83,7 +102,7 @@ async def _sync_resource_defaults(
             "id": default.id,
             "name": default.name,
             "description": default.description,
-            "body": rendered.get(default.id, (default.body, default.files))[0],
+            "body": _stored_skill(default, rendered_overrides).body,
             "tags": default.tags,
             "required_tools": default.required_tools,
             "required_artifacts": default.required_artifacts,
@@ -123,8 +142,6 @@ async def _sync_resource_defaults(
     async with db.async_session_factory() as session:
         # Serialize competing resource convergers; release before resource
         # grants/provider work. CRUD writers remain protected by unique names.
-        from framework.services.execution_guard import acquire_locks
-
         await acquire_locks(session, ["catalog:resources"])
         skill_ids = await _upsert_defaults(session, "skills", skill_rows, {"available"})
         artifact_ids = await _upsert_defaults(session, "artifacts", artifact_rows, {"available"})
@@ -132,7 +149,7 @@ async def _sync_resource_defaults(
             {"skill_id": default.id, "path": path, "content": content}
             for default in skills
             if default.id in skill_ids
-            for path, content in rendered.get(default.id, (default.body, default.files))[1].items()
+            for path, content in _stored_skill(default, rendered_overrides).files.items()
         ]
         if skill_ids:
             await session.execute(

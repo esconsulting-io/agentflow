@@ -7,7 +7,7 @@ import pytest
 from sqlalchemy import text
 
 from framework.bootstrap import tenant_bootstrap
-from framework.database.connection import get_database, tenant_context
+from framework.database.connection import get_current_tenant, get_database, tenant_context
 
 pytestmark = [
     pytest.mark.integration,
@@ -25,14 +25,14 @@ async def test_extension_scheduled_job_seed_is_set_based_idempotent_and_exact(
 ) -> None:
     specs = ({"job_type": _JOB_TYPE, "schedule": "0 6 * * *", "timezone": "UTC"},)
     next_run = datetime(2026, 8, 11, 6, tzinfo=timezone.utc)
-    monkeypatch.setattr("framework.workers.scheduled_job_handlers.get_scheduled_job_specs", lambda: specs)
-    monkeypatch.setattr("framework.utils.scheduled_job_time.calculate_next_run", lambda *_args: next_run)
+    monkeypatch.setattr("framework.bootstrap.tenant_bootstrap.get_scheduled_job_specs", lambda: specs)
+    monkeypatch.setattr("framework.bootstrap.tenant_bootstrap.calculate_next_run", lambda *_args: next_run)
 
     async with tenant_context(processing_tenant):
         database = await get_database()
         try:
-            assert await tenant_bootstrap._seed_scheduled_jobs(database) == 1
-            assert await tenant_bootstrap._seed_scheduled_jobs(database) == 0
+            assert await tenant_bootstrap._seed_scheduled_jobs(database, get_current_tenant()) == 1
+            assert await tenant_bootstrap._seed_scheduled_jobs(database, get_current_tenant()) == 0
 
             async with database.async_session_factory() as session:
                 result = await session.execute(

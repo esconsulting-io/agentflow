@@ -13,24 +13,13 @@ package so their registration side-effects run before any prompt renders.
 
 from pathlib import Path
 
-from config.settings import AGENTFLOW_STRICT_DISCOVERY
 from framework.content_paths import base_prompt_roots, bundled_content_pack_prompt_roots, extension_prompt_roots
-from framework.logging.enhanced_logger import get_logger
 from framework.prompts.discovery import default_prompt_root, discover_prompts
-
-logger = get_logger()
 
 
 def _discover_prompt_roots(roots: list[Path]) -> None:
     for root in roots:
-        discovery = discover_prompts(
-            root,
-            skip_existing=True,
-            raise_on_failure=AGENTFLOW_STRICT_DISCOVERY,
-        )
-        if discovery.errors:
-            for path, error in discovery.errors.items():
-                logger.warning(f"Prompt discovery error at {path}: {error}")
+        discover_prompts(root, skip_existing=True, raise_on_failure=True)
 
 
 _discovered_extension_prompt_roots: set[Path] = set()

@@ -81,8 +81,7 @@ class Calls:
 async def calls(bootstrapped_tenant: str) -> AsyncIterator[Calls]:
     register_runtime_catalog_modules()
     db = await get_database()
-    bootstrap = await bootstrap_tenant(db)
-    assert bootstrap.errors == []
+    await bootstrap_tenant(db)
     conversation = await ConversationService.create_conversation(owner_user_id=_OWNER, title="Drafts")
     suffix = uuid.uuid4().hex[:12]
     root, child, grandchild = f"call_root_{suffix}", f"call_child_{suffix}", f"call_grandchild_{suffix}"

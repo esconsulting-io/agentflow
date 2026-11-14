@@ -26,7 +26,7 @@ def sub_agent(
     parents: str | list[str] | None = None,
     input_model: type[BaseModel] | None = None,
     llm_config: dict[str, Any] | None = None,
-    icon: str | None = None,
+    icon: str,
     icon_type: str | None = None,
     voice: str | None = None,
     style: str | None = None,
@@ -57,7 +57,7 @@ def sub_agent(
         input_model: Pydantic model that replaces the default ``message`` handoff schema.
         llm_config: LLM settings, such as ``model`` and ``response_format``. Without a ``model`` the tenant's
             model selection picks one per run.
-        icon: Icon key for UI display.
+        icon: ``SIcon`` icon key for UI display.
         icon_type: Icon type. Defaults to "heroicon".
         voice: Default response voice.
         style: Default response style.
@@ -82,7 +82,12 @@ def sub_agent(
 
     Example::
 
-        @sub_agent(name="ResearchAgent", description="Researches companies.", parents=[MAIN_AGENT_NAME])
+        @sub_agent(
+            name="ResearchAgent",
+            description="Researches companies.",
+            icon="magnifying_glass",
+            parents=[MAIN_AGENT_NAME],
+        )
         class ResearchAgent(SubAgent):
             pass
     """

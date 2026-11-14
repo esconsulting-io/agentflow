@@ -38,7 +38,7 @@ async def _resolve_as(tenant: str, user_id: str, refs: list[dict[str, str]]):
 
 async def test_only_a_conversation_reader_resolves_agentflow_output_refs(bootstrapped_tenant: str) -> None:
     assert import_context_modules().failed_modules == {}
-    assert (await bootstrap_tenant(await get_database())).errors == []
+    await bootstrap_tenant(await get_database())
     conversation = await ConversationService.create_conversation(owner_user_id=_OWNER, title="Prior step")
     artifact = await ArtifactService.create_artifact(
         conversation_id=conversation.id,

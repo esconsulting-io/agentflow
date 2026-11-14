@@ -94,7 +94,7 @@ Every extension point is a single decorator or function call, all evaluated at i
 | `@prompt_block(name, agents=...)` | Register a lazy async prompt-block builder | `prompt_block_registry` | Discovery/import of `prompts/dynamic/<name>/PROMPT.py` |
 | `static_block(name, content, ...)` | Register a static prompt block | Same registry as `@prompt_block` | Import time |
 | `@entity_resolver(system)` | Resolve `@mentions` from a given system to LLM context | `_resolvers[system]` | Import of `framework/context/resolvers/*.py` |
-| `system_kb(id, name, agents=[...], ...)` | Declare a knowledge base that syncs to every tenant DB | `SYSTEM_KB_SPECS` → synced during `bootstrap_tenant()` | Import of `framework/knowledge/system_kbs.py` / `framework/bootstrap/seed_kbs.py` |
+| `system_kb(id, name, agents=[...], ...)` | Declare a knowledge base that syncs to every tenant DB | `SYSTEM_KB_SPECS` (framework-wide; `load_tenant_system_kb_specs` adds the tenant's `KB.yaml` template specs) → synced during `bootstrap_tenant()` | Import of the declaring module |
 | `load_artifact_defaults()` / `register_default(...)` | Scan `artifacts/<type>/ARTIFACT.py` and upsert into the tenant `artifacts` table during bootstrap | in-memory defaults list → tenant `artifacts` table during bootstrap | Import of `framework/artifacts/defaults.py` |
 
 Startup sequence: Phase 1 (tenant-agnostic) imports agent classes → tool modules → prompt/content modules → skills scan; Phase 2 (tenant-specific) runs `bootstrap_tenant()` to upsert agents / relationships / KBs into the tenant DB. Adding a new file under `tools/` or `prompts/` is auto-discovered — no manual import needed.

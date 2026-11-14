@@ -17,15 +17,10 @@ logger = get_logger()
 @dataclass(slots=True)
 class MentionDiscoveryResult:
     loaded_modules: list[str] = field(default_factory=list)
-    failed_modules: dict[str, str] = field(default_factory=dict)
 
     @property
     def loaded_count(self) -> int:
         return len(self.loaded_modules)
-
-    @property
-    def failed_count(self) -> int:
-        return len(self.failed_modules)
 
 
 def system_mention_definition(
@@ -171,7 +166,7 @@ def register_mention_definitions(
         register_mention_definition(definition, layer=layer, source=source)
 
 
-def load_mention_definitions(*, strict: bool = False) -> MentionDiscoveryResult:
+def load_mention_definitions() -> MentionDiscoveryResult:
     """Load mention definitions from base roots, core defaults, bundled content packs, and extensions."""
     global _DISCOVERED, _LAST_DISCOVERY_RESULT
     if _DISCOVERED:
@@ -179,21 +174,21 @@ def load_mention_definitions(*, strict: bool = False) -> MentionDiscoveryResult:
 
     result = MentionDiscoveryResult()
     for root in base_mention_roots():
-        _scan_mention_root(root, result, strict=strict, layer="base")
+        _scan_mention_root(root, result)
     register_mention_definitions(CORE_MENTION_DEFINITIONS, layer="framework", source="framework.mentions.defaults")
     for root in bundled_content_pack_mention_roots():
-        _scan_mention_root(root, result, strict=strict, layer=root.parent.name)
+        _scan_mention_root(root, result)
     for root in extension_mention_roots():
-        _scan_mention_root(root, result, strict=strict, layer="extension")
-    _validate_registered_provider_references(strict=strict)
+        _scan_mention_root(root, result)
+    _validate_registered_provider_references()
     _DISCOVERED = True
     _LAST_DISCOVERY_RESULT = result
     _refresh_caches()
     return result
 
 
-def _validate_registered_provider_references(*, strict: bool) -> None:
-    """Report mention definitions whose required runtime provider is absent."""
+def _validate_registered_provider_references() -> None:
+    """Raise when a mention definition's required runtime provider is not registered."""
     from framework.mentions.providers import is_mention_provider_registered
 
     missing_providers: dict[str, list[str]] = {}
@@ -208,14 +203,7 @@ def _validate_registered_provider_references(*, strict: bool) -> None:
         f"{provider_key}: {', '.join(sorted(mention_keys))}"
         for provider_key, mention_keys in sorted(missing_providers.items())
     )
-    message = f"Mention definitions reference unregistered required providers: {rendered}"
-    if strict:
-        raise ValueError(message)
-    logger.warning(
-        message,
-        event="mention.discovery.provider_missing",
-        data={"missing_providers": missing_providers},
-    )
+    raise ValueError(f"Mention definitions reference unregistered required providers: {rendered}")
 
 
 def get_builtin_mention_definitions() -> tuple[MentionDefinition, ...]:
@@ -233,15 +221,15 @@ def get_builtin_mention_by_id() -> dict[str, MentionDefinition]:
     return BUILTIN_MENTION_BY_ID
 
 
-def _scan_mention_root(root: Path, result: MentionDiscoveryResult, *, strict: bool, layer: str) -> None:
+def _scan_mention_root(root: Path, result: MentionDiscoveryResult) -> None:
     if not root.is_dir():
         return
     paths = sorted(path for path in root.glob("*.py") if not path.name.startswith("_"))
     for path in paths:
-        _import_mention_module(path, result, strict=strict, layer=layer)
+        _import_mention_module(path, result)
 
 
-def _import_mention_module(path: Path, result: MentionDiscoveryResult, *, strict: bool, layer: str) -> None:
+def _import_mention_module(path: Path, result: MentionDiscoveryResult) -> None:
     loaded_module = _loaded_module_for_path(path)
     if loaded_module is not None:
         result.loaded_modules.append(loaded_module)
@@ -258,16 +246,9 @@ def _import_mention_module(path: Path, result: MentionDiscoveryResult, *, strict
         sys.modules[module_name] = module
         spec.loader.exec_module(module)
         result.loaded_modules.append(str(path))
-    except Exception as exc:  # noqa: BLE001 - import-time failures can be arbitrary
+    except BaseException:
         sys.modules.pop(module_name, None)
-        result.failed_modules[str(path)] = f"{type(exc).__name__}: {exc}"
-        if strict:
-            raise
-        logger.warning(
-            f"Skipping invalid mention content module at {path}: {exc}",
-            event="mention.discovery.import_failed",
-            data={"path": str(path), "layer": layer},
-        )
+        raise
 
 
 def _external_mention_module_name(path: Path) -> str:

@@ -59,9 +59,8 @@ async def test_first_bootstrap_retires_removed_system_skill_and_preserves_tenant
     removed = await _seed_assigned_skill(db, system=True, required_tool="removed_upgrade_tool")
     tenant = await _seed_assigned_skill(db, system=False, required_tool="load_skill")
 
-    result = await bootstrap_tenant(db)
+    await bootstrap_tenant(db)
 
-    assert result.errors == []
     assert await _assignment_state(db, *removed) == (False, False)
     assert await _assignment_state(db, *tenant) == (True, True)
 
@@ -81,7 +80,7 @@ async def test_bootstrap_rejects_missing_tool_for_a_skill_that_must_remain_activ
                 required_tools=("missing_current_tool",),
             )
         )
-        monkeypatch.setattr("framework.skills.defaults.load_skill_defaults", lambda **_kwargs: defaults)
+        monkeypatch.setattr("framework.bootstrap.tenant_bootstrap.load_skill_defaults", lambda **_kwargs: defaults)
 
     with pytest.raises(TenantBootstrapError, match="Required tools are missing or unavailable: missing_current_tool"):
         await bootstrap_tenant(db)

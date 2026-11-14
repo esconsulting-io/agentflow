@@ -149,9 +149,8 @@ See `framework/prompts/block_registry.py` for the full caching contract.
 These checks run at server startup, before any tenant work begins:
 
 - **Unknown agent name** — if any block declares `agents=["TypoAgentt"]` and
-  `TypoAgentt` is not a registered agent implementation, startup logs a
-  WARN with a `difflib` "did you mean" suggestion. Set
-  `AGENTFLOW_STRICT_DISCOVERY=true` to escalate to a hard fail.
+  `TypoAgentt` is not a registered agent implementation, startup fails with
+  a `difflib` "did you mean" suggestion.
 - **Name collision** — two blocks registering under the same name from
   different source files raise. Re-imports of the same file are idempotent.
 - **Single-string `agents=`** — both `@prompt_block` and `static_block` reject

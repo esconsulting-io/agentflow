@@ -535,7 +535,6 @@ def test_reentrant_extension_loading_validates_only_completed_registration(provi
             provider_selection=selection,
             registry=registry,
             provider_registry=providers,
-            raise_on_failure=True,
         )
 
     def register() -> None:
@@ -570,7 +569,7 @@ async def test_configured_extension_registers_auth_and_composition_contributions
 from framework import Agent, agent
 
 
-@agent(name="CustomerAgent", description="Customer-owned agent")
+@agent(name="CustomerAgent", description="Customer-owned agent", icon="cpu_chip")
 class CustomerAgent(Agent):
     pass
 """.lstrip(),
@@ -684,7 +683,6 @@ extension = AgentFlowExtension(id="customer", version="1.2.3", register=register
             provider_selection=PluginProviderSelection(runtime_auth_provider="customer"),
             registry=registry,
             provider_registry=plugin_registry,
-            raise_on_failure=True,
         )
 
         loaded = result.loaded_extensions[0]
@@ -712,7 +710,6 @@ extension = AgentFlowExtension(id="customer", version="1.2.3", register=register
             provider_selection=PluginProviderSelection(runtime_auth_provider="customer"),
             registry=registry,
             provider_registry=plugin_registry,
-            raise_on_failure=True,
         )
         assert repeated.loaded_extensions == result.loaded_extensions
     finally:

@@ -29,7 +29,6 @@ import sys
 from typing import TYPE_CHECKING, Any, Literal, get_args
 import uuid
 
-import config.settings as config_settings
 from framework.content_paths import base_artifact_roots, extension_artifact_roots
 from framework.logging.enhanced_logger import get_logger
 
@@ -278,26 +277,20 @@ def load_artifact_defaults(root: Path | None = None) -> list[ArtifactDefault]:
     base content roots, then the framework root, then extension content roots.
     ``register_default`` uses setdefault, so the first artifact registered for
     a name wins: base content can replace a framework generic artifact, while
-    extensions can only add new artifacts.
-
-    With ``AGENTFLOW_STRICT_DISCOVERY`` on, an invalid entry raises; with it off, the entry is logged and
-    skipped so a single broken file can't take down the tenant bootstrap.
+    extensions can only add new artifacts. An invalid entry raises.
     """
     global _DISCOVERED_ROOTS
 
     from framework.extensions.contributions import extension_contribution_registry
 
-    strict = config_settings.AGENTFLOW_STRICT_DISCOVERY
     if root is not None:
-        _scan_artifact_root(root, strict=strict)
+        _scan_artifact_root(root)
         return list(_DEFAULTS.values())
 
     roots = _artifact_discovery_roots()
-    import_skipped = False
     for artifact_root, layer in roots:
-        import_skipped = bool(_scan_artifact_root(artifact_root, strict=strict, layer=layer)) or import_skipped
-    # A skipped import may succeed on retry, so only a complete scan is remembered.
-    _DISCOVERED_ROOTS = None if import_skipped else roots
+        _scan_artifact_root(artifact_root, layer=layer)
+    _DISCOVERED_ROOTS = roots
     return [
         replace(default, default_agents=list(policy.default_agents))
         if (policy := extension_contribution_registry.resource_policy("artifact_type", default.name)) is not None
@@ -316,9 +309,8 @@ def get_artifact_defaults() -> tuple[ArtifactDefault, ...]:
 def get_artifact_default(name: str) -> ArtifactDefault | None:
     """Discover each configured root set once for lookups, including unknown tenant types.
 
-    Explicit discovery still rescans, including strict startup validation. A
-    changed base/extension root set is discovered on the next missing lookup,
-    and so is a root set whose last non-strict scan skipped a failing import.
+    Explicit discovery still rescans. A changed base/extension root set is
+    discovered on the next missing lookup.
     """
     if name not in _DEFAULTS and _artifact_discovery_roots() != _DISCOVERED_ROOTS:
         load_artifact_defaults()
@@ -359,7 +351,7 @@ def is_llm_authored_artifact_type(name: str) -> bool:
     return default.llm_authored if default else True
 
 
-def _scan_artifact_root(base: Path, *, strict: bool, layer: str = "framework") -> bool:
+def _scan_artifact_root(base: Path, *, layer: str = "framework") -> None:
     """Walk ``<base>/<type>/ARTIFACT.py`` and fire each ``@artifact`` decorator.
 
     Underscore-prefixed folders are treated as templates and skipped. This
@@ -372,22 +364,15 @@ def _scan_artifact_root(base: Path, *, strict: bool, layer: str = "framework") -
     short-circuits ``_import_artifact_module`` (same canonical module name),
     and ``register_default`` uses setdefault if the import ever did run.
 
-    Returns True when a non-strict scan skipped an ``ARTIFACT.py`` whose import
-    raised. ``_import_artifact_module`` rolls that import back so it can be
-    retried; the caller must not treat such a scan as complete.
+    A folder without ``ARTIFACT.py``, an import failure, or a folder whose
+    ``@artifact`` name differs from the folder name raises.
     """
-    import_skipped = False
     if not base.is_dir():
-        return import_skipped
+        return
     for type_dir in sorted(p for p in base.iterdir() if p.is_dir() and not p.name.startswith(("_", "."))):
         artifact_py = type_dir / "ARTIFACT.py"
         if not artifact_py.is_file():
-            # Empty folder — surface only under strict validation. This is
-            # benign for work-in-progress types being scaffolded before
-            # their ARTIFACT.py lands.
-            if strict:
-                raise ValueError(f"Missing ARTIFACT.py in {type_dir}")
-            continue
+            raise ValueError(f"Missing ARTIFACT.py in {type_dir}")
         if type_dir.name in _DEFAULTS:
             if _artifact_module_loaded_from(type_dir.name, artifact_py):
                 continue
@@ -401,35 +386,16 @@ def _scan_artifact_root(base: Path, *, strict: bool, layer: str = "framework") -
                 data={"name": type_dir.name, "root": str(base), "layer": layer},
             )
             continue
-        try:
-            _import_artifact_module(type_dir.name, artifact_py)
-        except Exception as exc:
-            if strict:
-                raise
-            logger.warning(
-                f"Skipping invalid artifact at {type_dir}: {exc}",
-                event="artifact.discovery.import_failed",
-                data={"dir": str(type_dir), "error": str(exc)},
-            )
-            import_skipped = True
-            continue
+        _import_artifact_module(type_dir.name, artifact_py)
         # Folder-name ↔ ``@artifact(name=...)`` kwarg must match. Catches
         # the common copy-the-template-and-forget-to-rename-type bug where
         # the decorator registers under the template's placeholder name.
         if type_dir.name not in _DEFAULTS:
-            msg = (
+            raise ValueError(
                 f"Artifact folder {type_dir.name!r} imported but no entry "
                 f"matching that name appeared in _DEFAULTS. Ensure "
                 f"ARTIFACT.py declares @artifact(name={type_dir.name!r}, ...)."
             )
-            if strict:
-                raise ValueError(msg)
-            logger.warning(
-                msg,
-                event="artifact.discovery.name_mismatch",
-                data={"dir": str(type_dir)},
-            )
-    return import_skipped
 
 
 def register_default(default: ArtifactDefault) -> None:

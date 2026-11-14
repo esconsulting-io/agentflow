@@ -152,8 +152,7 @@ async def tenant() -> AsyncIterator[str]:
             raise RuntimeError(f"Disposable tenant database already exists: {name}")
         await provisioner.run_migrations(name)
         async with tenant_context(name):
-            result = await bootstrap_tenant(await get_database())
-        assert result.errors == []
+            await bootstrap_tenant(await get_database())
         yield name
     finally:
         if created:

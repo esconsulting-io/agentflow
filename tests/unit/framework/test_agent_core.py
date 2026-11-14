@@ -80,7 +80,9 @@ def test_main_agent_definition_enforces_response_format(model, response_format, 
     class FormatAgent(Agent):
         pass
 
-    configure = agent(name="FormatAgent", llm_config={"model": model, "response_format": response_format})
+    configure = agent(
+        name="FormatAgent", llm_config={"model": model, "response_format": response_format}, icon="cpu_chip"
+    )
     if supported:
         configured = configure(FormatAgent)
         assert configured._agent_config.llm_config["response_format"] == response_format

@@ -15,7 +15,7 @@ import sqlalchemy as sa
 from framework.batch import background_follow_up, job_store
 from framework.context.tool_context import clear_context
 from framework.database.base import ConversationPartData
-from framework.database.connection import get_database, set_current_tenant
+from framework.database.connection import get_current_tenant, get_database, set_current_tenant
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.services import background_follow_up_jobs
 from framework.services.child_notice_receipts import unconsumed_receipt_seqs
@@ -307,7 +307,7 @@ async def goal_runtime_catalog(processing_tool_catalog):
     """An active-goal run requires the catalog's goal tools and the ``goal-management`` skill."""
     from framework.bootstrap.tenant_bootstrap import _sync_resource_catalog
 
-    await _sync_resource_catalog(await get_database())
+    await _sync_resource_catalog(await get_database(), get_current_tenant())
 
 
 async def test_goal_review_and_enforcement_run_under_the_root_turn(

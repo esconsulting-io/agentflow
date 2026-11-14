@@ -104,8 +104,8 @@ def default_kb_template_root() -> Path:
     return _PROJECT_ROOT / "knowledge_bases"
 
 
-def scan_kb_template_root(root: Path, *, strict: bool = True) -> list[KnowledgeBaseTemplate]:
-    """Load every non-underscore ``knowledge_bases/<name>/KB.yaml`` under ``root``."""
+def scan_kb_template_root(root: Path) -> list[KnowledgeBaseTemplate]:
+    """Load every non-underscore ``knowledge_bases/<name>/KB.yaml`` under ``root``; an invalid template raises."""
     templates: list[KnowledgeBaseTemplate] = []
     if not root.is_dir():
         return templates
@@ -115,24 +115,13 @@ def scan_kb_template_root(root: Path, *, strict: bool = True) -> list[KnowledgeB
             continue
         manifest = next((entry / name for name in _MANIFEST_NAMES if (entry / name).is_file()), None)
         if not manifest:
-            if strict:
-                raise ValueError(f"Missing KB.yaml in {entry}")
-            continue
-        try:
-            templates.append(_load_manifest(entry.name, manifest))
-        except (OSError, TypeError, ValueError, yaml.YAMLError) as exc:
-            if strict:
-                raise
-            logger.warning(
-                f"Skipping invalid KB template at {entry}: {exc}",
-                event="knowledge_base.discovery.invalid_template",
-                data={"dir": str(entry), "error": str(exc)},
-            )
+            raise ValueError(f"Missing KB.yaml in {entry}")
+        templates.append(_load_manifest(entry.name, manifest))
 
     return templates
 
 
-def load_kb_templates(*, strict: bool = False) -> list[KnowledgeBaseTemplate]:
+def load_kb_templates() -> list[KnowledgeBaseTemplate]:
     """Return base, framework, and extension content-pack templates.
 
     Base templates load before framework templates, so an installation can
@@ -145,7 +134,7 @@ def load_kb_templates(*, strict: bool = False) -> list[KnowledgeBaseTemplate]:
     framework_keys: set[str] = set()
 
     for root in base_knowledge_base_roots():
-        for template in scan_kb_template_root(root, strict=strict):
+        for template in scan_kb_template_root(root):
             if template.key in by_key:
                 logger.warning(
                     f"Base KB template {template.key!r} at {root} shadows an earlier base template; "
@@ -156,7 +145,7 @@ def load_kb_templates(*, strict: bool = False) -> list[KnowledgeBaseTemplate]:
             by_key[template.key] = template
             base_keys.add(template.key)
 
-    for template in scan_kb_template_root(default_kb_template_root(), strict=strict):
+    for template in scan_kb_template_root(default_kb_template_root()):
         if template.key in by_key:
             logger.warning(
                 f"Framework KB template {template.key!r} is replaced by base content; keeping the base version.",
@@ -167,7 +156,7 @@ def load_kb_templates(*, strict: bool = False) -> list[KnowledgeBaseTemplate]:
         framework_keys.add(template.key)
 
     for root in extension_knowledge_base_roots():
-        for template in scan_kb_template_root(root, strict=strict):
+        for template in scan_kb_template_root(root):
             if template.key in by_key:
                 if template.key in base_keys:
                     source = "base KB template"

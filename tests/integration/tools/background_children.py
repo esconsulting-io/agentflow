@@ -606,8 +606,7 @@ async def _background_children_tenant(
         monkeypatch.setenv("INTERNAL_API_TOKEN", "orch-review-internal")
         async with tenant_context(tenant):
             db = await get_database()
-            bootstrap = await bootstrap_tenant(db)
-            assert bootstrap.errors == []
+            await bootstrap_tenant(db)
             registry = DatabaseBackedRegistry()
             monkeypatch.setattr(shared_registry, "_agent_registry", registry)
             # Complete the real first-request convergence before pinning the scripted provider's model.

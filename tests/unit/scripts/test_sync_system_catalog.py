@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from pathlib import Path
 import sys
-from types import SimpleNamespace
 
 import pytest
 from sqlalchemy.exc import SQLAlchemyError
@@ -79,14 +78,14 @@ async def test_sync_system_catalog_binds_tenant_context(monkeypatch: pytest.Monk
     async def bootstrap_tenant(received_db):
         observed["bootstrap_tenant"] = get_current_tenant()
         observed["received_expected_db"] = "yes" if received_db is db else "no"
-        return SimpleNamespace(errors=[])
+        return BootstrapResult()
 
     monkeypatch.setattr("framework.database.connection.get_database", get_database)
     monkeypatch.setattr("framework.bootstrap.tenant_bootstrap.bootstrap_tenant", bootstrap_tenant)
 
     result = await sync_system_catalog._sync_system_catalog("postgresql://user:pass@localhost/ignored")
 
-    assert result.errors == []
+    assert result == BootstrapResult()
     assert observed == {
         "get_database_tenant": "contoso",
         "bootstrap_tenant": "contoso",
@@ -98,7 +97,7 @@ async def test_sync_system_catalog_binds_tenant_context(monkeypatch: pytest.Monk
 @pytest.mark.parametrize(
     "error",
     [
-        pytest.param(TenantBootstrapError(BootstrapResult(errors=["agent upsert failed"])), id="bootstrap"),
+        pytest.param(TenantBootstrapError("contoso", "system agents", RuntimeError("upsert failed")), id="bootstrap"),
         pytest.param(SQLAlchemyError("db failed"), id="database"),
     ],
 )

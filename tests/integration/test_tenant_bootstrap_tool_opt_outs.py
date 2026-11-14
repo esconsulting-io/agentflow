@@ -67,9 +67,8 @@ async def test_bootstrap_makes_available_an_unavailable_tool_a_bundled_skill_req
         await sync_agent_tool_requirements(db, agent_ids=[main_agent_id])
     assert (await _tool_row(db)).available is False
 
-    result = await bootstrap_tenant(db)
+    await bootstrap_tenant(db)
 
-    assert result.errors == []
     row = await _tool_row(db)
     assert row.available is True
     async with db.async_session_factory() as session:

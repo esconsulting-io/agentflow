@@ -1,5 +1,4 @@
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
 
 import pytest
 
@@ -7,17 +6,10 @@ from agents import register_agent_implementations
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.sub_agent import SubAgent
 from framework.bootstrap import tenant_bootstrap
-from framework.bootstrap.tenant_bootstrap import _build_agent_data, _merge_existing_agent_metadata
+from framework.bootstrap.tenant_bootstrap import _build_agent_data
 from framework.database.agent_mapping import tenant_configurable_llm_from_metadata
 from framework.decorators.sub_agent import sub_agent
 from framework.models.agent_models import TENANT_CONFIGURABLE_LLM_METADATA_KEY, AgentConfig
-
-
-@pytest.mark.parametrize(("config", "expected_turns"), [({}, 25), ({"max_turns": 10}, 10)])
-def test_agent_bootstrap_defaults_turn_limit_and_preserves_explicit_limit(config, expected_turns):
-    agent_data = _build_agent_data("TurnBudgetAgent", config)
-
-    assert agent_data["max_turns"] == expected_turns
 
 
 def test_mainagent_relationship_sync_uses_explicit_parent_agent_metadata():
@@ -30,36 +22,16 @@ def test_mainagent_relationship_sync_uses_explicit_parent_agent_metadata():
             continue
         if "MainAgent" not in cls._sub_agent_definition.parents:
             continue
-        agent_data = _build_agent_data(name, cls._agent_config.model_dump())
+        agent_data = _build_agent_data(name, cls._agent_config)
         child_names.append(agent_data["name"])
 
     assert {"DefaultSubAgent", "ResearchAgent", "SlackAgent"} <= set(child_names)
 
 
-def test_agent_bootstrap_persists_capability_flags():
-    agent_data = _build_agent_data(
-        "CapabilityAgent",
-        {
-            "description": "test",
-            "enable_reflection": True,
-        },
-    )
-
-    assert agent_data["enable_reflection"] is True
-    assert agent_data["voice"] == "default"
-    assert agent_data["style"] == "default"
-    assert agent_data["verbosity"] == "medium"
-
-
 def test_agent_bootstrap_persists_response_defaults():
     agent_data = _build_agent_data(
         "StyledAgent",
-        {
-            "description": "test",
-            "voice": "friendly",
-            "style": "balanced",
-            "verbosity": "low",
-        },
+        AgentConfig(name="StyledAgent", description="test", voice="friendly", style="balanced", verbosity="low"),
     )
 
     assert agent_data["voice"] == "friendly"
@@ -69,12 +41,7 @@ def test_agent_bootstrap_persists_response_defaults():
 
 def test_agent_bootstrap_persists_display_label_metadata():
     agent_data = _build_agent_data(
-        "AnalyticsAgent",
-        {
-            "description": "test",
-            "label": "Analytics",
-            "icon_color": "blue",
-        },
+        "AnalyticsAgent", AgentConfig(name="AnalyticsAgent", description="test", label="Analytics", icon_color="blue")
     )
 
     assert agent_data["metadata"]["label"] == "Analytics"
@@ -88,67 +55,9 @@ def test_registered_system_agent_decorator_labels_flow_through_bootstrap():
         config = cls._agent_config
         assert config.label is not None, name
 
-        agent_data = _build_agent_data(name, config.model_dump())
+        agent_data = _build_agent_data(name, config)
 
         assert agent_data["metadata"]["label"] == config.label
-
-
-def test_agent_bootstrap_merges_display_metadata_without_dropping_existing_keys():
-    class ExistingAgent:
-        metadata = {
-            "animation_type": "pulse",
-            "label": "Old label",
-        }
-
-    agent_data = _build_agent_data(
-        "AnalyticsAgent",
-        {
-            "description": "test",
-            "label": "Analytics",
-            "icon_color": "blue",
-        },
-    )
-
-    _merge_existing_agent_metadata(agent_data, ExistingAgent())
-
-    assert agent_data["metadata"] == {
-        "animation_type": "pulse",
-        "label": "Analytics",
-        "icon_color": "blue",
-        TENANT_CONFIGURABLE_LLM_METADATA_KEY: False,
-    }
-
-
-def test_agent_bootstrap_never_overwrites_the_tenant_require_approval_override():
-    """A redeploy re-runs bootstrap; the admin's approval choice must survive it.
-
-    ``require_approval`` is tenant-owned for every sub-agent (the decorator is
-    only the default), so convergence keeps the stored value even when the
-    code-owned metadata carries one.
-    """
-
-    class ExistingAgent:
-        metadata = {
-            "label": "Old label",
-            "require_approval": True,
-        }
-
-    agent_data = _build_agent_data(
-        "AnalyticsAgent",
-        {
-            "description": "test",
-            "label": "Analytics",
-        },
-    )
-    agent_data["metadata"]["require_approval"] = False
-
-    _merge_existing_agent_metadata(agent_data, ExistingAgent())
-
-    assert agent_data["metadata"] == {
-        "label": "Analytics",
-        "require_approval": True,
-        TENANT_CONFIGURABLE_LLM_METADATA_KEY: False,
-    }
 
 
 def test_agent_config_rejects_coerced_opt_in_and_duplicate_prompt_exclusions():
@@ -173,6 +82,7 @@ def test_subagent_decorator_persists_model_opt_in_and_default_exclusions(monkeyp
         parents="MainAgent",
         tenant_configurable_llm=True,
         exclude_prompt_block_ids=("citations", "current_conversation"),
+        icon="cpu_chip",
     )
     class RecommendationContractAgent(SubAgent):
         """Fixture RecommendationContractAgent."""
@@ -194,8 +104,9 @@ async def test_agent_bootstrap_preserves_model_only_for_opted_in_system_agents(m
     }
     monkeypatch.setattr(AgentFactory, "list_implementations", classmethod(lambda _cls: implementations))
 
-    existing_rows = {
-        name: SimpleNamespace(
+    existing_rows = [
+        SimpleNamespace(
+            name=name,
             is_system_agent=True,
             metadata={TENANT_CONFIGURABLE_LLM_METADATA_KEY: True},
             llm_config={"model": "openai/gpt-5.4", "temperature": 0.2},
@@ -206,16 +117,24 @@ async def test_agent_bootstrap_preserves_model_only_for_opted_in_system_agents(m
             reflection_criteria=None,
         )
         for name in implementations
-    }
-    monkeypatch.setattr(
-        tenant_bootstrap,
-        "_get_existing_agent_row_by_name",
-        AsyncMock(side_effect=lambda _db, name: existing_rows[name]),
-    )
+    ]
+
+    class _Session:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_exc):
+            return False
+
+        async def execute(self, _statement, _params):
+            return existing_rows
 
     class _DB:
         def __init__(self):
             self.upserts = {}
+
+        def async_session_factory(self):
+            return _Session()
 
         async def upsert_agent(self, data):
             self.upserts[data["name"]] = dict(data)

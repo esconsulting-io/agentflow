@@ -45,7 +45,6 @@ jobs:
         working-directory: ${{ runner.temp }}
         env:
           AGENTFLOW_ALLOW_NO_DATABASE: 'true'
-          AGENTFLOW_STRICT_DISCOVERY: 'true'
           CUSTOMER_TOOLKITS_ENABLED: 'false'
           DD_TRACE_ENABLED: 'false'
           ENVIRONMENT: development

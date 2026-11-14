@@ -12,7 +12,7 @@ import pytest
 import pytest_asyncio
 from sqlalchemy import text
 
-from framework.database.connection import _tenant_database_registry, get_database, tenant_context
+from framework.database.connection import _tenant_database_registry, get_current_tenant, get_database, tenant_context
 from framework.database.tenant_provisioning import TenantProvisioner
 
 EXPECTED_CORE_AGENTS = {
@@ -131,7 +131,7 @@ class TestAgentDatabaseSync:
         for _ in range(2):
             await _upsert_system_agents(db)
             await _delete_orphaned_system_agents(db)
-            await _sync_resource_catalog(db)
+            await _sync_resource_catalog(db, get_current_tenant())
             assert await db.get_agent_by_name("ResourceAuthorAgent") is None
         async with db.async_session_factory() as session:
             history = (
@@ -207,7 +207,7 @@ class TestAgentDatabaseSync:
                 {"agent": EXPECTED_CORE_AGENTS["MainAgent"], "artifact": artifact_id_for("line_chart")},
             )
         for _ in range(2):
-            await _sync_resource_catalog(db)
+            await _sync_resource_catalog(db, get_current_tenant())
         async with db.async_session_factory() as session:
             assert (
                 await session.execute(

@@ -327,8 +327,7 @@ async def seeded(
     try:
         await provisioner.run_migrations(tenant)
         async with tenant_context(tenant):
-            result = await bootstrap_tenant(await get_database())
-            assert result.errors == []
+            await bootstrap_tenant(await get_database())
             await _publish_user_budget_projection(tenant)
             get_s3_service(tenant)._get_s3_client().meta.events.register("before-call.s3", InMemoryS3())
             set_full_context_fixture(bearer_token=None, tenant_id=tenant, user_id=_U1)

@@ -217,10 +217,10 @@ source:
         encoding="utf-8",
     )
     snapshot = extension_registry.snapshot()
-    load_calls: list[bool] = []
+    load_calls: list[str] = []
 
-    def load_extensions(*, raise_on_failure: bool):
-        load_calls.append(raise_on_failure)
+    def load_extensions():
+        load_calls.append("loaded")
         extension_registry.register(
             LoadedExtension(
                 module_name="test_inventory_extension",
@@ -252,7 +252,7 @@ source:
     finally:
         extension_registry.restore(snapshot)
 
-    assert load_calls == [True]
+    assert load_calls == ["loaded"]
     assert json.loads(capsys.readouterr().out)["ok"] is True
 
 

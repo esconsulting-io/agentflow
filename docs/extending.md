@@ -1194,10 +1194,10 @@ uv run pytest tests/unit -m "not slow and not real_api and not live" --no-cov
 Startup emits a one-line summary log:
 
 ```
-[startup] Content discovered — prompts: 21 (14 static, 7 dynamic), artifacts: 11, skills: 8, KB templates: 6. Validation: OK.
+[startup] Content discovered — prompts: 21 (14 static, 7 dynamic), artifacts: 11, skills: 8, KB templates: 6.
 ```
 
-Any `agent=[...]` target that doesn't match a registered agent surfaces as a `[validation]` WARN with a did-you-mean suggestion. Invalid descriptor content roots fail extension loading before discovery. Invalid configured `AGENTFLOW_BASE_CONTENT_PATHS` entries fail fast because base content defines the installation baseline.
+Any `agents=[...]`, `default_agents`, sub-agent `parents=`, or extension default/relationship target that doesn't match a registered agent fails startup and tenant bootstrap; prompt, skill, artifact and KB-template targets include a did-you-mean suggestion. Invalid descriptor content roots fail extension loading before discovery. Invalid configured `AGENTFLOW_BASE_CONTENT_PATHS` entries fail fast because base content defines the installation baseline.
 
 
 ### Installation-wide tool restrictions

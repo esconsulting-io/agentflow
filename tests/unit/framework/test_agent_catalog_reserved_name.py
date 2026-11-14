@@ -151,9 +151,8 @@ async def test_bootstrap_reports_existing_legacy_maintenance_name(monkeypatch):
     increment = Mock()
     monkeypatch.setattr("framework.bootstrap.tenant_bootstrap.safe_increment", increment)
     monkeypatch.setattr("framework.bootstrap.tenant_bootstrap.logger.warning", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr("framework.database.connection.get_current_tenant", lambda: "tenant-a")
 
-    assert await _report_reserved_attribution_name_collisions(db) == 1
+    assert await _report_reserved_attribution_name_collisions(db, "tenant-a") == 1
     assert db.session.params == {"reserved_lookup_keys": ["maintenance", "system"]}
     assert db.session.statements == [
         "SELECT id, name, is_active FROM agents WHERE lower(name) = ANY(:reserved_lookup_keys) ORDER BY name"
@@ -173,7 +172,7 @@ async def test_bootstrap_is_silent_without_reserved_name_collisions(monkeypatch)
     monkeypatch.setattr("framework.bootstrap.tenant_bootstrap.safe_increment", increment)
     monkeypatch.setattr("framework.bootstrap.tenant_bootstrap.logger.warning", warning)
 
-    assert await _report_reserved_attribution_name_collisions(db) == 0
+    assert await _report_reserved_attribution_name_collisions(db, "tenant-a") == 0
     assert db.session.committed is False
     increment.assert_not_called()
     warning.assert_not_called()

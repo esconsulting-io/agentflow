@@ -71,6 +71,7 @@ from framework.decorators import sub_agent
     name="ResearchAgent",
     parents=[MAIN_AGENT_NAME],  # list[str] — parent agent(s) that can invoke me
     description="Performs research tasks",
+    icon="magnifying_glass",  # required; a key from framework.ui_icon_contract.UI_ICON_KEYS
     enable_reflection=False,
 )
 class ResearchAgent(SubAgent):  # Must inherit SubAgent, NOT Agent
@@ -79,7 +80,7 @@ class ResearchAgent(SubAgent):  # Must inherit SubAgent, NOT Agent
 
 **Always use the list form for `parents=`**, even with a single parent. Adding additional parents later is then a pure addition rather than a type change.
 
-**Topology is fully declarative.** Names in `parents=` can refer to main agents *or* other sub-agents — arbitrary graphs (multi-parent, nested) are supported. The `agent_subagents` table is a plain (parent_id, child_id) many-to-many, and nothing in the framework validates that a parent must be a main agent. All seeded specialist sub-agents currently declare only `MainAgent` as a parent; multi-parent + nesting are capabilities that callers can reach for when a real use case appears:
+**Topology is fully declarative.** Names in `parents=` can refer to main agents *or* other sub-agents — arbitrary graphs (multi-parent, nested) are supported. Every name must be a registered agent implementation; startup and tenant bootstrap fail on an unknown parent. The `agent_subagents` table is a plain (parent_id, child_id) many-to-many, and nothing in the framework validates that a parent must be a main agent. All seeded specialist sub-agents currently declare only `MainAgent` as a parent; multi-parent + nesting are capabilities that callers can reach for when a real use case appears:
 
 ```python
 # Callable from two different parents:
@@ -275,7 +276,7 @@ system_kb(
     icon="book",
 )
 ```
-Tenant-specific code-managed KBs are loaded from `KB.yaml` templates by `framework/bootstrap/seed_kbs.py` (gated by tenant name). Dynamic template bindings such as `tenant.website_url` are recipes for onboarding/UI flows, not per-tenant YAML edits.
+Tenant-specific code-managed KBs are built from `KB.yaml` templates by `load_tenant_system_kb_specs(tenant)` in `framework/knowledge/system_kbs.py` (gated by tenant name), as a per-tenant value alongside the framework `system_kb(...)` specs. Dynamic template bindings such as `tenant.website_url` are recipes for onboarding/UI flows, not per-tenant YAML edits.
 
 ## Artifact Catalog (DB-Backed)
 

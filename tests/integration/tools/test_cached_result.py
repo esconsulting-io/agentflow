@@ -100,7 +100,7 @@ async def _conversation(**kwargs):
 
 @pytest_asyncio.fixture
 async def report_catalog(owned_agent_runtime):
-    assert (await bootstrap_tenant(await get_database())).errors == []
+    await bootstrap_tenant(await get_database())
 
 
 @pytest.mark.asyncio

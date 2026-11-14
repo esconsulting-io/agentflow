@@ -146,8 +146,7 @@ async def disposable_tenant(prefix: str) -> AsyncIterator[str]:
     try:
         await provisioner.run_migrations(tenant)
         async with tenant_context(tenant):
-            result = await bootstrap_tenant(await get_database())
-            assert result.errors == []
+            await bootstrap_tenant(await get_database())
         yield tenant
     finally:
         clear_context()

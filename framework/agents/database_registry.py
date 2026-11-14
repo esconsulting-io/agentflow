@@ -302,9 +302,8 @@ class DatabaseBackedRegistry:
                 except TenantBootstrapDeferred:
                     raise
                 except TenantBootstrapError as exc:
-                    logger.error(f"Tenant bootstrap failed fatally for '{tenant_key}'")
                     raise TenantRegistryUnavailable(
-                        str(exc),
+                        f"Tenant bootstrap failed at step '{exc.step}'.",
                         tenant_key=tenant_key,
                         operation="bootstrap_tenant",
                     ) from exc

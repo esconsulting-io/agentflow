@@ -1225,38 +1225,7 @@ def test_data_object_catalog_provider_selection_requires_one_explicit_capability
         get_data_object_catalog_provider()
 
 
-def test_mention_discovery_logs_unregistered_required_provider(monkeypatch):
-    definition = MentionDefinition(
-        id="system:support_ticket",
-        key="support_ticket",
-        label="Support ticket",
-        provider_key="missing_provider",
-    )
-    log_calls: list[tuple[str, str | None, dict | None]] = []
-
-    monkeypatch.setattr(mention_defaults, "_DEFINITIONS", {definition.key: definition})
-    monkeypatch.setattr(
-        "framework.mentions.providers.is_mention_provider_registered",
-        lambda provider_key: provider_key != "missing_provider",
-    )
-    monkeypatch.setattr(
-        mention_defaults.logger,
-        "warning",
-        lambda message, *, event=None, data=None: log_calls.append((message, event, data)),
-    )
-
-    mention_defaults._validate_registered_provider_references(strict=False)
-
-    assert log_calls == [
-        (
-            "Mention definitions reference unregistered required providers: missing_provider: support_ticket",
-            "mention.discovery.provider_missing",
-            {"missing_providers": {"missing_provider": ["support_ticket"]}},
-        )
-    ]
-
-
-def test_strict_mention_discovery_rejects_unregistered_required_provider(monkeypatch):
+def test_mention_discovery_rejects_unregistered_required_provider(monkeypatch):
     definition = MentionDefinition(
         id="system:support_ticket",
         key="support_ticket",
@@ -1274,7 +1243,7 @@ def test_strict_mention_discovery_rejects_unregistered_required_provider(monkeyp
         ValueError,
         match="unregistered required providers: missing_provider: support_ticket",
     ):
-        mention_defaults._validate_registered_provider_references(strict=True)
+        mention_defaults._validate_registered_provider_references()
 
 
 @pytest.mark.asyncio

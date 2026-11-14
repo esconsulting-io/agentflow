@@ -242,7 +242,7 @@ def test_throwaway_registered_sub_agent_gets_context_without_implicit_tools() ->
     from framework.decorators import sub_agent
     from tools.internal import background_sub_agents, message_parent  # noqa: F401
 
-    @sub_agent(name="RoleTargetProbeAgent", parents=[MAIN_AGENT_NAME])
+    @sub_agent(name="RoleTargetProbeAgent", parents=[MAIN_AGENT_NAME], icon="cpu_chip")
     class RoleTargetProbeAgent(SubAgent):
         """Temporary sub-agent used to prove role-based prompt/tool targeting."""
 

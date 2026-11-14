@@ -9,7 +9,7 @@ from framework.knowledge.system_kbs import (
     SYSTEM_KB_SPECS,
     SystemKBSpec,
     reindex_system_kb_sources,
-    sync_system_kbs,
+    sync_system_kb_catalog,
     system_kb,
 )
 
@@ -118,7 +118,7 @@ async def test_sync_system_kbs_uses_insert_only_assignment_defaults():
         config={},
     )
 
-    await sync_system_kbs(db, specs=[spec])
+    await sync_system_kb_catalog(db, specs=[spec])
 
     assignment_statements = [
         statement
@@ -172,7 +172,7 @@ async def test_sync_system_kbs_deactivates_removed_managed_kbs():
         config={},
     )
 
-    stats = await sync_system_kbs(db, specs=[spec])
+    stats = await sync_system_kb_catalog(db, specs=[spec])
 
     stale_kb_statements = [
         statement
@@ -188,7 +188,7 @@ async def test_sync_system_kbs_deactivates_removed_managed_kbs():
 async def test_sync_system_kbs_empty_catalog_deactivates_all_managed_rows_and_assignments():
     db = _DB()
 
-    stats = await sync_system_kbs(db, specs=[])
+    stats = await sync_system_kb_catalog(db, specs=[])
 
     statements = [statement for statement, _params in db.session.executed]
     assert not any("INSERT INTO knowledge_bases" in statement for statement in statements)
@@ -233,7 +233,7 @@ async def test_sync_system_kbs_with_sources_stays_catalog_only(monkeypatch: pyte
 
     monkeypatch.setattr(KnowledgeBase, "load_from_database", staticmethod(fail_load_from_database))
 
-    stats = await sync_system_kbs(db, specs=[spec])
+    stats = await sync_system_kb_catalog(db, specs=[spec])
 
     assert stats["kbs_upserted"] == 1
     assert not any("kb_documents" in statement for statement, _params in db.session.executed)

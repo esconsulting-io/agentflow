@@ -45,7 +45,7 @@ async def metadata_access_agents(processing_tenant, monkeypatch):
     private_name = f"ProtectedMetadata{uuid4().hex}"
     AgentFactory.ensure_implementations_registered()
 
-    @agent(name=private_name, admin_only=True)
+    @agent(name=private_name, admin_only=True, icon="cpu_chip")
     class ProtectedMetadataAgent(RuntimeAgent):
         """Test-owned administrator-only agent for metadata admission."""
 

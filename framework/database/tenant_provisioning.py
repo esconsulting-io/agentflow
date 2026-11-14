@@ -221,11 +221,7 @@ class TenantProvisioner:
         tenant = validate_tenant_name(tenant)
 
         try:
-            from framework.bootstrap.tenant_bootstrap import (
-                TenantBootstrapDeferred,
-                TenantBootstrapError,
-                bootstrap_tenant,
-            )
+            from framework.bootstrap.tenant_bootstrap import TenantBootstrapDeferred, bootstrap_tenant
             from framework.database.connection import get_database
 
             async with tenant_context(tenant):
@@ -248,13 +244,6 @@ class TenantProvisioner:
 
         except ImportError as e:
             logger.warning(f"Bootstrap module not available for tenant '{tenant}': {e}")
-            raise
-        except TenantBootstrapError as e:
-            for err in e.result.errors:
-                logger.error(f"Bootstrap error for '{tenant}': {err}")
-            for warning in e.result.warnings:
-                logger.warning(f"Bootstrap warning for '{tenant}': {warning}")
-            logger.error(f"Failed to bootstrap system data for tenant '{tenant}': {e}")
             raise
 
     async def initialize_model_defaults(self, tenant: str) -> None:

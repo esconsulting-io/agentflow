@@ -158,7 +158,7 @@ def _app(principal: Any) -> FastAPI:
 @pytest_asyncio.fixture
 async def lab_client(processing_tenant: str, monkeypatch) -> AsyncIterator[httpx.AsyncClient]:
     db = await get_database()
-    assert (await bootstrap_tenant(db)).errors == []
+    await bootstrap_tenant(db)
     registry = DatabaseBackedRegistry()
     monkeypatch.setattr(agents, "get_agent_registry", lambda: registry)
     try:

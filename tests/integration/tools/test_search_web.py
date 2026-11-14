@@ -108,8 +108,7 @@ async def tenants() -> AsyncIterator[tuple[str, str]]:
             created.append(tenant)
             await provisioner.run_migrations(tenant)
             async with tenant_context(tenant):
-                result = await bootstrap_tenant(await get_database())
-            assert result.errors == []
+                await bootstrap_tenant(await get_database())
         yield created[0], created[1]
     finally:
         for tenant in created:

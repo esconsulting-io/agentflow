@@ -117,6 +117,7 @@ from framework.decorators import sub_agent
 @sub_agent(
     parents=[MAIN_AGENT_NAME],
     label="Research",
+    icon="magnifying_glass",
     progress_updates=(
         ProgressPhrase(phase="brief", status="Reading the assignment..."),
         ProgressPhrase(phase="search", status="Searching the web..."),

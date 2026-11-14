@@ -135,7 +135,7 @@ async def test_settings_reads_are_independent_of_execution_graph(settings_rows, 
         session.add_all([AgentKnowledgeBases(agent_id=ids[0], knowledge_base_id=id) for id in resource_ids])
         session.add_all([SkillFile(skill_id=id, path="references/guide.md", content="guide") for id in resource_ids])
         await session.commit()
-    await _sync_guardrail_catalog(db)
+    await _sync_guardrail_catalog(db, get_current_tenant())
     from framework.guardrails.definitions import load_guardrail_definitions
 
     definition = load_guardrail_definitions()[0]

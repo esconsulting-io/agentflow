@@ -116,8 +116,7 @@ async def seeded() -> AsyncIterator[Seeded]:
         await provisioner.run_migrations(tenant)
         async with tenant_context(tenant):
             db = await get_database()
-            result = await bootstrap_tenant(db)
-            assert result.errors == []
+            await bootstrap_tenant(db)
             kb_a = _kb_row(tenant, "Heronfield Handbook", owner=_U1)
             kb_b = _kb_row(tenant, "Heronfield Archive", owner=_U1)
             kb_c = _kb_row(tenant, "Heronfield Private Notes", owner=_U2)

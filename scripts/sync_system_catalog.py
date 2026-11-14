@@ -100,7 +100,9 @@ async def main() -> int:
 
     try:
         result = await _sync_system_catalog(database_url)
-    except (RuntimeError, ValueError, OSError, TenantBootstrapError, SQLAlchemyError, AsyncPGDataError) as exc:
+    except TenantBootstrapError:
+        return 1
+    except (RuntimeError, ValueError, OSError, SQLAlchemyError, AsyncPGDataError) as exc:
         logger.error(f"System catalog sync failed: {exc}")
         return 1
     finally:
@@ -126,10 +128,6 @@ async def main() -> int:
         f"{result.kbs_synced} KBs, {result.skills_synced} skills, {result.artifacts_synced} artifacts, "
         f"{result.counts_updated} counts updated"
     )
-    if result.errors:
-        for err in result.errors:
-            logger.error(f"  - {err}")
-        return 1
     return 0
 
 

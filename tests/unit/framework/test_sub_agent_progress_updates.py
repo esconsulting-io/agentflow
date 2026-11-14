@@ -27,6 +27,7 @@ async def test_sub_agent_decorator_stores_progress_phrases() -> None:
             ProgressPhrase(phase="x", status="x-status"),
             ProgressPhrase(phase="y", status="y-status"),
         ),
+        icon="cpu_chip",
     )
     class TestProgressSubAgent(SubAgent):
         """Test sub-agent."""
@@ -61,6 +62,7 @@ async def test_sub_agent_decorator_normalizes_tuple_form() -> None:
     @sub_agent(
         name="TestTupleSubAgent",
         progress_updates=(("step", "Stepping..."),),
+        icon="cpu_chip",
     )
     class TestTupleSubAgent(SubAgent):
         """Test sub-agent."""
@@ -109,6 +111,7 @@ async def test_sub_agent_do_wraps_inner_events_with_progress(monkeypatch: pytest
             ProgressPhrase(phase="thinking", status="Thinking..."),
             ProgressPhrase(phase="working", status="Working..."),
         ),
+        icon="cpu_chip",
     )
     class ProgressDoTestSubAgent(SubAgent):
         """Test sub-agent."""
@@ -208,6 +211,7 @@ async def test_sub_agent_drains_pending_progress_on_completion(monkeypatch: pyte
     @sub_agent(
         name="DrainTestSubAgent",
         progress_updates=(ProgressPhrase(phase="ignored", status="Stub overrides me"),),
+        icon="cpu_chip",
     )
     class DrainTestSubAgent(SubAgent):
         """Test sub-agent."""
@@ -259,7 +263,7 @@ async def test_sub_agent_do_no_progress_when_phrases_empty(monkeypatch: pytest.M
 
     monkeypatch.setattr("framework.agents.agent.Agent._do", _fake_inner_do)
 
-    @sub_agent(name="NoProgressSubAgent")
+    @sub_agent(name="NoProgressSubAgent", icon="cpu_chip")
     class NoProgressSubAgent(SubAgent):
         """Test sub-agent."""
 

@@ -97,6 +97,23 @@ def _llm_guardrail_definition(default_model: str | None) -> SimpleNamespace:
     )
 
 
+def _stub_bootstrap_steps(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stub every step except KB catalog sync, which each test supplies."""
+    monkeypatch.setattr(tenant_bootstrap, "_assert_tenant_database", AsyncMock())
+    monkeypatch.setattr(tenant_bootstrap, "_register_code_definitions", AsyncMock())
+    monkeypatch.setattr(tenant_bootstrap, "_upsert_system_agents", AsyncMock(return_value=0))
+    monkeypatch.setattr(tenant_bootstrap, "_initialize_budget_policies", AsyncMock())
+    monkeypatch.setattr(tenant_bootstrap, "_delete_orphaned_system_agents", AsyncMock(return_value=0))
+    monkeypatch.setattr(tenant_bootstrap, "_sync_relationships", AsyncMock(return_value=0))
+    monkeypatch.setattr(tenant_bootstrap.tool_registry, "sync_system_tools_to_db", AsyncMock(return_value=0))
+    monkeypatch.setattr(tenant_bootstrap, "_sync_resource_catalog", AsyncMock(return_value=(0, 0)))
+    monkeypatch.setattr(tenant_bootstrap, "_sync_guardrail_catalog", AsyncMock(return_value=0))
+    monkeypatch.setattr(tenant_bootstrap, "_sync_sub_agent_counts", AsyncMock(return_value=0))
+    monkeypatch.setattr(tenant_bootstrap, "_sync_prompt_defaults", AsyncMock(return_value=0))
+    monkeypatch.setattr(tenant_bootstrap, "_seed_scheduled_jobs", AsyncMock(return_value=0))
+    monkeypatch.setattr(tenant_bootstrap, "_report_reserved_attribution_name_collisions", AsyncMock(return_value=0))
+
+
 @pytest.mark.asyncio
 async def test_bootstrap_tenant_syncs_system_kb_catalog_without_reindex(monkeypatch: pytest.MonkeyPatch) -> None:
     db = object()
@@ -111,19 +128,9 @@ async def test_bootstrap_tenant_syncs_system_kb_catalog_without_reindex(monkeypa
     )
     observed: dict[str, Any] = {}
 
-    monkeypatch.setattr(tenant_bootstrap.AgentFactory, "ensure_implementations_registered", lambda: None)
-    monkeypatch.setattr(tenant_bootstrap, "_upsert_system_agents", AsyncMock(return_value=0))
-    monkeypatch.setattr(tenant_bootstrap, "_delete_orphaned_system_agents", AsyncMock(return_value=0))
-    monkeypatch.setattr(tenant_bootstrap, "_sync_relationships", AsyncMock(return_value=0))
-    monkeypatch.setattr(tenant_bootstrap, "_sync_tenant_tools", AsyncMock(return_value=0))
-    monkeypatch.setattr(tenant_bootstrap, "_sync_resource_catalog", AsyncMock(return_value=(0, 0)))
-    monkeypatch.setattr(tenant_bootstrap, "_initialize_budget_policies", AsyncMock())
-    monkeypatch.setattr(tenant_bootstrap, "_sync_guardrail_catalog", AsyncMock(return_value=0))
-    monkeypatch.setattr(tenant_bootstrap, "_sync_sub_agent_counts", AsyncMock(return_value=0))
-    monkeypatch.setattr(tenant_bootstrap, "_sync_prompt_defaults", AsyncMock(return_value=0))
-    monkeypatch.setattr(tenant_bootstrap, "_seed_scheduled_jobs", AsyncMock(return_value=0))
+    _stub_bootstrap_steps(monkeypatch)
     monkeypatch.setattr(tenant_bootstrap, "load_tenant_system_kb_specs", AsyncMock(return_value=[source_spec]))
-    monkeypatch.setattr("framework.database.connection.get_current_tenant", lambda: "contoso")
+    monkeypatch.setattr(tenant_bootstrap, "get_current_tenant", lambda: "contoso")
 
     async def sync_catalog(received_db: object, *, specs: list[SystemKBSpec]) -> dict[str, int]:
         observed["db"] = received_db
@@ -139,7 +146,7 @@ async def test_bootstrap_tenant_syncs_system_kb_catalog_without_reindex(monkeypa
     async def fail_reindex(*_args: object, **_kwargs: object) -> dict[str, int]:
         raise AssertionError("bootstrap_tenant must not reindex system KB sources")
 
-    monkeypatch.setattr("framework.knowledge.system_kbs.sync_system_kb_catalog", sync_catalog)
+    monkeypatch.setattr(tenant_bootstrap, "sync_system_kb_catalog", sync_catalog)
     monkeypatch.setattr("framework.knowledge.system_kbs.reindex_system_kb_sources", fail_reindex)
 
     result = await bootstrap_tenant(db)
@@ -152,21 +159,12 @@ async def test_bootstrap_tenant_syncs_system_kb_catalog_without_reindex(monkeypa
 @pytest.mark.asyncio
 async def test_bootstrap_tenant_marks_skipped_catalog_convergence_deferred(monkeypatch: pytest.MonkeyPatch) -> None:
     db = object()
-    monkeypatch.setattr(tenant_bootstrap.AgentFactory, "ensure_implementations_registered", lambda: None)
-    monkeypatch.setattr(tenant_bootstrap, "_upsert_system_agents", AsyncMock(return_value=0))
-    monkeypatch.setattr(tenant_bootstrap, "_delete_orphaned_system_agents", AsyncMock(return_value=0))
-    monkeypatch.setattr(tenant_bootstrap, "_sync_relationships", AsyncMock(return_value=0))
-    monkeypatch.setattr(tenant_bootstrap, "_sync_tenant_tools", AsyncMock(return_value=0))
-    monkeypatch.setattr(tenant_bootstrap, "_sync_resource_catalog", AsyncMock(return_value=(0, 0)))
-    monkeypatch.setattr(tenant_bootstrap, "_initialize_budget_policies", AsyncMock())
-    monkeypatch.setattr(tenant_bootstrap, "_sync_guardrail_catalog", AsyncMock(return_value=0))
-    monkeypatch.setattr(tenant_bootstrap, "_sync_sub_agent_counts", AsyncMock(return_value=0))
-    monkeypatch.setattr(tenant_bootstrap, "_sync_prompt_defaults", AsyncMock(return_value=0))
-    monkeypatch.setattr(tenant_bootstrap, "_seed_scheduled_jobs", AsyncMock(return_value=0))
+    _stub_bootstrap_steps(monkeypatch)
     monkeypatch.setattr(tenant_bootstrap, "load_tenant_system_kb_specs", AsyncMock(return_value=[]))
-    monkeypatch.setattr("framework.database.connection.get_current_tenant", lambda: "contoso")
+    monkeypatch.setattr(tenant_bootstrap, "get_current_tenant", lambda: "contoso")
     monkeypatch.setattr(
-        "framework.knowledge.system_kbs.sync_system_kb_catalog",
+        tenant_bootstrap,
+        "sync_system_kb_catalog",
         AsyncMock(
             return_value={
                 "kbs_upserted": 0,
@@ -182,23 +180,28 @@ async def test_bootstrap_tenant_marks_skipped_catalog_convergence_deferred(monke
 
     assert result.kbs_synced == 0
     assert result.deferred is True
-    assert result.errors == []
     assert result.warnings[-1] == "KB sync deferred because another catalog converger held the tenant lock"
 
 
 @pytest.mark.asyncio
-async def test_load_tenant_system_kb_specs_rejects_async_seed_apply(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def load_seed_kb_kwargs(_tenant_name: str) -> list[dict]:
-        return []
+async def test_bootstrap_tenant_survives_a_failing_reserved_name_report(monkeypatch: pytest.MonkeyPatch) -> None:
+    _stub_bootstrap_steps(monkeypatch)
+    monkeypatch.setattr(tenant_bootstrap, "get_current_tenant", lambda: "contoso")
+    monkeypatch.setattr(
+        tenant_bootstrap,
+        "_sync_knowledge_bases",
+        AsyncMock(return_value={"kbs_upserted": 0, "skipped_locked": 0}),
+    )
+    monkeypatch.setattr(
+        tenant_bootstrap,
+        "_report_reserved_attribution_name_collisions",
+        AsyncMock(side_effect=AttributeError("agents probe unavailable")),
+    )
 
-    async def apply_seed_kbs(_kwargs_list: list[dict]) -> None:
-        raise AssertionError("async seed application must be rejected before the registry lock")
+    result = await bootstrap_tenant(object())
 
-    monkeypatch.setattr("framework.bootstrap.seed_kbs.load_seed_kb_kwargs", load_seed_kb_kwargs)
-    monkeypatch.setattr("framework.bootstrap.seed_kbs.apply_seed_kbs", apply_seed_kbs)
-
-    with pytest.raises(RuntimeError, match="apply_seed_kbs must remain synchronous and in-memory"):
-        await tenant_bootstrap.load_tenant_system_kb_specs("contoso")
+    assert result.reserved_name_collisions == 0
+    assert result.warnings == ["Reserved attribution name check failed: agents probe unavailable"]
 
 
 @pytest.mark.asyncio
@@ -208,11 +211,10 @@ async def test_guardrail_bootstrap_uses_waterfall_model_for_unavailable_declared
     definitions = [_llm_guardrail_definition("openrouter/openai/gpt-oss-safeguard-20b")]
     db = _GuardrailCatalogDatabase()
     use_tenant_model_policy(monkeypatch, platform_model_policy(enabled={"openai/gpt-5.4-mini"}))
-    monkeypatch.setattr("framework.guardrails.definitions.load_guardrail_definitions", lambda: definitions)
-    monkeypatch.setattr("framework.database.connection.get_current_tenant", lambda: "tenant-a")
+    monkeypatch.setattr("framework.bootstrap.tenant_bootstrap.load_guardrail_definitions", lambda: definitions)
     monkeypatch.setattr("framework.guardrails.seeding.seed_default_guardrails_for_agent", AsyncMock())
 
-    await tenant_bootstrap._sync_guardrail_catalog(db)
+    await tenant_bootstrap._sync_guardrail_catalog(db, "tenant-a")
 
     assert db.upserts[0]["default_model"] == "openai/gpt-5.4-mini"
 
@@ -224,13 +226,12 @@ async def test_guardrail_bootstrap_skips_llm_guardrail_no_tenant_model_can_evalu
     definitions = [_llm_guardrail_definition(None)]
     db = _GuardrailCatalogDatabase()
     use_tenant_model_policy(monkeypatch, platform_model_policy(enabled=set()))
-    monkeypatch.setattr("framework.guardrails.definitions.load_guardrail_definitions", lambda: definitions)
-    monkeypatch.setattr("framework.database.connection.get_current_tenant", lambda: "tenant-a")
+    monkeypatch.setattr("framework.bootstrap.tenant_bootstrap.load_guardrail_definitions", lambda: definitions)
     monkeypatch.setattr("framework.guardrails.seeding.seed_default_guardrails_for_agent", AsyncMock())
     warning = Mock()
     monkeypatch.setattr(tenant_bootstrap.logger, "warning", warning)
 
-    assert await tenant_bootstrap._sync_guardrail_catalog(db) == 0
+    assert await tenant_bootstrap._sync_guardrail_catalog(db, "tenant-a") == 0
 
     assert db.upserts == []
     assert warning.call_args.kwargs["event"] == "tenant_bootstrap.guardrail_model_unavailable"
@@ -244,14 +245,13 @@ async def test_seed_scheduled_jobs_bulk_inserts_composed_specs(monkeypatch: pyte
         {"job_type": "extension_job", "schedule": "0 2 * * *", "timezone": "Asia/Dubai"},
     )
 
-    monkeypatch.setattr("framework.database.connection.get_current_tenant", lambda: "tenant-a")
-    monkeypatch.setattr("framework.workers.scheduled_job_handlers.get_scheduled_job_specs", lambda: specs)
+    monkeypatch.setattr("framework.bootstrap.tenant_bootstrap.get_scheduled_job_specs", lambda: specs)
     monkeypatch.setattr(
-        "framework.utils.scheduled_job_time.calculate_next_run",
+        "framework.bootstrap.tenant_bootstrap.calculate_next_run",
         lambda schedule, _timezone_name: datetime(2026, 8, 10, int(schedule.split()[1]), tzinfo=timezone.utc),
     )
 
-    seeded = await tenant_bootstrap._seed_scheduled_jobs(_SeedDatabase(session))
+    seeded = await tenant_bootstrap._seed_scheduled_jobs(_SeedDatabase(session), "tenant-a")
 
     assert seeded == 2
     assert len(session.calls) == 1
