@@ -1062,7 +1062,6 @@ async def test_partial_direct_provider_stream_keeps_estimated_charge_unknown_and
     admitted hold. The durable reason distinguishes this writer branch from
     streams that never produced enough evidence to construct an estimate.
     """
-    from config import settings as config
     from framework.budget.funder_delivery import deliver_funder_events
     from framework.budget.policy import exact_usd
     from framework.context.tool_context import current_auth_principal
@@ -1085,7 +1084,6 @@ async def test_partial_direct_provider_stream_keeps_estimated_charge_unknown_and
         monkeypatch=monkeypatch,
         model=model,
     )
-    monkeypatch.setattr(config, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
     monkeypatch.setenv("OPENAI_API_KEY", "test-openai-key")
     admitted = []
 

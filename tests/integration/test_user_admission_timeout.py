@@ -17,7 +17,7 @@ async def test_user_admission_does_not_wait_for_legacy_exclusive_lock(monkeypatc
         attempt = await prepared(context)
         async with sessions() as holder:
             await holder.execute(sa.text("SELECT pg_advisory_xact_lock(hashtextextended('user_budget:qa', 0))"))
-            assert await admit_prepared_attempt(sessions, authority, attempt, fence)
+            await admit_prepared_attempt(sessions, authority, attempt, fence)
         async with sessions() as session:
             phase = await session.scalar(
                 sa.text("SELECT phase FROM provider_attempt_evidence WHERE attempt_id=:id"),

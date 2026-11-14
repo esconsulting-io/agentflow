@@ -91,7 +91,7 @@ async def admitted(sessions, authority, fence, context, *, model="openai/gpt-5.4
             "price_snapshot": snapshot.to_payload(),
         },
     )
-    assert await admit_prepared_attempt(sessions, authority, attempt, fence)
+    await admit_prepared_attempt(sessions, authority, attempt, fence)
     return attempt
 
 

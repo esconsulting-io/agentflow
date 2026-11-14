@@ -144,7 +144,7 @@ async def test_dispatch_arm_admits_attempt_with_redacted_evidence(
     )
 
     assert result is attempt
-    admit.assert_awaited_once_with(get_async_session, authority, attempt, fence, enforce=False)
+    admit.assert_awaited_once_with(get_async_session, authority, attempt, fence)
     assert arm.await_args.kwargs["dispatchable"] is False
     admit.assert_awaited_once()
     assert admit.await_args.args[1:] == (authority, attempt, fence)

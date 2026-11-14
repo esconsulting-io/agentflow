@@ -152,7 +152,6 @@ async def validate_evaluation_configuration(
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=128)],
     current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
 ) -> evals.EvaluationRunResponse:
-    evals._require_evaluation_budget_enforcement()
     if idempotency_key != idempotency_key.strip():
         raise HTTPException(400, "Idempotency-Key must not include surrounding whitespace")
     current_user = await get_execution_principal(http_request, current_user)

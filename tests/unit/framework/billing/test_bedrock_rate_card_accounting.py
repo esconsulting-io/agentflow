@@ -5,6 +5,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+import config.settings as config_settings
 from framework.billing.bedrock_price_list import AWS_BEDROCK_RATE_CARD_SOURCE
 from framework.billing.provider_rate_cards import (
     ProviderRateCard,
@@ -131,7 +132,7 @@ async def test_bedrock_predispatch_requires_complete_route_and_eligible_cache_tt
         _entry("cache_write_input_tokens", "3.75", cache_ttl="5m"),
     )
     monkeypatch.setattr(
-        litellm_service.config_settings,
+        config_settings,
         "AGENTFLOW_CONTROL_DATABASE_URL",
         "postgresql+asyncpg://control/agentflow",
     )

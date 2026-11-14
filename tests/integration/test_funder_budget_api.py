@@ -35,7 +35,6 @@ async def admin_budget_api(monkeypatch):
     ``dispatch(max_tokens)`` admits one chat whose ceiling is
     1000 input tokens x $0.25/M + ``max_tokens`` x $2/M.
     """
-    monkeypatch.setattr(config, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
     async with recovery_stack(monkeypatch) as (sessions, database, context, _, authority):
         monkeypatch.setattr(llm.litellm, "token_counter", lambda **_: 1000)
         async with database.begin() as conn:

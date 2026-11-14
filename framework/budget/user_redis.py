@@ -1,4 +1,5 @@
-"""Member exposure projections. Only the recovery worker publishes baselines.
+"""Member exposure projections. The recovery worker publishes baselines from history;
+admission opens only a provably unused projection empty (``framework.budget.member_first_use``).
 
 One Lua engine serves the tenant-month user projection and the tenant run
 projection (``framework.budget.run_budget``). A complete baseline establishes
@@ -20,6 +21,10 @@ from redis.exceptions import RedisError
 
 from framework.budget.funder_authority import AuthorityConflict, AuthorityUnavailable, ReservationDenied, usd_units
 from framework.budget.identity import TenantShardIdentity, require_sha256_digest
+
+
+class MemberProjectionMissing(AuthorityUnavailable):
+    """No published projection exists for this counter's scope; nothing has been reserved."""
 
 
 class UserReservationDenied(ReservationDenied):
@@ -216,6 +221,8 @@ class MemberRedisCounter:
             # hourly audit. This is not a request-path baseline or ledger read.
             with suppress(RedisError):
                 await self.redis.hset(counter.prefix + ":recovery", "requested", "1")
+            if result[1] == "user_projection_missing":
+                raise MemberProjectionMissing(self._reason(result[1]))
             raise AuthorityUnavailable(self._reason(result[1]))
         if result[0] == "conflict":
             raise AuthorityConflict(self._reason(result[1]))

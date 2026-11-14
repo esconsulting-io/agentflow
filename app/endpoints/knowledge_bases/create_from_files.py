@@ -50,9 +50,9 @@ from framework.knowledge.kb_lifecycle import delete_kb_resources_by_identity
 from framework.knowledge.sources.image_text import default_file_image_text_config
 from framework.llm.litellm_service import (
     BudgetEnforcementUnavailable,
+    BudgetLimitReached,
     LLMRateLimitExceeded,
-    TenantBudgetExceeded,
-    UserBudgetExceeded,
+    RunBudgetReached,
 )
 from framework.services.s3_service import TenantStorageNotProvisioned, TenantStorageUnavailable
 from framework.services.tenant_llm_service import TenantModelPolicyError
@@ -81,8 +81,8 @@ _OPERATIONAL_API_ERRORS = (
     BudgetEnforcementUnavailable,
     TenantStorageNotProvisioned,
     TenantStorageUnavailable,
-    TenantBudgetExceeded,
-    UserBudgetExceeded,
+    BudgetLimitReached,
+    RunBudgetReached,
     LLMRateLimitExceeded,
 )
 

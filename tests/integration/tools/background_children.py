@@ -399,8 +399,9 @@ class BackgroundChildren:
     async def wait_for_status(self, task_id: str, statuses: set[str]) -> dict[str, Any]:
         loop = asyncio.get_running_loop()
         deadline = loop.time() + SETTLE_TIMEOUT_SECONDS
-        while (job := await self.job(task_id))["status"] not in statuses:
-            if is_terminal_async_job_status(job["status"]):
+        # A follow-up job is enqueued after its trigger finishes, so the row may not exist yet.
+        while (job := await get_status(task_id)) is None or job["status"] not in statuses:
+            if job is not None and is_terminal_async_job_status(job["status"]):
                 items = await get_results(task_id, offset=0, limit=1)
                 evidence = {
                     "task_id": task_id,

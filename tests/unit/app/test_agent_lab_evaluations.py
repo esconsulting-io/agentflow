@@ -419,7 +419,6 @@ async def test_comparison_endpoint_queues_frozen_questions_and_exact_judge_and_p
         ),
     ]
     original = SimpleNamespace(question_set_ids=["deleted-set"], questions=original_questions)
-    monkeypatch.setattr(improvements.evals, "_require_evaluation_budget_enforcement", lambda: None)
     monkeypatch.setattr(improvements, "require_tenant_admin_principal", AsyncMock())
     monkeypatch.setattr(improvements.lab, "_require_agent_lab_session", AsyncMock(return_value=conversation))
     monkeypatch.setattr(improvements.lab, "_require_writable_agent_lab_session", AsyncMock())

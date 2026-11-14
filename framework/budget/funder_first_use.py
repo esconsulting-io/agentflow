@@ -87,7 +87,6 @@ async def ensure_runtime_fence(
         "tenant_name": tenant,
         "subject_key": identity.subject_key,
         "period_start": str(identity.period_start),
-        "chat_budget_enforcement_enabled": config.AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED,
     }
     try:
         # No SQL connection is held while another replica opens this pool.

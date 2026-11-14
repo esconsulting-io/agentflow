@@ -476,20 +476,11 @@ async def _persist_runtime_snapshot(
     session_family: uuid.UUID,
     snapshot_document: dict[str, Any],
     scoped_context: dict[str, Any],
-    budget_context: BudgetContext,
     expires_at: int,
     profile_observed_at: datetime | None = None,
 ) -> RuntimeSessionSnapshot:
-    """Write one row fencing the session by generation and by scoped policy.
+    """Write one row fencing the session by generation and by scoped policy."""
 
-    Also registers the budget reference data this session will reference. It
-    belongs here rather than on the admission path: it is the same for every
-    request in the session, and admission is latency-budgeted. Admission keeps
-    its own idempotent registration as a safety net, so correctness does not
-    depend on this having run.
-    """
-
-    from framework.budget.enforcement import warm_reference_data_in_session
     from framework.database.connection import get_database, tenant_context
     from framework.execution.runtime_sessions import (
         issue_runtime_snapshot_in_session,
@@ -511,7 +502,6 @@ async def _persist_runtime_snapshot(
     async with tenant_context(tenant_name):
         database = await get_database()
         async with database.async_session_factory() as session, session.begin():
-            await warm_reference_data_in_session(session, budget_context)
             profile_name = snapshot_document.get("name")
             if (
                 profile_observed_at is not None
@@ -556,7 +546,6 @@ async def issue_runtime_session(
     principal: AuthPrincipal,
     tenant_name: str,
     scoped_context: dict[str, Any],
-    budget_context: BudgetContext,
     session_family: uuid.UUID | None = None,
     lifetime_seconds: int | None = None,
     client_id: str | None = None,
@@ -602,7 +591,6 @@ async def issue_runtime_session(
             session_family=session_family,
             snapshot_document=snapshot_document,
             scoped_context=scoped_context,
-            budget_context=budget_context,
             expires_at=expires_at,
             profile_observed_at=profile_observed_at,
         )
@@ -764,7 +752,6 @@ async def issue_machine_runtime_session(request: MachineRuntimeSessionRequest) -
         principal=principal,
         tenant_name=request.tenant_name,
         scoped_context=context,
-        budget_context=budget_context,
         lifetime_seconds=min(request.lifetime_seconds, 300),
         client_id=request.client_id,
     )

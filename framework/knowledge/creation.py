@@ -2345,13 +2345,13 @@ async def process_kb_creation_job(*, job_id: str, operation_id: str, tenant_id: 
         return
     except Exception as exc:  # noqa: BLE001 - terminalization and compensation must cover every dependency.
         diagnostic_ref = uuid.uuid4().hex
-        from framework.llm.litellm_service import BudgetEnforcementUnavailable, TenantBudgetExceeded
+        from framework.llm.litellm_service import BudgetEnforcementUnavailable, BudgetLimitReached, RunBudgetReached
 
         category = (
             "budget_unavailable"
             if isinstance(exc, BudgetEnforcementUnavailable)
             else "budget_exceeded"
-            if isinstance(exc, TenantBudgetExceeded)
+            if isinstance(exc, (BudgetLimitReached, RunBudgetReached))
             else "empty_source"
             if str(exc) == "empty_source"
             else "processing_failed"

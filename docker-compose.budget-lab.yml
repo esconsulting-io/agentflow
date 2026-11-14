@@ -104,13 +104,6 @@ services:
     environment:
       ENVIRONMENT: development
       LOCAL_DEVELOPMENT: "true"
-      BUDGET_SCALE_PROFILE: ${BUDGET_SCALE_PROFILE:-local}
-      BUDGET_SCALE_PHASE: ${BUDGET_SCALE_PHASE:-local}
-      BUDGET_SCALE_LAUNCH_RATE: ${BUDGET_SCALE_LAUNCH_RATE:-}
-      # Match the versioned PgBouncer server-pool envelope. A smaller client
-      # pool makes pool queueing dominate the 500-attempt gate and does not
-      # represent the supported transaction-pooling configuration.
-      BUDGET_SCALE_POSTGRES_POOL_SIZE: ${BUDGET_SCALE_POSTGRES_POOL_SIZE:-20}
       BUDGET_TEST_REDIS_URL: redis://redis:6379/15
       # The pytest session creates and migrates its own database directly on
       # PostgreSQL (POSTGRES_HOST), then reaches it through PgBouncer.
@@ -125,11 +118,6 @@ services:
       HTTPS_PROXY: ""
       ALL_PROXY: ""
       NO_PROXY: "*"
-    command:
-      - /opt/venv/bin/pytest
-      - -q
-      - -s
-      - tests/performance/test_budget_local_scale.py
     volumes:
       - .:/app
       - budget_lab_evidence:/evidence

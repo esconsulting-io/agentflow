@@ -1739,7 +1739,6 @@ async def test_inherited_agent_policy_reaches_runtime_catalog_and_direct_chat(
         principal=principal,
         tenant_name="runtime_tenant",
         scoped_context=context,
-        budget_context=budget,
     )
     agent = SimpleNamespace(
         id=agent_id,

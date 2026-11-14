@@ -159,14 +159,11 @@ if action == 'reserve' then
   if redis.call('EXISTS', KEYS[2]) == 1 then return {'unavailable', 'attempt_corrupt'} end
   local over_cap = settled > cap or reserved > cap - settled or amount > cap - settled - reserved
     or (amount == 0 and cap - settled - reserved <= 0)
-  if over_cap and ARGV[9] ~= 'observe' then
-    return {'denied', 'capacity'}
-  end
+  if over_cap then return {'denied', 'capacity'} end
   if amount > MAX - settled - reserved then return {'unavailable', 'overflow'} end
   if active >= 10000 then return {'denied', 'active_attempt_limit'} end
   redis.call('HSET', KEYS[1], 'reserved', encoded(reserved + amount), 'active', encoded(active + 1))
   redis.call('HSET', KEYS[2], 'evidence', evidence, 'ceiling', ARGV[6], 'phase', 'reserved')
-  if over_cap then return {'applied_over_cap'} end
   return {'applied'}
 end
 if not a[1] then
@@ -292,7 +289,6 @@ class FunderRedisAuthority:
         outcome: str = "",
         event_id: uuid.UUID | None = None,
         recovery_epoch: int | None = None,
-        enforce: bool = True,
     ) -> list[str]:
         keys = [fence.state_key]
         if attempt_id is not None:
@@ -310,7 +306,6 @@ class FunderRedisAuthority:
             str(usd_units(amount)),
             outcome,
             str(recovery_epoch) if recovery_epoch is not None else "",
-            "enforce" if enforce else "observe",
         ]
         try:
             async with asyncio.timeout(3):
@@ -323,7 +318,7 @@ class FunderRedisAuthority:
             raise AuthorityConflict(result[1])
         if result[0] == "denied":
             raise ReservationDenied(result[1])
-        if result[0] not in {"applied", "applied_over_cap", "existing", "state"}:
+        if result[0] not in {"applied", "existing", "state"}:
             raise AuthorityUnavailable("Redis authority is missing, corrupt or fenced")
         return result
 
@@ -363,14 +358,10 @@ class FunderRedisAuthority:
         attempt_id: uuid.UUID,
         evidence_digest: str,
         ceiling_usd: Decimal,
-        *,
-        enforce: bool = True,
     ) -> str:
         require_sha256_digest(evidence_digest, field_name="evidence_digest")
         return (
-            await self._execute(
-                fence, "reserve", attempt_id=attempt_id, evidence=evidence_digest, amount=ceiling_usd, enforce=enforce
-            )
+            await self._execute(fence, "reserve", attempt_id=attempt_id, evidence=evidence_digest, amount=ceiling_usd)
         )[0]
 
     async def settle(

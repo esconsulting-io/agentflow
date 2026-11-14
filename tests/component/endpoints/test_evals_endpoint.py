@@ -276,7 +276,6 @@ def test_eval_chat_uses_user_auth_and_server_owned_experiment(monkeypatch) -> No
     principal = _user_principal()
     client = TestClient(_build_test_app(principal))
     chat_mock = AsyncMock(return_value={"events": [{"type": "end"}]})
-    monkeypatch.setattr(evals, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
     monkeypatch.setattr(evals, "_chat_with_agent_impl", chat_mock)
 
     response = client.post(
@@ -676,7 +675,6 @@ def test_candidate_answer_that_repeats_the_section_delimiters_round_trips_intact
 def test_eval_run_requires_existing_question_set_before_queueing(monkeypatch) -> None:
     principal = _user_principal()
     client = TestClient(_build_test_app(principal))
-    monkeypatch.setattr(evals, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
     monkeypatch.setattr(evals, "get_execution_principal", AsyncMock(return_value=principal))
     registry = SimpleNamespace(
         get_agents_by_id=AsyncMock(return_value=SimpleNamespace(errors_by_id={}, agents_by_id={"agent-a": object()}))
@@ -718,7 +716,6 @@ def test_eval_run_requires_existing_question_set_before_queueing(monkeypatch) ->
 def test_eval_run_returns_queued_run_without_running_paid_calls(monkeypatch, source_run_id) -> None:
     principal = _user_principal()
     client = TestClient(_build_test_app(principal))
-    monkeypatch.setattr(evals, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
     monkeypatch.setattr(evals, "get_execution_principal", AsyncMock(return_value=principal))
     registry = SimpleNamespace(
         get_agents_by_id=AsyncMock(return_value=SimpleNamespace(errors_by_id={}, agents_by_id={"agent-a": object()}))
@@ -768,7 +765,6 @@ def _post_run_with_judge(monkeypatch, path: str, judge: dict | None) -> tuple[ob
     """Post a run or preflight whose judge agent is configured with a model the tenant disabled."""
     principal = _user_principal()
     client = TestClient(_build_test_app(principal))
-    monkeypatch.setattr(evals, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
     monkeypatch.setattr(evals, "get_execution_principal", AsyncMock(return_value=principal))
     judge_agent = SimpleNamespace(
         _db_agent_id="judge-agent", config=SimpleNamespace(llm_config={"model": "openai/gpt-5.4-nano"})
@@ -817,7 +813,6 @@ def test_inactive_saved_environment_returns_actionable_conflict(monkeypatch, pat
     """An unavailable saved environment is a readable conflict, not a server error or queued run."""
     principal = _user_principal()
     client = TestClient(_build_test_app(principal))
-    monkeypatch.setattr(evals, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
     monkeypatch.setattr(evals, "get_execution_principal", AsyncMock(return_value=principal))
     monkeypatch.setattr(evals, "_validate_run_agent", AsyncMock())
     monkeypatch.setattr(evals, "_evaluation_judge_config", AsyncMock(return_value=("judge-a", _JUDGE)))
@@ -876,30 +871,6 @@ def test_eval_run_refuses_a_requested_judge_that_cannot_produce_its_verdict(
     assert judge["model_id"] in message or get_model_spec(judge["model_id"]).name in message
     create_mock.assert_not_awaited()
     count_mock.assert_not_awaited()
-
-
-def test_eval_run_fails_closed_when_budget_enforcement_is_disabled(monkeypatch) -> None:
-    client = TestClient(_build_test_app(_user_principal()))
-    principal_mock = AsyncMock()
-    create_mock = AsyncMock()
-    monkeypatch.setattr(evals, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", False)
-    monkeypatch.setattr(evals, "get_execution_principal", principal_mock)
-    monkeypatch.setattr(evals.EvaluationRunService, "create_run", create_mock)
-
-    response = client.post(
-        "/api/v1/evals/runs",
-        headers={"Idempotency-Key": "budget-disabled"},
-        json={
-            "question_set_ids": ["question-set-1"],
-            "agent_id": "agent-a",
-            "candidates": [{"model_id": "openai/gpt-5.4-mini", "reasoning": {"mode": "omitted"}}],
-        },
-    )
-
-    assert response.status_code == 503
-    assert response.json()["detail"] == "Evaluation runs require enforced user and tenant budgets."
-    principal_mock.assert_not_awaited()
-    create_mock.assert_not_awaited()
 
 
 def test_eval_run_rejects_duplicate_models_before_persistence_or_execution(monkeypatch) -> None:
@@ -1786,7 +1757,6 @@ async def test_terminal_candidate_chat_outcome_is_not_recorded_as_success(
 @pytest.mark.asyncio
 async def test_eval_worker_surfaces_lost_claim_when_mark_completed_fails(monkeypatch) -> None:
     principal = _user_principal()
-    monkeypatch.setattr(evals, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
     ownership = make_batch_job_ownership("job-1")
     monkeypatch.setattr(evals, "mark_processing", AsyncMock(return_value=ownership))
     monkeypatch.setattr(
@@ -1823,7 +1793,6 @@ async def test_eval_worker_surfaces_lost_claim_when_mark_completed_fails(monkeyp
 
 async def test_eval_worker_does_not_separately_fail_job_if_atomic_run_failure_raises(monkeypatch) -> None:
     ownership = make_batch_job_ownership("job-1")
-    monkeypatch.setattr(evals, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
     monkeypatch.setattr(evals, "mark_processing", AsyncMock(return_value=ownership))
     monkeypatch.setattr(evals, "mark_failed", AsyncMock(return_value=True))
     monkeypatch.setattr(
@@ -1842,24 +1811,3 @@ async def test_eval_worker_does_not_separately_fail_job_if_atomic_run_failure_ra
         )
 
     evals.mark_failed.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_eval_worker_refuses_queued_work_when_budget_enforcement_is_disabled(monkeypatch) -> None:
-    monkeypatch.setattr(evals, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", False)
-    mark_processing_mock = AsyncMock()
-    chat_mock = AsyncMock()
-    monkeypatch.setattr(evals, "mark_processing", mark_processing_mock)
-    monkeypatch.setattr(evals, "_chat_with_agent_impl", chat_mock)
-
-    with pytest.raises(RuntimeError, match="Evaluation runs require enforced user and tenant budgets"):
-        await evals.process_evaluation_run_job(
-            job_id="job-1",
-            request_payload={},
-            budget_context=None,
-            tenant_id="tenant-1",
-            user_id="user-1",
-        )
-
-    mark_processing_mock.assert_not_awaited()
-    chat_mock.assert_not_awaited()

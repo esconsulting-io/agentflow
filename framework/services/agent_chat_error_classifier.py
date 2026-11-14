@@ -300,16 +300,11 @@ def _category_from_error(
     if prefer_status_code and (status_category := _category_from_status(status_code)):
         return status_category
 
-    if error_type == "RunBudgetReached":
+    if error_type in {"RunBudgetReached", "run_budget_reached"}:
         return "run_budget"
-    if error_type in {
-        "BudgetLimitReached",
-        "TenantBudgetExceeded",
-        "budget_limit_reached",
-        "tenant_budget_exceeded",
-    }:
+    if error_type in {"BudgetLimitReached", "budget_limit_reached"}:
         return "tenant_budget"
-    if error_type in {"UserBudgetExceeded", "UserBudgetLimitReached", "user_budget_exceeded"}:
+    if error_type in {"UserBudgetLimitReached", "user_budget_limit_reached"}:
         return "user_budget"
     if error_type == "BudgetEnforcementUnavailable":
         # Fail-closed admission: no provider call can dispatch until an operator restores the budget authority.
@@ -462,7 +457,7 @@ def classify_agent_chat_error(
         result["user_message"] = (
             "The monthly AI budget has been reached. Contact an admin to request an increased budget."
         )
-    elif effective_error_type == "UserBudgetLimitReached":
+    elif effective_error_type in {"UserBudgetLimitReached", "user_budget_limit_reached"}:
         result["user_message"] = (
             "Your monthly AI budget has been reached. Contact an admin to request an increased budget."
         )

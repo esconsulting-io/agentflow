@@ -88,7 +88,6 @@ async def test_paid_provider_entry_follows_durable_snapshot_and_dispatchable_mar
     async def admit(*_args):
         events.append("budget_admitted")
 
-    monkeypatch.setattr(litellm_service.config_settings, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
     monkeypatch.setattr("framework.budget.funder_runtime.runtime_authority", lambda: object())
     monkeypatch.setattr("framework.budget.funder_runtime.load_runtime_fence", AsyncMock(return_value=object()))
     monkeypatch.setattr("framework.budget.funder_admission.admit_prepared_attempt", admit)

@@ -232,7 +232,8 @@ async def test_disable_stops_scheduler_and_preserves_completion_gate(conversatio
     ] == "*/5 * * * *"
 
 
-async def test_budget_deferral_does_not_exhaust_conversation_retries(conversation, monkeypatch):
+@pytest.mark.parametrize("refusal", [runner.BudgetLimitReached, runner.RunBudgetReached])
+async def test_budget_deferral_does_not_exhaust_conversation_retries(conversation, monkeypatch, refusal):
     monkeypatch.setattr(runner, "get_model_context_window", lambda _: 64000)
     monkeypatch.setattr(runner.litellm, "token_counter", lambda **_: 20)
     await sql(
@@ -240,7 +241,7 @@ async def test_budget_deferral_does_not_exhaust_conversation_retries(conversatio
         "VALUES (:id,'retry',gen_random_uuid(),7,now()-interval '1 day')",
         id=conversation,
     )
-    service = SimpleNamespace(create_chat_completion=AsyncMock(side_effect=runner.BudgetLimitReached()))
+    service = SimpleNamespace(create_chat_completion=AsyncMock(side_effect=refusal()))
     assert (
         await runner.classify_one(conversation, "test", SimpleNamespace(model="openai/gpt-5.4-mini"), service)
         == "budget_deferred"

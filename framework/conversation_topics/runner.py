@@ -12,7 +12,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from framework.conversation_topics import store
 from framework.conversation_topics.models import Classification, classification_format
 from framework.llm.helper_models import AgentFlowLLMHelper
-from framework.llm.litellm_service import BudgetLimitReached, LiteLLMService, TenantBudgetExceeded, UserBudgetExceeded
+from framework.llm.litellm_service import BudgetLimitReached, LiteLLMService, RunBudgetReached
 from framework.llm.model_registry import (
     ReasoningConfig,
     ReasoningNotSupportedError,
@@ -161,7 +161,7 @@ async def classify_one(
         if not dispatched:
             await await_cancellation_safe(store.finish(conversation_id, token, "retry", benign=True))
         raise
-    except (BudgetLimitReached, TenantBudgetExceeded, UserBudgetExceeded) as exc:
+    except (BudgetLimitReached, RunBudgetReached) as exc:
         if dispatched:
             await store.finish(conversation_id, token, "dispatching", redact_text(str(exc))[:1000])
             return "uncertain"

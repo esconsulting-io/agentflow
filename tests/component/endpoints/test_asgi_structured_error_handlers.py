@@ -7,7 +7,12 @@ import pytest
 from starlette.requests import Request
 
 import app.asgi as asgi
-from framework.llm.litellm_service import LLMRateLimitExceeded, TenantBudgetExceeded, UserBudgetExceeded
+from framework.llm.litellm_service import (
+    BudgetLimitReached,
+    LLMRateLimitExceeded,
+    RunBudgetReached,
+    UserBudgetLimitReached,
+)
 from framework.llm.model_registry import ReasoningBudgetTooLargeError, ReasoningNotSupportedError
 from framework.mcp.token_refresh import McpReauthRequiredError
 from framework.services.tenant_llm_service import TenantModelPolicyError
@@ -43,72 +48,55 @@ def _legacy_extra_error_body(monkeypatch: pytest.MonkeyPatch):
         asgi._structured_errors_enabled.cache_clear()
 
 
-@pytest.mark.asyncio
-async def test_tenant_budget_exceeded_handler_preserves_response_body_and_retryable_flag():
-    reset_at = datetime(2099, 2, 1, tzinfo=timezone.utc)
-    response = await asgi.tenant_budget_exceeded_handler(
-        _request(),
-        TenantBudgetExceeded(
-            tenant_id="tenant-a",
-            current_spend=5.0,
-            limit=5.0,
-            period="month",
-            period_resets_at=reset_at,
+@pytest.mark.parametrize(
+    "exc, code, category, message",
+    [
+        (
+            BudgetLimitReached(period_resets_at=datetime(2099, 2, 1, tzinfo=timezone.utc)),
+            "budget_limit_reached",
+            "tenant_budget",
+            "Monthly LLM budget reached. Try again after 2099-02-01T00:00:00Z.",
         ),
-    )
+        (
+            UserBudgetLimitReached(period_resets_at=datetime(2099, 2, 1, tzinfo=timezone.utc)),
+            "user_budget_limit_reached",
+            "user_budget",
+            "Your monthly LLM budget has been reached. Try again after 2099-02-01T00:00:00Z.",
+        ),
+    ],
+)
+async def test_monthly_budget_refusals_map_to_distinct_429_categories(exc, code, category, message):
+    handler = asgi.app.exception_handlers[type(exc)]
+    response = await handler(_request(), exc)
 
-    expected_body = {
-        "error": "tenant_budget_exceeded",
-        "error_source": "agentflow",
-        "error_category": "tenant_budget",
-        "retryable": False,
-        "message": "Monthly LLM budget reached. Contact your admin or wait until 2099-02-01 for the next reset.",
-        "current_spend_usd": 5.0,
-        "tenant_cap_usd": 5.0,
-        "period": "month",
-        "period_resets_at": "2099-02-01T00:00:00Z",
-    }
     assert response.status_code == 429
-    assert response.body == _expected_body_bytes(expected_body)
-    assert expected_body["retryable"] is False
+    assert response.body == _expected_body_bytes(
+        {
+            "error": code,
+            "error_source": "agentflow",
+            "error_category": category,
+            "retryable": False,
+            "message": message,
+            "period_resets_at": "2099-02-01T00:00:00Z",
+        }
+    )
     assert int(response.headers["retry-after"]) >= 1
 
 
-@pytest.mark.asyncio
-async def test_user_budget_exceeded_handler_preserves_response_body_and_retryable_flag():
-    reset_at = datetime(2099, 2, 1, tzinfo=timezone.utc)
-    response = await asgi.user_budget_exceeded_handler(
-        _request(),
-        UserBudgetExceeded(
-            tenant_id="tenant-a",
-            user_id="auth0|user-1",
-            current_spend=3.0,
-            limit=3.0,
-            period="month",
-            period_resets_at=reset_at,
-        ),
-    )
+async def test_run_budget_refusal_maps_to_429_run_budget():
+    response = await asgi.app.exception_handlers[RunBudgetReached](_request(), RunBudgetReached())
 
-    expected_body = {
-        "error": "user_budget_exceeded",
-        "error_source": "agentflow",
-        "error_category": "user_budget",
-        "retryable": False,
-        "message": (
-            "Monthly LLM budget reached for this user. Contact your admin or wait until "
-            "2099-02-01T00:00:00Z for the cap to reset."
-        ),
-        "tenant_id": "tenant-a",
-        "user_id": "auth0|user-1",
-        "current_spend_usd": 3.0,
-        "user_cap_usd": 3.0,
-        "period": "month",
-        "period_resets_at": "2099-02-01T00:00:00Z",
-    }
     assert response.status_code == 429
-    assert response.body == _expected_body_bytes(expected_body)
-    assert expected_body["retryable"] is False
-    assert int(response.headers["retry-after"]) >= 1
+    assert response.body == _expected_body_bytes(
+        {
+            "error": "run_budget_reached",
+            "error_source": "agentflow",
+            "error_category": "run_budget",
+            "retryable": False,
+            "message": str(RunBudgetReached()),
+        }
+    )
+    assert "retry-after" not in response.headers
 
 
 @pytest.mark.asyncio

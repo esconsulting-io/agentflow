@@ -45,7 +45,6 @@ from app.endpoints.shared import (
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, security
 from app.middleware.tracing_middleware import REQUEST_RECEIVED_AT_SCOPE_KEY
 from config.settings import (
-    AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED,
     AGENTFLOW_EVALUATION_CHAT_TIMEOUT_SECONDS,
     EVALUATION_CANDIDATE_CONCURRENCY_LIMIT,
 )
@@ -160,12 +159,6 @@ logger = get_logger()
 EvaluationRunStatus = Literal["queued", "running", "completed", "failed", "cancelled"]
 EvaluationCandidateAttemptStatus = Literal["pending", "running", "completed", "failed", "unknown", "not_run"]
 EvaluationJudgeAttemptStatus = Literal["pending", "running", "completed", "failed", "unknown", "not_run"]
-_EVALUATION_BUDGET_REQUIRED = "Evaluation runs require enforced user and tenant budgets."
-
-
-def _require_evaluation_budget_enforcement() -> None:
-    if not AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED:
-        raise HTTPException(status_code=503, detail=_EVALUATION_BUDGET_REQUIRED)
 
 
 class _EvaluationChatFailure(RuntimeError):
@@ -1899,8 +1892,6 @@ async def process_evaluation_run_job(
     user_id: str | None,
 ) -> None:
     """Execute persisted eval work under the existing batch-job lease."""
-    if not AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED:
-        raise RuntimeError(_EVALUATION_BUDGET_REQUIRED)
     model_policy_overlay = require_runtime_model_policy_overlay(request_payload, owner="evaluation run job")
     config = request_payload
     run_id = config.get("run_id")
@@ -2233,7 +2224,6 @@ async def create_evaluation_run(
 ) -> EvaluationRunResponse:
     """Queue every question against the selected agent with each model override."""
     require_user_principal(current_user, detail="Evaluation runs require a user principal.")
-    _require_evaluation_budget_enforcement()
     if idempotency_key != idempotency_key.strip():
         raise HTTPException(status_code=400, detail="Idempotency-Key must not include surrounding whitespace")
     current_user = await get_execution_principal(http_request, current_user)
@@ -2289,7 +2279,6 @@ async def preflight_evaluation_run(
 ) -> EvaluationRunPreflightResponse:
     """Show the planned slots and enforced budget headroom before anything is queued."""
     require_user_principal(current_user, detail="Evaluation runs require a user principal.")
-    _require_evaluation_budget_enforcement()
     current_user = await get_execution_principal(http_request, current_user)
     _judge_agent_id, judge = await _evaluation_judge_config(request.judge, principal=current_user)
     await _require_runnable_evaluation_models(
@@ -2398,7 +2387,6 @@ async def preflight_evaluation_rerun_failed(
 ) -> EvaluationBulkActionPreflightResponse:
     """Count the slots a rerun-failed would rerun now and show the headroom they would be admitted in."""
     run = await require_tenant_evaluation_run(run_id, current_user)
-    _require_evaluation_budget_enforcement()
     current_user = await get_execution_principal(http_request, current_user)
     sources = failed_candidate_attempts(run.questions, include_unknown=request.include_unknown)
     return await _bulk_action_preflight(
@@ -2423,7 +2411,6 @@ async def rerun_failed_evaluation_attempts(
     single) or once it is cancelled, and with 422 when a budget the attempts are admitted against has nothing left.
     """
     run = await require_tenant_evaluation_run(run_id, current_user)
-    _require_evaluation_budget_enforcement()
     if idempotency_key != idempotency_key.strip():
         raise HTTPException(status_code=400, detail="Idempotency-Key must not include surrounding whitespace")
     current_user = await get_execution_principal(http_request, current_user)
@@ -2460,7 +2447,6 @@ async def preflight_evaluation_rejudge(
 ) -> EvaluationBulkActionPreflightResponse:
     """Count the attempts a re-judge would judge again now and show the headroom they would be admitted in."""
     run = await require_tenant_evaluation_run(run_id, current_user)
-    _require_evaluation_budget_enforcement()
     current_user = await get_execution_principal(http_request, current_user)
     targets = rejudge_candidate_attempts(run.questions, only_verdict=request.only_verdict)
     judge = _rejudge_config(run, request)
@@ -2481,7 +2467,6 @@ async def rejudge_evaluation_attempts(
     The caller funds them. Refused like rerun-failed.
     """
     run = await require_tenant_evaluation_run(run_id, current_user)
-    _require_evaluation_budget_enforcement()
     if idempotency_key != idempotency_key.strip():
         raise HTTPException(status_code=400, detail="Idempotency-Key must not include surrounding whitespace")
     current_user = await get_execution_principal(http_request, current_user)
@@ -2525,7 +2510,6 @@ async def rerun_evaluation_candidate_attempt(
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> EvaluationRunResponse:
     run = await require_tenant_evaluation_run(run_id, current_user)
-    _require_evaluation_budget_enforcement()
     if idempotency_key != idempotency_key.strip():
         raise HTTPException(status_code=400, detail="Idempotency-Key must not include surrounding whitespace")
     current_user = await get_execution_principal(http_request, current_user)
@@ -2557,7 +2541,6 @@ async def rerun_evaluation_question(
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> EvaluationRunResponse:
     run = await require_tenant_evaluation_run(run_id, current_user)
-    _require_evaluation_budget_enforcement()
     if idempotency_key != idempotency_key.strip():
         raise HTTPException(status_code=400, detail="Idempotency-Key must not include surrounding whitespace")
     current_user = await get_execution_principal(http_request, current_user)
@@ -2593,7 +2576,6 @@ async def rerun_evaluation_judge_attempt(
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> EvaluationRunResponse:
     run = await require_tenant_evaluation_run(run_id, current_user)
-    _require_evaluation_budget_enforcement()
     if idempotency_key != idempotency_key.strip():
         raise HTTPException(status_code=400, detail="Idempotency-Key must not include surrounding whitespace")
     current_user = await get_execution_principal(http_request, current_user)
@@ -2650,7 +2632,6 @@ async def chat_with_agent_for_eval(
         current_user,
         detail="Evaluation chat requires a user principal.",
     )
-    _require_evaluation_budget_enforcement()
     current_user = await get_execution_principal(http_request, current_user)
     request.log_legacy_reasoning("POST /evals/{id}/chat", current_user)
     return await _chat_with_agent_impl(

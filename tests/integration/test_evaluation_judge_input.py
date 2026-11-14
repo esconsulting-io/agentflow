@@ -147,7 +147,6 @@ async def test_judge_sees_the_candidates_artifacts_and_the_eval_user_reference_t
             )
         ),
     )
-    monkeypatch.setattr(evals_endpoint, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
     monkeypatch.setattr(evals_endpoint, "get_agent_registry", lambda: registry)
     monkeypatch.setattr(evals_endpoint, "_chat_with_agent_impl", provider_chat)
     app = FastAPI()

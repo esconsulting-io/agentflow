@@ -2,7 +2,7 @@
 # AgentFlow Makefile - uv-native developer and Docker workflows
 # =============================================================================
 
-.PHONY: help sync lock check-lock start dev dev-db prod-full stop restart restart-dev logs logs-follow status build build-no-cache clean shell shell-root test test-quick test-unit-parallel test-unit-shard-0 test-unit-shard-1 test-ci test-ci-local test-skip-policy test-graphql-contracts test-verbose test-budget-lab test-budget-integration test-budget-release coverage format lint type-check security db-setup db-migrate db-migrate-all db-migrate-docker db-migrate-main-docker db-check db-reset db-shell db-shell-local db-current db-history db-heads db-autogenerate-check db-upgrade db-downgrade db-new-migration db-seed sync-code sync-code-docker redis-shell local-s3-start local-s3-stop s3-create-bucket monitor health doctor debug security-scan update prune backup-volumes
+.PHONY: help sync lock check-lock start dev dev-db prod-full stop restart restart-dev logs logs-follow status build build-no-cache clean shell shell-root test test-quick test-unit-parallel test-unit-shard-0 test-unit-shard-1 test-ci test-ci-local test-skip-policy test-graphql-contracts test-verbose test-budget-integration coverage format lint type-check security db-setup db-migrate db-migrate-all db-migrate-docker db-migrate-main-docker db-check db-reset db-shell db-shell-local db-current db-history db-heads db-autogenerate-check db-upgrade db-downgrade db-new-migration db-seed sync-code sync-code-docker redis-shell local-s3-start local-s3-stop s3-create-bucket monitor health doctor debug security-scan update prune backup-volumes
 
 # Default target
 .DEFAULT_GOAL := help
@@ -141,14 +141,8 @@ test-verbose: ## Run tests with verbose output
 	@echo -e "$(BLUE)Running tests (verbose)...$(NC)"
 	@$(UV_RUN) pytest tests/unit tests/component -m "not slow and not real_api and not live" --no-cov -vv
 
-test-budget-lab: ## Run the small real PostgreSQL/Redis budget lifecycle gate
-	@./scripts/run_budget_lab.sh local
-
 test-budget-integration: ## Run the full local PostgreSQL/Redis budget integration suite
 	@./scripts/run_budget_lab.sh integration
-
-test-budget-release: ## Run the 500-attempt hottest-subject release gate
-	@./scripts/run_budget_lab.sh release
 
 coverage: ## Run core tests with opt-in coverage reporting
 	@echo -e "$(BLUE)Running core tests with coverage...$(NC)"

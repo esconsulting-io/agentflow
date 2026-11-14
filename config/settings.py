@@ -319,10 +319,6 @@ if not 30 <= UNATTENDED_APPROVAL_TIMEOUT_SECONDS <= 86400:
     raise ValueError("AGENTFLOW_UNATTENDED_APPROVAL_TIMEOUT_SECONDS must be an integer between 30 and 86400")
 
 # ============ PER-TENANT LLM BUDGET ============
-_chat_budget_enforcement = os.getenv("AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", "false")
-if _chat_budget_enforcement not in {"true", "false"}:
-    raise ValueError("AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED must be true or false")
-AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED = _chat_budget_enforcement == "true"
 LLM_BUDGET_PER_TENANT = _positive_finite_float_env("LLM_BUDGET_PER_TENANT", "100.0")
 LLM_BUDGET_PER_USER = _positive_finite_float_env("LLM_BUDGET_PER_USER", str(LLM_BUDGET_PER_TENANT))
 LLM_BUDGET_PER_USER_ENABLED_DEFAULT = os.getenv("LLM_BUDGET_PER_USER_ENABLED_DEFAULT", "true").strip().lower() in {
@@ -973,7 +969,6 @@ __all__ = [
     "USAGE_METRICS_DEADLINE_SECONDS",
     "USAGE_METRICS_SHARED_GATE",
     "LLM_BUDGET_PER_USER_ENABLED_DEFAULT",
-    "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED",
     "AGENTFLOW_BUDGET_STATEMENT_TIMEOUT_MS",
     "AGENTFLOW_BUDGET_REDIS_MAX_CONNECTIONS",
     "AGENTFLOW_BUDGET_REDIS_POOL_WAIT_MS",

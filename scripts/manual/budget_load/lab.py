@@ -714,7 +714,6 @@ def owned_environment(tenants: tuple[str, ...], *, qa: bool) -> dict[str, str]:
         "DB_PGBOUNCER_MODE": "false",
         "TENANT_NAMES": ",".join(tenants),
         "REDIS_URL": "redis://redis:6379/0",
-        "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED": "true",
         "OPENAI_BASE_URL": "http://127.0.0.1:18621/v1",
         "ANTHROPIC_API_BASE": "http://127.0.0.1:18621",
         "OPENAI_API_KEY": "budget-lab-qa" if qa else "budget-lab-core",

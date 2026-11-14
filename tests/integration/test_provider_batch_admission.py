@@ -101,7 +101,6 @@ async def _policy_cap(sessions, authority, fence, cap: str):
 async def test_provider_batch_holds_the_sum_of_its_items_and_settles_against_the_frozen_snapshot(monkeypatch):
     from framework.budget import funder_runtime
 
-    monkeypatch.setattr(config, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
     async with recovery_stack(monkeypatch) as (sessions, _database, context, fence, authority):
         monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
         monkeypatch.setattr(funder_runtime, "_authority", authority)
@@ -186,7 +185,6 @@ async def test_provider_batch_holds_the_sum_of_its_items_and_settles_against_the
 async def test_provider_batch_over_its_funders_cap_is_refused_before_any_hold(monkeypatch):
     from framework.budget import funder_runtime
 
-    monkeypatch.setattr(config, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
     async with recovery_stack(monkeypatch) as (sessions, _database, context, fence, authority):
         monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
         monkeypatch.setattr(funder_runtime, "_authority", authority)
@@ -204,7 +202,6 @@ async def test_provider_batch_over_its_funders_cap_is_refused_before_any_hold(mo
 async def test_provider_rejected_batch_releases_its_admitted_hold(monkeypatch):
     from framework.budget import funder_runtime
 
-    monkeypatch.setattr(config, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
     async with recovery_stack(monkeypatch) as (sessions, _database, context, fence, authority):
         monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
         monkeypatch.setattr(funder_runtime, "_authority", authority)
@@ -233,7 +230,6 @@ async def test_unknown_provider_batch_keeps_its_hold_until_the_completion_window
     from framework.workers import funder_recovery_worker as worker
     from tests.integration.test_budget_hold_release import admitted
 
-    monkeypatch.setattr(config, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
     monkeypatch.setattr(config, "AGENTFLOW_BUDGET_UNKNOWN_HOLD_HOURS", 24)
     monkeypatch.setattr(config, "AGENTFLOW_PROVIDER_BATCH_HOLD_MARGIN_HOURS", 48)
     batch_hold = timedelta(hours=PROVIDER_BATCH_COMPLETION_WINDOW_HOURS + 48)

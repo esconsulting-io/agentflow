@@ -320,7 +320,6 @@ async def exchange_runtime_auth(
             principal=principal,
             tenant_name=tenant_name,
             scoped_context=scoped_context,
-            budget_context=budget_context,
             session_family=body.sessionFamily,
             profile_observed_at=datetime.now(timezone.utc),
         )
@@ -406,7 +405,6 @@ async def refresh_runtime_auth(
             principal=principal,
             tenant_name=tenant_name,
             scoped_context=scoped_context,
-            budget_context=budget_context,
             session_family=session_family,
         )
     )

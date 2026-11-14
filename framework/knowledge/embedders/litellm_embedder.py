@@ -527,7 +527,7 @@ class LiteLLMEmbedder(BaseEmbedder):
             # Preserve the original exception type so downstream
             # classification + retry can act: typed litellm provider errors
             # (RateLimitError / ServiceUnavailableError / AuthenticationError /
-            # Timeout) and framework budget errors (TenantBudgetExceeded etc.,
+            # Timeout) and framework budget errors (BudgetLimitReached etc.,
             # which subclass RuntimeError) must reach the caller unchanged.
             # Flattening to a bare RuntimeError makes retry_manager's
             # retry_if_exception_type miss the transient-error types.

@@ -78,7 +78,6 @@ async def test_run_judge_dispatches_every_judge_attempt_and_rerun_and_is_reporte
     )
     agent = await db.get_agent_by_name("MainAgent")
     assert agent is not None
-    monkeypatch.setattr(evals_endpoint, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
     llm = _JudgeWireLLM()
     ServiceRegistry.register("llm_service", llm)
 

@@ -174,7 +174,6 @@ async def test_historical_references_survive_turn_migration_and_read_but_cannot_
     app.include_router(evals.router, prefix="/api/v1")
     app.include_router(agent_lab_evaluations.router, prefix="/api/v1")
     app.dependency_overrides[evals.get_current_principal] = lambda: principal
-    monkeypatch.setattr(evals, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
     monkeypatch.setattr(evals, "get_execution_principal", AsyncMock(return_value=principal))
     monkeypatch.setattr(evals, "_validate_run_agent", AsyncMock())
     enqueue = AsyncMock(side_effect=AssertionError("Historical absence must not enqueue paid work"))

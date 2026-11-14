@@ -31,7 +31,6 @@ from app.endpoints import (
 )
 from app.endpoints.execution import _error_info
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, get_current_user
-from config import settings as config_settings
 from framework.agents import shared_registry
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.batch import job_store
@@ -1423,8 +1422,6 @@ async def test_controlled_failures_stay_distinct_through_api_worker_report_and_r
     await deliver_funder_policy_change(database.async_session_factory, authority, change_id=change)
     monkeypatch.setattr(outbox_service, "schedule_outbox_apply", lambda *_args: None)
     monkeypatch.setattr(llm, "schedule_outbox_apply", lambda *_args: None)
-    monkeypatch.setattr(evals_endpoint, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
-    monkeypatch.setattr(config_settings, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
     principal = authenticated_principal_fixture(
         user_id=canonical_test_user_id(f"eval-isolation-{uuid4().hex}"),
         tenant_name=processing_tenant,
@@ -1816,7 +1813,6 @@ async def test_run_preflight_reports_planned_slots_and_live_admission_headroom(
     values (including another call's in-flight hold), and preflight must queue nothing.
     """
     context, fence, authority = funded_processing_tenant
-    monkeypatch.setattr(evals_endpoint, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
     judge_agent = SimpleNamespace(
         _db_agent_id="judge-agent", config=SimpleNamespace(llm_config={"model": _JUDGE.model_id})
     )
@@ -1914,7 +1910,6 @@ async def test_concurrent_runs_for_two_tenants_progress_together_within_the_fan_
 
     monkeypatch.setattr(evaluation_run_service, "get_database", get_test_database)
     monkeypatch.setattr(job_store, "get_database", get_test_database)
-    monkeypatch.setattr(evals_endpoint, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
     monkeypatch.setattr(evals_endpoint, "EVALUATION_CANDIDATE_CONCURRENCY_LIMIT", 2)
     monkeypatch.setattr(evals_endpoint, "set_request_tool_context", AsyncMock())
     monkeypatch.setattr(evals_endpoint, "get_conversation_trace", AsyncMock(return_value={"calls": []}))
@@ -2077,7 +2072,6 @@ async def test_slow_attempt_does_not_idle_the_other_slots_and_each_item_saves_as
 
     monkeypatch.setattr(evaluation_run_service, "get_database", get_test_database)
     monkeypatch.setattr(job_store, "get_database", get_test_database)
-    monkeypatch.setattr(evals_endpoint, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
     monkeypatch.setattr(evals_endpoint, "EVALUATION_CANDIDATE_CONCURRENCY_LIMIT", 2)
     monkeypatch.setattr(evals_endpoint, "set_request_tool_context", AsyncMock())
     monkeypatch.setattr(evals_endpoint, "get_conversation_trace", AsyncMock(return_value={"calls": []}))
@@ -2222,12 +2216,9 @@ async def test_capped_run_admits_every_candidate_judge_recovery_and_rerun_call_a
     completed, and a later judge rerun is denied by the same counter. Only an
     exact late charge replaces the interrupted call's hold, exactly once.
     """
-    from config import settings as config
 
     context, fence, authority = funded_processing_tenant
     tenant = get_current_tenant()
-    monkeypatch.setattr(evals_endpoint, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
-    monkeypatch.setattr(config, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
     monkeypatch.setattr(evals_endpoint, "EVALUATION_CANDIDATE_CONCURRENCY_LIMIT", 1)
     monkeypatch.setattr(evals_endpoint, "set_request_tool_context", AsyncMock())
     monkeypatch.setattr(evals_endpoint, "get_conversation_trace", AsyncMock(return_value={"calls": []}))
@@ -2508,8 +2499,6 @@ async def test_recorded_provider_charge_is_known_zero_or_unknown_through_worker_
         ],
     }
 
-    monkeypatch.setattr(evals_endpoint, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
-    monkeypatch.setattr(config_settings, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
     redis_url = os.environ.get("PROVIDER_ACCOUNTING_TEST_REDIS_URL", "redis://127.0.0.1:6379/15")
     monkeypatch.setenv("REDIS_URL", redis_url)
     monkeypatch.setattr(llm, "REDIS_URL", redis_url)
@@ -2886,7 +2875,6 @@ async def test_one_model_compares_reasoning_shapes_and_unrunnable_models_are_ref
             )
         ),
     )
-    monkeypatch.setattr(evals_endpoint, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
     monkeypatch.setattr(evals_endpoint, "get_agent_registry", lambda: registry)
     monkeypatch.setattr(evals_endpoint, "_chat_with_agent_impl", provider_chat)
     app = FastAPI()
@@ -3120,7 +3108,6 @@ async def test_evaluations_are_shared_by_every_user_of_the_tenant(
     await bootstrap_tenant(db)
     agent = await db.get_agent_by_name("MainAgent")
     assert agent is not None
-    monkeypatch.setattr(evals_endpoint, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
     monkeypatch.setenv("AGENTFLOW_WEB_BASE_URL", "https://app.agentflow.test")
     llm = _SharingScriptedLLM()
     ServiceRegistry.register("llm_service", llm)
@@ -3552,8 +3539,6 @@ async def test_cancelled_run_stops_dispatch_keeps_results_and_survives_worker_re
     await bootstrap_tenant(database)
     agent = await database.get_agent_by_name("MainAgent")
     assert agent is not None
-    monkeypatch.setattr(evals_endpoint, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
-    monkeypatch.setattr(config, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
     monkeypatch.setattr(evals_endpoint, "EVALUATION_CANDIDATE_CONCURRENCY_LIMIT", 2)
     monkeypatch.setattr(llm.litellm, "token_counter", lambda **_: 1000)
     monkeypatch.setattr(shared_registry, "_agent_registry", DatabaseBackedRegistry(cache_enabled=False))
@@ -3898,9 +3883,7 @@ class _MeteredProviderLLM(MockLLMService):
     async def create_chat_completion(self, *args, messages, model, context=None, **kwargs):
         judge = self._is_judge(messages)
         if not judge and model == _REFUSED_MODEL:
-            raise llm.UserBudgetExceeded(
-                tenant_id=get_tenant_id(), user_id="eval-user", current_spend=Decimal("5"), limit=Decimal("5")
-            )
+            raise llm.UserBudgetLimitReached()
         attempt = await llm.arm_provider_dispatch_accounting(
             tenant_id=get_tenant_id(),
             model=_ANSWERING_MODEL,
@@ -3980,8 +3963,6 @@ async def test_run_detail_reports_each_attempts_own_cost_time_tokens_and_tool_ca
     await bootstrap_tenant(database)
     agent = await database.get_agent_by_name("MainAgent")
     assert agent is not None
-    monkeypatch.setattr(evals_endpoint, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
-    monkeypatch.setattr(config, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
     monkeypatch.setattr(llm.litellm, "token_counter", lambda **_: 1000)
     # Usage rows land when the outbox is drained below, not from a background task racing the reads.
     monkeypatch.setattr(outbox_service, "schedule_outbox_apply", lambda *_args: None)

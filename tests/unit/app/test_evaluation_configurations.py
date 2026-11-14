@@ -136,7 +136,6 @@ def test_direct_adoption_rejects_client_configuration_injection(comparison, payl
 def test_direct_validation_keeps_the_tested_configuration_and_judge_without_modifying_source(comparison, monkeypatch):
     before = deepcopy(comparison.snapshot)
     monkeypatch.setattr(direct, "get_execution_principal", AsyncMock(return_value=comparison.principal))
-    monkeypatch.setattr(direct.evals, "_require_evaluation_budget_enforcement", lambda: None)
     runnable = AsyncMock()
     monkeypatch.setattr(direct.evals, "_require_runnable_evaluation_models", runnable)
     create = AsyncMock(return_value="new-validation")
@@ -203,7 +202,6 @@ def test_direct_validation_surfaces_actionable_failures_without_a_second_preflig
     import asyncio
 
     monkeypatch.setattr(direct, "get_execution_principal", AsyncMock(return_value=comparison.principal))
-    monkeypatch.setattr(direct.evals, "_require_evaluation_budget_enforcement", lambda: None)
     monkeypatch.setattr(direct.evals, "_require_runnable_evaluation_models", AsyncMock())
     monkeypatch.setattr(direct.EvaluationRunService, "get_judge_request_overrides", AsyncMock(return_value={}))
     monkeypatch.setattr(direct.EvaluationRunService, "create_run", AsyncMock(side_effect=failure))

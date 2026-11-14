@@ -264,7 +264,6 @@ async def evaluate_lab_configurations(
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=128)],
     current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
 ) -> evals.EvaluationRunResponse:
-    evals._require_evaluation_budget_enforcement()
     await require_tenant_admin_principal(
         current_user, detail="Tenant admin permission required to evaluate Lab configurations"
     )

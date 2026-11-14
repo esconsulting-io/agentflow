@@ -89,8 +89,8 @@ from framework.llm.litellm_service import (
     BudgetEnforcementUnavailable,
     BudgetLimitReached,
     LLMRateLimitExceeded,
-    TenantBudgetExceeded,
-    UserBudgetExceeded,
+    RunBudgetReached,
+    UserBudgetLimitReached,
 )
 from framework.llm.model_registry import ReasoningBudgetTooLargeError, ReasoningNotSupportedError
 from framework.logging.enhanced_logger import get_logger, request_id_var
@@ -556,7 +556,7 @@ async def budget_enforcement_unavailable_handler(request: Request, exc: BudgetEn
 
 @app.exception_handler(BudgetLimitReached)
 async def budget_limit_reached_handler(request: Request, exc: BudgetLimitReached):
-    """Return one privacy-safe denial for every provider-defined budget tier."""
+    """Return one privacy-safe denial for every provider-defined workspace budget tier."""
 
     retry_after_seconds = _retry_after_seconds(exc.period_resets_at)
     reset_iso = exc.period_resets_at.isoformat().replace("+00:00", "Z")
@@ -564,92 +564,43 @@ async def budget_limit_reached_handler(request: Request, exc: BudgetLimitReached
         request,
         status_code=429,
         code="budget_limit_reached",
-        category="budget_enforcement",
+        category="tenant_budget",
         message=f"Monthly LLM budget reached. Try again after {reset_iso}.",
         retryable=False,
         retry_after_seconds=retry_after_seconds,
+        extra_fields={"period_resets_at": reset_iso},
     )
 
 
-@app.exception_handler(TenantBudgetExceeded)
-async def tenant_budget_exceeded_handler(request: Request, exc: TenantBudgetExceeded):
-    """Map per-tenant LLM budget exhaustion to HTTP 429 with the structured
-    body the SPA's error toast renders. Field shape is part of the
-    contract; ``Retry-After`` is set to seconds until window reset.
-    """
+@app.exception_handler(UserBudgetLimitReached)
+async def user_budget_limit_reached_handler(request: Request, exc: UserBudgetLimitReached):
+    """Return the caller's own monthly cap denial, distinct from the workspace budget."""
+
     retry_after_seconds = _retry_after_seconds(exc.period_resets_at)
     reset_iso = exc.period_resets_at.isoformat().replace("+00:00", "Z")
-    message = (
-        f"Monthly LLM budget reached. Contact your admin or wait until "
-        f"{exc.period_resets_at.date().isoformat()} for the next reset."
-    )
-    logger.warning(
-        f"Tenant budget exceeded: tenant={exc.tenant_id} spend=${exc.current_spend:.2f} limit=${exc.limit:.2f}",
-        event="tenant_budget.exceeded",
-        data={
-            "tenant_id": exc.tenant_id,
-            "current_spend_usd": exc.current_spend,
-            "tenant_cap_usd": exc.limit,
-            "period": exc.period,
-            "period_resets_at": reset_iso,
-            "path": request.url.path,
-        },
-    )
     return _structured_error_response(
         request,
         status_code=429,
-        code="tenant_budget_exceeded",
-        category="tenant_budget",
-        message=message,
-        retryable=False,
-        retry_after_seconds=retry_after_seconds,
-        extra_fields={
-            "current_spend_usd": exc.current_spend,
-            "tenant_cap_usd": exc.limit,
-            "period": exc.period,
-            "period_resets_at": reset_iso,
-        },
-    )
-
-
-@app.exception_handler(UserBudgetExceeded)
-async def user_budget_exceeded_handler(request: Request, exc: UserBudgetExceeded):
-    """Map per-user LLM budget exhaustion to HTTP 429."""
-    retry_after_seconds = _retry_after_seconds(exc.period_resets_at)
-    reset_iso = exc.period_resets_at.isoformat().replace("+00:00", "Z")
-    message = (
-        f"Monthly LLM budget reached for this user. Contact your admin or wait until {reset_iso} for the cap to reset."
-    )
-    logger.warning(
-        f"User budget exceeded: tenant={exc.tenant_id} user={exc.user_id} "
-        f"spend=${exc.current_spend:.2f} limit=${exc.limit:.2f}",
-        event="user_budget.exceeded",
-        data={
-            "tenant_id": exc.tenant_id,
-            "user_id": exc.user_id,
-            "current_spend_usd": exc.current_spend,
-            "user_cap_usd": exc.limit,
-            "period": exc.period,
-            "period_resets_at": reset_iso,
-            "path": request.url.path,
-        },
-    )
-    return _structured_error_response(
-        request,
-        status_code=429,
-        code="user_budget_exceeded",
+        code="user_budget_limit_reached",
         category="user_budget",
-        message=message,
+        message=f"Your monthly LLM budget has been reached. Try again after {reset_iso}.",
         retryable=False,
         retry_after_seconds=retry_after_seconds,
-        extra_fields={
-            "tenant_id": exc.tenant_id,
-            "user_id": exc.user_id,
-            "current_spend_usd": exc.current_spend,
-            "user_cap_usd": exc.limit,
-            "period": exc.period,
-            "period_resets_at": reset_iso,
-        },
+        extra_fields={"period_resets_at": reset_iso},
+    )
+
+
+@app.exception_handler(RunBudgetReached)
+async def run_budget_reached_handler(request: Request, exc: RunBudgetReached):
+    """Return a run spend-cap denial; no provider request was sent."""
+
+    return _structured_error_response(
+        request,
+        status_code=429,
+        code="run_budget_reached",
+        category="run_budget",
+        message=str(exc),
+        retryable=False,
     )
 
 

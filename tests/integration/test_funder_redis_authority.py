@@ -73,37 +73,28 @@ async def authority():
         yield pair
 
 
-async def test_unenforced_concurrent_over_cap_reservations_settle_once(authority):
+async def test_concurrent_over_cap_reservations_admit_only_the_cap_and_settle_once(authority):
     engine, fence = authority
     attempts = [uuid.uuid4() for _ in range(12)]
     results = await asyncio.gather(
-        *(engine.reserve(fence, attempt, digest(str(attempt)), Decimal("1"), enforce=False) for attempt in attempts)
+        *(engine.reserve(fence, attempt, digest(str(attempt)), Decimal("1")) for attempt in attempts),
+        return_exceptions=True,
     )
     assert results.count("applied") == 10
-    assert results.count("applied_over_cap") == 2
+    assert sum(isinstance(result, ReservationDenied) for result in results) == 2
+    admitted = [attempt for attempt, result in zip(attempts, results, strict=True) if result == "applied"]
     state = await engine.read(fence)
-    assert (state.reserved_usd, state.active_attempts) == (12, 12)
-    for attempt in attempts:
-        assert await engine.reserve(fence, attempt, digest(str(attempt)), Decimal("1"), enforce=False) == "existing"
+    assert (state.reserved_usd, state.active_attempts) == (10, 10)
+    for attempt in admitted:
+        assert await engine.reserve(fence, attempt, digest(str(attempt)), Decimal("1")) == "existing"
         with pytest.raises(AuthorityConflict):
-            await engine.reserve(fence, attempt, digest("different"), Decimal("1"), enforce=False)
+            await engine.reserve(fence, attempt, digest("different"), Decimal("1"))
         assert await engine.settle(fence, attempt, digest(str(attempt)), digest("outcome"), Decimal("1")) == "applied"
         assert await engine.settle(fence, attempt, digest(str(attempt)), digest("outcome"), Decimal("1")) == "existing"
     state = await engine.read(fence)
-    assert (state.settled_usd, state.reserved_usd, state.active_attempts) == (12, 0, 0)
+    assert (state.settled_usd, state.reserved_usd, state.active_attempts) == (10, 0, 0)
     with pytest.raises(ReservationDenied):
         await engine.reserve(fence, uuid.uuid4(), digest("next"), Decimal("1"))
-
-
-async def test_unenforced_overflow_does_not_mutate_redis(authority):
-    engine, fence = authority
-    await engine.redis.hset(fence.state_key, "settled", "9007199254740991")
-    before = await engine.redis.hgetall(fence.state_key)
-    attempt = uuid.uuid4()
-    with pytest.raises(AuthorityUnavailable):
-        await engine.reserve(fence, attempt, digest("overflow"), Decimal("0.00000001"), enforce=False)
-    assert await engine.redis.hgetall(fence.state_key) == before
-    assert not await engine.redis.exists(fence.attempt_key(attempt))
 
 
 async def test_zero_hold_is_admitted_under_cap_and_denied_at_or_over_cap(authority):
@@ -119,9 +110,6 @@ async def test_zero_hold_is_admitted_under_cap_and_denied_at_or_over_cap(authori
     await engine.redis.hset(fence.state_key, "settled", str(usd_units(fence.cap_usd) + 1))
     with pytest.raises(ReservationDenied):
         await engine.reserve(fence, uuid.uuid4(), digest("over-cap"), Decimal("0"))
-    assert await engine.reserve(fence, uuid.uuid4(), digest("observed"), Decimal("0"), enforce=False) == (
-        "applied_over_cap"
-    )
 
 
 async def test_cap_change_preserves_holds_and_fences_old_admission(authority):

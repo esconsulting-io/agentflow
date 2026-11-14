@@ -6,6 +6,8 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+import config.settings as config_settings
+
 
 def _resolved_credentials(*, pricing_authorization="scope_bound"):
     return SimpleNamespace(
@@ -52,7 +54,7 @@ async def test_standard_list_chat_captures_code_prices_without_rate_card_store(m
     from framework.llm import litellm_service
     from framework.llm.model_registry import get_code_model_spec
 
-    monkeypatch.setattr(litellm_service.config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", "postgresql://unused")
+    monkeypatch.setattr(config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", "postgresql://unused")
     store = AsyncMock(side_effect=AssertionError("Standard-list chat must not read persisted rate cards"))
     monkeypatch.setattr("sqlalchemy.ext.asyncio.create_async_engine", store)
     plan = await litellm_service.capture_provider_charge_plan(

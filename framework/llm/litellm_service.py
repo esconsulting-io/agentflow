@@ -17,13 +17,14 @@ without a migration — other modules (and customer extensions) catch by type.
 - :class:`framework.cancellation.OperationCancelled` — the request was
   cancelled mid-flight (client disconnect, admin cancel). Callers should
   treat this as a benign termination, not a failure.
-- :class:`TenantBudgetExceeded` — the caller's tenant has exceeded its
-  monthly LLM spend cap (per-tenant override or env fallback). A FastAPI
-  exception handler in ``app/asgi.py`` maps this to an HTTP 429 with a
-  structured JSON body and a ``Retry-After`` header.
-- :class:`UserBudgetExceeded` — the authenticated user has exceeded their
-  monthly LLM spend cap (per-user override or env fallback), mapped to the
-  same HTTP 429 shape.
+- :class:`BudgetLimitReached` — an applicable workspace budget refused the
+  call before dispatch. A FastAPI exception handler in ``app/asgi.py`` maps it
+  to HTTP 429 with a structured JSON body and a ``Retry-After`` header.
+- :class:`UserBudgetLimitReached` — the caller's own monthly cap refused the
+  call before dispatch; a :class:`BudgetLimitReached` subclass with its own
+  HTTP 429 code.
+- :class:`RunBudgetReached` — a run's spend cap refused the call before
+  dispatch, mapped to HTTP 429.
 - :class:`LLMRateLimitExceeded` — the tenant or user has exceeded a configured
   shared request-per-minute limit, mapped to HTTP 429.
 - :class:`LLMProtocolError` — provider response data violated AgentFlow's typed
@@ -64,7 +65,6 @@ import litellm
 from litellm.litellm_core_utils.prompt_templates.factory import THOUGHT_SIGNATURE_SEPARATOR
 from litellm.llms.anthropic.chat.transformation import AnthropicConfig
 
-import config.settings as config_settings
 from config.settings import (
     AGENTFLOW_BUDGET_REDIS_MAX_CONNECTIONS,
     AGENTFLOW_BUDGET_REDIS_POOL_WAIT_MS,
@@ -2229,75 +2229,6 @@ class LLMUsageAccountingError(RuntimeError):
     """Raised when a billable provider call cannot be durably recorded."""
 
 
-class TenantBudgetExceeded(RuntimeError):
-    """The caller's tenant has hit its monthly cap.
-
-    Inherits from :class:`RuntimeError` (not bare :class:`Exception`) so that
-    pre-existing call sites that catch ``RuntimeError`` for the over-budget
-    case keep working — the budget check raised plain ``RuntimeError`` before
-    the typed exception landed, and any catcher that hadn't migrated to the
-    new type would silently start propagating uncaught 500s.
-
-    **Public contract.** Callers (and the FastAPI exception handler in
-    ``app/asgi.py``) inspect attributes on this class to build the 429
-    response. Do not rename fields or swap the exception type without a
-    coordinated migration.
-
-    Attributes:
-        tenant_id: Tenant whose cap was hit.
-        current_spend: Month-to-date spend in USD at check time.
-        limit: Effective cap in USD (per-tenant override or env fallback).
-        period: Budget window label — always ``"month"`` today.
-        period_resets_at: UTC datetime when the window rolls over.
-    """
-
-    def __init__(
-        self,
-        *,
-        tenant_id: str,
-        current_spend: Decimal,
-        limit: Decimal,
-        period: str = "month",
-        period_resets_at: datetime | None = None,
-    ) -> None:
-        self.tenant_id = tenant_id
-        self.current_spend = current_spend
-        self.limit = limit
-        self.period = period
-        self.period_resets_at = period_resets_at or next_month_reset_utc()
-        super().__init__(
-            f"Tenant '{tenant_id}' LLM budget exceeded: "
-            f"${current_spend:.2f} of ${limit:.2f} "
-            f"(resets {self.period_resets_at.isoformat()})"
-        )
-
-
-class UserBudgetExceeded(RuntimeError):
-    """Raised when an authenticated user's monthly LLM cap is exhausted."""
-
-    def __init__(
-        self,
-        *,
-        tenant_id: str,
-        user_id: str,
-        current_spend: Decimal,
-        limit: Decimal,
-        period: str = "month",
-        period_resets_at: datetime | None = None,
-    ) -> None:
-        self.tenant_id = tenant_id
-        self.user_id = user_id
-        self.current_spend = current_spend
-        self.limit = limit
-        self.period = period
-        self.period_resets_at = period_resets_at or next_month_reset_utc()
-        super().__init__(
-            f"User '{user_id}' LLM budget exceeded for tenant '{tenant_id}': "
-            f"${current_spend:.2f} of ${limit:.2f} "
-            f"(resets {self.period_resets_at.isoformat()})"
-        )
-
-
 class BudgetLimitReached(RuntimeError):
     """An applicable provider-extensible budget counter reached its hard cap."""
 
@@ -3861,19 +3792,10 @@ async def arm_provider_dispatch_accounting(
     )
     admission_fence = None
     admission_authority = None
-    # A native provider batch is chat traffic submitted in bulk, so it follows
-    # the same cap rollout switch as the local batch path's chat completions.
-    enforce_budget = (
-        (funding_context is not None and funding_context.charged_principal_id is not None)
-        or operation not in {"chat_completion", "responses_api", PROVIDER_BATCH_DISPATCH_OPERATION}
-        or config_settings.AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED
-    )
     budget_log_data = {
         "tenant_id": tenant_id,
         "usage_event_key": usage_event_key,
         "operation": operation,
-        "chat_budget_enforcement_enabled": config_settings.AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED,
-        "enforced": enforce_budget,
     }
     logger.info(
         "Provider budget admission started",
@@ -3882,11 +3804,11 @@ async def arm_provider_dispatch_accounting(
     )
     from framework.budget.funder_authority import AuthorityUnavailable
     from framework.budget.funder_first_use import ensure_runtime_fence
-    from framework.budget.funder_runtime import recover_runtime_authority, runtime_authority
+    from framework.budget.funder_runtime import runtime_authority
     from framework.database.connection import get_async_session, tenant_context
 
     try:
-        admission_authority = runtime_authority() if enforce_budget else await recover_runtime_authority()
+        admission_authority = runtime_authority()
         if funding.context is None:
             raise AuthorityUnavailable("Redis admission requires a trusted funding context")
         async with tenant_context(tenant_id):
@@ -3894,9 +3816,8 @@ async def arm_provider_dispatch_accounting(
                 get_async_session, admission_authority, context=funding.context, instant=funding.captured_at
             )
     except AuthorityUnavailable as exc:
-        # The rollout switch controls caps, not durable accounting. Without
-        # enrollment an uncertain provider outcome cannot retain a hold and
-        # would hard-stop recovery of every paid operation in this pool.
+        # Without enrollment an uncertain provider outcome cannot retain a hold
+        # and would hard-stop recovery of every paid operation in this pool.
         logger.warning(
             "Provider budget admission blocked",
             event="chat_budget_admission_blocked",
@@ -4072,7 +3993,6 @@ async def arm_provider_dispatch_accounting(
         dispatchable=False,
         dispatch_evidence={
             "funding": funding.model_dump(mode="json", by_alias=True),
-            "budget_enforcement_enabled": enforce_budget,
             "provider": provider,
             "model_name": canonical_model,
             "requested_model_name": canonical_requested_model or canonical_model,
@@ -4093,7 +4013,6 @@ async def arm_provider_dispatch_accounting(
             "request_digest": _provider_request_digest(request_params or {"model": canonical_model}),
         },
     )
-    redis_reservation_recorded = False
     if admission_fence is not None:
         from framework.budget.funder_admission import admit_prepared_attempt
         from framework.budget.funder_authority import AuthorityUnavailable, ReservationDenied
@@ -4103,14 +4022,7 @@ async def arm_provider_dispatch_accounting(
             raise BudgetEnforcementUnavailable("Provider attempt was not durably prepared for admission")
         try:
             async with tenant_context(tenant_id):
-                if enforce_budget:
-                    redis_reservation_recorded = await admit_prepared_attempt(
-                        get_async_session, admission_authority, attempt, admission_fence
-                    )
-                else:
-                    redis_reservation_recorded = await admit_prepared_attempt(
-                        get_async_session, admission_authority, attempt, admission_fence, enforce=False
-                    )
+                await admit_prepared_attempt(get_async_session, admission_authority, attempt, admission_fence)
         except ReservationDenied as exc:
             logger.warning(
                 "Provider budget admission blocked",
@@ -4135,8 +4047,6 @@ async def arm_provider_dispatch_accounting(
         data={
             **budget_log_data,
             "attempt_id": attempt.attempt_id if attempt else None,
-            "redis_reservation_recorded": redis_reservation_recorded,
-            "accounting_recovery_required": not redis_reservation_recorded,
         },
     )
     return attempt

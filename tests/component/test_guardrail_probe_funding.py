@@ -74,7 +74,6 @@ def probe_boundary(monkeypatch: pytest.MonkeyPatch):
         ),
     )
     monkeypatch.setattr(funder_runtime, "runtime_authority", lambda: object())
-    monkeypatch.setattr(funder_runtime, "recover_runtime_authority", AsyncMock(return_value=object()))
     try:
         yield SimpleNamespace(
             credentials=credentials,

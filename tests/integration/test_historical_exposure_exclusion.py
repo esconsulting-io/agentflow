@@ -157,11 +157,9 @@ async def test_exclusion_rejects_another_scope_month_or_changed_outcome_without_
 
 
 @pytest.mark.parametrize("operation", ["chat_completion", "embedding"])
-@pytest.mark.parametrize("enforce", [False, True])
 async def test_new_timeout_retains_its_hold_without_blocking_chat_or_embeddings_even_after_worker_recovery(
-    monkeypatch, operation, enforce
+    monkeypatch, operation
 ):
-    from config import settings as config
     from framework.billing.provider_dispatch_attempt import record_provider_dispatch_unknown
     from framework.budget import funder_runtime
     from framework.context.tool_context import service_principal_context
@@ -169,7 +167,6 @@ async def test_new_timeout_retains_its_hold_without_blocking_chat_or_embeddings_
     from framework.observability.usage_context import LLMUsageContext
     from tests.unit.framework.billing.test_provider_dispatch_attempt import _price_snapshot
 
-    monkeypatch.setattr(config, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", enforce)
     async with operator_stack(monkeypatch) as (sessions, _, context, fence, authority, _):
         monkeypatch.setattr(funder_runtime, "_authority", authority)
         old = await stuck_attempt(sessions, context, fence, unscoped=True)

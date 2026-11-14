@@ -5,6 +5,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+import config.settings as config_settings
+
 
 @pytest.mark.parametrize("authorization", ["scope_bound", "standard_list", "unconfigured", None])
 @pytest.mark.parametrize(
@@ -17,8 +19,8 @@ import pytest
 async def test_capture_code_prices_without_pricing_database(monkeypatch, authorization, operation, model):
     from framework.llm import litellm_service as service
 
-    monkeypatch.setattr(service.config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", "")
-    monkeypatch.setattr(service.config_settings, "local_development_features_enabled", lambda: False)
+    monkeypatch.setattr(config_settings, "AGENTFLOW_CONTROL_DATABASE_URL", "")
+    monkeypatch.setattr(config_settings, "local_development_features_enabled", lambda: False)
     store = AsyncMock(side_effect=AssertionError("Pricing attempted database I/O"))
     monkeypatch.setattr("sqlalchemy.ext.asyncio.create_async_engine", store)
     credentials = SimpleNamespace(

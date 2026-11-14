@@ -355,13 +355,11 @@ async def dispatch(context):
     )
 
 
-@pytest.mark.parametrize("enforce", [False, True])
-async def test_redis_initialization_failure_blocks_unbound_chat_regardless_of_caps(monkeypatch, enforce):
+async def test_redis_initialization_failure_blocks_unbound_chat(monkeypatch):
     from redis.exceptions import ConnectionError
 
     from framework.budget import funder_first_use
 
-    monkeypatch.setattr(config, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", enforce)
     monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
     monkeypatch.setattr(llm.litellm, "token_counter", lambda **_: 1000)
     async with recovery_stack(monkeypatch) as (sessions, _, _, _, authority):
@@ -383,9 +381,7 @@ async def test_redis_initialization_failure_blocks_unbound_chat_regardless_of_ca
             assert await session.scalar(sa.text("SELECT count(*) FROM persistence_outbox")) == 0
 
 
-@pytest.mark.parametrize("enforce", [False, True])
-async def test_first_concurrent_chats_initialize_one_shared_pool_without_replay(monkeypatch, enforce):
-    monkeypatch.setattr(config, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", enforce)
+async def test_first_concurrent_chats_initialize_one_shared_pool_without_replay(monkeypatch):
     monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
     monkeypatch.setattr(llm.litellm, "token_counter", lambda **_: 1000)
     async with recovery_stack(monkeypatch) as (sessions, database, _, _, authority):
@@ -438,11 +434,8 @@ async def test_first_concurrent_chats_initialize_one_shared_pool_without_replay(
             assert not any("llm_usage_events" in s or "LOCK TABLE" in s for s in statements)
             # Missing Redis is recovery, not a new account: never recreate zero.
             await authority.redis.delete(fence.state_key)
-            if enforce:
-                with pytest.raises(llm.BudgetEnforcementUnavailable):
-                    await dispatch(contexts[0])
-            else:
-                assert await dispatch(contexts[0]) is not None
+            with pytest.raises(llm.BudgetEnforcementUnavailable):
+                await dispatch(contexts[0])
             with pytest.raises(AuthorityUnavailable):
                 await authority.read(fence)
         finally:
@@ -453,9 +446,7 @@ async def test_first_concurrent_chats_initialize_one_shared_pool_without_replay(
                     await authority.redis.delete(*keys)
 
 
-@pytest.mark.parametrize("enforce", [False, True])
-async def test_existing_unbound_usage_is_not_zero_initialized(monkeypatch, enforce):
-    monkeypatch.setattr(config, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", enforce)
+async def test_existing_unbound_usage_is_not_zero_initialized(monkeypatch):
     monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
     monkeypatch.setattr(llm.litellm, "token_counter", lambda **_: 1000)
     async with recovery_stack(monkeypatch) as (sessions, _, _, _, authority):
@@ -494,7 +485,6 @@ async def test_explicit_worker_tenant_scopes_admission_and_rejects_conflicting_c
     from framework.database import connection
 
     monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
-    monkeypatch.setattr(config, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
     monkeypatch.setattr(llm.litellm, "token_counter", lambda **_: 1000)
     async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
         monkeypatch.setattr(funder_runtime, "_authority", authority)

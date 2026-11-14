@@ -9,7 +9,6 @@ import sqlalchemy as sa
 
 from framework.budget.funder_admission import admit_prepared_attempt
 from framework.budget.funder_authority import AuthorityUnavailable, ReservationDenied
-from framework.budget.funder_delivery import deliver_funder_events
 from framework.budget.user_redis import UserCounter, UserRedisCounter
 from tests.integration.test_funder_admission import prepared
 from tests.integration.test_funder_recovery import recovery_stack
@@ -83,32 +82,9 @@ async def test_user_admission_never_reads_historical_ledger(monkeypatch):
 
         sa.event.listen(database.sync_engine, "before_cursor_execute", reject_ledger_read)
         try:
-            assert await admit_prepared_attempt(sessions, authority, attempt, fence)
+            await admit_prepared_attempt(sessions, authority, attempt, fence)
         finally:
             sa.event.remove(database.sync_engine, "before_cursor_execute", reject_ledger_read)
-
-
-async def test_observe_mode_settles_user_redis_and_enabling_needs_no_repair(monkeypatch):
-    from tests.integration.test_durable_attempt_evidence import record
-
-    async with recovery_stack(monkeypatch, user_cap=Decimal("0.10")) as (sessions, _, context, fence, authority):
-        counter = UserCounter(fence.shard, fence.period_start, "qa")
-        users = UserRedisCounter(authority.redis)
-        first = await prepared(context)
-        assert await admit_prepared_attempt(sessions, authority, first, fence, enforce=False)
-        assert (await users.read(counter))[1:] == (0, 1)
-        await record(first)
-        assert await deliver_funder_events(sessions, authority, tenant_id=first.tenant_id) == 1
-        assert (await users.read(counter))[1:] == (Decimal("0.25"), 0)
-        denied = await prepared(context)
-        with pytest.raises(ReservationDenied, match="user_capacity"):
-            await admit_prepared_attempt(sessions, authority, denied, fence, enforce=True)
-        await deliver_funder_events(sessions, authority, tenant_id=first.tenant_id)
-        async with sessions() as session:
-            await session.execute(sa.text("UPDATE user_budget_config SET monthly_budget_usd=2 WHERE user_id='qa'"))
-            await session.commit()
-        assert await admit_prepared_attempt(sessions, authority, await prepared(context), fence)
-        assert (await users.read(counter))[1:] == (Decimal("0.25"), 1)
 
 
 async def test_delivery_worker_recovers_missing_user_projection_without_losing_charge(monkeypatch):
@@ -120,7 +96,7 @@ async def test_delivery_worker_recovers_missing_user_projection_without_losing_c
         counter = UserCounter(fence.shard, fence.period_start, "qa")
         users = UserRedisCounter(authority.redis)
         attempt = await prepared(context)
-        assert await admit_prepared_attempt(sessions, authority, attempt, fence)
+        await admit_prepared_attempt(sessions, authority, attempt, fence)
         await record(attempt)
         await authority.redis.delete(counter.prefix + ":users")
         with pytest.raises(AuthorityUnavailable):

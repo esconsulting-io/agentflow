@@ -11,7 +11,7 @@ import pytest
 
 from app.endpoints import llm
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
-from framework.llm.litellm_service import UserBudgetExceeded
+from framework.llm.litellm_service import UserBudgetLimitReached
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.core, pytest.mark.unit]
@@ -39,10 +39,8 @@ async def _empty_stream():
         yield {}
 
 
-def _user_budget_exceeded() -> UserBudgetExceeded:
-    return UserBudgetExceeded(
-        tenant_id="tenant-a", user_id=canonical_test_user_id("auth0|u1"), current_spend=10.0, limit=5.0
-    )
+def _user_budget_exceeded() -> UserBudgetLimitReached:
+    return UserBudgetLimitReached()
 
 
 @pytest.mark.asyncio
@@ -105,11 +103,9 @@ async def test_llm_chat_non_streaming_preserves_user_budget_exception():
     with (
         patch.object(llm.ServiceRegistry, "get", Mock(return_value=service)),
         patch.object(llm, "_resolve_request_model", new=AsyncMock(return_value="openai/gpt-5.4-mini")),
-        pytest.raises(UserBudgetExceeded) as exc_info,
+        pytest.raises(UserBudgetLimitReached),
     ):
         await llm.llm_chat(_request(stream=False), _http_request(), current_user=_user())
-
-    assert exc_info.value.user_id == canonical_test_user_id("auth0|u1")
 
 
 @pytest.mark.asyncio
@@ -122,11 +118,10 @@ async def test_llm_chat_streaming_preserves_user_budget_exception_and_releases_s
         patch.object(llm, "_resolve_request_model", new=AsyncMock(return_value="openai/gpt-5.4-mini")),
         patch.object(llm, "try_acquire_sse_slot", new=AsyncMock(return_value=lease)),
         patch.object(llm, "create_sse_response", Mock()) as create_sse_response,
-        pytest.raises(UserBudgetExceeded) as exc_info,
+        pytest.raises(UserBudgetLimitReached),
     ):
         await llm.llm_chat(_request(stream=True), _http_request(), current_user=_user())
 
-    assert exc_info.value.user_id == canonical_test_user_id("auth0|u1")
     lease.release.assert_called_once_with()
     create_sse_response.assert_not_called()
 

@@ -13,27 +13,20 @@ _SLEEP_TIME_SETTINGS = (
 )
 
 
-@pytest.mark.parametrize("value, expected", [(None, "False"), ("false", "False"), ("true", "True"), ("invalid", None)])
-def test_chat_budget_enforcement_requires_explicit_opt_in(value, expected):
-    environment = os.environ.copy()
+@pytest.mark.parametrize("value", ["true", "false"])
+def test_retired_chat_budget_enforcement_variable_is_ignored(value):
+    """Deploy configuration may still set the retired switch; it neither fails startup nor disables budgets."""
     name = "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED"
-    environment.pop(name, None)
-    if value is not None:
-        environment[name] = value
     result = subprocess.run(
-        [sys.executable, "-c", f"from config import settings; print(settings.{name})"],
+        [sys.executable, "-c", f"from config import settings; print(hasattr(settings, {name!r}))"],
         cwd=Path(__file__).parents[3],
-        env=environment,
+        env={**os.environ, name: value},
         capture_output=True,
         text=True,
         check=False,
     )
-    if expected is None:
-        assert result.returncode != 0
-        assert f"{name} must be true or false" in result.stderr
-    else:
-        assert result.returncode == 0, result.stderr
-        assert result.stdout.strip().splitlines()[-1] == expected
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip().splitlines()[-1] == "False"
 
 
 @pytest.mark.parametrize(

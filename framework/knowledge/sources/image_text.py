@@ -237,10 +237,10 @@ async def transcribe_document_image(image: bytes, *, config: ImageTextConfig, te
     """Reject refusals, truncated or unreadable output instead of indexing partial evidence."""
     from framework.llm.litellm_service import (
         BudgetEnforcementUnavailable,
+        BudgetLimitReached,
         LiteLLMService,
         LLMRateLimitExceeded,
-        TenantBudgetExceeded,
-        UserBudgetExceeded,
+        RunBudgetReached,
     )
     from framework.llm.model_registry import background_reasoning_for_model
     from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
@@ -281,7 +281,7 @@ async def transcribe_document_image(image: bytes, *, config: ImageTextConfig, te
             request_timeout=60,
             context=LLMUsageContext(agent_name=SYSTEM_USAGE_AGENT_NAME),
         )
-    except (BudgetEnforcementUnavailable, LLMRateLimitExceeded, TenantBudgetExceeded, UserBudgetExceeded):
+    except (BudgetEnforcementUnavailable, BudgetLimitReached, LLMRateLimitExceeded, RunBudgetReached):
         raise
     except Exception as exc:  # noqa: BLE001 - provider errors must not become indexed text or expose secrets.
         raise ImageTextExtractionError("Image text processing failed; retry processing") from exc

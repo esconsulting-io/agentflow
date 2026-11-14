@@ -440,6 +440,43 @@ async def funded_agent_runtime(
     processing_tenant, funded_processing_tenant, monkeypatch
 ) -> AsyncIterator[CompletionIntent]:
     """Real funded tenant/agents/Redis and scripted provider SDK, with no generated source seed."""
+    async with _agent_runtime(processing_tenant, monkeypatch) as state:
+        yield state
+
+
+@pytest_asyncio.fixture
+async def first_use_agent_runtime(processing_tenant, monkeypatch) -> AsyncIterator[CompletionIntent]:
+    """The same runtime in a tenant whose budget authority and projections nothing has opened yet."""
+    from config import settings as config_settings
+    from framework.budget.funder_delivery import fence_from_row
+    from framework.budget.funder_runtime import runtime_authority
+    from framework.budget.identity import TenantShardIdentity
+    from framework.budget.run_budget import RunCounter
+    from framework.budget.user_redis import UserCounter
+
+    async with _agent_runtime(processing_tenant, monkeypatch) as state:
+        shard = TenantShardIdentity.from_tenant_database(
+            environment=config_settings.settings.ENVIRONMENT, tenant_database=processing_tenant
+        )
+        period = datetime.now(timezone.utc).date().replace(day=1)
+        prefixes = [UserCounter(shard, period, "baseline").prefix, RunCounter(shard, "baseline").prefix]
+        redis = runtime_authority().redis
+        assert [key for prefix in prefixes async for key in redis.scan_iter(match=prefix + ":*")] == []
+        async with (await get_database()).async_session_factory() as session:
+            assert await session.scalar(sa.text("SELECT count(*) FROM funder_authorities")) == 0
+        try:
+            yield state
+        finally:
+            async with (await get_database()).async_session_factory() as session:
+                rows = (await session.execute(sa.text("SELECT * FROM funder_authorities"))).mappings().all()
+            prefixes += [fence_from_row(row).prefix for row in rows]
+            keys = [key for prefix in prefixes async for key in redis.scan_iter(match=prefix + ":*")]
+            if keys:
+                await redis.delete(*keys)
+
+
+@asynccontextmanager
+async def _agent_runtime(processing_tenant, monkeypatch) -> AsyncIterator[CompletionIntent]:
     from config import settings as config_settings
     from framework.budget.funder_runtime import close_funder_runtime, start_funder_runtime
     from framework.context.tool_context import clear_context

@@ -101,7 +101,6 @@ async def test_candidate_turn_persists_one_live_and_one_mocked_tool_call(
     agent = await db.get_agent_by_name("MainAgent")
     assert agent is not None
 
-    monkeypatch.setattr(evals, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
     # A live search_web resolves this key and sends its request through this client; the mock must do neither.
     monkeypatch.setenv("PERPLEXITY_API_KEY", "eval-test-perplexity-key")
     perplexity_requests: list[httpx.Request] = []

@@ -289,15 +289,15 @@ async def test_concurrent_calls_racing_for_a_runs_last_dollar_admit_exactly_one(
         budget = _run_budget("2")
         runs = RunRedisCounter(authority.redis)
         run = RunCounter(fence.shard, budget.run_id)
-        assert await admit_prepared_attempt(sessions, authority, await prepared(context, run_budget=budget), fence)
+        await admit_prepared_attempt(sessions, authority, await prepared(context, run_budget=budget), fence)
         racers = [await prepared(context, run_budget=budget) for _ in range(2)]
 
         results = await asyncio.gather(
             *(admit_prepared_attempt(sessions, authority, racer, fence) for racer in racers), return_exceptions=True
         )
 
-        assert results.count(True) == 1
-        assert [(type(result), str(result)) for result in results if result is not True] == [
+        assert results.count(None) == 1
+        assert [(type(result), str(result)) for result in results if result is not None] == [
             (RunReservationDenied, "run_capacity")
         ]
         assert (await runs.read(run))[1:] == (0, 2)
@@ -329,7 +329,7 @@ async def test_uncertain_run_hold_is_kept_until_the_actual_charge_replaces_it_ex
         runs = RunRedisCounter(authority.redis)
         run = RunCounter(fence.shard, budget.run_id)
         attempt = await prepared(context, ceiling=Decimal("0.10"), run_budget=budget)
-        assert await admit_prepared_attempt(sessions, authority, attempt, fence)
+        await admit_prepared_attempt(sessions, authority, attempt, fence)
         monkeypatch.setattr(funder_delivery, "STALE_AGE_SECONDS", 0)
         assert await funder_delivery.recover_funder_reservations(sessions, tenant_id="budget-disposable") == 1
         assert await deliver_funder_events(sessions, authority, tenant_id="budget-disposable") == 0
@@ -376,7 +376,6 @@ async def test_run_and_monthly_caps_each_deny_when_tighter_with_distinct_errors(
     from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
     from tests.unit.framework.billing.test_provider_dispatch_attempt import _price_snapshot
 
-    monkeypatch.setattr(config, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
     async with recovery_stack(monkeypatch, user_cap=Decimal("0.60")) as (sessions, _, context, fence, authority):
         monkeypatch.setattr(llm.litellm, "token_counter", lambda **_: 1000)
         monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
@@ -442,12 +441,14 @@ async def test_run_and_monthly_caps_each_deny_when_tighter_with_distinct_errors(
 async def test_uncapped_call_is_admitted_on_monthly_caps_alone_without_a_run_projection(monkeypatch):
     """Fails when a call without a run cap is made to depend on run admission state.
 
-    With the run projection lost, a capped call must fail closed while an
-    uncapped call is admitted exactly as before the run cap existed.
+    With a run projection lost after run exposure was recorded, a capped call
+    must fail closed while an uncapped call is admitted exactly as before the
+    run cap existed.
     """
     from framework.budget.funder_admission import admit_prepared_attempt
 
     async with recovery_stack(monkeypatch) as (sessions, _, context, fence, authority):
+        await admit_prepared_attempt(sessions, authority, await prepared(context, run_budget=_run_budget("5")), fence)
         run_keys = [key async for key in authority.redis.scan_iter(match=RunCounter(fence.shard, "x").prefix + ":*")]
         await authority.redis.delete(*run_keys)
         with pytest.raises(AuthorityUnavailable, match="run_projection_missing"):
@@ -455,9 +456,9 @@ async def test_uncapped_call_is_admitted_on_monthly_caps_alone_without_a_run_pro
                 sessions, authority, await prepared(context, run_budget=_run_budget("5")), fence
             )
 
-        assert await admit_prepared_attempt(sessions, authority, await prepared(context), fence)
+        await admit_prepared_attempt(sessions, authority, await prepared(context), fence)
 
-        assert (await authority.read(fence)).reserved_usd == 1
+        assert (await authority.read(fence)).reserved_usd == 2
         users = UserRedisCounter(authority.redis)
-        assert (await users.read(UserCounter(fence.shard, fence.period_start, "qa")))[1:] == (0, 1)
-        assert await _phases(sessions) == {"dispatchable": 1, "rejected": 1}
+        assert (await users.read(UserCounter(fence.shard, fence.period_start, "qa")))[1:] == (0, 2)
+        assert await _phases(sessions) == {"dispatchable": 2, "rejected": 1}

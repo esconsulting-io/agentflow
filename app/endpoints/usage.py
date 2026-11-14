@@ -65,7 +65,6 @@ from app.endpoints.decimal_response import (
 )
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
-from config import settings as config
 from config.settings import (
     LLM_BUDGET_PER_USER,
     USAGE_METRICS_DEADLINE_SECONDS,
@@ -587,7 +586,8 @@ class UsageEnforcementDiagnosticsResponse(BaseModel):
     tenant_name: str
     period_start: str
     observed_at: str
-    chat_enforcement_enabled: bool
+    # Budgets are always enforced; the field remains part of the diagnostics wire contract.
+    chat_enforcement_enabled: Literal[True]
     policy_id: str
     policy_version: int
     primary_budget: UsageFunderDiagnostic
@@ -1720,7 +1720,7 @@ async def _admission_diagnostics_response(
         tenant_name=current_user.tenant_name,
         period_start=fence.period_start.isoformat(),
         observed_at=page.observed_at.isoformat(),
-        chat_enforcement_enabled=config.AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED,
+        chat_enforcement_enabled=True,
         policy_id=page.policy_id,
         policy_version=page.policy_version,
         primary_budget=UsageFunderDiagnostic(

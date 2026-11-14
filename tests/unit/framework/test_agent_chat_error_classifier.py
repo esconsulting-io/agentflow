@@ -100,12 +100,9 @@ def test_classifies_agentflow_budget_rate_limit_model_policy_and_history_budget(
         "retryable": False,
         "user_message": ("The monthly AI budget has been reached. Contact an admin to request an increased budget."),
     }
-    assert classify_agent_chat_error(error_type="TenantBudgetExceeded") == {
-        "error_source": "agentflow",
-        "error_category": "tenant_budget",
-        "retryable": False,
-    }
-    assert classify_agent_chat_error(error_type="UserBudgetExceeded")["error_category"] == "user_budget"
+    assert classify_agent_chat_error(error_type="budget_limit_reached") == provider_extensible_budget
+    assert classify_agent_chat_error(error_type="user_budget_limit_reached")["error_category"] == "user_budget"
+    assert classify_agent_chat_error(error_type="run_budget_reached")["error_category"] == "run_budget"
     rate_limit = classify_agent_chat_error(
         error_type="LLMRateLimitExceeded",
         retry_after_seconds=12,
@@ -534,7 +531,7 @@ def test_context_window_errors_carry_an_actionable_user_message() -> None:
 
 def test_non_context_window_errors_have_no_user_message() -> None:
     assert "user_message" not in classify_agent_chat_error(exc=_exception_named("RateLimitError", "quota"))
-    assert "user_message" not in classify_agent_chat_error(error_type="TenantBudgetExceeded")
+    assert "user_message" not in classify_agent_chat_error(error_type="RunBudgetReached")
 
 
 def test_enrich_error_info_folds_user_message_into_error_message_without_leaking_key() -> None:

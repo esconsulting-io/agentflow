@@ -357,7 +357,6 @@ async def test_withdrawn_extension_funder_fails_closed_until_an_admin_reenrolls(
     from tests.integration.test_funder_first_use import dispatch
 
     monkeypatch.setattr(config.settings, "ENVIRONMENT", f"test-{uuid.uuid4().hex}")
-    monkeypatch.setattr(config, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
     monkeypatch.setattr(llm.litellm, "token_counter", lambda **_: 1000)
     tenant = BudgetSubject(provider="qa-funder", subjectType="tenant", subjectId="budget-disposable")
     extension = BudgetContext(

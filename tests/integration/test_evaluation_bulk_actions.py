@@ -181,8 +181,6 @@ async def evaluation_harness(funded_processing_tenant, monkeypatch, provider: _S
     )
     agent = await database.get_agent_by_name("MainAgent")
     assert agent is not None
-    monkeypatch.setattr(evals_endpoint, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
-    monkeypatch.setattr(config, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", True)
     monkeypatch.setattr(llm.litellm, "token_counter", lambda **_: 1000)
     ServiceRegistry.register("llm_service", provider)
     principal = authenticated_principal_fixture(

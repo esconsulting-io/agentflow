@@ -343,7 +343,6 @@ async def test_machine_session_restores_identity_partition_settings_and_budget(m
     from app.endpoints.principal_guards import principal_has_scope
     from app.middleware import auth0_middleware as auth
     from config import settings as config_settings
-    from framework.budget.enforcement import reset_reference_data_cache
     from framework.context.tool_context import set_auth_principal
     from framework.database import connection
     from framework.database.migration_models import Conversation, ConversationGrant
@@ -436,8 +435,6 @@ async def test_machine_session_restores_identity_partition_settings_and_budget(m
                     parent_ref=segments[-1].ref if segments else None,
                 )
             )
-            # Compare cold reference-data registration at both cardinalities.
-            reset_reference_data_cache()
             issue_statements = []
 
             def record_statement(
@@ -612,7 +609,6 @@ async def test_machine_session_restores_identity_partition_settings_and_budget(m
         metric_db.get_execution_metrics.assert_awaited_once_with("call_context")
     finally:
         plugin_registry.restore(registry_snapshot)
-        reset_reference_data_cache()
         set_auth_principal(None)
         async with sessions() as session, session.begin():
             await session.execute(sa.text("DELETE FROM conversations WHERE id=:id"), {"id": conversation_id})
@@ -622,12 +618,5 @@ async def test_machine_session_restores_identity_partition_settings_and_budget(m
                 )
             await session.execute(
                 sa.text("DELETE FROM scoped_config_overrides WHERE provider=:provider"), {"provider": provider}
-            )
-            await session.execute(
-                sa.text(
-                    "DELETE FROM budget_subjects WHERE provider='default' "
-                    "AND subject_type='tenant' AND subject_id=:tenant"
-                ),
-                {"tenant": tenant},
             )
         await engine.dispose()

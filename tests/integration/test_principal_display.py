@@ -73,14 +73,6 @@ async def test_auth_observation_survives_session_cleanup_and_backfill_is_idempot
             "principalType": "user",
         },
     }
-    budget = BudgetContext(
-        provider="default",
-        funder_subject=BudgetSubject(
-            provider="default",
-            subject_type="tenant",
-            subject_id=tenant,
-        ),
-    )
     snapshot = await _persist_runtime_snapshot(
         tenant_name=tenant,
         principal_ref=identity,
@@ -89,7 +81,6 @@ async def test_auth_observation_survives_session_cleanup_and_backfill_is_idempot
         session_family=uuid4(),
         snapshot_document={"name": "Fresh Name", "runtime": context},
         scoped_context=context,
-        budget_context=budget,
         expires_at=int((now + timedelta(minutes=5)).timestamp()),
         profile_observed_at=now,
     )
@@ -102,7 +93,6 @@ async def test_auth_observation_survives_session_cleanup_and_backfill_is_idempot
         session_family=snapshot.session_family,
         snapshot_document={"name": "Old Session Name", "runtime": context},
         scoped_context=context,
-        budget_context=budget,
         expires_at=int((now + timedelta(minutes=10)).timestamp()),
     )
     historical_context = {**context, "principal": {**context["principal"], "displayName": "Stale Snapshot Name"}}
@@ -114,7 +104,6 @@ async def test_auth_observation_survives_session_cleanup_and_backfill_is_idempot
         session_family=uuid4(),
         snapshot_document={"name": "Stale Snapshot Name", "runtime": historical_context},
         scoped_context=historical_context,
-        budget_context=budget,
         expires_at=int((now + timedelta(minutes=5)).timestamp()),
     )
     async with db.async_session_factory() as session, session.begin():
@@ -149,9 +138,6 @@ async def test_historical_backfill_does_not_treat_an_old_session_refresh_as_a_ne
     tenant = processing_tenant
     db = await get_database()
     identity = PrincipalRef(provider="fabrikam", issuer="bms", subject=str(uuid4()), kind="human")
-    budget = BudgetContext(
-        provider="default", funder_subject=BudgetSubject(provider="default", subject_type="tenant", subject_id=tenant)
-    )
 
     async def capture(family, name):
         context = {
@@ -172,7 +158,6 @@ async def test_historical_backfill_does_not_treat_an_old_session_refresh_as_a_ne
             session_family=family,
             snapshot_document={"name": name, "runtime": context},
             scoped_context=context,
-            budget_context=budget,
             expires_at=int((datetime.now(timezone.utc) + timedelta(minutes=5)).timestamp()),
         )
 

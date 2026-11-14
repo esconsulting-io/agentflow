@@ -42,12 +42,10 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 
 @pytest.mark.parametrize("competing_chat", [False, True])
-@pytest.mark.parametrize("enforce", [False, True])
 @pytest.mark.parametrize("saved_cap", [None, "2"])
-async def test_mode_save_refresh_and_chat_preserve_each_funders_money(monkeypatch, enforce, saved_cap, competing_chat):
+async def test_mode_save_refresh_and_chat_preserve_each_funders_money(monkeypatch, saved_cap, competing_chat):
     snapshot = snapshot_budget_contributions()
     monkeypatch.setattr(config.settings, "ENVIRONMENT", "test")
-    monkeypatch.setattr(config, "AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED", enforce)
     monkeypatch.setattr(llm.litellm, "token_counter", lambda **_: 1000)
     try:
         async with recovery_stack(monkeypatch) as (sessions, database, _, _, authority):
@@ -195,17 +193,13 @@ async def test_mode_save_refresh_and_chat_preserve_each_funders_money(monkeypatc
                 refreshed = await client.post("/admin/budget/prepare")
                 assert refreshed.status_code == 200, refreshed.text
                 assert refreshed.json()["primary_budget"]["over_limit"] is True
-                if enforce:
-                    with pytest.raises(llm.BudgetLimitReached):
-                        await dispatch(await context())
-                else:
-                    await record(await dispatch(await context()))
-                    assert await deliver_funder_events(sessions, authority, tenant_id=principal.tenant_name) == 0
+                with pytest.raises(llm.BudgetLimitReached):
+                    await dispatch(await context())
                 latest = await funder_runtime.load_runtime_fence(
                     sessions, context=await context(), instant=datetime.now(timezone.utc)
                 )
                 state = await authority.read(latest)
-                assert state.settled_usd == Decimal("0.25" if enforce else "0.50")
+                assert state.settled_usd == Decimal("0.25")
                 assert state.reserved_usd == 0
                 assert (await authority.read(shared)).settled_usd == Decimal("0.25")
                 async with sessions() as session:
@@ -218,10 +212,13 @@ async def test_mode_save_refresh_and_chat_preserve_each_funders_money(monkeypatc
                         )
                     ).all()
                 assert sum(row.budget_subject_key == shared.subject_key for row in captured) == 1
-                assert sum(
-                    row.budget_subject_key == independent.subject_key and row.phase == "settled" for row in captured
-                ) == (1 if enforce else 2)
-                assert sum(row.phase == "rejected" for row in captured) == int(enforce)
+                assert (
+                    sum(
+                        row.budget_subject_key == independent.subject_key and row.phase == "settled" for row in captured
+                    )
+                    == 1
+                )
+                assert sum(row.phase == "rejected" for row in captured) == 1
                 assert len({row.attribution_subject_key for row in captured}) == 1
     finally:
         restore_budget_contributions(snapshot)

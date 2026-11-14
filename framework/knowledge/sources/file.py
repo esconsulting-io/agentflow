@@ -195,16 +195,16 @@ class FileKnowledgeSource(BaseKnowledgeSource):
         if self.image_text is not None:
             from framework.llm.litellm_service import (
                 BudgetEnforcementUnavailable,
+                BudgetLimitReached,
                 LLMRateLimitExceeded,
-                TenantBudgetExceeded,
-                UserBudgetExceeded,
+                RunBudgetReached,
             )
 
             operational_errors = (
                 BudgetEnforcementUnavailable,
+                BudgetLimitReached,
                 LLMRateLimitExceeded,
-                TenantBudgetExceeded,
-                UserBudgetExceeded,
+                RunBudgetReached,
             )
         expanded_files = self._extract_zip_files(self.paths)
 

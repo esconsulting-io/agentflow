@@ -9,12 +9,11 @@ separate ownership contract.
 
 ## Safety contract
 
-- Disabling `AGENTFLOW_CHAT_BUDGET_ENFORCEMENT_ENABLED` disables chat cap
-  enforcement, not durable accounting. Chat and Responses still require an
-  active durable authority, captured request prices and a funder binding before
-  dispatch. Already bound calls may continue when Redis admission is unavailable;
-  recovery retains their hold if the provider outcome is unknown. Missing
-  authority or failed request estimation blocks dispatch even with the flag off.
+- Budgets are always enforced; there is no configuration that dispatches over
+  cap or without Redis admission. Every provider call (chat, Responses, helpers,
+  embeddings, provider batches) requires an active durable authority, captured
+  request prices, a funder binding and a granted Redis reservation before
+  dispatch. See "When the budget authority is unavailable" below.
 - A previously dispatched, unbound unknown attempt with no saved hold cannot be
   repaired by rerunning budget activation. Its outcome needs provider evidence or
   an explicitly reviewed treatment of that unknown exposure. Do not infer a free
@@ -46,6 +45,44 @@ separate ownership contract.
   and only then opens Redis admission. Outcomes after the cutoff deliver afterward.
 - A completed-run resume only retries opening; it cannot republish an older
   snapshot over newer charges. Old-generation calls are refused.
+
+## When the budget authority is unavailable
+
+Admission fails closed; nothing here dispatches a provider call without a
+reservation.
+
+- **API startup.** `start_funder_runtime` connects to `REDIS_URL` during
+  application startup and the process fails to start when it cannot
+  (`chat_budget_runtime_unavailable`). Restore Redis reachability and restart
+  the API; there is no degraded mode to fall back to.
+- **Redis errors on a running API.** The call is refused before dispatch:
+  `chat_budget_admission_blocked` is logged, the attempt is recorded as
+  `rejected` with no spend, and the affected authority is marked for audit
+  (`funder_authorities.reconciled_at` cleared). Agent chat runs fail with
+  `error_category: budget_enforcement`; direct HTTP endpoints return
+  `503 budget_enforcement_unavailable`. Calls already dispatched keep their
+  holds; their outcomes are delivered once Redis is reachable again.
+- **Worker lane.** The funder recovery worker reconnects every 30 seconds while
+  Redis is unreachable (`funder_recovery_authority_unavailable`). Once it is
+  back, the every-minute `funder_hourly_reconciliation` job audits authorities
+  marked for audit, and rebuilds missing or corrupt funder state from
+  PostgreSQL evidence. `funder_settlement_delivery` republishes missing user and
+  run projections (`user_projection_missing`, `run_projection_missing`)
+  that admission flagged for recovery.
+- **First use.** A tenant month with no exposure-bearing attempt and no
+  attributed ledger spend has an exactly empty user projection (and a tenant
+  with no run exposure an empty run projection). Admission publishes that empty
+  projection on the first call (`user_budget_projection_first_use`,
+  `run_budget_projection_first_use`), so a new tenant's or new month's first
+  chat is admitted. Once any exposure is recorded, a missing projection is
+  refused and left to the worker's rebuild.
+- **Not enrolled or still initializing.** A funding pool with no active
+  authority for the current month refuses dispatch until the background lane
+  enrolls it (`budget_initialization_outcome`) or an operator runs the commands
+  below. Do not initialize an existing paid month at zero to restore traffic.
+- **Escalate** to the operator commands below when an authority stays
+  `rebuilding` or blocked after Redis is healthy, using `inventory` and
+  `rebuild`/`resume` for that tenant, funder and month.
 
 ## Schema and access
 
