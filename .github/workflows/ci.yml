@@ -26,7 +26,7 @@ jobs:
   migration-base-freshness:
     if: github.event_name == 'pull_request'
     name: migrations / base branch freshness
-    runs-on: ubicloud-standard-2
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
@@ -120,7 +120,7 @@ jobs:
 
   protected-deploy-files:
     if: github.event_name == 'pull_request'
-    runs-on: ubicloud-standard-2
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -164,7 +164,7 @@ jobs:
           echo "No protected deployment files changed."
 
   lockfiles:
-    runs-on: ubicloud-standard-2
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -186,7 +186,7 @@ jobs:
 
   security:
     needs: lockfiles
-    runs-on: ubicloud-standard-2
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -229,7 +229,7 @@ jobs:
 
   lint:
     needs: lockfiles
-    runs-on: ubicloud-standard-2
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -303,7 +303,7 @@ jobs:
 
   typecheck:
     needs: lockfiles
-    runs-on: ubicloud-standard-2
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -359,7 +359,7 @@ jobs:
           echo "Type errors at or below baseline. Current: $ERROR_COUNT"
 
   docker-sandbox-smoke:
-    runs-on: ubicloud-standard-2
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -390,7 +390,7 @@ jobs:
   test-unit:
     needs: lockfiles
     name: test / unit shard ${{ matrix.shard_number }}
-    runs-on: ubicloud-standard-2
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
     permissions:
       contents: read
     strategy:
@@ -478,7 +478,7 @@ jobs:
   test-serial:
     needs: lockfiles
     name: test / database-security ${{ matrix.shard_number }}
-    runs-on: ubicloud-standard-2
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
       matrix:
@@ -615,7 +615,7 @@ jobs:
   mutation-gate:
     needs: lockfiles
     name: test / mutation gate
-    runs-on: ubicloud-standard-2
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
     timeout-minutes: 30
     permissions:
       contents: read
@@ -669,7 +669,7 @@ jobs:
     needs: [test-unit, test-serial, mutation-gate]
     if: always()
     name: test
-    runs-on: ubicloud-standard-2
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
     permissions:
       contents: read
     steps:
@@ -908,7 +908,7 @@ jobs:
   comment-test-report:
     needs: test
     if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubicloud-standard-2
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
     permissions:
       contents: read
       pull-requests: write
