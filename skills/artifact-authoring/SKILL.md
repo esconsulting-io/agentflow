@@ -86,7 +86,7 @@ visual render was checked.
 
 Only the `basic` catalog is supported. The valid component names are
 `Column`, `Row`, `Card`, `Text`, `Markdown`, `Divider`, `Image`, `Audio`, `Video`, `Document`, `File`, `Button`,
-`List`, `BarChart`, `LineChart`, `DonutChart`, `Ticket`, `Map`, `Slot`, `Grid`, `Metric`, `Table`, `Link`, `Accordion`, `Threshold`, `Tabs`, `Tab`, `Steps`, `Step`, `Status`, `Progress`, `Timeline`, `Filter`, `ScatterChart`, `BubbleChart`, `HeatmapChart`, `Form`, `Input`, `Kanban`, `Calendar`, `Diagram`. Do not invent component names, do not
+`List`, `BarChart`, `LineChart`, `DonutChart`, `Ticket`, `Map`, `Slot`, `Grid`, `Metric`, `Table`, `Link`, `Accordion`, `Threshold`, `Tabs`, `Tab`, `Steps`, `Step`, `Status`, `Progress`, `Timeline`, `Filter`, `ScatterChart`, `BubbleChart`, `HeatmapChart`, `WaterfallChart`, `BeeswarmChart`, `Form`, `Input`, `Kanban`, `Calendar`, `Diagram`. Do not invent component names, do not
 emit nested `Marker` tags, do not emit HTML/CSS/JS, and do not import design tokens.
 
 For `Map`, put pins in `example_data` as an array of

@@ -43,7 +43,7 @@ A2MDX basics:
 </Column>
 ```
 
-The surface id is required and must be kebab-case; `@surface` without an id is invalid. Only the `basic` catalog is supported (Column, Row, Card, Text, Markdown, Divider, Image, Audio, Video, Document, File, Button, List, BarChart, LineChart, DonutChart, Ticket, Map, Slot, Grid, Metric, Table, Link, Accordion, Threshold, Tabs, Tab, Steps, Step, Status, Progress, Timeline, Filter, ScatterChart, HeatmapChart, Form, Input, Kanban, Calendar, Diagram).
+The surface id is required and must be kebab-case; `@surface` without an id is invalid. Only the `basic` catalog is supported (Column, Row, Card, Text, Markdown, Divider, Image, Audio, Video, Document, File, Button, List, BarChart, LineChart, DonutChart, Ticket, Map, Slot, Grid, Metric, Table, Link, Accordion, Threshold, Tabs, Tab, Steps, Step, Status, Progress, Timeline, Filter, ScatterChart, HeatmapChart, WaterfallChart, BeeswarmChart, Form, Input, Kanban, Calendar, Diagram).
 Do not emit HTML, CSS, JavaScript, nested Marker tags, or any other component names.
 Use Text variants h1/h2/h3 for semantic headings. Image requires exactly one of src or file; alt describes the image and fit defaults to
 contain (complete image). Use fit="cover" only for intentional cropping. Image cannot contain captions or children.

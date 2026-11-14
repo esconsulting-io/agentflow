@@ -297,6 +297,8 @@ async def assert_saved_views(text: str, intended: list[str]) -> None:
             elif key in {"stacked", "horizontal", "show_values", "sortable", "searchable"}:
                 assert value in {"true", "false"}
                 expected[key] = value == "true"
+            elif key == "baseline":
+                expected[key] = json.loads(value)
             else:
                 expected[key] = value
         ref = expected.pop("ref", None)
@@ -1972,6 +1974,304 @@ async def test_currency_value_format_on_line_and_bar_needs_a_valid_iso_code(harn
     assert 'value_format="currency" requires currency' in feedback[0]
     assert "'XYZ' is not an ISO 4217 currency code" in feedback[1]
     await assert_saved_views(await agent_text(conversation_id), tags)
+
+
+# ---------------------------------------------------------------------------
+# Waterfall and beeswarm charts
+# ---------------------------------------------------------------------------
+
+
+def _rows_attribute(rows: list[dict[str, Any]]) -> str:
+    # Compact JSON: the scripted model streams one delta per whitespace-separated word.
+    return "rows='" + json.dumps(rows, separators=(",", ":")) + "'"
+
+
+def _view_tag(view: str, rows: list[dict[str, Any]], attributes: dict[str, str | None]) -> str:
+    body = " ".join(f'{name}="{value}"' for name, value in attributes.items() if value is not None)
+    return f"<{view} {_rows_attribute(rows)} {body} />"
+
+
+async def _fed_back_then_repaired(harness, invalid: str, valid: str) -> str:
+    """Emit ``invalid``, answer its validation feedback with ``valid``, and return that feedback."""
+    conversation_id = await harness.new_conversation()
+    feedback: list[str] = []
+
+    def repair(messages):
+        feedback.extend(_feedbacks(messages))
+        return valid, None
+
+    await harness.turn(conversation_id, "Chart this.", lambda _messages: (invalid, None), repair)
+    await assert_saved_views(await agent_text(conversation_id), [valid])
+    assert len(feedback) == 1, invalid
+    return feedback[0]
+
+
+async def test_waterfall_and_beeswarm_charts_save_snapshots_for_ref_and_inline(harness):
+    conversation_id = await harness.new_conversation()
+    steps = [
+        {"step": "New accounts", "change": 180, "detail": "12 accounts"},
+        {"step": "Upgrades", "change": 65.5, "detail": None},
+        {"step": "Cancellations", "change": -90, "detail": "7 accounts"},
+    ]
+    points = [
+        {"team": "North", "days": 4, "share": 0, "note": "Order 118"},
+        {"team": "North", "days": 9.5, "share": None, "note": None},
+        {"team": "South", "days": -2, "share": 1, "note": "Order 204"},
+    ]
+    totals: list[str] = []
+    tags: list[str] = []
+
+    def orders_next(messages):
+        totals.append(latest_cache_id(messages))
+        return None, tool_call("get_sales_orders", {"start": "2025-01-01", "end": "2025-01-31"})
+
+    def views(messages):
+        tags.extend(
+            [
+                f'<waterfall_chart ref="{totals[0]}" label_key="region" value_key="revenue" detail_key="period" '
+                'baseline="-250.5" baseline_label="Carried over" baseline_note="FY2024" total_label="Year end" '
+                'total_note="FY2025" value_format="currency" currency="USD" title="Revenue build" />',
+                f'<beeswarm_chart ref="{latest_cache_id(messages)}" label_key="region" value_key="revenue" '
+                'detail_key="order_id" x_label="Order value" value_format="currency" currency="USD" '
+                'title="Order values" />',
+                f"<waterfall_chart {_rows_attribute(steps)} "
+                'label_key="step" value_key="change" detail_key="detail" baseline="1200" '
+                'baseline_label="Opening balance" total_label="Closing balance" />',
+                f"<beeswarm_chart {_rows_attribute(points)} "
+                'label_key="team" value_key="days" color_key="share" color_low_label="Low" color_high_label="High" '
+                'color_label="Discount share" detail_key="note" />',
+            ]
+        )
+        return "\n".join(tags), None
+
+    await harness.turn(
+        conversation_id,
+        "Show how revenue builds up by region and how order values are spread.",
+        fetch("get_sales_timeseries", grain="total", start="2025-01-01", end="2025-12-31", group_by="region"),
+        orders_next,
+        views,
+    )
+    await assert_saved_views(await agent_text(conversation_id), tags)
+    assert not any(_feedbacks(request) for request in harness.llm.requests)
+
+
+_WATERFALL_STEPS = [
+    {"step": f"Step {index}", "change": index - 15, "detail": None if index else "d" * 40} for index in range(30)
+]
+_WATERFALL_ATTRIBUTES: dict[str, str | None] = {
+    "label_key": "step",
+    "value_key": "change",
+    "detail_key": "detail",
+    "baseline": "1200",
+    "baseline_label": "b" * 40,
+    "total_label": "t" * 40,
+    "baseline_note": "n" * 40,
+    "total_note": "m" * 40,
+}
+
+
+def _waterfall(rows: list[dict[str, Any]] | None = None, **attributes: str | None) -> str:
+    return _view_tag(
+        "waterfall_chart", _WATERFALL_STEPS if rows is None else rows, {**_WATERFALL_ATTRIBUTES, **attributes}
+    )
+
+
+def _waterfall_rows(**first_row: Any) -> list[dict[str, Any]]:
+    return [{**_WATERFALL_STEPS[0], **first_row}, *_WATERFALL_STEPS[1:3]]
+
+
+async def test_every_waterfall_rule_is_fed_back_and_the_boundary_chart_is_saved(harness):
+    """The repair carries 30 rows and 40-character labels, notes and detail: the largest accepted chart."""
+    cases: list[tuple[str, str]] = [
+        (_waterfall([]), "WaterfallChart.rows must contain between 1 and 30 rows"),
+        (
+            _waterfall([*_WATERFALL_STEPS, {"step": "Step 30", "change": 1, "detail": None}]),
+            "WaterfallChart.rows cannot contain more than 30 rows",
+        ),
+        (_waterfall(_waterfall_rows(step="Step 2")), "WaterfallChart repeats step value 'Step 2'"),
+        (_waterfall(_waterfall_rows(step="")), "WaterfallChart row label must be a nonempty string"),
+        (_waterfall(_waterfall_rows(step=7)), "WaterfallChart row label must be a nonempty string"),
+        (_waterfall(_waterfall_rows(change="3")), "WaterfallChart step change must be a finite number"),
+        (_waterfall(_waterfall_rows(change=None)), "WaterfallChart step change must be a finite number"),
+        (
+            _waterfall(_waterfall_rows(detail="d" * 41)),
+            "WaterfallChart row detail must be a string of at most 40 characters or null",
+        ),
+        (
+            _waterfall(_waterfall_rows(detail=12)),
+            "WaterfallChart row detail must be a string of at most 40 characters or null",
+        ),
+        (_waterfall(baseline=None), "WaterfallChart requires attributes: baseline"),
+        (_waterfall(baseline="about 1200"), 'baseline must be a literal number, for example baseline="120.5"'),
+        (_waterfall(baseline="true"), 'baseline must be a literal number, for example baseline="120.5"'),
+        (_waterfall(baseline="1e999"), "WaterfallChart.baseline must be a finite number"),
+        (
+            _waterfall(_waterfall_rows(change=1e308), baseline="1e308"),
+            "WaterfallChart baseline plus its steps must remain a finite number",
+        ),
+        (_waterfall(baseline_label=None), "WaterfallChart requires attributes: baseline_label"),
+        (_waterfall(total_label=None), "WaterfallChart requires attributes: total_label"),
+        (_waterfall(value_key=None), "WaterfallChart requires attributes: value_key"),
+        (_waterfall(label_key=None), "<waterfall_chart> needs label_key naming the dataset column"),
+        (_waterfall(baseline_label=""), "WaterfallChart.baseline_label must be 1 to 40 characters"),
+        (_waterfall(baseline_label="b" * 41), "WaterfallChart.baseline_label must be 1 to 40 characters"),
+        (_waterfall(total_label=""), "WaterfallChart.total_label must be 1 to 40 characters"),
+        (_waterfall(total_label="t" * 41), "WaterfallChart.total_label must be 1 to 40 characters"),
+        (_waterfall(baseline_note="n" * 41), "WaterfallChart.baseline_note must be at most 40 characters"),
+        (_waterfall(total_note="m" * 41), "WaterfallChart.total_note must be at most 40 characters"),
+        (_waterfall(value_key="step"), "WaterfallChart label_key, value_key, detail_key must name different columns"),
+        (
+            _waterfall(detail_key="change"),
+            "WaterfallChart label_key, value_key, detail_key must name different columns",
+        ),
+        (_waterfall(value_key="amount"), "Unknown field 'amount'"),
+        (_waterfall(total="1355"), "WaterfallChart has no total attribute: the final value is always baseline plus"),
+        (_waterfall(value_format="currency"), 'WaterfallChart value_format="currency" requires currency'),
+        (_waterfall(value_format="compact"), "WaterfallChart.value_format must be number, percent, or currency"),
+        *[
+            (_waterfall(**{attribute: "[]"}), f"<waterfall_chart> does not support {attribute}")
+            for attribute in ("series", "group_key", "bands", "members", "annotations")
+        ],
+    ]
+    for invalid, expected in cases:
+        assert expected in await _fed_back_then_repaired(harness, invalid, _waterfall()), invalid
+
+
+_BEESWARM_POINTS = [
+    {"team": f"Team {index % 20}", "days": index - 10.5, "share": index % 2 if index else None, "note": "n" * 80}
+    for index in range(40)
+]
+_BEESWARM_ATTRIBUTES: dict[str, str | None] = {
+    "label_key": "team",
+    "value_key": "days",
+    "color_key": "share",
+    "color_low_label": "l" * 20,
+    "color_high_label": "h" * 20,
+    "color_label": "c" * 40,
+    "detail_key": "note",
+    "x_label": "x" * 60,
+}
+
+
+def _beeswarm(rows: list[dict[str, Any]] | None = None, **attributes: str | None) -> str:
+    return _view_tag(
+        "beeswarm_chart", _BEESWARM_POINTS if rows is None else rows, {**_BEESWARM_ATTRIBUTES, **attributes}
+    )
+
+
+def _beeswarm_rows(**first_row: Any) -> list[dict[str, Any]]:
+    return [{**_BEESWARM_POINTS[0], **first_row}, *_BEESWARM_POINTS[1:3]]
+
+
+async def test_every_beeswarm_rule_is_fed_back_and_the_boundary_chart_is_saved(harness):
+    """The repair carries 20 lanes and the longest accepted labels and detail text."""
+    uncolored = {"color_key": None, "color_low_label": None, "color_high_label": None, "color_label": None}
+    cases: list[tuple[str, str]] = [
+        (
+            _beeswarm([*_BEESWARM_POINTS, {"team": "Team 20", "days": 1, "share": 0.5, "note": None}]),
+            "BeeswarmChart cannot contain more than 20 distinct team values",
+        ),
+        (_beeswarm(_beeswarm_rows(team="")), "BeeswarmChart row label must be a nonempty string"),
+        (_beeswarm(_beeswarm_rows(days=None)), "BeeswarmChart point days must be a finite number"),
+        (_beeswarm(_beeswarm_rows(days="4")), "BeeswarmChart point days must be a finite number"),
+        (_beeswarm(_beeswarm_rows(share=1.5)), "BeeswarmChart share values must be numbers from 0 to 1, or null"),
+        (_beeswarm(_beeswarm_rows(share=-0.1)), "BeeswarmChart share values must be numbers from 0 to 1, or null"),
+        (_beeswarm(_beeswarm_rows(share="0.5")), "BeeswarmChart share values must be numbers from 0 to 1, or null"),
+        (
+            _beeswarm(_beeswarm_rows(note="n" * 81)),
+            "BeeswarmChart row note must be a string of at most 80 characters or null",
+        ),
+        (_beeswarm(value_key=None), "BeeswarmChart requires attributes: value_key"),
+        (_beeswarm(label_key=None), "<beeswarm_chart> needs label_key naming the dataset column"),
+        (
+            _beeswarm(color_low_label=None),
+            "BeeswarmChart.color_key requires color_low_label, the names of the two ends of the color scale",
+        ),
+        (
+            _beeswarm(color_high_label=None),
+            "BeeswarmChart.color_key requires color_high_label, the names of the two ends of the color scale",
+        ),
+        (
+            _beeswarm(**{**uncolored, "color_low_label": "Low", "color_high_label": "High"}),
+            "BeeswarmChart color_high_label, color_low_label require color_key",
+        ),
+        (_beeswarm(**{**uncolored, "color_label": "Share"}), "BeeswarmChart color_label require color_key"),
+        (_beeswarm(color_low_label=""), "BeeswarmChart.color_low_label must be 1 to 20 characters"),
+        (_beeswarm(color_low_label="l" * 21), "BeeswarmChart.color_low_label must be 1 to 20 characters"),
+        (_beeswarm(color_high_label="h" * 21), "BeeswarmChart.color_high_label must be 1 to 20 characters"),
+        (_beeswarm(color_label="c" * 41), "BeeswarmChart.color_label must be at most 40 characters"),
+        (_beeswarm(x_label="x" * 61), "BeeswarmChart.x_label must be at most 60 characters"),
+        (
+            _beeswarm(color_key="days"),
+            "BeeswarmChart label_key, value_key, color_key, detail_key must name different columns",
+        ),
+        (
+            _beeswarm(detail_key="team"),
+            "BeeswarmChart label_key, value_key, color_key, detail_key must name different columns",
+        ),
+        (_beeswarm(color_key="tint"), "Unknown field 'tint'"),
+        (_beeswarm(value_format="currency", currency="US"), "'US' is not an ISO 4217 currency code"),
+        *[
+            (_beeswarm(**{attribute: "[]"}), f"<beeswarm_chart> does not support {attribute}")
+            for attribute in ("series", "group_key", "bands", "members", "annotations")
+        ],
+    ]
+    for invalid, expected in cases:
+        assert expected in await _fed_back_then_repaired(harness, invalid, _beeswarm()), invalid
+
+
+async def test_waterfall_and_beeswarm_row_ceilings_hold_for_ref_bound_datasets(harness):
+    monthly = sales_timeseries("month", "2025-01-01", "2025-12-31", "region", False)["rows"]
+    yearly_orders = sales_orders("2025-01-01", "2025-12-31")["rows"]
+    assert len(monthly) == 60 and len(yearly_orders) > 6000
+    waterfall = 'label_key="region" value_key="revenue" baseline="0" baseline_label="Start" total_label="Total revenue"'
+    beeswarm = 'label_key="region" value_key="revenue"'
+    feedback: list[str] = []
+
+    def refetch(name: str, **arguments: Any) -> Script:
+        def step(messages):
+            feedback.append(_feedbacks(messages)[-1])
+            return None, tool_call(name, arguments)
+
+        return step
+
+    for view, attributes, over_limit, within_limit, expected in (
+        (
+            "waterfall_chart",
+            waterfall,
+            fetch("get_sales_timeseries", grain="month", start="2025-01-01", end="2025-12-31", group_by="region"),
+            refetch("get_sales_timeseries", grain="total", start="2025-01-01", end="2025-12-31", group_by="region"),
+            "WaterfallChart.rows cannot contain more than 30 rows",
+        ),
+        (
+            "beeswarm_chart",
+            beeswarm,
+            fetch("get_sales_orders", start="2025-01-01", end="2025-12-31"),
+            refetch("get_sales_orders", start="2025-01-01", end="2025-01-31"),
+            "BeeswarmChart.rows cannot contain more than 6000 rows",
+        ),
+    ):
+        conversation_id = await harness.new_conversation()
+        tags: list[str] = []
+
+        def chart(messages, view=view, attributes=attributes, tags=tags):
+            tags.append(f'<{view} ref="{latest_cache_id(messages)}" {attributes} />')
+            return tags[-1], None
+
+        await harness.turn(conversation_id, "Chart this.", over_limit, chart, within_limit, chart)
+        assert expected in feedback[-1]
+        await assert_saved_views(await agent_text(conversation_id), tags[1:])
+
+
+async def test_inline_beeswarm_accepts_6000_points_and_rejects_one_more(harness):
+    points = [{"g": "a", "v": index} for index in range(6001)]
+    attributes = {"label_key": "g", "value_key": "v"}
+    feedback = await _fed_back_then_repaired(
+        harness,
+        _view_tag("beeswarm_chart", points, attributes),
+        _view_tag("beeswarm_chart", points[:6000], attributes),
+    )
+    assert "BeeswarmChart.rows cannot contain more than 6000 rows" in feedback
 
 
 # ---------------------------------------------------------------------------

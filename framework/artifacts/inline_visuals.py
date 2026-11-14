@@ -97,6 +97,14 @@ class HeatmapChartContent(DatasetViewContent):
     view = "heatmap_chart"
 
 
+class WaterfallChartContent(DatasetViewContent):
+    view = "waterfall_chart"
+
+
+class BeeswarmChartContent(DatasetViewContent):
+    view = "beeswarm_chart"
+
+
 class TableContent(DatasetViewContent):
     view = "table"
 

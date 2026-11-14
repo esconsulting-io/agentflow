@@ -1198,6 +1198,43 @@ def test_annotated_heatmap_accepts_ratios_but_rejects_ambiguous_formats() -> Non
             )
 
 
+def test_waterfall_and_beeswarm_components_bind_rows_and_keep_their_metadata_literal() -> None:
+    waterfall = (
+        '@surface bridge catalog=basic\n@root\n<WaterfallChart id="bridge" rows="{{/rows}}" label_key="step" '
+        'value_key="change" baseline="1200" baseline_label="Opening balance" total_label="Closing balance" />'
+    )
+    steps: list[JsonValue] = [{"step": "New accounts", "change": 180}, {"step": "Cancellations", "change": -90}]
+    beeswarm = (
+        '@surface spread catalog=basic\n@root\n<BeeswarmChart id="spread" rows="{{/rows}}" label_key="team" '
+        'value_key="days" color_key="share" color_low_label="Low" color_high_label="High" />'
+    )
+    points: list[JsonValue] = [{"team": "North", "days": 4, "share": 0.25}, {"team": "South", "days": 9, "share": 1}]
+    for source, rows in ((waterfall, steps), (beeswarm, points)):
+        definition = CustomArtifactDefinition.model_validate(
+            {"mdx": {"source": source, "catalog_id": "basic"}, "example_data": {"rows": rows}}
+        )
+        assert definition.example_data == {"rows": rows}
+    for source, rows, message in [
+        (waterfall, [steps[0], steps[0]], "repeats step value 'New accounts'"),
+        (waterfall, [], "between 1 and 30 rows"),
+        (
+            waterfall.replace('baseline="1200"', 'baseline="{{/start}}"'),
+            steps,
+            "baseline must be a literal finite number",
+        ),
+        (
+            waterfall.replace('label_key="step"', 'label_key="{{/key}}"'),
+            steps,
+            "label_key must be a literal column name",
+        ),
+        (waterfall.replace(" />", ' total="1290" />'), steps, "WaterfallChart has no total attribute"),
+        (beeswarm, [{"team": "North", "days": 4, "share": 2}], "share values must be numbers from 0 to 1, or null"),
+        (beeswarm.replace('color_low_label="Low"', 'color_low_label="{{/low}}"'), points, "must be literal text"),
+    ]:
+        with pytest.raises(ValueError, match=message):
+            validate_custom_artifact_component_data(source, {"rows": rows, "start": 1200, "key": "step", "low": "Low"})
+
+
 def test_definition_rejects_one_key_bound_to_conflicting_attribute_enums() -> None:
     source = (
         "@surface account-snapshot catalog=basic\n\n"

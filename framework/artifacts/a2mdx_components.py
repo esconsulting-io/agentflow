@@ -28,6 +28,16 @@ GAPS: tuple[str, ...] = tuple(COMPONENT_CONTRACT["Column"]["catalog"]["enums"]["
 # Row ceiling for model-authored rows and every chart except a ref-bound line chart, whose renderer
 # downsamples long series itself; those are bounded only by the result-cache size cap.
 CHART_ROW_LIMIT = 2000
+# A waterfall draws one lane per step and a beeswarm one mark per row, so each has its own ceiling, the same for
+# model-authored rows and ref-bound datasets.
+WATERFALL_ROW_LIMIT = 30
+BEESWARM_ROW_LIMIT = 6000
+BEESWARM_LANE_LIMIT = 20
+WATERFALL_NEEDS_ROWS = f"WaterfallChart.rows must contain between 1 and {WATERFALL_ROW_LIMIT} rows, one per step"
+WATERFALL_TOTAL_IS_COMPUTED = (
+    "WaterfallChart has no total attribute: the final value is always baseline plus the sum of the value_key "
+    "column. Remove total and name the final value with total_label."
+)
 
 
 class ViewRowLimitExceeded(ValueError):
@@ -1021,6 +1031,125 @@ def _validate_chart_series(
         _validate_annotations(name, attributes["annotations"], records, label_key, keys)
 
 
+def _column_keys(name: str, attributes: dict[str, str], key_attributes: tuple[str, ...]) -> dict[str, str]:
+    """Read the literal column-name attributes a chart declares; each must name a different column."""
+    keys: dict[str, str] = {}
+    for attribute in key_attributes:
+        if attribute not in attributes:
+            continue
+        key = _string(attributes[attribute], f"{name}.{attribute}")
+        if "{{" in key:
+            raise ValueError(f"{name}.{attribute} must be a literal column name")
+        keys[attribute] = key
+    if len(set(keys.values())) != len(keys):
+        raise ValueError(f"{name} {', '.join(keys)} must name different columns")
+    return keys
+
+
+def _validate_chart_text(name: str, attributes: dict[str, str], attribute: str, *, minimum: int, limit: int) -> None:
+    if attribute not in attributes:
+        return
+    value = attributes[attribute]
+    if "{{" in value:
+        raise ValueError(f"{name}.{attribute} must be literal text")
+    if not minimum <= len(value) <= limit:
+        raise ValueError(
+            f"{name}.{attribute} must be {minimum} to {limit} characters"
+            if minimum
+            else f"{name}.{attribute} must be at most {limit} characters"
+        )
+
+
+def _validate_cell_text(value: JsonValue, name: str, limit: int) -> None:
+    if value is not None and (not isinstance(value, str) or len(value) > limit):
+        raise ValueError(f"{name} must be a string of at most {limit} characters or null")
+
+
+def _validate_waterfall(attributes: dict[str, str], data: dict[str, JsonValue]) -> None:
+    """How a starting value becomes a final value through signed steps; the final value is computed."""
+    name = "WaterfallChart"
+    keys = _column_keys(name, attributes, ("label_key", "value_key", "detail_key"))
+    label_key, value_key, detail_key = keys["label_key"], keys["value_key"], keys.get("detail_key")
+    try:
+        baseline = json.loads(attributes["baseline"])
+    except json.JSONDecodeError as exc:
+        raise ValueError(f'{name}.baseline must be a literal finite number, for example baseline="120.5"') from exc
+    running: int | float = _number(baseline, f"{name}.baseline")
+    for attribute, minimum in (("baseline_label", 1), ("total_label", 1), ("baseline_note", 0), ("total_note", 0)):
+        _validate_chart_text(name, attributes, attribute, minimum=minimum, limit=40)
+    _validate_value_format(name, attributes)
+    rows = _record_rows(resolve_component_value(attributes["rows"], data), name, row_limit=WATERFALL_ROW_LIMIT)
+    if not rows:
+        raise ValueError(WATERFALL_NEEDS_ROWS)
+    labels: set[str] = set()
+    # Bottom row to top row, the order the bars accumulate in, so every running total drawn is checked.
+    for row in reversed(rows):
+        if label_key not in row:
+            raise ValueError(f"{name} row is missing label_key {label_key}")
+        label = _string(row[label_key], f"{name} row label")
+        if label in labels:
+            raise ValueError(f"{name} repeats {label_key} value {label!r}; every step needs its own name")
+        labels.add(label)
+        if value_key not in row:
+            raise ValueError(f"{name} row is missing value_key {value_key}")
+        step = _number(row[value_key], f"{name} step {value_key}")
+        try:
+            running += step
+            finite = math.isfinite(running)
+        except OverflowError:
+            finite = False
+        if not finite:
+            raise ValueError(f"{name} baseline plus its steps must remain a finite number")
+        if detail_key is not None:
+            _validate_cell_text(row.get(detail_key), f"{name} row {detail_key}", 40)
+
+
+def _validate_beeswarm(attributes: dict[str, str], data: dict[str, JsonValue]) -> None:
+    """How one value is distributed across many points, one lane per label, with an optional color scale."""
+    name = "BeeswarmChart"
+    keys = _column_keys(name, attributes, ("label_key", "value_key", "color_key", "detail_key"))
+    label_key, value_key = keys["label_key"], keys["value_key"]
+    color_key, detail_key = keys.get("color_key"), keys.get("detail_key")
+    scale_ends = {"color_low_label", "color_high_label"}
+    if color_key is None:
+        stray = sorted((scale_ends | {"color_label"}) & attributes.keys())
+        if stray:
+            raise ValueError(f"{name} {', '.join(stray)} require color_key, the column that colors the points")
+    else:
+        missing = sorted(scale_ends - attributes.keys())
+        if missing:
+            raise ValueError(
+                f"{name}.color_key requires {', '.join(missing)}, the names of the two ends of the color scale"
+            )
+    for attribute, minimum, limit in (
+        ("color_low_label", 1, 20),
+        ("color_high_label", 1, 20),
+        ("color_label", 0, 40),
+        ("x_label", 0, 60),
+    ):
+        _validate_chart_text(name, attributes, attribute, minimum=minimum, limit=limit)
+    _validate_value_format(name, attributes)
+    rows = _record_rows(resolve_component_value(attributes["rows"], data), name, row_limit=BEESWARM_ROW_LIMIT)
+    lanes: set[str] = set()
+    for row in rows:
+        if label_key not in row:
+            raise ValueError(f"{name} row is missing label_key {label_key}")
+        lanes.add(_string(row[label_key], f"{name} row label"))
+        if len(lanes) > BEESWARM_LANE_LIMIT:
+            raise ValueError(f"{name} cannot contain more than {BEESWARM_LANE_LIMIT} distinct {label_key} values")
+        if value_key not in row:
+            raise ValueError(f"{name} row is missing value_key {value_key}")
+        _number(row[value_key], f"{name} point {value_key}")
+        if color_key is not None:
+            color = row.get(color_key)
+            if color is not None and (
+                isinstance(color, bool) or not isinstance(color, (int, float)) or not 0 <= color <= 1
+            ):
+                raise ValueError(f"{name} {color_key} values must be numbers from 0 to 1, or null")
+        if detail_key is not None:
+            _validate_cell_text(row.get(detail_key), f"{name} row {detail_key}", 80)
+
+
 def _validate_video_captions(value: JsonValue) -> None:
     if not isinstance(value, list) or len(value) > 8:
         raise ValueError("Video.captions must be an array of at most 8 tracks")
@@ -1176,7 +1305,8 @@ def validate_component_values(
 
     ``null_series_gaps`` accepts null series values as gaps on line, bar, scatter and bubble charts,
     whose shared renderers draw them as gaps. Heatmaps, donuts and metric aggregates never accept nulls.
-    ``row_limit`` is the chart row ceiling; only a ref-bound line chart lifts it (``None``).
+    ``row_limit`` is the chart row ceiling; only a ref-bound line chart lifts it (``None``). Waterfall and
+    beeswarm charts keep their own fixed ceilings instead.
     """
     allowed = COMPONENT_ATTRIBUTES.get(name)
     if allowed is None:
@@ -1184,6 +1314,8 @@ def validate_component_values(
     rows = attributes.get("rows")
     if rows is not None and match_binding(rows) and not isinstance(resolve_component_value(rows, data), list):
         raise ValueError(f"{name}.rows binding must resolve to an array")
+    if name == "WaterfallChart" and "total" in attributes:
+        raise ValueError(WATERFALL_TOTAL_IS_COMPUTED)
     unknown = set(attributes) - allowed
     if unknown:
         raise ValueError(f"{name} has unsupported attributes: {', '.join(sorted(unknown))}")
@@ -1283,3 +1415,7 @@ def validate_component_values(
                 raise ValueError("DonutChart requires nonnegative values and a positive finite total")
     elif name == "Threshold":
         _validate_threshold(attributes, data)
+    elif name == "WaterfallChart":
+        _validate_waterfall(attributes, data)
+    elif name == "BeeswarmChart":
+        _validate_beeswarm(attributes, data)

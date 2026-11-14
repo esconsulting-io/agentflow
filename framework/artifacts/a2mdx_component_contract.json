@@ -454,6 +454,32 @@
       "children": "none"
     }
   },
+  "BeeswarmChart": {
+    "legacy": true,
+    "children": "none",
+    "catalog": {
+      "attributes": [
+        "color_high_label",
+        "color_key",
+        "color_label",
+        "color_low_label",
+        "currency",
+        "detail_key",
+        "id",
+        "label_key",
+        "rows",
+        "title",
+        "value_format",
+        "value_key",
+        "x_label"
+      ],
+      "required": [
+        "label_key",
+        "rows",
+        "value_key"
+      ]
+    }
+  },
   "BubbleChart": {
     "legacy": true,
     "children": "none",
@@ -900,6 +926,35 @@
         "label"
       ],
       "children": "none"
+    }
+  },
+  "WaterfallChart": {
+    "legacy": true,
+    "children": "none",
+    "catalog": {
+      "attributes": [
+        "baseline",
+        "baseline_label",
+        "baseline_note",
+        "currency",
+        "detail_key",
+        "id",
+        "label_key",
+        "rows",
+        "title",
+        "total_label",
+        "total_note",
+        "value_format",
+        "value_key"
+      ],
+      "required": [
+        "baseline",
+        "baseline_label",
+        "label_key",
+        "rows",
+        "total_label",
+        "value_key"
+      ]
     }
   }
 }

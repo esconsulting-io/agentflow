@@ -463,6 +463,30 @@ JavaScript, CSS, and user-defined colors are not accepted.
 
 Example data: `{"rows":[{"label":"September, 2026","actual":42.125,"target":50}]}`.
 
+### Waterfall and beeswarm charts
+
+`WaterfallChart` shows how a starting value becomes a final value through signed steps. It requires `rows` (1–30
+records), literal `label_key` (unique nonempty step names), `value_key` (finite signed numbers), a literal numeric
+`baseline`, `baseline_label` and `total_label` (1–40 characters). Optional `detail_key` (string or null cells, at
+most 40 characters), `baseline_note`, `total_note` (at most 40 characters), `value_format`, `currency` and `title`.
+The final value is always the baseline plus the sum of `value_key`; there is no `total` attribute.
+
+`BeeswarmChart` shows how one value is distributed across many points in each category. It requires `rows` (at most
+6,000 records), literal `label_key` (nonempty lane names, at most 20 distinct) and `value_key` (finite numbers).
+Optional `color_key` names a column of numbers from 0 to 1 or null and then requires `color_low_label` and
+`color_high_label` (1–20 characters) and allows `color_label` (at most 40 characters). Optional `detail_key` (string
+or null cells, at most 80 characters), `x_label` (at most 60 characters), `value_format`, `currency` and `title`.
+
+Each chart's key attributes name different row fields. Neither accepts `series`, `group_key` or annotations.
+
+```a2mdx
+@surface bridge catalog=basic
+@root
+<WaterfallChart id="bridge" title="Balance changes" rows="{{/rows}}" label_key="step" value_key="change" baseline="1200" baseline_label="Opening balance" total_label="Closing balance" />
+```
+
+Example data: `{"rows":[{"step":"New accounts","change":180},{"step":"Cancellations","change":-90}]}`.
+
 
 ## Forms and responses
 

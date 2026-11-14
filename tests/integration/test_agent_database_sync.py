@@ -179,6 +179,8 @@ class TestAgentDatabaseSync:
             "scatter_chart",
             "bubble_chart",
             "heatmap_chart",
+            "waterfall_chart",
+            "beeswarm_chart",
             "table",
             "metric",
             "chart",
@@ -219,7 +221,7 @@ class TestAgentDatabaseSync:
                 await session.execute(
                     text("SELECT count(*) FROM artifacts WHERE name=ANY(:names)"), {"names": sorted(visual_names)}
                 )
-            ).scalar_one() == 16
+            ).scalar_one() == 18
             for table, column, ident in (
                 ("agent_skills", "skill_id", skill_id_for("skill-authoring")),
                 ("agent_artifacts", "artifact_id", artifact_id_for("draft_skill")),

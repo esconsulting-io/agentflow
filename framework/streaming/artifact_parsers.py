@@ -207,6 +207,8 @@ INLINE_VISUAL_ARTIFACT_TYPES = frozenset(
         "scatter_chart",
         "bubble_chart",
         "heatmap_chart",
+        "waterfall_chart",
+        "beeswarm_chart",
         "table",
         "metric",
         "chart",
@@ -774,7 +776,7 @@ def _normalize_draft_email_content(data: Any, xml_content: str) -> dict[str, Any
 
 
 def _parse_inline_visual_xml(artifact_type: str, xml_content: str) -> dict[str, Any]:
-    from framework.artifacts.data_views import _tag_attributes
+    from framework.artifacts.data_views import _NUMBER_SPEC_KEYS, _literal_number, _tag_attributes
 
     opening = _find_xml_opening_tag(artifact_type, xml_content, include_self_closing=True)
     if opening is None:
@@ -799,6 +801,8 @@ def _parse_inline_visual_xml(artifact_type: str, xml_content: str) -> dict[str, 
             if value not in {"true", "false"}:
                 raise ValueError(f"{key} must be true or false")
             content[key] = value == "true"
+        elif key in _NUMBER_SPEC_KEYS:
+            content[key] = _literal_number(key, value)
         else:
             content[key] = value
     if not self_closing:

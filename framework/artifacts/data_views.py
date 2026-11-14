@@ -18,6 +18,8 @@ from pydantic import JsonValue
 from framework.artifacts.a2mdx_components import (
     CHART_ROW_LIMIT,
     COMPONENT_ATTRIBUTES,
+    WATERFALL_NEEDS_ROWS,
+    WATERFALL_TOTAL_IS_COMPUTED,
     validate_component_values,
     validate_table_view,
 )
@@ -31,6 +33,8 @@ VIEW_COMPONENTS: dict[str, str] = {
     "scatter_chart": "ScatterChart",
     "heatmap_chart": "HeatmapChart",
     "bubble_chart": "BubbleChart",
+    "waterfall_chart": "WaterfallChart",
+    "beeswarm_chart": "BeeswarmChart",
     "table": "Table",
     "metric": "Metric",
 }
@@ -118,6 +122,21 @@ def parse_view_attributes(view: str, attribute_text: str) -> tuple[str | None, d
     return _typed_spec(attributes)
 
 
+# Attributes written as a literal number and carried in the typed spec as a JSON number.
+_NUMBER_SPEC_KEYS = frozenset({"baseline"})
+
+
+def _literal_number(name: str, value: str) -> int | float:
+    """Read a number-valued tag attribute such as ``baseline="120.5"``."""
+    try:
+        number = json.loads(value)
+    except json.JSONDecodeError:
+        number = None
+    if isinstance(number, bool) or not isinstance(number, (int, float)):
+        raise ValueError(f'{name} must be a literal number, for example {name}="120.5"')
+    return number
+
+
 def _typed_spec(attributes: dict[str, str]) -> tuple[str | None, dict[str, JsonValue]]:
     attributes = dict(attributes)
     title = attributes.pop("title", None)
@@ -132,6 +151,8 @@ def _typed_spec(attributes: dict[str, str]) -> tuple[str | None, dict[str, JsonV
             if value not in {"true", "false"}:
                 raise ValueError(f"{name} must be true or false")
             spec[name] = value == "true"
+        elif name in _NUMBER_SPEC_KEYS:
+            spec[name] = _literal_number(name, value)
         else:
             spec[name] = value
     return title, spec
@@ -146,13 +167,21 @@ def _attribute(key: str, value: JsonValue) -> str:
         if not isinstance(value, bool):
             raise ValueError(f"{key} must be true or false")
         return "true" if value else "false"
+    if key in _NUMBER_SPEC_KEYS:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError(f"{key} must be a number")
+        return json.dumps(value)
     if not isinstance(value, str):
         raise ValueError(f"{key} must be a string")
     return value
 
 
 def _field_references(spec: dict[str, JsonValue]) -> list[str]:
-    references = [spec[key] for key in ("label_key", "group_key", "size_key", "field", "row_key") if key in spec]
+    references = [
+        spec[key]
+        for key in ("label_key", "group_key", "size_key", "field", "row_key", "value_key", "color_key", "detail_key")
+        if key in spec
+    ]
     for key in ("series", "columns"):
         items = spec.get(key)
         if isinstance(items, list):
@@ -209,6 +238,7 @@ def validate_view_spec(
 
     A ref-bound line chart without bands or members has no row ceiling beyond the result-cache size cap, because its
     renderer downsamples long series; every other chart, and any inline rows, keeps ``CHART_ROW_LIMIT``.
+    Waterfall and beeswarm charts keep their own ceilings, the same for inline rows and ref-bound datasets.
     """
     dataset = parse_dataset(
         {"rows": rows, "columns": [column.model_dump() for column in columns]}, items_key="rows", columns_key="columns"
@@ -232,6 +262,11 @@ def validate_view_spec(
         )
         if issue is not None:
             raise ValueError(issue)
+    if view == "waterfall_chart" and "total" in spec:
+        raise ValueError(WATERFALL_TOTAL_IS_COMPUTED)
+    if view == "waterfall_chart" and not rows:
+        # Inline rows declare their own columns, so an empty array would otherwise read as unknown fields.
+        raise ValueError(WATERFALL_NEEDS_ROWS)
     valid = _view_attribute_names(view)
     unknown = sorted(spec.keys() - valid)
     if unknown:
@@ -250,8 +285,7 @@ def validate_view_spec(
     series_spec = spec.get("series")
     series_items = series_spec if isinstance(series_spec, list) else []
     numeric_fields = [item["key"] for item in series_items if isinstance(item, dict) and "key" in item]
-    if "size_key" in spec:
-        numeric_fields.append(spec["size_key"])
+    numeric_fields.extend(spec[key] for key in ("size_key", "value_key", "color_key") if key in spec)
     if view == "metric" and "field" in spec:
         numeric_fields.append(spec["field"])
     for key in numeric_fields:

@@ -231,6 +231,29 @@ MINIMAL_CONTENT_BY_TYPE.update(
                 "truncated": False,
             },
         },
+        "waterfall_chart": {
+            "label_key": "step",
+            "value_key": "change",
+            "baseline": 10,
+            "baseline_label": "Start",
+            "total_label": "End",
+            "dataset": {
+                "rows": [{"step": "A", "change": 3}],
+                "columns": [{"name": "step", "type_family": None}, {"name": "change", "type_family": None}],
+                "total_rows": 1,
+                "truncated": False,
+            },
+        },
+        "beeswarm_chart": {
+            "label_key": "category",
+            "value_key": "value",
+            "dataset": {
+                "rows": [{"category": "A", "value": 3}],
+                "columns": [{"name": "category", "type_family": None}, {"name": "value", "type_family": None}],
+                "total_rows": 1,
+                "truncated": False,
+            },
+        },
         "table": {
             "row_key": "name",
             "columns": [{"key": "name", "label": "Name"}, {"key": "count", "label": "Count"}],

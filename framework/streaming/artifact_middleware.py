@@ -109,11 +109,17 @@ ARTIFACT_REVISION_UNAVAILABLE = "The artifact revision ID is not available for t
 
 # The user-facing fallback names only the kind of problem; the validator text stays in agent feedback and logs.
 _VIEW_FAILURE_CAUSES: tuple[tuple[tuple[str, ...], str], ...] = (
-    (("Unknown field", "is missing series", "is missing label_key"), "one of the column names couldn't be referenced"),
+    (
+        ("Unknown field", "is missing series", "is missing label_key", "is missing value_key"),
+        "one of the column names couldn't be referenced",
+    ),
     (("cannot contain more than", "exceeded"), "the data has more rows or groups than this view can show"),
     (("annotation",), "one of the requested markers didn't fit the data"),
     (("JSON", "self-closing", "quote", "requires attributes"), "the chart's settings were incomplete"),
-    (("must differ", "distinct", "unique"), "the same column was used for more than one part of the chart"),
+    (
+        ("must differ", "distinct", "unique", "different columns"),
+        "the same column was used for more than one part of the chart",
+    ),
     (("cached result", "dataset", "data source"), "the data it needed isn't available to chart"),
 )
 
@@ -297,6 +303,8 @@ _INLINE_VIEW_DATA_SOURCES: dict[str, tuple[frozenset[str], ...]] = {
     "scatter_chart": (frozenset({"rows"}),),
     "heatmap_chart": (frozenset({"rows"}),),
     "bubble_chart": (frozenset({"rows"}),),
+    "waterfall_chart": (frozenset({"rows"}),),
+    "beeswarm_chart": (frozenset({"rows"}),),
     "table": (frozenset({"data"}), frozenset({"rows"})),
     "metric": (),
 }
