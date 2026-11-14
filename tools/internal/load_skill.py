@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, replace
+from functools import partial
 from typing import TYPE_CHECKING, Annotated, Literal, NoReturn
 import uuid
 
@@ -85,20 +88,6 @@ def _skill_not_found_message(skill_name: str, available_skills: list[Skill]) -> 
     )
 
 
-def _raise_requirements_unavailable(
-    skill: Skill,
-    available_tool_names: frozenset[str],
-    inputs: dict[str, object],
-) -> NoReturn:
-    missing_tools = sorted((skill.required_tools | {TOOL_NAME}) - available_tool_names)
-    _raise_loader_error(
-        "SKILL_REQUIREMENTS_UNAVAILABLE",
-        f"Skill '{skill.name}' needs tools {', '.join(missing_tools)}, which are unavailable in this run; continue "
-        "without the skill.",
-        inputs,
-    )
-
-
 def _file_not_found_message(skill_name: str, file_path: str, paths: list[str]) -> str:
     files = _capped(paths) if paths else "(none)"
     return (
@@ -107,26 +96,26 @@ def _file_not_found_message(skill_name: str, file_path: str, paths: list[str]) -
     )
 
 
-async def _load_runtime_brand_content(
-    *,
-    action: SkillLoadAction,
-    file_path: str | None,
-    search_query: str | None,
-    inputs: dict[str, object],
-) -> str:
-    body, files = await render_runtime_brand_skill()
-    paths = sorted(files)
-    if action == "list":
-        return format_skill_file_list(filter_skill_file_paths(paths, file_path))
-    if search_query is not None:
-        return search_skill_files(((path, files[path]) for path in paths), search_query)
-    if file_path is not None:
-        if file_path not in files:
-            _raise_loader_error(
-                "SKILL_FILE_NOT_FOUND", _file_not_found_message(BRAND_SKILL_NAME, file_path, paths), inputs
-            )
-        return files[file_path]
-    return format_skill_body_with_files(body, paths)
+@dataclass(frozen=True, slots=True)
+class _SkillFiles:
+    """Reads of one skill's support files, from the tenant database or the rendered brand skill, sorted by path."""
+
+    paths: Callable[[], Awaitable[list[str]]]
+    read: Callable[[str], Awaitable[str | None]]
+    read_all: Callable[[], Awaitable[list[tuple[str, str]]]]
+
+
+def _rendered_skill_files(files: dict[str, str]) -> _SkillFiles:
+    async def paths() -> list[str]:
+        return sorted(files)
+
+    async def read(path: str) -> str | None:
+        return files.get(path)
+
+    async def read_all() -> list[tuple[str, str]]:
+        return sorted(files.items())
+
+    return _SkillFiles(paths=paths, read=read, read_all=read_all)
 
 
 async def _support_file_paths(db: PostgreSQLDatabase, skill_id: str) -> list[str]:
@@ -160,9 +149,9 @@ def _validated_search_query(action: SkillLoadAction, query: str | None, inputs: 
         "files' list of support-file paths; pass file_path to read one file (SKILL_FILE_NOT_FOUND lists the "
         "valid paths). action='list' returns support-file paths (file_path narrows to a directory). "
         "action='search' (requires query) returns all case-insensitive 'path:line: text' matches from "
-        "support files (not the body). SKILL_REQUIREMENTS_UNAVAILABLE means the skill needs tools this run "
-        "lacks: continue without it. Use load_artifact_spec for an artifact type's tag contract and load_wiki "
-        "(when you have it) for the user's wiki notes. Read-only."
+        "support files (not the body). SKILL_REQUIREMENTS_UNAVAILABLE means the skill needs tools or "
+        "artifact types this run lacks: continue without it. Use load_artifact_spec for an artifact type's tag "
+        "contract and load_wiki (when you have it) for the user's wiki notes. Read-only."
     ),
     timeline_source="skill",
     show_in_timeline=False,
@@ -174,8 +163,7 @@ async def load_skill(
     action: SkillLoadAction = "read",
     query: Annotated[LoadSkillSearchQuery | None, AppliesWhen("action", ("search",), required=True)] = None,
 ) -> str:
-    """
-    Load skill content by catalog name with filesystem-like access.
+    """Load one skill from the agent's run catalog: its body, one support file, the file list, or a file search.
 
     Args:
         skill_name: Exact <name> from <available_skills>, e.g. "brand"; no aliases or titles.
@@ -216,39 +204,56 @@ async def load_skill(
     if skill is None:
         _raise_loader_error("SKILL_NOT_FOUND", _skill_not_found_message(skill_name, available_skills), inputs)
 
-    if TOOL_NAME not in available_tool_names or not skill.is_available_for_runtime(available_tool_names):
-        _raise_requirements_unavailable(skill, available_tool_names, inputs)
+    # The stored row, not the run's bound entry, holds the requirements of the content read below.
+    is_brand = skill.name == BRAND_SKILL_NAME
+    stored = await get_skill_by_id(
+        db,
+        uuid.UUID(skill.id),
+        include_unavailable=False,
+        include_body=action == "read" and file_path is None and not is_brand,
+    )
+    if stored is None:
+        _raise_loader_error("SKILL_NOT_FOUND", _skill_not_found_message(skill_name, available_skills), inputs)
+    missing_tools = sorted(stored.required_tools - available_tool_names)
+    if missing_tools:
+        _raise_loader_error(
+            "SKILL_REQUIREMENTS_UNAVAILABLE",
+            f"Skill '{skill.name}' needs tools {', '.join(missing_tools)}, which are unavailable in this run; "
+            "continue without the skill.",
+            inputs,
+        )
+    if stored.required_artifacts:
+        # The same bound-or-composed run catalog that load_artifact_spec reads.
+        artifact_types = frozenset(
+            artifact.name for artifact in await list_runtime_artifacts(db=db, agent_id=agent_id, scope=get_artifacts())
+        )
+        missing_artifacts = sorted(stored.required_artifacts - artifact_types)
+        if missing_artifacts:
+            _raise_loader_error(
+                "SKILL_REQUIREMENTS_UNAVAILABLE",
+                f"Skill '{skill.name}' needs artifact types {', '.join(missing_artifacts)}, which are unavailable "
+                "in this run; continue without the skill.",
+                inputs,
+            )
 
-    if skill.name == BRAND_SKILL_NAME:
-        return await _load_runtime_brand_content(
-            action=action, file_path=file_path, search_query=search_query, inputs=inputs
+    if is_brand:
+        brand_body, brand_files = await render_runtime_brand_skill()
+        stored = replace(stored, body=brand_body)
+        files = _rendered_skill_files(brand_files)
+    else:
+        files = _SkillFiles(
+            paths=partial(_support_file_paths, db, skill.id),
+            read=partial(get_skill_file_content, db, skill.id),
+            read_all=partial(list_skill_file_contents, db, skill.id),
         )
     if action == "list":
-        return format_skill_file_list(filter_skill_file_paths(await _support_file_paths(db, skill.id), file_path))
+        return format_skill_file_list(filter_skill_file_paths(await files.paths(), file_path))
     if search_query is not None:
-        return search_skill_files(await list_skill_file_contents(db, skill.id), search_query)
-    if file_path is None:
-        hydrated_skill = await get_skill_by_id(db, uuid.UUID(skill.id), include_unavailable=False)
-        if hydrated_skill is None:
-            _raise_loader_error("SKILL_NOT_FOUND", _skill_not_found_message(skill_name, available_skills), inputs)
-        if hydrated_skill.required_artifacts:
-            # The same bound-or-composed run catalog that load_artifact_spec reads, matching how the skill
-            # list above was resolved.
-            artifact_types = frozenset(
-                artifact.name
-                for artifact in await list_runtime_artifacts(db=db, agent_id=agent_id, scope=get_artifacts())
-            )
-            missing_artifacts = sorted(hydrated_skill.required_artifacts - artifact_types)
-            if missing_artifacts:
-                _raise_loader_error(
-                    "SKILL_REQUIREMENTS_UNAVAILABLE",
-                    f"Skill '{skill.name}' needs artifact types {', '.join(missing_artifacts)}, which are unavailable "
-                    "in this run; continue without the skill.",
-                    inputs,
-                )
-        return format_skill_body_with_files(hydrated_skill.require_body(), await _support_file_paths(db, skill.id))
-    content = await get_skill_file_content(db, skill.id, file_path)
-    if content is None:
-        paths = await _support_file_paths(db, skill.id)
-        _raise_loader_error("SKILL_FILE_NOT_FOUND", _file_not_found_message(skill_name, file_path, paths), inputs)
-    return content
+        return search_skill_files(await files.read_all(), search_query)
+    if file_path is not None:
+        content = await files.read(file_path)
+        if content is None:
+            paths = await files.paths()
+            _raise_loader_error("SKILL_FILE_NOT_FOUND", _file_not_found_message(skill.name, file_path, paths), inputs)
+        return content
+    return format_skill_body_with_files(stored.require_body(), await files.paths())

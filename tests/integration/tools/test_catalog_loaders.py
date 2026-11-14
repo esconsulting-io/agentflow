@@ -287,6 +287,54 @@ async def test_load_skill_body_ignores_a_skill_named_after_its_id(children) -> N
     harness.assert_clean()
 
 
+async def test_load_skill_refuses_every_action_when_the_stored_skill_needs_an_artifact_type_the_run_lacks(
+    children,
+) -> None:
+    """Fails when list, search, a support-file read or a body read returns content for a skill (the rendered brand
+    skill included) whose stored row requires an artifact type outside the run's bound composition."""
+    harness: BackgroundChildren = await children(CallOnCue())
+    db = await get_database()
+    motion = await get_skill_by_id(db, uuid.UUID(skill_id_for("motion-html-canvas")), include_unavailable=False)
+    assert motion is not None
+    composition = await runtime_resource_catalog(db=db, agent_id=harness.agent_ids["MainAgent"])
+    assert {"brand", "motion-html-canvas"} <= {skill.name for skill in composition.skills}
+    stored_types = set((await harness.execute("SELECT name FROM artifacts")).scalars().all())
+    missing_type = min(stored_types - {artifact.name for artifact in composition.artifacts})
+    tools = frozenset({"load_skill"}) | motion.required_tools
+
+    async def load(arguments: dict[str, Any]) -> ToolOutcome:
+        async def in_run() -> ToolOutcome:
+            set_runtime_resources(composition)
+            current_tools.set(tools)
+            return await harness.run_tool("load_skill", arguments, harness.runtime())
+
+        return await asyncio.create_task(in_run())
+
+    listing = await load({"skill_name": "motion-html-canvas", "action": "list"})
+    assert listing.ok() == "animation-patterns.md\nframe-contract.md"
+
+    # The catalog row gains the requirement after the run bound its composition.
+    await harness.execute(
+        "UPDATE skills SET required_artifacts = required_artifacts || jsonb_build_array(CAST(:missing AS text)) "
+        "WHERE name IN ('motion-html-canvas', 'brand')",
+        {"missing": missing_type},
+    )
+
+    for skill_name, file_path in (("motion-html-canvas", "animation-patterns.md"), ("brand", "references/brand.md")):
+        for arguments in (
+            {"action": "list"},
+            {"action": "search", "query": "a"},
+            {"file_path": file_path},
+            {},
+        ):
+            refused = (await load({"skill_name": skill_name, **arguments})).failed("SKILL_REQUIREMENTS_UNAVAILABLE")
+            assert refused["error_message"] == (
+                f"Skill '{skill_name}' needs artifact types {missing_type}, which are unavailable in this run; "
+                "continue without the skill."
+            ), arguments
+    harness.assert_clean()
+
+
 async def test_load_artifact_spec_returns_the_contract_and_names_each_failure(children) -> None:
     """Fails when an authored type's body drifts from the catalog row or a failure loses its specific code."""
     cues = CallOnCue()
