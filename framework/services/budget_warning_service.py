@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from decimal import Decimal
 from typing import Any, Literal, cast
 
 from sqlalchemy import select
@@ -41,10 +42,10 @@ def _month_start(now: datetime) -> datetime:
     return datetime(current.year, current.month, 1, tzinfo=timezone.utc)
 
 
-def _remaining_percent(cap: float | None, spend: float) -> float | None:
-    if cap is None or cap <= 0:
+def _remaining_percent(cap: Decimal, spend: Decimal) -> float | None:
+    if cap <= 0:
         return None
-    return max(0.0, (cap - max(spend, 0.0)) / cap * 100.0)
+    return float(max(Decimal(0), (cap - max(spend, Decimal(0))) / cap * 100))
 
 
 def _display_percent(remaining_percent: float) -> float:
