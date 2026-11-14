@@ -292,7 +292,7 @@ async def assert_saved_views(text: str, intended: list[str]) -> None:
         expected = {}
         for key, double, single in re.findall(r"""([a-z_]+)\s*=\s*(?:"([^"]*)"|'([^']*)')""", tag):
             value = html.unescape(double or single)
-            if key in {"rows", "series", "columns", "bands", "annotations"}:
+            if key in {"rows", "series", "columns", "bands", "members", "annotations"}:
                 expected[key] = json.loads(value)
             elif key in {"stacked", "horizontal", "show_values", "sortable", "searchable"}:
                 assert value in {"true", "false"}
@@ -1595,7 +1595,7 @@ async def test_invented_attributes_and_rows_beside_ref_name_the_valid_attributes
         capture(emit(lambda cache_id: f'<bar_chart ref="{cache_id}" label_key="period" {SERIES_REVENUE} />')),
     )
     assert "<line_chart> does not support orientation" in feedback[0]
-    assert "group_key, label_key, series" in feedback[0]
+    assert "group_key, label_key, members, series" in feedback[0]
     assert "Use exactly one visual data source: rows or ref" in feedback[1]
     (saved,) = await saved_views(await agent_text(conversation_id))
     assert saved.artifact_type == "bar_chart"
@@ -2087,6 +2087,193 @@ async def test_band_validation_failures_are_fed_back(harness, rows, bands, expec
 
     await harness.turn(conversation_id, "Chart this forecast.", lambda _m: (tag, None), explain)
     assert expected in feedback[0]
+
+
+MEMBER_ROWS = [
+    {"x": "a", "mean": 1, "peak": 2, "g": "north", "m1": 0.5, "m2": 1.5, "m3": 1, "m4": 2},
+    {"x": "b", "mean": 2, "peak": 3, "g": "south", "m1": None, "m2": 2.5, "m3": 2, "m4": 3},
+]
+MEMBER_SERIES = [{"key": "mean", "label": "Mean"}, {"key": "peak", "label": "Peak"}]
+FORECAST_MEMBER_ROWS = [
+    {"x": "a", "act": 10, "fc": 10, "lo": 10, "hi": 10, "m1": 9},
+    {"x": "b", "act": None, "fc": 12, "lo": 11, "hi": 13, "m1": 12},
+]
+FORECAST_MEMBER_SERIES = [
+    {"key": "act", "label": "Actual", "role": "actual"},
+    {"key": "fc", "label": "Forecast", "role": "forecast"},
+]
+FORECAST_MEMBER_BANDS = html.escape(
+    json.dumps([{"for": "fc", "lower": "lo", "upper": "hi", "label": "80% interval"}], separators=(",", ":"))
+)
+
+
+def member_chart(
+    members: list[Any],
+    *,
+    view: str = "line_chart",
+    rows: list[dict[str, Any]] = MEMBER_ROWS,
+    series: list[dict[str, Any]] = MEMBER_SERIES,
+    extra: str = "",
+) -> str:
+    def attribute(value: Any) -> str:
+        return html.escape(json.dumps(value, separators=(",", ":")))
+
+    return (
+        f'<{view} rows="{attribute(rows)}" label_key="x"{extra} series="{attribute(series)}" '
+        f'members="{attribute(members)}" />'
+    )
+
+
+async def test_inline_line_chart_saves_its_members(harness):
+    conversation_id = await harness.new_conversation()
+    tag = member_chart(
+        [
+            {"for": "mean", "keys": ["m1", "m2"], "label": "Individual rows"},
+            {"for": "peak", "keys": ["m3", "m4"], "label": "Peak rows"},
+        ]
+    )
+    await harness.turn(conversation_id, "Chart the mean with its individual curves.", lambda _m: (tag, None))
+    await assert_saved_views(await agent_text(conversation_id), [tag])
+
+
+@pytest.mark.parametrize(
+    ("tag", "expected"),
+    [
+        (
+            member_chart([{"for": "mean", "keys": ["m1", "m2"], "label": "Rows"}], view="bar_chart"),
+            "<bar_chart> does not support members",
+        ),
+        (
+            member_chart([{"for": "mean", "keys": ["m1", "m2"], "label": "{{/label}}"}]),
+            "LineChart.members must be literal presentation metadata",
+        ),
+        (member_chart([]), "LineChart.members must contain 1 or 2 entries"),
+        (
+            member_chart(
+                [
+                    {"for": "mean", "keys": ["m1", "m2"], "label": "Rows"},
+                    {"for": "peak", "keys": ["m3", "m4"], "label": "Peak rows"},
+                    {"for": "peak", "keys": ["g", "x"], "label": "More rows"},
+                ]
+            ),
+            "LineChart.members must contain 1 or 2 entries",
+        ),
+        (
+            member_chart([{"for": "mean", "keys": ["m1", "m2"], "label": "Rows", "color": "red"}]),
+            "LineChart members require exactly for, keys and label",
+        ),
+        (
+            member_chart([{"for": "m3", "keys": ["m1", "m2"], "label": "Rows"}]),
+            "LineChart members for 'm3' must name a declared series key",
+        ),
+        (
+            member_chart(
+                [
+                    {"for": "mean", "keys": ["m1", "m2"], "label": "Rows"},
+                    {"for": "mean", "keys": ["m3", "m4"], "label": "More rows"},
+                ]
+            ),
+            "LineChart members name the series 'mean' more than once",
+        ),
+        (
+            member_chart([{"for": "mean", "keys": ["m1"], "label": "Rows"}]),
+            "LineChart members keys must be an array of 2 to 100 column names",
+        ),
+        (
+            member_chart(
+                [{"for": "mean", "keys": [f"m{index}" for index in range(101)], "label": "Rows"}],
+                rows=[{"x": "a", "mean": 1, "peak": 2, **{f"m{index}": 1 for index in range(101)}}],
+            ),
+            "LineChart members keys must be an array of 2 to 100 column names",
+        ),
+        (
+            member_chart([{"for": "mean", "keys": ["m1", "m1"], "label": "Rows"}]),
+            "LineChart members keys must be distinct",
+        ),
+        (
+            member_chart([{"for": "mean", "keys": ["m1", "peak"], "label": "Rows"}]),
+            "another members entry's column: peak",
+        ),
+        (
+            member_chart([{"for": "mean", "keys": ["m1", "x"], "label": "Rows"}]),
+            "another members entry's column: x",
+        ),
+        (
+            member_chart(
+                [{"for": "fc", "keys": ["m1", "lo"], "label": "Rows"}],
+                rows=FORECAST_MEMBER_ROWS,
+                series=FORECAST_MEMBER_SERIES,
+                extra=f' bands="{FORECAST_MEMBER_BANDS}"',
+            ),
+            "another members entry's column: lo",
+        ),
+        (
+            member_chart(
+                [
+                    {"for": "mean", "keys": ["m1", "m2"], "label": "Rows"},
+                    {"for": "peak", "keys": ["m2", "m3"], "label": "Peak rows"},
+                ]
+            ),
+            "another members entry's column: m2",
+        ),
+        (
+            member_chart([{"for": "mean", "keys": ["m1", "m2"], "label": " "}]),
+            "LineChart members label must be a nonempty string of at most 40 characters",
+        ),
+        (
+            member_chart([{"for": "mean", "keys": ["m1", "m2"], "label": "r" * 41}]),
+            "LineChart members label must be a nonempty string of at most 40 characters",
+        ),
+        (
+            member_chart(
+                [{"for": "mean", "keys": ["m1", "m2"], "label": "Rows"}],
+                series=MEMBER_SERIES[:1],
+                extra=' group_key="g"',
+            ),
+            "LineChart.members cannot be combined with group_key",
+        ),
+        (
+            member_chart([{"for": "mean", "keys": ["m1", "g"], "label": "Rows"}]),
+            "LineChart members column g must be a finite number",
+        ),
+        (
+            member_chart([{"for": "mean", "keys": ["m1", "m9"], "label": "Rows"}]),
+            "Unknown field 'm9'",
+        ),
+    ],
+    ids=[
+        "bar_chart",
+        "template",
+        "no_entries",
+        "three_entries",
+        "extra_key",
+        "undeclared_series",
+        "repeated_series",
+        "one_key",
+        "too_many_keys",
+        "repeated_key",
+        "series_key",
+        "label_key",
+        "band_column",
+        "shared_between_entries",
+        "blank_label",
+        "long_label",
+        "group_key",
+        "non_numeric_value",
+        "unknown_column",
+    ],
+)
+async def test_member_validation_failures_are_fed_back(harness, tag, expected):
+    conversation_id = await harness.new_conversation()
+    feedback: list[str] = []
+
+    def explain(messages):
+        feedback.extend(_feedbacks(messages))
+        return "The chart's individual lines were malformed, so I left the chart out.", None
+
+    await harness.turn(conversation_id, "Chart the mean with its individual curves.", lambda _m: (tag, None), explain)
+    assert expected in feedback[0]
+    assert await saved_views(await agent_text(conversation_id)) == []
 
 
 async def test_forecast_with_group_key_and_too_short_history(harness):

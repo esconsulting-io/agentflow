@@ -784,7 +784,7 @@ def _parse_inline_visual_xml(artifact_type: str, xml_content: str) -> dict[str, 
     self_closing = attribute_text.endswith("/")
     attributes = _tag_attributes(attribute_text[:-1] if self_closing else attribute_text)
     content: dict[str, Any] = {}
-    json_fields = {"rows", "series", "columns", "bands", "annotations", "data"}
+    json_fields = {"rows", "series", "columns", "bands", "members", "annotations", "data"}
     boolean_fields = {"stacked", "horizontal", "show_values", "sortable", "searchable", "showLegend"}
     for key, value in attributes.items():
         if key in {"id", "supersedes"}:

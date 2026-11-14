@@ -227,3 +227,64 @@ async def test_visual_snapshots_rebind_only_authorized_sources_and_preserve_pres
     assert result.content["title"] == "Reviewed"
     assert save.await_args.kwargs["expected_updated_at"] == current.updated_at.isoformat()
     assert save.await_args.kwargs["preserve_content_keys"] == ("dataset",)
+
+
+async def test_ref_bound_line_members_snapshot_their_columns_and_keep_the_row_limit(monkeypatch):
+    """Member columns are read from the bound dataset, and a chart drawing them is never density-rendered."""
+    from framework.artifacts import authored_content
+    from framework.artifacts.authored_content import AuthoredArtifactContent, AuthoredArtifactValidationError
+    from framework.artifacts.specs import normalize_artifact_content
+    from framework.services.dataset_service import ResolvedDataset
+    from framework.tools.datasets import Dataset, DatasetColumn
+
+    def source(cache_id: str, rows: list[dict]) -> ResolvedDataset:
+        return ResolvedDataset(
+            cache_id=cache_id,
+            tool_name="get_curves",
+            tool_call_id="call_curves",
+            created_at=datetime(2026, 11, 6, tzinfo=timezone.utc),
+            dataset=Dataset(rows=rows, columns=[DatasetColumn(name=key, type_family=None) for key in rows[0]]),
+            truncated=False,
+            partial_periods=None,
+            note=None,
+            forecast_levels=None,
+        )
+
+    short = source(
+        "cr_0123456789ab",
+        [
+            {"x": "p1", "mean": 2, "row_1": 1, "row_2": None},
+            *[{"x": f"p{index}", "mean": index, "row_1": index - 1, "row_2": index + 1} for index in range(2, 5)],
+        ],
+    )
+    long = source(
+        "cr_abcdef012345",
+        [{"x": f"p{index:04}", "mean": index, "row_1": index, "row_2": index} for index in range(2001)],
+    )
+    sources = {short.cache_id: short, long.cache_id: long}
+    monkeypatch.setattr(
+        authored_content,
+        "resolve_dataset",
+        AsyncMock(side_effect=lambda cid, cache_id: sources.get(cache_id) if cid == "conv_owned" else None),
+    )
+    author = AuthoredArtifactContent("conv_owned")
+    plain = {"label_key": "x", "series": [{"key": "mean", "label": "Mean"}]}
+    members = [{"for": "mean", "keys": ["row_1", "row_2"], "label": "Individual rows"}]
+
+    saved = normalize_artifact_content(
+        "line_chart", await author.prepare("line_chart", {**plain, "members": members, "ref": short.cache_id})
+    )
+    assert saved["members"] == members
+    assert saved["dataset"]["rows"] == short.dataset.rows
+
+    with pytest.raises(AuthoredArtifactValidationError, match="Unknown field 'row_3'"):
+        await author.prepare(
+            "line_chart",
+            {**plain, "members": [{**members[0], "keys": ["row_1", "row_3"]}], "ref": short.cache_id},
+        )
+    density = normalize_artifact_content(
+        "line_chart", await author.prepare("line_chart", {**plain, "ref": long.cache_id})
+    )
+    assert len(density["dataset"]["rows"]) == 2001
+    with pytest.raises(AuthoredArtifactValidationError, match="2000"):
+        await author.prepare("line_chart", {**plain, "members": members, "ref": long.cache_id})

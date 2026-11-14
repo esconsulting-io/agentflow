@@ -684,6 +684,7 @@
         "group_key",
         "id",
         "label_key",
+        "members",
         "rows",
         "series",
         "title",

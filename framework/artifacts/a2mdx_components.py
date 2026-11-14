@@ -715,6 +715,67 @@ def _validate_band_rows(name: str, bands: list[_Band], roles: dict[str, str], ro
                 )
 
 
+@dataclass(frozen=True, slots=True)
+class _Members:
+    series: str
+    keys: tuple[str, ...]
+
+
+def _line_members(
+    name: str, attributes: dict[str, str], keys: set[str], label_key: str, bands: list[_Band]
+) -> list[_Members]:
+    """Parse ``members``: individual lines behind a series on a line chart, hidden until the viewer shows them."""
+    if "members" not in attributes:
+        return []
+    if name != "LineChart":
+        raise ValueError(f"{name} does not support members; members are a line_chart option")
+    if "{{" in attributes["members"]:
+        raise ValueError("LineChart.members must be literal presentation metadata")
+    if "group_key" in attributes:
+        raise ValueError("LineChart.members cannot be combined with group_key")
+    raw = _array(attributes["members"], "LineChart.members")
+    if not 1 <= len(raw) <= 2:
+        raise ValueError("LineChart.members must contain 1 or 2 entries")
+    reserved = keys | {label_key} | {column for band in bands for column in (band.lower, band.upper)}
+    members: list[_Members] = []
+    for item in raw:
+        if not isinstance(item, dict) or set(item) != {"for", "keys", "label"}:
+            raise ValueError("LineChart members require exactly for, keys and label")
+        series = _string(item["for"], "LineChart members for")
+        if series not in keys:
+            raise ValueError(f"LineChart members for {series!r} must name a declared series key")
+        if any(entry.series == series for entry in members):
+            raise ValueError(f"LineChart members name the series {series!r} more than once")
+        columns = item["keys"]
+        if not isinstance(columns, list) or not 2 <= len(columns) <= 100:
+            raise ValueError("LineChart members keys must be an array of 2 to 100 column names")
+        names = [_string(column, "LineChart members key") for column in columns]
+        if len(set(names)) != len(names):
+            raise ValueError("LineChart members keys must be distinct")
+        taken = sorted(set(names) & reserved)
+        if taken:
+            raise ValueError(
+                f"LineChart members keys must be their own columns, not a series key, label_key, band column or "
+                f"another members entry's column: {', '.join(taken)}"
+            )
+        label = item["label"]
+        if not isinstance(label, str) or not label.strip() or len(label) > 40:
+            raise ValueError("LineChart members label must be a nonempty string of at most 40 characters")
+        reserved |= set(names)
+        members.append(_Members(series, tuple(names)))
+    return members
+
+
+def _validate_member_rows(name: str, members: list[_Members], rows: list[dict[str, JsonValue]]) -> None:
+    for row in rows:
+        for entry in members:
+            for key in entry.keys:
+                if key not in row:
+                    raise ValueError(f"{name} row is missing members column {key}")
+                if row[key] is not None:
+                    _number(row[key], f"{name} members column {key}")
+
+
 _ANNOTATION_SHAPES = {
     "event": ({"type", "at", "label"}, {"detail"}),
     "range": ({"type", "from", "to", "label"}, {"detail"}),
@@ -903,10 +964,12 @@ def _validate_chart_series(
     categorical = name in {"LineChart", "BarChart"}
     seen_labels: set[tuple[str | None, str]] = set()
     bands = _forecast_bands(name, attributes, roles, keys, label_key)
-    if bands and row_limit is None:
-        # Bands are drawn point by point; the density (downsampled) view never applies to them.
+    members = _line_members(name, attributes, keys, label_key, bands)
+    if (bands or members) and row_limit is None:
+        # Bands and members are drawn point by point; the density (downsampled) view never applies to them.
         row_limit = CHART_ROW_LIMIT
     records = _record_rows(resolve_component_value(attributes["rows"], data), name, row_limit=row_limit)
+    _validate_member_rows(name, members, records)
     if bands:
         if group_key is None:
             _validate_band_rows(name, bands, roles, records)

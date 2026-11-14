@@ -35,7 +35,7 @@ VIEW_COMPONENTS: dict[str, str] = {
     "metric": "Metric",
 }
 _BOOLEAN_SPEC_KEYS = frozenset({"stacked", "horizontal", "show_values", "sortable", "searchable"})
-_JSON_SPEC_KEYS = frozenset({"series", "columns", "bands", "annotations"})
+_JSON_SPEC_KEYS = frozenset({"series", "columns", "bands", "members", "annotations"})
 # Data-source and identity attributes never belong in the presentation spec.
 _RESERVED_SPEC_KEYS = frozenset({"ref", "rows", "data", "title", "id"})
 _CHARTS = frozenset(VIEW_COMPONENTS) - {"table", "metric"}
@@ -162,6 +162,11 @@ def _field_references(spec: dict[str, JsonValue]) -> list[str]:
         for band in bands:
             if isinstance(band, dict):
                 references.extend(band[key] for key in ("lower", "upper") if key in band)
+    members = spec.get("members")
+    if isinstance(members, list):
+        for entry in members:
+            if isinstance(entry, dict) and isinstance(entry.get("keys"), list):
+                references.extend(entry["keys"])
     return [reference for reference in references if isinstance(reference, str)]
 
 
@@ -202,7 +207,7 @@ def validate_view_spec(
 ) -> None:
     """Validate a view spec against its dataset with the A2MDX component contracts.
 
-    A ref-bound line chart without bands has no row ceiling beyond the result-cache size cap, because its
+    A ref-bound line chart without bands or members has no row ceiling beyond the result-cache size cap, because its
     renderer downsamples long series; every other chart, and any inline rows, keeps ``CHART_ROW_LIMIT``.
     """
     dataset = parse_dataset(
