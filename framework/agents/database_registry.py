@@ -29,7 +29,7 @@ from framework.agents.registry_errors import (
     AgentRegistryUnavailable,
     TenantRegistryUnavailable,
 )
-from framework.bootstrap.tenant_bootstrap import TenantBootstrapDeferred
+from framework.bootstrap.tenant_bootstrap import TenantBootstrapDeferred, TenantBootstrapError
 from framework.context.tool_context import ensure_request_cache
 from framework.database.connection import get_current_tenant, get_database
 from framework.extensions.catalog_exposure import exposed_tool_name_count
@@ -223,10 +223,26 @@ class DatabaseBackedRegistry:
 
         raise TenantBootstrapDeferred(tenant_key)
 
-    def _defer_tenant_bootstrap(self, tenant_key: str) -> None:
-        """Record one tenant's catalog contention and start its retry cooldown."""
-        self._bootstrap_deferred_tenants.add(tenant_key)
-        self._bootstrap_retry_after[tenant_key] = monotonic() + TenantBootstrapDeferred.retry_after_seconds
+    async def bootstrap_current_tenant(self, db: Any) -> None:
+        """Run ``bootstrap_tenant`` for the current tenant and record the outcome.
+
+        A deferred bootstrap marks the tenant deferred, starts its retry
+        cooldown, and re-raises ``TenantBootstrapDeferred``. A converged
+        bootstrap marks the tenant bootstrapped and clears its deferral and
+        cooldown. Any other failure propagates and records nothing.
+        """
+        from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+
+        tenant_key = self._tenant_key()
+        try:
+            await bootstrap_tenant(db)
+        except TenantBootstrapDeferred:
+            self._bootstrap_deferred_tenants.add(tenant_key)
+            self._bootstrap_retry_after[tenant_key] = monotonic() + TenantBootstrapDeferred.retry_after_seconds
+            raise
+        self._bootstrap_deferred_tenants.discard(tenant_key)
+        self._bootstrap_retry_after.pop(tenant_key, None)
+        self._bootstrapped_tenants.add(tenant_key)
 
     async def _require_database(
         self,
@@ -248,14 +264,6 @@ class DatabaseBackedRegistry:
                 agent_id=agent_id,
                 agent_name=agent_name,
             ) from exc
-        if not db:
-            raise error_cls(
-                message,
-                tenant_key=self._tenant_key(),
-                operation=operation,
-                agent_id=agent_id,
-                agent_name=agent_name,
-            )
         return db
 
     async def _ensure_tenant_initialized(self) -> None:
@@ -285,20 +293,8 @@ class DatabaseBackedRegistry:
             )
 
             if AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED and tenant_key not in self._bootstrapped_tenants:
-                from framework.bootstrap.tenant_bootstrap import (
-                    TenantBootstrapError,
-                    bootstrap_tenant,
-                )
-
                 try:
-                    bootstrap_result = await bootstrap_tenant(db)
-                    if bootstrap_result.deferred:
-                        self._defer_tenant_bootstrap(tenant_key)
-                        raise TenantBootstrapDeferred(tenant_key)
-                    else:
-                        self._bootstrap_deferred_tenants.discard(tenant_key)
-                        self._bootstrap_retry_after.pop(tenant_key, None)
-                        self._bootstrapped_tenants.add(tenant_key)
+                    await self.bootstrap_current_tenant(db)
                 except TenantBootstrapDeferred:
                     raise
                 except TenantBootstrapError as exc:

@@ -69,7 +69,7 @@ async def test_startup_registers_extension_prompts_after_prompt_discovery_alread
     )
     monkeypatch.syspath_prepend(str(tmp_path))
     monkeypatch.setattr(config_settings, "AGENTFLOW_EXTENSION_MODULES", [_MODULE_NAME])
-    monkeypatch.setenv("AGENTFLOW_ALLOW_NO_DATABASE", "true")
+    monkeypatch.setattr("framework.bootstrap.startup.AGENTFLOW_ALLOW_NO_DATABASE", True)
     monkeypatch.delenv("PREWARM_TENANTS", raising=False)
     monkeypatch.delenv("TENANT", raising=False)
 
@@ -140,16 +140,13 @@ def test_zero_extension_catalog_exposes_main_agent_authoring_without_a_dedicated
         from framework.artifacts.defaults import load_artifact_defaults
         from framework.prompts.block_registry import prompt_block_registry
 
-        async def no_op():
-            return None
-
         async def start():
-            import framework.bootstrap.composition as composition
+            import framework.bootstrap.startup as startup
 
-            composition.validate_composition = lambda registered: None
+            startup.validate_composition = lambda registered: None
             application = Application()
-            application._create_litellm_service = no_op
-            application._load_application_tools = no_op
+            application._create_litellm_service = lambda: None
+            application._load_code_definitions = lambda: None
             application._startup_tenant_names = lambda: ()
             await application.startup()
 

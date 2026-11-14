@@ -21,7 +21,7 @@ from collections import OrderedDict
 from datetime import datetime
 import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy.exc import SQLAlchemyError
@@ -492,7 +492,7 @@ class TestExplicitAgentCacheInvalidation:
         from framework.agents.registry_errors import AgentRegistryUnavailable
 
         async def fake_get_database():
-            return None
+            raise RuntimeError("database not configured")
 
         monkeypatch.setattr("framework.agents.database_registry.get_database", fake_get_database)
         monkeypatch.setattr("framework.agents.database_registry.get_current_tenant", lambda: "tenant_a")
@@ -571,33 +571,6 @@ class TestExplicitAgentCacheInvalidation:
 
 
 @pytest.mark.asyncio
-async def test_deferred_startup_bootstrap_records_tenant_unready(monkeypatch):
-    from framework.bootstrap.startup import Application
-    from framework.bootstrap.tenant_bootstrap import BootstrapResult
-
-    db = AsyncMock()
-    db.health_check = AsyncMock(return_value=True)
-
-    async def fake_get_database():
-        return db
-
-    application = Application()
-    application.registry = SimpleNamespace(_defer_tenant_bootstrap=Mock())
-    monkeypatch.setattr("framework.bootstrap.startup.get_database", fake_get_database)
-    monkeypatch.setattr(
-        "framework.bootstrap.tenant_bootstrap.bootstrap_tenant",
-        AsyncMock(return_value=BootstrapResult(deferred=True, warnings=["catalog busy"])),
-    )
-
-    await application._prewarm_tenant("tenant_a")
-
-    assert application.startup_tenant_readiness() == {
-        "tenant_a": {"ready": False, "reason": "tenant bootstrap deferred"}
-    }
-    application.registry._defer_tenant_bootstrap.assert_called_once_with("tenant_a")
-
-
-@pytest.mark.asyncio
 async def test_managed_catalog_startup_prewarms_without_reconciling(monkeypatch):
     from framework.bootstrap.startup import Application
     from framework.registry import tool_registry
@@ -621,7 +594,7 @@ async def test_managed_catalog_startup_prewarms_without_reconciling(monkeypatch)
     await app._prewarm_tenant("tenant_a")
 
     assert app.startup_tenant_readiness() == {
-        "tenant_a": {"ready": True, "agent_count": 1, "main_agent_id": "saved-root"}
+        "tenant_a": {"ready": True, "status": "ready", "agent_count": 1, "main_agent_id": "saved-root"}
     }
     app.registry.initialize.assert_awaited_once()
     bootstrap.assert_not_awaited()
@@ -629,8 +602,9 @@ async def test_managed_catalog_startup_prewarms_without_reconciling(monkeypatch)
 
 @pytest.mark.asyncio
 async def test_concurrent_tenant_prewarm_keeps_each_database_handle_isolated(monkeypatch):
+    from framework.agents.database_registry import DatabaseBackedRegistry
     from framework.bootstrap.startup import Application
-    from framework.bootstrap.tenant_bootstrap import BootstrapResult
+    from framework.bootstrap.tenant_bootstrap import TenantBootstrapDeferred
     from framework.database.connection import get_current_tenant
 
     entered = {"tenant_a": asyncio.Event(), "tenant_b": asyncio.Event()}
@@ -653,10 +627,10 @@ async def test_concurrent_tenant_prewarm_keeps_each_database_handle_isolated(mon
 
     async def fake_bootstrap(db):
         observed.append((get_current_tenant(), db.tenant))
-        return BootstrapResult(deferred=True, warnings=["catalog busy"])
+        raise TenantBootstrapDeferred(db.tenant)
 
     application = Application()
-    application.registry = SimpleNamespace(_defer_tenant_bootstrap=Mock())
+    application.registry = DatabaseBackedRegistry()
     monkeypatch.setattr("framework.bootstrap.startup.get_database", fake_get_database)
     monkeypatch.setattr("framework.bootstrap.tenant_bootstrap.bootstrap_tenant", fake_bootstrap)
 
@@ -675,7 +649,7 @@ async def test_deferred_startup_retry_recovers_readiness(monkeypatch):
 
     application = Application()
     application._startup_tenant_readiness["tenant_a"] = StartupTenantReadiness(
-        ready=False,
+        status="deferred",
         reason="tenant bootstrap deferred",
     )
 
@@ -689,6 +663,7 @@ async def test_deferred_startup_retry_recovers_readiness(monkeypatch):
 
     assert application.startup_tenant_readiness()["tenant_a"] == {
         "ready": True,
+        "status": "ready",
         "agent_count": 2,
         "main_agent_id": "main-agent",
     }
@@ -701,7 +676,7 @@ async def test_deferred_startup_retry_survives_different_transient_failure(monke
 
     application = Application()
     application._startup_tenant_readiness["tenant_a"] = StartupTenantReadiness(
-        ready=False,
+        status="deferred",
         reason="tenant bootstrap deferred",
     )
     attempts = 0
@@ -710,7 +685,7 @@ async def test_deferred_startup_retry_survives_different_transient_failure(monke
         nonlocal attempts
         attempts += 1
         if attempts == 1:
-            application._record_tenant_unready("tenant_a", "database health check failed")
+            application._record_tenant_failed("tenant_a", "database health check failed")
         else:
             application._record_tenant_ready("tenant_a", agent_count=2, main_agent_id="main-agent")
 
@@ -730,11 +705,11 @@ async def test_deferred_startup_retry_stops_at_bounded_limit(monkeypatch):
 
     application = Application()
     application._startup_tenant_readiness["tenant_a"] = StartupTenantReadiness(
-        ready=False,
+        status="deferred",
         reason="tenant bootstrap deferred",
     )
     retry = AsyncMock(
-        side_effect=lambda _tenant_name: application._record_tenant_unready("tenant_a", "database health check failed")
+        side_effect=lambda _tenant_name: application._record_tenant_failed("tenant_a", "database health check failed")
     )
     monkeypatch.setattr(startup_module, "_TENANT_PREWARM_RETRY_MAX_ATTEMPTS", 2)
     monkeypatch.setattr(startup_module.asyncio, "sleep", AsyncMock())
@@ -745,6 +720,7 @@ async def test_deferred_startup_retry_stops_at_bounded_limit(monkeypatch):
     assert retry.await_count == 2
     assert application.startup_tenant_readiness()["tenant_a"] == {
         "ready": False,
+        "status": "failed",
         "reason": "database health check failed",
     }
 

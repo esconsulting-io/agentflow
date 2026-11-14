@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from framework.bootstrap import tenant_bootstrap
-from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
+from framework.bootstrap.tenant_bootstrap import TenantBootstrapDeferred, bootstrap_tenant
 from framework.knowledge.system_kbs import SystemKBSpec
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 
@@ -152,12 +152,13 @@ async def test_bootstrap_tenant_syncs_system_kb_catalog_without_reindex(monkeypa
     result = await bootstrap_tenant(db)
 
     assert result.kbs_synced == 1
-    assert not any("catalog converger" in warning for warning in result.warnings)
     assert observed == {"db": db, "specs": [source_spec]}
 
 
 @pytest.mark.asyncio
-async def test_bootstrap_tenant_marks_skipped_catalog_convergence_deferred(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_bootstrap_tenant_raises_deferred_when_catalog_convergence_skipped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     db = object()
     _stub_bootstrap_steps(monkeypatch)
     monkeypatch.setattr(tenant_bootstrap, "load_tenant_system_kb_specs", AsyncMock(return_value=[]))
@@ -176,11 +177,10 @@ async def test_bootstrap_tenant_marks_skipped_catalog_convergence_deferred(monke
         ),
     )
 
-    result = await bootstrap_tenant(db)
+    with pytest.raises(TenantBootstrapDeferred) as raised:
+        await bootstrap_tenant(db)
 
-    assert result.kbs_synced == 0
-    assert result.deferred is True
-    assert result.warnings[-1] == "KB sync deferred because another catalog converger held the tenant lock"
+    assert raised.value.tenant == "contoso"
 
 
 @pytest.mark.asyncio
@@ -201,7 +201,6 @@ async def test_bootstrap_tenant_survives_a_failing_reserved_name_report(monkeypa
     result = await bootstrap_tenant(object())
 
     assert result.reserved_name_collisions == 0
-    assert result.warnings == ["Reserved attribution name check failed: agents probe unavailable"]
 
 
 @pytest.mark.asyncio

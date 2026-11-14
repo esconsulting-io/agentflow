@@ -155,9 +155,6 @@ async def lifespan(app: FastAPI):
 
     register_app_slack_turn_handler_factory()
 
-    if not application.main_agent:
-        logger.info("Application initialized (no pre-warmed tenant - lazy loading enabled)")
-
     # WORKER_MODE controls which background tasks run in this process:
     #   "web"    — HTTP only, no background workers
     #   "both"   — HTTP serving + background workers

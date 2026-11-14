@@ -107,8 +107,8 @@ knowledge_bases/           # Top-level KB data files
 - **Migration task** — runs `scripts/migrate_tenants.py` from the same image before the services roll. Use a
   strict-maintenance rollout (stop services first) unless every migration is proven safe against the running
   revision.
-- **Startup DB policy** — production requires `DATABASE_URL` or the complete `AURORA_*` set; non-production or
-  `AGENTFLOW_ALLOW_NO_DATABASE=true` can boot in health/docs-only mode with readiness reporting unhealthy.
+- **Startup DB policy** — startup requires `DATABASE_URL` or the complete `AURORA_*` set; only
+  `AGENTFLOW_ALLOW_NO_DATABASE=true` boots health/docs-only mode with readiness reporting unhealthy.
 - **Tenant pre-warm** — `PREWARM_TENANTS` (comma/whitespace separated) or `TENANT` controls optional startup tenant
   pre-warming without leaking tenant `ContextVar` state into background tasks.
 - **PostgreSQL** with the pgvector extension (`DATABASE_URL`, or `AURORA_*` for an Aurora cluster)

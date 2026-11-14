@@ -114,7 +114,6 @@ def test_llmobs_unexpected_errors_surface(monkeypatch):
 def _configure_lifespan_test(monkeypatch, *, worker_mode: str) -> tuple[FastAPI, AsyncMock, list[AsyncMock]]:
     class Application:
         registry = object()
-        main_agent = object()
 
         async def shutdown(self) -> None:
             return None

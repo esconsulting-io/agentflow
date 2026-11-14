@@ -212,7 +212,6 @@ async def test_application_lifespan_mounts_routes_registered_during_application_
 
     class _Application:
         registry = object()
-        main_agent = object()
 
         async def shutdown(self) -> None:
             return None

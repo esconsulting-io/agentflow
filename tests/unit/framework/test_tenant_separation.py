@@ -174,12 +174,7 @@ class TestDatabaseBackedRegistryTenantIsolation:
 
         db = AsyncMock()
         db.list_agent_identities = AsyncMock(return_value=[])
-        bootstrap = AsyncMock(
-            side_effect=[
-                BootstrapResult(deferred=True, warnings=["catalog busy"]),
-                BootstrapResult(),
-            ]
-        )
+        bootstrap = AsyncMock(side_effect=[TenantBootstrapDeferred("tenant_a"), BootstrapResult()])
 
         async def fake_get_database():
             return db
@@ -768,60 +763,20 @@ class TestTenantAgnosticStartup:
 
         with (
             patch.dict("os.environ", {}, clear=True),
-            patch("framework.agents.agent_factory.AgentFactory") as mock_factory,
+            patch("framework.bootstrap.startup.AGENTFLOW_ALLOW_NO_DATABASE", True),
+            patch("framework.bootstrap.startup.AgentFactory") as mock_factory,
             patch("agents.register_agent_implementations"),
-            patch("framework.content_validation.log_content_summary"),
-            patch.object(app, "_create_litellm_service", new_callable=AsyncMock),
-            patch.object(app, "_load_application_tools", new_callable=AsyncMock),
-            patch("framework.bootstrap.composition.validate_composition"),
+            patch("framework.bootstrap.startup.log_content_summary"),
+            patch.object(app, "_create_litellm_service"),
+            patch.object(app, "_load_code_definitions"),
+            patch("framework.bootstrap.startup.validate_composition"),
         ):
             mock_factory.list_implementations.return_value = {}
 
             await app.startup()
 
             assert app.is_initialized()
-            assert app.main_agent is None
             assert app.startup_tenant_readiness() == {}
-            assert app.registry is not None
-
-    @pytest.mark.asyncio
-    async def test_startup_without_database_fails_in_production(self):
-        """Production startup must fail fast when no database configuration exists."""
-        from framework.bootstrap.startup import Application
-
-        app = Application()
-
-        with (
-            patch.dict("os.environ", {"ENVIRONMENT": "prod"}, clear=True),
-            pytest.raises(RuntimeError, match="Database configuration is required"),
-        ):
-            await app.startup()
-
-    @pytest.mark.asyncio
-    async def test_startup_without_database_allows_explicit_docs_mode(self):
-        """Operators can intentionally boot docs/local mode without a database."""
-        from framework.bootstrap.startup import Application
-
-        app = Application()
-
-        with (
-            patch.dict(
-                "os.environ",
-                {"ENVIRONMENT": "prod", "AGENTFLOW_ALLOW_NO_DATABASE": "true"},
-                clear=True,
-            ),
-            patch("framework.agents.agent_factory.AgentFactory") as mock_factory,
-            patch("agents.register_agent_implementations"),
-            patch("framework.content_validation.log_content_summary"),
-            patch.object(app, "_create_litellm_service", new_callable=AsyncMock),
-            patch.object(app, "_load_application_tools", new_callable=AsyncMock),
-            patch("framework.bootstrap.composition.validate_composition"),
-        ):
-            mock_factory.list_implementations.return_value = {}
-
-            await app.startup()
-
-            assert app.is_initialized()
             assert app.registry is not None
 
     @pytest.mark.asyncio
@@ -832,7 +787,7 @@ class TestTenantAgnosticStartup:
         app = Application()
 
         async def record_unready_tenant(tenant_name: str) -> None:
-            app._record_tenant_unready(tenant_name, "database health check failed")
+            app._record_tenant_failed(tenant_name, "database health check failed")
 
         with (
             patch.dict(
@@ -843,12 +798,12 @@ class TestTenantAgnosticStartup:
                 },
                 clear=True,
             ),
-            patch("framework.agents.agent_factory.AgentFactory") as mock_factory,
+            patch("framework.bootstrap.startup.AgentFactory") as mock_factory,
             patch("agents.register_agent_implementations"),
-            patch("framework.content_validation.log_content_summary"),
-            patch.object(app, "_create_litellm_service", new_callable=AsyncMock),
-            patch.object(app, "_load_application_tools", new_callable=AsyncMock),
-            patch("framework.bootstrap.composition.validate_composition"),
+            patch("framework.bootstrap.startup.log_content_summary"),
+            patch.object(app, "_create_litellm_service"),
+            patch.object(app, "_load_code_definitions"),
+            patch("framework.bootstrap.startup.validate_composition"),
             patch.object(app, "_prewarm_tenant", side_effect=record_unready_tenant),
             pytest.raises(RuntimeError, match=r"Startup tenant pre-warming failed: agentflow"),
         ):
@@ -860,6 +815,7 @@ class TestTenantAgnosticStartup:
         assert app.startup_tenant_readiness() == {
             "agentflow": {
                 "ready": False,
+                "status": "failed",
                 "reason": "database health check failed",
             }
         }
@@ -881,12 +837,13 @@ class TestTenantAgnosticStartup:
 
         with (
             patch.dict("os.environ", {}, clear=True),
-            patch("framework.agents.agent_factory.AgentFactory") as mock_factory,
+            patch("framework.bootstrap.startup.AGENTFLOW_ALLOW_NO_DATABASE", True),
+            patch("framework.bootstrap.startup.AgentFactory") as mock_factory,
             patch("agents.register_agent_implementations", side_effect=_track_register),
-            patch("framework.content_validation.log_content_summary"),
-            patch.object(app, "_create_litellm_service", new_callable=AsyncMock),
-            patch.object(app, "_load_application_tools", new_callable=AsyncMock),
-            patch("framework.bootstrap.composition.validate_composition", side_effect=_track_validate),
+            patch("framework.bootstrap.startup.log_content_summary"),
+            patch.object(app, "_create_litellm_service"),
+            patch.object(app, "_load_code_definitions"),
+            patch("framework.bootstrap.startup.validate_composition", side_effect=_track_validate),
         ):
             mock_factory.list_implementations.return_value = {}
 

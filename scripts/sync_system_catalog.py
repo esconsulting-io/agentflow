@@ -73,8 +73,6 @@ async def _sync_system_catalog(database_url: str):
 
     async with tenant_context(tenant_name):
         db = await get_database()
-        if not db:
-            raise RuntimeError("Failed to connect to database")
 
         from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 
@@ -96,11 +94,14 @@ async def main() -> int:
     from asyncpg.exceptions import DataError as AsyncPGDataError
     from sqlalchemy.exc import SQLAlchemyError
 
-    from framework.bootstrap.tenant_bootstrap import TenantBootstrapError
+    from framework.bootstrap.tenant_bootstrap import TenantBootstrapDeferred, TenantBootstrapError
 
     try:
         result = await _sync_system_catalog(database_url)
     except TenantBootstrapError:
+        return 1
+    except TenantBootstrapDeferred:
+        logger.error("System catalog sync deferred: another owner is converging this tenant; retry after it finishes")
         return 1
     except (RuntimeError, ValueError, OSError, SQLAlchemyError, AsyncPGDataError) as exc:
         logger.error(f"System catalog sync failed: {exc}")
@@ -116,10 +117,6 @@ async def main() -> int:
         for failure in cleanup:
             if isinstance(failure, BaseException):
                 logger.warning(f"System catalog sync cleanup failed: {type(failure).__name__}")
-
-    if result.deferred:
-        logger.error("System catalog sync deferred: another owner is converging this tenant; retry after it finishes")
-        return 1
 
     logger.info(
         f"System catalog sync complete: {result.agents_upserted} agents upserted, "

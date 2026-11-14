@@ -7,7 +7,7 @@ import pytest
 from sqlalchemy.exc import SQLAlchemyError
 
 from config import settings as config_settings
-from framework.bootstrap.tenant_bootstrap import BootstrapResult, TenantBootstrapError
+from framework.bootstrap.tenant_bootstrap import BootstrapResult, TenantBootstrapDeferred, TenantBootstrapError
 from framework.database.connection import get_current_tenant, set_current_tenant
 from framework.extensions import extension_registry
 from framework.extensions.contributions import extension_contribution_registry
@@ -98,6 +98,7 @@ async def test_sync_system_catalog_binds_tenant_context(monkeypatch: pytest.Monk
     "error",
     [
         pytest.param(TenantBootstrapError("contoso", "system agents", RuntimeError("upsert failed")), id="bootstrap"),
+        pytest.param(TenantBootstrapDeferred("contoso"), id="deferred"),
         pytest.param(SQLAlchemyError("db failed"), id="database"),
     ],
 )
@@ -113,18 +114,5 @@ async def test_sync_system_catalog_main_handles_sync_errors(
         raise error
 
     monkeypatch.setattr(sync_system_catalog, "_sync_system_catalog", sync_system_catalog_failure)
-
-    assert await sync_system_catalog.main() == 1
-
-
-@pytest.mark.asyncio
-async def test_sync_system_catalog_main_fails_on_deferred_convergence(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("DATABASE_URL", "postgresql://user:pass@localhost/contoso")
-    monkeypatch.setattr(sync_system_catalog, "register_runtime_catalog_modules", lambda: None)
-
-    async def deferred(_database_url: str):
-        return BootstrapResult(deferred=True)
-
-    monkeypatch.setattr(sync_system_catalog, "_sync_system_catalog", deferred)
 
     assert await sync_system_catalog.main() == 1

@@ -181,7 +181,7 @@ def test_chat_registry_failures_release_admission_and_preserve_error_contract(mo
     if failure == "unavailable":
         database.side_effect = ConnectionError("database offline")
     monkeypatch.setattr(database_registry, "get_database", database)
-    bootstrap = AsyncMock(return_value=tenant_bootstrap.BootstrapResult(deferred=True))
+    bootstrap = AsyncMock(side_effect=tenant_bootstrap.TenantBootstrapDeferred("tenant-a"))
     if failure == "unexpected":
         bootstrap.side_effect = TypeError("unexpected bootstrap defect")
     monkeypatch.setattr(tenant_bootstrap, "bootstrap_tenant", bootstrap)

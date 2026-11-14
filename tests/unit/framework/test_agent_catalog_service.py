@@ -89,7 +89,7 @@ def _wire_unconverged_tenant(monkeypatch, *, deferred: bool = False) -> tuple[_C
         assert target.sessions == 0
         bootstraps.append(1)
         if deferred:
-            return BootstrapResult(deferred=True)
+            raise TenantBootstrapDeferred("tenant")
         target.rows.append(AgentConfig(id=MAIN_ID, name="MainAgent", is_system_agent=True))
         return BootstrapResult(agents_upserted=1)
 
@@ -146,7 +146,9 @@ async def test_listing_and_config_count_the_same_visible_assignments(monkeypatch
 async def test_listing_honors_deferred_bootstrap_backoff(monkeypatch):
     db, bootstraps = _wire_unconverged_tenant(monkeypatch, deferred=True)
     registry = DatabaseBackedRegistry()
-    registry._defer_tenant_bootstrap(registry._tenant_key())
+    with pytest.raises(TenantBootstrapDeferred):
+        await registry.bootstrap_current_tenant(db)
+    bootstraps.clear()
 
     with pytest.raises(TenantBootstrapDeferred):
         await catalog.list_agent_catalog(registry)
@@ -156,9 +158,10 @@ async def test_listing_honors_deferred_bootstrap_backoff(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_sub_agent_listing_bootstraps_before_reading_the_parent(monkeypatch):
-    _db, _bootstraps = _wire_unconverged_tenant(monkeypatch, deferred=True)
+    db, _bootstraps = _wire_unconverged_tenant(monkeypatch, deferred=True)
     registry = DatabaseBackedRegistry()
-    registry._defer_tenant_bootstrap(registry._tenant_key())
+    with pytest.raises(TenantBootstrapDeferred):
+        await registry.bootstrap_current_tenant(db)
 
     monkeypatch.setattr(agents, "get_agent_registry", lambda: registry)
     with pytest.raises(TenantBootstrapDeferred):

@@ -1,102 +1,86 @@
 """
-New application startup sequence - database-first architecture.
+Application startup.
 
-This module replaces the old startup.py with a simpler, database-driven approach.
-
-Startup is split into two phases:
-1. Tenant-agnostic: Register agent implementations, create LLM service, load code tools.
-   These are global resources identical across all tenants.
-2. Tenant-specific (optional pre-warming): If TENANT env var is set, connect to that
-   tenant's DB and pre-warm caches. If not set, everything loads lazily per-tenant
-   on first request.
+Startup runs in two phases:
+1. Tenant-agnostic: load extensions, register agent implementations, create the
+   LLM service, and import code-defined tools, toolkits, mentions and entity
+   resolvers. These are global resources identical across all tenants.
+2. Tenant-specific (optional pre-warming): for each tenant named by
+   PREWARM_TENANTS (or TENANT), connect to its database and pre-warm caches.
+   With neither set, everything loads lazily per tenant on first request.
 """
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 import os
 import re
+from typing import Literal
 
 from sqlalchemy.exc import SQLAlchemyError
 
 from config.settings import (
+    AGENTFLOW_ALLOW_NO_DATABASE,
     AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED,
-    LLM_STREAM_FIRST_CHUNK_TIMEOUT,
+    LITELLM_TIMEOUT,
     MAIN_AGENT_NAME,
-    NON_PRODUCTION_ENVIRONMENTS,
 )
-from framework.database.connection import get_database, tenant_context
+from framework.agents.agent_factory import AgentFactory
+from framework.agents.database_registry import DatabaseBackedRegistry
+from framework.agents.registry_errors import AgentRegistryUnavailable
+from framework.bootstrap.composition import validate_composition
+from framework.bootstrap.tenant_bootstrap import TenantBootstrapDeferred, TenantBootstrapError
+from framework.content_validation import log_content_summary
+from framework.context.discovery import import_context_modules
+from framework.database.connection import close_database, get_database, tenant_context
+from framework.extensions import load_configured_extensions
+from framework.extensions.contributions import extension_contribution_registry
+from framework.knowledge.vectordb.pgvector_db import close_shared_pools
+from framework.llm.batch_service import BatchLLMService
+from framework.llm.litellm_service import LiteLLMService
 from framework.logging.enhanced_logger import get_logger
+from framework.mentions.defaults import load_mention_definitions
+from framework.prompts.blocks import discover_extension_prompts
+from framework.registry import tool_registry
 from framework.services import ServiceRegistry
+from framework.toolkits.discovery import import_toolkit_modules
+from framework.tools.discovery import import_tool_modules
 
 logger = get_logger()
 
 
-_TRUE_VALUES = {"1", "true", "yes", "on"}
-_FALSE_VALUES = {"0", "false", "no", "off"}
-_TENANT_BOOTSTRAP_DEFERRED_REASON = "tenant bootstrap deferred"
 _TENANT_PREWARM_RETRY_MAX_ATTEMPTS = 120
 
 
 @dataclass(frozen=True)
 class StartupTenantReadiness:
-    ready: bool
+    status: Literal["ready", "deferred", "failed"]
     reason: str | None = None
     agent_count: int | None = None
     main_agent_id: str | None = None
 
+    @property
+    def ready(self) -> bool:
+        return self.status == "ready"
+
     def as_dict(self) -> dict[str, bool | int | str]:
-        payload: dict[str, bool | int | str] = {"ready": self.ready}
-        if self.reason is not None:
-            payload["reason"] = self.reason
-        if self.agent_count is not None:
-            payload["agent_count"] = self.agent_count
-        if self.main_agent_id is not None:
-            payload["main_agent_id"] = self.main_agent_id
-        return payload
-
-
-def _env_flag(name: str) -> bool | None:
-    raw = os.getenv(name)
-    if raw is None:
-        return None
-    normalized = raw.strip().lower()
-    if normalized in _TRUE_VALUES:
-        return True
-    if normalized in _FALSE_VALUES:
-        return False
-    raise RuntimeError(f"{name} must be one of: {', '.join(sorted(_TRUE_VALUES | _FALSE_VALUES))}")
+        """Readiness payload: ``ready`` plus every field that is set."""
+        fields = {name: value for name, value in asdict(self).items() if value is not None}
+        return {"ready": self.ready, **fields}
 
 
 def database_configured() -> bool:
+    """True when DATABASE_URL, or every Aurora connection piece, is set to a non-empty value."""
     if os.getenv("DATABASE_URL"):
         return True
-    # Use truthiness for all three Aurora pieces so an explicit empty
-    # value (``AURORA_PASSWORD=""``) doesn't count as configured — the
-    # connection would fail anyway, and the empty-string-is-okay carve-out
-    # for AURORA_PASSWORD was just a typo in the original ``is not None``
-    # check (easy to misread / mis-extend).
     return bool(os.getenv("AURORA_ENDPOINT") and os.getenv("AURORA_USERNAME") and os.getenv("AURORA_PASSWORD"))
 
 
-def _allow_start_without_database() -> bool:
-    explicit = _env_flag("AGENTFLOW_ALLOW_NO_DATABASE")
-    if explicit is not None:
-        return explicit
-    return os.getenv("ENVIRONMENT", "dev").strip().lower() in NON_PRODUCTION_ENVIRONMENTS
-
-
 class Application:
-    """
-    Main application class with proper initialization order.
-
-    This replaces the old scattered initialization functions with a
-    single cohesive application class that manages the lifecycle.
-    """
+    """Process-wide AgentFlow application: startup order, tenant pre-warm readiness, and shutdown."""
 
     def __init__(self):
         """Initialize application state."""
         self.registry = None
-        self.main_agent = None
         self.llm_service = None
         self._initialized = False
         self._startup_tenant_readiness: dict[str, StartupTenantReadiness] = {}
@@ -107,15 +91,17 @@ class Application:
         Initialize application in correct order.
 
         Phase 1 - Tenant-agnostic (always runs):
-        1. Register agent implementations (Python code, global)
-        2. LLM service creation (global, same API keys)
-        3. Load code-based tools (Python imports, global)
-        4. Create DatabaseBackedRegistry instance (empty, no DB yet)
+        1. Load configured extensions and refresh their prompt roots
+        2. Register agent implementations (Python code, global)
+        3. Create the LLM service (global, same API keys)
+        4. Import code-defined tools, toolkits, mentions and entity resolvers
+        5. Validate the composed registries
+        6. Create the DatabaseBackedRegistry instance (empty, no DB yet)
 
         Phase 2 - Tenant-specific (optional pre-warming):
-        5. If TENANT env var is set:
-           - Connect to DB, health check, pre-warm caches
-        6. If TENANT not set:
+        7. For each tenant in PREWARM_TENANTS, or else TENANT:
+           - Connect to its DB, health check, bootstrap, pre-warm caches
+        8. With neither set:
            - Skip pre-warming, everything loads lazily
 
         Raises:
@@ -129,8 +115,6 @@ class Application:
 
         # ===== Phase 1: Tenant-agnostic initialization =====
 
-        from framework.extensions import load_configured_extensions
-
         extension_discovery = load_configured_extensions()
         loaded_extensions = [
             f"{loaded.descriptor.id}@{loaded.descriptor.version}" for loaded in extension_discovery.loaded_extensions
@@ -143,47 +127,36 @@ class Application:
         # ASGI endpoint imports can initialize prompt discovery before the
         # lifespan starts. Refresh descriptor-owned roots now that every
         # configured extension is registered; discovery is idempotent.
-        from framework.prompts.blocks import discover_extension_prompts
-
         discover_extension_prompts()
 
         # Extension descriptors must be registered before importing agent
         # implementations. Agent imports initialize prompt and artifact
         # discovery, which resolves descriptor-owned content roots.
         from agents import register_agent_implementations
-        from framework.agents.agent_factory import AgentFactory
-        from framework.agents.database_registry import DatabaseBackedRegistry
 
         register_agent_implementations()
 
         registered = AgentFactory.list_implementations()
         logger.info(f"Registered {len(registered)} agent types: {list(registered.keys())}")
 
-        await self._create_litellm_service()
-        await self._load_application_tools()
+        self._create_litellm_service()
+        self._load_code_definitions()
 
         # Built-in clients register through import-time decorators while tool
         # modules load. Apply explicit extension ownership only after those
         # imports complete so module order cannot silently reclaim a client.
-        from framework.extensions.contributions import extension_contribution_registry
-
         extension_contribution_registry.apply_client_overrides()
 
-        from framework.bootstrap.composition import validate_composition
-
         validate_composition(registered)
-
-        from framework.content_validation import log_content_summary
-
         log_content_summary()
 
-        # Step 4: Create registry instance (empty — per-tenant data loads lazily)
+        # Per-tenant data loads lazily into the registry.
         self.registry = DatabaseBackedRegistry(llm_service=self.llm_service)
 
         # ===== Phase 2: Tenant-specific pre-warming (optional) =====
         # Pre-warming happens when PREWARM_TENANTS or TENANT is explicitly set.
-        # Auth still chooses tenant context per request, but production can now
-        # remove the first-request bootstrap penalty for known tenants.
+        # Auth still chooses tenant context per request; pre-warming removes the
+        # first-request bootstrap penalty for known tenants.
 
         tenant_names = self._startup_tenant_names()
 
@@ -197,19 +170,14 @@ class Application:
             )
 
         deferred_tenants = [
-            tenant
-            for tenant, readiness in self._startup_tenant_readiness.items()
-            if not readiness.ready and readiness.reason == _TENANT_BOOTSTRAP_DEFERRED_REASON
+            tenant for tenant, readiness in self._startup_tenant_readiness.items() if readiness.status == "deferred"
         ]
-        unready_tenants = [
-            tenant
-            for tenant, readiness in self._startup_tenant_readiness.items()
-            if not readiness.ready and readiness.reason != _TENANT_BOOTSTRAP_DEFERRED_REASON
+        failed_tenants = [
+            tenant for tenant, readiness in self._startup_tenant_readiness.items() if readiness.status == "failed"
         ]
-        if unready_tenants:
+        if failed_tenants:
             details = ", ".join(
-                f"{tenant} ({self._startup_tenant_readiness[tenant].reason or 'unknown reason'})"
-                for tenant in sorted(unready_tenants)
+                f"{tenant} ({self._startup_tenant_readiness[tenant].reason})" for tenant in sorted(failed_tenants)
             )
             raise RuntimeError(f"Startup tenant pre-warming failed: {details}")
 
@@ -221,7 +189,6 @@ class Application:
 
         self._initialized = True
         logger.info("AgentFlow startup completed successfully")
-        self._log_startup_summary()
 
     @staticmethod
     def _startup_tenant_names() -> list[str]:
@@ -244,10 +211,10 @@ class Application:
     def _enforce_database_startup_policy() -> None:
         if database_configured():
             return
-        if _allow_start_without_database():
+        if AGENTFLOW_ALLOW_NO_DATABASE:
             logger.warning(
-                "Starting without database configuration because AGENTFLOW_ALLOW_NO_DATABASE is enabled "
-                "or ENVIRONMENT is non-production. Readiness will remain unhealthy until a database is configured."
+                "Starting without database configuration because AGENTFLOW_ALLOW_NO_DATABASE is enabled. "
+                "Readiness will remain unhealthy until a database is configured."
             )
             return
         raise RuntimeError(
@@ -255,12 +222,17 @@ class Application:
             "AURORA_USERNAME, and AURORA_PASSWORD. For local/docs-only startup, set AGENTFLOW_ALLOW_NO_DATABASE=true."
         )
 
-    def _record_tenant_unready(self, tenant_name: str, reason: str) -> None:
-        self._startup_tenant_readiness[tenant_name] = StartupTenantReadiness(ready=False, reason=reason)
+    def _record_tenant_failed(self, tenant_name: str, reason: str) -> None:
+        self._startup_tenant_readiness[tenant_name] = StartupTenantReadiness(status="failed", reason=reason)
+
+    def _record_tenant_deferred(self, tenant_name: str) -> None:
+        self._startup_tenant_readiness[tenant_name] = StartupTenantReadiness(
+            status="deferred", reason="tenant bootstrap deferred"
+        )
 
     def _record_tenant_ready(self, tenant_name: str, *, agent_count: int, main_agent_id: str) -> None:
         self._startup_tenant_readiness[tenant_name] = StartupTenantReadiness(
-            ready=True,
+            status="ready",
             agent_count=agent_count,
             main_agent_id=main_agent_id,
         )
@@ -271,14 +243,12 @@ class Application:
 
     async def _retry_deferred_tenant_prewarm(self, tenant_name: str) -> None:
         """Retry transient catalog contention until the tenant converges or fails permanently."""
-        from framework.bootstrap.tenant_bootstrap import TenantBootstrapDeferred
-
         try:
             for attempt in range(1, _TENANT_PREWARM_RETRY_MAX_ATTEMPTS + 1):
                 await asyncio.sleep(TenantBootstrapDeferred.retry_after_seconds)
                 await self._prewarm_tenant(tenant_name)
-                readiness = self._startup_tenant_readiness.get(tenant_name)
-                if readiness is not None and readiness.ready:
+                readiness = self._startup_tenant_readiness[tenant_name]
+                if readiness.ready:
                     return
                 logger.warning(
                     f"Startup tenant '{tenant_name}' remains unready after retry {attempt}",
@@ -287,7 +257,7 @@ class Application:
                         "tenant": tenant_name,
                         "attempt": attempt,
                         "max_attempts": _TENANT_PREWARM_RETRY_MAX_ATTEMPTS,
-                        "reason": readiness.reason if readiness is not None else "missing readiness state",
+                        "reason": readiness.reason,
                     },
                 )
             logger.error(
@@ -295,8 +265,6 @@ class Application:
                 event="startup.tenant_prewarm_exhausted",
                 data={"tenant": tenant_name, "max_attempts": _TENANT_PREWARM_RETRY_MAX_ATTEMPTS},
             )
-        except asyncio.CancelledError:
-            raise
         finally:
             current = asyncio.current_task()
             if self._deferred_prewarm_tasks.get(tenant_name) is current:
@@ -311,82 +279,57 @@ class Application:
         ``asyncio.create_task(...)``; a leaked tenant here pollutes every
         background loop that asserts a clean baseline between iterations.
         """
-        from framework.agents.registry_errors import AgentRegistryUnavailable
-
         logger.info(f"Pre-warming for startup tenant: {tenant_name}")
 
         try:
             async with tenant_context(tenant_name):
                 tenant_db = await get_database()
-                if not tenant_db:
-                    self._record_tenant_unready(tenant_name, "database unavailable")
-                    logger.error("Failed to connect to database during pre-warming", exc_info=False)
-                    return
 
                 if not await tenant_db.health_check():
-                    self._record_tenant_unready(tenant_name, "database health check failed")
+                    self._record_tenant_failed(tenant_name, "database health check failed")
                     logger.error("Database health check failed during pre-warming", exc_info=False)
                     return
 
                 if AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED:
-                    from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
-
-                    bootstrap_result = await bootstrap_tenant(tenant_db)
-                    if bootstrap_result.deferred:
-                        self.registry._defer_tenant_bootstrap(tenant_name)
-                        self._record_tenant_unready(tenant_name, _TENANT_BOOTSTRAP_DEFERRED_REASON)
-                        logger.warning(f"Tenant bootstrap deferred for '{tenant_name}'; the next request will retry")
-                        return
-                    self.registry._bootstrap_deferred_tenants.discard(tenant_name)
-                    self.registry._bootstrapped_tenants.add(tenant_name)
+                    await self.registry.bootstrap_current_tenant(tenant_db)
 
                 await self.registry.initialize()
                 agent_count = await self.registry.get_agent_count()
                 logger.info(f"Registry initialized with {agent_count} agents")
 
-                # Pre-warm tenant tool state
-                try:
-                    from framework.registry import tool_registry
+                tenant_state = await tool_registry.get_tenant_state()
+                assignment_count = tenant_state.active_tool_assignment_count()
+                user_tool_count = len(tenant_state.list_user_tools())
+                logger.info(f"Loaded {assignment_count} active tool-agent assignments and {user_tool_count} user tools")
 
-                    tenant_state = await tool_registry.get_tenant_state()
-                    assignment_count = tenant_state.active_tool_assignment_count()
-                    user_tool_count = len(tenant_state.list_user_tools())
-                    logger.info(
-                        f"Loaded {assignment_count} active tool-agent assignments and {user_tool_count} user tools"
-                    )
-                except (ImportError, RuntimeError, ValueError) as e:
-                    raise RuntimeError(f"Error pre-warming tenant tool state: {e}") from e
+                main_agent = await self.registry.get_agent_by_name(MAIN_AGENT_NAME)
 
-                self.main_agent = await self.registry.get_agent_by_name(MAIN_AGENT_NAME)
-
-                if self.main_agent:
-                    logger.info(f"Main agent loaded: {self.main_agent.name} (ID: {self.main_agent._db_agent_id})")
-                    tool_count = len(self.main_agent.get_tools())
+                if main_agent:
+                    logger.info(f"Main agent loaded: {main_agent.name} (ID: {main_agent._db_agent_id})")
+                    tool_count = len(main_agent.get_tools())
                     logger.debug(f"Main agent loaded with {tool_count} tools")
                     self._record_tenant_ready(
                         tenant_name,
                         agent_count=agent_count,
-                        main_agent_id=self.main_agent._db_agent_id,
+                        main_agent_id=main_agent._db_agent_id,
                     )
                 else:
-                    self._record_tenant_unready(tenant_name, "MainAgent not found during pre-warming")
-                    logger.warning("Main agent 'MainAgent' not found during pre-warming")
+                    self._record_tenant_failed(tenant_name, "MainAgent not found during pre-warming")
+                    logger.error(f"Main agent '{MAIN_AGENT_NAME}' not found during pre-warming")
 
+        # The KB catalog sync logged the lock contention and bootstrap_tenant
+        # logged the failing step; these two branches only record readiness.
+        except TenantBootstrapDeferred:
+            self._record_tenant_deferred(tenant_name)
+        except TenantBootstrapError as e:
+            self._record_tenant_failed(tenant_name, f"tenant bootstrap failed at step '{e.step}'")
         except (AgentRegistryUnavailable, ImportError, RuntimeError, ValueError, OSError, SQLAlchemyError) as e:
-            self._record_tenant_unready(tenant_name, str(e))
+            self._record_tenant_failed(tenant_name, str(e))
             logger.error(f"Pre-warming failed for tenant '{tenant_name}': {e}")
 
-    async def _create_litellm_service(self) -> None:
+    def _create_litellm_service(self) -> None:
         """Create and register LiteLLM service and BatchLLMService."""
-        try:
-            from framework.llm.batch_service import BatchLLMService
-            from framework.llm.litellm_service import LiteLLMService
-        except ImportError as e:
-            raise ValueError("LiteLLM not installed. Sync dependencies with `uv sync --locked`.") from e
-
-        request_timeout = int(os.getenv("LITELLM_TIMEOUT", str(int(LLM_STREAM_FIRST_CHUNK_TIMEOUT))))
-
-        self.llm_service = LiteLLMService(request_timeout=request_timeout)
+        self.llm_service = LiteLLMService(request_timeout=LITELLM_TIMEOUT)
 
         ServiceRegistry.register("llm_service", self.llm_service)
         logger.debug("LiteLLM service registered")
@@ -396,28 +339,21 @@ class Application:
         ServiceRegistry.register("batch_service", batch_service)
         logger.debug("BatchLLMService registered")
 
-    async def _load_application_tools(self) -> None:
-        """Load code-based application tools (from decorators). Tenant-agnostic."""
-        # Only load code-based tools. Tenant-specific tool assignments and
-        # user-created tools are loaded lazily via TenantToolState.
-        from framework.tools.discovery import import_tool_modules
+    def _load_code_definitions(self) -> None:
+        """Import code-defined tool, toolkit, mention and entity-resolver modules. Tenant-agnostic.
 
+        Their decorators register into the process-wide registries. Tenant tool
+        assignments and user-created tools load lazily via TenantToolState.
+        """
         discovery = import_tool_modules("tools")
         logger.info(f"Loaded {discovery.loaded_count} code-based tool modules")
-
-        from framework.toolkits.discovery import import_toolkit_modules
 
         toolkit_discovery = import_toolkit_modules()
         logger.info(f"Loaded {toolkit_discovery.loaded_count} ToolKit modules")
 
-        from framework.mentions.defaults import load_mention_definitions
-
         mention_discovery = load_mention_definitions()
         if mention_discovery.loaded_count:
             logger.info(f"Loaded {mention_discovery.loaded_count} mention content modules")
-
-        # Discover entity resolvers.
-        from framework.context.discovery import import_context_modules
 
         ctx_discovery = import_context_modules()
         if ctx_discovery.loaded_count:
@@ -426,16 +362,6 @@ class Application:
             raise RuntimeError(
                 f"Failed to load {ctx_discovery.failed_count} context modules: {ctx_discovery.failed_modules}"
             )
-
-    def _log_startup_summary(self) -> None:
-        """Log startup summary information."""
-        if self.main_agent:
-            tool_count = len(self.main_agent.get_tools())
-            logger.debug(
-                f"Startup complete: {self.main_agent.name} with {tool_count} tools, {type(self.llm_service).__name__}"
-            )
-        else:
-            logger.debug(f"Startup complete (no pre-warmed tenant): {type(self.llm_service).__name__}")
 
     async def shutdown(self) -> None:
         """Clean shutdown."""
@@ -458,9 +384,6 @@ class Application:
             logger.debug("Registry cache cleared")
 
         # Close all tenant database connections
-        from framework.database.connection import close_database
-        from framework.knowledge.vectordb.pgvector_db import close_shared_pools
-
         try:
             await close_database()
         finally:
@@ -485,13 +408,12 @@ _app_instance: Application | None = None
 
 async def get_application() -> Application:
     """
-    Get the global application instance.
+    Return the process-wide application, running its startup on first use.
 
-    Returns:
-        Application instance
+    No lock guards concurrent first calls: the lifespan is the only server caller.
 
     Raises:
-        RuntimeError: If application not initialized
+        RuntimeError: If startup or configured tenant pre-warming fails
     """
     global _app_instance
 

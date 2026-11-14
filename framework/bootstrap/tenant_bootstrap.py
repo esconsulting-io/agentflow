@@ -13,7 +13,7 @@ for all other tenants. Safe to call repeatedly.
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 import json
 from typing import TYPE_CHECKING, Any
 import uuid
@@ -87,8 +87,6 @@ class BootstrapResult:
     prompt_defaults_seeded: int = 0
     scheduled_jobs_seeded: int = 0
     reserved_name_collisions: int = 0
-    deferred: bool = False
-    warnings: list[str] = field(default_factory=list)
 
 
 class TenantBootstrapError(RuntimeError):
@@ -101,7 +99,7 @@ class TenantBootstrapError(RuntimeError):
 
 
 class TenantBootstrapDeferred(RuntimeError):
-    """Raised when tenant provisioning must retry transient catalog contention."""
+    """Raised when another catalog converger held the tenant lock, so the tenant must be bootstrapped again."""
 
     retry_after_seconds = 5
 
@@ -813,7 +811,9 @@ async def bootstrap_tenant(db: PostgreSQLDatabase) -> BootstrapResult:
     Idempotent. Level-triggered (compares desired vs actual, not events).
     Safe to call on every startup and first-request-per-tenant. Steps run in
     order; the first failing step raises ``TenantBootstrapError`` and the
-    remaining steps do not run.
+    remaining steps do not run. When another catalog converger held the tenant's
+    KB lock, the remaining steps still run and ``TenantBootstrapDeferred`` is
+    raised at the end so the caller retries.
     """
     tenant = get_current_tenant()
     if tenant is None:
@@ -846,8 +846,11 @@ async def bootstrap_tenant(db: PostgreSQLDatabase) -> BootstrapResult:
             )
             raise TenantBootstrapError(tenant, step, exc) from exc
 
-    skills_synced, artifacts_synced = outcomes["resource catalog"]
     kb_stats = outcomes["knowledge bases"]
+    if kb_stats["skipped_locked"]:
+        raise TenantBootstrapDeferred(tenant)
+
+    skills_synced, artifacts_synced = outcomes["resource catalog"]
     result = BootstrapResult(
         agents_upserted=outcomes["system agents"],
         orphans_deleted=outcomes["orphaned system agents"],
@@ -860,15 +863,11 @@ async def bootstrap_tenant(db: PostgreSQLDatabase) -> BootstrapResult:
         counts_updated=outcomes["sub-agent counts"],
         prompt_defaults_seeded=outcomes["prompt snapshots"],
         scheduled_jobs_seeded=outcomes["scheduled jobs"],
-        deferred=bool(kb_stats["skipped_locked"]),
     )
-    if result.deferred:
-        result.warnings.append("KB sync deferred because another catalog converger held the tenant lock")
 
     try:
         result.reserved_name_collisions = await _report_reserved_attribution_name_collisions(db, tenant)
     except Exception as exc:  # noqa: BLE001 - reporting must never block tenant bootstrap
-        result.warnings.append(f"Reserved attribution name check failed: {exc}")
         logger.warning(f"Tenant bootstrap: reserved name check failed: {exc}")
 
     logger.info(

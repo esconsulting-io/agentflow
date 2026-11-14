@@ -255,6 +255,8 @@ LLM_STREAM_IDLE_TIMEOUT = float(os.getenv("LLM_STREAM_IDLE_TIMEOUT", "60"))
 # the pre-first-chunk wait gets its own, more generous bound. Still finite so
 # a provider that never responds at all can't pin a slot indefinitely.
 LLM_STREAM_FIRST_CHUNK_TIMEOUT = float(os.getenv("LLM_STREAM_FIRST_CHUNK_TIMEOUT", "300"))
+# Request timeout (seconds) for the process-wide LiteLLMService.
+LITELLM_TIMEOUT = int(os.getenv("LITELLM_TIMEOUT", str(int(LLM_STREAM_FIRST_CHUNK_TIMEOUT))))
 
 # Interactive streaming-open retry policy (single source of truth).
 #
@@ -664,6 +666,8 @@ def _runtime_scope_partitioning_activation() -> tuple[bool, bool]:
 AGENTFLOW_BASE_CONTENT_PATHS: list[str] = _env_path_list("AGENTFLOW_BASE_CONTENT_PATHS")
 AGENTFLOW_EXTENSION_MODULES: list[str] = _env_path_list("AGENTFLOW_EXTENSION_MODULES")
 AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED = _env_bool("AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED", default=True)
+# Health/docs-only mode: start the API with no database configuration; readiness stays unhealthy.
+AGENTFLOW_ALLOW_NO_DATABASE = _env_bool("AGENTFLOW_ALLOW_NO_DATABASE", default=False)
 AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED = _env_bool("AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED", default=True)
 AGENTFLOW_ADMIN_AUTH_PROVIDER = os.getenv("AGENTFLOW_ADMIN_AUTH_PROVIDER", "default").strip() or "default"
 AGENTFLOW_LEGACY_M2M_AUTH_ENABLED = _env_bool("AGENTFLOW_LEGACY_M2M_AUTH_ENABLED", default=True)
@@ -1026,6 +1030,7 @@ __all__ = [
     "MODEL_CATALOG_SNAPSHOT_WRITE_SCHEMA_VERSION",
     "MODEL_CATALOG_LITELLM_PROJECTION_ENABLED",
     "AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED",
+    "AGENTFLOW_ALLOW_NO_DATABASE",
     "AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED",
     "AGENTFLOW_ADMIN_AUTH_PROVIDER",
     "AGENTFLOW_LEGACY_M2M_AUTH_ENABLED",
