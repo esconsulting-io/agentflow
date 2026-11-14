@@ -6,6 +6,8 @@ from dataclasses import dataclass
 import threading
 from typing import Literal, Protocol, runtime_checkable
 
+from framework.extensions.contracts import ExtensionContributionError
+
 GoalWorkflowPrimitiveType = Literal["delay", "wait_until", "wait_for_any"]
 
 
@@ -13,7 +15,7 @@ class WorkflowEventProviderError(RuntimeError):
     """Base error for workflow-event provider composition."""
 
 
-class DuplicateWorkflowEventProviderError(WorkflowEventProviderError):
+class DuplicateWorkflowEventProviderError(WorkflowEventProviderError, ExtensionContributionError):
     """Raised when more than one workflow-event provider is registered."""
 
 
@@ -69,18 +71,12 @@ class WorkflowEventProviderRegistry:
         self._lock = threading.RLock()
 
     def register(self, provider: WorkflowEventProvider) -> None:
-        self._validate_provider(provider)
+        if not isinstance(provider, WorkflowEventProvider):
+            raise ExtensionContributionError("workflow event provider must implement WorkflowEventProvider")
         with self._lock:
-            if self._provider is provider:
-                return
             if self._provider is not None:
                 raise DuplicateWorkflowEventProviderError("a workflow event provider is already registered")
             self._provider = provider
-
-    @staticmethod
-    def _validate_provider(provider: WorkflowEventProvider) -> None:
-        if not isinstance(provider, WorkflowEventProvider):
-            raise TypeError("workflow event provider must implement WorkflowEventProvider")
 
     def require(self) -> WorkflowEventProvider:
         with self._lock:

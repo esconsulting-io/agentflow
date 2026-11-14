@@ -11,7 +11,7 @@ from sqlalchemy.engine import RowMapping
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.database.connection import get_database
-from framework.extensions.catalog_exposure import hidden_catalog_tool_names, is_tool_exposed_in_catalog
+from framework.extensions.catalog_exposure import is_tool_exposed_in_catalog
 from framework.integrations.tool_dependencies import register_customer_tool_integration_dependencies
 from framework.logging.enhanced_logger import get_logger
 from framework.services.execution_guard import acquire_locks, tool_lock_key
@@ -296,12 +296,12 @@ def _parse_module_source(source: str, *, filename: str) -> list[ParsedSandboxToo
 
 
 def _require_catalog_exposed_toolkit(discovered: list[ParsedSandboxTool]) -> None:
-    if hidden_catalog_tool_names(tool.name for tool in discovered):
+    if any(not is_tool_exposed_in_catalog(tool.name) for tool in discovered):
         raise CustomerToolkitError("Toolkit contains a tool name that is unavailable in this installation")
 
 
 def _require_catalog_exposed_installed_toolkit(module_name: str, tools: list[ToolData]) -> None:
-    if hidden_catalog_tool_names(tool.name for tool in tools):
+    if any(not is_tool_exposed_in_catalog(tool.name) for tool in tools):
         raise CustomerToolkitError(f"Module '{module_name}' is not installed")
 
 

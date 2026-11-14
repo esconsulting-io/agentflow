@@ -9,6 +9,7 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, overload
 
 from framework.artifacts.json_contract import canonical_json_hash
+from framework.extensions.contracts import ExtensionContributionError, _is_exact_string
 
 if TYPE_CHECKING:
     from framework.llm.model_registry import ModelSpec
@@ -18,7 +19,7 @@ _PRICING_RATE_BUCKETS = frozenset({"input", "output", "cached", "cache_write"})
 _PricingRate = Decimal | str | int | float | None
 
 
-class ExtensionModelPricingContributionError(ValueError):
+class ExtensionModelPricingContributionError(ExtensionContributionError):
     """Raised when an extension's production pricing declaration is invalid."""
 
 
@@ -95,8 +96,7 @@ def build_extension_model_pricing_provenance(
     source: ExtensionModelPricingSource,
 ) -> ExtensionModelPricingProvenance:
     for field_name in ("source_artifact", "source_version"):
-        value = getattr(source, field_name)
-        if not isinstance(value, str) or not value or value != value.strip():
+        if not _is_exact_string(getattr(source, field_name)):
             raise ExtensionModelPricingContributionError(f"{field_name} must be a non-empty trimmed string")
     if not isinstance(source.effective_at, datetime) or source.effective_at.utcoffset() is None:
         raise ExtensionModelPricingContributionError("effective_at must be a timezone-aware datetime")

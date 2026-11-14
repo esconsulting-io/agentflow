@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import pytest
 
+from framework.extensions.contracts import ExtensionContributionError
 from framework.extensions.workflow_events import (
     DuplicateWorkflowEventProviderError,
     WorkflowEventProviderRegistry,
@@ -25,14 +26,15 @@ class _Provider:
         return None
 
 
-def test_registry_exposes_one_provider_and_rejects_a_different_duplicate() -> None:
+def test_registry_exposes_one_provider_and_rejects_any_second_registration() -> None:
     registry = WorkflowEventProviderRegistry()
     provider = _Provider()
 
     registry.register(provider)
-    registry.register(provider)
 
     assert registry.require() is provider
+    with pytest.raises(DuplicateWorkflowEventProviderError, match="already registered"):
+        registry.register(provider)
     with pytest.raises(DuplicateWorkflowEventProviderError, match="already registered"):
         registry.register(_Provider())
 
@@ -47,5 +49,5 @@ def test_registry_reports_absent_provider_explicitly() -> None:
 def test_registry_rejects_incomplete_provider_before_registration() -> None:
     registry = WorkflowEventProviderRegistry()
 
-    with pytest.raises(TypeError, match="must implement WorkflowEventProvider"):
+    with pytest.raises(ExtensionContributionError, match="must implement WorkflowEventProvider"):
         registry.register(object())  # type: ignore[arg-type]

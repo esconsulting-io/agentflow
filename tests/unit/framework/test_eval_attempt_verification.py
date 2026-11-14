@@ -26,7 +26,6 @@ def owned_environment(tmp_path, monkeypatch):
     root.mkdir()
     (root / "ENVIRONMENT.json").write_text("{}")
     monkeypatch.setattr(eval_environment_registry, "_environments", {})
-    monkeypatch.setattr(eval_environment_registry, "_datasets", {})
     state = {"drift": None, "closed": False, "phases": []}
     request = EvalEnvironmentAttemptRequest("owned_verification", "tenant", "owner", "agent", "run", "attempt")
     resources = EvalEnvironmentAttemptResources((), "lease", 1)
@@ -193,7 +192,6 @@ async def test_verified_judge_cannot_reset_or_bypass_completed_candidate_receipt
 
 async def test_fresh_worker_registry_accepts_builtin_demo_environment(monkeypatch):
     monkeypatch.setattr(eval_environment_registry, "_environments", {})
-    monkeypatch.setattr(eval_environment_registry, "_datasets", {})
     request = EvalEnvironmentAttemptRequest("demo", "tenant", "owner", "agent", "run", "attempt")
 
     async with prepare_eval_attempt(request) as resources:

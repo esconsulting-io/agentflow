@@ -30,7 +30,6 @@ def namespace(tmp_path, monkeypatch):
     root.mkdir()
     (root / "ENVIRONMENT.json").write_text("{}")
     monkeypatch.setattr(eval_environment_registry, "_environments", {})
-    monkeypatch.setattr(eval_environment_registry, "_datasets", {})
     kb_registry.clear(global_clear=True)
     source = EvalEnvironmentKnowledgeSource(("neutral.md",), "eval_kb_neutral", "a" * 64)
     state = {"source": source}

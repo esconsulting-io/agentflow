@@ -6,7 +6,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 import threading
 
-from framework.extensions.contributions import ExtensionContributionError
+from framework.extensions.contracts import ExtensionContributionError, _is_exact_string
 
 
 @dataclass(frozen=True, slots=True)
@@ -20,7 +20,7 @@ class RequestUserProfile:
     def __post_init__(self) -> None:
         for field_name in ("title", "department"):
             value = getattr(self, field_name)
-            if value is not None and (not isinstance(value, str) or not value or value != value.strip()):
+            if value is not None and not _is_exact_string(value):
                 raise ValueError(f"{field_name} must be a non-empty trimmed string or None")
         if not isinstance(self.is_manager, bool):
             raise ValueError("is_manager must be a boolean")

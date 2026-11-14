@@ -22,6 +22,20 @@ class InvalidExtensionError(ValueError):
     """Raised when an extension descriptor violates the public contract."""
 
 
+class ExtensionContributionError(ValueError):
+    """Raised when an extension declares an invalid contribution."""
+
+
+def _is_exact_string(value: object, *, max_length: int | None = None) -> bool:
+    """Return whether ``value`` is a non-empty string without surrounding whitespace, within ``max_length``."""
+    return (
+        isinstance(value, str)
+        and bool(value)
+        and value == value.strip()
+        and (max_length is None or len(value) <= max_length)
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class ExtensionMigrationSet:
     """Packaged Alembic revisions owned by one extension.
@@ -52,7 +66,7 @@ class EvaluationQuestionSetContribution:
             raise InvalidExtensionError(
                 "evaluation question-set id must be a lowercase identifier using underscores or dashes"
             )
-        if not isinstance(self.name, str) or not self.name or self.name != self.name.strip():
+        if not _is_exact_string(self.name):
             raise InvalidExtensionError("evaluation question-set name must be a non-empty exact string")
         if not isinstance(self.scenario_file, Path) or not self.scenario_file.is_absolute():
             raise InvalidExtensionError("evaluation question-set scenario_file must be an absolute path")
@@ -121,6 +135,7 @@ __all__ = [
     "SUPPORTED_EXTENSION_CONTENT_SUBDIRS",
     "AgentFlowExtension",
     "EvaluationQuestionSetContribution",
+    "ExtensionContributionError",
     "ExtensionMigrationSet",
     "InvalidExtensionError",
 ]

@@ -13,13 +13,11 @@ import threading
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from framework.extensions.contracts import _KEBAB_OR_SNAKE_NAME_RE, ExtensionContributionError, _is_exact_string
 from framework.integrations.shared_provider import SharedIntegrationSubject
 
-_EVAL_ENVIRONMENT_RE = re.compile(r"^[a-z][a-z0-9_-]*$")
-_DATASET_ID_RE = re.compile(r"^[a-z][a-z0-9_-]*$")
 
-
-class EvalEnvironmentError(ValueError):
+class EvalEnvironmentError(ExtensionContributionError):
     """Raised when an eval environment contribution is invalid or ambiguous."""
 
 
@@ -38,15 +36,15 @@ class EvalEnvironmentDataset:
     question_set_name: str | None = None
 
     def __post_init__(self) -> None:
-        if not isinstance(self.id, str) or not _DATASET_ID_RE.fullmatch(self.id):
-            raise EvalEnvironmentError("eval environment dataset id must be lowercase snake_case")
+        if not isinstance(self.id, str) or not _KEBAB_OR_SNAKE_NAME_RE.fullmatch(self.id):
+            raise EvalEnvironmentError(
+                "eval environment dataset id must be a lowercase identifier using underscores or dashes"
+            )
         if self.scenario_file is not None and not isinstance(self.scenario_file, Path):
             raise EvalEnvironmentError("eval environment dataset scenario_file must be a pathlib.Path")
         if self.question_set_name is not None:
-            if not isinstance(self.question_set_name, str) or not self.question_set_name.strip():
-                raise EvalEnvironmentError("eval environment question_set_name must be a non-empty string")
-            if self.question_set_name != self.question_set_name.strip():
-                raise EvalEnvironmentError("eval environment question_set_name must not have surrounding whitespace")
+            if not _is_exact_string(self.question_set_name):
+                raise EvalEnvironmentError("eval environment question_set_name must be a non-empty exact string")
             if self.scenario_file is None:
                 raise EvalEnvironmentError("a shared question set requires a scenario_file")
 
@@ -75,7 +73,7 @@ class EvalEnvironmentReferenceGuidance:
 
     def __post_init__(self) -> None:
         if self.timezone is not None:
-            if not isinstance(self.timezone, str) or not self.timezone or self.timezone != self.timezone.strip():
+            if not _is_exact_string(self.timezone):
                 raise EvalEnvironmentError("eval environment timezone must be an exact IANA timezone")
             try:
                 ZoneInfo(self.timezone)
@@ -83,9 +81,7 @@ class EvalEnvironmentReferenceGuidance:
                 raise EvalEnvironmentError("eval environment timezone must be an exact IANA timezone") from exc
         if self.reference_datetime is not None and self.reference_datetime.tzinfo is None:
             raise EvalEnvironmentError("eval environment reference_datetime must be timezone-aware")
-        if self.prompt_guidance is not None and (
-            not self.prompt_guidance or self.prompt_guidance != self.prompt_guidance.strip()
-        ):
+        if self.prompt_guidance is not None and not _is_exact_string(self.prompt_guidance):
             raise EvalEnvironmentError("eval environment prompt_guidance must be a non-empty exact string")
 
 
@@ -106,10 +102,9 @@ class EvalEnvironmentAttemptRequest:
 
     def __post_init__(self) -> None:
         for name in self.__dataclass_fields__:
-            value = getattr(self, name)
-            if not isinstance(value, str) or not value or value != value.strip() or len(value) > 256:
+            if not _is_exact_string(getattr(self, name), max_length=256):
                 raise EvalEnvironmentError(f"eval attempt {name} must be an exact non-empty identifier")
-        if not _EVAL_ENVIRONMENT_RE.fullmatch(self.eval_environment):
+        if not _KEBAB_OR_SNAKE_NAME_RE.fullmatch(self.eval_environment):
             raise EvalEnvironmentError("eval attempt environment must be a lowercase identifier")
 
 
@@ -173,8 +168,7 @@ class EvalEnvironmentJudgeAttemptRequest:
     def __post_init__(self) -> None:
         if not isinstance(self.attempt, EvalEnvironmentAttemptRequest):
             raise EvalEnvironmentError("eval judge requires a trusted attempt request")
-        value = self.candidate_attempt_id
-        if not isinstance(value, str) or not value or value != value.strip() or len(value) > 256:
+        if not _is_exact_string(self.candidate_attempt_id, max_length=256):
             raise EvalEnvironmentError("eval judge candidate_attempt_id must be an exact non-empty identifier")
 
 
@@ -192,9 +186,7 @@ class EvalEnvironmentKnowledgeSource:
     source_digest: str
 
     def __post_init__(self) -> None:
-        if not isinstance(self.source_paths, tuple) or any(
-            not isinstance(path, str) or not path or path != path.strip() for path in self.source_paths
-        ):
+        if not isinstance(self.source_paths, tuple) or any(not _is_exact_string(path) for path in self.source_paths):
             raise EvalEnvironmentError("eval knowledge source_paths must be exact strings in a tuple")
         if (
             not isinstance(self.vector_table_name, str)
@@ -231,7 +223,7 @@ class EvalEnvironmentContribution:
     resolve_metadata_subject: EvalEnvironmentMetadataSubjectResolver | None = None
 
     def __post_init__(self) -> None:
-        if not isinstance(self.name, str) or not _EVAL_ENVIRONMENT_RE.fullmatch(self.name):
+        if not isinstance(self.name, str) or not _KEBAB_OR_SNAKE_NAME_RE.fullmatch(self.name):
             raise EvalEnvironmentError("eval environment name must be a lowercase identifier")
         if not isinstance(self.environment_root, Path):
             raise EvalEnvironmentError("eval environment path must be a pathlib.Path")
@@ -267,7 +259,6 @@ class EvalEnvironmentRegistry:
 
     def __init__(self) -> None:
         self._environments: dict[str, EvalEnvironmentContribution] = {}
-        self._datasets: dict[str, tuple[str, Path | None]] = {}
         self._lock = threading.RLock()
 
     def register(self, contribution: EvalEnvironmentContribution) -> None:
@@ -280,12 +271,13 @@ class EvalEnvironmentRegistry:
                 return
             if existing is not None:
                 raise EvalEnvironmentError(f"eval environment {contribution.name!r} is already registered")
-            duplicate_datasets = sorted(dataset.id for dataset in contribution.datasets if dataset.id in self._datasets)
+            registered_ids = {
+                dataset.id for environment in self._environments.values() for dataset in environment.datasets
+            }
+            duplicate_datasets = sorted(dataset.id for dataset in contribution.datasets if dataset.id in registered_ids)
             if duplicate_datasets:
                 raise EvalEnvironmentError(f"eval environment dataset ids are already registered: {duplicate_datasets}")
             self._environments[contribution.name] = contribution
-            for dataset in contribution.datasets:
-                self._datasets[dataset.id] = (contribution.name, dataset.scenario_file)
 
     @staticmethod
     def _validate_packaged_paths(contribution: EvalEnvironmentContribution) -> None:
@@ -322,7 +314,11 @@ class EvalEnvironmentRegistry:
 
     def resolve_dataset(self, dataset_id: str) -> tuple[str, Path | None] | None:
         with self._lock:
-            return self._datasets.get(dataset_id)
+            for environment in self._environments.values():
+                for dataset in environment.datasets:
+                    if dataset.id == dataset_id:
+                        return environment.name, dataset.scenario_file
+        return None
 
     def question_set_datasets(self) -> tuple[tuple[str, EvalEnvironmentDataset], ...]:
         """Return explicitly published, read-only packaged question sets."""
@@ -343,18 +339,13 @@ class EvalEnvironmentRegistry:
         with self._lock:
             return tuple(sorted(self._environments))
 
-    def snapshot(self) -> tuple[dict[str, EvalEnvironmentContribution], dict[str, tuple[str, Path | None]]]:
+    def snapshot(self) -> dict[str, EvalEnvironmentContribution]:
         with self._lock:
-            return dict(self._environments), dict(self._datasets)
+            return dict(self._environments)
 
-    def restore(
-        self,
-        snapshot: tuple[dict[str, EvalEnvironmentContribution], dict[str, tuple[str, Path | None]]],
-    ) -> None:
-        environments, datasets = snapshot
+    def restore(self, environments: dict[str, EvalEnvironmentContribution]) -> None:
         with self._lock:
             self._environments = dict(environments)
-            self._datasets = dict(datasets)
 
 
 eval_environment_registry = EvalEnvironmentRegistry()
@@ -366,17 +357,24 @@ def register_eval_environment(contribution: EvalEnvironmentContribution) -> None
 
 
 __all__ = [
-    "EvalEnvironmentAttemptRequest",
-    "EvalEnvironmentAttemptResources",
-    "EvalEnvironmentAttemptPreparer",
     "EvalEnvironmentArgumentPhase",
     "EvalEnvironmentArgumentRequest",
+    "EvalEnvironmentAttemptPhase",
+    "EvalEnvironmentAttemptPreparer",
+    "EvalEnvironmentAttemptRequest",
+    "EvalEnvironmentAttemptResources",
+    "EvalEnvironmentAttemptVerifier",
+    "EvalEnvironmentContribution",
     "EvalEnvironmentDataset",
+    "EvalEnvironmentError",
+    "EvalEnvironmentJudgeAttemptPreparer",
+    "EvalEnvironmentJudgeAttemptRequest",
     "EvalEnvironmentKeyResolver",
+    "EvalEnvironmentKnowledgeSource",
+    "EvalEnvironmentKnowledgeSourceResolver",
+    "EvalEnvironmentMetadataSubjectResolver",
     "EvalEnvironmentReferenceGuidance",
     "EvalEnvironmentReferenceGuidanceProvider",
-    "EvalEnvironmentContribution",
-    "EvalEnvironmentError",
     "EvalEnvironmentRegistry",
     "eval_environment_registry",
     "register_eval_environment",
