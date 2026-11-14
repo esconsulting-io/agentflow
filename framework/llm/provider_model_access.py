@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import OrderedDict
+import contextvars
 from dataclasses import dataclass
 import os
 import time
@@ -14,6 +15,7 @@ import httpx
 from framework.llm.model_registry import get_model_provider
 from framework.llm.provider_metadata_http import get_provider_metadata_client
 from framework.logging.enhanced_logger import get_logger
+from framework.security.redaction import redact_text
 from framework.services.tenant_llm_service import (
     OPENROUTER_PROVIDER_ID,
     ResolvedLiteLLMCredentials,
@@ -40,6 +42,12 @@ _OPENROUTER_KEY_URL = "https://openrouter.ai/api/v1/key"
 # much shorter TTL so a transient auth/network failure cannot suppress probing.
 _PROVIDER_MODEL_ACCESS_SUCCESS_TTL_SECONDS = 30.0
 _PROVIDER_MODEL_ACCESS_FAILURE_TTL_SECONDS = 1.0
+# Past the success TTL, a non-empty list confirmed for the same credential
+# version is served while one background probe refreshes it. Five minutes
+# matches the exact Bedrock inventory TTL, so every provider in the picker
+# shares one staleness bound. Older lists, empty lists and unknown results are
+# never served stale; those callers wait on a fresh probe.
+_PROVIDER_MODEL_ACCESS_STALE_MAX_AGE_SECONDS = 300.0
 _PROVIDER_MODEL_ACCESS_CACHE_MAX_ENTRIES = 512
 # Cold provider probes run concurrently. Three seconds bounds the whole picker
 # request while allowing ordinary TLS/model-list calls to establish access.
@@ -52,7 +60,9 @@ _ProviderProbeKey = tuple[str, str, str, ProviderCredentialMode]
 @dataclass(frozen=True)
 class _ProviderModelAccessCacheEntry:
     provider_model_ids: frozenset[str] | None
-    expires_at: float
+    confirmed_at: float
+    fresh_until: float
+    servable_until: float
 
 
 _provider_model_access_cache: OrderedDict[_ProviderProbeKey, _ProviderModelAccessCacheEntry] = OrderedDict()
@@ -314,28 +324,34 @@ async def validate_candidate_provider_credentials(
         )
 
 
-def _read_provider_model_access_cache(key: _ProviderProbeKey) -> tuple[bool, set[str] | None]:
+def _read_provider_model_access_cache(key: _ProviderProbeKey, now: float) -> _ProviderModelAccessCacheEntry | None:
+    """Return the entry for ``key`` while it is fresh or still servable stale."""
     entry = _provider_model_access_cache.get(key)
     if entry is None:
-        return False, None
-    if time.monotonic() >= entry.expires_at:
+        return None
+    if now >= entry.servable_until:
         del _provider_model_access_cache[key]
-        return False, None
+        return None
     _provider_model_access_cache.move_to_end(key)
-    if entry.provider_model_ids is None:
-        return True, None
-    return True, set(entry.provider_model_ids)
+    return entry
+
+
+def _cache_entry_model_ids(entry: _ProviderModelAccessCacheEntry) -> set[str] | None:
+    return None if entry.provider_model_ids is None else set(entry.provider_model_ids)
 
 
 def _store_provider_model_access_cache(key: _ProviderProbeKey, provider_model_ids: set[str] | None) -> None:
-    ttl_seconds = (
-        _PROVIDER_MODEL_ACCESS_SUCCESS_TTL_SECONDS
-        if provider_model_ids is not None
-        else _PROVIDER_MODEL_ACCESS_FAILURE_TTL_SECONDS
-    )
+    now = time.monotonic()
+    if provider_model_ids is None:
+        fresh_until = servable_until = now + _PROVIDER_MODEL_ACCESS_FAILURE_TTL_SECONDS
+    else:
+        fresh_until = now + _PROVIDER_MODEL_ACCESS_SUCCESS_TTL_SECONDS
+        servable_until = now + _PROVIDER_MODEL_ACCESS_STALE_MAX_AGE_SECONDS if provider_model_ids else fresh_until
     _provider_model_access_cache[key] = _ProviderModelAccessCacheEntry(
         provider_model_ids=frozenset(provider_model_ids) if provider_model_ids is not None else None,
-        expires_at=time.monotonic() + ttl_seconds,
+        confirmed_at=now,
+        fresh_until=fresh_until,
+        servable_until=servable_until,
     )
     _provider_model_access_cache.move_to_end(key)
     while len(_provider_model_access_cache) > _PROVIDER_MODEL_ACCESS_CACHE_MAX_ENTRIES:
@@ -444,6 +460,7 @@ async def _fetch_and_cache_provider_model_ids(
     tenant_id: str,
     provider: str,
     credentials: ResolvedLiteLLMCredentials,
+    refreshes_confirmed_at: float | None,
 ) -> set[str] | None:
     try:
         provider_model_ids = await _fetch_provider_model_ids(
@@ -451,8 +468,30 @@ async def _fetch_and_cache_provider_model_ids(
             provider=provider,
             credentials=credentials,
         )
-    except Exception:  # noqa: BLE001 - provider probing must remain advisory
+    except Exception as exc:  # noqa: BLE001 - provider probing must remain advisory
+        get_logger().warning(
+            f"{provider} model list probe raised {type(exc).__name__}",
+            event="model_access.provider_list_probe_error",
+            data={
+                "tenant_id": tenant_id,
+                "provider": provider,
+                "error_type": type(exc).__name__,
+                "error": redact_text(str(exc)),
+            },
+        )
         provider_model_ids = None
+    if provider_model_ids is None and refreshes_confirmed_at is not None:
+        get_logger().warning(
+            f"{provider} model list refresh failed; the stale list is no longer served",
+            event="model_access.provider_list_refresh_failed",
+            data={
+                "tenant_id": tenant_id,
+                "provider": provider,
+                "credential_version_id": key[2],
+                "credential_mode": key[3],
+                "stale_age_seconds": time.monotonic() - refreshes_confirmed_at,
+            },
+        )
     _store_provider_model_access_cache(key, provider_model_ids)
     return provider_model_ids
 
@@ -466,6 +505,38 @@ def _provider_model_access_probe_completed(
     if task.cancelled():
         return
     task.exception()
+
+
+def _start_provider_model_access_probe(
+    *,
+    key: _ProviderProbeKey,
+    tenant_id: str,
+    provider: str,
+    credentials: ResolvedLiteLLMCredentials,
+    stale_entry: _ProviderModelAccessCacheEntry | None,
+) -> asyncio.Task[set[str] | None]:
+    """Start the single in-flight probe for ``key``; the in-flight map owns the task reference.
+
+    A background refresh of a stale list runs in an empty context: it needs no
+    database session or request state, and it outlives the request that started it.
+    """
+    probe = _fetch_and_cache_provider_model_ids(
+        key=key,
+        tenant_id=tenant_id,
+        provider=provider,
+        credentials=credentials,
+        refreshes_confirmed_at=stale_entry.confirmed_at if stale_entry is not None else None,
+    )
+    task = (
+        asyncio.create_task(probe, context=contextvars.Context())
+        if stale_entry is not None
+        else asyncio.create_task(probe)
+    )
+    _provider_model_access_inflight[key] = task
+    task.add_done_callback(
+        lambda completed, probe_key=key: _provider_model_access_probe_completed(probe_key, completed)
+    )
+    return task
 
 
 async def _cached_provider_model_ids(
@@ -493,23 +564,27 @@ async def _cached_provider_model_ids(
         return None
 
     key = (tenant_id, provider, credential_version_id.strip(), credential_mode)
-    cache_hit, provider_model_ids = _read_provider_model_access_cache(key)
-    if cache_hit:
-        return provider_model_ids
-
-    task = _provider_model_access_inflight.get(key)
-    if task is None:
-        task = asyncio.create_task(
-            _fetch_and_cache_provider_model_ids(
+    now = time.monotonic()
+    entry = _read_provider_model_access_cache(key, now)
+    if entry is not None:
+        if now >= entry.fresh_until and key not in _provider_model_access_inflight:
+            _start_provider_model_access_probe(
                 key=key,
                 tenant_id=tenant_id,
                 provider=provider,
                 credentials=credentials,
+                stale_entry=entry,
             )
-        )
-        _provider_model_access_inflight[key] = task
-        task.add_done_callback(
-            lambda completed, probe_key=key: _provider_model_access_probe_completed(probe_key, completed)
+        return _cache_entry_model_ids(entry)
+
+    task = _provider_model_access_inflight.get(key)
+    if task is None:
+        task = _start_provider_model_access_probe(
+            key=key,
+            tenant_id=tenant_id,
+            provider=provider,
+            credentials=credentials,
+            stale_entry=None,
         )
 
     return await asyncio.shield(task)
@@ -532,15 +607,20 @@ async def _cached_only_provider_model_ids(
 
     The dispatch path cannot afford a provider round trip, and an unknown
     answer costs nothing there: the gate fails open, so a cold cache simply
-    leaves dispatch exactly as it was before the probe existed.
+    leaves dispatch exactly as it was before the probe existed. Only a fresh
+    list counts here; a list past its success TTL reads as unknown.
     """
     # Resolving credentials just to build the cache key would itself be a
     # database read on a cold credential cache -- a cost paid on the dispatch
-    # path for a lookup that is about to miss anyway. Nothing has been probed
-    # for this tenant and provider unless a key already exists, so check that
-    # first: it is a bounded in-memory scan and it short-circuits the common
-    # case to zero I/O.
-    if not any(key[0] == tenant_id and key[1] == provider for key in _provider_model_access_cache):
+    # path for a lookup that is about to miss anyway. Nothing fresh has been
+    # probed for this tenant and provider unless a fresh entry already exists,
+    # so check that first: it is a bounded in-memory scan and it short-circuits
+    # the common case to zero I/O.
+    scan_now = time.monotonic()
+    if not any(
+        key[0] == tenant_id and key[1] == provider and scan_now < entry.fresh_until
+        for key, entry in _provider_model_access_cache.items()
+    ):
         return None
     try:
         credentials = await resolve_tenant_litellm_credentials(
@@ -554,10 +634,13 @@ async def _cached_only_provider_model_ids(
     credential_version_id = credentials.credential_version_id
     if not isinstance(credential_version_id, str) or not credential_version_id.strip():
         return None
-    _, provider_model_ids = _read_provider_model_access_cache(
-        (tenant_id, provider, credential_version_id.strip(), credential_mode)
+    now = time.monotonic()
+    entry = _read_provider_model_access_cache(
+        (tenant_id, provider, credential_version_id.strip(), credential_mode), now
     )
-    return provider_model_ids
+    if entry is None or now >= entry.fresh_until:
+        return None
+    return _cache_entry_model_ids(entry)
 
 
 async def resolve_provider_model_access(
@@ -581,7 +664,10 @@ async def resolve_provider_model_access(
     probes collectively, while preserving results from providers that finish
     before the deadline. Each unfinished in-flight fetch is shielded, so a
     caller that gives up still warms the cache for the next one. A timed-out
-    provider degrades to ``None`` -- unknown -- and never to ``False``.
+    provider degrades to ``None`` -- unknown -- and never to ``False``. A
+    non-empty list confirmed for the same credential version within
+    ``_PROVIDER_MODEL_ACCESS_STALE_MAX_AGE_SECONDS`` answers immediately while
+    one background probe refreshes it.
     """
     if not model_ids:
         return {}

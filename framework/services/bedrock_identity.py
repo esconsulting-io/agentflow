@@ -4,18 +4,26 @@ from collections import OrderedDict
 import hashlib
 import json
 import os
-from threading import Lock
+from threading import Lock, Thread
 import time
 from typing import Any
 
 import boto3
 from botocore.config import Config
 
+from framework.logging.enhanced_logger import get_logger
+from framework.security.redaction import redact_text
+
 _TTL_SECONDS = 30.0
+# An identity confirmed for the same frozen credential material is served for
+# up to five minutes while one background STS call re-confirms it, matching the
+# provider model-list stale bound. Older identities block on STS.
+_IDENTITY_STALE_MAX_AGE_SECONDS = 300.0
 _MAX_ENTRIES = 32
 _lock = Lock()
 _sessions: OrderedDict[str, tuple[float, Any]] = OrderedDict()
 _identities: OrderedDict[str, tuple[float, dict[str, str]]] = OrderedDict()
+_identity_refreshes: dict[str, Thread] = {}
 _credential_presence: OrderedDict[str, tuple[float, bool]] = OrderedDict()
 
 
@@ -62,12 +70,80 @@ def platform_aws_credentials_available(region: str) -> bool:
         return available
 
 
+def _caller_identity_components(session: Any, region: str, frozen: Any) -> dict[str, str]:
+    client = session.client(
+        "sts",
+        region_name=region,
+        aws_access_key_id=frozen.access_key,
+        aws_secret_access_key=frozen.secret_key,
+        aws_session_token=frozen.token,
+        config=Config(connect_timeout=3, read_timeout=3, retries={"max_attempts": 2, "mode": "standard"}),
+    )
+    try:
+        caller = client.get_caller_identity()
+    finally:
+        client.close()
+    account_id, principal_arn, principal_user_id = (caller.get(key) for key in ("Account", "Arn", "UserId"))
+    if not all(isinstance(value, str) and value for value in (account_id, principal_arn, principal_user_id)):
+        raise RuntimeError("AWS STS returned an incomplete caller identity")
+    components = {
+        "auth_mode": "aws_default_chain",
+        "aws_region": region,
+        "aws_account_id": account_id,
+        "aws_principal_arn": principal_arn,
+        "aws_principal_user_id": principal_user_id,
+        "aws_access_key_id": frozen.access_key,
+        "aws_secret_access_key": frozen.secret_key,
+    }
+    if frozen.token:
+        components["aws_session_token"] = frozen.token
+    return components
+
+
+def _store_identity(identity_key: str, confirmed_at: float, components: dict[str, str]) -> None:
+    """Record a confirmed identity; the caller holds ``_lock``."""
+    _identities[identity_key] = (confirmed_at, components)
+    _identities.move_to_end(identity_key)
+    while len(_identities) > _MAX_ENTRIES:
+        _identities.popitem(last=False)
+
+
+def _refresh_identity(identity_key: str, session: Any, region: str, frozen: Any, stale_confirmed_at: float) -> None:
+    """Re-confirm a stale identity; a failure ends stale serving so the next caller blocks on STS."""
+    try:
+        try:
+            components = _caller_identity_components(session, region, frozen)
+        except Exception as exc:  # noqa: BLE001 - botocore exposes heterogeneous failures
+            get_logger().warning(
+                "Bedrock platform identity refresh failed; the stale identity is no longer served",
+                event="bedrock.platform_identity_refresh_failed",
+                data={
+                    "aws_region": region,
+                    "error_type": type(exc).__name__,
+                    "error": redact_text(str(exc)),
+                    "stale_age_seconds": time.monotonic() - stale_confirmed_at,
+                },
+            )
+            with _lock:
+                cached = _identities.get(identity_key)
+                if cached is not None and cached[0] == stale_confirmed_at:
+                    del _identities[identity_key]
+            return
+        with _lock:
+            _store_identity(identity_key, time.monotonic(), components)
+    finally:
+        with _lock:
+            _identity_refreshes.pop(identity_key, None)
+
+
 def resolve_platform_bedrock_identity(region: str) -> dict[str, str]:
     """Refresh SDK credentials on every use; reuse STS only for identical frozen material.
 
     The synchronous lock coalesces cold callers running in worker threads. No
     application/tenant authorization is cached here. Environment changes select
     a new SDK session immediately; profile-file changes are bounded by 30s.
+    Past 30s an identity is served stale, up to its maximum age, while one
+    background thread re-confirms it with STS.
     """
     session_key = _session_key(region)
     with _lock:
@@ -79,36 +155,22 @@ def resolve_platform_bedrock_identity(region: str) -> dict[str, str]:
         now = time.monotonic()
         identity_key = _digest([region, frozen.access_key, frozen.secret_key, frozen.token])
         cached = _identities.get(identity_key)
-        if cached is not None and now < cached[0]:
-            _identities.move_to_end(identity_key)
-            return dict(cached[1])
-        client = session.client(
-            "sts",
-            region_name=region,
-            aws_access_key_id=frozen.access_key,
-            aws_secret_access_key=frozen.secret_key,
-            aws_session_token=frozen.token,
-            config=Config(connect_timeout=3, read_timeout=3, retries={"max_attempts": 2, "mode": "standard"}),
-        )
-        try:
-            caller = client.get_caller_identity()
-        finally:
-            client.close()
-        account_id, principal_arn, principal_user_id = (caller.get(key) for key in ("Account", "Arn", "UserId"))
-        if not all(isinstance(value, str) and value for value in (account_id, principal_arn, principal_user_id)):
-            raise RuntimeError("AWS STS returned an incomplete caller identity")
-        components = {
-            "auth_mode": "aws_default_chain",
-            "aws_region": region,
-            "aws_account_id": account_id,
-            "aws_principal_arn": principal_arn,
-            "aws_principal_user_id": principal_user_id,
-            "aws_access_key_id": frozen.access_key,
-            "aws_secret_access_key": frozen.secret_key,
-        }
-        if frozen.token:
-            components["aws_session_token"] = frozen.token
-        if len(_identities) >= _MAX_ENTRIES:
-            _identities.popitem(last=False)
-        _identities[identity_key] = (now + _TTL_SECONDS, components)
+        if cached is not None:
+            confirmed_at, components = cached
+            age = now - confirmed_at
+            if age < _IDENTITY_STALE_MAX_AGE_SECONDS:
+                if age >= _TTL_SECONDS and identity_key not in _identity_refreshes:
+                    refresh = Thread(
+                        target=_refresh_identity,
+                        args=(identity_key, session, region, frozen, confirmed_at),
+                        name="bedrock-identity-refresh",
+                        daemon=True,
+                    )
+                    _identity_refreshes[identity_key] = refresh
+                    refresh.start()
+                _identities.move_to_end(identity_key)
+                return dict(components)
+            del _identities[identity_key]
+        components = _caller_identity_components(session, region, frozen)
+        _store_identity(identity_key, now, components)
         return dict(components)
