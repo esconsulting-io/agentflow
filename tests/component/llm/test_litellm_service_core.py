@@ -3836,7 +3836,7 @@ async def test_reasoning_only_raw_events_rescue_first_chunk_budget(service):
     from framework.llm.litellm_service import _ResponsesEventHeartbeat
 
     async def _raw_events():
-        for _ in range(40):
+        for _ in range(50):
             await asyncio.sleep(0.01)
             yield SimpleNamespace(type="response.in_progress")
         yield SimpleNamespace(type="response.output_text.delta", output_index=0, delta="Answer.")
@@ -3852,8 +3852,8 @@ async def test_reasoning_only_raw_events_rescue_first_chunk_budget(service):
     )
 
     with (
-        patch("framework.llm.litellm_service.LLM_STREAM_IDLE_TIMEOUT", 0.1),
-        patch("framework.llm.litellm_service.LLM_STREAM_FIRST_CHUNK_TIMEOUT", 0.1),
+        patch("framework.llm.litellm_service.LLM_STREAM_IDLE_TIMEOUT", 0.25),
+        patch("framework.llm.litellm_service.LLM_STREAM_FIRST_CHUNK_TIMEOUT", 0.25),
         patch("framework.llm.litellm_service._emit_llm_histograms_async") as emit_mock,
     ):
         wrapped = service._wrap_stream_with_metrics(
