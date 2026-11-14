@@ -3,6 +3,7 @@
 from pathlib import Path
 
 import pytest
+from reportlab.pdfgen import canvas
 
 from framework.knowledge.chunking import ChunkingOverrides, ChunkingStrategy, resolve_chunking_config
 from framework.knowledge.kb_persistence import build_kb_cache_fingerprint, build_kb_config_dict
@@ -24,39 +25,10 @@ def _kb(paths: list[str], **kwargs) -> KnowledgeBase:
     )
 
 
-def _stub_pdf_extraction(path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Materialize a .pdf source backed by a one-page ``fitz`` stub.
-
-    The unit-test environment replaces PyMuPDF with a minimal ``fitz`` stub
-    (tests/conftest.py) that cannot serve the PDF reader; this richer stand-in
-    lets the real extraction path run, and per-file chunking resolution — the
-    surface under test — operates on the extracted text.
-    """
-    import sys
-    import types
-
-    path.write_bytes(b"%PDF-placeholder")
-
-    class _FakePage:
-        def get_text(self) -> str:
-            return "Rollout guide text extracted from the pdf corpus."
-
-    class _FakeFitzDoc:
-        metadata: dict = {}
-        page_count = 1
-
-        def __len__(self) -> int:
-            return 1
-
-        def load_page(self, _index: int) -> _FakePage:
-            return _FakePage()
-
-        def close(self) -> None:
-            pass
-
-    fitz_stub = types.ModuleType("fitz")
-    fitz_stub.open = lambda *_args, **_kwargs: _FakeFitzDoc()  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "fitz", fitz_stub)
+def _write_pdf(path: Path) -> None:
+    document = canvas.Canvas(str(path), pagesize=(612, 792))
+    document.drawString(72, 720, "Rollout guide text extracted from the pdf corpus.")
+    document.save()
 
 
 async def _resolved_sizes_by_document_type(kb: KnowledgeBase, monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
@@ -82,7 +54,7 @@ async def test_auto_chunk_size_resolves_per_file_type_yaml_sizes(
     md_path = tmp_path / "guide.md"
     md_path.write_text(MARKDOWN_TEXT)
     pdf_path = tmp_path / "guide.pdf"
-    _stub_pdf_extraction(pdf_path, monkeypatch)
+    _write_pdf(pdf_path)
 
     resolved = await _resolved_sizes_by_document_type(_kb([str(md_path), str(pdf_path)], chunk_size=None), monkeypatch)
 
@@ -97,7 +69,7 @@ async def test_explicit_chunk_size_overrides_uniformly_across_file_types(
     md_path = tmp_path / "guide.md"
     md_path.write_text(MARKDOWN_TEXT)
     pdf_path = tmp_path / "guide.pdf"
-    _stub_pdf_extraction(pdf_path, monkeypatch)
+    _write_pdf(pdf_path)
 
     resolved = await _resolved_sizes_by_document_type(_kb([str(md_path), str(pdf_path)], chunk_size=800), monkeypatch)
 

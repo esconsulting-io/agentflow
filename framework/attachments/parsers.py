@@ -232,34 +232,30 @@ def _parse_html_file(file_path: str, max_length: int | None = MAX_TEXT_LENGTH) -
 
 
 class PDFParser:
-    """PDF parser using PyMuPDF."""
+    """PDF parser using PDFium."""
 
     async def _parse(self, file_path: str, max_length: int | None) -> dict[str, Any]:
         try:
 
             def read_sync() -> tuple[str, int, bool]:
-                import fitz  # PyMuPDF
+                from framework.utils import pdf_pages
 
-                doc = fitz.open(file_path)
-                try:
+                with pdf_pages.open_pdf(file_path) as doc:
                     text_parts = []
                     text_length = 0
 
                     truncated = False
-                    for page_num in range(doc.page_count):
-                        page = doc.load_page(page_num)
-                        page_text = page.get_text()
+                    page_count = len(doc)
+                    for page_num in range(page_count):
+                        page_text = pdf_pages.page_text(doc[page_num])
                         if page_text.strip():
                             text_parts.append(page_text)
                             text_length += len(page_text)
                             if max_length is not None and text_length >= max_length:
-                                truncated = page_num < doc.page_count - 1
+                                truncated = page_num < page_count - 1
                                 break
 
-                    page_count = doc.page_count
                     return "\n".join(text_parts), page_count, truncated
-                finally:
-                    doc.close()
 
             text, page_count, page_truncated = await run_with_timeout(
                 read_sync,

@@ -19,7 +19,7 @@ and bubble sizes are explicitly identified as missing native evidence.
 - The shared `slide_deck.py` prepares one immutable archive under the original's
   owned prefix (`<original-key>.<original-sha256>.slides-v2.zip`): rendered PDF and native/OCR evidence.
   LibreOffice renders hidden slides too; a slide-count mismatch fails preparation.
-  Local PyMuPDF/Tesseract OCR discovers text in screenshots. No captioning model
+  Slides render with PDFium and local Tesseract OCR discovers text in screenshots. No captioning model
   or other enrichment-model request is introduced by visual preparation.
 - Before the first answering request, attached PPTX originals and retrieved KB
   originals supply up to eight relevant full-slide images across at most four
@@ -126,8 +126,8 @@ until whole-KB cleanup and must be included in storage capacity planning.
 ## Adoption and rollback
 
 The container adds LibreOffice Impress, English Tesseract data and compatible
-fonts. Local development needs `soffice` and English tessdata discoverable by
-PyMuPDF (`TESSDATA_PREFIX` when necessary). Font substitution and unsupported
+fonts. Local development needs `soffice` and a `tesseract` executable with English
+data on `PATH`. Font substitution and unsupported
 PowerPoint features can change visual fidelity; native evidence remains important.
 
 No schema migration is required. Bootstrap discovers the new tool and KB

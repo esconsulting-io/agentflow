@@ -18,6 +18,7 @@ import os
 from pathlib import Path
 import shutil
 import signal
+import subprocess
 import tempfile
 import zipfile
 
@@ -196,31 +197,48 @@ async def _convert(source: Path, directory: Path) -> Path:
     return output
 
 
+def _ocr_image(image: Path, dpi: int) -> str:
+    """Local Tesseract OCR of one rendered slide; it makes no provider request."""
+    executable = shutil.which("tesseract")
+    if executable is None:
+        raise SlidePreparationError("Slide OCR is unavailable or failed. Contact an administrator.")
+    try:
+        completed = subprocess.run(
+            [executable, str(image), "stdout", "-l", "eng", "--dpi", str(dpi), "-c", "page_separator="],
+            check=True,
+            capture_output=True,
+        )
+    except subprocess.CalledProcessError as exc:
+        raise SlidePreparationError("Slide OCR is unavailable or failed. Contact an administrator.") from exc
+    return completed.stdout.decode("utf-8")
+
+
 def _render_archive(pdf_path: Path, native: list[str], original_key: str, original_hash: str) -> bytes:
-    import pymupdf as fitz
+    from framework.utils import pdf_pages
 
     if pdf_path.stat().st_size > MAX_DECK_BYTES:
         raise SlidePreparationError("Rendered slide PDF exceeds the byte limit")
     pdf = pdf_path.read_bytes()
-    slides = []
-    with fitz.open(stream=pdf, filetype="pdf") as document:
-        if len(document) != len(native):
-            raise SlidePreparationError(
-                "Rendered slide count differs from the PowerPoint; refusing misaligned evidence"
-            )
-        for index in range(len(document)):
-            number, page = index + 1, document[index]
-            # Full-page local OCR discovers screenshot text and preserves spatial
-            # text missed by native extraction. It makes no provider request.
-            try:
-                ocr = page.get_textpage_ocr(
-                    language="eng",
-                    dpi=max(1, min(150, int(72 * RENDER_WIDTH / max(page.rect.width, page.rect.height)))),
-                    full=True,
+    # Full-page local OCR discovers screenshot text and preserves spatial text
+    # missed by native extraction. Slides render to disk under the PDF lock;
+    # OCR runs afterwards so other PDF work is not blocked behind it.
+    rendered = []
+    with tempfile.TemporaryDirectory(prefix="agentflow-slide-ocr-") as temp:
+        with pdf_pages.open_pdf(pdf) as document:
+            if len(document) != len(native):
+                raise SlidePreparationError(
+                    "Rendered slide count differs from the PowerPoint; refusing misaligned evidence"
                 )
-            except RuntimeError as exc:
-                raise SlidePreparationError("Slide OCR is unavailable or failed. Contact an administrator.") from exc
-            slides.append(SlideEvidence(number=number, native_text=native[number - 1], ocr_text=ocr.extractText()))
+            for index in range(len(document)):
+                page = document[index]
+                dpi = max(1, min(150, int(72 * RENDER_WIDTH / max(page.get_size()))))
+                image = Path(temp) / f"slide-{index + 1}.png"
+                image.write_bytes(pdf_pages.render_png(page, dpi / 72))
+                rendered.append((image, dpi))
+        slides = [
+            SlideEvidence(number=number, native_text=native[number - 1], ocr_text=_ocr_image(image, dpi))
+            for number, (image, dpi) in enumerate(rendered, 1)
+        ]
     manifest = DeckManifest(
         original_key=original_key,
         original_sha256=original_hash,
@@ -305,22 +323,18 @@ async def prepare_slide_deck(
 
 
 def render_slide_images(deck: SlideDeck, numbers: list[int], *, crop: SlideCrop | None = None) -> list[bytes]:
-    import pymupdf as fitz
+    from framework.utils import pdf_pages
 
-    with fitz.open(stream=deck.pdf, filetype="pdf") as document:
+    with pdf_pages.open_pdf(deck.pdf) as document:
         if len(document) != len(deck.manifest.slides):
             raise ValueError("Slide PDF does not match its manifest")
         images = []
         for number in numbers:
             page = document[number - 1]
-            region = page.rect
+            width, height = page.get_size()
+            region = (0.0, 0.0, width, height)
             if crop is not None:
-                region = fitz.Rect(
-                    crop.left * region.width,
-                    crop.top * region.height,
-                    crop.right * region.width,
-                    crop.bottom * region.height,
-                )
-            scale = RENDER_WIDTH / max(region.width, region.height)
-            images.append(page.get_pixmap(matrix=fitz.Matrix(scale, scale), clip=region, alpha=False).tobytes("png"))
+                region = (crop.left * width, crop.top * height, crop.right * width, crop.bottom * height)
+            scale = RENDER_WIDTH / max(region[2] - region[0], region[3] - region[1])
+            images.append(pdf_pages.render_png(page, scale, clip=region))
         return images

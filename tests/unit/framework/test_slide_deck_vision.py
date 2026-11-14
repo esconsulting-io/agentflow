@@ -10,8 +10,9 @@ from uuid import uuid4
 import zipfile
 
 from botocore.exceptions import ClientError
-import pymupdf as fitz
+from PIL import Image
 import pytest
+from reportlab.pdfgen import canvas
 
 from framework.agents.agent import Agent
 from framework.context.tool_context import clear_context
@@ -59,11 +60,14 @@ class ObjectStore:
 
 
 def archive(key, original_sha256="a" * 64, count=2):
-    with fitz.open() as pdf:
-        for text in ("NATIVE STAGE 1", "SCREENSHOT SECRET 7391", *[f"Extra slide {n}" for n in range(3, count + 1)]):
-            page = pdf.new_page(width=640, height=360)
-            page.insert_text((50, 80), text, fontsize=22)
-        payload = pdf.tobytes()
+    output = io.BytesIO()
+    pdf = canvas.Canvas(output, pagesize=(640, 360))
+    for text in ("NATIVE STAGE 1", "SCREENSHOT SECRET 7391", *[f"Extra slide {n}" for n in range(3, count + 1)]):
+        pdf.setFont("Helvetica", 22)
+        pdf.drawString(50, 280, text)
+        pdf.showPage()
+    pdf.save()
+    payload = output.getvalue()
     manifest = slide_deck.DeckManifest(
         original_key=key,
         original_sha256=original_sha256,
@@ -217,7 +221,7 @@ async def test_zoom_reaches_dispatch_with_overview_and_preserves_automatic_conte
     )
     parts = request[-1]["content"]
     images = [
-        fitz.Pixmap(base64.b64decode(part["image_url"]["url"].split(",")[1]))
+        Image.open(io.BytesIO(base64.b64decode(part["image_url"]["url"].split(",")[1])))
         for part in parts
         if part["type"] == "image_url"
     ]

@@ -1,8 +1,8 @@
 """Prepare embedded images before they reach the native Office converter.
 
 SVG can load files/URLs inside an image without an External OOXML relationship.
-Render SVG from bytes with MuPDF (no archive or base URI), then pass only PNG
-pixels to LibreOffice. Reject linked SVG assets rather than index missing content.
+Render the validated SVG tree with resvg (no resource directory or base URI), then
+pass only PNG pixels to LibreOffice. Reject linked SVG assets rather than index missing content.
 """
 
 from __future__ import annotations
@@ -67,7 +67,7 @@ def _validate_svg_css(value: str) -> None:
 
 
 def _rasterize_svg(payload: bytes, *, max_image_side: int) -> bytes:
-    import pymupdf
+    import resvg_py
 
     if b"<!DOCTYPE" in payload.upper() or b"<!ENTITY" in payload.upper():
         raise SlidePreparationError("SVG document declarations are unsupported. Use an embedded PNG image.")
@@ -86,10 +86,13 @@ def _rasterize_svg(payload: bytes, *, max_image_side: int) -> bytes:
                     )
             else:
                 _validate_svg_css(value)
-    with pymupdf.open(stream=payload, filetype="svg") as image:
-        page = image[0]
-        scale = max_image_side / max(page.rect.width, page.rect.height)
-        return page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=True).tobytes("png")
+    # Width and height bound the render box; resvg scales to fit while keeping the aspect ratio,
+    # so the longer side is exactly max_image_side.
+    return resvg_py.svg_to_bytes(
+        svg_string=ElementTree.tostring(root, encoding="unicode"),
+        width=max_image_side,
+        height=max_image_side,
+    )
 
 
 def prepare_render_package(payload: bytes, *, max_image_side: int) -> bytes:

@@ -45,9 +45,9 @@ def svg_deck(svg: bytes, *, declared_extension: str = "svg") -> bytes:
 @pytest.mark.parametrize("extension", ["svg", "png"])
 def test_embedded_svg_is_rasterized_even_when_the_declared_type_is_png(extension):
     svg = (
-        b'<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">'
-        b'<defs><clipPath id="clip"><rect width="20" height="20"/></clipPath></defs>'
-        b'<rect width="20" height="20" fill="red" clip-path="url(#clip)"/></svg>'
+        b'<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20">'
+        b'<defs><clipPath id="clip"><rect width="40" height="20"/></clipPath></defs>'
+        b'<rect width="40" height="20" fill="red" clip-path="url(#clip)"/></svg>'
     )
     prepared = prepare_render_package(svg_deck(svg, declared_extension=extension), max_image_side=RENDER_WIDTH)
     with zipfile.ZipFile(io.BytesIO(prepared)) as package:
@@ -56,6 +56,8 @@ def test_embedded_svg_is_rasterized_even_when_the_declared_type_is_png(extension
         image = package.read(image_name)
         assert image.startswith(b"\x89PNG")
         with Image.open(io.BytesIO(image)) as decoded:
+            # The longer side renders at the slide render width; the aspect ratio is kept.
+            assert decoded.size == (RENDER_WIDTH, RENDER_WIDTH // 2)
             assert decoded.getpixel((decoded.width // 2, decoded.height // 2))[:3] == (255, 0, 0)
         relationships = ElementTree.fromstring(package.read("ppt/slides/_rels/slide1.xml.rels"))
         assert any(item.get("Target") == "../media/" + image_name.rsplit("/", 1)[-1] for item in relationships)
@@ -110,7 +112,7 @@ async def test_svg_linked_resources_are_rejected_before_office_conversion(refere
 )
 def test_svg_css_resources_are_rejected_before_rasterization(body, monkeypatch):
     renderer = Mock(side_effect=AssertionError("SVG resource reached rasterization"))
-    monkeypatch.setattr("pymupdf.open", renderer)
+    monkeypatch.setattr("resvg_py.svg_to_bytes", renderer)
     svg = f'<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">{body}</svg>'.encode()
 
     with pytest.raises(SlidePreparationError, match="linked resources are not loaded"):

@@ -1,4 +1,3 @@
-# pyright: reportOptionalMemberAccess=false
 """PDF text extraction for knowledge ingestion."""
 
 from __future__ import annotations
@@ -21,16 +20,17 @@ from framework.knowledge.sources.image_text import (
 from framework.utils.timeout_utils import run_with_timeout
 
 if TYPE_CHECKING:
-    import pymupdf as fitz
+    import pypdfium2 as pdfium
 
     from framework.knowledge.sources.image_text_cache import ImageTextCache
+    from framework.utils.pdf_pages import Box
 
 
 @dataclass(frozen=True)
 class _PdfImageRegion:
     page_index: int
     region_number: int
-    bbox: tuple[float, float, float, float]
+    bbox: Box
     image_sha256: str
     image_offset: int
     image_length: int
@@ -53,40 +53,39 @@ async def read_pdf(
         raise ValueError("Image transcription cache differs from the requested policy or tenant")
 
     def read_sync() -> tuple[list[str], list[int], list[_PdfImageRegion], dict]:
-        import fitz  # PyMuPDF
+        from framework.utils import pdf_pages
 
-        doc = fitz.open(file_path)
         page_texts = []
         image_pages = []
         image_regions = []
         captured_images = {}
-        try:
+        with pdf_pages.open_pdf(file_path) as doc:
+            info = doc.get_metadata_dict(skip_empty=False)
             metadata = {
                 "page_count": len(doc),
-                "title": doc.metadata.get("title", ""),
-                "author": doc.metadata.get("author", ""),
-                "subject": doc.metadata.get("subject", ""),
-                "creator": doc.metadata.get("creator", ""),
-                "producer": doc.metadata.get("producer", ""),
-                "creation_date": doc.metadata.get("creationDate", ""),
-                "modification_date": doc.metadata.get("modDate", ""),
+                "title": info["Title"],
+                "author": info["Author"],
+                "subject": info["Subject"],
+                "creator": info["Creator"],
+                "producer": info["Producer"],
+                "creation_date": info["CreationDate"],
+                "modification_date": info["ModDate"],
             }
             for page_num in range(len(doc)):
-                page = doc.load_page(page_num)
-                page_texts.append(page.get_text())
-                if isinstance(image_text, PdfPageImageTextConfig) and page.get_image_info():
+                page = doc[page_num]
+                page_texts.append(pdf_pages.page_text(page))
+                if isinstance(image_text, PdfPageImageTextConfig) and pdf_pages.image_boxes(page):
                     image_pages.append(page_num)
                 elif isinstance(
                     image_text,
                     (PdfRegionImageTextConfig, PdfTableRegionImageTextConfig, PdfDetailRegionImageTextConfig),
                 ):
                     words = (
-                        page.get_text_words()
+                        pdf_pages.word_boxes(page)
                         if image_text.version in ("pdf-region-v3", "pdf-region-v4", "pdf-region-v5")
                         else None
                     )
-                    for region_number, info in enumerate(page.get_image_info(), 1):
-                        bbox = tuple(info["bbox"])
+                    for region_number, bbox in enumerate(pdf_pages.image_boxes(page), 1):
                         if words is not None:
                             bbox = _complete_native_word_crop(page, bbox, words)
                         rendered = _render_region_on_page(page, bbox)
@@ -108,8 +107,6 @@ async def read_pdf(
                     f"The file exceeds its {image_text.max_pages}-page image processing budget; split the document"
                 )
             return page_texts, image_pages, image_regions, metadata
-        finally:
-            doc.close()
 
     def read_captured_image(region: _PdfImageRegion) -> bytes:
         image_buffer.seek(region.image_offset)
@@ -212,46 +209,57 @@ async def read_pdf(
 
 def _render_pdf_page(file_path: str, page_number: int) -> bytes:
     """Own the parser within the offloaded call; retain only one bounded page image."""
-    import fitz
+    from framework.utils import pdf_pages
 
     # These rendering and transcription limits belong to the persisted pdf-page-v1 policy.
-    with fitz.open(file_path) as document:
-        page = document.load_page(page_number)
-        width, height = page.rect.width, page.rect.height
+    with pdf_pages.open_pdf(file_path) as document:
+        page = document[page_number]
+        width, height = page.get_size()
         scale = min(2.0, 3072 / width, 3072 / height, math.sqrt(4_000_000 / (width * height)) * 0.999)
-        return page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False).tobytes("png")
+        return pdf_pages.render_png(page, scale)
 
 
-def _complete_native_word_crop(
-    page: fitz.Page, bbox: tuple[float, float, float, float], words: list[tuple]
-) -> tuple[float, float, float, float]:
+def _intersect(first: Box, second: Box) -> Box:
+    return max(first[0], second[0]), max(first[1], second[1]), min(first[2], second[2]), min(first[3], second[3])
+
+
+def _is_empty(box: Box) -> bool:
+    return box[0] >= box[2] or box[1] >= box[3]
+
+
+def _complete_native_word_crop(page: pdfium.PdfPage, bbox: Box, words: list[Box]) -> Box:
     """Keep complete intersecting native words; newly exposed words also belong to the crop."""
-    import fitz
+    from framework.utils import pdf_pages
 
-    visible = page.rect * page.derotation_matrix
-    clip = fitz.Rect(bbox) & visible
-    if clip.is_empty:
-        return tuple(clip)
-    rectangles = [fitz.Rect(word[:4]) for word in words]
+    visible = (0.0, 0.0, *pdf_pages.unrotated_size(page))
+    clip = _intersect(bbox, visible)
+    if _is_empty(clip):
+        return clip
     while True:
-        expanded = fitz.Rect(clip)
-        for rectangle in rectangles:
-            if rectangle.intersects(clip):
-                expanded |= rectangle
-        expanded &= visible
+        expanded = clip
+        for word in words:
+            if not _is_empty(word) and not _is_empty(_intersect(word, clip)):
+                expanded = (
+                    min(expanded[0], word[0]),
+                    min(expanded[1], word[1]),
+                    max(expanded[2], word[2]),
+                    max(expanded[3], word[3]),
+                )
+        expanded = _intersect(expanded, visible)
         if expanded == clip:
-            return tuple(clip)
+            return clip
         clip = expanded
 
 
-def _render_region_on_page(page: fitz.Page, bbox: tuple[float, float, float, float]) -> bytes | None:
+def _render_region_on_page(page: pdfium.PdfPage, bbox: Box) -> bytes | None:
     """Render visible pixels so crops, masks, rotation and overlays participate in deduplication."""
-    import fitz
+    from framework.utils import pdf_pages
 
-    # Image bboxes are unrotated; pixmap clipping uses the rendered page's coordinates.
-    clip = (fitz.Rect(bbox) * page.rotation_matrix) & page.rect
-    if clip.is_empty:
+    # Image bboxes are unrotated; render clips use the rendered page's coordinates.
+    clip = _intersect(pdf_pages.to_rendered(page, bbox), (0.0, 0.0, *page.get_size()))
+    if _is_empty(clip):
         return None
+    width, height = clip[2] - clip[0], clip[3] - clip[1]
     # Region policies: 300 DPI with headroom for rounding at the 3,072-side / 4M-pixel bounds.
-    scale = min(300 / 72, 3070 / clip.width, 3070 / clip.height, math.sqrt(3_990_000 / (clip.width * clip.height)))
-    return page.get_pixmap(matrix=fitz.Matrix(scale, scale), clip=clip, alpha=False).tobytes("png")
+    scale = min(300 / 72, 3070 / width, 3070 / height, math.sqrt(3_990_000 / (width * height)))
+    return pdf_pages.render_png(page, scale, clip=clip)

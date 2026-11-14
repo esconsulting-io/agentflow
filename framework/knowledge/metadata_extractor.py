@@ -6,6 +6,7 @@ This module provides comprehensive metadata extraction capabilities for document
 leveraging LLMs for rich document understanding.
 """
 
+import asyncio
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
@@ -359,22 +360,22 @@ class MetadataExtractor:
 
     async def _extract_pdf_metadata(self, file_path: str, _content: str) -> dict[str, Any]:
         """Extract PDF-specific metadata."""
-        import fitz  # PyMuPDF
+        from framework.utils import pdf_pages
 
-        doc = fitz.open(file_path)
-        metadata = doc.metadata
+        def read_sync() -> tuple[int, dict[str, str]]:
+            with pdf_pages.open_pdf(file_path) as doc:
+                return len(doc), doc.get_metadata_dict(skip_empty=False)
 
-        enhanced = {
-            "page_count": doc.page_count,
-            "title": metadata.get("title"),
-            "author": metadata.get("author"),
-            "subject": metadata.get("subject"),
-            "keywords": (metadata.get("keywords", "").split(",") if metadata.get("keywords") else []),
-            "extraction_method": "pymupdf",
+        page_count, metadata = await asyncio.to_thread(read_sync)
+
+        return {
+            "page_count": page_count,
+            "title": metadata["Title"],
+            "author": metadata["Author"],
+            "subject": metadata["Subject"],
+            "keywords": metadata["Keywords"].split(",") if metadata["Keywords"] else [],
+            "extraction_method": "pypdfium2",
         }
-
-        doc.close()
-        return enhanced
 
     async def _extract_docx_metadata(self, file_path: str, _content: str) -> dict[str, Any]:
         """Extract DOCX-specific metadata."""

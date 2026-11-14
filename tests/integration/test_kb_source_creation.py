@@ -14,14 +14,12 @@ from datetime import timedelta
 import hashlib
 import json
 from pathlib import Path
-import sys
 import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 from httpx import ASGITransport, AsyncClient
-import pymupdf
 import pytest
 import pytest_asyncio
 import sqlalchemy as sa
@@ -110,8 +108,6 @@ def pipeline(monkeypatch):
     uploads = []
     embedding_calls = []
     downloads = []
-    # Unit tests globally stub fitz; this module owns actual PDF extraction.
-    monkeypatch.setitem(sys.modules, "fitz", pymupdf)
 
     async def upload(*, kb_id, local_file_path, original_filename):
         object_key = build_s3_key("knowledge_bases", kb_id, Path(local_file_path).name)

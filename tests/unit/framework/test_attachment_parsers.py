@@ -7,11 +7,12 @@ exercise tag stripping, title extraction, and the script/style scrub.
 
 from __future__ import annotations
 
+import io
 from pathlib import Path
-import sys
-from types import SimpleNamespace
 
+from pypdf import PdfWriter
 import pytest
+from reportlab.pdfgen import canvas
 
 from framework.attachments.parsers import (
     MAX_PREVIEW_BYTES,
@@ -258,27 +259,51 @@ async def test_json_parser_handles_missing_file(tmp_path) -> None:
     assert "No such file" in result["text"] or "cannot find" in result["text"]
 
 
+def _write_pdf(path: Path, pages: list[list[str]]) -> bytes:
+    output = io.BytesIO()
+    document = canvas.Canvas(output, pagesize=(612, 792))
+    for lines in pages:
+        for index, line in enumerate(lines):
+            document.drawString(72, 720 - 20 * index, line)
+        document.showPage()
+    document.save()
+    path.write_bytes(output.getvalue())
+    return output.getvalue()
+
+
 @pytest.mark.asyncio
-async def test_pdf_parser_closes_document_when_page_parsing_fails(monkeypatch, tmp_path) -> None:
-    class _Document:
-        page_count = 1
+async def test_pdf_parser_joins_page_text_in_page_and_line_order(tmp_path) -> None:
+    path = tmp_path / "ordered.pdf"
+    _write_pdf(path, [["Alpha heading", "alpha body"], [], ["Gamma heading"]])
 
-        def __init__(self) -> None:
-            self.closed = False
+    result = await PDFParser().parse(str(path))
 
-        def close(self):
-            self.closed = True
+    assert result["text"] == "Alpha heading\nalpha body\n\nGamma heading\n"
+    assert result["structured"] == {"page_count": 3}
+    assert result["summary"] == "PDF with 3 pages"
 
-        def load_page(self, _page_number: int):
-            raise RuntimeError("page parse failed")
 
-    document = _Document()
-    monkeypatch.setitem(sys.modules, "fitz", SimpleNamespace(open=lambda _path: document))
+@pytest.mark.asyncio
+async def test_pdf_parser_reports_encrypted_pdf_and_raises_for_corrupt_pdf(tmp_path) -> None:
+    encrypted = tmp_path / "encrypted.pdf"
+    writer = PdfWriter(clone_from=io.BytesIO(_write_pdf(tmp_path / "plain.pdf", [["secret body"]])))
+    writer.encrypt("owner-password")
+    with encrypted.open("wb") as output:
+        writer.write(output)
+    corrupt = tmp_path / "corrupt.pdf"
+    corrupt.write_bytes(b"%PDF-1.4\nnot a pdf body\n")
 
-    with pytest.raises(RuntimeError, match="page parse failed"):
-        await PDFParser().parse(str(tmp_path / "broken.pdf"))
+    result = await PDFParser().parse(str(encrypted))
+    with pytest.raises(RuntimeError, match="Data format error"):
+        await PDFParser().parse(str(corrupt))
 
-    assert document.closed is True
+    assert result == {
+        "text": "Error reading PDF file: PDF is encrypted and cannot be read without a password",
+        "structured": None,
+        "summary": "Error reading PDF file",
+    }
+    # A failed open releases the process-wide PDFium lock for the next document.
+    assert (await PDFParser().parse(str(tmp_path / "plain.pdf")))["text"] == "secret body\n"
 
 
 @pytest.mark.asyncio

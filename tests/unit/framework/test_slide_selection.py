@@ -1,10 +1,12 @@
 import hashlib
+import io
 import json
 from uuid import uuid4
 
+from PIL import Image
 from pydantic import ValidationError
-import pymupdf as fitz
 import pytest
+from reportlab.pdfgen import canvas
 
 from framework.knowledge.kb_search_model_view import build_kb_search_model_view
 from framework.knowledge.sources.slide_deck import (
@@ -90,11 +92,18 @@ def test_current_retrieval_model_view_supplies_sources_without_trusting_user_tag
 
 
 def test_zoom_renders_the_requested_region_from_pdf_at_its_own_resolution():
-    with fitz.open() as pdf:
-        page = pdf.new_page(width=400, height=200)
-        page.draw_rect(fitz.Rect(0, 0, 200, 200), fill=(1, 0, 0), color=None)
-        page.draw_rect(fitz.Rect(200, 0, 400, 200), fill=(0, 0, 1), color=None)
-        data = pdf.tobytes()
+    # Left half red, right half blue with a green band across the top 50pt of the right half.
+    output = io.BytesIO()
+    pdf = canvas.Canvas(output, pagesize=(400, 200))
+    for color, (x, y, width, height) in (
+        ((1, 0, 0), (0, 0, 200, 200)),
+        ((0, 0, 1), (200, 0, 200, 200)),
+        ((0, 1, 0), (200, 150, 200, 50)),
+    ):
+        pdf.setFillColorRGB(*color)
+        pdf.rect(x, y, width, height, stroke=0, fill=1)
+    pdf.save()
+    data = output.getvalue()
     deck = SlideDeck(
         manifest=DeckManifest(
             original_key="test",
@@ -105,12 +114,26 @@ def test_zoom_renders_the_requested_region_from_pdf_at_its_own_resolution():
         pdf=data,
         checksum="b" * 64,
     )
-    overview = fitz.Pixmap(render_slide_images(deck, [1])[0])
-    zoom = fitz.Pixmap(render_slide_images(deck, [1], crop=SlideCrop(left=0.5, top=0.0, right=1.0, bottom=1.0))[0])
+
+    def render(crop):
+        return Image.open(io.BytesIO(render_slide_images(deck, [1], crop=crop)[0])).convert("RGB")
+
+    overview = render(None)
+    zoom = render(SlideCrop(left=0.5, top=0.0, right=1.0, bottom=1.0))
+    band = render(SlideCrop(left=0.5, top=0.0, right=1.0, bottom=0.25))
+    lower = render(SlideCrop(left=0.5, top=0.5, right=1.0, bottom=1.0))
+
     assert (overview.width, overview.height) == (1600, 800)
     assert (zoom.width, zoom.height) == (1600, 1600)
-    assert overview.pixel(400, 400) == (255, 0, 0)
-    assert zoom.pixel(400, 400) == (0, 0, 255)
+    assert (band.width, band.height) == (1600, 400)
+    assert (lower.width, lower.height) == (1600, 800)
+    assert overview.getpixel((400, 400)) == (255, 0, 0)
+    assert overview.getpixel((1200, 50)) == (0, 255, 0)
+    assert zoom.getpixel((400, 400)) == (0, 0, 255)
+    assert zoom.getpixel((400, 100)) == (0, 255, 0)
+    # Crop fractions use a top-left origin: the top quarter is the green band, the lower half is blue.
+    assert {band.getpixel((x, y)) for x in (0, 800, 1599) for y in (0, 200, 399)} == {(0, 255, 0)}
+    assert {lower.getpixel((x, y)) for x in (0, 800, 1599) for y in (0, 400, 799)} == {(0, 0, 255)}
 
 
 @pytest.mark.parametrize("left", [0.99, 1.0])

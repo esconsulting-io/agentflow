@@ -2,13 +2,14 @@
 
 import hashlib
 import importlib
+import io
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
-import pymupdf as fitz
 import pytest
+from reportlab.pdfgen import canvas
 
 from framework.agents.agent import Agent
 from framework.exceptions import ToolError
@@ -25,11 +26,14 @@ pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 @pytest.fixture
 def visual_deck(monkeypatch):
-    with fitz.open() as pdf:
-        for number in range(1, 25):
-            page = pdf.new_page(width=320, height=180)
-            page.draw_rect(page.rect, fill=(number / 24, 0, 0))
-        payload = pdf.tobytes()
+    output = io.BytesIO()
+    pdf = canvas.Canvas(output, pagesize=(320, 180))
+    for number in range(1, 25):
+        pdf.setFillColorRGB(number / 24, 0, 0)
+        pdf.rect(0, 0, 320, 180, stroke=0, fill=1)
+        pdf.showPage()
+    pdf.save()
+    payload = output.getvalue()
     manifest = DeckManifest(
         original_key="attachments/review.pptx",
         original_sha256="a" * 64,

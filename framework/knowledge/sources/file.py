@@ -56,7 +56,7 @@ async def extract_file_document(
         return content, metadata, document_type
     if ext == ".docx":
         # Reader modules are imported lazily on purpose: they pull heavy third-party
-        # parser dependencies (PyMuPDF, pandas/openpyxl, python-docx, python-pptx),
+        # parser dependencies (pypdfium2, pandas/openpyxl, python-docx, python-pptx),
         # and staying lazy keeps module import cheap for every process that never
         # parses that format. Framework-internal and stdlib imports live at module top.
         from framework.knowledge.sources.docx import read_docx

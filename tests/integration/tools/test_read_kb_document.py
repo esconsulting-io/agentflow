@@ -12,7 +12,6 @@ from dataclasses import dataclass
 from io import BytesIO
 import os
 from pathlib import Path
-import sys
 import uuid
 
 import docx
@@ -20,7 +19,6 @@ import httpx
 import litellm
 import openpyxl
 import pptx
-import pymupdf
 import pytest
 import pytest_asyncio
 import sqlalchemy as sa
@@ -36,6 +34,7 @@ from framework.knowledge.citation_locator import build_kb_document_locator
 from framework.knowledge.kb_document_reader import KB_DOCUMENT_NOT_FOUND_MESSAGE
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.tools.result_serialization import READ_PAGE_CHARS
+from tests.fixtures.pdf_documents import Page, Text, build_pdf
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.integration.tools.kb_files_world import (
     DeterministicEmbeddingProvider,
@@ -155,8 +154,6 @@ async def world(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.Mo
     litellm.aclient_session = client
     litellm.in_memory_llm_clients_cache.flush_cache()
     await start_funder_runtime()
-    fitz_alias = pytest.MonkeyPatch()
-    fitz_alias.setitem(sys.modules, "fitz", pymupdf)
     try:
         async with disposable_tenant("processing-test-read-kb-document-") as tenant:
             async with tenant_context(tenant):
@@ -239,7 +236,6 @@ async def world(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.Mo
                 documents=documents,
             )
     finally:
-        fitz_alias.undo()
         await close_funder_runtime()
         litellm.aclient_session = previous_session
         litellm.in_memory_llm_clients_cache.flush_cache()
@@ -409,11 +405,7 @@ def _structured_source(name: str) -> bytes:
     sentinel = _STRUCTURED_SENTINELS[name]
     buffer = BytesIO()
     if name.endswith(".pdf"):
-        document = pymupdf.open()
-        document.new_page().insert_text((72, 72), sentinel)
-        payload = document.tobytes()
-        document.close()
-        return payload
+        return build_pdf([Page([Text((72, 72), sentinel)])])
     if name.endswith(".docx"):
         document = docx.Document()
         document.add_paragraph(sentinel)

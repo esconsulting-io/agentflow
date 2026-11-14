@@ -24,12 +24,12 @@ from __future__ import annotations
 import base64
 import html as html_lib
 import io
+from pathlib import Path
 import re
 from typing import TYPE_CHECKING, Any, cast
 
 from bs4 import BeautifulSoup, Comment, Tag  # pyright: ignore[reportPrivateImportUsage]
 from PIL import Image
-import pymupdf
 from xhtml2pdf import pisa
 
 from framework.exceptions import ToolError
@@ -51,6 +51,7 @@ if TYPE_CHECKING:
 logger = get_logger()
 
 _DEFAULT_TITLE = "Report"
+_CJK_FONT = Path(__file__).parent / "fonts" / "droid_sans_fallback" / "DroidSansFallback.ttf"
 _CJK_TEXT = re.compile(r"[\u1100-\u11ff\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]+")
 
 # The content box of the @page rule below (letter, 0.75in margins), in points. xhtml2pdf ignores max-width,
@@ -185,7 +186,7 @@ def render_report_pdf(
 
 
 def _prepare_cjk_text(soup: BeautifulSoup) -> str:
-    """Embed the existing PyMuPDF font only for CJK runs; retain Latin styles and code spacing."""
+    """Embed the bundled Droid Sans Fallback font only for CJK runs; retain Latin styles and code spacing."""
     found = False
     for text in list(soup.find_all(string=_CJK_TEXT)):
         if isinstance(text, Comment) or text.parent is None or text.parent.name == "style":
@@ -204,7 +205,7 @@ def _prepare_cjk_text(soup: BeautifulSoup) -> str:
     if not found:
         return ""
     # A subset of the TrueType font is embedded by ReportLab, so downloads work offline in any viewer.
-    encoded = base64.b64encode(pymupdf.Font("cjk").buffer).decode("ascii")
+    encoded = base64.b64encode(_CJK_FONT.read_bytes()).decode("ascii")
     return (
         f"@font-face {{ font-family: ReportCJK; src: url(data:font/ttf;base64,{encoded}); }}"
         ".report-cjk { font-family: ReportCJK; }"

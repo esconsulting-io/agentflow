@@ -1,30 +1,30 @@
 """Real-file tests proving PDF/Excel/PPTX parsing runs off the event loop.
 
-These parsers used heavy synchronous libraries (PyMuPDF, pandas, python-pptx)
-directly inside ``async def``, blocking the request event loop on chat/KB
-upload paths. The fix routes the sync extraction through
-``run_with_timeout`` / ``asyncio.to_thread`` like the docx/pdf knowledge-source
-siblings.
+PDF, Excel and PowerPoint parsing (PDFium, pandas, python-pptx) is synchronous,
+so it runs through ``run_with_timeout`` / ``asyncio.to_thread`` instead of
+blocking the request event loop on chat/KB upload paths.
 
-The tests use real Excel/PPTX documents and the suite's PyMuPDF stub. They
-check extracted content, imports occurring in worker threads, and a 1ms
-heartbeat advancing while a deliberately slow parse is in flight.
+The tests use real PDF/Excel/PPTX documents. They check extracted content,
+parser work occurring in worker threads, and a 1ms heartbeat advancing while a
+deliberately slow parse is in flight. PDFium is not thread-safe, so concurrent
+PDF parses are also exercised end to end.
 """
 
 import asyncio
 import builtins
 from collections.abc import Callable
-import sys
 import threading
 import time
 
 import pytest
+from reportlab.pdfgen import canvas
 
 from framework.attachments.ingestion import count_attachment_tokens
 from framework.attachments.parsers import ExcelParser, PDFParser
 from framework.knowledge.sources.pdf import read_pdf
 from framework.knowledge.sources.pptx import read_powerpoint
 from framework.knowledge.sources.xlsx import read_excel
+from framework.utils import pdf_pages
 
 pytestmark = [pytest.mark.component]
 
@@ -52,14 +52,10 @@ async def test_html_source_parses_the_complete_document_off_loop(tmp_path, monke
     assert parser_threads[0] != threading.get_ident()
 
 
-def _make_pdf(path: str) -> None:
-    # ``tests/conftest.py`` installs a global PyMuPDF (``fitz``) stub, so the
-    # parser under test reads a fixed 1-page "sample text" document regardless
-    # of bytes. We still write a non-empty file so path/size handling is real;
-    # the load-bearing assertion for PDF is that the sync extraction is
-    # offloaded via run_with_timeout (the heartbeat check below).
-    with open(path, "wb") as fh:
-        fh.write(b"%PDF-1.4\n% stubbed by conftest fitz\n")
+def _make_pdf(path: str, text: str = "sample text") -> None:
+    document = canvas.Canvas(path, pagesize=(612, 792))
+    document.drawString(72, 720, text)
+    document.save()
 
 
 def _make_xlsx(path: str) -> None:
@@ -126,68 +122,70 @@ async def _heartbeat_ticks_during(coro):
     return result, ticks
 
 
+def _record_pdf_open_threads(monkeypatch: pytest.MonkeyPatch, *, delay: float = 0.0) -> list[int]:
+    """Record the thread of every PDF open while preserving the real parser."""
+    open_pdf = pdf_pages.open_pdf
+    seen_threads: list[int] = []
+
+    def tracking_open(source):
+        seen_threads.append(threading.get_ident())
+        time.sleep(delay)
+        return open_pdf(source)
+
+    monkeypatch.setattr(pdf_pages, "open_pdf", tracking_open)
+    return seen_threads
+
+
 @pytest.mark.asyncio
 async def test_pdf_parser_extracts_and_stays_off_loop(tmp_path, monkeypatch):
     pdf_path = tmp_path / "report.pdf"
     _make_pdf(str(pdf_path))
-    fitz_stub = sys.modules["fitz"]
-    monkeypatch.setattr(fitz_stub, "open", _slow_call(fitz_stub.open))
-
     main_thread = threading.get_ident()
-    import_threads = _record_import_threads(monkeypatch, "fitz")
+    open_threads = _record_pdf_open_threads(monkeypatch, delay=0.02)
 
     result, ticks = await _heartbeat_ticks_during(PDFParser().parse(str(pdf_path)))
 
-    # conftest's fitz stub yields a single "sample text" page.
-    assert result["text"].strip() == "sample text"
+    assert result["text"] == "sample text\n"
     assert result["structured"]["page_count"] == 1
     assert result["summary"] == "PDF with 1 page"
     assert ticks > 0, "PDF parse blocked the event loop (no heartbeat ticks)"
 
-    assert import_threads
-    assert all(thread_id != main_thread for thread_id in import_threads)
+    assert open_threads
+    assert all(thread_id != main_thread for thread_id in open_threads)
 
 
 @pytest.mark.asyncio
-async def test_pdf_source_imports_pymupdf_in_worker_thread(tmp_path, monkeypatch):
-    class _PdfDoc:
-        metadata = {
-            "title": "",
-            "author": "",
-            "subject": "",
-            "creator": "",
-            "producer": "",
-            "creationDate": "",
-            "modDate": "",
-        }
-
-        def __len__(self):
-            return 1
-
-        def load_page(self, _idx):
-            class _Page:
-                def get_text(self):
-                    return "source text"
-
-            return _Page()
-
-        def close(self):
-            pass
-
-    fitz_stub = sys.modules["fitz"]
-    monkeypatch.setattr(fitz_stub, "open", lambda *_args, **_kwargs: _PdfDoc())
-
+async def test_pdf_source_parses_in_worker_thread(tmp_path, monkeypatch):
     pdf_path = tmp_path / "source.pdf"
-    _make_pdf(str(pdf_path))
+    _make_pdf(str(pdf_path), "source text")
     main_thread = threading.get_ident()
-    import_threads = _record_import_threads(monkeypatch, "fitz")
+    open_threads = _record_pdf_open_threads(monkeypatch)
 
     content, metadata = await read_pdf(str(pdf_path))
 
-    assert "source text" in content
+    assert content == "\n\n--- Page 1 ---\n\nsource text\n"
     assert metadata["page_count"] == 1
-    assert import_threads
-    assert all(thread_id != main_thread for thread_id in import_threads)
+    assert open_threads
+    assert all(thread_id != main_thread for thread_id in open_threads)
+
+
+@pytest.mark.asyncio
+async def test_concurrent_pdf_parses_each_return_their_own_text(tmp_path):
+    paths = []
+    for index in range(12):
+        path = tmp_path / f"concurrent-{index}.pdf"
+        _make_pdf(str(path), f"document number {index}")
+        paths.append(str(path))
+
+    results = await asyncio.gather(
+        *(PDFParser().parse(path) for path in paths[:6]),
+        *(read_pdf(path) for path in paths[6:]),
+    )
+
+    for index, result in enumerate(results[:6]):
+        assert result["text"] == f"document number {index}\n"
+    for index, (content, _metadata) in enumerate(results[6:], 6):
+        assert content == f"\n\n--- Page 1 ---\n\ndocument number {index}\n"
 
 
 @pytest.mark.asyncio

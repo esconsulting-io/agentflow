@@ -7,6 +7,7 @@ doubled; admission, job ownership, source custody and publication use PostgreSQL
 
 import hashlib
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import UUID
 
 import pytest
@@ -55,13 +56,13 @@ async def test_explicit_powerpoint_rebuild_adds_notes_and_image_text_from_retain
     from PIL import Image, ImageDraw
     from pptx import Presentation
     from pptx.util import Inches
-    import pymupdf
 
     from framework.knowledge import source_text
     from framework.knowledge.source_text import SourceTextReference
     from framework.knowledge.sources import slide_deck
     from framework.knowledge.sources.pptx import read_powerpoint
     from framework.llm.litellm_service import LiteLLMService
+    from tests.fixtures.pdf_documents import Page, Text, build_pdf
 
     kb, database = source_kb
     budget_context, _fence, _authority = funded_processing_tenant
@@ -113,13 +114,18 @@ async def test_explicit_powerpoint_rebuild_adds_notes_and_image_text_from_retain
 
     # This test owns upgrade/publication, not the external OCR engine. Seed a
     # real archive for the exact retained bytes using the production archive
-    # builder and native reader, with only OCR's library boundary controlled.
+    # builder and native reader, with only the OCR process boundary controlled.
     rendered = tmp_path / "rendered.pdf"
-    with pymupdf.open() as document:
-        page = document.new_page(width=720, height=540)
-        page.insert_text((30, 40), image_text, fontsize=20)
-        document.save(rendered)
-    monkeypatch.setattr(pymupdf.Page, "get_textpage_ocr", lambda page, **_kwargs: page.get_textpage())
+    rendered.write_bytes(build_pdf([Page([Text((30, 40), image_text, size=20)], (720, 540))]))
+    find_executable = slide_deck.shutil.which
+    monkeypatch.setattr(
+        slide_deck.shutil,
+        "which",
+        lambda name: "/test/tesseract" if name == "tesseract" else find_executable(name),
+    )
+    monkeypatch.setattr(
+        slide_deck.subprocess, "run", lambda *_args, **_kwargs: SimpleNamespace(stdout=f"{image_text}\n".encode())
+    )
     native, _metadata = await read_powerpoint(str(original))
     checksum = hashlib.sha256(payload).hexdigest()
     cached_key = slide_deck.asset_key(source.object_key, checksum)

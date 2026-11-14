@@ -7,13 +7,13 @@ import hashlib
 from io import BytesIO
 import os
 from pathlib import Path
-import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 from PIL import Image, ImageDraw, PngImagePlugin
 from pydantic import ValidationError
-import pymupdf
+from pypdf import PdfWriter
+from pypdf.generic import RectangleObject
 import pytest
 
 from framework.knowledge.chunking import ChunkingOverrides
@@ -27,15 +27,12 @@ from framework.knowledge.sources.image_text import (
     file_image_text_config,
 )
 from framework.services import ServiceRegistry
+from framework.utils import pdf_pages
+from tests.fixtures.pdf_documents import Fill, Page, Picture, Text, build_pdf, word_boxes
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
 IMAGE_TEXT = "Control | Requirement\nGV.SC-10 | Plan activities after the supplier relationship ends."
-
-
-@pytest.fixture(autouse=True)
-def actual_pdf_parser(monkeypatch):
-    monkeypatch.setitem(sys.modules, "fitz", pymupdf)
 
 
 def _pdf(path: Path, *, image_pages: int, mixed: bool = False) -> None:
@@ -43,15 +40,11 @@ def _pdf(path: Path, *, image_pages: int, mixed: bool = False) -> None:
     ImageDraw.Draw(image).text((30, 30), IMAGE_TEXT, fill="black", font_size=30)
     buffer = BytesIO()
     image.save(buffer, "PNG")
-    with pymupdf.open() as document:
-        page = document.new_page()
-        page.insert_text((36, 36), "Native procurement overview; retained verbatim.")
-        for index in range(image_pages):
-            page = document.new_page()
-            if mixed and index == 0:
-                page.insert_text((36, 36), "Native supplier section heading")
-            page.insert_image(pymupdf.Rect(36, 80, 560, 440), stream=buffer.getvalue())
-        document.save(path)
+    pages = [Page([Text((36, 36), "Native procurement overview; retained verbatim.")])]
+    for index in range(image_pages):
+        heading = [Text((36, 36), "Native supplier section heading")] if mixed and index == 0 else []
+        pages.append(Page([*heading, Picture((36, 80, 560, 440), buffer.getvalue())]))
+    path.write_bytes(build_pdf(pages))
 
 
 def _model(monkeypatch, *, content: str = IMAGE_TEXT, finish: str = "stop", refusal=None):
@@ -172,17 +165,14 @@ async def test_region_deduplication_preserves_rotated_clipped_and_overlaid_image
     ImageDraw.Draw(image).rectangle((100, 0, 199, 99), fill="blue")
     buffer = BytesIO()
     image.save(buffer, "PNG")
-    with pymupdf.open() as document:
-        for index in range(5):
-            page = document.new_page(width=400, height=600)
-            bbox = pymupdf.Rect(-100, 200, 100, 300) if index == 4 else pymupdf.Rect(100, 200, 300, 300)
-            page.insert_image(bbox, stream=buffer.getvalue())
-            page.insert_text((36, 36), f"Native heading {index + 1}")
-            if index == 2:
-                page.draw_rect(pymupdf.Rect(200, 200, 300, 300), color=None, fill=(1, 1, 1), overlay=True)
-            if index == 3:
-                page.set_rotation(90)
-        document.save(path)
+    pages = []
+    for index in range(5):
+        bbox = (-100, 200, 100, 300) if index == 4 else (100, 200, 300, 300)
+        items = [Picture(bbox, buffer.getvalue()), Text((36, 36), f"Native heading {index + 1}")]
+        if index == 2:
+            items.append(Fill((200, 200, 300, 300), (1, 1, 1)))
+        pages.append(Page(items, size=(400, 600), rotation=90 if index == 3 else 0))
+    path.write_bytes(build_pdf(pages))
     service = _model(monkeypatch)
     documents = [document async for document in _source(path).load()]
     assert len(documents) == 5
@@ -203,6 +193,35 @@ async def test_region_deduplication_preserves_rotated_clipped_and_overlaid_image
     assert rotated.getpixel((rotated.width // 2, 3 * rotated.height // 4)) == (0, 0, 255)
     assert clipped.getpixel((clipped.width // 2, clipped.height // 2)) == (0, 0, 255)
     assert all(render.width * render.height <= 4_000_000 and max(render.size) <= 3072 for render in renders)
+
+
+async def test_region_receipt_and_render_use_the_visible_crop_box_and_page_rotation(tmp_path, monkeypatch):
+    path = tmp_path / "cropped-rotated.pdf"
+    image = Image.new("RGB", (200, 100), "red")
+    ImageDraw.Draw(image).rectangle((100, 0, 199, 99), fill="blue")
+    buffer = BytesIO()
+    image.save(buffer, "PNG")
+    # MediaBox 600x800 with the image at (150, 260)-(350, 360) from its top-left corner.
+    writer = PdfWriter(
+        clone_from=BytesIO(build_pdf([Page([Picture((150, 260, 350, 360), buffer.getvalue())], size=(600, 800))]))
+    )
+    writer.pages[0].cropbox = RectangleObject((50, 60, 550, 760))
+    writer.pages[0].rotate(90)
+    with path.open("wb") as output:
+        writer.write(output)
+    service = _model(monkeypatch)
+
+    documents = [document async for document in _source(path).load()]
+
+    receipt = documents[0].metadata["image_text"]["regions"][0]
+    # Unrotated coordinates measured from the CropBox's top-left corner.
+    assert receipt["bbox"] == (100.0, 220.0, 300.0, 320.0)
+    image_url = service.create_chat_completion.await_args.kwargs["messages"][0]["content"][1]["image_url"]["url"]
+    with Image.open(BytesIO(base64.b64decode(image_url.split(",", 1)[1]))) as rendered:
+        # A 100x200pt rotated region at 300 DPI covers every touched device pixel.
+        assert rendered.size == (417, 834)
+        assert rendered.getpixel((208, 200)) == (255, 0, 0)
+        assert rendered.getpixel((208, 634)) == (0, 0, 255)
 
 
 @pytest.mark.parametrize("rotation", [0, 90])
@@ -229,22 +248,20 @@ async def test_context_regions_keep_complete_native_words_at_image_edges_and_pre
     path = tmp_path / "signature-and-name.pdf"
     buffer = BytesIO()
     Image.new("RGB", (200, 100), "white").save(buffer, "PNG")
-    bbox = pymupdf.Rect(280, 110, 400, 180)
-    with pymupdf.open() as document:
-        page = document.new_page(width=450, height=300)
-        page.insert_image(bbox, stream=buffer.getvalue(), keep_proportion=False)
-        page.insert_text((275, 115), "Marc Benioff", fontsize=14)
-        page.insert_text((275, 183), "Chief Executive Officer", fontsize=14)
-        words = [pymupdf.Rect(word[:4]) for word in page.get_text("words")]
-        page.set_rotation(rotation)
-        document.save(path)
+    bbox = (280.0, 110.0, 400.0, 180.0)
+    texts = [Text((275, 115), "Marc Benioff", size=14), Text((275, 183), "Chief Executive Officer", size=14)]
+    words = [word for text in texts for word in word_boxes(text)]
+    path.write_bytes(
+        build_pdf([Page([Picture(bbox, buffer.getvalue(), keep_proportion=False), *texts], (450, 300), rotation)])
+    )
     service = _model(monkeypatch, content="Marc Benioff\nChief Executive Officer")
     old = [document async for document in _source(path).load()]
     new = [document async for document in _source(path, policy=policy).load()]
     old_receipt = old[0].metadata["image_text"]["regions"][0]
     new_receipt = new[0].metadata["image_text"]["regions"][0]
-    assert old_receipt["bbox"] == tuple(bbox)
-    assert all(pymupdf.Rect(new_receipt["bbox"]).contains(word) for word in words)
+    assert old_receipt["bbox"] == bbox
+    x0, y0, x1, y1 = new_receipt["bbox"]
+    assert all(x0 <= left and y0 <= top and right <= x1 and bottom <= y1 for left, top, right, bottom in words)
     assert old_receipt["image_sha256"] != new_receipt["image_sha256"]
     assert new[0].metadata["image_text"]["version"] == policy.version
     assert service.create_chat_completion.await_count == 2
@@ -264,14 +281,12 @@ async def test_distinct_region_budget_rejects_before_any_provider_call(tmp_path,
     from framework.knowledge.exceptions import IndexingError
 
     path = tmp_path / "distinct-images.pdf"
-    with pymupdf.open() as document:
-        for color in ("red", "green", "blue"):
-            page = document.new_page()
-            image = Image.new("RGB", (200, 100), color)
-            buffer = BytesIO()
-            image.save(buffer, "PNG")
-            page.insert_image(pymupdf.Rect(36, 80, 560, 440), stream=buffer.getvalue())
-        document.save(path)
+    pages = []
+    for color in ("red", "green", "blue"):
+        buffer = BytesIO()
+        Image.new("RGB", (200, 100), color).save(buffer, "PNG")
+        pages.append(Page([Picture((36, 80, 560, 440), buffer.getvalue())]))
+    path.write_bytes(build_pdf(pages))
     service = _model(monkeypatch)
     with pytest.raises(IndexingError, match="2-region image processing budget"):
         [
@@ -287,10 +302,7 @@ async def test_large_region_provider_payload_stays_within_render_limits(tmp_path
     path = tmp_path / "large-region.pdf"
     buffer = BytesIO()
     Image.new("RGB", (200, 100), "blue").save(buffer, "PNG")
-    with pymupdf.open() as document:
-        page = document.new_page(width=3200, height=2000)
-        page.insert_image(page.rect, stream=buffer.getvalue())
-        document.save(path)
+    path.write_bytes(build_pdf([Page([Picture((0, 0, 3200, 2000), buffer.getvalue())], size=(3200, 2000))]))
     service = _model(monkeypatch)
     [document async for document in _source(path).load()]
     request = service.create_chat_completion.await_args.kwargs
@@ -306,11 +318,11 @@ async def test_region_dispatch_uses_the_exact_preflight_render_without_rendering
     path = tmp_path / "parser-state.pdf"
     _pdf(path, image_pages=1)
     service = _model(monkeypatch)
-    actual_render = pymupdf.Page.get_pixmap
+    actual_render = pdf_pages.render_png
     captures = []
 
     def stateful_render(page, *args, **kwargs):
-        png = actual_render(page, *args, **kwargs).tobytes("png")
+        png = actual_render(page, *args, **kwargs)
         if captures:
             # Emulate render-state-dependent encoding at the upstream parser seam.
             # The same pixels with another PNG encoding must never be re-admitted.
@@ -321,9 +333,9 @@ async def test_region_dispatch_uses_the_exact_preflight_render_without_rendering
                 image.save(buffer, "PNG", pnginfo=info)
                 png = buffer.getvalue()
         captures.append(png)
-        return SimpleNamespace(tobytes=lambda _format: png)
+        return png
 
-    monkeypatch.setattr(pymupdf.Page, "get_pixmap", stateful_render)
+    monkeypatch.setattr(pdf_pages, "render_png", stateful_render)
     documents = [document async for document in _source(path).load()]
 
     assert len(captures) == 1

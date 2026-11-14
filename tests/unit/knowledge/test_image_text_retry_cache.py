@@ -5,13 +5,11 @@ import hashlib
 from io import BytesIO
 import json
 from pathlib import Path
-import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 from botocore.exceptions import ClientError
 from PIL import Image, ImageDraw
-import pymupdf
 import pytest
 
 from framework.knowledge.chunking import ChunkingOverrides
@@ -27,6 +25,7 @@ from framework.knowledge.sources.image_text import (
 from framework.knowledge.sources.image_text_cache import ImageTextCache
 from framework.services import ServiceRegistry
 from framework.services.s3_service import S3Service
+from tests.fixtures.pdf_documents import Page, Picture, build_pdf
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
@@ -107,17 +106,15 @@ def source_record(path: Path):
 async def test_retry_reuses_only_completed_images_and_keeps_their_original_usage_receipts(
     tmp_path, monkeypatch, storage, policy
 ):
-    monkeypatch.setitem(sys.modules, "fitz", pymupdf)
     path = tmp_path / "supplier.pdf"
-    with pymupdf.open() as pdf:
-        for index in range(3):
-            image = Image.new("RGB", (450, 200), "white")
-            ImageDraw.Draw(image).text((20, 30), f"Supplier requirement {index}", font_size=24, fill="black")
-            buffer = BytesIO()
-            image.save(buffer, "PNG")
-            page = pdf.new_page()
-            page.insert_image(pymupdf.Rect(36, 80, 560, 440), stream=buffer.getvalue())
-        pdf.save(path)
+    pages = []
+    for index in range(3):
+        image = Image.new("RGB", (450, 200), "white")
+        ImageDraw.Draw(image).text((20, 30), f"Supplier requirement {index}", font_size=24, fill="black")
+        buffer = BytesIO()
+        image.save(buffer, "PNG")
+        pages.append(Page([Picture((36, 80, 560, 440), buffer.getvalue())]))
+    path.write_bytes(build_pdf(pages))
     model = SimpleNamespace(
         create_chat_completion=AsyncMock(side_effect=[completion("Requirement 0"), completion("[unreadable]")])
     )

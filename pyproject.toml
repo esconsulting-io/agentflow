@@ -63,7 +63,8 @@ dependencies = [
     "pydantic>=2",
     "pydantic-settings>=2.0.0",
     "pyjwt>=2.15.0",
-    "pymupdf>=1.23.0",
+    # PDFium (BSD-3-Clause / Apache-2.0) renders PDF pages and extracts their text and image geometry.
+    "pypdfium2==5.14.0",
     # CVE-2026-119203 through CVE-2026-119209: crafted PDFs cause unbounded runtime or memory use.
     "pypdf>=6.21.4",
     "pyyaml",
@@ -74,6 +75,8 @@ dependencies = [
     "redis[hiredis]>=5.0.0",
     "reportlab>=4.4.0",
     "requests",
+    # resvg (MIT) rasterizes validated SVG slide images before Office conversion.
+    "resvg-py>=0.5.0",
     "slack-bolt>=1.23.0",
     "sqlalchemy[asyncio]>=2.0.0",
     "statsmodels==0.15.0",
@@ -185,7 +188,7 @@ eval_datasets = [
 eval_environments = ["*/ENVIRONMENT.json"]
 artifacts = ["**/*.md", "**/*.py"]
 knowledge_bases = ["**/*.md", "**/*.txt", "**/*.yaml", "**/*.yml"]
-framework = ["**/*.yaml", "**/*.json", "**/*.md", "llm/catalog/PI_LICENSE", "artifacts/vendor/frontend_design/LICENSE.txt"]
+framework = ["**/*.yaml", "**/*.json", "**/*.md", "llm/catalog/PI_LICENSE", "artifacts/vendor/frontend_design/LICENSE.txt", "services/fonts/**/*.ttf", "services/fonts/**/LICENSE.txt"]
 migrations = ["**/*.py"]
 prompts = ["**/*.md", "**/*.py"]
 skills = ["**/*.md", "**/*.j2", "**/*.html", "**/*.json", "**/*.js", "**/*.css", "**/*.gz", "**/*.gz.b64"]

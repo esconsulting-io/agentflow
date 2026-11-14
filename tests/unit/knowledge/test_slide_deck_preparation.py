@@ -3,16 +3,18 @@
 import asyncio
 import hashlib
 import io
+import itertools
 from pathlib import Path
+import subprocess
 from types import SimpleNamespace
 from uuid import uuid4
 from xml.etree import ElementTree
 import zipfile
 
 from botocore.exceptions import ClientError
+from PIL import Image
 from pptx import Presentation
 from pptx.util import Inches
-import pymupdf
 import pytest
 
 from framework.attachments import ingestion
@@ -23,6 +25,7 @@ from framework.knowledge.sources import slide_deck
 from framework.knowledge.sources.file import FileKnowledgeSource
 from framework.knowledge.sources.slide_errors import SlidePreparationError
 from framework.prompts.context_aggregation import build_llm_input_with_context_tags
+from tests.fixtures.pdf_documents import Page, Text, build_pdf
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
@@ -80,21 +83,34 @@ def cold_deck(tmp_path, monkeypatch):
         conversions.append(arguments)
         directory = Path(arguments[arguments.index("--outdir") + 1])
         source = Path(arguments[-1])
-        with pymupdf.open() as document:
-            for number in (1, 2):
-                page = document.new_page(width=640, height=360)
-                page.insert_text((30, 50), f"Image-only evidence {number}: control 7391")
-            document.save(directory / (source.stem + ".pdf"))
+        (directory / (source.stem + ".pdf")).write_bytes(
+            build_pdf(
+                [Page([Text((30, 50), f"Image-only evidence {number}: control 7391")], (640, 360)) for number in (1, 2)]
+            )
+        )
 
         async def wait():
             return 0
 
         return SimpleNamespace(returncode=0, wait=wait)
 
-    # External process and OCR-engine boundaries are controlled; the owned
-    # native reader, archive, publication and subsequent loading remain real.
+    # Each preparation OCRs slides 1 and 2 in order.
+    ocr_texts = itertools.cycle(f"Image-only evidence {number}: control 7391\n" for number in (1, 2))
+
+    def tesseract(arguments, **kwargs):
+        executable, image, *options = arguments
+        assert executable == "/test/soffice"
+        assert options == ["stdout", "-l", "eng", "--dpi", "150", "-c", "page_separator="]
+        assert kwargs == {"check": True, "capture_output": True}
+        # A 640x360pt slide renders at 150 DPI before OCR.
+        with Image.open(image) as rendered:
+            assert rendered.size == (1334, 750)
+        return SimpleNamespace(stdout=next(ocr_texts).encode())
+
+    # The Office converter and OCR processes are controlled; the owned
+    # rendering, native reader, archive, publication and subsequent loading remain real.
     monkeypatch.setattr(slide_deck.asyncio, "create_subprocess_exec", converter)
-    monkeypatch.setattr(pymupdf.Page, "get_textpage_ocr", lambda page, **_kwargs: page.get_textpage())
+    monkeypatch.setattr(slide_deck.subprocess, "run", tesseract)
     return SimpleNamespace(path=path, key=key, checksum=checksum, store=store, conversions=conversions)
 
 
@@ -182,6 +198,19 @@ async def test_valid_kb_deck_retains_actionable_preparation_error(cold_deck, mon
     assert knowledge_source.extraction_errors == {"source.pptx": str(error.value)}
     assert cold_deck.store.writes == []
     assert cold_deck.conversions == []
+
+
+async def test_failed_ocr_publishes_no_slide_evidence(cold_deck, monkeypatch):
+    def failed_tesseract(arguments, **_kwargs):
+        raise subprocess.CalledProcessError(1, arguments, stderr=b"Failed loading language 'eng'")
+
+    monkeypatch.setattr(slide_deck.subprocess, "run", failed_tesseract)
+
+    with pytest.raises(SlidePreparationError, match="^Slide OCR is unavailable or failed. Contact an administrator.$"):
+        await slide_deck.prepare_slide_deck("review", cold_deck.key, cold_deck.checksum, file_path=str(cold_deck.path))
+
+    assert cold_deck.store.writes == []
+    assert len(cold_deck.conversions) == 1
 
 
 async def test_cached_ocr_preview_marks_prompt_partial_without_mutating_stored_metadata(cold_deck, monkeypatch):

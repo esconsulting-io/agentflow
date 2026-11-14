@@ -30,7 +30,6 @@ from docx.oxml.ns import qn
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from PIL import Image
-import pymupdf
 import pytest
 import sqlalchemy as sa
 import tiktoken
@@ -72,6 +71,7 @@ from framework.tools.result_cache import CACHED_RESULTS_TABLE, get_result_cache
 from framework.tools.sandbox.deno_executor import deno_runtime_available
 from framework.tools.sandbox.pyodide_assets import pyodide_assets_available
 from framework.tools.sandbox.worker_pool import shutdown_sandbox_worker_pool
+from framework.utils import pdf_pages
 from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.utils.mock_services import MockLLMService
@@ -3066,13 +3066,11 @@ async def test_report_export_walks_shared_chart_blocks_and_accepts_the_browser_p
 
     # With the browser's PNG in hand (S3 serves it in production), the PDF embeds it at the chart's position.
     pdf_specs, pdf_soup = prepare_report_pdf(updated.content["content"])
-    pdf = pymupdf.open(
-        stream=render_report_pdf(
-            pdf_specs, pdf_soup, title="Outlook", image_bytes_by_id={"chart-forecast-png": _chart_png(1456, 770)}
-        ),
-        filetype="pdf",
+    rendered = render_report_pdf(
+        pdf_specs, pdf_soup, title="Outlook", image_bytes_by_id={"chart-forecast-png": _chart_png(1456, 770)}
     )
-    assert sum(len(page.get_image_info()) for page in pdf) == 1
+    with pdf_pages.open_pdf(rendered) as pdf:
+        assert sum(len(pdf_pages.image_boxes(pdf[index])) for index in range(len(pdf))) == 1
 
 
 def _chart_png(width: int, height: int) -> bytes:
@@ -3101,15 +3099,15 @@ async def test_consecutive_report_charts_export_as_separate_blocks_within_the_pa
     validate_report_charts(markdown, saved_markdown=None)
 
     specs, soup = prepare_report_pdf(markdown)
-    pdf = pymupdf.open(stream=render_report_pdf(specs, soup, title="Layout", image_bytes_by_id=images), filetype="pdf")
-    page = pdf[0]
-    content_left, content_right = 54, page.rect.width - 54
-    first, second = (pymupdf.Rect(info["bbox"]) for info in page.get_image_info())
-    for box, (pixel_width, pixel_height) in ((first, (1456, 770)), (second, (1456, 650))):
-        assert content_left - 1 <= box.x0 and box.x1 <= content_right + 1
-        assert box.width > 0.95 * (content_right - content_left)
-        assert abs(box.height / box.width - pixel_height / pixel_width) < 0.01
-    assert second.y0 >= first.y1, "each chart is its own block, stacked rather than side by side"
+    with pdf_pages.open_pdf(render_report_pdf(specs, soup, title="Layout", image_bytes_by_id=images)) as pdf:
+        page = pdf[0]
+        content_left, content_right = 54, page.get_width() - 54
+        first, second = pdf_pages.image_boxes(page)
+    for (x0, y0, x1, y1), (pixel_width, pixel_height) in ((first, (1456, 770)), (second, (1456, 650))):
+        assert content_left - 1 <= x0 and x1 <= content_right + 1
+        assert x1 - x0 > 0.95 * (content_right - content_left)
+        assert abs((y1 - y0) / (x1 - x0) - pixel_height / pixel_width) < 0.01
+    assert second[1] >= first[3], "each chart is its own block, stacked rather than side by side"
 
     specs, html_text = render_markdown_to_html(markdown)
     document = Document(

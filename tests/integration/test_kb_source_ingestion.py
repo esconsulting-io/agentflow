@@ -5,11 +5,9 @@ from __future__ import annotations
 import asyncio
 import hashlib
 from pathlib import Path
-import sys
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
-import pymupdf
 import pytest
 import sqlalchemy as sa
 
@@ -474,9 +472,6 @@ async def test_worker_indexes_exact_originals_and_recovers_checkpoint_without_re
 ):
     """Actual extraction/publication and durable job results agree for good, empty, and malformed inputs."""
     kb, database = source_kb
-    # The global unit-test fixture stubs fitz. This integration owns the real
-    # PDF parser boundary; restore the installed implementation for this test.
-    monkeypatch.setitem(sys.modules, "fitz", pymupdf)
     contents = {
         "good": b"NIST supplier incident response evidence must cover recovery and improvement.",
         "empty": b"  \n",
