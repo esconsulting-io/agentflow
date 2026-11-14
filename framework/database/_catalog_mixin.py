@@ -456,6 +456,8 @@ class _ContentCatalogMixin:
         body: str | None = None,
         tags: list[str] | None = None,
         required_tools: list[str] | None = None,
+        required_artifacts: list[str] | None = None,
+        required_skills: list[str] | None = None,
         frontmatter: dict[str, JsonValue] | None = None,
         upsert_files: dict[str, str] | None = None,
         delete_file_paths: list[str] | None = None,
@@ -481,7 +483,15 @@ class _ContentCatalogMixin:
         if required_tools is not None:
             sets.append("required_tools = CAST(:required_tools AS jsonb)")
             params["required_tools"] = json.dumps(list(required_tools))
-
+        if required_artifacts is not None:
+            sets.append("required_artifacts = CAST(:required_artifacts AS jsonb)")
+            params["required_artifacts"] = json.dumps(list(required_artifacts))
+        if required_skills is not None:
+            sets.append("required_skills = CAST(:required_skills AS jsonb)")
+            params["required_skills"] = json.dumps(list(required_skills))
+        changes_requirements = (
+            required_tools is not None or required_artifacts is not None or required_skills is not None
+        )
         if frontmatter is not None:
             sets.append("frontmatter = CAST(:frontmatter AS jsonb)")
             params["frontmatter"] = json.dumps(validate_skill_frontmatter(frontmatter))
@@ -495,14 +505,14 @@ class _ContentCatalogMixin:
         try:
             async with self.async_session_factory() as session:
                 await guard_owned_catalog_write(session, "skill", skill_id)
-                if required_tools is not None or available is not None:
+                if changes_requirements or available is not None:
                     await acquire_locks(session, [RESOURCE_DEPENDENCY_EDIT_LOCK])
                 consumer_agent_ids = (
                     await self._lock_catalog_resource_agents_in_session(session, "skill", skill_id)
                     if available is not None
                     else []
                 )
-                if expected_revision is not None or required_tools is not None:
+                if expected_revision is not None or changes_requirements:
                     lock = await session.execute(
                         text(
                             "SELECT name, revision FROM skills "
@@ -551,7 +561,7 @@ class _ContentCatalogMixin:
                         ),
                         params,
                     )
-                if required_tools is not None:
+                if changes_requirements:
                     await sync_agents_for_tool_skill(self, current.name, session=session)
                 if available is not None:
                     await sync_agent_tool_requirements(self, agent_ids=consumer_agent_ids, session=session)

@@ -64,10 +64,13 @@ from framework.skills.validation import (
     SkillFiles,
     SkillFrontmatter,
     SkillName,
+    SkillRequiredArtifacts,
+    SkillRequiredSkills,
     SkillRequiredTools,
     SkillTags,
     SkillUploadPath,
     validate_skill_file_path,
+    validate_skill_not_self_required,
 )
 from framework.utils.db_session import session_scope
 
@@ -107,6 +110,8 @@ class SkillUpdateRequest(BaseModel):
     body: str | None = Field(default=None, max_length=MAX_SKILL_BODY_LENGTH)
     tags: SkillTags | None = None
     required_tools: SkillRequiredTools | None = None
+    required_artifacts: SkillRequiredArtifacts | None = None
+    required_skills: SkillRequiredSkills | None = None
     files: SkillFiles | None = None
     delete_files: SkillDeleteFilePaths | None = None
     frontmatter: SkillFrontmatter | None = None
@@ -130,10 +135,17 @@ class SkillUpdateRequest(BaseModel):
             self.description is not None
             or self.body is not None
             or self.tags is not None
-            or self.required_tools is not None
+            or self.changes_requirements
             or self.frontmatter is not None
             or bool(self.files)
             or bool(self.delete_files)
+        )
+
+    @property
+    def changes_requirements(self) -> bool:
+        """Whether the update replaces any of the skill's requirement lists."""
+        return (
+            self.required_tools is not None or self.required_artifacts is not None or self.required_skills is not None
         )
 
 
@@ -562,6 +574,11 @@ async def update_skill(request: SkillUpdateRequest, skill_id: SkillIdPath, curre
     skill = await _require_any_skill(db, skill_id)
     if request.changes_definition:
         _guard_editable_definition(skill)
+    if request.required_skills is not None:
+        try:
+            validate_skill_not_self_required(skill.name, request.required_skills)
+        except ValueError as exc:
+            raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, "skill_definition_invalid", str(exc)) from exc
     if request.expected_revision is not None and skill.revision != request.expected_revision:
         raise _revision_conflict(skill.revision)
     before = await _skill_detail_for_writer(db, skill, current_user=current_user)
@@ -571,6 +588,8 @@ async def update_skill(request: SkillUpdateRequest, skill_id: SkillIdPath, curre
         body=request.body,
         tags=request.tags,
         required_tools=request.required_tools,
+        required_artifacts=request.required_artifacts,
+        required_skills=request.required_skills,
         frontmatter=request.frontmatter,
         upsert_files=request.files,
         delete_file_paths=request.delete_files,
@@ -582,7 +601,7 @@ async def update_skill(request: SkillUpdateRequest, skill_id: SkillIdPath, curre
         if current is None:
             raise _skill_not_found(skill_id)
         raise _revision_conflict(current.revision)
-    if request.required_tools is not None or request.available is not None:
+    if request.changes_requirements or request.available is not None:
         await invalidate_tenant_runtime_caches(tools=True, operation="skill update")
     invalidate_tenant_prompt_block_cache(current_user.tenant_name)
     response = await _written_skill_detail(db, skill_id, current_user=current_user)

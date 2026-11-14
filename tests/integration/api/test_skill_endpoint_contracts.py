@@ -204,7 +204,7 @@ async def test_uploaded_required_artifacts_survive_preview_create_and_reload(cli
 
 
 @pytest.mark.asyncio
-async def test_uploaded_required_skills_survive_preview_create_and_reload_but_not_update(client: AsyncClient) -> None:
+async def test_uploaded_required_skills_survive_preview_create_reload_and_update(client: AsyncClient) -> None:
     name = f"canvas-guide-{uuid4().hex[:12]}"
     _act_as(_admin())
     self_required = await client.post(
@@ -242,11 +242,27 @@ async def test_uploaded_required_skills_survive_preview_create_and_reload_but_no
         [row] = [item for item in listed.json() if item["id"] == skill_id]
         assert row["required_skills"] == ["html-template-registry"]
 
-        update = await client.patch(f"/api/v1/skills/{skill_id}", json={"required_skills": []})
-        assert update.status_code == 422, update.text
+        cleared = await client.patch(f"/api/v1/skills/{skill_id}", json={"required_skills": []})
+        assert cleared.status_code == 200, cleared.text
+        assert cleared.json()["required_skills"] == []
         reloaded = await get_skill_by_id(await get_database(), UUID(skill_id), include_unavailable=False)
         assert reloaded is not None
-        assert reloaded.required_skills == frozenset({"html-template-registry"})
+        assert reloaded.required_skills == frozenset()
+
+        self_update = await client.patch(f"/api/v1/skills/{skill_id}", json={"required_skills": [name]})
+        assert self_update.status_code == 422, self_update.text
+        assert self_update.json()["code"] == "skill_definition_invalid"
+        assert f"Skill '{name}' cannot require itself" in self_update.json()["message"]
+        unchanged = await get_skill_by_id(await get_database(), UUID(skill_id), include_unavailable=False)
+        assert unchanged is not None
+        assert (unchanged.required_skills, unchanged.revision) == (frozenset(), reloaded.revision)
+
+        with_artifact = await client.patch(f"/api/v1/skills/{skill_id}", json={"required_artifacts": ["report"]})
+        assert with_artifact.status_code == 200, with_artifact.text
+        assert with_artifact.json()["required_artifacts"] == ["report"]
+        stored_artifacts = await get_skill_by_id(await get_database(), UUID(skill_id), include_unavailable=False)
+        assert stored_artifacts is not None
+        assert stored_artifacts.required_artifacts == frozenset({"report"})
     finally:
         await _delete_skill(skill_id)
 

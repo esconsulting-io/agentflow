@@ -316,8 +316,8 @@ A skill declares the skills it always needs in `required_skills:` frontmatter, s
 `html-canvas` and `motion-html-canvas` declare `html-template-registry`, so it is available to any run that
 includes them. Required skills are derived from the selected roots, not persisted as extra `agent_skills` rows.
 Removing the last canvas root releases the implicit template access; an explicit template assignment remains intact.
-The skills API exposes `required_skills` so editors can show what a selection includes. Create and upload accept it;
-update does not, like `required_artifacts`.
+The skills API exposes `required_skills` so editors can show what a selection includes. Create, upload and update
+accept both `required_skills` and `required_artifacts`; a skill cannot require itself.
 
 `goal-management` is run-only: active goal turns and background goal follow-ups receive the skill and
 `load_skill` automatically, even with no saved skills. Ordinary turns do not expose it, including when
