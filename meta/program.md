@@ -108,7 +108,6 @@ validated by `framework/skills/defaults.py` (`ALLOWED_FRONTMATTER_FIELDS`):
 | `description` | yes | The one-line catalog entry the LLM sees to decide when to load the skill |
 | `agents` | no | Agent class names that auto-receive the skill; omit for none/manual assignment |
 | `tags` | no | Kebab-case labels for filtering / grouping |
-| `enabled_env` | no | Env var that must equal `"1"` for the skill to be discovered |
 
 Skills are auto-discovered at startup and upserted into every tenant DB during
 `bootstrap_tenant()` (`framework/bootstrap/tenant_bootstrap.py` →
@@ -617,7 +616,7 @@ prompts/                         # Prompt blocks (EDITABLE)
     available_knowledge_bases/PROMPT.py
 
 skills/                          # On-demand playbooks — one folder per skill (EDITABLE)
-  report-preparation/SKILL.md    #   frontmatter (description/agents/tags/enabled_env) + markdown body
+  report-preparation/SKILL.md    #   frontmatter (description/agents/tags) + markdown body
   brand/SKILL.md.j2              #   per-tenant rendered skill
 
 artifacts/                       # Artifact types — one folder per type (EDITABLE)

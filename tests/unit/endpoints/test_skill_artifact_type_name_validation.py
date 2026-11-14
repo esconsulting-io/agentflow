@@ -15,7 +15,7 @@ from framework.skills.draft import SkillDraftContent
 from framework.skills.validation import (
     MAX_SKILL_BODY_LENGTH,
     MAX_SKILL_FILE_CONTENT_LENGTH,
-    MAX_TAG_LENGTH,
+    MAX_SKILL_TAG_LENGTH,
     MAX_TAGS_PER_SKILL,
 )
 
@@ -176,7 +176,7 @@ def test_skill_tags_reject_duplicates() -> None:
 
 
 def test_skill_tags_reject_too_long() -> None:
-    long_tag = "a" * (MAX_TAG_LENGTH + 1)
+    long_tag = "a" * (MAX_SKILL_TAG_LENGTH + 1)
     with pytest.raises(ValidationError):
         SkillDraftContent(name="my-skill", description="ok", tags=[long_tag])
 

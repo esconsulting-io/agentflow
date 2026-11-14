@@ -17,7 +17,7 @@ from framework.context.tool_context import get_auth_principal, set_auth_principa
 from framework.database.connection import parse_database_url, set_current_tenant
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.mcp import service as mcp_service
-from framework.skills import get_skill
+from framework.skills import get_skill_by_id, list_skills
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.regression]
@@ -65,10 +65,7 @@ async def catalog_fixture(monkeypatch, count):
                     args,
                 )
                 await session.execute(
-                    text(
-                        "INSERT INTO skill_files (skill_id,path,content) VALUES "
-                        "(:id,'references/guide.md','é'),(:id,'SKILL.md','excluded')"
-                    ),
+                    text("INSERT INTO skill_files (skill_id,path,content) VALUES (:id,'references/guide.md','é')"),
                     args,
                 )
                 await session.execute(
@@ -256,9 +253,17 @@ async def test_catalog_metadata_uses_one_read_lease_and_preserves_rows(monkeypat
                 event.remove(engine, "before_cursor_execute", query)
                 event.remove(engine, "checkout", checkout)
                 event.remove(engine, "checkin", checkin)
-            read = get_skill if kind == "skills" else get_artifact
+            read = (
+                (lambda db, resource_id: get_skill_by_id(db, UUID(resource_id), include_unavailable=False))
+                if kind == "skills"
+                else get_artifact
+            )
             assert await read(db, ids[0]) is None
-            assert await read(db, f"catalog_{agent_name}_000") is None
+            hidden_name = f"catalog_{agent_name}_000"
+            if kind == "skills":
+                assert await list_skills(db=db, names=[hidden_name], include_unavailable=True) == []
+            else:
+                assert await get_artifact(db, hidden_name) is None
             assert (await read(db, str(controls[0]))).owner_scope.model_dump() == owner
             assert (await read(db, str(controls[1]))).owner_scope is None
             set_auth_principal(
@@ -283,7 +288,7 @@ async def test_catalog_metadata_uses_one_read_lease_and_preserves_rows(monkeypat
                     not repaired
                     and statement.startswith("SELECT")
                     and f"FROM {kind}" in statement
-                    and "LIMIT 1" in statement
+                    and ("WHERE s.id = " if kind == "skills" else "LIMIT 1") in statement
                 ):
                     repaired.append(True)
                     conn.execute(

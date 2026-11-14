@@ -31,14 +31,13 @@ def build_skill(*, id: str, name: str, **overrides: Any) -> Skill:
 
 
 def build_skill_default(*, id: str, name: str, description: str, body: str, **overrides: Any) -> SkillDefault:
-    """Return a plain bundled skill (no agents, requirements, files or env gate), overriding any field by keyword."""
+    """Return a plain bundled skill (no agents, requirements or files), overriding any field by keyword."""
     fields: dict[str, Any] = {
         "default_agents": (),
         "tags": (),
         "required_tools": (),
         "required_artifacts": (),
         "required_skills": (),
-        "enabled_env": None,
         "files": {},
         "frontmatter": {},
         "is_templated": False,

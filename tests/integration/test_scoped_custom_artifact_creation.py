@@ -1,6 +1,6 @@
 """Settings draft finalization preserves verified creation scope atomically."""
 
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import delete, event, select
@@ -296,7 +296,7 @@ async def test_availability_reset_or_sibling_grant_cannot_transfer_creation_owne
     from framework.artifacts import get_artifact
     from framework.context.tool_context import set_auth_principal
     from framework.services.scoped_resource_binding_service import upsert_scoped_resource_binding_in_session
-    from framework.skills import get_skill
+    from framework.skills import get_skill_by_id
     from tests.fixtures.principals import authenticated_principal_fixture
 
     db, resource_id, path = await _create_scoped_catalog_resource(scoped_draft, kind)
@@ -339,7 +339,11 @@ async def test_availability_reset_or_sibling_grant_cannot_transfer_creation_owne
             global_row = await session.scalar(select(ArtifactModel).where(ArtifactModel.name == next(iter(labels))))
             global_row.is_active = False
             global_row.available = False
-    get = get_artifact if kind == "artifact" else get_skill
+    get = (
+        get_artifact
+        if kind == "artifact"
+        else (lambda db, resource_id: get_skill_by_id(db, UUID(resource_id), include_unavailable=False))
+    )
     for selected, expected_owner in [((*path[:1], sibling), None), (path, path[-1])]:
         set_auth_principal(
             authenticated_principal_fixture(

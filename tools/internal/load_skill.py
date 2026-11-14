@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Literal, NoReturn
+from typing import TYPE_CHECKING, Annotated, Literal, NoReturn
+import uuid
 
 from pydantic import Field
 
@@ -20,7 +21,14 @@ from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_value
 from framework.services.brand_profile_service import BRAND_SKILL_NAME, render_runtime_brand_skill
-from framework.skills import Skill, SkillFileNotFoundError, filter_skills_for_runtime, get_skill
+from framework.skills import (
+    Skill,
+    filter_skills_for_runtime,
+    get_skill_by_id,
+    get_skill_file_content,
+    list_skill_file_contents,
+    list_skill_file_entries,
+)
 from framework.skills.runtime import list_runtime_skills
 from framework.skills.skill import (
     filter_skill_file_paths,
@@ -30,6 +38,9 @@ from framework.skills.skill import (
 )
 from framework.skills.validation import MAX_SKILL_FILE_PATH_LENGTH, MAX_SKILL_NAME_LENGTH
 from framework.tools.clean_validation import AppliesWhen
+
+if TYPE_CHECKING:
+    from framework.database.postgresql import PostgreSQLDatabase
 
 logger = get_logger()
 
@@ -104,7 +115,7 @@ async def _load_runtime_brand_content(
     inputs: dict[str, object],
 ) -> str:
     body, files = await render_runtime_brand_skill()
-    paths = sorted(path for path in files if path != "SKILL.md")
+    paths = sorted(files)
     if action == "list":
         return format_skill_file_list(filter_skill_file_paths(paths, file_path))
     if search_query is not None:
@@ -116,6 +127,10 @@ async def _load_runtime_brand_content(
             )
         return files[file_path]
     return format_skill_body_with_files(body, paths)
+
+
+async def _support_file_paths(db: PostgreSQLDatabase, skill_id: str) -> list[str]:
+    return [entry.path for entry in (await list_skill_file_entries(db, [skill_id]))[skill_id]]
 
 
 def _validated_search_query(action: SkillLoadAction, query: str | None, inputs: dict[str, object]) -> str | None:
@@ -209,11 +224,11 @@ async def load_skill(
             action=action, file_path=file_path, search_query=search_query, inputs=inputs
         )
     if action == "list":
-        return await skill.list_files(db, directory=file_path)
+        return format_skill_file_list(filter_skill_file_paths(await _support_file_paths(db, skill.id), file_path))
     if search_query is not None:
-        return await skill.search_files(db, query=search_query)
+        return search_skill_files(await list_skill_file_contents(db, skill.id), search_query)
     if file_path is None:
-        hydrated_skill = await get_skill(db, skill.id)
+        hydrated_skill = await get_skill_by_id(db, uuid.UUID(skill.id), include_unavailable=False)
         if hydrated_skill is None:
             _raise_loader_error("SKILL_NOT_FOUND", _skill_not_found_message(skill_name, available_skills), inputs)
         if hydrated_skill.required_artifacts:
@@ -231,9 +246,9 @@ async def load_skill(
                     "in this run; continue without the skill.",
                     inputs,
                 )
-        return await hydrated_skill.load_content(db)
-    try:
-        return await skill.load_content(db, file_path=file_path)
-    except SkillFileNotFoundError:
-        paths = await skill.list_file_paths(db)
+        return format_skill_body_with_files(hydrated_skill.require_body(), await _support_file_paths(db, skill.id))
+    content = await get_skill_file_content(db, skill.id, file_path)
+    if content is None:
+        paths = await _support_file_paths(db, skill.id)
         _raise_loader_error("SKILL_FILE_NOT_FOUND", _file_not_found_message(skill_name, file_path, paths), inputs)
+    return content

@@ -1,4 +1,4 @@
-"""Skill lookups preserve name precedence; detail and support-file reads release their single lease."""
+"""Skill detail and support-file reads release their single lease."""
 
 import json
 from uuid import UUID, uuid4
@@ -8,42 +8,9 @@ from sqlalchemy import event, text
 
 from app.api_errors import ApiError
 from app.endpoints import skills
-from framework.skills import get_skill
 from tests.integration.test_settings_catalog_read_leases import catalog_fixture
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.regression]
-
-
-async def test_skill_lookup_is_indexed_name_first_and_preserves_disabled_visibility(monkeypatch):
-    async with catalog_fixture(monkeypatch, 2) as (db, ids, body, principal, suffix):
-        async with db.async_session_factory() as session:
-            await session.execute(
-                text("UPDATE skills SET name=:name WHERE id=:id"), {"name": str(ids[0]), "id": ids[1]}
-            )
-            await session.commit()
-        queries = []
-
-        def query(conn, cursor, statement, parameters, context, executemany):
-            queries.append(statement)
-
-        event.listen(db.engine.sync_engine, "after_cursor_execute", query)
-        try:
-            match = await get_skill(db, str(ids[0]))
-            assert match.id == str(ids[1])  # Name match wins over the other row's ID.
-            assert len(queries) == 2 and "id::text =" not in queries[0]
-            assert "AS receipts" in queries[1] and "scoped_resource_bindings" in queries[1]
-            assert match.body == body
-        finally:
-            event.remove(db.engine.sync_engine, "after_cursor_execute", query)
-        async with db.async_session_factory() as session:
-            await session.execute(text("UPDATE skills SET available=false WHERE id=:id"), {"id": ids[1]})
-            await session.commit()
-        assert (await get_skill(db, str(ids[0]))).id == str(ids[0])
-        assert (await get_skill(db, str(ids[0]), include_unavailable=True)).id == str(ids[1])
-        assert await get_skill(db, str(ids[0]).upper()) is None  # ID matching remains canonical/case-sensitive.
-        assert await get_skill(db, str(uuid4())) is None
-        assert await get_skill(db, "not-a-uuid-or-skill") is None
-        assert db.engine.sync_engine.pool.checkedout() == 0
 
 
 @pytest.mark.parametrize("kind", ["detail", "file"])

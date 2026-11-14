@@ -92,8 +92,9 @@ def _validate_targeting(
 def validate_and_summarize(*, strict: bool = False) -> ContentCounts:
     """Count discovered content, warn on unknown agent targets, and log the startup summary.
 
-    KB-template discovery honors ``strict``; artifact and skill discovery follow
-    ``AGENTFLOW_STRICT_DISCOVERY``. In strict mode
+    KB-template discovery honors ``strict``; artifact discovery follows
+    ``AGENTFLOW_STRICT_DISCOVERY``; skill discovery always raises on an invalid
+    skill. In strict mode
     any targeting warning raises ``ValueError`` after the summary is logged.
     """
     prompt_blocks_static, prompt_blocks_dynamic = _count_prompt_blocks()

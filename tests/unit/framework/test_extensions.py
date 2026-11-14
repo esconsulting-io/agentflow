@@ -52,7 +52,6 @@ from framework.extensions.contributions import (
     register_agent_relationship_defaults,
     register_agent_tool_defaults,
     register_extension_readiness_check,
-    register_new_agent_skill_defaults,
 )
 from framework.extensions.request_profiles import request_user_profile_provider_registry
 from framework.extensions.workflow_events import workflow_event_provider_registry
@@ -1381,22 +1380,6 @@ def test_extension_agent_artifact_defaults_reject_unknown_resources():
             registered_agent_names={"CustomerAgent"},
             registered_artifact_names={"report"},
         )
-
-
-def test_extension_new_agent_skill_defaults_preserve_order_and_are_idempotent():
-    register_new_agent_skill_defaults(["customer-brief", "customer-playbook"])
-    register_new_agent_skill_defaults(["customer-brief"])
-
-    assert extension_contribution_registry.new_agent_skill_defaults() == (
-        "customer-brief",
-        "customer-playbook",
-    )
-
-
-@pytest.mark.parametrize("skill_names", [[], ["Bad Skill"], ["duplicate", "duplicate"]])
-def test_extension_new_agent_skill_defaults_reject_invalid_values(skill_names: list[str]):
-    with pytest.raises(ExtensionContributionError):
-        register_new_agent_skill_defaults(skill_names)
 
 
 def test_tool_runtime_policy_union_validation_and_rollback():

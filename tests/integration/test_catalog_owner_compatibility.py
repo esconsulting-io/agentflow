@@ -1,7 +1,7 @@
 """Always-on readers protect ownership before and after operator activation."""
 
 import json
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import text
@@ -10,7 +10,7 @@ from sqlalchemy.exc import DBAPIError
 from framework.artifacts.catalog import get_artifact
 from framework.context.tool_context import set_auth_principal
 from framework.services.catalog_ownership import catalog_owners
-from framework.skills.skill import get_skill
+from framework.skills.skill import get_skill_by_id
 from tests.fixtures.catalog_ownership import active_catalog_owner_writes  # noqa: F401
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.integration import test_scoped_custom_artifact_creation as scoped_tests
@@ -63,7 +63,11 @@ async def test_preclassification_receipts_never_become_tenant_wide(scoped_draft,
         with pytest.raises(DBAPIError):
             async with session.begin_nested():
                 await catalog_owners(session, catalog_kind, ["not-a-uuid"])
-    get = get_artifact if kind == "artifact" else get_skill
+    get = (
+        get_artifact
+        if kind == "artifact"
+        else (lambda db, resource_id: get_skill_by_id(db, UUID(resource_id), include_unavailable=False))
+    )
     try:
         for selected, readable in [(path[:1], False), (path, receipt == "valid")]:
             set_auth_principal(
@@ -157,7 +161,11 @@ async def test_unclassified_receipts_cannot_be_reset_before_activation(
             ),
         )
     )
-    get = get_artifact if kind == "artifact" else get_skill
+    get = (
+        get_artifact
+        if kind == "artifact"
+        else (lambda db, resource_id: get_skill_by_id(db, UUID(resource_id), include_unavailable=False))
+    )
     assert await get(db, resource_id) is None
     assert blocked is True
     assert await service.list_bindings(resource_type=resource_type, resource_id=resource_id) == before

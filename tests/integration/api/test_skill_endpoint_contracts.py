@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 import os
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from httpx import ASGITransport, AsyncClient
 import pytest
@@ -21,8 +21,8 @@ from app.asgi import app
 from app.middleware.auth0_middleware import get_current_user
 from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.models.agent_models import AgentConfig
-from framework.skills import get_skill
-from framework.skills.defaults import scan_skill_root
+from framework.skills import get_skill_by_id, list_skills
+from framework.skills.defaults import scan_skill_root, skill_id_for
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -171,7 +171,7 @@ async def test_uploaded_required_artifacts_survive_preview_create_and_reload(cli
         )
         assert detail["files"] == [{"path": "references/outline.md", "size": len(b"Outline.")}]
 
-        stored = await get_skill(await get_database(), skill_id)
+        stored = await get_skill_by_id(await get_database(), UUID(skill_id), include_unavailable=False)
         assert stored is not None
         assert stored.required_artifacts == frozenset({"report"})
 
@@ -235,7 +235,7 @@ async def test_uploaded_required_skills_survive_preview_create_and_reload_but_no
     skill_id = created.json()["id"]
     try:
         assert created.json()["required_skills"] == ["html-template-registry"]
-        stored = await get_skill(await get_database(), skill_id)
+        stored = await get_skill_by_id(await get_database(), UUID(skill_id), include_unavailable=False)
         assert stored is not None
         assert stored.required_skills == frozenset({"html-template-registry"})
         listed = await client.get("/api/v1/skills")
@@ -244,7 +244,7 @@ async def test_uploaded_required_skills_survive_preview_create_and_reload_but_no
 
         update = await client.patch(f"/api/v1/skills/{skill_id}", json={"required_skills": []})
         assert update.status_code == 422, update.text
-        reloaded = await get_skill(await get_database(), skill_id)
+        reloaded = await get_skill_by_id(await get_database(), UUID(skill_id), include_unavailable=False)
         assert reloaded is not None
         assert reloaded.required_skills == frozenset({"html-template-registry"})
     finally:
@@ -257,7 +257,7 @@ async def test_bundled_required_skills_converge_to_rows_and_the_tool_catalog_clo
     ``@tool(required_skills=...)`` closure through that row drifts from the catalog response."""
     _act_as(_admin())
     for skill_name in ("html-canvas", "motion-html-canvas"):
-        stored = await get_skill(await get_database(), skill_name)
+        stored = await get_skill_by_id(await get_database(), UUID(skill_id_for(skill_name)), include_unavailable=False)
         assert stored is not None
         assert stored.required_skills == frozenset({"html-template-registry"})
         detail = await client.get(f"/api/v1/skills/{await _skill_id_by_name(client, skill_name)}")
@@ -284,19 +284,20 @@ async def test_bundled_required_skills_converge_to_rows_and_the_tool_catalog_clo
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("directive", ["agents: [MainAgent]", "enabled_env: FEATURE_FLAG"])
-async def test_upload_rejects_bundle_only_directives(client: AsyncClient, directive: str) -> None:
+async def test_upload_rejects_bundle_only_directives(client: AsyncClient) -> None:
     name = f"bundled-{uuid4().hex[:12]}"
     _act_as(_admin())
     preview = await client.post(
         "/api/v1/skills/preview",
-        json={"files": {"SKILL.md": f"---\nname: {name}\ndescription: Bundled only.\n{directive}\n---\nBody.\n"}},
+        json={
+            "files": {"SKILL.md": f"---\nname: {name}\ndescription: Bundled only.\nagents: [MainAgent]\n---\nBody.\n"}
+        },
     )
 
     assert preview.status_code == 422, preview.text
     assert preview.json()["code"] == "skill_import_invalid"
     assert "only valid for bundled skills" in preview.json()["message"]
-    assert await get_skill(await get_database(), name, include_unavailable=True) is None
+    assert await list_skills(db=await get_database(), names=[name], include_unavailable=True) == []
 
 
 @pytest.mark.asyncio
@@ -328,7 +329,7 @@ async def test_non_admins_are_forbidden_before_skills_or_agents_are_loaded(
             response = await client.request(method, url, json=body)
             assert (response.status_code, response.json()) == (403, _ADMIN_DENIAL), (method, url)
 
-        stored = await get_skill(await get_database(), skill_id)
+        stored = await get_skill_by_id(await get_database(), UUID(skill_id), include_unavailable=False)
         assert stored is not None
         assert (stored.description, stored.available) == ("Contract skill.", True)
         assert await (await get_database()).get_skills(agent_id) == []
@@ -490,7 +491,7 @@ async def test_paused_skills_keep_assignments_but_cannot_be_newly_assigned(
 async def test_system_skills_accept_only_availability_changes(client: AsyncClient) -> None:
     _act_as(_admin())
     skill_id = await _skill_id_by_name(client, "html-template-registry")
-    before = await get_skill(await get_database(), skill_id)
+    before = await get_skill_by_id(await get_database(), UUID(skill_id), include_unavailable=False)
     assert before is not None and before.is_system_skill
     try:
         for change in ({"description": "Rewritten."}, {"available": False, "body": "Rewritten."}):
@@ -505,7 +506,7 @@ async def test_system_skills_accept_only_availability_changes(client: AsyncClien
             )
         undeletable = await client.delete(f"/api/v1/skills/{skill_id}")
         assert (undeletable.status_code, undeletable.json()["code"]) == (409, "skill_not_editable")
-        assert await get_skill(await get_database(), skill_id) == before
+        assert await get_skill_by_id(await get_database(), UUID(skill_id), include_unavailable=False) == before
 
         paused = await client.patch(f"/api/v1/skills/{skill_id}", json={"available": False})
         assert paused.status_code == 200, paused.text
@@ -572,5 +573,4 @@ def test_skill_folder_with_both_markdown_and_template_is_rejected(tmp_path: Path
         (skill_dir / filename).write_text("---\ndescription: Ambiguous.\n---\nBody.\n", encoding="utf-8")
 
     with pytest.raises(ValueError, match="contains both SKILL.md and SKILL.md.j2"):
-        scan_skill_root(tmp_path, strict=True)
-    assert scan_skill_root(tmp_path, strict=False) == []
+        scan_skill_root(tmp_path)

@@ -376,7 +376,7 @@ lineages and catalog bootstrap.
   scope resolution, and tenant mapping implementations register through the
   typed provider contracts in `framework.plugins`.
 - **Integrations and composition.** Integration manifests, probes, default
-  agent-tool and agent-artifact assignments, new-agent tool/skill selections,
+  agent-tool and agent-artifact assignments,
   native integration provisioners, scheduled-job specs/handlers, and readiness checks register through
   `framework.extensions`; startup validates them against the composed agent,
   tool, and artifact catalogs. A native provisioner has one exact owner per

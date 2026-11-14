@@ -36,7 +36,7 @@ def validate_agent_names(
         return []
     if isinstance(agents, str):
         if not allow_single:
-            raise TypeError(f"{field_name} must be list[str] | None; got str")
+            raise ValueError(f"{field_name} must be list[str] | None; got str")
         _validate_agent_name(agents, field_name=field_name)
         return [agents]
     if isinstance(agents, list):
@@ -44,7 +44,7 @@ def validate_agent_names(
         seen: set[str] = set()
         for index, item in enumerate(agents):
             if not isinstance(item, str):
-                raise TypeError(
+                raise ValueError(
                     f"{field_name} list entries must be strings; item {index} has type {type(item).__name__}"
                 )
             _validate_agent_name(item, field_name=f"{field_name}[{index}]")
@@ -53,7 +53,7 @@ def validate_agent_names(
             seen.add(item)
             validated.append(item)
         return validated
-    raise TypeError(f"{field_name} must be str | list[str] | None, got {type(agents).__name__}")
+    raise ValueError(f"{field_name} must be str | list[str] | None, got {type(agents).__name__}")
 
 
 def _validate_agent_name(agent_name: str, *, field_name: str) -> None:

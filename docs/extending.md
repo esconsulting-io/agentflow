@@ -308,7 +308,8 @@ description: How to prepare for a customer QBR
 ```
 
 New agents independently select no core skill roots; the default Report output includes report-preparation
-through its dependency contract. Extension-contributed new-agent defaults remain explicit installation choices; bundled agents retain their purpose-specific skill assignments. Standard describes
+through its dependency contract. New-agent skill defaults live only in the core template
+(`NEW_AGENT_DEFAULT_SKILL_NAMES` in `framework/agents/new_agent_template.py`); bundled agents retain their purpose-specific skill assignments. Standard describes
 where a skill comes from, not whether it must be assigned.
 
 A skill declares the skills it always needs in `required_skills:` frontmatter, stored on its catalog row:
@@ -656,7 +657,6 @@ from framework.extensions import (
     register_extension_readiness_check,
     register_extension_scheduled_job,
     register_extension_shutdown_hook,
-    register_new_agent_skill_defaults,
     register_integration_manifest,
     register_integration_manifest_bindings,
     register_integration_probe,
@@ -710,7 +710,6 @@ def register() -> None:
     register_agent_tool_defaults("CustomerAgent", {"customer_lookup"})
     register_agent_relationship_defaults("CustomerAgent", {"DefaultSubAgent"})
     register_agent_artifact_defaults("CustomerAgent", {"warehouse_query_result"})
-    register_new_agent_skill_defaults(["customer-playbook"])
     register_catalog_exposure_policy(
         policy_id="customer.catalog",
         hidden_tools={"internal_admin_probe"},
@@ -798,7 +797,7 @@ Supported extension capabilities are:
 | Shared integration actions and grants | `register_shared_integration_provider(...)` in `register()` |
 | Native integration provisioning | `register_native_integration_provisioner(...)` in `framework.extensions` |
 | Shared client singleton ownership | `register_extension_client(...)` in `framework.extensions` |
-| Default agent-tool and agent-relationship assignments, new-agent skill selections, and readiness | contribution helpers in `framework.extensions` |
+| Default agent-tool and agent-relationship assignments and readiness | contribution helpers in `framework.extensions` |
 | Client catalog exposure | `register_catalog_exposure_policy(...)` with exact tool and artifact names |
 | Trusted HTTP endpoints | `register_extension_api_router(...)` with an explicit `API_V1` or `FIXED_PATH` mount |
 | Scheduled jobs | `register_extension_scheduled_job(...)` with an exact cron, timezone, and async handler |

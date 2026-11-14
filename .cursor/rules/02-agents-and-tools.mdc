@@ -449,13 +449,13 @@ Registry: `framework/skills/`
 `app/endpoints/skills.py` exposes the skill catalog under `/api/v1/skills` (routes in
 `03-api-and-streaming`). `GET /skills?include_files=true` batches support-file metadata (path + byte size) through
 `list_skill_file_entries(db, skill_ids)`, the detail (`GET /skills/{skill_id}`) carries the body, frontmatter, and
-file listing via `skill.list_file_entries(db)`, and `GET /skills/{skill_id}/files/{file_path}` returns one support
+file listing via `list_skill_file_entries(db, [skill_id])`, and `GET /skills/{skill_id}/files/{file_path}` returns one support
 file (404 `skill_file_not_found` on an unknown path).
 
 Skill folders are canonical like prompts. Static skills use `SKILL.md`; templated tenant skills use `SKILL.md.j2`
 and optional `.md.j2` support files. `framework/skills/defaults.py` strips `.j2` from rendered support-file paths,
-sets `is_templated=True`, and allows only `description`, `agents`, `tags`, `enabled_env`, `required_tools`,
-`required_artifacts`, and `required_skills` runtime frontmatter. Tags are kebab-case labels
+sets `is_templated=True`, and allows only `description`, `agents`, `tags`, `required_tools`, `required_artifacts`,
+and `required_skills` runtime frontmatter. An invalid skill or unreadable support file fails discovery. Tags are kebab-case labels
 stored in the `skills.tags` JSONB column for catalog filtering/grouping.
 
 `app/endpoints/skills.py` exposes the DB-backed skill catalog plus per-agent assign/unassign

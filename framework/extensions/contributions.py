@@ -35,7 +35,6 @@ ExtensionShutdownHook = Callable[[], Awaitable[None]]
 
 _TOOL_NAME_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 _ARTIFACT_NAME_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
-_SKILL_NAME_RE = re.compile(r"^[a-z][a-z0-9-]*$")
 _CHECK_ID_RE = re.compile(r"^[a-z][a-z0-9_.-]*$")
 _ROUTER_ID_RE = re.compile(r"^[a-z][a-z0-9_.-]*$")
 _CLIENT_NAME_RE = re.compile(r"^[a-z][a-z0-9_-]*$")
@@ -133,7 +132,6 @@ class ExtensionContributionSnapshot:
     agent_relationship_defaults: Mapping[str, frozenset[str]]
     agent_relationship_exclusions: Mapping[str, frozenset[str]]
     api_routers: Mapping[str, ExtensionApiRouterContribution]
-    new_agent_skill_defaults: tuple[str, ...]
     readiness_checks: Mapping[str, ExtensionReadinessCheck]
     client_overrides: Mapping[str, BaseClientSingleton]
     scheduled_jobs: Mapping[str, ExtensionScheduledJobContribution]
@@ -154,7 +152,6 @@ class ExtensionContributionRegistry:
         self._agent_relationship_defaults: dict[str, frozenset[str]] = {}
         self._agent_relationship_exclusions: dict[str, frozenset[str]] = {}
         self._api_routers: dict[str, ExtensionApiRouterContribution] = {}
-        self._new_agent_skill_defaults: list[str] = []
         self._readiness_checks: dict[str, ExtensionReadinessCheck] = {}
         self._client_overrides: dict[str, BaseClientSingleton] = {}
         self._scheduled_jobs: dict[str, ExtensionScheduledJobContribution] = {}
@@ -552,22 +549,6 @@ class ExtensionContributionRegistry:
                 raise ExtensionContributionError(f"extension API router {router_id!r} is already registered")
             self._api_routers[router_id] = contribution
 
-    def register_new_agent_skill_defaults(self, skill_names: Iterable[str]) -> None:
-        additions = tuple(skill_names)
-        if not additions:
-            raise ExtensionContributionError("skill_names must not be empty")
-        invalid_names = sorted(
-            repr(name) for name in additions if not isinstance(name, str) or not _SKILL_NAME_RE.fullmatch(name)
-        )
-        if invalid_names:
-            raise ExtensionContributionError(f"skill_names must contain kebab-case skill names: {invalid_names}")
-        if len(set(additions)) != len(additions):
-            raise ExtensionContributionError("skill_names must not contain duplicates")
-        with self._lock:
-            for skill_name in additions:
-                if skill_name not in self._new_agent_skill_defaults:
-                    self._new_agent_skill_defaults.append(skill_name)
-
     def register_agent_artifact_defaults(self, agent_name: str, artifact_names: Iterable[str]) -> None:
         if not isinstance(agent_name, str) or not agent_name or agent_name != agent_name.strip():
             raise ExtensionContributionError("agent_name must be a non-empty exact AgentFlow agent name")
@@ -792,10 +773,6 @@ class ExtensionContributionRegistry:
         with self._lock:
             return tuple(self._api_routers[router_id] for router_id in sorted(self._api_routers))
 
-    def new_agent_skill_defaults(self) -> tuple[str, ...]:
-        with self._lock:
-            return tuple(self._new_agent_skill_defaults)
-
     def agent_artifact_defaults(self) -> dict[str, frozenset[str]]:
         with self._lock:
             return dict(self._agent_artifact_defaults)
@@ -931,7 +908,6 @@ class ExtensionContributionRegistry:
                 agent_relationship_defaults=dict(self._agent_relationship_defaults),
                 agent_relationship_exclusions=dict(self._agent_relationship_exclusions),
                 api_routers=dict(self._api_routers),
-                new_agent_skill_defaults=tuple(self._new_agent_skill_defaults),
                 readiness_checks=dict(self._readiness_checks),
                 client_overrides=dict(self._client_overrides),
                 scheduled_jobs=dict(self._scheduled_jobs),
@@ -955,8 +931,6 @@ class ExtensionContributionRegistry:
             self._agent_relationship_exclusions.update(snapshot.agent_relationship_exclusions)
             self._api_routers.clear()
             self._api_routers.update(snapshot.api_routers)
-            self._new_agent_skill_defaults.clear()
-            self._new_agent_skill_defaults.extend(snapshot.new_agent_skill_defaults)
             self._readiness_checks.clear()
             self._readiness_checks.update(snapshot.readiness_checks)
             self._client_overrides.clear()
@@ -1046,11 +1020,6 @@ def register_extension_api_router(
 ) -> None:
     """Register an extension router under the explicit API v1 or fixed-path namespace."""
     extension_contribution_registry.register_api_router(router_id, router, mount=mount)
-
-
-def register_new_agent_skill_defaults(skill_names: Iterable[str]) -> None:
-    """Add extension skills to the ordered default selection for new agents."""
-    extension_contribution_registry.register_new_agent_skill_defaults(skill_names)
 
 
 def register_agent_artifact_defaults(agent_name: str, artifact_names: Iterable[str]) -> None:
@@ -1149,5 +1118,4 @@ __all__ = [
     "register_extension_scheduled_job",
     "register_extension_shutdown_hook",
     "register_extension_streaming_tags",
-    "register_new_agent_skill_defaults",
 ]

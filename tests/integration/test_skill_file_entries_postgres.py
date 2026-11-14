@@ -54,11 +54,7 @@ async def test_bulk_file_entries_stays_one_query_as_skill_count_grows() -> None:
                     {"id": skill_id, "path": "references/guide.md", "content": f"guide-{index}"},
                 )
             await session.execute(
-                text(
-                    "INSERT INTO skill_files (skill_id, path, content) "
-                    "VALUES (:id, 'SKILL.md', 'must stay excluded'), "
-                    "(:id, 'assets/a.txt', 'é')"
-                ),
+                text("INSERT INTO skill_files (skill_id, path, content) VALUES (:id, 'assets/a.txt', 'é')"),
                 {"id": skill_ids[0]},
             )
             await session.commit()
@@ -79,7 +75,6 @@ async def test_bulk_file_entries_stays_one_query_as_skill_count_grows() -> None:
             SkillFileEntry(path="references/guide.md", size=7),
         ]
         assert list(five_skills) == [str(skill_id) for skill_id in skill_ids]
-        assert all("SKILL.md" not in {entry.path for entry in entries} for entries in five_skills.values())
     finally:
         if listener_installed and database.engine is not None:
             event.remove(database.engine.sync_engine, "before_cursor_execute", count_file_entry_queries)

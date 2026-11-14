@@ -405,7 +405,7 @@ def _clear_model_catalog_spec_overrides():
 
 @pytest.fixture(scope="function", autouse=True)
 def _clear_skill_defaults_cache():
-    """Rescan skill content per test: tests patch content roots, scanners, and ``enabled_env`` variables."""
+    """Rescan skill content per test: tests patch content roots and scanners."""
     from framework.skills.defaults import clear_skill_defaults_cache
 
     clear_skill_defaults_cache()

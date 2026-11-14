@@ -1,4 +1,4 @@
-"""Core ships no customer-owned client or demo modules and no env-gated bundled skills."""
+"""Core ships no customer-owned client or demo modules."""
 
 from importlib.util import find_spec
 from pathlib import Path
@@ -6,11 +6,7 @@ import sys
 
 import pytest
 
-from framework.skills.document import parse_skill_document
-
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
-
-_REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
 def _import_locations(package: str) -> set[Path]:
@@ -42,17 +38,3 @@ def _importable_submodules(package: str) -> list[str]:
 @pytest.mark.parametrize("package", ["clients", "demos"])
 def test_core_distribution_ships_no_client_or_demo_modules(package: str) -> None:
     assert _importable_submodules(package) == []
-
-
-def test_bundled_skills_declare_no_env_gate() -> None:
-    gated: dict[str, str] = {}
-    for skill_md in sorted((_REPO_ROOT / "skills").glob("*/SKILL.md*")):
-        if skill_md.parent.name.startswith(("_", ".")):
-            continue
-        document = parse_skill_document(
-            skill_md.read_text(encoding="utf-8"), source_name=skill_md.name, inferred_name=skill_md.parent.name
-        )
-        if document.enabled_env is not None:
-            gated[skill_md.parent.name] = document.enabled_env
-
-    assert gated == {}

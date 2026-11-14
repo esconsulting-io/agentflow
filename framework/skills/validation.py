@@ -18,18 +18,18 @@ from pydantic import AfterValidator, BeforeValidator, Field, JsonValue, StrictSt
 from framework.artifacts.type_names import validate_required_artifact_types
 
 MAX_SKILL_NAME_LENGTH = 64
-MAX_DESCRIPTION_LENGTH = 1024
-MAX_TAG_LENGTH = 64
+MAX_SKILL_DESCRIPTION_LENGTH = 1024
+MAX_SKILL_TAG_LENGTH = 64
 MAX_TAGS_PER_SKILL = 10
-MAX_REQUIRED_TOOL_NAME_LENGTH = 128
+MAX_SKILL_REQUIRED_TOOL_NAME_LENGTH = 128
 MAX_REQUIRED_TOOLS_PER_SKILL = 20
 MAX_REQUIRED_ARTIFACTS_PER_SKILL = 20
 MAX_REQUIRED_SKILLS_PER_SKILL = 20
 MAX_SKILL_BODY_LENGTH = 200_000
 MAX_SKILL_FILE_CONTENT_LENGTH = 200_000
 MAX_SKILL_FILE_PATH_LENGTH = 500
-MAX_FRONTMATTER_LENGTH = 200_000
-MAX_COMPATIBILITY_LENGTH = 500
+MAX_SKILL_FRONTMATTER_LENGTH = 200_000
+MAX_SKILL_COMPATIBILITY_LENGTH = 500
 SKILL_NAME_PATTERN_TEXT = r"^[a-z0-9]+(-[a-z0-9]+)*$"
 SKILL_NAME_PATTERN = re.compile(SKILL_NAME_PATTERN_TEXT)
 
@@ -59,8 +59,8 @@ def validate_skill_description(value: object) -> str:
         raise ValueError("Skill description must be a non-empty string")
     if value != value.strip():
         raise ValueError("Skill description cannot contain leading or trailing whitespace")
-    if len(value) > MAX_DESCRIPTION_LENGTH:
-        raise ValueError(f"Skill description exceeds {MAX_DESCRIPTION_LENGTH} chars")
+    if len(value) > MAX_SKILL_DESCRIPTION_LENGTH:
+        raise ValueError(f"Skill description exceeds {MAX_SKILL_DESCRIPTION_LENGTH} chars")
     return value
 
 
@@ -110,6 +110,7 @@ def _validate_unique_names(
     *,
     field_name: str,
     item_label: str,
+    items_label: str,
     max_count: int | None,
     validate_item: Callable[[str], str],
 ) -> list[str]:
@@ -127,15 +128,15 @@ def _validate_unique_names(
         validated.append(item)
         seen.add(item)
     if max_count is not None and len(validated) > max_count:
-        raise ValueError(f"At most {max_count} {item_label}s allowed (got {len(validated)})")
+        raise ValueError(f"At most {max_count} {items_label} allowed (got {len(validated)})")
     return validated
 
 
 def _validate_tag(item: str) -> str:
     if item != item.strip():
         raise ValueError(f"Tag '{item}' cannot contain surrounding whitespace")
-    if len(item) > MAX_TAG_LENGTH:
-        raise ValueError(f"Tag '{item}' exceeds {MAX_TAG_LENGTH} chars")
+    if len(item) > MAX_SKILL_TAG_LENGTH:
+        raise ValueError(f"Tag '{item}' exceeds {MAX_SKILL_TAG_LENGTH} chars")
     if not SKILL_NAME_PATTERN.fullmatch(item):
         raise ValueError(
             f"Tag '{item}' must be lowercase alphanumeric with single hyphens (matches {SKILL_NAME_PATTERN_TEXT})"
@@ -144,8 +145,8 @@ def _validate_tag(item: str) -> str:
 
 
 def _validate_required_tool_name(item: str) -> str:
-    if len(item) > MAX_REQUIRED_TOOL_NAME_LENGTH:
-        raise ValueError(f"Required tool '{item}' exceeds {MAX_REQUIRED_TOOL_NAME_LENGTH} chars")
+    if len(item) > MAX_SKILL_REQUIRED_TOOL_NAME_LENGTH:
+        raise ValueError(f"Required tool '{item}' exceeds {MAX_SKILL_REQUIRED_TOOL_NAME_LENGTH} chars")
     if any(char.isspace() for char in item):
         raise ValueError(f"Required tool '{item}' cannot contain whitespace")
     return item
@@ -153,7 +154,12 @@ def _validate_required_tool_name(item: str) -> str:
 
 def validate_skill_tags(value: object) -> list[str]:
     return _validate_unique_names(
-        value, field_name="tags", item_label="tag", max_count=MAX_TAGS_PER_SKILL, validate_item=_validate_tag
+        value,
+        field_name="tags",
+        item_label="tag",
+        items_label="tags",
+        max_count=MAX_TAGS_PER_SKILL,
+        validate_item=_validate_tag,
     )
 
 
@@ -161,7 +167,7 @@ def validate_skill_required_tools(value: object) -> list[str]:
     """Validate exact runtime tool names that must all be available.
 
     Format-only by design: this checks shape (non-empty, whitespace-free,
-    at most ``MAX_REQUIRED_TOOL_NAME_LENGTH`` chars and
+    at most ``MAX_SKILL_REQUIRED_TOOL_NAME_LENGTH`` chars and
     ``MAX_REQUIRED_TOOLS_PER_SKILL`` entries, no duplicates) but deliberately
     does NOT verify the names against the tenant's active tools. Tools are
     per-tenant and skills legitimately outlive tool activation (every
@@ -175,6 +181,7 @@ def validate_skill_required_tools(value: object) -> list[str]:
         value,
         field_name="required_tools",
         item_label="required tool",
+        items_label="required tools",
         max_count=MAX_REQUIRED_TOOLS_PER_SKILL,
         validate_item=_validate_required_tool_name,
     )
@@ -207,6 +214,7 @@ def validate_required_skill_names(value: object, *, max_count: int | None) -> li
         value,
         field_name="required_skills",
         item_label="required skill",
+        items_label="required skills",
         max_count=max_count,
         validate_item=validate_skill_name,
     )
@@ -229,6 +237,7 @@ def validate_skill_delete_file_paths(value: object) -> list[str]:
         value,
         field_name="delete_files",
         item_label="delete_files path",
+        items_label="delete_files paths",
         max_count=None,
         validate_item=validate_skill_file_path,
     )
@@ -250,8 +259,8 @@ def validate_skill_frontmatter(value: object) -> dict[str, JsonValue]:
         field = frontmatter[name]
         if not isinstance(field, str) or not field:
             raise ValueError(f"Field '{name}' must be a non-empty string")
-        if name == "compatibility" and len(field) > MAX_COMPATIBILITY_LENGTH:
-            raise ValueError(f"Field 'compatibility' must not exceed {MAX_COMPATIBILITY_LENGTH} characters")
+        if name == "compatibility" and len(field) > MAX_SKILL_COMPATIBILITY_LENGTH:
+            raise ValueError(f"Field 'compatibility' must not exceed {MAX_SKILL_COMPATIBILITY_LENGTH} characters")
     if "metadata" in frontmatter:
         metadata = frontmatter["metadata"]
         if not isinstance(metadata, dict) or any(not isinstance(item, str) for item in metadata.values()):
@@ -260,8 +269,8 @@ def validate_skill_frontmatter(value: object) -> dict[str, JsonValue]:
         serialized = json.dumps(frontmatter, allow_nan=False)
     except ValueError as exc:
         raise ValueError("Skill frontmatter must contain only finite JSON values") from exc
-    if len(serialized) > MAX_FRONTMATTER_LENGTH:
-        raise ValueError(f"Skill frontmatter must not exceed {MAX_FRONTMATTER_LENGTH} characters")
+    if len(serialized) > MAX_SKILL_FRONTMATTER_LENGTH:
+        raise ValueError(f"Skill frontmatter must not exceed {MAX_SKILL_FRONTMATTER_LENGTH} characters")
     return frontmatter
 
 
@@ -275,7 +284,7 @@ SkillName = Annotated[
 SkillDescription = Annotated[
     str,
     AfterValidator(validate_skill_description),
-    Field(json_schema_extra={"minLength": 1, "maxLength": MAX_DESCRIPTION_LENGTH}),
+    Field(json_schema_extra={"minLength": 1, "maxLength": MAX_SKILL_DESCRIPTION_LENGTH}),
 ]
 SkillTags = Annotated[list[str], AfterValidator(validate_skill_tags)]
 SkillRequiredTools = Annotated[list[str], AfterValidator(validate_skill_required_tools)]

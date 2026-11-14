@@ -2,7 +2,7 @@
 
 import json
 from types import SimpleNamespace
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import text
@@ -105,6 +105,15 @@ async def custom_agent(requires_database):
             await session.commit()
 
 
+async def skill_body_with_files(db, skill):
+    """What ``load_skill`` returns for a skill read without ``file_path``."""
+    from framework.skills import list_skill_file_entries
+    from framework.skills.skill import format_skill_body_with_files
+
+    entries = (await list_skill_file_entries(db, [skill.id]))[skill.id]
+    return format_skill_body_with_files(skill.require_body(), [entry.path for entry in entries])
+
+
 async def dispatch(agent, conversation_id, user_id, name, arguments, request_context=None):
     previous_tools = get_tools()
     try:
@@ -164,10 +173,12 @@ async def dispatch(agent, conversation_id, user_id, name, arguments, request_con
 
 
 async def test_new_agent_defaults_include_html_canvas_report_and_spreadsheet_with_dependencies(custom_agent):
-    from framework.agents.new_agent_template import default_artifact_ids_for_new_agents
+    from framework.agents.new_agent_template import (
+        default_artifact_ids_for_new_agents,
+        default_skill_ids_for_new_agents,
+    )
     from framework.services.runtime_resource_catalog import runtime_resource_catalog
     from framework.services.tool_service import ToolService
-    from framework.skills.defaults import default_skill_ids_for_new_agents
     from framework.tools.catalog import NEW_AGENT_DEFAULT_TOOL_NAMES
 
     db, agent, conversation_id, user_id = custom_agent
@@ -328,11 +339,12 @@ async def test_goal_run_tools_execute_without_persisted_grant_and_do_not_leak(cu
     loaded = await dispatch(
         prepared, conversation_id, user_id, "load_skill", {"skill_name": "goal-management"}, context
     )
-    from framework.skills.skill import get_skill
+    from framework.skills.defaults import skill_id_for
+    from framework.skills.skill import get_skill_by_id
 
-    goal_skill = await get_skill(db, "goal-management")
+    goal_skill = await get_skill_by_id(db, UUID(skill_id_for("goal-management")), include_unavailable=False)
     assert goal_skill is not None
-    assert json.loads(loaded) == await goal_skill.load_content(db)
+    assert json.loads(loaded) == await skill_body_with_files(db, goal_skill)
     assert [
         skill.name for skill in await list_runtime_skills(db=db, agent_id=agent._db_agent_id, goal_mode_active=True)
     ] == ["goal-management"]
@@ -495,11 +507,12 @@ async def test_canvas_playbooks_are_derived_and_preserve_explicit_template_choic
     content = await dispatch(
         assigned_agent, conversation_id, user_id, "load_skill", {"skill_name": "html-template-registry"}
     )
-    from framework.skills.skill import get_skill
+    from framework.skills.defaults import skill_id_for
+    from framework.skills.skill import get_skill_by_id
 
-    template_skill = await get_skill(db, "html-template-registry")
+    template_skill = await get_skill_by_id(db, UUID(skill_id_for("html-template-registry")), include_unavailable=False)
     assert template_skill is not None
-    assert json.loads(content) == await template_skill.load_content(db)
+    assert json.loads(content) == await skill_body_with_files(db, template_skill)
     async with db.async_session_factory() as session:
         await db.replace_agent_assignments_in_session(session, agent._db_agent_id, skill_ids=[motion])
         await session.commit()
@@ -541,7 +554,7 @@ async def test_selected_tool_includes_loadable_playbooks_without_persisting_skil
     from framework.services.tool_service import ToolService
     from framework.skills.defaults import skill_id_for
     from framework.skills.runtime import list_runtime_skills
-    from framework.skills.skill import get_skill
+    from framework.skills.skill import get_skill_by_id
 
     db, agent, conversation_id, user_id = custom_agent
     tool = (await ToolService.list_tools_by_names([tool_name]))[0]
@@ -550,9 +563,9 @@ async def test_selected_tool_includes_loadable_playbooks_without_persisting_skil
     assert "load_skill" in configured.list_tools()
     assert {s.name for s in await list_runtime_skills(db=db, agent_id=agent._db_agent_id)} == expected
     content = await dispatch(configured, conversation_id, user_id, "load_skill", {"skill_name": playbook})
-    skill = await get_skill(db, playbook)
+    skill = await get_skill_by_id(db, UUID(skill_id_for(playbook)), include_unavailable=False)
     assert skill is not None
-    assert json.loads(content) == await skill.load_content(db)
+    assert json.loads(content) == await skill_body_with_files(db, skill)
     from framework.artifacts.runtime import list_runtime_artifacts
 
     outputs = await list_runtime_artifacts(db=db, agent_id=agent._db_agent_id)
@@ -627,13 +640,14 @@ async def test_workflow_skill_tools_include_their_own_playbooks(custom_agent):
             "html-template-registry",
         }
         configured = await AgentFactory.create_from_db(agent._db_agent_id)
-        from framework.skills.skill import get_skill
+        from framework.skills.defaults import skill_id_for
+        from framework.skills.skill import get_skill_by_id
 
-        canvas = await get_skill(db, "html-canvas")
+        canvas = await get_skill_by_id(db, UUID(skill_id_for("html-canvas")), include_unavailable=False)
         assert canvas is not None
         assert json.loads(
             await dispatch(configured, conversation_id, user_id, "load_skill", {"skill_name": "html-canvas"})
-        ) == await canvas.load_content(db)
+        ) == await skill_body_with_files(db, canvas)
         await db.unassign_skill(agent._db_agent_id, skill_id)
         assert await list_runtime_skills(db=db, agent_id=agent._db_agent_id) == []
         assert "create_html_canvas" not in (await AgentFactory.create_from_db(agent._db_agent_id)).list_tools()
@@ -646,8 +660,9 @@ async def test_workflow_skill_tools_include_their_own_playbooks(custom_agent):
 @pytest.mark.parametrize(("owner", "playbook"), [("planning", "planning"), ("report", "report-preparation")])
 async def test_playbook_requirement_changes_reconcile_indirect_consumers(custom_agent, owner, playbook):
     from framework.services.tool_service import ToolService
+    from framework.skills.defaults import skill_id_for
     from framework.skills.runtime import list_runtime_skills
-    from framework.skills.skill import get_skill
+    from framework.skills.skill import get_skill_by_id
 
     db, agent, _conversation_id, _user_id = custom_agent
     if owner == "planning":
@@ -661,7 +676,7 @@ async def test_playbook_requirement_changes_reconcile_indirect_consumers(custom_
         async with db.async_session_factory() as session:
             await db.replace_agent_assignments_in_session(session, agent._db_agent_id, artifact_ids=[output.id])
             await session.commit()
-    skill = await get_skill(db, playbook)
+    skill = await get_skill_by_id(db, UUID(skill_id_for(playbook)), include_unavailable=False)
     assert skill is not None
     original = sorted(skill.required_tools)
     try:

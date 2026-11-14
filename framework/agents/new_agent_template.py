@@ -23,7 +23,7 @@ from framework.mentions.catalog import list_mention_types
 from framework.models.enums import ExecutionType
 from framework.prompts.catalog import PromptBlockCatalogItem, default_prompt_block_ids
 from framework.prompts.catalog_projection import load_agent_prompt_block_catalog
-from framework.skills.defaults import default_skill_ids_for_new_agents
+from framework.skills.defaults import load_skill_defaults
 from framework.tools.catalog import is_default_for_new_agent
 from framework.utils.db_session import session_scope
 
@@ -45,6 +45,18 @@ NEW_AGENT_DEFAULT_ARTIFACT_TYPES: tuple[str, ...] = (
 )
 
 
+# Skills a new agent receives, in creation-UI order. Canvas, podcast, planning, report and goal skills reach an agent
+# through the tools, artifacts and runs that need them, so they are not listed. ``customer-communications-playbook`` and
+# ``email-drafting`` are extension skills; a skill that is not discovered in this installation is not part of the
+# template.
+NEW_AGENT_DEFAULT_SKILL_NAMES: tuple[str, ...] = (
+    "brand",
+    "rich-ui",
+    "customer-communications-playbook",
+    "email-drafting",
+)
+
+
 @dataclass(frozen=True, slots=True)
 class NewAgentTemplate:
     """Resource ids a new agent receives, per type. Every id is assignable at read time."""
@@ -57,6 +69,12 @@ class NewAgentTemplate:
     prompt_block_ids: list[str]
     mention_type_ids: list[str]
     parent_ids: list[str]
+
+
+def default_skill_ids_for_new_agents() -> list[str]:
+    """The discovered new-agent skills' ids, in ``NEW_AGENT_DEFAULT_SKILL_NAMES`` order."""
+    discovered = {default.name: default.id for default in load_skill_defaults()}
+    return [discovered[name] for name in NEW_AGENT_DEFAULT_SKILL_NAMES if name in discovered]
 
 
 def new_agent_default_skill_ids() -> frozenset[str]:

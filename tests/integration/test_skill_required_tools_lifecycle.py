@@ -21,7 +21,7 @@ import pytest
 from sqlalchemy import text
 
 from framework.database.connection import close_database, get_database, set_current_tenant
-from framework.skills import get_skill, list_skills
+from framework.skills import get_skill_by_id, list_skills
 
 pytestmark = [
     pytest.mark.integration,
@@ -109,10 +109,10 @@ async def test_required_tools_round_trip_and_empty_default():
         catalog_row = await db.get_db_skill(id=with_req, include_unavailable=True)
         assert catalog_row["required_tools"] == [tool_name]
 
-        skill = await get_skill(db, with_req, include_unavailable=True)
+        skill = await get_skill_by_id(db, uuid.UUID(with_req), include_unavailable=True)
         assert skill.required_tools == frozenset({tool_name})
 
-        empty_skill = await get_skill(db, without_req, include_unavailable=True)
+        empty_skill = await get_skill_by_id(db, uuid.UUID(without_req), include_unavailable=True)
         assert empty_skill.required_tools == frozenset()
 
         listed = {s.id: s for s in await list_skills(db=db, include_unavailable=True)}

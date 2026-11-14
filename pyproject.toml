@@ -191,7 +191,7 @@ knowledge_bases = ["**/*.md", "**/*.txt", "**/*.yaml", "**/*.yml"]
 framework = ["**/*.yaml", "**/*.json", "**/*.md", "llm/catalog/PI_LICENSE", "artifacts/vendor/frontend_design/LICENSE.txt", "services/fonts/**/*.ttf", "services/fonts/**/LICENSE.txt"]
 migrations = ["**/*.py"]
 prompts = ["**/*.md", "**/*.py"]
-skills = ["**/*.md", "**/*.j2", "**/*.html", "**/*.json", "**/*.js", "**/*.css", "**/*.gz", "**/*.gz.b64"]
+skills = ["**/*.md", "**/*.j2", "**/*.html", "**/*.json", "**/*.js", "**/*.css", "**/*.gz"]
 sandbox = ["**/*.ts", "**/*.json"]
 
 [dependency-groups]

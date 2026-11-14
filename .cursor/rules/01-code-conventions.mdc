@@ -125,7 +125,7 @@ Treat a naming family as a small contract. Choose one vocabulary and grammar bef
 - `config/settings.py` — centralized settings with env var support
 - Hierarchy: settings -> environment variables -> defaults
 - `AGENTFLOW_BASE_CONTENT_PATHS` defines installation base content before framework built-ins; configured `AgentFlowExtension.content_root` directories add content after the effective base. Set `AGENTFLOW_STRICT_DISCOVERY=true` to
-  fail startup on discovery errors instead of logging and continuing.
+  fail startup on discovery errors instead of logging and continuing. Skill discovery always fails on an invalid skill.
 
 ## Security Notes
 - **litellm exact-pinned in `pyproject.toml`** — versions 1.82.7 and 1.82.8 were compromised in a supply chain attack (2026-03-24); skip those when bumping. Verify the target release on PyPI / GitHub advisories before upgrading.

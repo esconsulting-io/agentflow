@@ -19,7 +19,7 @@ from app.middleware.auth0_middleware import get_current_user
 from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.models.agent_models import AgentConfig
 from framework.services.agent_resource_tool_requirements import attach_agent_resource_with_required_tools
-from framework.skills import filter_skills_for_runtime, get_skill
+from framework.skills import filter_skills_for_runtime, get_skill_by_id
 from framework.tools.catalog import SKILL_LOADER_TOOL_NAME
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
@@ -181,7 +181,7 @@ async def test_requirement_conflict_rolls_back_skill_files_and_agents_then_retry
         assert tool_name not in names
 
         async with admin_client as client:
-            initial = await get_skill(db, skill_id, include_unavailable=True)
+            initial = await get_skill_by_id(db, uuid.UUID(skill_id), include_unavailable=True)
             payload = {
                 "required_tools": [tool_name],
                 "body": "# New instructions",
@@ -196,7 +196,7 @@ async def test_requirement_conflict_rolls_back_skill_files_and_agents_then_retry
                 "message": f"Required tools are missing or unavailable: {tool_name}",
                 "details": None,
             }
-            persisted = await get_skill(db, skill_id, include_unavailable=True)
+            persisted = await get_skill_by_id(db, uuid.UUID(skill_id), include_unavailable=True)
             assert persisted.required_tools == frozenset()
             assert persisted.body == "# Instructions"
             assert persisted.revision == initial.revision
@@ -212,7 +212,7 @@ async def test_requirement_conflict_rolls_back_skill_files_and_agents_then_retry
             retry = await client.patch(f"/api/v1/skills/{skill_id}", json=payload)
             assert retry.status_code == 200
             assert retry.json()["required_tools"] == [tool_name]
-            persisted = await get_skill(db, skill_id, include_unavailable=True)
+            persisted = await get_skill_by_id(db, uuid.UUID(skill_id), include_unavailable=True)
             assert persisted.body == "# New instructions"
             assert persisted.revision == initial.revision + 1
             async with db.async_session_factory() as session:
@@ -234,7 +234,7 @@ async def test_requirement_conflict_rolls_back_skill_files_and_agents_then_retry
         assert tool_name in converged
 
         # And the skill renders in the agent's available-skills catalog.
-        skill = await get_skill(db, skill_id, include_unavailable=True)
+        skill = await get_skill_by_id(db, uuid.UUID(skill_id), include_unavailable=True)
         assert filter_skills_for_runtime([skill], frozenset(converged)) == [skill]
     finally:
         await _delete_agent(db, agent_id)

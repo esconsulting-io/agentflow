@@ -52,8 +52,8 @@ from framework.services.catalog_scope_policy import can_manage_catalog_owner
 from framework.skills import (
     Skill,
     SkillFileEntry,
-    SkillFileNotFoundError,
     get_skill_by_id,
+    get_skill_file_content,
     list_skill_file_entries,
     list_skills,
 )
@@ -357,7 +357,7 @@ async def _load_detail_parts(
 ) -> tuple[list[AgentRef], list[SkillFileEntry]]:
     """The assigned agents (before visibility filtering) and support-file listing of one skill."""
     agents = (await db.get_agent_refs_by_skill([skill.id], session=session))[skill.id]
-    return agents, await skill.list_file_entries(db, session=session)
+    return agents, (await list_skill_file_entries(db, [skill.id], session=session))[skill.id]
 
 
 def _skill_detail_response(
@@ -500,15 +500,14 @@ async def get_skill_file(skill_id: SkillIdPath, file_path: SkillFilePath, curren
         skill = await _require_visible_skill(
             db, skill_id, current_user=current_user, include_body=False, session=session
         )
-        try:
-            content = await skill.load_content(db, file_path=file_path, session=session)
-        except SkillFileNotFoundError as exc:
-            raise ApiError(
-                status.HTTP_404_NOT_FOUND,
-                "skill_file_not_found",
-                str(exc),
-                {"skill_id": skill.id, "file_path": file_path},
-            ) from None
+        content = await get_skill_file_content(db, skill.id, file_path, session=session)
+    if content is None:
+        raise ApiError(
+            status.HTTP_404_NOT_FOUND,
+            "skill_file_not_found",
+            f"File '{file_path}' not found for skill '{skill.name}'",
+            {"skill_id": skill.id, "file_path": file_path},
+        )
     return SkillFile(path=file_path, content=content)
 
 

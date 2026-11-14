@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from httpx import ASGITransport, AsyncClient
 import pytest
@@ -11,7 +11,7 @@ import pytest
 from app.asgi import app
 from app.middleware.auth0_middleware import get_current_user
 from framework.database.connection import close_database, get_database, set_current_tenant
-from framework.skills import get_skill
+from framework.skills import get_skill_by_id, list_skills
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -64,7 +64,7 @@ Instructions only.
                 "vendor-options": {"enabled": True, "nested": [None, 2]},
             }
             db = await get_database()
-            assert await get_skill(db, name) is None
+            assert await list_skills(db=db, names=[name], include_unavailable=True) == []
             created = await client.post("/api/v1/skills", json=draft)
             assert created.status_code == 201, created.text
             skill_id = created.json()["id"]
@@ -78,7 +78,7 @@ Instructions only.
                 json={"body": "Revised instructions.", "expected_revision": reloaded.json()["revision"]},
             )
             assert edited.status_code == 200, edited.text
-            skill = await get_skill(db, skill_id)
+            skill = await get_skill_by_id(db, UUID(skill_id), include_unavailable=False)
             assert skill is not None
             assert skill.body == "Revised instructions."
             assert skill.frontmatter == draft["frontmatter"]

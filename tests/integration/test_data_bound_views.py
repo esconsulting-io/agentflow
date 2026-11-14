@@ -22,7 +22,7 @@ from pathlib import Path
 import re
 from types import SimpleNamespace
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from bs4 import BeautifulSoup
 from docx import Document
@@ -1286,14 +1286,14 @@ async def test_view_tag_without_any_data_source_fails_closed_and_is_repaired(har
 
 
 async def test_main_agent_prompt_is_concise_and_loads_the_rich_ui_skill(harness):
-    from framework.skills import get_skill
+    from framework.skills import get_skill_by_id
 
     conversation_id = await harness.new_conversation()
     response = await harness.client.get("/api/v1/skills")
     assert response.status_code == 200, response.text
     (rich_ui,) = [skill for skill in response.json() if skill["name"] == "rich-ui"]
     assert rich_ui["default_for_new_agent"] is True
-    persisted_skill = await get_skill(await get_database(), rich_ui["id"])
+    persisted_skill = await get_skill_by_id(await get_database(), UUID(rich_ui["id"]), include_unavailable=False)
     assert persisted_skill is not None and persisted_skill.name == rich_ui["name"]
     loaded: list[str] = []
 

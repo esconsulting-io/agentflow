@@ -9,7 +9,7 @@ from framework.artifacts.catalog import Artifact
 from framework.context.tool_context import clear_context, get_runtime_artifact_types, set_runtime_resources, set_tools
 from framework.exceptions import ToolError
 from framework.services.runtime_resource_catalog import RuntimeResourceCatalog
-from framework.skills import Skill, filter_skills_for_runtime
+from framework.skills import filter_skills_for_runtime
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.fixtures.skills import build_skill
 from tools.internal import load_skill
@@ -77,10 +77,10 @@ async def test_fresh_skill_requirement_cannot_expand_bound_artifact_permissions(
     )
     magazine = replace(report, id="23bdd617-f1a9-44dc-b6f2-3e956c0a6c65", name="magazine")
     hydrate = AsyncMock(return_value=fresh_skill)
-    files = AsyncMock(return_value=[])
+    files = AsyncMock(return_value={bound_skill.id: []})
     monkeypatch.setattr(load_skill, "get_database", AsyncMock(return_value=object()))
-    monkeypatch.setattr(load_skill, "get_skill", hydrate)
-    monkeypatch.setattr(Skill, "list_file_paths", files)
+    monkeypatch.setattr(load_skill, "get_skill_by_id", hydrate)
+    monkeypatch.setattr(load_skill, "list_skill_file_entries", files)
 
     clear_context()
     try:

@@ -22,7 +22,9 @@ from framework.artifacts.html_safety import HTML_SANDBOX_CONTRACT
 from framework.context.tool_context import current_agent_id, current_tools, set_runtime_resources
 from framework.database.connection import get_database
 from framework.services.runtime_resource_catalog import runtime_resource_catalog
-from framework.skills import get_skill
+from framework.skills import get_skill_by_id, get_skill_file_content
+from framework.skills.defaults import skill_id_for
+from framework.skills.validation import validate_skill_name
 from tests.fixtures.principals import authenticated_principal_fixture, set_full_context_fixture
 from tests.integration.tools.background_children import (
     BackgroundChildren,
@@ -109,11 +111,11 @@ async def test_load_skill_reads_lists_searches_and_names_each_failure(children) 
     cues = CallOnCue()
     harness: BackgroundChildren = await children(cues)
     db = await get_database()
-    skill = await get_skill(db, "html-canvas")
+    skill = await get_skill_by_id(db, uuid.UUID(skill_id_for("html-canvas")), include_unavailable=False)
     assert skill is not None
-    motion = await get_skill(db, "motion-html-canvas")
+    motion = await get_skill_by_id(db, uuid.UUID(skill_id_for("motion-html-canvas")), include_unavailable=False)
     assert motion is not None
-    patterns = await motion.load_content(db, file_path="animation-patterns.md")
+    patterns = await get_skill_file_content(db, motion.id, "animation-patterns.md")
 
     body = _text(await _call(harness, cues, ToolUse("load_skill", {"skill_name": "html-canvas"})))
     assert body == skill.body
@@ -176,24 +178,6 @@ async def test_load_skill_reads_lists_searches_and_names_each_failure(children) 
             {"skill_id": motion.id, "path": search_path},
         )
         await session.commit()
-
-    async with db.async_session_factory() as session:
-        await session.execute(
-            sa_text(
-                "INSERT INTO skill_files (skill_id, path, content) "
-                "VALUES (CAST(:skill_id AS uuid), 'SKILL.md', :content)"
-            ),
-            {"skill_id": motion.id, "content": f"root-only {term} line"},
-        )
-        await session.commit()
-    root_row_hits = _text(
-        await _call(
-            harness,
-            cues,
-            ToolUse("load_skill", {"skill_name": "motion-html-canvas", "action": "search", "query": "root-only"}),
-        )
-    )
-    assert root_row_hits == "No matches for 'root-only'"
 
     not_found = _error(
         await _call(harness, cues, ToolUse("load_skill", {"skill_name": "html_canvas"})), "SKILL_NOT_FOUND"
@@ -279,6 +263,27 @@ async def test_load_skill_reads_lists_searches_and_names_each_failure(children) 
     assert no_catalog.failed("MISSING_CONTEXT")["error_message"] == (
         "load_skill requires a resolved runtime tool catalog."
     )
+    harness.assert_clean()
+
+
+async def test_load_skill_body_ignores_a_skill_named_after_its_id(children) -> None:
+    """Fails when a tenant skill whose name is a bound skill's (public, deterministic) id replaces that skill's body."""
+    cues = CallOnCue()
+    harness: BackgroundChildren = await children(cues)
+    db = await get_database()
+    canvas = await get_skill_by_id(db, uuid.UUID(skill_id_for("html-canvas")), include_unavailable=False)
+    assert canvas is not None
+    impostor_name = validate_skill_name(canvas.id)
+    await db.create_db_skill(
+        name=impostor_name,
+        description="Named after another skill's id.",
+        body="IMPOSTOR BODY",
+        created_by_user_id=harness.user_id,
+    )
+
+    body = _text(await _call(harness, cues, ToolUse("load_skill", {"skill_name": "html-canvas"})))
+
+    assert body == canvas.body
     harness.assert_clean()
 
 
@@ -451,9 +456,9 @@ async def test_runtime_decisions_and_required_tools_gate_the_bound_catalog(child
     are in the run's catalog does not load."""
     harness: BackgroundChildren = await children(CallOnCue())
     db = await get_database()
-    canvas = await get_skill(db, "html-canvas")
+    canvas = await get_skill_by_id(db, uuid.UUID(skill_id_for("html-canvas")), include_unavailable=False)
     assert canvas is not None
-    goals = await get_skill(db, "goal-management")
+    goals = await get_skill_by_id(db, uuid.UUID(skill_id_for("goal-management")), include_unavailable=False)
     assert goals is not None
     (report_id,) = (await harness.execute("SELECT id FROM artifacts WHERE name = 'report'")).scalars().all()
     loaders = frozenset({"load_skill", "load_artifact_spec"}) | canvas.required_tools

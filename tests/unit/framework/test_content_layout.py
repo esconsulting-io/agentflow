@@ -31,7 +31,7 @@ class TestValidateAgentNames:
             validate_agent_names("", allow_single=True)
 
     def test_single_string_requires_opt_in(self):
-        with pytest.raises(TypeError, match="must be list"):
+        with pytest.raises(ValueError, match="must be list"):
             validate_agent_names("MainAgent")
 
     def test_single_string_returns_single_element_list_when_allowed(self):
@@ -57,15 +57,15 @@ class TestValidateAgentNames:
             validate_agent_names(["MainAgent", "", "RecordsAgent"])
 
     def test_non_string_list_elements_raise(self):
-        with pytest.raises(TypeError, match="agents list entries must be strings; item 1 has type int"):
+        with pytest.raises(ValueError, match="agents list entries must be strings; item 1 has type int"):
             validate_agent_names(["MainAgent", 42, None, "RecordsAgent"])
 
     def test_invalid_type_raises(self):
-        with pytest.raises(TypeError, match="agents must be str | list"):
+        with pytest.raises(ValueError, match="agents must be str | list"):
             validate_agent_names(42)
 
     def test_dict_raises(self):
         # YAML like ``agents: {key: value}`` decodes to a dict — reject it
         # instead of silently treating the keys as agent names.
-        with pytest.raises(TypeError, match="agents must be str | list"):
+        with pytest.raises(ValueError, match="agents must be str | list"):
             validate_agent_names({"MainAgent": True})

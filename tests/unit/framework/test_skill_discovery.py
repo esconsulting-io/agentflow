@@ -1,7 +1,7 @@
 """Tests for skill default discovery, including external content roots.
 
 Covers:
-- ``scan_skill_root(tmp_path, strict=False)`` walks a single explicit root.
+- ``scan_skill_root(tmp_path)`` walks a single explicit root and raises on an invalid skill.
 - ``load_skill_defaults()`` (no args) layers base + framework + extension roots.
 - Name collision between framework and extension keeps the framework version;
   name collision between base and framework keeps the base version.
@@ -12,6 +12,7 @@ Covers:
 from __future__ import annotations
 
 from pathlib import Path
+import re
 
 import pytest
 
@@ -47,25 +48,13 @@ def _spy_on_warnings(monkeypatch, module) -> list[str]:
     return captured
 
 
-def _spy_on_errors(monkeypatch, module) -> list[str]:
-    captured: list[str] = []
-    original = module.logger.error
-
-    def spy(msg, *args, **kwargs):
-        captured.append(msg)
-        return original(msg, *args, **kwargs)
-
-    monkeypatch.setattr(module.logger, "error", spy)
-    return captured
-
-
 class TestExplicitRoot:
     def test_name_comes_from_folder_not_frontmatter(self, tmp_path: Path):
         _write_skill(tmp_path, "folder-is-name", "Name must come from folder.")
 
         from framework.skills.defaults import scan_skill_root
 
-        skills = scan_skill_root(tmp_path, strict=False)
+        skills = scan_skill_root(tmp_path)
         assert [s.name for s in skills] == ["folder-is-name"]
 
     def test_numeric_prefix_is_stripped_from_name(self, tmp_path: Path):
@@ -73,7 +62,7 @@ class TestExplicitRoot:
 
         from framework.skills.defaults import scan_skill_root
 
-        skills = scan_skill_root(tmp_path, strict=False)
+        skills = scan_skill_root(tmp_path)
         assert [s.name for s in skills] == ["ordered-skill"]
 
     def test_required_tools_metadata_is_persisted_in_defaults(self, tmp_path: Path):
@@ -86,7 +75,7 @@ class TestExplicitRoot:
 
         from framework.skills.defaults import scan_skill_root
 
-        [skill] = scan_skill_root(tmp_path, strict=True)
+        [skill] = scan_skill_root(tmp_path)
         assert skill.required_tools == ("create_podcast_episode",)
 
     def test_requires_any_tools_is_preserved_without_runtime_requirements(self, tmp_path: Path):
@@ -100,7 +89,7 @@ class TestExplicitRoot:
 
         from framework.skills.defaults import scan_skill_root
 
-        [skill] = scan_skill_root(tmp_path, strict=True)
+        [skill] = scan_skill_root(tmp_path)
         assert skill.frontmatter == {"requires_any_tools": ["create_html_canvas", "create_motion_html_canvas"]}
         assert skill.required_tools == ()
 
@@ -114,7 +103,7 @@ class TestExplicitRoot:
 
         from framework.skills.defaults import scan_skill_root
 
-        [skill] = scan_skill_root(tmp_path, strict=True)
+        [skill] = scan_skill_root(tmp_path)
         assert skill.frontmatter == {"requires_tools": ["create_podcast_episode"]}
         assert skill.required_tools == ()
 
@@ -125,7 +114,7 @@ class TestExplicitRoot:
         from framework.skills.defaults import scan_skill_root
 
         with pytest.raises(ValueError, match="lowercase alphanumeric"):
-            scan_skill_root(tmp_path, strict=True)
+            scan_skill_root(tmp_path)
 
     def test_underscore_folders_are_skipped(self, tmp_path: Path):
         _write_skill(tmp_path, "real-skill", "Real.")
@@ -133,7 +122,7 @@ class TestExplicitRoot:
 
         from framework.skills.defaults import scan_skill_root
 
-        skills = scan_skill_root(tmp_path, strict=False)
+        skills = scan_skill_root(tmp_path)
         names = {s.name for s in skills}
         assert "real-skill" in names
         assert "_template" not in names
@@ -141,17 +130,17 @@ class TestExplicitRoot:
     def test_nonexistent_root_returns_empty_without_raising(self, tmp_path: Path):
         from framework.skills.defaults import scan_skill_root
 
-        assert scan_skill_root(tmp_path / "does_not_exist", strict=False) == []
+        assert scan_skill_root(tmp_path / "does_not_exist") == []
 
-    def test_strict_raises_on_invalid_skill(self, tmp_path: Path):
+    def test_invalid_skill_raises(self, tmp_path: Path):
         _write_skill(tmp_path, "bad-skill", "")
 
         from framework.skills.defaults import scan_skill_root
 
         with pytest.raises(ValueError, match="description"):
-            scan_skill_root(tmp_path, strict=True)
+            scan_skill_root(tmp_path)
 
-    def test_strict_rejects_explicit_null_tags(self, tmp_path: Path):
+    def test_explicit_null_tags_are_rejected(self, tmp_path: Path):
         skill_dir = tmp_path / "bad-tags"
         skill_dir.mkdir()
         (skill_dir / "SKILL.md").write_text(
@@ -162,7 +151,7 @@ class TestExplicitRoot:
         from framework.skills.defaults import scan_skill_root
 
         with pytest.raises(ValueError, match="tags: Input should be a valid list"):
-            scan_skill_root(tmp_path, strict=True)
+            scan_skill_root(tmp_path)
 
     def test_canonical_filename_is_case_sensitive(self, tmp_path: Path):
         skill_dir = tmp_path / "lowercase-file"
@@ -175,16 +164,14 @@ class TestExplicitRoot:
         from framework.skills.defaults import scan_skill_root
 
         with pytest.raises(ValueError, match="Missing SKILL.md"):
-            scan_skill_root(tmp_path, strict=True)
+            scan_skill_root(tmp_path)
 
 
 def test_podcast_skill_requires_podcast_tool():
     from framework.skills import defaults as skill_defaults_module
     from framework.skills.defaults import scan_skill_root
 
-    skills = {
-        skill.name: skill for skill in scan_skill_root(skill_defaults_module._default_skills_root(), strict=False)
-    }
+    skills = {skill.name: skill for skill in scan_skill_root(skill_defaults_module._default_skills_root())}
 
     assert skills["podcast-production"].required_tools == ("create_podcast_episode",)
 
@@ -220,7 +207,7 @@ class TestContentRoots:
         monkeypatch.setattr(
             skill_defaults_module,
             "scan_skill_root",
-            lambda base, *, strict=False: (  # noqa: ARG005 - mirrors loader signature under test
+            lambda base: (
                 [framework_skill]
                 if base == skill_defaults_module._default_skills_root()
                 else [
@@ -264,7 +251,7 @@ class TestContentRoots:
         monkeypatch.setattr(
             skill_defaults_module,
             "scan_skill_root",
-            lambda base, *, strict=False: (  # noqa: ARG005 - mirrors loader signature under test
+            lambda base: (
                 [
                     build_skill_default(
                         id=skill_id_for("shared-name"),
@@ -315,7 +302,7 @@ class TestContentRoots:
         monkeypatch.setattr(skill_defaults_module, "base_skill_roots", list)
         monkeypatch.setattr(skill_defaults_module, "extension_skill_roots", list)
 
-        framework_only = scan_skill_root(skill_defaults_module._default_skills_root(), strict=False)
+        framework_only = scan_skill_root(skill_defaults_module._default_skills_root())
         default_call = load_skill_defaults()
 
         assert {s.name for s in framework_only} == {s.name for s in default_call}
@@ -330,21 +317,15 @@ class TestContentRoots:
     ],
     ids=["uppercase-folder", "frontmatter-name-rejected", "missing-description"],
 )
-def test_invalid_skill_is_skipped_with_error(
-    monkeypatch, tmp_path: Path, folder_name: str, frontmatter: str, body: str
-):
+def test_invalid_skill_fails_discovery(tmp_path: Path, folder_name: str, frontmatter: str, body: str):
     skill_dir = tmp_path / folder_name
     skill_dir.mkdir(parents=True)
     (skill_dir / "SKILL.md").write_text(f"---\n{frontmatter}\n---\n{body}\n", encoding="utf-8")
 
-    from framework.skills import defaults as skill_defaults_module
     from framework.skills.defaults import scan_skill_root
 
-    errors = _spy_on_errors(monkeypatch, skill_defaults_module)
-    skills = scan_skill_root(tmp_path, strict=False)
-
-    assert skills == []
-    assert any("Skipping invalid skill default" in m for m in errors)
+    with pytest.raises(ValueError):
+        scan_skill_root(tmp_path)
 
 
 def _write_skill_with_frontmatter(dir_path: Path, folder_name: str, frontmatter_body: str) -> None:
@@ -365,38 +346,30 @@ def _write_skill_with_frontmatter(dir_path: Path, folder_name: str, frontmatter_
         ("agents: [MainAgent, MainAgent]", "duplicate agent name 'MainAgent'"),
     ],
 )
-def test_invalid_skill_agents_are_rejected(
-    monkeypatch, tmp_path: Path, frontmatter_agents: str, expected_substring: str
-):
+def test_invalid_skill_agents_are_rejected(tmp_path: Path, frontmatter_agents: str, expected_substring: str):
     _write_skill_with_frontmatter(
         tmp_path,
         "bad-agents-skill",
         f"description: Bad agents.\n{frontmatter_agents}",
     )
 
-    from framework.skills import defaults as skill_defaults_module
     from framework.skills.defaults import scan_skill_root
 
-    warnings = _spy_on_warnings(monkeypatch, skill_defaults_module)
-    assert scan_skill_root(tmp_path, strict=False) == []
-    assert any(expected_substring in m for m in warnings), (
-        f"Expected a warning containing {expected_substring!r}; got: {warnings}"
-    )
+    with pytest.raises(ValueError, match=re.escape(expected_substring)):
+        scan_skill_root(tmp_path)
 
 
-def test_padded_skill_description_is_rejected(monkeypatch, tmp_path: Path):
+def test_padded_skill_description_is_rejected(tmp_path: Path):
     _write_skill_with_frontmatter(
         tmp_path,
         "padded-description-skill",
         "description: ' Padded description '\ntags: []",
     )
 
-    from framework.skills import defaults as skill_defaults_module
     from framework.skills.defaults import scan_skill_root
 
-    warnings = _spy_on_warnings(monkeypatch, skill_defaults_module)
-    assert scan_skill_root(tmp_path, strict=False) == []
-    assert any("description cannot contain leading or trailing whitespace" in m for m in warnings)
+    with pytest.raises(ValueError, match=re.escape("description cannot contain leading or trailing whitespace")):
+        scan_skill_root(tmp_path)
 
 
 class TestTagsField:
@@ -407,7 +380,7 @@ class TestTagsField:
 
         from framework.skills.defaults import scan_skill_root
 
-        [skill] = scan_skill_root(tmp_path, strict=False)
+        [skill] = scan_skill_root(tmp_path)
         assert skill.tags == (), "Skills without a tags field should default to ()"
 
     def test_explicit_empty_list_stays_empty(self, tmp_path: Path):
@@ -419,7 +392,7 @@ class TestTagsField:
 
         from framework.skills.defaults import scan_skill_root
 
-        [skill] = scan_skill_root(tmp_path, strict=False)
+        [skill] = scan_skill_root(tmp_path)
         assert skill.tags == ()
 
     def test_valid_tags_round_trip(self, tmp_path: Path):
@@ -431,36 +404,32 @@ class TestTagsField:
 
         from framework.skills.defaults import scan_skill_root
 
-        [skill] = scan_skill_root(tmp_path, strict=False)
+        [skill] = scan_skill_root(tmp_path)
         assert skill.tags == ("email", "drafting", "agent-playbook")
 
-    def test_duplicate_tags_reject_skill(self, monkeypatch, tmp_path: Path):
+    def test_duplicate_tags_reject_skill(self, tmp_path: Path):
         _write_skill_with_frontmatter(
             tmp_path,
             "dup-tags-skill",
             "description: Dup tags.\ntags:\n  - email\n  - email\n  - drafting",
         )
 
-        from framework.skills import defaults as skill_defaults_module
         from framework.skills.defaults import scan_skill_root
 
-        warnings = _spy_on_warnings(monkeypatch, skill_defaults_module)
-        assert scan_skill_root(tmp_path, strict=False) == []
-        assert any("Duplicate tag 'email'" in m for m in warnings)
+        with pytest.raises(ValueError, match=re.escape("Duplicate tag 'email'")):
+            scan_skill_root(tmp_path)
 
-    def test_whitespace_tags_reject_skill(self, monkeypatch, tmp_path: Path):
+    def test_whitespace_tags_reject_skill(self, tmp_path: Path):
         _write_skill_with_frontmatter(
             tmp_path,
             "whitespace-tags-skill",
             "description: Whitespace.\ntags:\n  - '  email  '\n  - 'drafting'",
         )
 
-        from framework.skills import defaults as skill_defaults_module
         from framework.skills.defaults import scan_skill_root
 
-        warnings = _spy_on_warnings(monkeypatch, skill_defaults_module)
-        assert scan_skill_root(tmp_path, strict=False) == []
-        assert any("cannot contain surrounding whitespace" in m for m in warnings)
+        with pytest.raises(ValueError, match=re.escape("cannot contain surrounding whitespace")):
+            scan_skill_root(tmp_path)
 
     @pytest.mark.parametrize(
         ("frontmatter_tags", "expected_substring"),
@@ -487,25 +456,19 @@ class TestTagsField:
             "non-string",
         ],
     )
-    def test_invalid_tags_reject_skill(
-        self, monkeypatch, tmp_path: Path, frontmatter_tags: str, expected_substring: str
-    ):
+    def test_invalid_tags_reject_skill(self, tmp_path: Path, frontmatter_tags: str, expected_substring: str):
         _write_skill_with_frontmatter(
             tmp_path,
             "bad-tags-skill",
             f"description: Bad tags.\n{frontmatter_tags}",
         )
 
-        from framework.skills import defaults as skill_defaults_module
         from framework.skills.defaults import scan_skill_root
 
-        warnings = _spy_on_warnings(monkeypatch, skill_defaults_module)
-        assert scan_skill_root(tmp_path, strict=False) == []
-        assert any(expected_substring in m for m in warnings), (
-            f"Expected a warning containing {expected_substring!r}; got: {warnings}"
-        )
+        with pytest.raises(ValueError, match=re.escape(expected_substring)):
+            scan_skill_root(tmp_path)
 
-    def test_too_many_tags_rejected(self, monkeypatch, tmp_path: Path):
+    def test_too_many_tags_rejected(self, tmp_path: Path):
         from framework.skills.validation import MAX_TAGS_PER_SKILL
 
         too_many = "\n".join(f"  - tag-{i}" for i in range(MAX_TAGS_PER_SKILL + 1))
@@ -515,29 +478,25 @@ class TestTagsField:
             f"description: Too many tags.\ntags:\n{too_many}",
         )
 
-        from framework.skills import defaults as skill_defaults_module
         from framework.skills.defaults import scan_skill_root
 
-        warnings = _spy_on_warnings(monkeypatch, skill_defaults_module)
-        assert scan_skill_root(tmp_path, strict=False) == []
-        assert any(f"At most {MAX_TAGS_PER_SKILL} tags allowed" in m for m in warnings)
+        with pytest.raises(ValueError, match=re.escape(f"At most {MAX_TAGS_PER_SKILL} tags allowed")):
+            scan_skill_root(tmp_path)
 
-    def test_too_long_tag_rejected(self, monkeypatch, tmp_path: Path):
-        from framework.skills.validation import MAX_TAG_LENGTH
+    def test_too_long_tag_rejected(self, tmp_path: Path):
+        from framework.skills.validation import MAX_SKILL_TAG_LENGTH
 
-        long_tag = "a" * (MAX_TAG_LENGTH + 1)
+        long_tag = "a" * (MAX_SKILL_TAG_LENGTH + 1)
         _write_skill_with_frontmatter(
             tmp_path,
             "long-tag-skill",
             f"description: Long tag.\ntags:\n  - {long_tag}",
         )
 
-        from framework.skills import defaults as skill_defaults_module
         from framework.skills.defaults import scan_skill_root
 
-        warnings = _spy_on_warnings(monkeypatch, skill_defaults_module)
-        assert scan_skill_root(tmp_path, strict=False) == []
-        assert any(f"exceeds {MAX_TAG_LENGTH} chars" in m for m in warnings)
+        with pytest.raises(ValueError, match=re.escape(f"exceeds {MAX_SKILL_TAG_LENGTH} chars")):
+            scan_skill_root(tmp_path)
 
     def test_unknown_frontmatter_is_preserved_with_warning_alongside_tags(self, monkeypatch, tmp_path: Path):
         """Vendor metadata survives discovery without changing runtime fields."""
@@ -551,65 +510,17 @@ class TestTagsField:
         from framework.skills.defaults import scan_skill_root
 
         warnings = _spy_on_warnings(monkeypatch, skill_defaults_module)
-        [skill] = scan_skill_root(tmp_path, strict=False)
+        [skill] = scan_skill_root(tmp_path)
         assert skill.frontmatter == {"foo": "bar"}
         assert skill.tags == ("ok",)
         assert any("without applying them: ['foo']" in message for message in warnings)
-
-
-class TestEnabledEnvField:
-    """enabled_env keeps opt-in demo skills out of normal tenant bootstrap."""
-
-    def test_enabled_env_requires_exact_one(self, monkeypatch, tmp_path: Path):
-        _write_skill_with_frontmatter(
-            tmp_path,
-            "env-gated-skill",
-            "description: Env gated.\nenabled_env: DEMO_SKILL_ENABLED\ntags:\n  - demo",
-        )
-
-        from framework.skills.defaults import scan_skill_root
-
-        monkeypatch.delenv("DEMO_SKILL_ENABLED", raising=False)
-        assert scan_skill_root(tmp_path, strict=False) == []
-
-        monkeypatch.setenv("DEMO_SKILL_ENABLED", "true")
-        assert scan_skill_root(tmp_path, strict=False) == []
-
-        monkeypatch.setenv("DEMO_SKILL_ENABLED", "1")
-        [skill] = scan_skill_root(tmp_path, strict=False)
-        assert skill.name == "env-gated-skill"
-        assert skill.enabled_env == "DEMO_SKILL_ENABLED"
-
-    @pytest.mark.parametrize(
-        "enabled_env",
-        [
-            "enabled_env: demo_skill_enabled",
-            "enabled_env: ' DEMO_SKILL_ENABLED'",
-            "enabled_env: ''",
-            "enabled_env: 123",
-        ],
-        ids=["lowercase", "padded", "empty", "non-string"],
-    )
-    def test_invalid_enabled_env_rejects_skill(self, monkeypatch, tmp_path: Path, enabled_env: str):
-        _write_skill_with_frontmatter(
-            tmp_path,
-            "bad-env-skill",
-            f"description: Bad env.\n{enabled_env}\ntags:\n  - demo",
-        )
-
-        from framework.skills import defaults as skill_defaults_module
-        from framework.skills.defaults import scan_skill_root
-
-        warnings = _spy_on_warnings(monkeypatch, skill_defaults_module)
-        assert scan_skill_root(tmp_path, strict=False) == []
-        assert any("enabled_env" in m for m in warnings)
 
 
 class TestShippedSkillRuntimeCatalog:
     def test_html_template_registry_is_discoverable(self):
         from framework.skills.defaults import _default_skills_root, scan_skill_root
 
-        skills = scan_skill_root(_default_skills_root(), strict=False)
+        skills = scan_skill_root(_default_skills_root())
         skill = next(s for s in skills if s.name == "html-template-registry")
         template_files = sorted(path for path in skill.files if path.startswith("templates/") and path.endswith(".md"))
 
@@ -619,7 +530,6 @@ class TestShippedSkillRuntimeCatalog:
         assert "templates/neo-grid-bold.md" in skill.files
         assert "source-templates/neo-grid-bold/template.html" in skill.files
         assert "source-templates/pin-and-paper/styles.css" in skill.files
-        assert "source-templates/neo-grid-bold/template.html.gz.b64" not in skill.files
         assert "<!doctype html>" in skill.files["source-templates/neo-grid-bold/template.html"]
         assert "source-license.md" in skill.files
         assert len([path for path in template_files if path != "templates/index.md"]) == 32
@@ -630,7 +540,7 @@ class TestShippedSkillRuntimeCatalog:
     def test_customer_agent_playbooks_are_not_shipped_as_on_demand_skills(self):
         from framework.skills.defaults import _default_skills_root, scan_skill_root
 
-        skills = scan_skill_root(_default_skills_root(), strict=True)
+        skills = scan_skill_root(_default_skills_root())
         by_name = {skill.name: skill for skill in skills}
 
         assert "tasks-agent-playbook" not in by_name

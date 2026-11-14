@@ -26,25 +26,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from framework.plugins.contracts import ScopeRef
 from framework.services.catalog_ownership import catalog_owners
 from framework.services.catalog_scope_policy import can_read_catalog_owner
-from framework.skills.validation import (
-    validate_skill_frontmatter,
-    validate_skill_required_artifacts,
-    validate_skill_required_skills,
-    validate_skill_required_tools,
-)
 from framework.utils.db_session import session_scope
 
 if TYPE_CHECKING:
     from framework.database.postgresql import PostgreSQLDatabase
-
-
-class SkillFileNotFoundError(LookupError):
-    """A requested support file does not exist in the skill."""
-
-    def __init__(self, skill_name: str, file_path: str) -> None:
-        super().__init__(f"File '{file_path}' not found for skill '{skill_name}'")
-        self.skill_name = skill_name
-        self.file_path = file_path
 
 
 @dataclass(frozen=True, slots=True)
@@ -134,62 +119,29 @@ class Skill:
             raise RuntimeError(f"Skill '{self.name}' was loaded without its frontmatter")
         return self.frontmatter
 
-    async def load_content(
-        self, db: PostgreSQLDatabase, file_path: str | None = None, *, session: AsyncSession | None = None
-    ) -> str:
-        """Return the SKILL.md body with its file listing, or the contents of a support file.
 
-        Raises ``SkillFileNotFoundError`` when ``file_path`` names no support file.
-        """
-        if not file_path:
-            return self.body_with_file_listing(await self.list_file_paths(db, session=session))
+async def get_skill_file_content(
+    db: PostgreSQLDatabase, skill_id: str, path: str, *, session: AsyncSession | None = None
+) -> str | None:
+    """Return one support file's content, or ``None`` when the skill has no file at ``path``."""
+    async with session_scope(db, session) as scoped_session:
+        result = await scoped_session.execute(
+            sa_text("SELECT content FROM skill_files WHERE skill_id = :skill_id AND path = :path"),
+            {"skill_id": uuid.UUID(skill_id), "path": path},
+        )
+        return result.scalar_one_or_none()
 
-        async with session_scope(db, session) as scoped_session:
-            row = await scoped_session.execute(
-                sa_text("SELECT content FROM skill_files WHERE skill_id = CAST(:skill_id AS uuid) AND path = :path"),
-                {"skill_id": self.id, "path": file_path},
-            )
-            content = row.scalar_one_or_none()
 
-        if content is None:
-            raise SkillFileNotFoundError(self.name, file_path)
-        return content
-
-    def body_with_file_listing(self, files: Sequence[str]) -> str:
-        return format_skill_body_with_files(self.require_body(), files)
-
-    async def list_files(
-        self, db: PostgreSQLDatabase, directory: str | None = None, *, session: AsyncSession | None = None
-    ) -> str:
-        """List support files in the skill, optionally narrowed to a sub-directory."""
-        return format_skill_file_list(await self.list_file_paths(db, directory, session=session))
-
-    async def search_files(self, db: PostgreSQLDatabase, query: str, *, session: AsyncSession | None = None) -> str:
-        """Search support file contents (excludes SKILL.md); returns every ``path:line: text`` match."""
-        async with session_scope(db, session) as scoped_session:
-            rows = await scoped_session.execute(
-                sa_text(
-                    "SELECT path, content FROM skill_files "
-                    "WHERE skill_id = CAST(:skill_id AS uuid) AND path <> 'SKILL.md' ORDER BY path"
-                ),
-                {"skill_id": self.id},
-            )
-            files = [(path, content) for path, content in rows.all()]
-
-        return search_skill_files(files, query)
-
-    async def list_file_paths(
-        self, db: PostgreSQLDatabase, directory: str | None = None, *, session: AsyncSession | None = None
-    ) -> list[str]:
-        """Support-file paths sorted by path (excludes SKILL.md), optionally under ``directory``."""
-        entries = (await list_skill_file_entries(db, [self.id], session=session))[self.id]
-        return filter_skill_file_paths((entry.path for entry in entries), directory)
-
-    async def list_file_entries(
-        self, db: PostgreSQLDatabase, *, session: AsyncSession | None = None
-    ) -> list[SkillFileEntry]:
-        """Path + byte size for every support file (excludes SKILL.md), sorted by path."""
-        return (await list_skill_file_entries(db, [self.id], session=session))[self.id]
+async def list_skill_file_contents(
+    db: PostgreSQLDatabase, skill_id: str, *, session: AsyncSession | None = None
+) -> list[tuple[str, str]]:
+    """Return every support file of a skill as ``(path, content)``, sorted by path."""
+    async with session_scope(db, session) as scoped_session:
+        result = await scoped_session.execute(
+            sa_text("SELECT path, content FROM skill_files WHERE skill_id = :skill_id ORDER BY path"),
+            {"skill_id": uuid.UUID(skill_id)},
+        )
+        return [(path, content) for path, content in result.all()]
 
 
 async def list_skill_file_entries(
@@ -198,8 +150,7 @@ async def list_skill_file_entries(
     """Return support-file metadata grouped by skill id in one tenant DB query.
 
     Every requested skill id is present in the result, including skills without
-    support files. Entries are sorted by path and exclude the root ``SKILL.md``
-    body, which is stored on the parent ``skills`` row.
+    support files. Entries are sorted by path.
     """
     entries_by_skill: dict[str, list[SkillFileEntry]] = {skill_id: [] for skill_id in skill_ids}
     if not entries_by_skill:
@@ -210,7 +161,7 @@ async def list_skill_file_entries(
             sa_text(
                 "SELECT skill_id::text, path, octet_length(content) "
                 "FROM skill_files "
-                "WHERE skill_id = ANY(:skill_ids) AND path <> 'SKILL.md' "
+                "WHERE skill_id = ANY(:skill_ids) "
                 "ORDER BY skill_id, path"
             ),
             {"skill_ids": [uuid.UUID(skill_id) for skill_id in entries_by_skill]},
@@ -249,24 +200,22 @@ def _skill_select_list(*, include_body: bool, include_frontmatter: bool) -> str:
 
 
 def _row_to_skill(mapping: Mapping[str, Any], *, owner_scope: ScopeRef | None) -> Skill:
-    # Requirements gate runtime availability, so a query that omits either column must fail, not read as "none".
-    frontmatter = mapping["frontmatter"]
     return Skill(
         id=str(mapping["id"]),
         name=mapping["name"],
         description=mapping["description"],
         body=mapping["body"],
         tags=tuple(mapping["tags"]),
-        required_tools=frozenset(validate_skill_required_tools(mapping["required_tools"])),
-        required_artifacts=frozenset(validate_skill_required_artifacts(mapping["required_artifacts"])),
-        required_skills=frozenset(validate_skill_required_skills(mapping["required_skills"])),
+        required_tools=frozenset(mapping["required_tools"]),
+        required_artifacts=frozenset(mapping["required_artifacts"]),
+        required_skills=frozenset(mapping["required_skills"]),
         available=mapping["available"],
         created_by_user_id=mapping["created_by_user_id"],
         is_system_skill=mapping["is_system_skill"],
         created_at=mapping["created_at"],
         updated_at=mapping["updated_at"],
         revision=mapping["revision"],
-        frontmatter=None if frontmatter is None else validate_skill_frontmatter(frontmatter),
+        frontmatter=mapping["frontmatter"],
         owner_scope=owner_scope,
     )
 
@@ -298,7 +247,7 @@ async def list_skills(
     name_filter = "" if names is None else "AND s.name = ANY(CAST(:names AS text[]))"
     availability_filter = "" if include_unavailable else "AND s.available = true"
     columns = _skill_select_list(include_body=False, include_frontmatter=False)
-    if agent_id:
+    if agent_id is not None:
         sql = (
             f"SELECT {columns} FROM skills s JOIN agent_skills a ON s.id = a.skill_id "
             "WHERE a.agent_id = :agent_id AND a.is_active = true AND s.is_active = true "
@@ -341,32 +290,6 @@ async def _readable_skill(
     if skill_id not in owners or not can_read_catalog_owner(owners[skill_id]):
         return None
     return _row_to_skill(mapping, owner_scope=owners[skill_id])
-
-
-async def get_skill(
-    db: PostgreSQLDatabase,
-    id_or_name: str,
-    *,
-    include_unavailable: bool = False,
-    include_body: bool = True,
-    session: AsyncSession | None = None,
-) -> Skill | None:
-    """One indexed lookup; exact names precede canonical UUIDs. Frontmatter is always loaded."""
-    try:
-        parsed_id = uuid.UUID(id_or_name)
-        canonical_id = id_or_name if str(parsed_id) == id_or_name else None
-    except ValueError:
-        canonical_id = None
-    availability_filter = "" if include_unavailable else "AND s.available = true"
-    columns = _skill_select_list(include_body=include_body, include_frontmatter=True)
-    sql = (
-        f"SELECT * FROM (SELECT {columns}, 0 AS lookup_priority FROM skills s "
-        f"WHERE s.name = :v AND s.is_active = true {availability_filter} "
-        f"UNION ALL SELECT {columns}, 1 AS lookup_priority FROM skills s "
-        f"WHERE s.id = CAST(:id AS uuid) AND s.is_active = true {availability_filter}) AS matches "
-        "ORDER BY lookup_priority LIMIT 1"
-    )
-    return await _readable_skill(db, sql, {"v": id_or_name, "id": canonical_id}, session=session)
 
 
 async def get_skill_by_id(

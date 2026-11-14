@@ -60,8 +60,8 @@ def _select_skill_markdown(files: dict[str, str]) -> str:
 def parse_skill_import(files: dict[str, str]) -> SkillDraftContent:
     """Parse selected upload files without writing catalog state.
 
-    Bundle-only directives (``agents``, ``enabled_env``) are rejected: they
-    configure skills shipped on disk and have no meaning for a tenant upload.
+    The bundle-only ``agents`` directive is rejected: it configures skills
+    shipped on disk and has no meaning for a tenant upload.
     """
     skill_md_path = _select_skill_markdown(files)
     skill_path = PurePosixPath(skill_md_path)
@@ -78,16 +78,8 @@ def parse_skill_import(files: dict[str, str]) -> SkillDraftContent:
     else:
         inferred_name = None
     document = parse_skill_document(files[skill_md_path], source_name=skill_path.name, inferred_name=inferred_name)
-    declared_directives = sorted(
-        name
-        for name, value in (("agents", document.default_agents), ("enabled_env", document.enabled_env))
-        if value is not None
-    )
-    if declared_directives:
-        raise ValueError(
-            f"Frontmatter fields {', '.join(declared_directives)} are only valid for bundled skills; "
-            "remove them before uploading"
-        )
+    if document.default_agents is not None:
+        raise ValueError("Frontmatter fields agents are only valid for bundled skills; remove them before uploading")
 
     support_files = {
         str(PurePosixPath(path).relative_to(root)) if is_directory_upload else path: content
