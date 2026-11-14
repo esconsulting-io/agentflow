@@ -24,7 +24,11 @@ from framework.spreadsheets.models import SpreadsheetContent
     content_preparer=prepare_spreadsheet,
     export_formats=("xlsx", "csv"),
     default_export_format="xlsx",
-    description="Create and edit spreadsheets for XLSX or CSV files. Supports multiple sheets and calculated Excel-style formulas. Use read_artifact/update_artifact to revise the same saved workbook; export XLSX or a worksheet as CSV with save_as_file.",
+    description=(
+        "Create and edit saved spreadsheets with multiple sheets and calculated Excel-style formulas. "
+        "Present the spreadsheet artifact for XLSX requests. Its sidebar exports XLSX. "
+        "Use save_as_file for an actual attachment or an explicitly requested separate chat download."
+    ),
     agent=["MainAgent"],
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:
