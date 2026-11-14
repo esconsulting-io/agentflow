@@ -29,6 +29,7 @@ from framework.services.agent_tool_requirements import (
 )
 from framework.services.catalog_agent_associations import AgentRef
 from framework.services.catalog_ownership_activation import guard_owned_catalog_write, require_catalog_owner_writes
+from framework.services.catalog_scope_policy import catalog_owner_path
 from framework.services.execution_guard import RESOURCE_DEPENDENCY_EDIT_LOCK, acquire_locks, agent_lock_key
 from framework.skills.validation import validate_skill_frontmatter
 from framework.utils.db_session import session_scope
@@ -223,12 +224,14 @@ class _ContentCatalogMixin:
     ) -> dict[str, Any]:
         """Idempotent upsert of a skill row + its support files, assigned to ``agent_ids`` in the same transaction.
 
-        Used by both bootstrap (framework defaults) and tenant CRUD. Raises ``AgentsNotFoundError`` (and writes
+        Used by both bootstrap (framework defaults) and tenant CRUD. ``creation_scope_path`` is the selected scope
+        path; ``catalog_owner_path`` decides whether it owns the skill. Raises ``AgentsNotFoundError`` (and writes
         nothing) when any of ``agent_ids`` is not an active agent.
         """
+        owner_path = catalog_owner_path(creation_scope_path)
         try:
             async with self.async_session_factory() as session:
-                if creation_scope_path:
+                if owner_path:
                     await require_catalog_owner_writes(session)
                 else:
                     await guard_owned_catalog_write(session, "skill", id)
@@ -251,9 +254,7 @@ class _ContentCatalogMixin:
                         ),
                         "created_by_user_id": created_by_user_id,
                         "is_system_skill": is_system_skill,
-                        "owner_scope": (
-                            json.dumps(creation_scope_path[-1].model_dump()) if creation_scope_path else None
-                        ),
+                        "owner_scope": json.dumps(owner_path[-1].model_dump()) if owner_path else None,
                         "available": True,
                         "is_active": True,
                     },
@@ -297,12 +298,12 @@ class _ContentCatalogMixin:
                             [{"id": id, "path": path, "content": content} for path, content in files.items()],
                         )
 
-                if creation_scope_path:
+                if owner_path:
                     from framework.services.scoped_resource_binding_service import (
                         upsert_scoped_resource_binding_in_session,
                     )
 
-                    root, leaf = creation_scope_path[0], creation_scope_path[-1]
+                    root, leaf = owner_path[0], owner_path[-1]
                     creation = {
                         "scoped_creation": True,
                         "scoped_creation_scope_type": leaf.scope_type,

@@ -8,7 +8,6 @@ create, partial update (including catalog availability), and delete. Agent assig
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
@@ -197,9 +196,13 @@ async def _require_skill_admin(current_user: AuthenticatedPrincipal) -> None:
         raise _permission_denied()
 
 
+async def _can_write_skills(current_user: AuthenticatedPrincipal) -> bool:
+    """Whether the caller may change skill definitions, catalog availability, and agent assignments."""
+    return await _is_skill_admin(current_user) and has_skill_scope_for_machine(current_user, "skills:write")
+
+
 async def _require_skill_write(current_user: AuthenticatedPrincipal) -> None:
-    """Tenant-admin write gate for skill definitions, catalog availability, and agent assignments."""
-    if not (await _is_skill_admin(current_user) and has_skill_scope_for_machine(current_user, "skills:write")):
+    if not await _can_write_skills(current_user):
         raise _permission_denied()
 
 
@@ -258,40 +261,22 @@ def _guard_editable_definition(skill: Skill) -> None:
         )
 
 
-async def _can_edit_custom_skills(current_user: AuthenticatedPrincipal, skills: Sequence[Skill]) -> bool:
-    """Whether the caller is a tenant admin, asked only when some listed skill is an editable custom skill."""
-    return any(not skill.is_system_skill and not _is_managed_skill(skill) for skill in skills) and (
-        await is_tenant_admin_principal(current_user, detail=_SKILL_ADMIN_MESSAGE)
-    )
-
-
-def _can_edit_skill(skill: Skill, *, current_user: AuthenticatedPrincipal, can_edit_custom_skills: bool) -> bool:
-    return (
-        can_edit_custom_skills
-        and not skill.is_system_skill
-        and not _is_managed_skill(skill)
-        and has_skill_scope_for_machine(current_user, "skills:write")
-        and can_access_admin_agents(current_user)
-        and can_manage_catalog_owner(skill.owner_scope)
-    )
-
-
 def _summary_values(
-    skill: Skill,
-    *,
-    agents: list[AgentRef],
-    current_user: AuthenticatedPrincipal,
-    can_edit_custom_skills: bool,
-    default_skill_ids: frozenset[str],
+    skill: Skill, *, agents: list[AgentRef], can_write: bool, default_skill_ids: frozenset[str]
 ) -> dict[str, Any]:
-    """The ``SkillSummary`` fields of one skill, without ``files``."""
+    """The ``SkillSummary`` fields of one skill, without ``files``; ``can_write`` is ``_can_write_skills``."""
     return {
         "id": skill.id,
         "name": skill.name,
         "description": skill.description,
         "source": "system" if skill.is_system_skill else "custom",
         "available": skill.available,
-        "editable": _can_edit_skill(skill, current_user=current_user, can_edit_custom_skills=can_edit_custom_skills),
+        "editable": (
+            can_write
+            and not skill.is_system_skill
+            and not _is_managed_skill(skill)
+            and can_manage_catalog_owner(skill.owner_scope)
+        ),
         "default_for_new_agent": skill.id in default_skill_ids,
         "agents": [ResourceAgentRef(id=agent.id, name=agent.name) for agent in agents],
         "created_at": skill.created_at,
@@ -334,16 +319,12 @@ async def _load_summaries(
             await db.get_agent_refs_by_skill(skill_ids, session=session), principal=current_user
         )
         file_entries_by_skill = await list_skill_file_entries(db, skill_ids, session=session) if include_files else None
-    can_edit_custom_skills = await _can_edit_custom_skills(current_user, skills)
+    can_write = await _can_write_skills(current_user)
     default_skill_ids = new_agent_default_skill_ids()
     summaries: list[SkillSummary] = []
     for skill in skills:
         values = _summary_values(
-            skill,
-            agents=agents_by_skill[skill.id],
-            current_user=current_user,
-            can_edit_custom_skills=can_edit_custom_skills,
-            default_skill_ids=default_skill_ids,
+            skill, agents=agents_by_skill[skill.id], can_write=can_write, default_skill_ids=default_skill_ids
         )
         if file_entries_by_skill is None:
             summaries.append(SkillSummary(**values))
@@ -366,17 +347,13 @@ def _skill_detail_response(
     agents: list[AgentRef],
     file_entries: list[SkillFileEntry],
     current_user: AuthenticatedPrincipal,
-    can_edit_custom_skills: bool,
+    can_write: bool,
 ) -> SkillDetail:
     """Detail payload: metadata, full body, frontmatter, support-file listing, and the visible assigned agents."""
     visible_agents = visible_agent_associations({skill.id: agents}, principal=current_user)[skill.id]
     return SkillDetail(
         **_summary_values(
-            skill,
-            agents=visible_agents,
-            current_user=current_user,
-            can_edit_custom_skills=can_edit_custom_skills,
-            default_skill_ids=new_agent_default_skill_ids(),
+            skill, agents=visible_agents, can_write=can_write, default_skill_ids=new_agent_default_skill_ids()
         ),
         body=skill.require_body(),
         frontmatter=skill.require_frontmatter(),
@@ -387,10 +364,10 @@ def _skill_detail_response(
 async def _skill_detail_for_writer(
     db: PostgreSQLDatabase, skill: Skill, *, current_user: AuthenticatedPrincipal
 ) -> SkillDetail:
-    """Detail for a caller that passed the write gate, so custom-skill edit rights are theirs."""
+    """Detail for a caller that passed ``_require_skill_write``."""
     agents, file_entries = await _load_detail_parts(db, skill)
     return _skill_detail_response(
-        skill, agents=agents, file_entries=file_entries, current_user=current_user, can_edit_custom_skills=True
+        skill, agents=agents, file_entries=file_entries, current_user=current_user, can_write=True
     )
 
 
@@ -484,7 +461,7 @@ async def get_skill_detail(skill_id: SkillIdPath, current_user: CurrentUser) -> 
         agents=agents,
         file_entries=file_entries,
         current_user=current_user,
-        can_edit_custom_skills=await _can_edit_custom_skills(current_user, [skill]),
+        can_write=await _can_write_skills(current_user),
     )
 
 
@@ -528,12 +505,7 @@ async def create_skill(
     selection = cached_catalog_scope_selection(http_request, current_user)
     if selection is None and selected_scope_headers_present(http_request):
         selection = await resolve_admin_scope_selection(http_request, current_user, scope_label="Skill creation")
-    # A directory root is the tenant catalog, not a private child-scope definition.
-    creation_scope_path = (
-        tuple(segment.ref for segment in selection[1].segments)
-        if selection is not None and len(selection[1].segments) > 1
-        else ()
-    )
+    creation_scope_path = tuple(segment.ref for segment in selection[1].segments) if selection is not None else ()
     if request.name == BRAND_SKILL_NAME:
         # The brand skill row has a deterministic id owned by the brand profile renderer; a tenant row with
         # this name would collide with it on the next render even after the bootstrapped row is gone.
@@ -687,11 +659,7 @@ async def _assign_skill(agent: AgentRef, skill_id: UUID, current_user: Authentic
     agents_by_skill = visible_agent_associations(await db.get_agent_refs_by_skill([skill.id]), principal=current_user)
     return SkillSummary(
         **_summary_values(
-            skill,
-            agents=agents_by_skill[skill.id],
-            current_user=current_user,
-            can_edit_custom_skills=True,
-            default_skill_ids=new_agent_default_skill_ids(),
+            skill, agents=agents_by_skill[skill.id], can_write=True, default_skill_ids=new_agent_default_skill_ids()
         )
     )
 

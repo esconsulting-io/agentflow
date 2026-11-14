@@ -79,7 +79,7 @@ def parse_skill_import(files: dict[str, str]) -> SkillDraftContent:
         inferred_name = None
     document = parse_skill_document(files[skill_md_path], source_name=skill_path.name, inferred_name=inferred_name)
     if document.default_agents is not None:
-        raise ValueError("Frontmatter fields agents are only valid for bundled skills; remove them before uploading")
+        raise ValueError("Frontmatter field 'agents' is only valid for bundled skills; remove it before uploading")
 
     support_files = {
         str(PurePosixPath(path).relative_to(root)) if is_directory_upload else path: content

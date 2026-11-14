@@ -86,7 +86,11 @@ from framework.services.agent_tool_requirements import RequiredResourceError, re
 from framework.services.artifact_review_markers import artifact_review_marker_projection
 from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL, INTERNAL_ARTIFACT_TYPES
 from framework.services.catalog_agent_associations import AgentRef, visible_agent_associations
-from framework.services.catalog_scope_policy import can_manage_catalog_owner, selected_catalog_scope
+from framework.services.catalog_scope_policy import (
+    can_manage_catalog_owner,
+    catalog_owner_path,
+    selected_catalog_scope,
+)
 from framework.services.custom_artifact_service import (
     CustomArtifactDraftAuthoringDetailsError,
     CustomArtifactDraftInvalidError,
@@ -595,7 +599,7 @@ async def get_artifact_type(artifact_type_id: ArtifactTypeIdPath, current_user: 
 async def create_artifact_type(request: ArtifactTypeCreateRequest, current_user: CurrentUser) -> ArtifactTypeDetail:
     """Create a custom artifact type and assign it to ``agent_ids`` atomically: an unknown agent writes nothing."""
     await _require_artifact_type_write(current_user)
-    selected_path = selected_catalog_scope()
+    owner_path = catalog_owner_path(selected_catalog_scope())
     if not is_artifact_exposed_in_catalog(request.name) or request.name in INTERNAL_ARTIFACT_TYPES:
         raise ApiError(
             status.HTTP_409_CONFLICT, "artifact_type_name_taken", f"Artifact type name '{request.name}' is reserved."
@@ -643,8 +647,7 @@ async def create_artifact_type(request: ArtifactTypeCreateRequest, current_user:
             mdx_source=definition.mdx.source if definition is not None else None,
             example_data=dict(definition.example_data) if definition is not None else None,
             created_by_user_id=current_user.user_id,
-            # The directory root uses the tenant-wide catalog; only children have private owners.
-            owner_scope=selected_path[-1] if len(selected_path) > 1 else None,
+            owner_scope=owner_path[-1] if owner_path else None,
             available=True,
             agent_ids=request.agent_ids,
         )

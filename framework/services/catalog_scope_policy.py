@@ -30,6 +30,15 @@ def selected_catalog_scope(principal: Any = None) -> tuple[ScopeRef, ...]:
     return path
 
 
+def catalog_owner_path(selected_path: tuple[ScopeRef, ...]) -> tuple[ScopeRef, ...]:
+    """The scope path that owns a definition created under ``selected_path``; empty for a tenant-wide definition.
+
+    The directory root is the tenant catalog, so only a selection below it creates a privately owned definition,
+    owned by its leaf.
+    """
+    return selected_path if len(selected_path) > 1 else ()
+
+
 def catalog_owner_ref(owner: object) -> ScopeRef | None:
     return ScopeRef.model_validate(owner) if owner is not None else None
 

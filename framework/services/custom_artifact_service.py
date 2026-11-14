@@ -30,6 +30,7 @@ from framework.database.migration_models import ArtifactInstance, ArtifactModel,
 from framework.plugins.contracts import ScopeRef
 from framework.services.artifact_review_markers import review_marker_id
 from framework.services.catalog_ownership_activation import require_catalog_owner_writes
+from framework.services.catalog_scope_policy import catalog_owner_path
 from framework.services.runtime_scope_policy_snapshot_service import canonical_scope_partition
 from framework.services.scoped_resource_binding_service import upsert_scoped_resource_binding_in_session
 from framework.utils.datetime_utils import utc_now_aware, utc_now_naive
@@ -307,9 +308,8 @@ async def finalize_custom_artifact_draft(
         except ArtifactContentValidationError as exc:
             raise CustomArtifactDraftInvalidError(exc.feedback) from exc
 
-        # Keep the full selection above for draft-partition verification. Only
-        # definitions below the tenant root need private catalog ownership.
-        catalog_scope_path = creation_scope_path if len(creation_scope_path) > 1 else ()
+        # The full selection above verifies the draft partition; only the owner path decides catalog ownership.
+        catalog_scope_path = catalog_owner_path(creation_scope_path)
         if catalog_scope_path:
             await require_catalog_owner_writes(session)
 

@@ -296,7 +296,8 @@ async def test_upload_rejects_bundle_only_directives(client: AsyncClient) -> Non
 
     assert preview.status_code == 422, preview.text
     assert preview.json()["code"] == "skill_import_invalid"
-    assert "only valid for bundled skills" in preview.json()["message"]
+    message = preview.json()["message"]
+    assert "Frontmatter field 'agents' is only valid for bundled skills; remove it before uploading" in message
     assert await list_skills(db=await get_database(), names=[name], include_unavailable=True) == []
 
 
@@ -304,7 +305,8 @@ async def test_upload_rejects_bundle_only_directives(client: AsyncClient) -> Non
 async def test_non_admins_are_forbidden_before_skills_or_agents_are_loaded(
     client: AsyncClient, agent: tuple[str, str]
 ) -> None:
-    """A non-admin gets the same 403 body for existing and missing skills and agents, so it learns nothing."""
+    """A non-admin gets the same 403 body for existing and missing skills and agents, so it learns nothing, and
+    reads a custom skill as not editable."""
     agent_id, _name = agent
     _act_as(_admin())
     skill_id = (await _create(client, body="B."))["id"]
@@ -328,6 +330,11 @@ async def test_non_admins_are_forbidden_before_skills_or_agents_are_loaded(
         for method, url, body in requests:
             response = await client.request(method, url, json=body)
             assert (response.status_code, response.json()) == (403, _ADMIN_DENIAL), (method, url)
+
+        detail = await client.get(f"/api/v1/skills/{skill_id}")
+        assert (detail.status_code, detail.json()["editable"]) == (200, False)
+        [row] = [item for item in (await client.get("/api/v1/skills")).json() if item["id"] == skill_id]
+        assert row["editable"] is False
 
         stored = await get_skill_by_id(await get_database(), UUID(skill_id), include_unavailable=False)
         assert stored is not None

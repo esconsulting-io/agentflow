@@ -3,7 +3,7 @@
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import delete, event, select
+from sqlalchemy import delete, event, select, text
 
 from framework.database.connection import get_database
 from framework.database.migration_models import (
@@ -395,8 +395,6 @@ async def test_availability_reset_or_sibling_grant_cannot_transfer_creation_owne
 
 async def test_unpartitioned_draft_saves_as_legacy_global_definition(scoped_draft):
     """Generic MainAgent review/save remains available without a selected scope."""
-    from sqlalchemy import text
-
     db, create = scoped_draft
     draft_id, conversation_id, _label, _path = await create()
     async with db.async_session_factory() as session, session.begin():
@@ -415,3 +413,36 @@ async def test_unpartitioned_draft_saves_as_legacy_global_definition(scoped_draf
                 text("SELECT owner_scope IS NULL FROM artifacts WHERE id=CAST(:id AS uuid)"), {"id": str(catalog_id)}
             )
         ).scalar_one() is True
+
+
+@pytest.mark.parametrize("kind", ["artifact", "skill"])
+async def test_definition_created_at_the_directory_root_is_tenant_wide(scoped_draft, kind):
+    """A selection of only the directory root is the tenant catalog: no owner and no scope bindings."""
+    db, create = scoped_draft
+    if kind == "artifact":
+        draft_id, _conversation_id, _label, path = await create("product")
+        resource_id = str(
+            await finalize_custom_artifact_draft(draft_id, user_id="scoped-author", creation_scope_path=path)
+        )
+        table, resource_type = "artifacts", "artifact_type"
+    else:
+        row = await db.create_db_skill(
+            name=f"root-selection-{uuid4().hex}",
+            description="Fictional root-scope probe",
+            body="Use supplied facts.",
+            created_by_user_id="scoped-author",
+            creation_scope_path=(ScopeRef(provider="external", scope_type="product", scope_id=uuid4().hex),),
+        )
+        resource_id = row["id"]
+        table, resource_type = "skills", "skill"
+    async with db.async_session_factory() as session:
+        owner_scope = await session.scalar(
+            text(f"SELECT owner_scope FROM {table} WHERE id = CAST(:id AS uuid)"), {"id": resource_id}
+        )
+        bindings = await session.scalars(
+            select(ScopedResourceBindingModel).where(
+                ScopedResourceBindingModel.resource_type == resource_type,
+                ScopedResourceBindingModel.resource_id == resource_id,
+            )
+        )
+        assert (owner_scope, bindings.all()) == (None, [])
