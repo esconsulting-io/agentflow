@@ -3,11 +3,13 @@ from types import SimpleNamespace
 import pytest
 
 from agents import register_agent_implementations
+from framework.agents.agent import Agent
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.sub_agent import SubAgent
 from framework.bootstrap import tenant_bootstrap
 from framework.bootstrap.tenant_bootstrap import _build_agent_data
 from framework.database.agent_mapping import tenant_configurable_llm_from_metadata
+from framework.decorators.agent import agent
 from framework.decorators.sub_agent import sub_agent
 from framework.models.agent_models import TENANT_CONFIGURABLE_LLM_METADATA_KEY, AgentConfig
 
@@ -95,11 +97,21 @@ def test_subagent_decorator_persists_model_opt_in_and_default_exclusions(monkeyp
 
 
 @pytest.mark.asyncio
-async def test_agent_bootstrap_preserves_model_only_for_opted_in_system_agents(monkeypatch):
-    opted_in = AgentConfig(name="TenantModelOptInAgent", tenant_configurable_llm=True)
+@pytest.mark.parametrize("already_editable", [False, True])
+async def test_agent_bootstrap_preserves_saved_model_after_opt_in(monkeypatch, already_editable):
+    @agent(
+        tenant_configurable_llm=True,
+        llm_config={"model": "openai/gpt-5.4-mini"},
+        icon="cpu_chip",
+    )
+    class TenantModelOptInAgent(Agent):
+        """A standalone system agent with a tenant-editable model."""
+
+    opted_in = TenantModelOptInAgent._agent_config
+    assert opted_in is not None
     opted_out = AgentConfig(name="TenantModelOptOutAgent")
     implementations = {
-        opted_in.name: type(opted_in.name, (SubAgent,), {"_agent_config": opted_in}),
+        opted_in.name: TenantModelOptInAgent,
         opted_out.name: type(opted_out.name, (SubAgent,), {"_agent_config": opted_out}),
     }
     monkeypatch.setattr(AgentFactory, "list_implementations", classmethod(lambda _cls: implementations))
@@ -108,7 +120,7 @@ async def test_agent_bootstrap_preserves_model_only_for_opted_in_system_agents(m
         SimpleNamespace(
             name=name,
             is_system_agent=True,
-            metadata={TENANT_CONFIGURABLE_LLM_METADATA_KEY: True},
+            metadata={TENANT_CONFIGURABLE_LLM_METADATA_KEY: already_editable},
             llm_config={"model": "openai/gpt-5.4", "temperature": 0.2},
             enable_reflection=False,
             retrieval_mode="both",
@@ -142,21 +154,25 @@ async def test_agent_bootstrap_preserves_model_only_for_opted_in_system_agents(m
     db = _DB()
     assert await tenant_bootstrap._upsert_system_agents(db) == 2
 
-    assert "llm_config" not in db.upserts[opted_in.name]
+    opted_in_data = db.upserts[opted_in.name]
+    assert opted_in_data["metadata"][TENANT_CONFIGURABLE_LLM_METADATA_KEY] is True
+    if already_editable:
+        assert "llm_config" not in opted_in_data
+    else:
+        assert opted_in_data["llm_config"]["model"] == "openai/gpt-5.4-mini"
     opted_out_data = db.upserts[opted_out.name]
     assert opted_out_data["llm_config"] == {}
     assert opted_out_data["metadata"][TENANT_CONFIGURABLE_LLM_METADATA_KEY] is False
 
 
 @pytest.mark.asyncio
-async def test_agent_bootstrap_rejects_model_opt_in_on_root_agents(monkeypatch):
-    config = AgentConfig(name="RootModelOptInAgent", tenant_configurable_llm=True)
-    root_implementation = type(config.name, (), {"_agent_config": config})
-    monkeypatch.setattr(
-        AgentFactory,
-        "list_implementations",
-        classmethod(lambda _cls: {config.name: root_implementation}),
-    )
+async def test_agent_bootstrap_rejects_model_opt_in_on_main_agent(monkeypatch):
+    from config.settings import MAIN_AGENT_NAME
 
+    config = AgentConfig(name=MAIN_AGENT_NAME, tenant_configurable_llm=True)
+    implementation = SimpleNamespace(_agent_config=config)
+    monkeypatch.setattr(
+        AgentFactory, "list_implementations", classmethod(lambda _cls: {MAIN_AGENT_NAME: implementation})
+    )
     with pytest.raises(ValueError, match="cannot opt into tenant-configurable llm_config"):
         await tenant_bootstrap._upsert_system_agents(object())

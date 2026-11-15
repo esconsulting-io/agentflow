@@ -16,6 +16,7 @@ management config route:
 
 from __future__ import annotations
 
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -43,22 +44,20 @@ pytestmark = [
 ]
 
 
-async def test_tenant_model_opt_in_allows_full_subagent_llm_update_and_default_remains_reasoning_only(
+async def test_tenant_model_opt_in_allows_full_system_agent_llm_update_and_default_remains_reasoning_only(
     monkeypatch,
 ) -> None:
-    from framework.agents.agent_factory import AgentFactory
+    from framework.services.tenant_llm_service import TenantLLMService
 
+    # Provider availability is verified separately; this database has no LLM credentials.
+    validate_model = AsyncMock()
+    monkeypatch.setattr(TenantLLMService, "validate_agent_model_selection_in_session", validate_model)
     db = await get_database()
     opted_in_id = str(uuid4())
     opted_out_id = str(uuid4())
     suffix = uuid4().hex
     opted_in_name = f"TenantModelOptIn{suffix}"
     opted_out_name = f"TenantModelOptOut{suffix}"
-    monkeypatch.setattr(
-        AgentFactory,
-        "is_sub_agent",
-        classmethod(lambda _cls, name: name in {opted_in_name, opted_out_name}),
-    )
     try:
         async with db.async_session_factory() as session:
             session.add_all(
@@ -81,10 +80,11 @@ async def test_tenant_model_opt_in_allows_full_subagent_llm_update_and_default_r
             )
             await session.commit()
 
-        updated = await SubAgentService.update_agent(opted_in_id, {"llm_config": {"temperature": 0.25}})
+        updated = await SubAgentService.update_agent(opted_in_id, {"llm_config": {"model": "openai/gpt-5.4-mini"}})
         assert updated is not None
         assert updated.tenant_configurable_llm is True
-        assert updated.llm_config["temperature"] == 0.25
+        assert updated.llm_config["model"] == "openai/gpt-5.4-mini"
+        assert validate_model.await_args.args[-1] == "openai/gpt-5.4-mini"
 
         with pytest.raises(PermissionError, match="code-owned keys cannot be edited: temperature"):
             await SubAgentService.update_agent(opted_out_id, {"llm_config": {"temperature": 0.25}})

@@ -66,6 +66,7 @@ def agent(
     icon_type: str | None = None,
     label: str | None = None,
     admin_only: bool = False,
+    tenant_configurable_llm: bool = False,
     voice: str | None = None,
     style: str | None = None,
     verbosity: str | None = None,
@@ -90,6 +91,7 @@ def agent(
         label: Display label, used when the tenant has not renamed the agent.
         admin_only: Whether only a verified control-plane admin may list and run the agent. Customer runtime
             sessions never see it.
+        tenant_configurable_llm: Whether tenant admins can change this agent's model and sampling settings.
         voice: Default response voice.
         style: Default response style.
         verbosity: Default response verbosity.
@@ -137,6 +139,7 @@ def agent(
                 "verbosity": verbosity,
                 "id": agent_id,
                 "label": label,
+                "tenant_configurable_llm": tenant_configurable_llm,
             },
         )
         cls._agent_definition = AgentDefinition(admin_only=admin_only)

@@ -20,6 +20,7 @@ import uuid
 
 from sqlalchemy import Row, text
 
+from config.settings import MAIN_AGENT_NAME
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.sub_agent import SubAgent as SubAgentBase
 from framework.artifacts.defaults import ArtifactDefault, artifact_id_for, load_artifact_defaults
@@ -27,6 +28,7 @@ from framework.bootstrap.composition import validate_composition
 from framework.bootstrap.resource_catalog import RenderedSkill, sync_resource_defaults
 from framework.budget.contributed_context import snapshot_budget_policy_defaults
 from framework.budget.policy_initialization import initialize_budget_policies_in_session
+from framework.database.agent_mapping import tenant_configurable_llm_from_metadata
 from framework.database.connection import get_current_tenant
 from framework.extensions.contributions import extension_contribution_registry
 from framework.extensions.loader import load_configured_extensions
@@ -230,7 +232,7 @@ async def _upsert_system_agents(db: PostgreSQLDatabase) -> int:
         agent_config = cls._agent_config
         if agent_config is None:
             raise ValueError(f"System agent {name!r} has no @agent or @sub_agent configuration")
-        if agent_config.tenant_configurable_llm and not issubclass(cls, SubAgentBase):
+        if name == MAIN_AGENT_NAME and agent_config.tenant_configurable_llm:
             raise ValueError(f"System agent {name!r} cannot opt into tenant-configurable llm_config")
         configs[name] = agent_config
 
@@ -268,7 +270,11 @@ async def _upsert_system_agents(db: PostgreSQLDatabase) -> int:
             agent_data["max_reflection_attempts"] = existing.max_reflection_attempts
             agent_data["reflection_model"] = existing.reflection_model
             agent_data["reflection_criteria"] = existing.reflection_criteria
-            if agent_config.tenant_configurable_llm and existing.llm_config:
+            if (
+                agent_config.tenant_configurable_llm
+                and tenant_configurable_llm_from_metadata(existing.metadata)
+                and existing.llm_config
+            ):
                 # A code opt-in makes the complete saved config tenant-owned.
                 # Omitting the key from this upsert preserves that per-tenant choice.
                 agent_data.pop("llm_config")
