@@ -510,7 +510,7 @@ async def test_tenant_admin_stops_another_users_run_and_its_background_subtree(c
     manager_worker = await live_call(state, manager_job)
     leaf_worker = await live_call(state, leaf_job)
     admin = delegated_admin(state.tenant)
-    assert admin.principal_type == "user" and admin.user_id != state.owner
+    assert admin.principal_kind == "human" and admin.user_id != state.owner
 
     response = await stop_message_as(state, admin, message_id, partition=state.partition)
 

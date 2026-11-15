@@ -445,7 +445,7 @@ async def test_get_current_user_accepts_auth_service_user_token(monkeypatch):
     finally:
         clear_context()
 
-    assert principal.principal_type == "user"
+    assert principal.principal_kind == "human"
     assert principal.identity.subject == canonical_test_user_id("auth0|user-1")
     assert principal.credential_identity.subject == canonical_test_user_id("auth0|user-1")
     assert principal.name == "User Name"
@@ -494,7 +494,7 @@ async def test_get_current_principal_accepts_auth_service_machine_without_snc_he
     finally:
         clear_context()
 
-    assert principal.principal_type == "machine"
+    assert principal.principal_kind == "service"
     assert principal.identity.subject == "svc-client@clients"
     assert principal.auth0_client_id == "svc-client-id"
     assert principal.credential_identity.subject == "svc-client@clients"
@@ -586,7 +586,7 @@ async def test_get_current_user_uses_legacy_auth0_when_issuer_does_not_match_aut
         HTTPAuthorizationCredentials(scheme="Bearer", credentials=token),
     )
 
-    assert principal.principal_type == "user"
+    assert principal.principal_kind == "human"
     assert principal.identity.subject == canonical_test_user_id("auth0|legacy-user")
     assert principal.email == "legacy@example.com"
     assert principal.account_id == "account-a"
@@ -1031,7 +1031,7 @@ async def test_auth0_machine_token_accepts_signed_delegated_actor(monkeypatch, _
         kind="service",
     )
     assert principal.delegated_actor is not None
-    assert principal.principal_type == "user"
+    assert principal.principal_kind == "human"
     assert principal.credential_identity.subject == "trusted-control-plane@clients"
 
 
@@ -1124,7 +1124,7 @@ async def test_get_current_principal_accepts_machine_with_claim_only_tenant(monk
         _credentials(),
     )
 
-    assert principal.principal_type == "machine"
+    assert principal.principal_kind == "service"
     assert principal.identity.subject == "svc-client@clients"
     assert principal.email is None
     assert principal.name == "svc-client-id"
@@ -1169,7 +1169,7 @@ async def test_get_current_principal_uses_user_path_when_user_token_is_valid(mon
 
     principal = await auth0_middleware.get_current_principal(_request(), _credentials())
 
-    assert principal.principal_type == "user"
+    assert principal.principal_kind == "human"
     assert principal.identity.subject == canonical_test_user_id("auth0|user-1")
     assert principal.tenant_name == "tenant-good"
     assert seen == ["tenant-good"]
@@ -1213,7 +1213,7 @@ async def test_get_current_principal_verifies_machine_token_exactly_once(monkeyp
         _credentials(),
     )
 
-    assert principal.principal_type == "machine"
+    assert principal.principal_kind == "service"
     assert principal.identity.subject == "svc-client@clients"
     assert principal.credential_identity.subject == "svc-client@clients"
     assert verify_calls == ["machine"]
@@ -1274,7 +1274,7 @@ async def test_get_current_principal_user_token_uses_user_path_after_unverified_
 
     principal = await auth0_middleware.get_current_principal(_request(), _credentials())
 
-    assert principal.principal_type == "user"
+    assert principal.principal_kind == "human"
     assert principal.identity.subject == canonical_test_user_id("auth0|user-1")
     assert principal.tenant_name == "tenant-good"
 

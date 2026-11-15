@@ -805,7 +805,7 @@ async def update_agent(agent_id: AgentIdPath, request: AgentUpdateRequest, curre
     await record_audit_event(
         tenant_name=current_user.tenant_name,
         actor_user_id=current_user.user_id,
-        actor_principal_type=current_user.principal_type,
+        actor_principal_kind=current_user.principal_kind,
         action="agent.update",
         resource_type="agent",
         resource_id=agent_id,

@@ -60,7 +60,7 @@ def test_principal_for_eval_environment_delegates_machine_tokens_to_eval_actor()
     assert actor.delegated_actor is not None
     assert actor.delegated_actor.identity == actor.identity
     assert actor.credential_identity == principal.identity
-    assert actor.principal_type == "user"
+    assert actor.principal_kind == "human"
 
 
 def test_eval_actor_request_headers_are_empty():

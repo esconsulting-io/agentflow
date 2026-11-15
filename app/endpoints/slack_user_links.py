@@ -156,7 +156,7 @@ async def complete_slack_user_link(
     await record_audit_event(
         tenant_name=current_principal.tenant_name,
         actor_user_id=current_principal.user_id,
-        actor_principal_type=current_principal.principal_type,
+        actor_principal_kind=current_principal.principal_kind,
         action="slack_user_link.established",
         resource_type="slack_user_link",
         resource_id=str(cast(Any, link).id),
@@ -186,7 +186,7 @@ async def unlink_current_slack_user(
     await record_audit_event(
         tenant_name=current_principal.tenant_name,
         actor_user_id=current_principal.user_id,
-        actor_principal_type=current_principal.principal_type,
+        actor_principal_kind=current_principal.principal_kind,
         action="slack_user_link.removed",
         resource_type="slack_user_link",
         resource_id=str(row.id),

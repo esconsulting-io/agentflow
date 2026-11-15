@@ -404,7 +404,7 @@ async def _record_skill_audit(
     await record_audit_event(
         tenant_name=current_user.tenant_name,
         actor_user_id=current_user.user_id,
-        actor_principal_type=current_user.principal_type,
+        actor_principal_kind=current_user.principal_kind,
         action=action,
         resource_type="skill",
         resource_id=skill_id,

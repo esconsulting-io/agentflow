@@ -11,6 +11,8 @@ import uuid
 import sqlalchemy as sa
 
 from framework.database.connection import get_database
+from framework.identity.principal import PrincipalKind
+from framework.plugins.principal_adapter import plugin_principal_type
 
 
 @dataclass(frozen=True)
@@ -71,7 +73,7 @@ async def record_audit_event(
     *,
     tenant_name: str,
     actor_user_id: str,
-    actor_principal_type: str,
+    actor_principal_kind: PrincipalKind,
     action: str,
     resource_type: str,
     resource_id: str,
@@ -85,7 +87,7 @@ async def record_audit_event(
             session,
             tenant_name=tenant_name,
             actor_user_id=actor_user_id,
-            actor_principal_type=actor_principal_type,
+            actor_principal_kind=actor_principal_kind,
             action=action,
             resource_type=resource_type,
             resource_id=resource_id,
@@ -100,7 +102,7 @@ async def record_audit_event_in_session(
     *,
     tenant_name: str,
     actor_user_id: str,
-    actor_principal_type: str,
+    actor_principal_kind: PrincipalKind,
     action: str,
     resource_type: str,
     resource_id: str,
@@ -125,7 +127,7 @@ async def record_audit_event_in_session(
             "id": str(uuid.uuid4()),
             "tenant_name": tenant_name,
             "actor_user_id": actor_user_id,
-            "actor_principal_type": actor_principal_type,
+            "actor_principal_type": plugin_principal_type(actor_principal_kind),
             "action": action,
             "resource_type": resource_type,
             "resource_id": resource_id,

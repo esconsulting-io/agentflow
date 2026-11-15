@@ -23,12 +23,11 @@ def set_resolved_request_tool_context(
     is_tenant_admin: bool,
 ) -> None:
     """Set bearer/tenant/user context for downstream tools and services."""
-    principal_type = getattr(current_user, "principal_type", "user")
     tenant_name = current_user.tenant_name
     set_current_tenant(tenant_name)
     bearer_token = (
         None
-        if principal_type == "machine" or current_user.delegated_actor is not None
+        if current_user.principal_kind == "service" or current_user.delegated_actor is not None
         else (credentials.credentials if credentials else None)
     )
     set_full_context(

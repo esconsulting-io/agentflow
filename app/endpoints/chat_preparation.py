@@ -2097,7 +2097,7 @@ async def _prepare_agent_chat_run(
     request_context.artifacts = list(request.artifacts) if request.artifacts is not None else None
     request_context.automated = automated_turn
     request_context.interactive_client = resolve_interactive_client(
-        principal_type=getattr(current_user, "principal_type", "user"),
+        principal_kind=current_user.principal_kind,
         automated=automated_turn,
         origin_type=conversation_origin_type,
     )

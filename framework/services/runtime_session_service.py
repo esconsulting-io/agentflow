@@ -38,6 +38,7 @@ from framework.plugins.contracts import (
     TenantMapping,
     ValidatedScopePathResolver,
 )
+from framework.plugins.principal_adapter import plugin_principal_type, principal_kind_from_plugin_type
 from framework.plugins.registry import PluginProviderNotFoundError, plugin_registry
 from framework.services.scoped_config_effective_service import (
     EffectiveScopedConfig,
@@ -231,10 +232,6 @@ def runtime_effective_config_payload(effective_config: EffectiveScopedConfig | N
             ],
         }
     )
-
-
-def _session_principal_type(principal: AuthPrincipal) -> str:
-    return "machine" if principal.principal_type in {"machine", "service"} else "user"
 
 
 async def resolve_runtime_context(
@@ -560,12 +557,13 @@ async def issue_runtime_session(
     scopes = _session_scopes(principal)
     scope_text = _scope_string(scopes)
     account_id = scoped_context.get("accountId") if isinstance(scoped_context, dict) else None
-    principal_type = _session_principal_type(principal)
+    principal_kind = principal_kind_from_plugin_type(principal.principal_type)
+    principal_type = plugin_principal_type(principal_kind)
     principal_ref = PrincipalRef(
         provider=principal.provider,
         issuer=principal.issuer,
         subject=principal.subject,
-        kind="service" if principal_type == "machine" else "human",
+        kind=principal_kind,
     )
     name = _principal_profile(principal)
     session_family = session_family or uuid.uuid4()

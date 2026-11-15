@@ -626,7 +626,7 @@ async def test_ambiguous_provider_handoff_can_be_attached_and_polled_exactly_onc
             provider_batch_id="batch-provider-123",
             evidence_reference="provider-dashboard/batches/batch-provider-123",
             actor_user_id=_TEST_USER_ID,
-            actor_principal_type="user",
+            actor_principal_kind="human",
         )
         == expected
     )
@@ -637,7 +637,7 @@ async def test_ambiguous_provider_handoff_can_be_attached_and_polled_exactly_onc
             provider_batch_id="batch-provider-123",
             evidence_reference="provider-dashboard/batches/batch-provider-123",
             actor_user_id=_TEST_USER_ID,
-            actor_principal_type="user",
+            actor_principal_kind="human",
         )
         == expected
     )
@@ -648,7 +648,7 @@ async def test_ambiguous_provider_handoff_can_be_attached_and_polled_exactly_onc
             provider_batch_id="batch-provider-123",
             evidence_reference="provider-dashboard/batches/batch-provider-123",
             actor_user_id=_TEST_USER_ID,
-            actor_principal_type="user",
+            actor_principal_kind="human",
         )
 
     duplicate_job_id = f"{batch_job_id}-duplicate"
@@ -673,7 +673,7 @@ async def test_ambiguous_provider_handoff_can_be_attached_and_polled_exactly_onc
             provider_batch_id="batch-provider-123",
             evidence_reference="provider-dashboard/batches/batch-provider-123",
             actor_user_id=_TEST_USER_ID,
-            actor_principal_type="user",
+            actor_principal_kind="human",
         )
 
     db = await get_database()

@@ -23,7 +23,7 @@ def has_resource_scope_for_machine(
     """
     if getattr(current_user, "token_use", None) == "runtime_session":
         return False
-    if current_user.principal_type != "machine":
+    if current_user.principal_kind != "service":
         return True
     scopes = set(current_user.token_scopes)
     return scope in scopes or bool(scopes.intersection(admin_scopes))

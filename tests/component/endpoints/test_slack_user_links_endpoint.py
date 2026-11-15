@@ -135,7 +135,7 @@ def test_unlink_can_only_address_current_principal(monkeypatch: pytest.MonkeyPat
     assert response.status_code == 200
     assert response.json() == {"slack_team_id": "T123", "unlinked": True}
     assert audit_calls[0]["actor_user_id"] == principal.user_id
-    assert audit_calls[0]["actor_principal_type"] == "user"
+    assert audit_calls[0]["actor_principal_kind"] == "human"
 
 
 def test_openapi_contract_has_no_caller_selected_identity_fields() -> None:

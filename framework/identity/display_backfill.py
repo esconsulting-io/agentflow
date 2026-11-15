@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.identity.display import ProfileObservation, record_profiles
 from framework.identity.principal import normalize_issuer, parse_canonical_principal_id
+from framework.plugins.principal_adapter import principal_kind_from_plugin_type
 
 
 async def backfill_profile_page(
@@ -53,9 +54,7 @@ async def backfill_profile_page(
                 runtime_principal["provider"],
                 normalize_issuer(runtime_principal["issuer"]),
                 runtime_principal["subject"],
-                {"user": "human", "admin": "human", "machine": "service", "service": "service"}.get(
-                    runtime_principal["principalType"]
-                ),
+                principal_kind_from_plugin_type(runtime_principal["principalType"]),
             ) != (identity.provider, identity.issuer, identity.subject, identity.kind):
                 continue
             if runtime_principal.get("displayName") != document["name"]:

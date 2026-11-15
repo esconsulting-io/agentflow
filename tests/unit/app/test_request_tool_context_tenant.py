@@ -24,7 +24,7 @@ async def test_set_request_tool_context_binds_database_tenant_context():
         assert get_current_tenant() == "contoso"
         principal = get_auth_principal()
         assert principal is not None
-        assert principal.principal_type == "user"
+        assert principal.principal_kind == "human"
         assert principal.identity.subject == "dev|local-dev-user"
         assert principal.user_id == canonical_test_user_id("dev|local-dev-user")
         assert principal.tenant_name == "contoso"

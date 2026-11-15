@@ -162,7 +162,7 @@ async def test_user_token_verified_exactly_once_across_middleware_and_principal(
     finally:
         clear_context()
 
-    assert principal.principal_type == "user"
+    assert principal.principal_kind == "human"
     assert (
         principal.user_id
         == PrincipalRef(
@@ -211,7 +211,7 @@ async def test_machine_token_verified_exactly_once_across_middleware_and_princip
     finally:
         clear_context()
 
-    assert principal.principal_type == "machine"
+    assert principal.principal_kind == "service"
     assert (
         principal.user_id
         == PrincipalRef(
@@ -260,7 +260,7 @@ async def test_auth_service_token_verified_exactly_once_across_middleware_and_pr
     finally:
         clear_context()
 
-    assert principal.principal_type == "user"
+    assert principal.principal_kind == "human"
     assert (
         principal.user_id
         == PrincipalRef(
@@ -308,7 +308,7 @@ async def test_user_token_verified_exactly_once_with_get_current_user(monkeypatc
     finally:
         clear_context()
 
-    assert principal.principal_type == "user"
+    assert principal.principal_kind == "human"
     assert (
         principal.user_id
         == PrincipalRef(
@@ -361,7 +361,7 @@ async def test_dependency_token_differs_from_cache_verifies_fresh(monkeypatch):
         clear_context()
 
     # The stale machine entry is ignored; a fresh user verification runs.
-    assert principal.principal_type == "user"
+    assert principal.principal_kind == "human"
     assert (
         principal.user_id
         == PrincipalRef(
@@ -406,7 +406,7 @@ async def test_non_heavy_route_dependency_verifies_once_on_cache_miss(monkeypatc
     finally:
         clear_context()
 
-    assert principal.principal_type == "user"
+    assert principal.principal_kind == "human"
     assert spies.calls == {"user": 1, "machine": 0, "auth_service": 0}
 
 

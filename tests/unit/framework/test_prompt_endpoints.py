@@ -47,7 +47,7 @@ def _principal() -> SimpleNamespace:
     return SimpleNamespace(
         user_id="admin-1",
         tenant_name="tenant-a",
-        principal_type="user",
+        principal_kind="human",
     )
 
 
@@ -55,7 +55,7 @@ def _scoped_principal() -> SimpleNamespace:
     return SimpleNamespace(
         user_id="admin-1",
         tenant_name="tenant-a",
-        principal_type="user",
+        principal_kind="human",
         runtime_provider="external",
         runtime_scope_path=[{"provider": "external", "scopeType": "account", "scopeId": "account-1"}],
         runtime_effective_config={},

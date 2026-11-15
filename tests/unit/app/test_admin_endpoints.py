@@ -157,7 +157,7 @@ async def test_attach_provider_batch_recovery_passes_provider_evidence_and_actor
         provider_batch_id="batch-123",
         evidence_reference="provider-dashboard/batches/batch-123",
         actor_user_id=principal.user_id,
-        actor_principal_type="user",
+        actor_principal_kind="human",
     )
     assert response.status == "submitted"
 

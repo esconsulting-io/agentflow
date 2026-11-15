@@ -257,7 +257,7 @@ async def _build_evidence():
     return await agent_lab._build_agent_lab_recommendation_evidence(
         conversation=_session_with_seed(),
         feedback=AgentLabFeedback(text="The answer was too vague."),
-        current_user=SimpleNamespace(user_id="user-1", tenant_name="tenant-1"),
+        current_user=authenticated_principal_fixture(user_id="user-1", tenant_name="tenant-1"),
     )
 
 

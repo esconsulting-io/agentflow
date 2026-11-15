@@ -696,7 +696,7 @@ async def create_prompt_block(request: PromptBlockCreateRequest, current_user: P
     await record_audit_event(
         tenant_name=current_user.tenant_name,
         actor_user_id=current_user.user_id,
-        actor_principal_type=current_user.principal_type,
+        actor_principal_kind=current_user.principal_kind,
         action="prompt_block.create",
         resource_type="prompt_block",
         resource_id=request.name,
@@ -903,7 +903,7 @@ async def update_prompt_block(
     await record_audit_event(
         tenant_name=current_user.tenant_name,
         actor_user_id=current_user.user_id,
-        actor_principal_type=current_user.principal_type,
+        actor_principal_kind=current_user.principal_kind,
         action="prompt_block.update",
         resource_type="prompt_block",
         resource_id=block_name,
@@ -964,7 +964,7 @@ async def delete_prompt_block(
     await record_audit_event(
         tenant_name=current_user.tenant_name,
         actor_user_id=current_user.user_id,
-        actor_principal_type=current_user.principal_type,
+        actor_principal_kind=current_user.principal_kind,
         action="prompt_block.delete",
         resource_type="prompt_block",
         resource_id=block_name,
@@ -1066,7 +1066,7 @@ async def revert_prompt_block_override(
     await record_audit_event(
         tenant_name=current_user.tenant_name,
         actor_user_id=current_user.user_id,
-        actor_principal_type=current_user.principal_type,
+        actor_principal_kind=current_user.principal_kind,
         action="prompt_block.revert",
         resource_type="prompt_block",
         resource_id=block_name,

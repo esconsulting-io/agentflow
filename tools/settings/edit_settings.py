@@ -550,7 +550,7 @@ async def _record_agent_settings_audit(
     await record_audit_event(
         tenant_name=tenant_id,
         actor_user_id=user_id,
-        actor_principal_type="user",
+        actor_principal_kind="human",
         action="agent.config.update",
         resource_type="agent",
         resource_id=agent_id,

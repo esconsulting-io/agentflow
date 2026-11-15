@@ -76,7 +76,7 @@ def is_dev_bypass_principal(current_principal: AuthenticatedPrincipal) -> bool:
 
 def require_machine_principal(current_principal: AuthenticatedPrincipal, *, detail: str) -> None:
     """Fail closed unless the authenticated principal is a machine token principal."""
-    if current_principal.principal_type != "machine":
+    if current_principal.principal_kind != "service":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=detail,
@@ -107,9 +107,9 @@ def require_user_or_scoped_machine_principal(
     detail: str,
 ) -> None:
     """Allow normal users, or machine principals with an explicit delegated-user scope."""
-    if current_principal.principal_type == "user":
+    if current_principal.principal_kind == "human":
         return
-    if current_principal.principal_type == "machine" and _machine_has_scope(current_principal, required_scope):
+    if current_principal.principal_kind == "service" and _machine_has_scope(current_principal, required_scope):
         return
     raise HTTPException(
         status_code=status.HTTP_403_FORBIDDEN,
@@ -126,9 +126,9 @@ def require_user_or_scoped_machine_principal_any(
     """Allow normal users, or machine principals with at least one accepted scope."""
     if not required_scopes:
         raise ValueError("required_scopes must be non-empty")
-    if current_principal.principal_type == "user":
+    if current_principal.principal_kind == "human":
         return
-    if current_principal.principal_type == "machine" and any(
+    if current_principal.principal_kind == "service" and any(
         _machine_has_scope(current_principal, scope) for scope in required_scopes
     ):
         return
@@ -140,7 +140,7 @@ def require_user_or_scoped_machine_principal_any(
 
 def require_user_principal(current_principal: AuthenticatedPrincipal, *, detail: str) -> None:
     """Fail closed unless the authenticated principal is a user token principal."""
-    if current_principal.principal_type != "user":
+    if current_principal.principal_kind != "human":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=detail,
@@ -148,7 +148,7 @@ def require_user_principal(current_principal: AuthenticatedPrincipal, *, detail:
 
 
 def _user_has_tenant_admin_scope(current_principal: AuthenticatedPrincipal) -> bool:
-    return current_principal.principal_type == "user" and principal_has_scope(
+    return current_principal.principal_kind == "human" and principal_has_scope(
         current_principal, MACHINE_TENANT_ADMIN_SCOPE
     )
 
@@ -165,14 +165,14 @@ async def require_tenant_admin_principal(current_principal: AuthenticatedPrincip
     as admin so integration tests don't need a signed Auth0 token for every
     admin-gated endpoint.
     """
-    principal_type = getattr(current_principal, "principal_type", None)
+    principal_kind = current_principal.principal_kind
 
-    if principal_type == "machine":
+    if principal_kind == "service":
         if _machine_has_scope(current_principal, MACHINE_TENANT_ADMIN_SCOPE):
             return
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
 
-    if principal_type != "user":
+    if principal_kind != "human":
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
 
     if _user_has_tenant_admin_scope(current_principal) or is_dev_bypass_principal(current_principal):
@@ -188,7 +188,7 @@ async def require_model_catalog_manager_principal(
     """Require installation-level authority to mutate the shared model catalog."""
     if is_dev_bypass_principal(current_principal):
         return
-    if getattr(current_principal, "principal_type", None) not in {"user", "machine"}:
+    if current_principal.principal_kind not in {"human", "service"}:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
     if principal_has_scope(current_principal, MODEL_CATALOG_MANAGE_SCOPE):
         return
@@ -202,7 +202,7 @@ async def require_tenant_scope_or_admin_principal(
     detail: str,
 ) -> None:
     """Require a verified user or machine principal with a narrow scope or tenant-admin authority."""
-    if getattr(current_principal, "principal_type", None) not in {"user", "machine"}:
+    if current_principal.principal_kind not in {"human", "service"}:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
     if principal_has_scope(current_principal, required_scope):
         return
@@ -228,6 +228,6 @@ async def is_tenant_admin_user_principal(current_principal: AuthenticatedPrincip
     need narrower semantics: a machine token represents its delegated user, not
     every user in the tenant.
     """
-    if getattr(current_principal, "principal_type", None) != "user":
+    if current_principal.principal_kind != "human":
         return False
     return await is_tenant_admin_principal(current_principal, detail=detail)

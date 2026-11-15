@@ -274,9 +274,9 @@ def _project_request_context(
     else:
         approval_policies = request.tool_approval_policies
     principal = get_auth_principal()
-    principal_type = None
+    principal_kind = None
     if principal is not None:
-        principal_type = "internal_proxy" if principal.token_use == "internal_proxy" else principal.principal_type
+        principal_kind = "internal_proxy" if principal.token_use == "internal_proxy" else principal.principal_kind
     return (
         ToolResourceScopes(
             knowledge_bases=tuple(request.knowledge_bases) if request.knowledge_bases is not None else None,
@@ -288,7 +288,7 @@ def _project_request_context(
         ),
         ToolClientContext(
             interactive=resolve_interactive_client(
-                principal_type=principal_type,
+                principal_kind=principal_kind,
                 automated=request.automated,
                 origin_type=request.origin_type,
                 requested_interactive=request.interactive_client,

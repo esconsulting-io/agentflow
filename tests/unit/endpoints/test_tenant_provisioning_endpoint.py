@@ -23,7 +23,7 @@ def _machine_principal(*, tenant: str = "tenant-a", scopes: list[str] | None = N
     return SimpleNamespace(
         user_id="m2m|client",
         tenant_name=tenant,
-        principal_type="machine",
+        principal_kind="service",
         token_scopes=["agentflow:admin"] if scopes is None else scopes,
     )
 

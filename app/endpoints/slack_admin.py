@@ -490,7 +490,7 @@ async def get_slack_oauth_install_url(
     current_user: AuthenticatedPrincipal = Depends(_require_slack_admin),
     bot_id: uuid.UUID = DEFAULT_SLACK_BOT_ID,
 ) -> SlackOAuthInstallUrlResponse:
-    if current_user.principal_type == "user":
+    if current_user.principal_kind == "human":
         _current_slack_user_principal_id(current_user)
     service = get_slack_integration_service(bot_id)
     try:

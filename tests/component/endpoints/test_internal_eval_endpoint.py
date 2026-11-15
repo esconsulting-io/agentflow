@@ -84,7 +84,7 @@ def test_internal_eval_chat_allows_machine_principal(monkeypatch):
     chat_mock.assert_awaited_once()
     kwargs = chat_mock.await_args.kwargs
     assert kwargs["id"] == "agent-123"
-    assert kwargs["current_user"].principal_type == "machine"
+    assert kwargs["current_user"].principal_kind == "service"
     assert kwargs["eval_environment"] is None
     assert UUID(kwargs["experiment_id"]).version == 4
 

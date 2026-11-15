@@ -8,7 +8,7 @@ from framework.agents.agent_factory import AgentFactory
 
 def can_access_admin_agents(principal: Any) -> bool:
     """Customer runtime credentials cannot acquire control-plane agent access."""
-    if principal is None or getattr(principal, "principal_type", None) not in {"user", "machine"}:
+    if principal is None or principal.principal_kind not in {"human", "service"}:
         return False
     if getattr(principal, "token_use", None) == "runtime_session":
         return False

@@ -17,6 +17,7 @@ from framework.batch.provider_batches import (
     poll_provider_batch,
 )
 from framework.database.connection import get_database
+from framework.identity.principal import PrincipalKind
 from framework.services.admin_audit_log_service import record_audit_event_in_session
 
 
@@ -193,7 +194,7 @@ async def attach_provider_batch_submission(
     provider_batch_id: str,
     evidence_reference: str,
     actor_user_id: str,
-    actor_principal_type: str,
+    actor_principal_kind: PrincipalKind,
 ) -> dict[str, str]:
     """Attach a provider-confirmed batch ID and resume ordinary polling exactly once."""
 
@@ -342,7 +343,7 @@ async def attach_provider_batch_submission(
             session,
             tenant_name=tenant_id,
             actor_user_id=actor_user_id,
-            actor_principal_type=actor_principal_type,
+            actor_principal_kind=actor_principal_kind,
             action="provider_batch_submission.attach",
             resource_type="provider_batch_submission",
             resource_id=job_id,

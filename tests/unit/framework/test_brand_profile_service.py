@@ -15,8 +15,8 @@ def test_company_context_cache_key_separates_sibling_runtime_policy_snapshots():
     assert registration is not None
     assert registration.scope_key is not None
 
-    athens = SimpleNamespace(token_claims={"policy_snapshot_digest": "athens-policy"})
-    tokyo = SimpleNamespace(token_claims={"policy_snapshot_digest": "tokyo-policy"})
+    athens = SimpleNamespace(principal_kind="human", token_claims={"policy_snapshot_digest": "athens-policy"})
+    tokyo = SimpleNamespace(principal_kind="human", token_claims={"policy_snapshot_digest": "tokyo-policy"})
     with patch("framework.prompts.catalog_block.get_auth_principal", return_value=athens):
         athens_key = registration.scope_key()
     with patch("framework.prompts.catalog_block.get_auth_principal", return_value=tokyo):

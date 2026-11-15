@@ -3,10 +3,36 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from types import MappingProxyType
 from typing import Any
 
-from framework.identity.principal import AuthenticatedPrincipal
-from framework.plugins.contracts import AuthPrincipal
+from framework.identity.principal import AuthenticatedPrincipal, PrincipalKind
+from framework.plugins.contracts import AuthPrincipal, PrincipalType
+
+#: Plugin principal type for each principal kind a plugin may see. System principals have none.
+_PLUGIN_PRINCIPAL_TYPES: Mapping[PrincipalKind, PrincipalType] = MappingProxyType(
+    {"human": "user", "service": "machine"}
+)
+#: Principal kind each plugin principal type identifies.
+_PRINCIPAL_KINDS: Mapping[PrincipalType, PrincipalKind] = MappingProxyType(
+    {"user": "human", "admin": "human", "machine": "service", "service": "service"}
+)
+
+
+def plugin_principal_type(kind: PrincipalKind) -> PrincipalType:
+    """Return the plugin-contract principal type for a principal kind.
+
+    Runtime session snapshots, admin audit events, and budget actor subjects store this vocabulary.
+    """
+    plugin_type = _PLUGIN_PRINCIPAL_TYPES.get(kind)
+    if plugin_type is None:
+        raise ValueError(f"{kind} principals cannot be exposed to installation plugins")
+    return plugin_type
+
+
+def principal_kind_from_plugin_type(principal_type: PrincipalType) -> PrincipalKind:
+    """Return the principal kind a plugin-contract principal type identifies; unknown types raise ``KeyError``."""
+    return _PRINCIPAL_KINDS[principal_type]
 
 
 def to_plugin_auth_principal(
@@ -16,9 +42,7 @@ def to_plugin_auth_principal(
 ) -> AuthPrincipal:
     """Expose verified identity fields to plugins without credentials or runtime snapshots."""
 
-    principal_type = current_principal.principal_type
-    if principal_type == "system":
-        raise ValueError("system principals cannot be exposed to installation plugins")
+    principal_type = plugin_principal_type(current_principal.principal_kind)
     metadata = {
         "auth0_client_id": current_principal.auth0_client_id,
         "account_id": current_principal.account_id,
@@ -51,4 +75,4 @@ def to_plugin_auth_principal(
     )
 
 
-__all__ = ["to_plugin_auth_principal"]
+__all__ = ["plugin_principal_type", "principal_kind_from_plugin_type", "to_plugin_auth_principal"]

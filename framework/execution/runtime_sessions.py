@@ -11,6 +11,8 @@ import uuid
 
 import sqlalchemy as sa
 
+from framework.plugins.principal_adapter import plugin_principal_type
+
 
 class RuntimeSessionReplayError(RuntimeError):
     """The token generation is stale, unknown, expired, or mismatched."""
@@ -310,14 +312,13 @@ async def revalidate_runtime_principal_in_session(
         )
         tenant_name = str(principal.tenant_name)
         principal_id = str(identity.user_id)
-        principal_type = str(principal.principal_type)
+        principal_type = plugin_principal_type(principal.principal_kind)
         expected_provider = str(claims["principal_provider"])
         if (
             not tenant_name
             or tenant_name != tenant_name.strip()
             or not principal_id
             or principal_id != principal_id.strip()
-            or principal_type not in {"user", "machine"}
             or not expected_provider
             or expected_provider != expected_provider.strip()
         ):

@@ -19,6 +19,7 @@ from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.identity.principal import (
     AuthenticatedPrincipal,
     DelegatedActor,
+    PrincipalKind,
     PrincipalRef,
     parse_canonical_principal_id,
 )
@@ -155,7 +156,7 @@ def approval_can_reach_approver(*, interactive: bool) -> bool:
 
 def resolve_interactive_client(
     *,
-    principal_type: str | None = None,
+    principal_kind: PrincipalKind | Literal["internal_proxy"] | None = None,
     automated: bool = False,
     origin_type: str | None = None,
     requested_interactive: bool | None = None,
@@ -166,13 +167,13 @@ def resolve_interactive_client(
     resolves to non-interactive: prompting tools return immediately instead of
     waiting for a person who is not there.
     """
-    if principal_type in {"machine", "internal_proxy"} or automated:
+    if principal_kind in {"service", "internal_proxy"} or automated:
         return False
     if origin_type in NON_INTERACTIVE_ORIGIN_TYPES:
         return False
     if requested_interactive is not None:
         return requested_interactive
-    return principal_type is not None
+    return principal_kind is not None
 
 
 def set_tenant_context(tenant_id: str) -> None:
@@ -504,14 +505,14 @@ def bind_client_capabilities_from_request_context(request_context: RuntimeContex
         return
     principal = current_auth_principal.get()
     if principal is None:
-        principal_type = None
+        principal_kind = None
     elif principal.token_use == "internal_proxy":
-        principal_type = "internal_proxy"
+        principal_kind = "internal_proxy"
     else:
-        principal_type = principal.principal_type
+        principal_kind = principal.principal_kind
     set_interactive_client(
         resolve_interactive_client(
-            principal_type=principal_type,
+            principal_kind=principal_kind,
             automated=request_context.automated,
             origin_type=request_context.origin_type,
             requested_interactive=request_context.interactive_client,

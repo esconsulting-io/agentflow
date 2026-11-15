@@ -180,14 +180,5 @@ class AuthenticatedPrincipal(BaseModel):
 
     @computed_field
     @property
-    def principal_type(self) -> Literal["user", "machine", "system"]:
-        if self.identity.kind == "service":
-            return "machine"
-        if self.identity.kind == "system":
-            return "system"
-        return "user"
-
-    @computed_field
-    @property
     def principal_kind(self) -> PrincipalKind:
         return self.identity.kind

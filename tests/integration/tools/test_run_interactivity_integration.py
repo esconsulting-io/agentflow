@@ -100,7 +100,7 @@ def _chat_request_context(*, origin_type: str | None) -> RuntimeContext:
     return RuntimeContext(
         agent_invocation_mode=AgentInvocationMode.DIRECT,
         interactive_client=resolve_interactive_client(
-            principal_type=principal.principal_type,
+            principal_kind=principal.principal_kind,
             automated=False,
             origin_type=origin_type,
         ),

@@ -47,7 +47,7 @@ def principal_for_eval_environment(
     eval_environment: str | None,
 ) -> AuthenticatedPrincipal:
     """Retain human ownership; machine replay delegates its fixed synthetic actor."""
-    if eval_environment is None or principal.principal_type != "machine":
+    if eval_environment is None or principal.principal_kind != "service":
         return principal
 
     actor_identity = eval_actor_identity()

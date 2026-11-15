@@ -1914,7 +1914,7 @@ async def get_model_access_settings(
 ) -> LLMModelAccessSettingsResponse:
     """Let non-delegated users inspect saved selections in their verified tenant."""
     if (
-        current_user.principal_type != "user"
+        current_user.principal_kind != "human"
         or current_user.delegated_actor is not None
         or current_user.token_use == "runtime_session"
         or not any(

@@ -230,7 +230,7 @@ def _refresh_principal(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="A live runtime session is required.",
         )
-    if current_principal.principal_type == "machine":
+    if current_principal.principal_kind == "service":
         raise HTTPException(status_code=403, detail="Machine runtime sessions require external re-exchange.")
     scoped_context = runtime_scoped_context_from_principal(current_principal)
     raw_principal = scoped_context.get("principal")

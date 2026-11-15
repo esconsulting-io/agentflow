@@ -701,7 +701,7 @@ def _bind_tool_approval_policies(
         return None
     # Trusted workflow execution is a service credential: a plain machine principal, or one that signs a run on
     # behalf of the workflow's owner (the API's run-as-owner token). A person's own token cannot set policies.
-    if current_user.principal_type != "machine" and current_user.delegated_actor is None:
+    if current_user.principal_kind != "service" and current_user.delegated_actor is None:
         raise HTTPException(
             status_code=403,
             detail="tool_approval_policies can only be set by trusted workflow execution.",
@@ -749,7 +749,7 @@ def _bind_tool_pre_authorizations(request: BaseAgentRequest, current_user: Authe
     grants = request.tool_pre_authorizations
     if grants is None:
         return None
-    if current_user.principal_type != "machine" and current_user.delegated_actor is None:
+    if current_user.principal_kind != "service" and current_user.delegated_actor is None:
         raise HTTPException(
             status_code=403,
             detail="tool_pre_authorizations can only be set by trusted workflow execution.",

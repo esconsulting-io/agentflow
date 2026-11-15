@@ -25,22 +25,18 @@ dependency resolution are visible for the entire request (including any
 ``fire_and_forget`` continuations the endpoint spawns) and are scrubbed
 on task teardown without manual reset.
 
-Principal-type mapping
-----------------------
+Principal kind
+--------------
 
-The ``AuthenticatedPrincipal.principal_type`` literal (``"user"`` | ``"machine"``) is
-auth-layer vocabulary. We translate to billing-layer vocabulary here:
-
-- ``AuthenticatedPrincipal.principal_type == "user"``   → ``"human"``
-- ``AuthenticatedPrincipal.principal_type == "machine"`` → ``"service"``
-- no auth (default)                         → ``"system"``
+Usage rows record the canonical ``PrincipalKind`` (``"human"`` | ``"service"`` |
+``"system"``) of the payer or authenticated principal; no auth resolves to ``"system"``.
 """
 
 from __future__ import annotations
 
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Iterator, Literal
+from typing import Iterator
 
 from config.settings import MAIN_AGENT_NAME
 from framework.budget.context import BudgetContext, get_current_budget_context
@@ -51,8 +47,7 @@ from framework.context.tool_context import (
     set_agent_id,
     set_agent_name,
 )
-
-PrincipalType = Literal["human", "service", "system"]
+from framework.identity.principal import PrincipalKind, parse_canonical_principal_id
 
 # Reserved attribution name for platform/background LLM work that is not any
 # agent's job (KB ingestion enrichment, vision captioning, brand autofill,
@@ -114,12 +109,10 @@ def get_usage_principal_id(*, budget_context: BudgetContext | None = None) -> st
     return principal.user_id
 
 
-def get_usage_principal_type(*, budget_context: BudgetContext | None = None) -> PrincipalType:
+def get_usage_principal_type(*, budget_context: BudgetContext | None = None) -> PrincipalKind:
     """Return usage vocabulary directly from the canonical principal kind."""
     context = budget_context if budget_context is not None else _trusted_runtime_budget_context()
     if context is not None and context.charged_principal_id is not None:
-        from framework.identity.principal import parse_canonical_principal_id
-
         return parse_canonical_principal_id(context.charged_principal_id).kind
     principal = get_auth_principal()
     return principal.principal_kind if principal is not None else "system"
@@ -196,7 +189,6 @@ def system_usage_attribution() -> Iterator[None]:
 __all__ = [
     "LLMUsageContext",
     "LEGACY_MAINTENANCE_USAGE_AGENT_NAME",
-    "PrincipalType",
     "RESERVED_USAGE_AGENT_NAMES",
     "SYSTEM_USAGE_AGENT_NAME",
     "agent_usage_attribution",

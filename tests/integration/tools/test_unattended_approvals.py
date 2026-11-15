@@ -287,7 +287,7 @@ async def test_a_workflow_run_signed_for_its_owner_can_carry_the_saved_approval_
         },
     )
     assert workflow_principal.delegated_actor is not None
-    assert workflow_principal.principal_type == "user"
+    assert workflow_principal.principal_kind == "human"
 
     def _request() -> BaseAgentRequest:
         return BaseAgentRequest(message="Run", message_id=str(uuid.uuid4()), tool_approval_policies="never")

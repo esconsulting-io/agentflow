@@ -193,7 +193,7 @@ async def attach_admin_provider_batch_recovery(
             provider_batch_id=request.provider_batch_id,
             evidence_reference=request.evidence_reference,
             actor_user_id=current_user.user_id,
-            actor_principal_type=current_user.principal_type,
+            actor_principal_kind=current_user.principal_kind,
         )
     except ProviderBatchRecoveryNotFoundError as exc:
         raise HTTPException(status_code=404, detail="Provider-batch recovery was not found.") from exc
