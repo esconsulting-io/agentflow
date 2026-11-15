@@ -2,13 +2,13 @@
 
 from config import settings as config_settings
 from framework.plugins.contracts import AuthPrincipal, ScopeRef
-from framework.plugins.registry import DEFAULT_PROVIDER_ID, NOOP_PROVIDER_ID, plugin_registry
+from framework.plugins.registry import is_builtin_provider, plugin_registry
 
 
 async def require_scope_tenant_mapping(*, principal: AuthPrincipal, path: tuple[ScopeRef, ...]) -> None:
     provider_id = config_settings.AGENTFLOW_TENANT_MAPPING_PROVIDER.strip()
-    if provider_id in {DEFAULT_PROVIDER_ID, NOOP_PROVIDER_ID}:
-        # Preserve the existing explicit tenant-local installation policy.
+    if is_builtin_provider(provider_id):
+        # The built-in mapper keeps every scope inside the authenticated tenant.
         return
     if not path or path[0].provider != provider_id:
         raise PermissionError("Selected scope is not mapped to the authenticated tenant.")

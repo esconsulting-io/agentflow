@@ -560,7 +560,9 @@ def _store_verified_token(request: Request | None, token: str, kind: TokenKind, 
 
 
 def _custom_admin_auth_enabled() -> bool:
-    return config_settings.AGENTFLOW_ADMIN_AUTH_PROVIDER not in ("default", "noop")
+    from framework.plugins.registry import is_builtin_provider
+
+    return not is_builtin_provider(config_settings.AGENTFLOW_ADMIN_AUTH_PROVIDER)
 
 
 async def _verify_admin_provider(request: Request | None, token: str) -> dict:
@@ -1538,9 +1540,9 @@ def _configured_tenant_mapping_provider_id() -> str:
 
 
 def _tenant_override_mapping_enabled(provider_id: str) -> bool:
-    from framework.plugins.registry import DEFAULT_PROVIDER_ID, NOOP_PROVIDER_ID
+    from framework.plugins.registry import is_builtin_provider
 
-    return provider_id not in {DEFAULT_PROVIDER_ID, NOOP_PROVIDER_ID}
+    return not is_builtin_provider(provider_id)
 
 
 async def _resolve_verified_user_tenant_override(

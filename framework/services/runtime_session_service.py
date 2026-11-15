@@ -115,16 +115,8 @@ def _account_id(principal: AuthPrincipal, scope_path: ScopePath | None) -> str |
 
 
 def _runtime_principal_metadata(principal: AuthPrincipal) -> dict[str, Any]:
-    """Return provider identity metadata safe for a server-owned snapshot.
-
-    Runtime metadata can be narrower than the provider's public metadata. The
-    public allowlist remains a compatibility fallback for existing providers.
-    """
-    metadata = dict(principal.metadata or {})
-    keys = principal.runtime_metadata_keys
-    if keys is None:
-        keys = principal.public_metadata_keys
-    return {key: metadata[key] for key in keys if key in metadata}
+    """Return the provider metadata the principal lists in ``runtime_metadata_keys``."""
+    return {key: principal.metadata[key] for key in principal.runtime_metadata_keys if key in principal.metadata}
 
 
 def _principal_payload(principal: AuthPrincipal) -> dict[str, Any]:

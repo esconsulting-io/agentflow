@@ -6,7 +6,7 @@ from tests.fixtures.budget_load.qa_funder_extension import PROVIDER_ID, QaRuntim
 
 
 def register() -> None:
-    register_runtime_auth_provider(PROVIDER_ID, QaRuntimeAuthProvider(), replace=True)
+    register_runtime_auth_provider(PROVIDER_ID, QaRuntimeAuthProvider())
 
 
 extension = AgentFlowExtension(id="qa-funder", version="1.1.0", register=register)

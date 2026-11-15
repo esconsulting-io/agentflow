@@ -73,15 +73,8 @@ from framework.llm.model_registry import (
     get_supported_model_ids,
     is_supported_model,
 )
-from framework.plugins import (
-    AuthPrincipal,
-    PluginProviderSelection,
-    PluginRegistry,
-    ScopeOption,
-    ScopePath,
-    ScopeRef,
-    plugin_registry,
-)
+from framework.plugins import AuthPrincipal, ScopeOption, ScopePath, ScopeRef
+from framework.plugins.registry import PluginProviderSelection, PluginRegistry, plugin_registry
 from framework.registry import tool_registry
 from framework.services.tenant_llm_service import (
     SUPPORTED_PROVIDER_IDS,

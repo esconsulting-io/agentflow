@@ -1,11 +1,10 @@
 # Admin authentication providers
 
 Select a registered `AdminAuthProvider` with `AGENTFLOW_ADMIN_AUTH_PROVIDER` to
-switch user authentication. Unset, `default`, and `noop` retain existing user
-authentication. Custom selection activates the provider without a second flag.
-Unknown providers fail extension startup validation. Deployments that previously
-selected an unused custom provider must select `default` to retain their existing
-login behavior when adopting this change.
+switch user authentication. Unset or `default` selects the built-in provider and
+keeps AgentFlow's own user authentication. Any other registered id activates
+that provider without a second flag. Unknown ids, including `noop`, fail
+extension startup validation.
 
 The enabled provider owns validation of user bearer credentials and returns an
 `AuthPrincipal`. Returning `None` or raising a PyJWT `InvalidTokenError` (including

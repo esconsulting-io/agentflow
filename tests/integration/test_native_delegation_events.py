@@ -287,8 +287,8 @@ async def native_scenario(
                     directory = Directory(
                         harness.tenant, harness.user_id, provider=principal.identity.provider if session_mode else None
                     )
-                    plugin_registry.register_scope_resolver(directory.ref.provider, directory)
-                    plugin_registry.register_tenant_mapping_provider(directory.ref.provider, directory)
+                    plugin_registry.register_provider("scope_resolver", directory.ref.provider, directory)
+                    plugin_registry.register_provider("tenant_mapping", directory.ref.provider, directory)
                     monkeypatch.setattr(
                         settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", session_mode != "unpartitioned_paths"
                     )
@@ -351,7 +351,7 @@ async def native_scenario(
                     )
                     monkeypatch.setattr(settings, "AGENTFLOW_RUNTIME_AUTH_PROVIDER", directory.ref.provider)
                     directory.auth_principal = to_plugin_auth_principal(principal)
-                    plugin_registry.register_runtime_auth_provider(directory.ref.provider, directory)
+                    plugin_registry.register_provider("runtime_auth", directory.ref.provider, directory)
                     # Exchange and every token use go through the real issuer/verifier, without an auth override.
                     async with httpx.AsyncClient(
                         transport=httpx.ASGITransport(app=app_for(None)), base_url="http://native"

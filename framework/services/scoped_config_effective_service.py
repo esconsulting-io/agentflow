@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import Any, Literal, cast
 
 from framework.plugins.contracts import ResourceDecisionStrategy, ScopeRef
-from framework.plugins.registry import scoped_resource_strategy_registry
+from framework.plugins.registry import scoped_resource_strategy
 from framework.services._scoped_storage_common import normalize_json_object, normalize_key, normalize_scope_path
 from framework.services.scoped_config_override_service import ScopedConfigOverride, ScopedConfigOverrideService
 from framework.services.scoped_resource_binding_service import ScopedResourceBinding, ScopedResourceBindingService
@@ -199,12 +199,11 @@ def compute_effective_resource_decisions(
             enabled = previous.enabled
 
         source = _resource_source_from_binding(binding, leaf_scope=leaf_scope)
-        registered_strategy = scoped_resource_strategy_registry.get(resource_type)
         decisions[key] = EffectiveResourceDecision(
             version="v1",
             resource_type=resource_type,
             resource_id=binding.resource_id,
-            strategy=registered_strategy.strategy if registered_strategy is not None else None,
+            strategy=scoped_resource_strategy(resource_type),
             binding_action=binding.binding_action,
             enabled=enabled,
             binding_document=document,

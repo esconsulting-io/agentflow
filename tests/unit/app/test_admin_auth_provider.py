@@ -192,7 +192,7 @@ async def test_selected_tenant_without_scope_headers_is_denied(configured, monke
     assert error.value.status_code == 403
 
 
-@pytest.mark.parametrize("provider_id", ["default", "noop", "example"])
+@pytest.mark.parametrize("provider_id", ["default", "example"])
 async def test_signed_machine_trust_is_independent_of_admin_provider(monkeypatch, provider_id):
     import time
     from types import SimpleNamespace
@@ -252,8 +252,7 @@ async def test_signed_machine_trust_is_independent_of_admin_provider(monkeypatch
     assert error.value.detail == "Direct legacy machine authentication is disabled."
 
 
-@pytest.mark.parametrize("provider_id", ["default", "noop"])
-async def test_default_provider_keeps_signed_user_auth(monkeypatch, provider_id):
+async def test_default_provider_keeps_signed_user_auth(monkeypatch):
     import time
     from types import SimpleNamespace
 
@@ -266,7 +265,7 @@ async def test_default_provider_keeps_signed_user_auth(monkeypatch, provider_id)
         key,
         algorithm="RS256",
     )
-    monkeypatch.setattr(auth.config_settings, "AGENTFLOW_ADMIN_AUTH_PROVIDER", provider_id)
+    monkeypatch.setattr(auth.config_settings, "AGENTFLOW_ADMIN_AUTH_PROVIDER", "default")
     monkeypatch.setattr(
         auth, "_get_user_trust_entries", lambda: [auth.Auth0TrustEntry("https://legacy.example/", ("api",))]
     )

@@ -11,7 +11,7 @@ from framework.bootstrap.tenant_bootstrap import BootstrapResult, TenantBootstra
 from framework.database.connection import get_current_tenant, set_current_tenant
 from framework.extensions.contributions import extension_contribution_registry
 from framework.extensions.registry import extension_registry
-from framework.plugins import plugin_registry
+from framework.plugins.registry import plugin_registry
 from framework.registry import tool_registry
 from scripts import sync_system_catalog
 

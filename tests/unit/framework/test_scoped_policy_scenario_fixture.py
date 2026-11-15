@@ -6,7 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from framework.plugins import ScopeRef, scoped_resource_strategy_registry
+from framework.plugins import ScopeRef
+from framework.plugins.registry import SCOPED_RESOURCE_STRATEGIES
 from framework.services.scoped_config_effective_service import compute_effective_resource_decisions
 from framework.services.scoped_resource_binding_service import ScopedResourceBinding
 
@@ -48,9 +49,9 @@ def test_scoped_policy_scenario_fixture_has_stable_version_digest_and_registered
     assert fixture["schemaVersion"] == 1
     assert fixture["pathOrder"] == ["product", "hq", "account"]
     assert hashlib.sha256(raw).hexdigest() == _EXPECTED_SHA256
-    assert {(item["resource_type"], item["strategy"]) for item in fixture["resourceTypes"]} == {
-        (item.resource_type, item.strategy) for item in scoped_resource_strategy_registry.list()
-    }
+    assert {(item["resource_type"], item["strategy"]) for item in fixture["resourceTypes"]} == set(
+        SCOPED_RESOURCE_STRATEGIES.items()
+    )
     assert {scenario["id"] for scenario in fixture["scenarios"]} == {
         "hq-remove-child-inherits",
         "account-add-wins",

@@ -23,7 +23,7 @@ from framework.plugins.contracts import (
     ScopeRef,
     TenantMapping as PluginTenantMapping,
 )
-from framework.plugins.registry import plugin_registry
+from framework.plugins.registry import ProviderKind, plugin_registry
 from framework.services.scoped_config_override_service import (
     ScopedConfigConflictError,
     ScopedConfigOverride,
@@ -33,6 +33,11 @@ from framework.services.tenant_mapping_service import TenantMapping
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
+
+
+def _replace_provider(kind: ProviderKind, provider_id: str, provider: object) -> None:
+    providers = plugin_registry.snapshot()
+    plugin_registry.restore({**providers, kind: {**providers[kind], provider_id: provider}})
 
 
 class _FakeScopeDirectoryProvider:
@@ -532,9 +537,9 @@ async def scope_api_client(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Sim
     monkeypatch.setattr(config_settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "teams")
     monkeypatch.setattr(config_settings, "AGENTFLOW_TENANT_MAPPING_PROVIDER", "teams")
 
-    plugin_registry.register_scope_directory_provider("teams", directory_provider, replace=True)
-    plugin_registry.register_scope_resolver("teams", _FakeScopeResolver(), replace=True)
-    plugin_registry.register_tenant_mapping_provider("teams", _FakeTenantMappingProvider(), replace=True)
+    _replace_provider("scope_directory", "teams", directory_provider)
+    _replace_provider("scope_resolver", "teams", _FakeScopeResolver())
+    _replace_provider("tenant_mapping", "teams", _FakeTenantMappingProvider())
 
     overrides = {
         get_current_principal: app.dependency_overrides.get(get_current_principal, _MISSING),
@@ -1011,11 +1016,7 @@ async def test_budget_patch_uses_section_cas_and_reports_stale_writes(
 async def test_budget_patch_rejects_noncanonical_account_ancestry(
     scope_api_client: SimpleNamespace,
 ) -> None:
-    plugin_registry.register_scope_resolver(
-        "teams",
-        _RejectingValidatedScopeResolver(),
-        replace=True,
-    )
+    _replace_provider("scope_resolver", "teams", _RejectingValidatedScopeResolver())
 
     response = await scope_api_client.client.patch(
         "/api/v1/admin/scopes/overrides/budget",
@@ -1106,11 +1107,7 @@ async def test_scoped_mutations_reject_noncanonical_ancestry(
     path: str,
     request_kwargs: dict[str, Any],
 ) -> None:
-    plugin_registry.register_scope_resolver(
-        "teams",
-        _RejectingValidatedScopeResolver(),
-        replace=True,
-    )
+    _replace_provider("scope_resolver", "teams", _RejectingValidatedScopeResolver())
 
     response = await scope_api_client.client.request(method, path, **request_kwargs)
 

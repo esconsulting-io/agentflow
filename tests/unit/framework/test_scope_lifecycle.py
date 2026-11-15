@@ -17,7 +17,6 @@ def test_scope_write_request_rejects_invalid_related_id(related_id: str) -> None
         ScopeWriteRequest(scope=scope, related_scope_ids=(related_id,))
 
 
-def test_scope_write_request_rejects_padded_owner_reference() -> None:
-    scope = ScopeRef(provider="directory", scope_type="node", scope_id=f" {uuid.uuid4()} ")
-    with pytest.raises(ValidationError, match="scope reference fields cannot be padded"):
-        ScopeWriteRequest(scope=scope)
+def test_scope_reference_rejects_padded_owner_reference() -> None:
+    with pytest.raises(ValidationError, match="scope_id must be non-empty without leading or trailing whitespace"):
+        ScopeRef(provider="directory", scope_type="node", scope_id=f" {uuid.uuid4()} ")

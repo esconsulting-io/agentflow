@@ -280,6 +280,7 @@ dummy-variable-rgx = "^(_+|(_[a-zA-Z0-9_]*[a-zA-Z0-9]+?))$"
 "app/endpoints/**/*.py" = ["ARG001"]
 "app/asgi.py" = ["ARG001"]
 "framework/prompts/blocks/__init__.py" = ["E402"]
+"framework/plugins/defaults.py" = ["ARG002"]
 "tests/**/*.py" = ["ARG001", "ARG002"]
 "artifacts/**/ARTIFACT.py" = ["E501"]
 

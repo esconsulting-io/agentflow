@@ -14,6 +14,7 @@ from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from framework.logging.enhanced_logger import get_logger
+from framework.plugins.registry import is_builtin_provider
 
 # Load .env before any module-level os.environ reads so required vars defined
 # in the .env file are visible to settings constants below.
@@ -944,7 +945,7 @@ def _validate_production_security_config() -> None:
             "AGENTFLOW_DATA_VIEW_FIXTURE_TOOLS_ENABLED=true is not allowed in production-like environments"
         )
     required: dict[str, object] = {"ENCRYPTION_KEY": os.getenv("ENCRYPTION_KEY")}
-    if AGENTFLOW_ADMIN_AUTH_PROVIDER in ("default", "noop"):
+    if is_builtin_provider(AGENTFLOW_ADMIN_AUTH_PROVIDER):
         required["AUTH0_USER_TRUSTED_ISSUER_AUDIENCES"] = settings.AUTH0_USER_TRUSTED_ISSUER_AUDIENCES
     if AGENTFLOW_LEGACY_M2M_AUTH_ENABLED:
         required["AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES"] = settings.AUTH0_M2M_TRUSTED_ISSUER_AUDIENCES

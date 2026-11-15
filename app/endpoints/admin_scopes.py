@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from app.endpoints.budget import budget_mutation_metadata
 from app.endpoints.principal_guards import require_tenant_admin_principal
@@ -29,8 +29,8 @@ from framework.plugins.contracts import (
 from framework.plugins.principal_adapter import to_plugin_auth_principal
 from framework.plugins.registry import (
     DEFAULT_PROVIDER_ID,
-    NOOP_PROVIDER_ID,
     PluginProviderNotFoundError,
+    is_builtin_provider,
     plugin_registry,
 )
 from framework.services.catalog_ownership_activation import CatalogOwnershipError
@@ -55,7 +55,6 @@ router = APIRouter(prefix="/admin/scopes", tags=["admin-scopes"])
 runtime_router = APIRouter(prefix="/scopes", tags=["scopes"])
 
 _ADMIN_DETAIL = "Tenant admin permission required for scope administration."
-_EMPTY_PROVIDER_IDS = {DEFAULT_PROVIDER_ID, NOOP_PROVIDER_ID}
 
 
 class ScopeLevelResponse(BaseModel):
@@ -499,36 +498,34 @@ def _configured_scope_provider_ids() -> set[str]:
             _configured_provider_id("scope_resolver"),
             _configured_provider_id("tenant_mapping"),
         )
-        if provider_id not in _EMPTY_PROVIDER_IDS
+        if not is_builtin_provider(provider_id)
     }
 
 
 def _ensure_selected_provider(provider_id: str, *, kind: str) -> str:
     configured_provider_id = _configured_provider_id(kind)
-    normalized_provider_id = provider_id.strip()
-    if not normalized_provider_id:
+    if not provider_id.strip():
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="provider_id must be non-empty")
-    if configured_provider_id in _EMPTY_PROVIDER_IDS:
+    if is_builtin_provider(configured_provider_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"No {kind} provider is configured.")
-    if normalized_provider_id != configured_provider_id:
+    if provider_id != configured_provider_id:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Provider {normalized_provider_id!r} is not the configured {kind} provider.",
+            detail=f"Provider {provider_id!r} is not the configured {kind} provider.",
         )
-    return normalized_provider_id
+    return provider_id
 
 
 def _ensure_known_scope_provider(provider_id: str) -> str:
-    normalized_provider_id = provider_id.strip()
-    if not normalized_provider_id:
+    if not provider_id.strip():
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="provider_id must be non-empty")
     configured_ids = _configured_scope_provider_ids()
-    if configured_ids and normalized_provider_id not in configured_ids:
+    if configured_ids and provider_id not in configured_ids:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Provider {normalized_provider_id!r} is not configured for scope administration.",
+            detail=f"Provider {provider_id!r} is not configured for scope administration.",
         )
-    return normalized_provider_id
+    return provider_id
 
 
 def _provider_not_found(exc: PluginProviderNotFoundError) -> HTTPException:
@@ -564,7 +561,14 @@ def _scope_ref_response(ref: ScopeRef) -> ScopeRefResponse:
 
 
 def _scope_ref_from_parts(*, provider_id: str, scope_type: str, scope_id: str) -> ScopeRef:
-    return ScopeRef(provider=provider_id, scope_type=scope_type, scope_id=scope_id)
+    """Build a scope reference from request input, answering 400 for blank or padded values."""
+    try:
+        return ScopeRef(provider=provider_id, scope_type=scope_type, scope_id=scope_id)
+    except ValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Scope reference values must be non-empty without leading or trailing whitespace.",
+        ) from exc
 
 
 def _scope_refs_from_requests(provider_id: str, refs: list[ScopeRefRequest]) -> list[ScopeRef]:
@@ -582,7 +586,7 @@ def _scope_refs_from_query(provider_id: str, refs: list[str]) -> list[ScopeRef]:
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Scoped mutation path segments must be 'scope_type:scope_id'.",
             )
-        parsed.append(ScopeRef(provider=provider_id, scope_type=scope_type, scope_id=scope_id))
+        parsed.append(_scope_ref_from_parts(provider_id=provider_id, scope_type=scope_type, scope_id=scope_id))
     return parsed
 
 
@@ -865,7 +869,7 @@ async def _require_resolved_scope_leaf(
     asserted_path: list[ScopeRef] | None = None,
 ) -> tuple[ScopeRef, ...]:
     """Resolve and verify a mutation target before writing scoped state."""
-    scope = ScopeRef(provider=provider_id, scope_type=scope_type, scope_id=scope_id)
+    scope = _scope_ref_from_parts(provider_id=provider_id, scope_type=scope_type, scope_id=scope_id)
     if asserted_path:
         # An admin mutating a scope it is browsing carries no Bridge-asserted
         # ancestry, so validate the asserted path against the provider's own
@@ -1049,7 +1053,7 @@ async def list_scope_providers(
     _current_principal: AuthenticatedPrincipal = Depends(_require_scope_admin),
 ) -> ScopeProviderListResponse:
     provider_id = _configured_provider_id("scope_directory")
-    if provider_id in _EMPTY_PROVIDER_IDS:
+    if is_builtin_provider(provider_id):
         return ScopeProviderListResponse(providers=[])
     try:
         provider = plugin_registry.get_scope_directory_provider(provider_id)
@@ -1088,7 +1092,7 @@ async def list_scope_options(
         if value and key not in {"selected_query"}
     }
     parent = (
-        ScopeRef(provider=provider_id, scope_type=parent_level_id, scope_id=parent_value)
+        _scope_ref_from_parts(provider_id=provider_id, scope_type=parent_level_id, scope_id=parent_value)
         if parent_level_id is not None and parent_value is not None
         else None
     )
@@ -1124,7 +1128,7 @@ async def list_session_scope_options(
     """
 
     provider = _get_directory_provider(provider_id)
-    parent = ScopeRef(provider=provider_id, scope_type=parent_level_id, scope_id=parent_value)
+    parent = _scope_ref_from_parts(provider_id=provider_id, scope_type=parent_level_id, scope_id=parent_value)
     _require_parent_within_session(current_principal, provider_id=provider_id, parent=parent)
     # Carry the session's own levels the way the admin selector carries its
     # selection, so the directory has the ancestry it needs. Core forwards the
@@ -1155,7 +1159,7 @@ async def get_scope_path(
     scope_id: str = Query(..., min_length=1),
     current_principal: AuthenticatedPrincipal = Depends(_require_scope_admin),
 ) -> ScopePathResponse:
-    scope = ScopeRef(provider=provider_id, scope_type=scope_type, scope_id=scope_id)
+    scope = _scope_ref_from_parts(provider_id=provider_id, scope_type=scope_type, scope_id=scope_id)
     path, segments, resolved = await _resolve_scope_path(
         provider_id=provider_id,
         scope=scope,
@@ -1575,7 +1579,7 @@ async def resolve_tenant_mapping(
 ) -> TenantMappingResponse:
     provider = _get_tenant_mapping_provider(request.provider_id)
     scope = (
-        ScopeRef(provider=request.provider_id, scope_type=request.scope_type, scope_id=request.scope_id)
+        _scope_ref_from_parts(provider_id=request.provider_id, scope_type=request.scope_type, scope_id=request.scope_id)
         if request.scope_type is not None and request.scope_id is not None
         else None
     )

@@ -17,6 +17,7 @@ from framework.execution.model_policy_snapshot import (
 )
 from framework.extensions.registry import extension_registry
 from framework.models.memory_policy import MemoryPolicy
+from framework.plugins.registry import is_builtin_provider
 from framework.services.tenant_llm_service import TenantModelPolicy
 
 _MODEL_ACCESS_KEYS = ("modelAccess", "model_access", "llm", "models")
@@ -29,7 +30,6 @@ _EFFECTIVE_CONFIG_DETAIL_KEY = "effectiveConfigDetail"
 _GOVERNED_RESOURCE_TYPES_KEY = "governedResourceTypes"
 _RESOURCES_KEY = "resources"
 _SETTINGS_KEY = "settings"
-_NOOP_RUNTIME_PROVIDERS = frozenset(("", "default", "noop", "none"))
 
 _RESOURCE_FIELD_BY_TYPE = {
     "knowledge_base": "knowledge_bases",
@@ -67,7 +67,7 @@ def has_runtime_scope_context(principal: Any) -> bool:
     runtime_context = getattr(principal, "runtime_context", None)
     runtime_context = runtime_context if isinstance(runtime_context, dict) else {}
     provider = getattr(principal, "runtime_provider", None) or runtime_context.get("provider")
-    if not isinstance(provider, str) or provider.strip().lower() in _NOOP_RUNTIME_PROVIDERS:
+    if not isinstance(provider, str) or not provider or is_builtin_provider(provider):
         return False
     scope_path = getattr(principal, "runtime_scope_path", None)
     return isinstance(scope_path, (list, tuple)) and bool(scope_path)

@@ -15,7 +15,7 @@ from framework.extensions.contributions import extension_contribution_registry
 from framework.extensions.registry import extension_registry
 from framework.llm import http_client
 from framework.llm.litellm_service import close_litellm_request_cache
-from framework.plugins import plugin_registry
+from framework.plugins.registry import plugin_registry
 from framework.prompts.block_registry import prompt_block_registry
 import framework.prompts.blocks  # noqa: F401
 

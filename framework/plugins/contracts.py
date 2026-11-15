@@ -18,9 +18,16 @@ class PluginProviderUnavailableError(RuntimeError):
     """Raised when a configured provider dependency is temporarily unavailable."""
 
 
-def _non_empty(value: str, *, field_name: str) -> str:
+def _exact_text(value: str, *, field_name: str) -> str:
+    if not value or value != value.strip():
+        raise ValueError(f"{field_name} must be non-empty without leading or trailing whitespace")
+    return value
+
+
+def _label_text(value: str, *, field_name: str) -> str:
+    """Accept a human-readable label verbatim; only a blank one is invalid."""
     if not value.strip():
-        raise ValueError(f"{field_name} cannot be empty")
+        raise ValueError(f"{field_name} cannot be blank")
     return value
 
 
@@ -50,39 +57,43 @@ class AuthPrincipal(_StrictContractModel):
     #: Provider vocabulary is provider-owned: core forwards exactly these keys and
     #: never interprets their names. A provider that declares none exposes none.
     public_metadata_keys: tuple[str, ...] = ()
-    #: Sanitized identity metadata required to revalidate a runtime session.
-    #: Providers must include every metadata key consumed by their tenant mapper
-    #: or scope resolver; omitting one can make refresh fail closed. These values
-    #: remain in the server-owned snapshot and must never include the upstream
-    #: bearer token. Public keys are the compatibility fallback.
-    runtime_metadata_keys: tuple[str, ...] | None = None
+    #: Metadata keys kept in the server-owned runtime session snapshot and
+    #: handed back to the tenant mapper and scope resolver on refresh. Providers
+    #: list every key those components read; an unlisted key is absent on
+    #: refresh. These values must never include the upstream bearer token.
+    runtime_metadata_keys: tuple[str, ...] = ()
 
     @field_validator("provider", "issuer", "subject")
     @classmethod
     def _required_text(cls, value: str, info) -> str:
-        return _non_empty(value, field_name=info.field_name)
+        return _exact_text(value, field_name=info.field_name)
 
-    @field_validator("tenant_name", "tenant_id", "user_id", "email", "display_name")
+    @field_validator("tenant_name", "tenant_id", "user_id", "email")
     @classmethod
     def _optional_text(cls, value: str | None, info) -> str | None:
         if value is None:
             return None
-        return _non_empty(value, field_name=info.field_name)
+        return _exact_text(value, field_name=info.field_name)
+
+    @field_validator("display_name")
+    @classmethod
+    def _display_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return _label_text(value, field_name="display_name")
 
     @field_validator("scopes")
     @classmethod
     def _scope_values(cls, value: tuple[str, ...]) -> tuple[str, ...]:
         for scope in value:
-            _non_empty(scope, field_name="scopes")
+            _exact_text(scope, field_name="scopes")
         return value
 
     @field_validator("public_metadata_keys", "runtime_metadata_keys")
     @classmethod
-    def _metadata_key_values(cls, value: tuple[str, ...] | None, info) -> tuple[str, ...] | None:
-        if value is None:
-            return None
+    def _metadata_key_values(cls, value: tuple[str, ...], info) -> tuple[str, ...]:
         for key in value:
-            _non_empty(key, field_name=info.field_name)
+            _exact_text(key, field_name=info.field_name)
         return value
 
 
@@ -96,7 +107,7 @@ class ScopeRef(_StrictContractModel):
     @field_validator("provider", "scope_type", "scope_id")
     @classmethod
     def _required_text(cls, value: str, info) -> str:
-        return _non_empty(value, field_name=info.field_name)
+        return _exact_text(value, field_name=info.field_name)
 
 
 class ScopeWriteRequest(_StrictContractModel):
@@ -106,13 +117,6 @@ class ScopeWriteRequest(_StrictContractModel):
 
     scope: ScopeRef
     related_scope_ids: tuple[str, ...] = ()
-
-    @field_validator("scope")
-    @classmethod
-    def _exact_scope(cls, value: ScopeRef) -> ScopeRef:
-        if any(item != item.strip() for item in (value.provider, value.scope_type, value.scope_id)):
-            raise ValueError("scope reference fields cannot be padded")
-        return value
 
     @field_validator("related_scope_ids")
     @classmethod
@@ -149,14 +153,14 @@ class ScopeOption(_StrictContractModel):
     @field_validator("display_name")
     @classmethod
     def _display_name(cls, value: str) -> str:
-        return _non_empty(value, field_name="display_name")
+        return _label_text(value, field_name="display_name")
 
     @field_validator("description")
     @classmethod
     def _description(cls, value: str | None) -> str | None:
         if value is None:
             return None
-        return _non_empty(value, field_name="description")
+        return _label_text(value, field_name="description")
 
     @model_validator(mode="after")
     def _parent_provider_matches(self) -> ScopeOption:
@@ -179,9 +183,11 @@ class ScopeDirectoryLoadingError(ScopeDirectoryError):
         partial_options: Sequence[ScopeOption] = (),
         retry_after_seconds: float = 1.0,
     ) -> None:
+        if not retry_after_seconds > 0:
+            raise ValueError("retry_after_seconds must be positive")
         super().__init__(message)
         self.partial_options = tuple(partial_options)
-        self.retry_after_seconds = max(retry_after_seconds, 0.1)
+        self.retry_after_seconds = retry_after_seconds
 
 
 class ScopePath(_StrictContractModel):
@@ -204,19 +210,6 @@ class ScopePath(_StrictContractModel):
         return self.segments[-1].ref
 
 
-class ScopedResourceStrategy(_StrictContractModel):
-    """Provider-neutral policy strategy for one scoped resource type."""
-
-    resource_type: str
-    strategy: ResourceDecisionStrategy
-    version: Literal["v1"] = "v1"
-
-    @field_validator("resource_type")
-    @classmethod
-    def _resource_type(cls, value: str) -> str:
-        return _non_empty(value, field_name="resource_type").strip().lower()
-
-
 class TenantMapping(_StrictContractModel):
     """Mapping from an external plugin scope to an AgentFlow tenant."""
 
@@ -229,14 +222,14 @@ class TenantMapping(_StrictContractModel):
     @field_validator("provider", "tenant_name")
     @classmethod
     def _required_text(cls, value: str, info) -> str:
-        return _non_empty(value, field_name=info.field_name)
+        return _exact_text(value, field_name=info.field_name)
 
     @field_validator("tenant_id")
     @classmethod
     def _optional_text(cls, value: str | None) -> str | None:
         if value is None:
             return None
-        return _non_empty(value, field_name="tenant_id")
+        return _exact_text(value, field_name="tenant_id")
 
     @model_validator(mode="after")
     def _scope_provider_matches(self) -> TenantMapping:
@@ -246,8 +239,12 @@ class TenantMapping(_StrictContractModel):
 
 
 @runtime_checkable
-class AdminAuthProvider(Protocol):
-    """Authenticate plugin-admin requests into normalized AgentFlow principals."""
+class AuthProvider(Protocol):
+    """Authenticate a bearer token into a normalized AgentFlow principal.
+
+    The same contract serves admin requests and runtime session launches; the
+    provider kind it is registered under decides which one it answers.
+    """
 
     async def authenticate(
         self,
@@ -258,17 +255,8 @@ class AdminAuthProvider(Protocol):
     ) -> AuthPrincipal | None: ...
 
 
-@runtime_checkable
-class RuntimeAuthProvider(Protocol):
-    """Authenticate runtime launch/session requests into normalized principals."""
-
-    async def authenticate(
-        self,
-        *,
-        token: str | None,
-        headers: Mapping[str, str] | None = None,
-        metadata: Mapping[str, Any] | None = None,
-    ) -> AuthPrincipal | None: ...
+AdminAuthProvider = AuthProvider
+RuntimeAuthProvider = AuthProvider
 
 
 @runtime_checkable
@@ -322,6 +310,8 @@ class TenantMappingProvider(Protocol):
 __all__ = [
     "AdminAuthProvider",
     "AuthPrincipal",
+    "AuthProvider",
+    "PluginProviderUnavailableError",
     "PrincipalType",
     "ResourceDecisionStrategy",
     "RuntimeAuthProvider",
@@ -334,7 +324,6 @@ __all__ = [
     "ScopeWriteRequest",
     "TransactionalScopeWriteValidator",
     "ScopeResolver",
-    "ScopedResourceStrategy",
     "ValidatedScopePathResolver",
     "TenantMapping",
     "TenantMappingProvider",

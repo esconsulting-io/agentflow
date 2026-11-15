@@ -1,8 +1,13 @@
-"""Public contracts and registries for replaceable AgentFlow providers."""
+"""Public contracts for replaceable AgentFlow providers.
+
+Extension authors import from here. Host code reads the provider registry
+from ``framework.plugins.registry``.
+"""
 
 from framework.plugins.contracts import (
     AdminAuthProvider,
     AuthPrincipal,
+    AuthProvider,
     PluginProviderUnavailableError,
     PrincipalType,
     ResourceDecisionStrategy,
@@ -10,7 +15,6 @@ from framework.plugins.contracts import (
     ScopeDirectoryError,
     ScopeDirectoryLoadingError,
     ScopeDirectoryProvider,
-    ScopedResourceStrategy,
     ScopeOption,
     ScopePath,
     ScopeRef,
@@ -23,38 +27,26 @@ from framework.plugins.contracts import (
 )
 from framework.plugins.registry import (
     DEFAULT_PROVIDER_ID,
-    NOOP_PROVIDER_ID,
     DuplicatePluginProviderError,
     InvalidPluginProviderError,
-    PluginProviderNotFoundError,
-    PluginProviderSelection,
-    PluginRegistry,
     PluginRegistryError,
-    ProviderKind,
-    ScopedResourceStrategyRegistry,
-    plugin_registry,
     register_admin_auth_provider,
     register_runtime_auth_provider,
     register_scope_directory_provider,
     register_scope_resolver,
     register_tenant_mapping_provider,
-    scoped_resource_strategy_registry,
 )
 
 __all__ = [
     "DEFAULT_PROVIDER_ID",
-    "NOOP_PROVIDER_ID",
     "AdminAuthProvider",
     "AuthPrincipal",
-    "PluginProviderUnavailableError",
+    "AuthProvider",
     "DuplicatePluginProviderError",
     "InvalidPluginProviderError",
-    "PluginProviderNotFoundError",
-    "PluginProviderSelection",
-    "PluginRegistry",
+    "PluginProviderUnavailableError",
     "PluginRegistryError",
     "PrincipalType",
-    "ProviderKind",
     "ResourceDecisionStrategy",
     "RuntimeAuthProvider",
     "ScopeDirectoryError",
@@ -65,14 +57,10 @@ __all__ = [
     "ScopeRef",
     "ScopeResolver",
     "ScopeWriteRequest",
-    "TransactionalScopeWriteValidator",
-    "ScopedResourceStrategy",
-    "ScopedResourceStrategyRegistry",
-    "ValidatedScopePathResolver",
     "TenantMapping",
     "TenantMappingProvider",
-    "plugin_registry",
-    "scoped_resource_strategy_registry",
+    "TransactionalScopeWriteValidator",
+    "ValidatedScopePathResolver",
     "register_admin_auth_provider",
     "register_runtime_auth_provider",
     "register_scope_directory_provider",

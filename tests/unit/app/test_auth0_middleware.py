@@ -14,8 +14,14 @@ import config.settings as config_settings
 from framework.billing.execution_charges import BillableLineItem, ExecutionCharge
 from framework.budget.providers import tenant_budget_context
 from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef
-from framework.plugins import AuthPrincipal, ScopeRef, TenantMapping, plugin_registry
+from framework.plugins import AuthPrincipal, ScopeRef, TenantMapping
+from framework.plugins.registry import ProviderKind, plugin_registry
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+
+
+def _replace_provider(kind: ProviderKind, provider_id: str, provider: object) -> None:
+    providers = plugin_registry.snapshot()
+    plugin_registry.restore({**providers, kind: {**providers[kind], provider_id: provider}})
 
 
 def _async_returning(value):
@@ -734,7 +740,7 @@ async def test_get_current_user_ignores_scope_tenant_override_when_mapping_provi
     seen: list[str | None] = []
 
     try:
-        plugin_registry.register_tenant_mapping_provider("contoso", provider, replace=True)
+        _replace_provider("tenant_mapping", "contoso", provider)
         monkeypatch.setattr(config_settings, "AGENTFLOW_TENANT_MAPPING_PROVIDER", "default")
         monkeypatch.setattr(auth0_middleware, "_verify_user_token", fake_verify_user_token)
         monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda tenant: seen.append(tenant))
@@ -773,7 +779,7 @@ async def test_get_current_user_applies_verified_scope_tenant_override(monkeypat
     seen: list[str | None] = []
 
     try:
-        plugin_registry.register_tenant_mapping_provider("contoso", provider, replace=True)
+        _replace_provider("tenant_mapping", "contoso", provider)
         monkeypatch.setattr(config_settings, "AGENTFLOW_TENANT_MAPPING_PROVIDER", "contoso")
         monkeypatch.setattr(auth0_middleware, "_verify_user_token", fake_verify_user_token)
         monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda tenant: seen.append(tenant))
@@ -818,7 +824,7 @@ async def test_get_current_user_requires_scope_headers_when_external_mapping_pro
     snapshot = plugin_registry.snapshot()
 
     try:
-        plugin_registry.register_tenant_mapping_provider("contoso", provider, replace=True)
+        _replace_provider("tenant_mapping", "contoso", provider)
         monkeypatch.setattr(config_settings, "AGENTFLOW_TENANT_MAPPING_PROVIDER", "contoso")
         monkeypatch.setattr(auth0_middleware, "_verify_user_token", fake_verify_user_token)
         monkeypatch.setattr(
@@ -853,7 +859,7 @@ async def test_get_current_user_rejects_scope_tenant_override_mismatch(monkeypat
     snapshot = plugin_registry.snapshot()
 
     try:
-        plugin_registry.register_tenant_mapping_provider("contoso", provider, replace=True)
+        _replace_provider("tenant_mapping", "contoso", provider)
         monkeypatch.setattr(config_settings, "AGENTFLOW_TENANT_MAPPING_PROVIDER", "contoso")
         monkeypatch.setattr(auth0_middleware, "_verify_user_token", fake_verify_user_token)
         monkeypatch.setattr(

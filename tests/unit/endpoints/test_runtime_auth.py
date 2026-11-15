@@ -33,8 +33,7 @@ from framework.plugins.contracts import (
     ScopeRef,
     TenantMapping,
 )
-from framework.plugins.defaults import register_default_providers
-from framework.plugins.registry import plugin_registry
+from framework.plugins.registry import ProviderKind, plugin_registry
 from framework.services import runtime_session_service as runtime_sessions
 from framework.services.runtime_scope_policy_snapshot_service import canonical_scope_partition, policy_digest
 from framework.services.scoped_config_effective_service import (
@@ -47,6 +46,11 @@ from framework.services.scoped_config_effective_service import (
 from framework.services.scoped_resource_binding_service import ScopedResourceBinding
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
+
+
+def _replace_provider(kind: ProviderKind, provider_id: str, provider: object) -> None:
+    providers = plugin_registry.snapshot()
+    plugin_registry.restore({**providers, kind: {**providers[kind], provider_id: provider}})
 
 
 async def _empty_ids() -> list[str]:
@@ -403,10 +407,10 @@ def configured_runtime(monkeypatch: pytest.MonkeyPatch, registry_snapshot):
     monkeypatch.setattr(config_settings.settings, "AGENTFLOW_RUNTIME_SESSION_AUDIENCE", "agentflow-api-test")
     monkeypatch.setattr(config_settings.settings, "AGENTFLOW_RUNTIME_SESSION_TTL_SECONDS", 600)
     monkeypatch.setattr(config_settings.settings, "AGENTFLOW_RUNTIME_SESSION_SCOPES", "")
-    plugin_registry.register_runtime_auth_provider("fake", auth_provider, replace=True)
-    plugin_registry.register_tenant_mapping_provider("fake", _FakeTenantMappingProvider(), replace=True)
+    _replace_provider("runtime_auth", "fake", auth_provider)
+    _replace_provider("tenant_mapping", "fake", _FakeTenantMappingProvider())
     scope_resolver = _FakeScopeResolver()
-    plugin_registry.register_scope_resolver("fake", scope_resolver, replace=True)
+    _replace_provider("scope_resolver", "fake", scope_resolver)
     snapshot_service = _FakeSnapshotService()
     auth_provider.snapshot_service = snapshot_service
     auth_provider.scope_resolver = scope_resolver
@@ -739,7 +743,7 @@ async def test_runtime_request_admission_rejects_a_changed_scope_provider(config
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         exchanged = await client.post("/api/v1/auth/runtime/exchange", json={"token": "external-runtime-token"})
         assert exchanged.status_code == 200, exchanged.text
-        plugin_registry.register_scope_resolver("replacement", _FakeScopeResolver(), replace=True)
+        _replace_provider("scope_resolver", "replacement", _FakeScopeResolver())
         monkeypatch.setattr(config_settings, "AGENTFLOW_SCOPE_RESOLVER_PROVIDER", "replacement")
         denied = await client.get(
             "/api/v1/probe",
@@ -775,7 +779,7 @@ async def test_runtime_request_admission_allows_an_explicit_tenant_level_session
     monkeypatch.setattr(config_settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", partition_enabled)
     configured_runtime.assert_scope = False
     configured_runtime.tenant_name = "runtime_tenant"
-    plugin_registry.register_scope_resolver("fake", _FakeScopeResolver(fail=True), replace=True)
+    _replace_provider("scope_resolver", "fake", _FakeScopeResolver(fail=True))
     app = _test_app(_FakeEffectiveConfigService())
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -888,11 +892,7 @@ async def test_runtime_refresh_rejects_changed_tenant_mapping(configured_runtime
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         exchanged = await client.post("/api/v1/auth/runtime/exchange", json={"token": "external-runtime-token"})
         assert exchanged.status_code == 200, exchanged.text
-        plugin_registry.register_tenant_mapping_provider(
-            "fake",
-            _FakeTenantMappingProvider("moved_runtime_tenant"),
-            replace=True,
-        )
+        _replace_provider("tenant_mapping", "fake", _FakeTenantMappingProvider("moved_runtime_tenant"))
         refreshed = await client.post(
             "/api/v1/auth/runtime/refresh",
             headers={"Authorization": f"Bearer {exchanged.json()['accessToken']}"},
@@ -934,7 +934,7 @@ async def test_scoped_refresh_requires_current_tenant_mapping_authority(
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         exchanged = await client.post("/api/v1/auth/runtime/exchange", json={"token": "external-runtime-token"})
         assert exchanged.status_code == 200, exchanged.text
-        plugin_registry.register_tenant_mapping_provider("fake", replacement_provider, replace=True)
+        _replace_provider("tenant_mapping", "fake", replacement_provider)
         refreshed = await client.post(
             "/api/v1/auth/runtime/refresh",
             headers={"Authorization": f"Bearer {exchanged.json()['accessToken']}"},
@@ -967,14 +967,14 @@ async def test_tenant_level_refresh_requires_current_mapping_authority(
     expected_detail: str,
 ):
     configured_runtime.assert_scope = False
-    plugin_registry.register_scope_resolver("fake", _FakeScopeResolver(fail=True), replace=True)
+    _replace_provider("scope_resolver", "fake", _FakeScopeResolver(fail=True))
     app = _test_app(_FakeEffectiveConfigService())
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         exchanged = await client.post("/api/v1/auth/runtime/exchange", json={"token": "external-runtime-token"})
         assert exchanged.status_code == 200, exchanged.text
         assert exchanged.json()["scopedContext"]["scopePath"] == []
-        plugin_registry.register_tenant_mapping_provider("fake", replacement_provider, replace=True)
+        _replace_provider("tenant_mapping", "fake", replacement_provider)
         refreshed = await client.post(
             "/api/v1/auth/runtime/refresh",
             headers={"Authorization": f"Bearer {exchanged.json()['accessToken']}"},
@@ -988,8 +988,7 @@ async def test_tenant_level_refresh_requires_current_mapping_authority(
 async def test_tenant_level_refresh_supports_builtin_noop_tenant_mapper(configured_runtime, monkeypatch):
     configured_runtime.assert_scope = False
     configured_runtime.tenant_name = "runtime_tenant"
-    register_default_providers(plugin_registry)
-    plugin_registry.register_scope_resolver("fake", _FakeScopeResolver(fail=True), replace=True)
+    _replace_provider("scope_resolver", "fake", _FakeScopeResolver(fail=True))
     monkeypatch.setattr(config_settings, "AGENTFLOW_TENANT_MAPPING_PROVIDER", "default")
     app = _test_app(_FakeEffectiveConfigService())
 
@@ -1044,17 +1043,9 @@ async def test_scoped_exchange_fails_closed_without_current_tenant_mapping_autho
 ):
     configured_runtime.tenant_name = "runtime_tenant"
     if provider_name == "fake-failure":
-        plugin_registry.register_tenant_mapping_provider(
-            "fake",
-            _FakeTenantMappingProvider(generic_failure=True),
-            replace=True,
-        )
+        _replace_provider("tenant_mapping", "fake", _FakeTenantMappingProvider(generic_failure=True))
     elif provider_name == "missing-mapping":
-        plugin_registry.register_tenant_mapping_provider(
-            "fake",
-            _FakeTenantMappingProvider(missing=True),
-            replace=True,
-        )
+        _replace_provider("tenant_mapping", "fake", _FakeTenantMappingProvider(missing=True))
     else:
         monkeypatch.setattr(config_settings, "AGENTFLOW_TENANT_MAPPING_PROVIDER", "missing-mapper")
     app = _test_app(_FakeEffectiveConfigService())
@@ -1279,7 +1270,7 @@ async def test_runtime_exchange_falls_back_to_tenant_session_when_scope_resoluti
     configured_runtime,
 ):
     configured_runtime.assert_scope = False
-    plugin_registry.register_scope_resolver("fake", _FakeScopeResolver(fail=True), replace=True)
+    _replace_provider("scope_resolver", "fake", _FakeScopeResolver(fail=True))
     effective_service = _FakeEffectiveConfigService()
     app = _test_app(effective_service, configured_runtime.snapshot_service)
 
@@ -1306,7 +1297,7 @@ async def test_runtime_exchange_falls_back_to_tenant_session_when_scope_resoluti
 async def test_runtime_exchange_rejects_requested_scope_when_resolution_fails(
     configured_runtime,
 ):
-    plugin_registry.register_scope_resolver("fake", _FakeScopeResolver(fail=True), replace=True)
+    _replace_provider("scope_resolver", "fake", _FakeScopeResolver(fail=True))
     effective_service = _FakeEffectiveConfigService()
     app = _test_app(effective_service)
 
@@ -1329,11 +1320,7 @@ async def test_runtime_exchange_rejects_requested_scope_when_canonical_validatio
     configured_runtime,
 ):
     configured_runtime.assert_scope = False
-    plugin_registry.register_scope_resolver(
-        "fake",
-        _FakeScopeResolver(reject_validation=True),
-        replace=True,
-    )
+    _replace_provider("scope_resolver", "fake", _FakeScopeResolver(reject_validation=True))
     effective_service = _FakeEffectiveConfigService()
     app = _test_app(effective_service)
 
@@ -1430,10 +1417,8 @@ async def test_runtime_exchange_does_not_promote_provider_scopes_when_config_is_
 class TestRuntimePrincipalMetadataIsProviderOwned:
     """Core must not know provider scope vocabulary.
 
-    Regression coverage: core previously hardcoded an allowlist of Fabrikam terms
-    (hq_id, product_id, product_account_id, xas_account_id) to decide what
-    entered a browser session. Providers own their vocabulary; core forwards
-    exactly what a provider declares public and interprets none of it.
+    Providers own their vocabulary; the runtime snapshot carries exactly the
+    metadata keys a provider declares for runtime use and interprets none of them.
     """
 
     @staticmethod
@@ -1443,7 +1428,7 @@ class TestRuntimePrincipalMetadataIsProviderOwned:
             "issuer": "https://issuer.example",
             "subject": "user-1",
             "metadata": {"alpha": "a", "beta": "b", "secret": "must-not-leak"},
-            "public_metadata_keys": ("alpha", "beta"),
+            "runtime_metadata_keys": ("alpha", "beta"),
         }
         defaults.update(overrides)
         return AuthPrincipal(**defaults)  # type: ignore[arg-type]
@@ -1454,13 +1439,13 @@ class TestRuntimePrincipalMetadataIsProviderOwned:
         assert result == {"alpha": "a", "beta": "b"}
 
     def test_a_provider_declaring_nothing_exposes_nothing(self) -> None:
-        result = runtime_sessions._runtime_principal_metadata(self._principal(public_metadata_keys=()))
+        result = runtime_sessions._runtime_principal_metadata(self._principal(runtime_metadata_keys=()))
 
         assert result == {}
 
     def test_declared_but_absent_keys_are_skipped(self) -> None:
         result = runtime_sessions._runtime_principal_metadata(
-            self._principal(public_metadata_keys=("alpha", "never_set"))
+            self._principal(runtime_metadata_keys=("alpha", "never_set"))
         )
 
         assert result == {"alpha": "a"}

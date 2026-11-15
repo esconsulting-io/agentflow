@@ -292,7 +292,15 @@ async def exchange_runtime_auth(
     """Exchange a plugin-authenticated runtime assertion for an AgentFlow session."""
     metadata = _metadata_from_body(body)
     principal = await _authenticate_runtime_principal(request=request, body=body, metadata=metadata)
-    requested_scope = body.scope.to_scope_ref(default_provider=principal.provider) if body.scope is not None else None
+    try:
+        requested_scope = (
+            body.scope.to_scope_ref(default_provider=principal.provider) if body.scope is not None else None
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Scope reference values must be non-empty without leading or trailing whitespace.",
+        ) from exc
     (
         tenant_name,
         mapping,

@@ -145,7 +145,7 @@ async def store():
         await connection.execute(state.insert().values(scope_id=scope.scope_id, archived=False))
     guard = _GuardedDirectory(provider, state)
     snapshot = plugin_registry.snapshot()
-    plugin_registry.register_scope_resolver(provider, guard)
+    plugin_registry.register_provider("scope_resolver", provider, guard)
     try:
         async with tenant_context("scope_guard"):
             yield _Store(provider, scope, sessions, state, guard)

@@ -76,7 +76,7 @@ async def resolve_no_guardrails(*, principal: AuthPrincipal, budget_context: Bud
 
 
 def register() -> None:
-    register_runtime_auth_provider(PROVIDER_ID, QaRuntimeAuthProvider(), replace=True)
+    register_runtime_auth_provider(PROVIDER_ID, QaRuntimeAuthProvider())
     register_budget_primary_context_provider(resolve_qa_budget_context)
     register_budget_guardrail_identity_contributor(resolve_no_guardrails)
     register_budget_policy_template_default(POLICY_TEMPLATE_ID, POLICY_DEFAULT)

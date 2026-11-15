@@ -21,7 +21,6 @@ from framework.extensions.registry import (
     LoadedExtension,
     extension_registry,
 )
-from framework.plugins.defaults import register_default_providers
 from framework.plugins.registry import PluginProviderSelection, PluginRegistry, plugin_registry
 from framework.security.redaction import redact_text
 
@@ -218,7 +217,6 @@ def load_configured_extensions(
                 tenant_mapping_provider=config_settings.AGENTFLOW_TENANT_MAPPING_PROVIDER,
             )
 
-    register_default_providers(provider_registry)
     result = load_extensions(module_names, registry=registry)
     if not _registration_in_progress.get():
         provider_registry.validate_provider_selection(provider_selection)

@@ -399,7 +399,7 @@ async def test_machine_session_restores_identity_partition_settings_and_budget(m
     monkeypatch.setattr(auth.settings, "AGENTFLOW_RUNTIME_SESSION_SECRET", "test-runtime-session-secret-32-bytes")
     monkeypatch.setattr(auth.settings, "AGENTFLOW_RUNTIME_SESSION_SCOPES", "agentflow:*")
     registry_snapshot = plugin_registry.snapshot()
-    plugin_registry.register_scope_resolver(provider, _PersistedScopeResolver(), replace=True)
+    plugin_registry.register_provider("scope_resolver", provider, _PersistedScopeResolver())
     try:
         async with connection.tenant_context(tenant):
             await ScopedConfigOverrideService().upsert_override(
