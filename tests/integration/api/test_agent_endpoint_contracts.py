@@ -110,7 +110,7 @@ async def test_list_and_detail_wire_shape(client: AsyncClient) -> None:
     assert listing.status_code == 200, listing.text
     main = next(row for row in listing.json() if row["name"] == MAIN_AGENT_NAME)
     assert set(main) == set(AgentSummary.model_fields)
-    assert (main["source"], main["available"], main["editable"], main["role"]) == ("system", True, False, "agent")
+    assert (main["source"], main["available"], main["editable"], main["role"]) == ("system", True, True, "agent")
     assert main["default_for_new_agent"] is False
 
     detail = await client.get(f"/api/v1/agents/{main['id']}")
@@ -118,6 +118,14 @@ async def test_list_and_detail_wire_shape(client: AsyncClient) -> None:
     assert set(detail.json()) == set(AgentDetail.model_fields)
     assert {key: detail.json()[key] for key in main} == main
 
+    _act_as(_member())
+    member_detail = await client.get(f"/api/v1/agents/{main['id']}")
+    assert member_detail.status_code == 200, member_detail.text
+    assert member_detail.json()["editable"] is False
+    denied = await client.patch(f"/api/v1/agents/{main['id']}", json={"description": "Member edit"})
+    assert denied.status_code == 403, denied.text
+
+    _act_as(_admin())
     missing = await client.get(f"/api/v1/agents/{uuid4()}")
     assert missing.status_code == 404
     assert missing.json()["code"] == "agent_not_found"

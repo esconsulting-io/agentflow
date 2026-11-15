@@ -23,16 +23,15 @@ from framework.extensions.catalog_exposure import is_artifact_exposed_in_catalog
 from framework.guardrails.seeding import seed_default_guardrails_for_agent
 from framework.knowledge.retrieval_mode import RetrievalMode
 from framework.llm.model_registry import (
-    apply_llm_config_update,
     build_llm_config,
     normalize_supported_model_id,
     reasoning_effort_as_reasoning,
-    require_tenant_owned_system_agent_llm_config_update,
     validate_json_schema_model_id,
 )
 from framework.logging.enhanced_logger import get_logger
 from framework.mentions.assignments import AGENT_MENTION_TYPE_KEYS_METADATA_KEY
 from framework.models.agent_models import (
+    SYSTEM_AGENT_EDITABLE_METADATA,
     TENANT_CONFIGURABLE_LLM_METADATA_KEY,
     AgentConfig,
 )
@@ -454,34 +453,30 @@ async def _copy_source_configuration_in_session(session: AsyncSession, *, source
 
 
 # Tenant-owned settings of a code-defined agent; the rest of its configuration is code-managed.
-SYSTEM_AGENT_EDITABLE_FIELDS = frozenset(
-    {
-        "available",
-        "memory_policy",
-        "kb_retrieval_options",
-        "retrieval_mode",
-        "enable_reflection",
-        "max_reflection_attempts",
-        "reflection_model",
-        "reflection_criteria",
-        "require_approval",
-        "llm_config",
-    }
-)
-# MainAgent's presentation and response settings are tenant-owned as well.
-MAIN_AGENT_EDITABLE_FIELDS = frozenset(
-    {
-        "description",
-        "icon",
-        "icon_type",
-        "icon_color",
-        "additional_context",
-        "max_turns",
-        "voice",
-        "style",
-        "verbosity",
-        "prompt_chips",
-    }
+_BUNDLED_AGENT_CONFIGURATION_FIELDS = (
+    frozenset(
+        {
+            "additional_context",
+            "available",
+            "description",
+            "enable_reflection",
+            "icon",
+            "icon_type",
+            "kb_retrieval_options",
+            "llm_config",
+            "max_reflection_attempts",
+            "max_turns",
+            "memory_policy",
+            "prompt_chips",
+            "reflection_criteria",
+            "reflection_model",
+            "retrieval_mode",
+            "style",
+            "verbosity",
+            "voice",
+        }
+    )
+    | SYSTEM_AGENT_EDITABLE_METADATA
 )
 
 
@@ -756,8 +751,7 @@ class SubAgentService:
     async def update_agent(agent_id: str, updates: dict[str, Any]) -> AgentConfig | None:
         """Apply a partial agent update; resource assignments change only through their assignment routes.
 
-        Code-defined agents accept only tenant-owned settings (``SYSTEM_AGENT_EDITABLE_FIELDS``; MainAgent also
-        ``MAIN_AGENT_EDITABLE_FIELDS``) and raise ``PermissionError`` for anything else.
+        A bundled agent's registration name is stable; admins can set its display name separately.
         """
         db = await get_database()
         agent = await db.get_agent(agent_id)
@@ -771,40 +765,22 @@ class SubAgentService:
             raise ValueError(f"{agent.name} is always available")
 
         if agent.is_system_agent:
-            editable = SYSTEM_AGENT_EDITABLE_FIELDS | (MAIN_AGENT_EDITABLE_FIELDS if is_main_agent(agent) else set())
-            readonly = sorted(updates.keys() - editable)
-            if readonly:
-                raise PermissionError(f"Cannot edit code-defined agent fields: {', '.join(readonly)}")
-            tenant_model_editable = agent.tenant_configurable_llm and not is_main_agent(agent)
-            if not tenant_model_editable and updates.get("llm_config") is not None:
-                require_tenant_owned_system_agent_llm_config_update(agent.llm_config, updates["llm_config"])
+            if "name" in updates:
+                raise PermissionError("Use the display name to rename a bundled agent")
+            internal_fields = sorted(updates.keys() - _BUNDLED_AGENT_CONFIGURATION_FIELDS)
+            if internal_fields:
+                raise PermissionError(f"Cannot edit bundled agent internal fields: {', '.join(internal_fields)}")
 
-        metadata = dict(agent.metadata or {})
-        metadata_changed = False
-        if "label" in updates:
-            label = updates.pop("label")
-            if label:
-                metadata["label"] = label
-            else:
-                metadata.pop("label", None)
-            metadata_changed = True
-        for key in ("require_approval", "icon_color", "animation_type"):
-            if key in updates:
-                metadata[key] = updates.pop(key)
-                metadata_changed = True
-        if metadata_changed:
-            updates["metadata"] = metadata
-
-        if "llm_config" in updates:
-            updates["llm_config"] = apply_llm_config_update(
-                agent.llm_config,
-                updates["llm_config"],
-            )
+        metadata = {key: updates.pop(key) for key in SYSTEM_AGENT_EDITABLE_METADATA if key in updates}
+        if "label" in metadata and not metadata["label"]:
+            metadata["label"] = None
 
         async with db.async_session_factory() as session:
             if "llm_config" in updates:
                 await db.lock_agent_model_policy_in_session(session)
-            updated = await db.update_agent_configuration_in_session(session, agent_id, updates)
+            updated = await db.update_agent_configuration_in_session(
+                session, agent_id, updates, metadata_patch=metadata, admin_settings_update=True
+            )
             if updated is None:
                 raise LookupError(f"Agent '{agent_id}' no longer exists")
             await session.commit()

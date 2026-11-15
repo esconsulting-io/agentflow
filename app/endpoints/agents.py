@@ -336,8 +336,9 @@ _NULL_REJECTED = frozenset(
 class AgentUpdateRequest(_AgentSettings):
     """``PATCH /agents/{agent_id}``: omitted fields keep their value.
 
-    Code-defined agents accept only their tenant-owned settings. ``reflection_model: null`` inherits the tenant
-    judge, ``reflection_criteria: null`` clears the rubric addendum and ``prompt_chips: null`` restores the defaults.
+    Bundled agents keep their registration name; use the display-name override to rename one.
+    ``reflection_model: null`` inherits the tenant judge, ``reflection_criteria: null`` clears the rubric addendum,
+    and ``prompt_chips: null`` restores the defaults.
     """
 
     available: StrictBool | SkipJsonSchema[None] = None
@@ -530,7 +531,7 @@ def _summary_values(
     return {
         **payload,
         "resolved_llm_config": _resolved_llm_config(model_policy, payload["llm_config"], reflection_model),
-        "editable": is_admin and payload["source"] == "custom",
+        "editable": is_admin,
         "default_for_new_agent": False,
         "agents": [
             ResourceAgentRef(id=parent_id, name=names[parent_id]) for parent_id in parent_ids if parent_id in names
@@ -585,7 +586,7 @@ async def _detail(agent_id: str, current_user: AuthenticatedPrincipal) -> AgentD
             model_policy=await _tenant_model_policy(current_user),
             reflection_model=config.reflection_model,
         ),
-        tenant_configurable_llm=config.tenant_configurable_llm,
+        tenant_configurable_llm=config.is_system_agent,
         additional_context=config.additional_context,
         max_turns=config.max_turns,
         voice=config.voice,

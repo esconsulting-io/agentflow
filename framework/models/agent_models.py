@@ -56,6 +56,8 @@ AGENT_TOOL_COUNT_DESCRIPTION = (
 )
 
 TENANT_CONFIGURABLE_LLM_METADATA_KEY = "tenant_configurable_llm"
+SYSTEM_AGENT_OVERRIDDEN_FIELDS = "system_agent_overridden_fields"
+SYSTEM_AGENT_EDITABLE_METADATA = frozenset({"label", "require_approval", "icon_color", "animation_type"})
 
 
 class StepStatus(str, Enum):

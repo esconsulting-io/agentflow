@@ -148,7 +148,7 @@ async def test_agent_bootstrap_preserves_saved_model_after_opt_in(monkeypatch, a
         def async_session_factory(self):
             return _Session()
 
-        async def upsert_agent(self, data):
+        async def upsert_agent(self, data, *, preserve_system_overrides):
             self.upserts[data["name"]] = dict(data)
 
     db = _DB()

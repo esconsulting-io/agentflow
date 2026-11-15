@@ -438,12 +438,23 @@ class _FakeDB:
         artifact_ids: list[str] | None = None,
         guardrail_ids: list[str] | None = None,
         tool_approval_overrides: dict[str, bool] | None = None,
+        metadata_patch: dict[str, Any] | None = None,
+        admin_settings_update: bool = False,
     ):
         if tool_ids is not None and self.fail_assign_tool_id in tool_ids:
             raise RuntimeError(f"failed to assign {self.fail_assign_tool_id}")
         agent = self.agents.get(agent_id)
         if agent is None:
             return None
+        if admin_settings_update and "llm_config" in updates:
+            from framework.llm.model_registry import apply_llm_config_update
+
+            updates = {**updates, "llm_config": apply_llm_config_update(agent.llm_config, updates["llm_config"])}
+        if metadata_patch:
+            metadata = {**(agent.metadata or {}), **metadata_patch}
+            if metadata.get("label", "") is None:
+                metadata.pop("label")
+            updates = {**updates, "metadata": metadata}
         updated = await self.update_agent(agent_id, updates) if updates else agent
         await self.replace_agent_assignments_in_session(
             _session,
@@ -682,20 +693,6 @@ async def test_update_user_sub_agent_preserves_empty_and_null_prompt_chip_overri
     ]
 
 
-@pytest.mark.parametrize(
-    ("updates", "message"),
-    [
-        ({"description": "Tenant override"}, "Cannot edit code-defined agent fields"),
-        ({"llm_config": {"model": "openai/gpt-5.4-mini"}}, "code-owned keys cannot be edited: model"),
-    ],
-)
-async def test_update_system_sub_agent_rejects_configuration_updates(fake_database, updates, message):
-    with pytest.raises(PermissionError, match=message):
-        await SubAgentService.update_agent("child", updates)
-
-    assert fake_database.updates == []
-
-
 async def test_update_system_sub_agent_allows_tenant_owned_reflection_configuration(fake_database):
     updated = await SubAgentService.update_agent(
         "child",
@@ -796,31 +793,6 @@ async def test_update_sub_agent_rejects_invalid_llm_config(fake_database):
         await SubAgentService.update_agent("user_child", {"llm_config": {"model": "null"}})
 
     assert fake_database.updates == []
-
-
-async def test_system_subagent_llm_config_requires_opt_in_but_keeps_reasoning_policy(fake_database):
-    code_owned = AgentConfig(
-        id="child",
-        name="Child",
-        is_system_agent=True,
-        llm_config={"model": "openai/gpt-5.4", "temperature": 0.2},
-    )
-    fake_database.agents["child"] = code_owned
-
-    with pytest.raises(PermissionError, match="code-owned keys cannot be edited: temperature"):
-        await SubAgentService.update_agent("child", {"llm_config": {"temperature": 0.25}})
-
-    reasoning_updated = await SubAgentService.update_agent(
-        "child",
-        {"llm_config": {"reasoning": {"mode": "omitted"}}},
-    )
-    assert reasoning_updated.llm_config["temperature"] == 0.2
-    assert reasoning_updated.llm_config["reasoning"] == {"mode": "omitted"}
-
-    configurable = code_owned.model_copy(update={"tenant_configurable_llm": True})
-    fake_database.agents["child"] = configurable
-    tenant_updated = await SubAgentService.update_agent("child", {"llm_config": {"temperature": 0.25}})
-    assert tenant_updated.llm_config["temperature"] == 0.25
 
 
 async def test_update_sub_agent_preserves_existing_model_for_partial_llm_config(fake_database):

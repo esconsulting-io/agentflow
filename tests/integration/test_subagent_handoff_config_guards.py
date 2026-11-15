@@ -44,63 +44,57 @@ pytestmark = [
 ]
 
 
-async def test_tenant_model_opt_in_allows_full_system_agent_llm_update_and_default_remains_reasoning_only(
-    monkeypatch,
-) -> None:
+async def test_bundled_agent_admin_edits_survive_catalog_convergence(monkeypatch) -> None:
     from framework.services.tenant_llm_service import TenantLLMService
 
-    # Provider availability is verified separately; this database has no LLM credentials.
     validate_model = AsyncMock()
     monkeypatch.setattr(TenantLLMService, "validate_agent_model_selection_in_session", validate_model)
     db = await get_database()
-    opted_in_id = str(uuid4())
-    opted_out_id = str(uuid4())
-    suffix = uuid4().hex
-    opted_in_name = f"TenantModelOptIn{suffix}"
-    opted_out_name = f"TenantModelOptOut{suffix}"
+    agent_id = str(uuid4())
+    shipped = {
+        "agent_id": agent_id,
+        "name": f"BundledAgent{uuid4().hex}",
+        "is_system_agent": True,
+        "description": "Shipped description",
+        "icon": "star",
+        "metadata": {"label": "Shipped label", "icon_color": "blue"},
+        "llm_config": {"model": "openai/gpt-5.4"},
+    }
     try:
-        async with db.async_session_factory() as session:
-            session.add_all(
-                [
-                    Agent(
-                        id=opted_in_id,
-                        name=opted_in_name,
-                        is_system_agent=True,
-                        llm_config={"model": "openai/gpt-5.4"},
-                        extra_metadata={"tenant_configurable_llm": True},
-                    ),
-                    Agent(
-                        id=opted_out_id,
-                        name=opted_out_name,
-                        is_system_agent=True,
-                        llm_config={"model": "openai/gpt-5.4"},
-                        extra_metadata={"tenant_configurable_llm": False},
-                    ),
-                ]
-            )
-            await session.commit()
-
-        updated = await SubAgentService.update_agent(opted_in_id, {"llm_config": {"model": "openai/gpt-5.4-mini"}})
-        assert updated is not None
-        assert updated.tenant_configurable_llm is True
-        assert updated.llm_config["model"] == "openai/gpt-5.4-mini"
-        assert validate_model.await_args.args[-1] == "openai/gpt-5.4-mini"
-
-        with pytest.raises(PermissionError, match="code-owned keys cannot be edited: temperature"):
-            await SubAgentService.update_agent(opted_out_id, {"llm_config": {"temperature": 0.25}})
-
-        reasoning_update = await SubAgentService.update_agent(
-            opted_out_id,
-            {"llm_config": {"reasoning": {"mode": "omitted"}}},
+        await db.upsert_agent(shipped, preserve_system_overrides=True)
+        await SubAgentService.update_agent(
+            agent_id,
+            {
+                "description": "Tenant description",
+                "label": "Tenant label",
+                "llm_config": {"model": "openai/gpt-5.4-mini"},
+                "voice": "default",
+                "max_turns": 5,
+            },
         )
-        assert reasoning_update is not None
-        assert reasoning_update.llm_config["reasoning"] == {"mode": "omitted"}
+        assert validate_model.await_args.args[-1] == "openai/gpt-5.4-mini"
+        converged = await db.upsert_agent(
+            {**shipped, "icon": "circle", "max_turns": 10},
+            preserve_system_overrides=True,
+        )
+
+        assert converged.name == shipped["name"]
+        assert converged.description == "Tenant description"
+        assert converged.metadata["label"] == "Tenant label"
+        assert converged.metadata["icon_color"] == "blue"
+        assert converged.icon == "circle"
+        assert converged.llm_config["model"] == "openai/gpt-5.4-mini"
+        assert converged.max_turns == 5
+
+        await SubAgentService.update_agent(agent_id, {"label": ""})
+        restored = await db.upsert_agent(shipped, preserve_system_overrides=True)
+        assert restored.metadata["label"] == "Shipped label"
     finally:
-        await _delete_agents(db, [opted_in_id, opted_out_id])
+        await _delete_agents(db, [agent_id])
 
 
 async def test_system_subagent_memory_policy_round_trip_preserves_code_managed_configuration() -> None:
-    """Built-in agents can save recall preferences without becoming fully editable."""
+    """Bundled agents can save recall preferences independently of the shipped description."""
     db = await get_database()
     agent_id = str(uuid4())
     agent_name = f"RecallSystemAgent{uuid4().hex}"
@@ -139,15 +133,6 @@ async def test_system_subagent_memory_policy_round_trip_preserves_code_managed_c
             assert saved.retrieval_mode == ("both" if enabled else "tool_calls")
             assert saved.description == description
 
-        with pytest.raises(PermissionError, match="Cannot edit code-defined agent fields"):
-            await SubAgentService.update_agent(
-                agent_id,
-                {"memory_policy": MemoryPolicy(conversation_auto_recall=True).model_dump(), "description": "Override"},
-            )
-        saved = await db.get_agent(agent_id)
-        assert saved is not None
-        assert saved.memory_policy.conversation_auto_recall is False
-        assert saved.description == description
     finally:
         await _delete_agents(db, [agent_id])
 
@@ -286,7 +271,7 @@ async def test_disabled_catalog_ids_validate_as_assignments() -> None:
         await _delete_catalog(db, skill_id=skill_id, artifact_id=artifact_id)
 
 
-async def test_agent_update_rejects_system_subagent_description() -> None:
+async def test_agent_update_preserves_bundled_registration_name() -> None:
     db = await get_database()
     suffix = uuid4().hex[:12]
     system_agent_id = f"handoff-system-{suffix}"
@@ -297,15 +282,18 @@ async def test_agent_update_rejects_system_subagent_description() -> None:
                 Agent(
                     id=system_agent_id,
                     name=f"HandoffSystem{suffix}",
-                    description="System sub-agent must not be editable via management route",
+                    description="Bundled sub-agent",
                     is_system_agent=True,
                     is_active=True,
                 )
             )
             await session.commit()
 
-        with pytest.raises(PermissionError, match="Cannot edit code-defined agent fields: description"):
-            await SubAgentService.update_agent(system_agent_id, {"description": "attempted system edit"})
+        with pytest.raises(PermissionError, match="Use the display name to rename a bundled agent"):
+            await SubAgentService.update_agent(system_agent_id, {"name": "DifferentRegistration"})
+
+        with pytest.raises(PermissionError, match="Cannot edit bundled agent internal fields: is_system_agent"):
+            await SubAgentService.update_agent(system_agent_id, {"is_system_agent": False})
     finally:
         await _delete_agents(db, [system_agent_id])
 

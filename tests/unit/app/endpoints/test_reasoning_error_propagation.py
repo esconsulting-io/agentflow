@@ -30,25 +30,6 @@ def _custom_agent() -> SimpleNamespace:
 
 
 @pytest.mark.asyncio
-async def test_agent_update_preserves_typed_reasoning_error_from_llm_config_merge(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    error = ReasoningNotSupportedError("the selected model cannot honor this reasoning intent")
-    db = SimpleNamespace(get_agent=AsyncMock(return_value=_custom_agent()))
-
-    def raise_from_merge(*_args: object, **_kwargs: object) -> None:
-        raise error
-
-    monkeypatch.setattr(subagent_service, "get_database", AsyncMock(return_value=db))
-    monkeypatch.setattr(subagent_service, "apply_llm_config_update", raise_from_merge)
-
-    with pytest.raises(ReasoningNotSupportedError) as exc_info:
-        await subagent_service.SubAgentService.update_agent("agent", {"llm_config": {"temperature": 0.2}})
-
-    assert exc_info.value is error
-
-
-@pytest.mark.asyncio
 async def test_agent_update_preserves_typed_reasoning_error_from_database_write(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

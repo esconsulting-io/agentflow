@@ -260,8 +260,6 @@ async def _upsert_system_agents(db: PostgreSQLDatabase) -> int:
             continue
 
         if existing is not None:
-            if existing.metadata is not None:
-                agent_data["metadata"] = {**existing.metadata, **agent_data["metadata"]}
             # Reflection and reasoning are tenant-owned after the system agent
             # is first materialized. Bootstrap continues converging code-owned
             # fields, but must not undo user choices made in Agent Configuration.
@@ -280,7 +278,7 @@ async def _upsert_system_agents(db: PostgreSQLDatabase) -> int:
                 agent_data.pop("llm_config")
             else:
                 _merge_tenant_owned_llm_config(name, agent_data, existing.llm_config)
-        await db.upsert_agent(agent_data)
+        await db.upsert_agent(agent_data, preserve_system_overrides=True)
         upserted += 1
 
     return upserted

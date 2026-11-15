@@ -1,4 +1,4 @@
-"""Reasoning is tenant-owned on system agents; every other ``llm_config`` key stays code-owned.
+"""Reasoning-only overrides and administrator model overrides survive system-agent bootstrap.
 
 Real disposable tenant Postgres, real tenant bootstrap, and the production edit paths
 (``SubAgentService.update_agent``, behind ``PATCH /agents/{agent_id}``). A
@@ -6,6 +6,8 @@ second ``bootstrap_tenant`` is exactly what a server restart runs for the tenant
 """
 
 from __future__ import annotations
+
+from unittest.mock import AsyncMock
 
 import pytest
 import sqlalchemy as sa
@@ -75,21 +77,19 @@ async def test_admin_reasoning_on_system_agents_survives_bootstrap(processing_te
     assert "reasoning" not in (await _agent("ResearchAgent")).llm_config
 
 
-async def test_system_agents_reject_code_owned_llm_config_edits(processing_tenant: str) -> None:
-    """Fails if a system agent accepts a model/temperature edit that bootstrap would silently revert."""
+async def test_system_agents_keep_admin_model_config_after_bootstrap(owned_tenant: str, monkeypatch) -> None:
+    from framework.services.tenant_llm_service import TenantLLMService
+
+    validate_model = AsyncMock()
+    monkeypatch.setattr(TenantLLMService, "validate_agent_model_selection_in_session", validate_model)
     await _bootstrapped()
     main = await _agent("MainAgent")
     research = await _agent("ResearchAgent")
 
-    with pytest.raises(PermissionError, match="code-owned keys cannot be edited: model"):
-        await SubAgentService.update_agent(
-            main.id, {"llm_config": {"model": "openai/gpt-5.4-mini", "reasoning": MEDIUM}}
-        )
+    await SubAgentService.update_agent(main.id, {"llm_config": {"model": "openai/gpt-5.4-mini", "reasoning": MEDIUM}})
+    await SubAgentService.update_agent(research.id, {"llm_config": {"temperature": 0.9}})
+    await _bootstrapped()
 
-    with pytest.raises(PermissionError, match="code-owned keys cannot be edited: temperature"):
-        await SubAgentService.update_agent(research.id, {"llm_config": {"temperature": 0.9}})
-
-    # Echoing the whole stored config back with only reasoning changed is a reasoning edit.
-    await SubAgentService.update_agent(main.id, {"llm_config": {**main.llm_config, "reasoning": MEDIUM}})
+    assert (await _agent("MainAgent")).llm_config["model"] == "openai/gpt-5.4-mini"
     assert (await _agent("MainAgent")).llm_config["reasoning"] == MEDIUM
-    await SubAgentService.update_agent(main.id, {"llm_config": {"reasoning": None}})
+    assert (await _agent("ResearchAgent")).llm_config["temperature"] == 0.9

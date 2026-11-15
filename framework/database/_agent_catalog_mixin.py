@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import Any, cast
 import uuid
 
 from sqlalchemy import desc, func, select, text
@@ -12,8 +12,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from config.settings import DEFAULT_MAX_REFLECTION_ATTEMPTS, DEFAULT_MAX_TURNS
 from framework.database._postgresql_helpers import _validate_agent_name
 from framework.database.migration_models import Agent
+from framework.llm.model_registry import TENANT_OWNED_SYSTEM_AGENT_LLM_CONFIG_KEYS, apply_llm_config_update
 from framework.logging.enhanced_logger import get_logger
-from framework.models.agent_models import AgentConfig
+from framework.models.agent_models import (
+    SYSTEM_AGENT_OVERRIDDEN_FIELDS,
+    AgentConfig,
+)
 from framework.observability.usage_context import is_reserved_usage_agent_name
 from framework.services.agent_resource_tool_requirements import (
     InvalidToolAssignmentsError,
@@ -201,7 +205,13 @@ class _AgentCatalogMixin:
             raise
 
     async def _update_agent_in_session(
-        self, session: AsyncSession, agent_id: str, updates: dict[str, Any]
+        self,
+        session: AsyncSession,
+        agent_id: str,
+        updates: dict[str, Any],
+        *,
+        metadata_patch: dict[str, Any] | None = None,
+        admin_settings_update: bool = False,
     ) -> Agent | None:
         if "llm_config" in updates or updates.get("is_active") is True:
             await self.lock_agent_model_policy_in_session(session)
@@ -214,12 +224,36 @@ class _AgentCatalogMixin:
             updates["name"] = agent_name
             if agent_name.lower() != (db_agent.name or "").lower():
                 await self._assert_agent_name_available(session, name=agent_name, exclude_agent_id=agent_id)
+        overridden_fields = updates.keys() | (metadata_patch or {}).keys()
+        if admin_settings_update and "llm_config" in updates:
+            current_config = db_agent.llm_config
+            config = apply_llm_config_update(current_config, updates["llm_config"])
+            model_settings_changed = any(
+                current_config.get(key) != config.get(key)
+                for key in (current_config.keys() | config.keys()) - TENANT_OWNED_SYSTEM_AGENT_LLM_CONFIG_KEYS
+            )
+            if not model_settings_changed:
+                overridden_fields.discard("llm_config")
+            updates = {**updates, "llm_config": config}
         await self._validate_agent_model_change_in_session(
             session,
             db_agent,
             updates.get("llm_config", db_agent.llm_config),
             updates.get("is_active", db_agent.is_active),
         )
+        remember_overrides = admin_settings_update and cast(bool, db_agent.is_system_agent)
+        if metadata_patch or remember_overrides:
+            saved_metadata = cast(dict[str, Any] | None, db_agent.extra_metadata)
+            metadata = {**(saved_metadata or {}), **(metadata_patch or {})}
+            clear_label = metadata_patch is not None and "label" in metadata_patch and metadata["label"] is None
+            if remember_overrides:
+                overrides = set(metadata.get(SYSTEM_AGENT_OVERRIDDEN_FIELDS, ())) | overridden_fields
+                if clear_label:
+                    overrides.discard("label")
+                metadata[SYSTEM_AGENT_OVERRIDDEN_FIELDS] = sorted(overrides)
+            if clear_label:
+                del metadata["label"]
+            updates = {**updates, "metadata": metadata}
         self._apply_updates(db_agent, updates)
         db_agent.updated_at = utc_now_naive()
         return db_agent
@@ -392,13 +426,21 @@ class _AgentCatalogMixin:
         artifact_ids: list[str] | None = None,
         guardrail_ids: list[str] | None = None,
         tool_approval_overrides: dict[str, bool] | None = None,
+        metadata_patch: dict[str, Any] | None = None,
+        admin_settings_update: bool = False,
     ) -> AgentConfig | None:
         await lock_catalog_resource_assignments(
             session, knowledge_base_ids=kb_ids, skill_ids=skill_ids, artifact_ids=artifact_ids, tool_ids=tool_ids
         )
         db_agent = (
-            await self._update_agent_in_session(session, agent_id, updates)
-            if updates
+            await self._update_agent_in_session(
+                session,
+                agent_id,
+                updates,
+                metadata_patch=metadata_patch,
+                admin_settings_update=admin_settings_update,
+            )
+            if updates or metadata_patch
             else await session.get(Agent, agent_id)
         )
         if db_agent is None:
@@ -511,6 +553,7 @@ class _AgentCatalogMixin:
         agent_data: dict[str, Any],
         *,
         clear_none_keys: set[str] | None = None,
+        preserve_system_overrides: bool = False,
     ) -> AgentConfig:
         """
         Insert or update an agent based on agent_id or name.
@@ -564,6 +607,16 @@ class _AgentCatalogMixin:
                                 name=agent_name,
                                 exclude_agent_id=str(db_agent.id),
                             )
+
+                    if preserve_system_overrides and db_agent.is_system_agent:
+                        current_metadata = db_agent.extra_metadata or {}
+                        overridden = set(current_metadata.get(SYSTEM_AGENT_OVERRIDDEN_FIELDS, ()))
+                        defaults = agent_data["metadata"]
+                        agent_data = {key: value for key, value in agent_data.items() if key not in overridden}
+                        agent_data["metadata"] = {
+                            **current_metadata,
+                            **{key: value for key, value in defaults.items() if key not in overridden},
+                        }
 
                     # Bootstrap persists code-owned defaults, which may rely on
                     # runtime fallback (for example GPT defaults on a Bedrock-only

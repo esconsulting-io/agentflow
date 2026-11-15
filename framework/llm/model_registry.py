@@ -1996,27 +1996,6 @@ def validate_llm_config_update(
     return update
 
 
-def require_tenant_owned_system_agent_llm_config_update(current: Mapping[str, Any], update: Mapping[str, Any]) -> None:
-    """Reject a system agent ``llm_config`` patch that changes a code-owned value.
-
-    Only reasoning is tenant-owned on a system agent; bootstrap converges every
-    other key from code. A key the patch echoes with its current value changes
-    nothing, so a client that sends the whole config back with only reasoning
-    edited is accepted.
-    """
-    changed = sorted(
-        key
-        for key, value in update.items()
-        if key not in TENANT_OWNED_SYSTEM_AGENT_LLM_CONFIG_KEYS and value != current.get(key)
-    )
-    if changed:
-        raise PermissionError(
-            "System agent llm_config only accepts reasoning changes "
-            f"({', '.join(sorted(TENANT_OWNED_SYSTEM_AGENT_LLM_CONFIG_KEYS))}); "
-            f"code-owned keys cannot be edited: {', '.join(changed)}"
-        )
-
-
 def apply_llm_config_update(
     current: Mapping[str, Any],
     update: Mapping[str, Any],
