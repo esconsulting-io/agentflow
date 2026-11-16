@@ -132,7 +132,6 @@ class _AgentCatalogMixin:
             name=agent_name,
             description=agent.description,
             icon=agent.icon,
-            icon_type=agent.icon_type or "heroicon",
             created_by_user_id=getattr(agent, "created_by_user_id", None),  # Auth0 user ID string
             is_system_agent=agent.is_system_agent,
             sub_agent_count=agent.sub_agent_count,
@@ -645,7 +644,6 @@ class _AgentCatalogMixin:
                         name=agent_name,
                         description=agent_data.get("description"),
                         icon=agent_data.get("icon"),
-                        icon_type=agent_data.get("icon_type", "heroicon"),
                         created_by_user_id=agent_data.get("created_by_user_id"),  # Auth0 user ID string
                         is_system_agent=agent_data.get("is_system_agent", True),
                         sub_agent_count=agent_data.get("sub_agent_count", 0),

@@ -138,7 +138,6 @@ def test_agent_mapping_preserves_exact_user_owned_configuration(model: str, resp
         name="Agent",
         description=None,
         icon=None,
-        icon_type="heroicon",
         created_by_user_id=None,
         is_system_agent=False,
         sub_agent_count=0,

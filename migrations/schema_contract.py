@@ -130,6 +130,8 @@ EXTERNALLY_OWNED_OBJECTS: tuple[ExternallyOwnedObject, ...] = (
         "generated expression is catalog-compared because Alembic cannot pass Computed defaults to a custom comparator",
         expected_generated_expression="to_tsvector('english'::regconfig, content)",
     ),
+    _migration_column("agents", "icon_type", "unmapped column kept for builds that still read and write it"),
+    _migration_index("agents", "idx_agents_icon_type", "index on the unmapped agents.icon_type column"),
     _migration_index("agents", "uq_agents_name_ci", "case-insensitive expression index"),
     _migration_index("conversations", "idx_conversations_active_updated_at", "partial descending hot-path index"),
     _migration_index("conversation_parts", "idx_cp_injection_lookup", "concurrent partial lookup index"),

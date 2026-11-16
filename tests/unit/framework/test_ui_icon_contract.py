@@ -136,7 +136,7 @@ def test_communication_agents_use_product_identity_icons(agent_path: str, expect
     metadata = {
         keyword.arg: keyword.value.value
         for keyword in decorator.keywords
-        if keyword.arg in {"icon", "icon_type"} and isinstance(keyword.value, ast.Constant)
+        if keyword.arg == "icon" and isinstance(keyword.value, ast.Constant)
     }
 
-    assert metadata == {"icon": expected_icon, "icon_type": "heroicon"}
+    assert metadata == {"icon": expected_icon}

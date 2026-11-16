@@ -11,7 +11,6 @@ from framework.decorators import sub_agent
     parents=[MAIN_AGENT_NAME],
     description="Greets a person by name in a requested language. Delegate any request to greet someone.",
     icon="chat",
-    icon_type="heroicon",
     label="Hello",
     verbosity="low",
 )

@@ -110,7 +110,6 @@ static_block(
         "the resulting artifact."
     ),
     icon="ui-card",
-    icon_type="heroicon",
     label="Artifact Author",
     admin_only=True,
     verbosity="low",

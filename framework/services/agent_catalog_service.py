@@ -61,10 +61,6 @@ class AgentCatalogEntry:
         return self.config.icon or getattr(self.implementation, "_default_icon", None)
 
     @property
-    def icon_type(self) -> str:
-        return getattr(self.implementation, "icon_type", "heroicon")
-
-    @property
     def _db_agent_id(self) -> str | None:
         return self.config.id
 
@@ -372,10 +368,7 @@ async def list_agent_catalog(registry: "DatabaseBackedRegistry") -> list[tuple[A
                         child_count += 1
             else:
                 child_count = len(children)
-            icon = get_icon_metadata(
-                icon=cfg.icon or getattr(entry.implementation, "_default_icon", None),
-                icon_type=getattr(entry.implementation, "icon_type", "heroicon"),
-            )
+            icon = get_icon_metadata(cfg.icon or getattr(entry.implementation, "_default_icon", None))
             cached = registry.cached_performance_stats(cfg.id)
             payload = {
                 "id": cfg.id,
@@ -395,7 +388,6 @@ async def list_agent_catalog(registry: "DatabaseBackedRegistry") -> list[tuple[A
                 "created_at": cfg.created_at,
                 "updated_at": cfg.updated_at,
                 "icon": icon.get("icon"),
-                "icon_type": icon.get("type"),
                 "icon_url": icon.get("url"),
                 "icon_display": icon.get("display"),
                 "icon_color": cfg.icon_color,

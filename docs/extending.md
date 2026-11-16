@@ -107,7 +107,6 @@ from framework.decorators import sub_agent
     parents=[MAIN_AGENT_NAME],  # agents that can delegate to this one
     description="Greets a person by name in a requested language. Delegate any request to greet someone.",
     icon="chat",  # a key from framework.ui_icon_contract.UI_ICON_KEYS
-    icon_type="heroicon",
     label="Hello",
     verbosity="low",
 )

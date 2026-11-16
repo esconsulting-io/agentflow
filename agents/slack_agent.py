@@ -45,7 +45,6 @@ static_block(
     ),
     enable_reflection=False,
     icon="slack-agent",
-    icon_type="heroicon",
     label="Slack",
     verbosity="low",
     progress_updates=(

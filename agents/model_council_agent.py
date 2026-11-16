@@ -58,7 +58,6 @@ static_block(
         "model_council tool, never by MainAgent directly."
     ),
     icon="user_circle",
-    icon_type="heroicon",
     label="Council Member",
     verbosity="low",
 )

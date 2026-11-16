@@ -60,7 +60,6 @@ _DETAIL_FIELDS = _SUMMARY_FIELDS | {
     "parameters",
     "parameter_type_hints",
     "examples",
-    "icon_type",
     "animation_type",
     "timeline_source",
     "show_in_timeline",

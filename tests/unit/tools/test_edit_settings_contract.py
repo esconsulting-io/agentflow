@@ -59,7 +59,6 @@ def _agent(
         name=name,
         description="Handles configured work",
         icon="bolt",
-        icon_type="system",
         is_active=is_active,
         is_system_agent=is_system_agent,
         metadata={"icon_color": "blue", "retained": True},

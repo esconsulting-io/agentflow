@@ -123,7 +123,6 @@ def _build_agent_data(name: str, config: AgentConfig) -> dict[str, Any]:
         "name": name,
         "description": config.description,
         "icon": config.icon,
-        "icon_type": config.icon_type,
         "is_system_agent": True,
         "is_active": True,
         "voice": config.voice,

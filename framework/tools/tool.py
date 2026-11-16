@@ -413,7 +413,6 @@ class Tool(Executable):
         tags: list[str] | None = None,
         group: str | None = None,
         icon: str | None = None,
-        icon_type: str | None = None,
         icon_color: str | None = None,
         icon_variant: str | None = None,
         animation_type: str | None = None,
@@ -491,7 +490,6 @@ class Tool(Executable):
             tags: Tags for categorization
             group: Group for organization
             icon: Icon identifier for UI display
-            icon_type: Icon type (heroicon, custom, provider, emoji, url)
             icon_color: Optional color for the icon (e.g., "blue", "red", "green")
             icon_variant: Icon variant (outline, solid)
             animation_type: Optional animation type for the icon
@@ -520,7 +518,7 @@ class Tool(Executable):
         provided_schema = kwargs.pop("args_schema", None)
 
         # Initialize Executable with shared functionality
-        super().__init__(name=name, description=description, icon=icon, icon_type=icon_type, **kwargs)
+        super().__init__(name=name, description=description, icon=icon, **kwargs)
 
         # Generate unique ID for this tool
         self._id = str(uuid.uuid4())

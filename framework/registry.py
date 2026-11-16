@@ -302,7 +302,6 @@ class TenantToolState:
                         "tags": getattr(tool, "tags", []),
                         "group": getattr(tool, "group", None),
                         "icon": getattr(tool, "icon", None),
-                        "icon_type": getattr(tool, "icon_type", None),
                         "icon_color": getattr(tool, "icon_color", None),
                         "icon_variant": getattr(tool, "icon_variant", None),
                         "animation_type": getattr(tool, "animation_type", None),

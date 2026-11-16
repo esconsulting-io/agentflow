@@ -170,7 +170,6 @@ class AgentLabStoredCandidate(BaseModel):
     display_name: str
     description: str = ""
     icon: str | None = None
-    icon_type: str | None = None
     icon_display: str | None = None
     icon_color: str | None = None
     runtime_defaults: AgentRuntimeOverrides | None = None
@@ -186,6 +185,14 @@ class AgentLabExperimentCandidate(AgentLabStoredCandidate):
     model_config = ConfigDict(extra="forbid")
 
     conversation_id: str
+
+    @model_validator(mode="before")
+    @classmethod
+    def _discard_stored_icon_type(cls, data: Any) -> Any:
+        # Stored candidates may carry `icon_type`; it is discarded.
+        if isinstance(data, dict) and "icon_type" in data:
+            return {key: value for key, value in data.items() if key != "icon_type"}
+        return data
 
 
 class AgentLabSessionCandidate(AgentLabCandidate):
@@ -615,11 +622,7 @@ def _candidate_from_agent_config(
     parent_agent_id: str | None = None,
     tenant_override: str | None = None,
 ) -> AgentLabCandidate:
-    icon_metadata = get_icon_metadata(
-        icon=agent.icon,
-        icon_type=agent.icon_type,
-        icon_color=agent.icon_color,
-    )
+    icon_metadata = get_icon_metadata(agent.icon)
     return AgentLabCandidate(
         id=agent_id,
         kind=kind,
@@ -633,7 +636,6 @@ def _candidate_from_agent_config(
         ),
         description=agent.description or "",
         icon=icon_metadata.get("icon"),
-        icon_type=icon_metadata.get("type"),
         icon_display=icon_metadata.get("display"),
         icon_color=agent.icon_color,
         tool_count=tool_count,

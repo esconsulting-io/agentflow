@@ -52,7 +52,6 @@ _MCP_TOOL_CONFIGURATION_KEYS: frozenset[str] = frozenset(
         "group",
         "icon",
         "icon_color",
-        "icon_type",
         "icon_variant",
         "integration_dependencies",
         "mcp",
@@ -203,6 +202,9 @@ class ToolData:
 
     def __post_init__(self):
         self.source = validate_tool_source(self.source)
+        # Stored rows may carry `icon_type`; it is discarded.
+        if "icon_type" in self.configuration:
+            self.configuration = {key: value for key, value in self.configuration.items() if key != "icon_type"}
         if self.created_at is None:
             self.created_at = utc_now_naive()
         if self.updated_at is None:
@@ -288,7 +290,6 @@ def tool_runtime_from_data(tool_data: "ToolData"):
             tags=config.get("tags", []),
             group=config.get("group", "MCP"),
             icon=config.get("icon"),
-            icon_type=config.get("icon_type"),
             icon_color=config.get("icon_color"),
             icon_variant=config.get("icon_variant"),
             animation_type=config.get("animation_type"),
@@ -339,7 +340,6 @@ def tool_runtime_from_data(tool_data: "ToolData"):
         "tags": config.get("tags", []),
         "group": config.get("group"),
         "icon": config.get("icon"),
-        "icon_type": config.get("icon_type"),
         "icon_color": config.get("icon_color"),
         "icon_variant": config.get("icon_variant"),
         "animation_type": config.get("animation_type"),
@@ -482,7 +482,6 @@ class ToolService:
         tags: list[str] | None = None,
         group: str | None = None,
         icon: str | None = None,
-        icon_type: str | None = None,
         icon_color: str | None = None,
         icon_variant: str | None = None,
         animation_type: str | None = None,
@@ -527,7 +526,6 @@ class ToolService:
             "tags": tags or [],
             "group": group,
             "icon": icon,
-            "icon_type": icon_type,
             "icon_color": icon_color,
             "icon_variant": icon_variant,
             "animation_type": animation_type,
@@ -606,7 +604,6 @@ class ToolService:
         tags: list[str] | None = None,
         group: str | None = None,
         icon: str | None = None,
-        icon_type: str | None = None,
         icon_color: str | None = None,
         icon_variant: str | None = None,
         animation_type: str | None = None,
@@ -658,7 +655,6 @@ class ToolService:
             "tags": tags or [],
             "group": group,
             "icon": icon,
-            "icon_type": icon_type,
             "icon_color": icon_color,
             "icon_variant": icon_variant,
             "animation_type": animation_type,
@@ -766,7 +762,6 @@ class ToolService:
         tags: list[str] | None = None,
         group: str | None = "MCP",
         icon: str | None = "plug-2",
-        icon_type: str | None = None,
         icon_color: str | None = None,
         icon_variant: str | None = None,
         animation_type: str | None = None,
@@ -794,7 +789,6 @@ class ToolService:
             "tags": tags or [],
             "group": group,
             "icon": icon,
-            "icon_type": icon_type,
             "icon_color": icon_color,
             "icon_variant": icon_variant,
             "animation_type": animation_type,

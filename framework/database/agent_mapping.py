@@ -39,7 +39,6 @@ def agent_model_to_config(db_agent: AgentModel) -> AgentConfig:
         label=metadata.get("label"),
         description=db_agent.description,
         icon=db_agent.icon,
-        icon_type=getattr(db_agent, "icon_type", "heroicon"),
         created_by_user_id=db_agent.created_by_user_id,
         is_system_agent=db_agent.is_system_agent,
         sub_agent_count=db_agent.sub_agent_count,

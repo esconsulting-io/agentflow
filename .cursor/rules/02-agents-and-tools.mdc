@@ -104,7 +104,7 @@ removes only managed grants, preserving explicit selections and restoring earlie
 such as reflection are not catalog tools or `agent_tools` assignments; their agent config flag is the sole gate. API
 `tool_count` fields count active direct assignments only, excluding flag-only capabilities and related sub-agents.
 
-Key parameters: `name`, `label`, `description`, `parents` (parent agent names), `llm_config`, `icon`, `icon_type`, `enable_reflection`, `require_approval`, `evictable` (defaults to `True`; see *Sub-Agent Output Eviction* below), plus `voice`, `style`, and `verbosity` defaults pulled from `framework/personalization.py`. Prompt text is blocks-only: use targeted Prompt Builder blocks instead of the retired `system_prompt` / `custom_instructions` fields. Parent agents can override a sub-agent invocation's `voice` / `style` / `verbosity` per call through the sub-agent tool schema. Planning is instruction-driven and exposed through normally registered tools. Retrieval is not an agent capability flag: request-scoped KB context comes from the `knowledge_bases` request field, and direct/model-callable retrieval is exposed through normally registered or assigned tools.
+Key parameters: `name`, `label`, `description`, `parents` (parent agent names), `llm_config`, `icon`, `enable_reflection`, `require_approval`, `evictable` (defaults to `True`; see *Sub-Agent Output Eviction* below), plus `voice`, `style`, and `verbosity` defaults pulled from `framework/personalization.py`. Prompt text is blocks-only: use targeted Prompt Builder blocks instead of the retired `system_prompt` / `custom_instructions` fields. Parent agents can override a sub-agent invocation's `voice` / `style` / `verbosity` per call through the sub-agent tool schema. Planning is instruction-driven and exposed through normally registered tools. Retrieval is not an agent capability flag: request-scoped KB context comes from the `knowledge_bases` request field, and direct/model-callable retrieval is exposed through normally registered or assigned tools.
 
 ### Sub-Agent Output Eviction
 Sub-agent invocations satisfy the tool-protocol surface but bypass the `register_cached_tool` summarizer registry, so
@@ -147,7 +147,6 @@ from framework import ToolRuntimeContext, tool
     tags=["crm", "search"],
     group="records",
     icon="search",
-    icon_type="lucide",
     auth="service",  # "user" | "service" | "internal" | None
     supports_async=True,  # exposes blocking=false for worker dispatch
     cache="threshold",  # "never" | "threshold" | "always"

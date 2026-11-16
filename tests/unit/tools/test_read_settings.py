@@ -44,7 +44,6 @@ def _agent(*, is_active: bool = True) -> AgentConfig:
         name="ConfiguredAgent",
         description="Handles configured work",
         icon="bolt",
-        icon_type="system",
         icon_color="blue",
         is_active=is_active,
         voice="efficient",

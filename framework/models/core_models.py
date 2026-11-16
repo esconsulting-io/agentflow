@@ -28,7 +28,6 @@ class BaseAgentInfo(BaseModel):
     display_name: str | None = None  # Resolved by the server; non-null in API responses.
     description: str | None = None
     icon: str | None = None
-    icon_type: str | None = None
     icon_color: str | None = None  # Icon color (e.g., blue, red, green)
     sub_agent_count: int = 0
 

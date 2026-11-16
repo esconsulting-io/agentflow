@@ -141,7 +141,6 @@ class AgentSummary(CatalogResourceBase):
     display_name_override: str | None = Field(description="The tenant's display name for this agent.")
     created_by_user_id: str | None
     icon: str | None
-    icon_type: str | None
     icon_url: str | None
     icon_display: str | None
     icon_color: str | None
@@ -239,7 +238,7 @@ class AgentCreateRequest(_AgentSettings):
     memory_policy: MemoryPolicy = Field(default_factory=MemoryPolicy)
     retrieval_mode: RetrievalMode = "both"
     icon: str = "group"
-    icon_type: str = "heroicon"
+    icon_type: str | None = Field(default=None, description="Accepted and ignored; it has no effect.")
     icon_color: str | None = None
     animation_type: str | None = None
     kb_retrieval_options: KBRetrievalOptions = Field(default_factory=KBRetrievalOptions)
@@ -349,7 +348,7 @@ class AgentUpdateRequest(_AgentSettings):
     memory_policy: MemoryPolicy | SkipJsonSchema[None] = None
     retrieval_mode: RetrievalMode | SkipJsonSchema[None] = None
     icon: str | SkipJsonSchema[None] = None
-    icon_type: str | SkipJsonSchema[None] = None
+    icon_type: str | SkipJsonSchema[None] = Field(default=None, description="Accepted and ignored; it has no effect.")
     icon_color: str | SkipJsonSchema[None] = None
     animation_type: str | SkipJsonSchema[None] = None
     kb_retrieval_options: KBRetrievalOptions | SkipJsonSchema[None] = None
@@ -402,7 +401,7 @@ class AgentUpdateRequest(_AgentSettings):
 
     def updates(self) -> dict[str, Any]:
         """The agent fields to write; an empty ``reflection_criteria`` clears it."""
-        values = self.model_dump(include=self.model_fields_set - {"display_name_override"})
+        values = self.model_dump(include=self.model_fields_set - {"display_name_override", "icon_type"})
         if "reflection_criteria" in values and not values["reflection_criteria"]:
             values["reflection_criteria"] = None
         return values
@@ -718,7 +717,6 @@ async def create_agent(request: AgentCreateRequest, http_request: Request, curre
             memory_policy=request.memory_policy,
             retrieval_mode=request.retrieval_mode,
             icon=request.icon,
-            icon_type=request.icon_type,
             icon_color=request.icon_color,
             animation_type=request.animation_type,
             kb_retrieval_options=request.kb_retrieval_options,

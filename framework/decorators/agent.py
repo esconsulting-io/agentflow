@@ -20,7 +20,6 @@ def build_agent_config(
     agent_name: str,
     description: str | None,
     icon: str,
-    icon_type: str | None,
     enable_reflection: bool,
     optional_settings: dict[str, Any],
 ) -> AgentConfig:
@@ -43,7 +42,6 @@ def build_agent_config(
         "name": agent_name,
         "description": description,
         "icon": icon,
-        "icon_type": icon_type or "heroicon",
         "enable_reflection": enable_reflection,
         **{field: value for field, value in optional_settings.items() if value is not None},
     }
@@ -63,7 +61,6 @@ def agent(
     description: str | None = None,
     llm_config: dict[str, Any] | None = None,
     icon: str,
-    icon_type: str | None = None,
     label: str | None = None,
     admin_only: bool = False,
     tenant_configurable_llm: bool = False,
@@ -87,7 +84,6 @@ def agent(
         llm_config: LLM settings, such as ``model`` and ``response_format``. Without a ``model`` the tenant's
             model selection picks one per run.
         icon: ``SIcon`` icon key for UI display.
-        icon_type: Icon type. Defaults to "heroicon".
         label: Display label, used when the tenant has not renamed the agent.
         admin_only: Whether only a verified control-plane admin may list and run the agent. Customer runtime
             sessions never see it.
@@ -128,7 +124,6 @@ def agent(
             agent_name=agent_name,
             description=description,
             icon=icon,
-            icon_type=icon_type,
             enable_reflection=enable_reflection,
             optional_settings={
                 "llm_config": llm_config,

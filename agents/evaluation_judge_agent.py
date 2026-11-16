@@ -73,7 +73,6 @@ static_block(
     parents=[],
     description="Private tool-free agent that judges one evaluation candidate answer.",
     icon="check_circle",
-    icon_type="heroicon",
     label="Evaluation Judge",
     llm_config={
         # No temperature: judges run with reasoning, where providers fix or reject it

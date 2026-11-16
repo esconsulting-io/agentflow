@@ -95,6 +95,7 @@ router = APIRouter(tags=["tools"])
 
 _TOOL_ADMIN_MESSAGE = "Tenant admin permission required for tool changes."
 _CUSTOM_API_CREATED_VIA = "custom_api_integration"
+_IGNORED_ICON_TYPE_DESCRIPTION = "Accepted and ignored; it has no effect."
 
 CurrentUser = Annotated[AuthenticatedPrincipal, Depends(get_current_user)]
 ToolIdPath = Annotated[UUID, Path(description="The tool id")]
@@ -185,7 +186,6 @@ class ToolDetail(_ToolFields):
     parameters: dict[str, JsonValue]
     parameter_type_hints: dict[str, str]
     examples: list[dict[str, JsonValue]]
-    icon_type: str | None
     animation_type: str | None
     timeline_source: str | None
     show_in_timeline: bool
@@ -266,7 +266,7 @@ class ToolCreateRequest(_ToolDefinitionValidators):
     tags: list[str] = Field(default_factory=list)
     group: str | None = Field(default=None, max_length=128)
     icon: str | None = Field(default=None, max_length=128)
-    icon_type: str | None = Field(default=None, max_length=64)
+    icon_type: str | None = Field(default=None, max_length=64, description=_IGNORED_ICON_TYPE_DESCRIPTION)
     icon_color: str | None = Field(default=None, max_length=64)
     icon_variant: str | None = Field(default=None, max_length=64)
     animation_type: str | None = Field(default=None, max_length=64)
@@ -305,7 +305,6 @@ _DEFINITION_FIELDS = (
     "tags",
     "group",
     "icon",
-    "icon_type",
     "icon_color",
     "icon_variant",
     "animation_type",
@@ -355,7 +354,7 @@ class ToolUpdateRequest(_ToolDefinitionValidators):
     tags: list[str] | None = None
     group: str | None = Field(default=None, max_length=128)
     icon: str | None = Field(default=None, max_length=128)
-    icon_type: str | None = Field(default=None, max_length=64)
+    icon_type: str | None = Field(default=None, max_length=64, description=_IGNORED_ICON_TYPE_DESCRIPTION)
     icon_color: str | None = Field(default=None, max_length=64)
     icon_variant: str | None = Field(default=None, max_length=64)
     animation_type: str | None = Field(default=None, max_length=64)
@@ -381,7 +380,7 @@ class ToolUpdateRequest(_ToolDefinitionValidators):
 
     @model_validator(mode="after")
     def _validate_change(self) -> ToolUpdateRequest:
-        if not self.model_fields_set - {"expected_revision"}:
+        if not self.model_fields_set - {"expected_revision", "icon_type"}:
             raise ValueError("At least one tool field change must be provided")
         if "approval_timeout" in self.model_fields_set and self.approval_required is not True:
             raise ValueError("approval_timeout requires approval_required=true")
@@ -739,7 +738,6 @@ async def _tool_detail(tool: ToolData, current_user: AuthenticatedPrincipal) -> 
         parameters=copy.deepcopy(getattr(runtime, "input_schema_openai", None) or {}),
         parameter_type_hints=_parameter_type_hints(runtime),
         examples=examples if isinstance(examples, list) else [],
-        icon_type=getattr(runtime, "icon_type", None),
         animation_type=getattr(runtime, "animation_type", None),
         timeline_source=getattr(runtime, "timeline_source", None),
         show_in_timeline=getattr(runtime, "show_in_timeline", True),
@@ -1027,7 +1025,6 @@ async def create_tool(request: ToolCreateRequest, current_user: CurrentUser) -> 
         "tags": request.tags,
         "group": request.group,
         "icon": request.icon,
-        "icon_type": request.icon_type,
         "icon_color": request.icon_color,
         "icon_variant": request.icon_variant,
         "animation_type": request.animation_type,

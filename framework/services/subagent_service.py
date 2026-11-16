@@ -461,7 +461,6 @@ _BUNDLED_AGENT_CONFIGURATION_FIELDS = (
             "description",
             "enable_reflection",
             "icon",
-            "icon_type",
             "kb_retrieval_options",
             "llm_config",
             "max_reflection_attempts",
@@ -501,7 +500,6 @@ class SubAgentService:
         memory_policy: MemoryPolicy | None = None,
         retrieval_mode: RetrievalMode = "both",
         icon: str | None = None,
-        icon_type: str | None = None,
         icon_color: str | None = None,
         animation_type: str | None = None,
         kb_retrieval_options: KBRetrievalOptions | None = None,
@@ -599,7 +597,6 @@ class SubAgentService:
             label=agent_label,
             description=description,
             icon=icon or "group",
-            icon_type=icon_type or "heroicon",
             icon_color=icon_color,
             created_by_user_id=user_id,
             is_system_agent=False,
@@ -642,7 +639,6 @@ class SubAgentService:
                         "additional_context",
                         "prompt_chips",
                         "icon",
-                        "icon_type",
                         "icon_color",
                     )
                 }

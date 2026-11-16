@@ -91,7 +91,6 @@ _AGENT_SETTING_PATHS_BY_SECTION: dict[AgentSettingsSectionName, tuple[str, ...]]
     "profile": (
         "profile.description",
         "profile.icon",
-        "profile.iconType",
         "profile.iconColor",
     ),
     "response": (
@@ -363,7 +362,6 @@ def _agent_base_values(agent: AgentConfig) -> dict[str, JsonValue]:
     return {
         "profile.description": agent.description,
         "profile.icon": agent.icon,
-        "profile.iconType": agent.icon_type,
         "profile.iconColor": agent.icon_color,
         "response.voice": agent.voice,
         "response.style": agent.style,

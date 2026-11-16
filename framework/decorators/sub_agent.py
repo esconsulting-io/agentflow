@@ -27,7 +27,6 @@ def sub_agent(
     input_model: type[BaseModel] | None = None,
     llm_config: dict[str, Any] | None = None,
     icon: str,
-    icon_type: str | None = None,
     voice: str | None = None,
     style: str | None = None,
     verbosity: str | None = DEFAULT_SUB_AGENT_VERBOSITY,
@@ -58,7 +57,6 @@ def sub_agent(
         llm_config: LLM settings, such as ``model`` and ``response_format``. Without a ``model`` the tenant's
             model selection picks one per run.
         icon: ``SIcon`` icon key for UI display.
-        icon_type: Icon type. Defaults to "heroicon".
         voice: Default response voice.
         style: Default response style.
         verbosity: Default response verbosity. Defaults to ``DEFAULT_SUB_AGENT_VERBOSITY``.
@@ -110,7 +108,6 @@ def sub_agent(
             agent_name=agent_name,
             description=description,
             icon=icon,
-            icon_type=icon_type,
             enable_reflection=enable_reflection,
             optional_settings={
                 "llm_config": llm_config,

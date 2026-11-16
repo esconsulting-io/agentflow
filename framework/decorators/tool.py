@@ -103,7 +103,6 @@ def tool(
     tags: list[str] | None = None,
     group: str | None = None,
     icon: str | None = None,
-    icon_type: str | None = None,
     icon_color: str | None = None,
     icon_variant: str | None = None,
     retry_config: RetryConfig | None = None,
@@ -141,7 +140,6 @@ def tool(
         tags: Distinct, non-blank tags without surrounding whitespace.
         group: Catalog group the tool is listed under.
         icon: Icon key for UI display.
-        icon_type: Icon type (heroicon, custom, provider, emoji, url).
         icon_color: Icon color, for example "blue".
         icon_variant: Icon variant (outline, solid).
         retry_config: Retry policy applied when the tool body raises.
@@ -218,7 +216,6 @@ def tool(
                 tags=_validate_tool_tags(tags),
                 group=group,
                 icon=icon,
-                icon_type=icon_type,
                 icon_color=icon_color,
                 icon_variant=icon_variant,
                 param_descriptions=param_descriptions,

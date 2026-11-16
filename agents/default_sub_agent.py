@@ -42,7 +42,6 @@ static_block(
         "worker. Prefer specialized sub-agents for domain work and direct tools for single bounded calls."
     ),
     icon=DEFAULT_SUB_AGENT_ICON,
-    icon_type="heroicon",
     label="Default Sub-Agent",
     verbosity="low",
     require_approval=False,

@@ -83,7 +83,6 @@ static_block(
         "objective, key questions, suggested sources, and constraints. Use direct search only for a single fact."
     ),
     icon="magnifying_glass",
-    icon_type="heroicon",
     label="Research",
     verbosity="low",
     progress_updates=(

@@ -248,7 +248,6 @@ class Agent(Base):
     name = Column(String(255), nullable=False)
     description = Column(Text)
     icon = Column(String(100))
-    icon_type = Column(String(50), nullable=False, server_default="heroicon")
     created_by_user_id = Column(String(255), nullable=True)  # Auth0 user ID string
     # System agents are code-defined; non-system agents are UI/API-created.
     is_system_agent = Column(Boolean, default=True, nullable=False)
@@ -302,7 +301,6 @@ class Agent(Base):
         Index("idx_agents_name", "name"),
         Index("idx_agents_is_active", "is_active"),
         Index("idx_agents_created_at", "created_at"),
-        Index("idx_agents_icon_type", "icon_type"),
         Index("idx_agents_enable_reflection", "enable_reflection"),
         Index("idx_agents_system_agent", "is_system_agent"),
         Index("idx_agents_created_by", "created_by_user_id"),

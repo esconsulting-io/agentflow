@@ -127,16 +127,6 @@ class IconVariant(str, Enum):
     SOLID = "solid"
 
 
-class IconType(str, Enum):
-    """Icon type for distinguishing between Heroicons and custom SVGs."""
-
-    HEROICON = "heroicon"
-    CUSTOM = "custom"
-    PROVIDER = "provider"
-    EMOJI = "emoji"
-    URL = "url"
-
-
 class IconColor(str, Enum):
     """Icon color hints from backend."""
 

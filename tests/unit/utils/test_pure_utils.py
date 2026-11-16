@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 import json
 
 from framework.utils.datetime_utils import utc_now_naive
-from framework.utils.icon_resolver import get_icon_metadata, resolve_icon
+from framework.utils.icon_resolver import get_icon_metadata
 from framework.utils.serialization import cleanup_json_response, safe_json_loads
 
 # ── cleanup_json_response ──
@@ -90,73 +90,8 @@ class TestUtcNowNaive:
 
 
 class TestIconResolver:
-    def test_resolves_supported_icon_types(self):
-        cases = [
-            (None, None, {}, {"type": "heroicon", "icon": "beaker", "url": None, "display": "beaker"}),
-            ("envelope", None, {}, {"type": "heroicon", "icon": "envelope", "url": None, "display": "envelope"}),
-            (
-                "envelope",
-                "heroicon",
-                {},
-                {"type": "heroicon", "icon": "envelope", "url": None, "display": "envelope"},
-            ),
-            (
-                "salesforce",
-                "custom",
-                {},
-                {"type": "custom", "icon": "salesforce", "url": None, "display": "salesforce"},
-            ),
-            ("openai", "provider", {}, {"type": "provider", "url": None, "variant": "white"}),
-            ("openai", "provider", {"variant": "black"}, {"type": "provider", "url": None, "variant": "black"}),
-            (
-                "\U0001f4da",
-                "emoji",
-                {},
-                {"type": "emoji", "icon": "\U0001f4da", "url": None, "display": "\U0001f4da"},
-            ),
-            (
-                "https://example.com/icon.png",
-                "url",
-                {},
-                {
-                    "type": "url",
-                    "url": "https://example.com/icon.png",
-                    "display": "https://example.com/icon.png",
-                },
-            ),
-        ]
-
-        for icon, icon_type, kwargs, expected in cases:
-            result = resolve_icon(icon, icon_type=icon_type, **kwargs)
-            assert all(result[key] == value for key, value in expected.items()), (
-                f"unexpected {icon_type or 'default'} icon metadata for {icon!r}: {result!r}"
-            )
-
-    def test_svg_extensions_are_removed_from_named_icons(self):
-        cases = [("salesforce.svg", "custom", "salesforce"), ("openai.svg", "provider", "openai")]
-        for icon, icon_type, expected in cases:
-            result = resolve_icon(icon, icon_type=icon_type)
-            assert result["icon"] == expected
-            assert result["url"] is None
-
-    def test_unknown_type_falls_back_to_heroicon(self):
-        result = resolve_icon("some-icon", icon_type="nonexistent")
-        assert result["type"] == "heroicon"
-        assert result["url"] is None
-
-    def test_get_icon_metadata_includes_color_and_animation(self):
-        meta = get_icon_metadata(
-            "envelope",
-            icon_type="heroicon",
-            icon_color="blue",
-            animation_type="pulse_subtle",
-        )
-        assert meta["type"] == "heroicon"
-        assert meta["color"] == "blue"
-        assert meta["animation"] == "pulse_subtle"
+    def test_get_icon_metadata_returns_icon_key(self):
+        assert get_icon_metadata("envelope") == {"icon": "envelope", "url": None, "display": "envelope"}
 
     def test_get_icon_metadata_none_icon(self):
-        meta = get_icon_metadata(None)
-        assert meta["icon"] == "beaker"
-        assert meta["color"] is None
-        assert meta["animation"] is None
+        assert get_icon_metadata(None) == {"icon": "beaker", "url": None, "display": "beaker"}

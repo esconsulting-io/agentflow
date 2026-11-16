@@ -74,7 +74,6 @@ class _DbAgent:
     label: str | None = None
     description: str | None = None
     icon: str | None = None
-    icon_type: str = "heroicon"
     created_by_user_id: str | None = None
     is_system_agent: bool = True
     sub_agent_count: int = 0
@@ -109,7 +108,6 @@ class _DbAgent:
             label=agent.label,
             description=agent.description,
             icon=agent.icon,
-            icon_type=agent.icon_type,
             created_by_user_id=agent.created_by_user_id,
             is_system_agent=agent.is_system_agent,
             sub_agent_count=agent.sub_agent_count,

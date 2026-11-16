@@ -88,7 +88,6 @@ EditableSettingPath = Literal[
     "autocomplete.debounceDelay",
     "profile.description",
     "profile.icon",
-    "profile.iconType",
     "profile.iconColor",
     "response.voice",
     "response.style",
@@ -132,7 +131,6 @@ _AGENT_EDITABLE_PATHS = frozenset(
     {
         "profile.description",
         "profile.icon",
-        "profile.iconType",
         "profile.iconColor",
         "response.voice",
         "response.style",
@@ -168,7 +166,6 @@ _RESOURCE_FIELD_BY_PATH = {
 _AGENT_FIELD_BY_PATH = {
     "profile.description": "description",
     "profile.icon": "icon",
-    "profile.iconType": "icon_type",
     "profile.iconColor": "icon_color",
     "response.voice": "voice",
     "response.style": "style",
@@ -228,7 +225,7 @@ def _validate_resource_ids(value: JsonValue, *, path: str) -> list[str]:
 
 
 def _validate_agent_change_value(path: str, value: JsonValue) -> JsonValue:
-    if path in {"profile.description", "profile.icon", "profile.iconType", "profile.iconColor"}:
+    if path in {"profile.description", "profile.icon", "profile.iconColor"}:
         if not isinstance(value, str):
             raise ValueError(f"{path} must be a string")
         return value
@@ -413,7 +410,6 @@ def _agent_base_values(agent: AgentConfig) -> dict[str, JsonValue]:
     return {
         "profile.description": agent.description,
         "profile.icon": agent.icon,
-        "profile.iconType": agent.icon_type,
         "profile.iconColor": agent.icon_color,
         "response.voice": agent.voice,
         "response.style": agent.style,

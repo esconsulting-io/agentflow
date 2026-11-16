@@ -649,7 +649,6 @@ class Executable(ABC):
         description: str | None = None,
         label: str | None = None,
         icon: str | None = None,
-        icon_type: str | None = None,
         verbose: bool = False,
         timeout: float | None = None,
         enable_metrics: bool = True,
@@ -659,7 +658,6 @@ class Executable(ABC):
         self.description = description or getattr(self, "description", f"Executable: {self.name}")
         self.label = label or getattr(self, "label", None)
         self.icon = icon or getattr(self.__class__, "_default_icon", None)
-        self.icon_type = icon_type or getattr(self, "icon_type", "heroicon")
         self.verbose = verbose
         self.timeout = DEFAULT_EXECUTABLE_TIMEOUT if timeout is None else timeout
         self.enable_metrics = enable_metrics
@@ -1792,14 +1790,13 @@ class Executable(ABC):
         unresolved; HTTP layers apply tenant overrides and agent suffixing.
         """
         # Resolve icon metadata
-        icon_metadata = get_icon_metadata(icon=self.icon, icon_type=getattr(self, "icon_type", None))
+        icon_metadata = get_icon_metadata(self.icon)
 
         return {
             "name": self.name,
             "display_name": self._resolve_display_name(self.label),
             "description": self.description,
             "icon": icon_metadata.get("icon"),
-            "icon_type": icon_metadata.get("type"),
             "icon_url": icon_metadata.get("url"),
             "icon_display": icon_metadata.get("display"),
             "role": self.role.value,
