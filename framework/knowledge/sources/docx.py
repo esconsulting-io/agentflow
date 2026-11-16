@@ -73,6 +73,5 @@ async def read_docx(file_path: str) -> tuple[str, dict]:
 
     return await run_with_timeout(
         read_sync,
-        timeout_type="general",
         wrap_errors=False,
     )

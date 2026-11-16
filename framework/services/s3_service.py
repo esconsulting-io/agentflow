@@ -601,7 +601,7 @@ class S3Service:
             client.put_bucket_lifecycle_configuration(**lifecycle_put_kwargs)
             return created
 
-        created = await run_with_timeout(provision_sync, timeout_type="general", wrap_errors=False)
+        created = await run_with_timeout(provision_sync, wrap_errors=False)
         logger.info(f"Provisioned S3 bucket for tenant '{self.tenant}': bucket={self.bucket_name}, created={created}")
         return created
 
@@ -636,7 +636,7 @@ class S3Service:
             _assert_no_shorter_temporary_object_rule(lifecycle_rules, required_days=required_days)
 
         try:
-            await run_with_timeout(validate_sync, timeout_type="general", wrap_errors=False)
+            await run_with_timeout(validate_sync, wrap_errors=False)
         except ClientError as error:
             if is_s3_bucket_missing_error(error):
                 raise TenantStorageNotProvisioned(self.tenant, self.bucket_name) from error
@@ -821,7 +821,7 @@ class S3Service:
             finally:
                 body.close()
 
-        return await run_with_timeout(read_sync, timeout_type="general", wrap_errors=False)
+        return await run_with_timeout(read_sync, wrap_errors=False)
 
     async def upload_file(
         self,
@@ -950,7 +950,7 @@ class S3Service:
             def get_object_sync():
                 return self._get_s3_client().get_object(Bucket=self.bucket_name, Key=s3_key)["Body"].read()
 
-            return await run_with_timeout(get_object_sync, timeout_type="general", wrap_errors=False)
+            return await run_with_timeout(get_object_sync, wrap_errors=False)
 
         owns_temp_file = False
         if local_file_path is None:
@@ -992,7 +992,7 @@ class S3Service:
             def delete_sync():
                 return self._get_s3_client().delete_object(Bucket=self.bucket_name, Key=s3_key)
 
-            await run_with_timeout(delete_sync, timeout_type="general", wrap_errors=False)
+            await run_with_timeout(delete_sync, wrap_errors=False)
             logger.info(f"Deleted from S3: {s3_key}")
             return True
         except ClientError as e:
@@ -1020,7 +1020,7 @@ class S3Service:
                 collected.extend(page.get("Contents", []) or [])
             return collected
 
-        objects = await run_with_timeout(list_sync, timeout_type="general", wrap_errors=False)
+        objects = await run_with_timeout(list_sync, wrap_errors=False)
         return [
             {
                 "key": obj["Key"],
@@ -1038,7 +1038,7 @@ class S3Service:
             def head_sync():
                 return self._get_s3_client().head_object(Bucket=self.bucket_name, Key=s3_key)
 
-            await run_with_timeout(head_sync, timeout_type="general", wrap_errors=False)
+            await run_with_timeout(head_sync, wrap_errors=False)
             return True
         except ClientError as e:
             if is_s3_object_missing_error(e):
@@ -1059,7 +1059,7 @@ class S3Service:
         def head_sync():
             return self._get_s3_client().head_object(Bucket=self.bucket_name, Key=s3_key)
 
-        response = await run_with_timeout(head_sync, timeout_type="general", wrap_errors=False)
+        response = await run_with_timeout(head_sync, wrap_errors=False)
         return {
             "key": s3_key,
             "size": response["ContentLength"],
@@ -1155,7 +1155,7 @@ class S3Service:
             count = 0
             for start in range(0, len(selected), batch_size):
                 batch = selected[start : start + batch_size]
-                count += await run_with_timeout(delete_sync, batch, timeout_type="general", wrap_errors=False)
+                count += await run_with_timeout(delete_sync, batch, wrap_errors=False)
             return count
 
         deleted = await delete_keys(keys)

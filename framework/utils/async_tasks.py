@@ -1,8 +1,8 @@
 """Fire-and-forget async task management.
 
-Provides a single helper that replaces the repeated pattern of
-``asyncio.create_task`` + strong-reference bookkeeping + done-callback
-error logging scattered across the codebase.
+Schedules a coroutine with ``asyncio.create_task``, keeps a strong reference
+to the task until it finishes, logs its failure from a done callback, and
+drains outstanding tasks at shutdown.
 """
 
 import asyncio
@@ -88,10 +88,10 @@ async def drain_background_tasks(*, timeout: float = 10.0) -> None:
     Drains in rounds rather than from a single snapshot, because a draining
     task can schedule another one: the inline outbox apply runs its handler
     and then fire-and-forgets the handler's post-commit action (the stream
-    wake, a child-message wake). A task created after the snapshot was never
-    waited on, so shutdown dropped exactly the follow-up write the drain
-    exists to protect. The deadline bounds the rounds, so a task that keeps
-    scheduling successors cannot hold shutdown open.
+    wake, a child-message wake). Each round re-reads the task set, so a task
+    created while an earlier round was waiting is also awaited. The deadline
+    bounds the rounds, so a task that keeps scheduling successors cannot hold
+    shutdown open.
 
     Uses ``asyncio.wait`` rather than ``asyncio.wait_for(asyncio.gather(...))``
     because ``wait_for`` cancels its inner future on timeout, which

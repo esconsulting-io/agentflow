@@ -2,7 +2,7 @@
 Unit tests for kwargs_utils functions.
 
 Tests the utility functions used for building execution kwargs from requests,
-especially focusing on LLM override functionality that was fixed.
+including the LLM override projection.
 """
 
 from pydantic import BaseModel
@@ -11,7 +11,6 @@ import pytest
 from framework.llm.model_registry import ReasoningConfig
 from framework.utils.kwargs_utils import (
     build_execution_kwargs,
-    build_llm_overrides,
     extract_client_continuation_ids,
 )
 
@@ -40,19 +39,19 @@ class MockRequest(BaseModel):
 
 
 class TestBuildLLMOverrides:
-    """Test the build_llm_overrides function."""
+    """Test the LLM override projection of build_execution_kwargs."""
 
     def test_no_overrides(self):
         """Test with no model or temperature overrides."""
         request = MockRequest()
-        result = build_llm_overrides(request)
+        result = build_execution_kwargs(request)
 
         assert result == {}
 
     def test_model_override_only(self):
         """Test with only model override."""
         request = MockRequest(model="gpt-4o-mini")
-        result = build_llm_overrides(request)
+        result = build_execution_kwargs(request)
 
         expected = {"model": "gpt-4o-mini"}
         assert result == expected
@@ -60,7 +59,7 @@ class TestBuildLLMOverrides:
     def test_temperature_override_only(self):
         """Test with only temperature override."""
         request = MockRequest(temperature=0.8)
-        result = build_llm_overrides(request)
+        result = build_execution_kwargs(request)
 
         expected = {"temperature": 0.8}
         assert result == expected
@@ -68,7 +67,7 @@ class TestBuildLLMOverrides:
     def test_both_overrides(self):
         """Test with both model and temperature overrides."""
         request = MockRequest(model="gpt-4o-mini", temperature=0.5)
-        result = build_llm_overrides(request)
+        result = build_execution_kwargs(request)
 
         expected = {"model": "gpt-4o-mini", "temperature": 0.5}
         assert result == expected
@@ -76,7 +75,7 @@ class TestBuildLLMOverrides:
     def test_temperature_zero_override(self):
         """Test that temperature=0.0 is included (not treated as None)."""
         request = MockRequest(temperature=0.0)
-        result = build_llm_overrides(request)
+        result = build_execution_kwargs(request)
 
         expected = {"temperature": 0.0}
         assert result == expected
@@ -88,7 +87,7 @@ class TestBuildLLMOverrides:
             message: str = "test"
 
         request = MinimalRequest()
-        result = build_llm_overrides(request)
+        result = build_execution_kwargs(request)
 
         assert result == {}
 
@@ -104,7 +103,7 @@ class TestBuildLLMOverrides:
             verbosity="high",
         )
 
-        assert build_llm_overrides(request) == {
+        assert build_execution_kwargs(request) == {
             "model": "openrouter/qwen/qwen3-235b-a22b-thinking-2507",
             "reasoning": ReasoningConfig(mode="effort", effort="high"),
             "include_reasoning": False,
@@ -135,8 +134,7 @@ class TestBuildExecutionKwargs:
 
         assert result["model"] == "gpt-4o"
         assert result["temperature"] == 0.3
-        # IDs are no longer in the kwargs payload — endpoints resolve them
-        # explicitly before invoking the runtime.
+        # Endpoints resolve IDs explicitly before invoking the runtime.
         assert "conversation_id" not in result
         assert "message_id" not in result
         assert "stream" not in result

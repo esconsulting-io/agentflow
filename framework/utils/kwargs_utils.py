@@ -1,10 +1,8 @@
 # pyright: reportOptionalMemberAccess=false
-"""
-Kwargs Building Utilities
+"""Request-to-runtime kwargs builders and call ID generation.
 
-This module provides centralized utilities for building kwargs and generating IDs
-across the framework. These utilities eliminate code duplication and provide
-consistent patterns for handling overrides and ID generation.
+Validates client-supplied conversation/message IDs, projects request override and capability
+fields into execution kwargs, and generates call IDs.
 """
 
 from typing import Any
@@ -14,15 +12,13 @@ from pydantic import BaseModel
 
 
 def _validate_required_id(value: Any, field_name: str) -> str:
-    """Validate required client-provided ID fields without repairing them."""
+    """Return a required client-provided ID unchanged, or raise ``ValueError`` if it is not an exact string."""
     if not isinstance(value, str):
         raise ValueError(f"{field_name} must be a string provided by client")
-
     if not value:
         raise ValueError(f"{field_name} is required but was not provided by client")
     if value != value.strip():
         raise ValueError(f"{field_name} cannot include leading or trailing whitespace")
-
     return value
 
 
@@ -77,23 +73,6 @@ def build_capability_overrides(request: BaseModel) -> dict[str, Any]:
     return overrides
 
 
-def build_llm_overrides(request: BaseModel) -> dict[str, Any]:
-    """
-    Build LLM-specific overrides from a request model.
-
-    Args:
-        request: Pydantic model with LLM override fields
-
-    Returns:
-        Dictionary of LLM overrides with _override suffix preserved
-    """
-    return {
-        field_name: value
-        for field_name in _LLM_OVERRIDE_FIELDS
-        if (value := getattr(request, field_name, None)) is not None
-    }
-
-
 def build_execution_kwargs(
     request: BaseModel,
     include_llm_overrides: bool = True,
@@ -109,7 +88,13 @@ def build_execution_kwargs(
     kwargs: dict[str, Any] = {}
 
     if include_llm_overrides:
-        kwargs.update(build_llm_overrides(request))
+        kwargs.update(
+            {
+                field_name: value
+                for field_name in _LLM_OVERRIDE_FIELDS
+                if (value := getattr(request, field_name, None)) is not None
+            }
+        )
 
     if include_capabilities:
         kwargs.update(build_capability_overrides(request))

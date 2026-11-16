@@ -25,7 +25,7 @@ from framework.prompts.block_registry import invalidate_user_prompt_block_cache
 from framework.security.redaction import redact_text
 from framework.utils.datetime_utils import as_utc_naive
 from framework.utils.prompt_read_budget import prompt_database_read
-from framework.utils.validation import require_iso_datetime_tz
+from framework.utils.validation import validate_iso_datetime_tz
 
 logger = get_logger()
 
@@ -46,7 +46,7 @@ MAX_MEMORY_OPERATIONS = 20
 def validate_memory_expiry(value: str, *, field_name: str = "valid_until") -> datetime:
     """Parse an archival memory expiry: an exact ISO 8601 timestamp with a timezone offset or ``Z``."""
     try:
-        return require_iso_datetime_tz(value, field_name=field_name, tool_name="memory")
+        return validate_iso_datetime_tz(value, field_name=field_name, tool_name="memory")
     except ToolError as exc:
         raise ValueError(exc.message) from exc
 

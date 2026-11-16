@@ -1,11 +1,9 @@
 """Bounded per-process TTL + LRU cache.
 
-Every in-process cache in agentflow wants the same three properties and had
-been re-deriving them: entries expire after a fixed window, the map cannot grow
-without bound, and the least-recently-used entry is the one that goes. Six
-hand-rolled copies of that bookkeeping existed before this module — two of them
-(the tenant-config caches) had skipped the bound entirely and grew one entry per
-tenant forever.
+Entries expire after a fixed window, the map never holds more than a fixed
+number of entries, and when it is full the least-recently-used entry is evicted.
+The size bound keeps caches keyed by unbounded values (tenants, users) from
+growing for the life of the process.
 
 Design notes
 ------------

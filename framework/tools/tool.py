@@ -1358,7 +1358,6 @@ class Tool(Executable):
                 execution_context.run,
                 execute_sync,
                 timeout=execution_timeout,
-                timeout_type="general",
                 wrap_errors=False,
                 _executor=get_sandbox_tool_executor(),
             )

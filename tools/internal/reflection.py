@@ -238,7 +238,7 @@ async def reflection(
     # mistyped output we have no trustworthy verdict. Return ``errored`` so the
     # caller can publish under the fail-open policy without conflating an
     # infrastructure failure with a passed quality check.
-    reflection_data = safe_json_loads(reflection_content, fallback=None, context="reflection_response")
+    reflection_data = safe_json_loads(reflection_content, context="reflection_response")
     try:
         result = ReflectionResult.model_validate(reflection_data)
         if result.outcome == "errored":

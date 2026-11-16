@@ -368,7 +368,6 @@ async def _verify_token_against_trust_entries(
     signing_key = await run_with_timeout(
         lambda: jwks_client.get_signing_key_from_jwt(token),
         timeout=15,
-        timeout_type="general",
         wrap_errors=False,
     )
     claims = jwt.decode(
@@ -395,7 +394,6 @@ async def _verify_auth_service_token(token: str, *, unverified_claims: dict | No
         signing_key = await run_with_timeout(
             lambda: jwks_client.get_signing_key_from_jwt(token),
             timeout=15,
-            timeout_type="general",
             wrap_errors=False,
         )
         verified_claims = jwt.decode(

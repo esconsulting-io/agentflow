@@ -1,9 +1,8 @@
-"""Shared lazy-initialised async Redis client.
+"""Process-wide async Redis client built lazily from ``REDIS_URL``.
 
-Both request_dedup and sleep_time need the same pattern: try to connect
-to REDIS_URL once, cache the result, fall back to None (callers use
-in-memory fallback). This module owns the single connection so a fix
-or config change applies everywhere.
+``get_shared_redis`` returns one cached ``redis.asyncio`` client per event loop,
+or None when ``REDIS_URL`` is unset or invalid. The module also provides
+``redis_key_segment`` for key namespaces and helpers to close clients.
 """
 
 from __future__ import annotations
@@ -13,6 +12,7 @@ import contextlib
 import inspect
 from typing import Any
 
+from config import settings
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -64,20 +64,17 @@ async def get_shared_redis() -> Any | None:
         _redis_checked = False
         _redis_loop = None
     _redis_checked = True
-    try:
-        from config.settings import REDIS_URL
-    except Exception:  # noqa: BLE001
+    redis_url = settings.REDIS_URL
+    if not redis_url:
         return None
-    if not REDIS_URL:
-        return None
-    try:
-        import redis.asyncio as aioredis  # type: ignore[import-not-found]
+    import redis.asyncio as aioredis  # type: ignore[import-not-found]
 
-        _redis_client = aioredis.from_url(REDIS_URL, decode_responses=True)
+    try:
+        _redis_client = aioredis.from_url(redis_url, decode_responses=True)
         _redis_loop = current_loop
-        logger.info(f"Redis connected ({REDIS_URL.split('@')[-1]})")
-    except Exception as e:  # noqa: BLE001
-        logger.warning(f"Redis unavailable, callers will use in-memory fallback: {e}")
+        logger.info(f"Redis client configured ({redis_url.split('@')[-1]})")
+    except ValueError as e:
+        logger.warning(f"REDIS_URL is invalid, shared Redis client disabled: {e}")
         _redis_client = None
         _redis_loop = None
     return _redis_client

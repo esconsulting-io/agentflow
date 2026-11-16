@@ -174,7 +174,7 @@ async def _llm_json(
         _resolved_model=resolved,
     )
     content = completion.choices[0].message.content if completion and completion.choices else ""
-    parsed = safe_json_loads(content, fallback=None, context="html_canvas_generation")
+    parsed = safe_json_loads(content, context="html_canvas_generation")
     if not isinstance(parsed, dict):
         raise ToolError(
             "HTML canvas generation failed: expected a JSON object with title, html, and source_summary. "

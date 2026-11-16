@@ -6,9 +6,6 @@ Use utc_now_naive() for naive columns and utc_now_aware() for TIMESTAMPTZ.
 """
 
 from datetime import date, datetime, timezone
-import logging
-
-logger = logging.getLogger(__name__)
 
 
 def utc_now_naive() -> datetime:

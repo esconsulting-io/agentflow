@@ -84,7 +84,6 @@ async def extract_file_document(
     content = await run_with_timeout(
         Path(file_path).read_text,
         encoding="utf-8",
-        timeout_type="general",
         wrap_errors=False,
     )
     return content, {}, document_type

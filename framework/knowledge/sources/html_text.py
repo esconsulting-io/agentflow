@@ -181,4 +181,4 @@ async def read_html(file_path: str) -> tuple[str, dict]:
         soup = BeautifulSoup(Path(file_path).read_text(encoding="utf-8"), "html.parser")
         return extract_html_text(soup, full_document=True), {}
 
-    return await run_with_timeout(read_sync, timeout_type="general", wrap_errors=False)
+    return await run_with_timeout(read_sync, wrap_errors=False)

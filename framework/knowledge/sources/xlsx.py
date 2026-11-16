@@ -66,6 +66,5 @@ async def read_excel(file_path: str, max_rows: int | None = 1000) -> tuple[str, 
 
     return await run_with_timeout(
         read_sync,
-        timeout_type="general",
         wrap_errors=False,
     )

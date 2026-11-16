@@ -24,13 +24,10 @@ class EncryptionService:
     """
 
     def __init__(self):
-        # Get encryption key from environment (should be 32 bytes hex)
-        # This is the platform's master encryption key, NOT provided by clients
         key_hex = os.getenv("ENCRYPTION_KEY")
         if not key_hex:
             raise ValueError("ENCRYPTION_KEY environment variable not set")
 
-        # Validate hex format before conversion
         try:
             self.key = bytes.fromhex(key_hex)
         except (ValueError, binascii.Error) as e:
@@ -62,19 +59,15 @@ class EncryptionService:
             raise ValueError(f"Plaintext must be a string, got {type(plaintext).__name__}")
 
         if not plaintext:
-            # Return empty string for empty input (consistent behavior)
             return ""
 
-        # Generate random nonce (96 bits for GCM)
-        # Each encryption gets a unique nonce - critical for security
+        # 96-bit GCM nonce; reusing a nonce under the same key breaks GCM, so each encryption draws a fresh one.
         nonce = os.urandom(12)
 
-        # Encrypt using AES-256-GCM
-        # GCM provides authenticated encryption (detects tampering)
+        # GCM is authenticated encryption: the appended tag lets decrypt() detect tampering.
         ciphertext = self.aesgcm.encrypt(nonce, plaintext.encode("utf-8"), None)
 
-        # Return as JSON with base64-encoded values
-        # Base64 encoding allows us to store binary data as text in database
+        # Base64 stores the binary nonce and ciphertext as text in the database.
         encrypted_data = {
             "nonce": b64encode(nonce).decode("utf-8"),
             "ciphertext": b64encode(ciphertext).decode("utf-8"),
@@ -99,19 +92,16 @@ class EncryptionService:
             return ""
 
         try:
-            # Parse JSON
             data = json.loads(encrypted_json)
         except json.JSONDecodeError as e:
             logger.error(f"Invalid JSON format in encrypted data: {e}")
             raise ValueError("Invalid encrypted data format: not valid JSON") from e
 
-        # Validate required fields exist
         if "nonce" not in data or "ciphertext" not in data:
             logger.error("Missing required fields in encrypted data")
             raise ValueError("Invalid encrypted data format: missing nonce or ciphertext")
 
         try:
-            # Decode base64-encoded values
             nonce = b64decode(data["nonce"])
             ciphertext = b64decode(data["ciphertext"])
         except (binascii.Error, ValueError) as e:
@@ -119,12 +109,10 @@ class EncryptionService:
             raise ValueError("Invalid encrypted data format: invalid base64 encoding") from e
 
         try:
-            # Decrypt using AES-256-GCM
-            # GCM will raise InvalidTag if data was tampered with
             plaintext = self.aesgcm.decrypt(nonce, ciphertext, None)
             return plaintext.decode("utf-8")
         except InvalidTag:
-            # This means the data was tampered with or wrong key used
+            # The tag check fails when the data was tampered with or a different key encrypted it.
             logger.error("Decryption failed: authentication tag invalid (data may be tampered)")
             raise ValueError("Decryption failed: invalid or tampered data") from None
 

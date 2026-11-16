@@ -16,7 +16,7 @@ EmailAddress = Annotated[str, Field(pattern=EMAIL_PATTERN)]
 
 
 def require_non_empty_str(value: Any, field_name: str) -> str:
-    """Return a non-empty string without surrounding whitespace or raise ``ValueError``.
+    """Strip surrounding whitespace from a string and return it, or raise ``ValueError`` if nothing remains.
 
     Rejects non-string inputs with a type-focused message and empty/whitespace-only
     strings with a presence-focused message, so callers can surface actionable
@@ -89,17 +89,13 @@ def validate_integer_range(value: Any, *, minimum: int, maximum: int, field_name
         ) from exc
 
 
-def validate_non_empty_string(value: Any, *, field_name: str, tool_name: str) -> str:
-    """Validate a stripped non-empty string or raise a non-retryable ``ToolError``."""
-    try:
-        return require_non_empty_str(value, field_name)
-    except ValueError as exc:
-        raise ToolError(
-            str(exc),
-            tool_name=tool_name,
-            is_retryable=False,
-            error_type="VALIDATION_ERROR",
-        ) from exc
+def _validation_error(message: str, *, tool_name: str, error_type: str = "VALIDATION_ERROR") -> ToolError:
+    return ToolError(
+        message,
+        tool_name=tool_name,
+        is_retryable=False,
+        error_type=error_type,
+    )
 
 
 def validate_exact_string(
@@ -112,66 +108,30 @@ def validate_exact_string(
 ) -> str:
     """Validate a non-empty string with no surrounding whitespace."""
     if not isinstance(value, str):
-        raise ToolError(
-            f"{field_name} must be a string",
-            tool_name=tool_name,
-            is_retryable=False,
-            error_type=error_type,
-        )
+        raise _validation_error(f"{field_name} must be a string", tool_name=tool_name, error_type=error_type)
     if not value.strip():
-        raise ToolError(
-            f"{field_name} is required",
-            tool_name=tool_name,
-            is_retryable=False,
-            error_type=error_type,
-        )
+        raise _validation_error(f"{field_name} is required", tool_name=tool_name, error_type=error_type)
     if value != value.strip():
-        raise ToolError(
-            f"{field_name} cannot contain surrounding whitespace",
-            tool_name=tool_name,
-            is_retryable=False,
-            error_type=error_type,
+        raise _validation_error(
+            f"{field_name} cannot contain surrounding whitespace", tool_name=tool_name, error_type=error_type
         )
     if max_length is not None and len(value) > max_length:
-        raise ToolError(
-            f"{field_name} cannot exceed {max_length} characters",
-            tool_name=tool_name,
-            is_retryable=False,
-            error_type=error_type,
+        raise _validation_error(
+            f"{field_name} cannot exceed {max_length} characters", tool_name=tool_name, error_type=error_type
         )
     return value
 
 
-def require_iso_datetime_tz(value: Any, *, field_name: str, tool_name: str) -> datetime:
+def validate_iso_datetime_tz(value: Any, *, field_name: str, tool_name: str) -> datetime:
     """Parse a timezone-aware ISO 8601 datetime."""
     if not isinstance(value, str) or not value:
-        raise ToolError(
-            f"{field_name} is required",
-            tool_name=tool_name,
-            is_retryable=False,
-            error_type="VALIDATION_ERROR",
-        )
+        raise _validation_error(f"{field_name} is required", tool_name=tool_name)
     if value != value.strip():
-        raise ToolError(
-            f"{field_name} cannot contain surrounding whitespace",
-            tool_name=tool_name,
-            is_retryable=False,
-            error_type="VALIDATION_ERROR",
-        )
+        raise _validation_error(f"{field_name} cannot contain surrounding whitespace", tool_name=tool_name)
     try:
         parsed = datetime.fromisoformat(value)
     except ValueError as exc:
-        raise ToolError(
-            f"{field_name} must be a valid ISO 8601 datetime",
-            tool_name=tool_name,
-            is_retryable=False,
-            error_type="VALIDATION_ERROR",
-        ) from exc
+        raise _validation_error(f"{field_name} must be a valid ISO 8601 datetime", tool_name=tool_name) from exc
     if parsed.tzinfo is None or parsed.utcoffset() is None:
-        raise ToolError(
-            f"{field_name} must include a timezone offset or Z",
-            tool_name=tool_name,
-            is_retryable=False,
-            error_type="VALIDATION_ERROR",
-        )
+        raise _validation_error(f"{field_name} must include a timezone offset or Z", tool_name=tool_name)
     return parsed

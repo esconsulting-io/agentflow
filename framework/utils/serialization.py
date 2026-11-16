@@ -1,51 +1,34 @@
 """Serialization utilities for tool results and JSON handling."""
 
 import json
-import logging
 import re
 from typing import Any
 
-logger = logging.getLogger(__name__)
+from framework.logging.enhanced_logger import get_logger
+
+logger = get_logger()
 
 
-def safe_json_loads(json_str: str | Any, fallback: Any = None, context: str | None = None) -> Any:
+def safe_json_loads(json_str: str | Any, context: str | None = None) -> Any:
     """
-    Safely parse JSON string with automatic cleanup and error handling.
+    Parse a JSON string after stripping surrounding whitespace and a whole-payload code fence.
 
     Args:
         json_str: The JSON string to parse (or any other type)
-        fallback: Value to return if parsing fails (defaults to the original value)
         context: Optional context string for logging (e.g., "planning_result", "tool_response")
 
     Returns:
-        Parsed JSON object, or fallback value if parsing fails
+        The parsed JSON value. A non-string input, or a string that is not valid JSON, is returned unchanged.
     """
-    # If it's not a string, return as-is
     if not isinstance(json_str, str):
         return json_str
 
-    # Set fallback to original value if not provided
-    if fallback is None:
-        fallback = json_str
-
     try:
-        # Clean up the JSON string first
-        cleaned_json = cleanup_json_response(json_str)
-
-        # Try to parse the cleaned JSON
-        return json.loads(cleaned_json)
-
+        return json.loads(cleanup_json_response(json_str))
     except json.JSONDecodeError as e:
-        # Log the parsing error with context
         context_msg = f" (context: {context})" if context else ""
-        logger.debug(f"JSON parsing failed{context_msg}: {e}. Returning fallback value.")
-        return fallback
-
-    except (KeyError, TypeError) as e:
-        # Handle any other unexpected errors
-        context_msg = f" (context: {context})" if context else ""
-        logger.warning(f"Unexpected error during JSON parsing{context_msg}: {e}. Returning fallback value.")
-        return fallback
+        logger.debug(f"JSON parsing failed{context_msg}: {e}. Returning the input unchanged.")
+        return json_str
 
 
 def cleanup_json_response(json_str: str) -> str:

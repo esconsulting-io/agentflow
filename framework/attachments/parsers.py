@@ -259,7 +259,6 @@ class PDFParser:
 
             text, page_count, page_truncated = await run_with_timeout(
                 read_sync,
-                timeout_type="general",
                 wrap_errors=False,
             )
 
@@ -369,7 +368,6 @@ class CSVParser:
 
             return await run_with_timeout(
                 read_sync,
-                timeout_type="general",
                 wrap_errors=False,
             )
         except (OSError, ValueError) as e:
@@ -525,7 +523,6 @@ class ExcelParser:
 
             return await run_with_timeout(
                 read_sync,
-                timeout_type="general",
                 wrap_errors=False,
             )
         except (OSError, ValueError) as e:

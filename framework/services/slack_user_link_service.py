@@ -439,7 +439,6 @@ class SlackUserLinkService:
             signing_key = await run_with_timeout(
                 lambda: _slack_jwks_client.get_signing_key_from_jwt(id_token),
                 timeout=15,
-                timeout_type="general",
                 wrap_errors=False,
             )
             claims = jwt.decode(

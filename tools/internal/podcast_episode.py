@@ -430,7 +430,7 @@ async def _generate_script(
         raise ToolError(str(exc), tool_name=_TOOL_NAME) from exc
 
     content = completion.choices[0].message.content if completion and completion.choices else ""
-    parsed = safe_json_loads(content, fallback=None, context="podcast_episode_generation")
+    parsed = safe_json_loads(content, context="podcast_episode_generation")
     if not isinstance(parsed, dict):
         raise ToolError("Podcast script generation did not return a JSON object.", tool_name=_TOOL_NAME)
     return _script_response_payload(

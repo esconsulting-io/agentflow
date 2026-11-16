@@ -118,7 +118,6 @@ async def read_pdf(
     with tempfile.TemporaryFile(prefix="kb_pdf_images_") as image_buffer:
         page_texts, image_pages, image_regions, metadata = await run_with_timeout(
             read_sync,
-            timeout_type="general",
             wrap_errors=False,
         )
         if image_text is not None and image_pages:
@@ -127,9 +126,7 @@ async def read_pdf(
             receipts = []
             page_images = []
             for page_number in image_pages:
-                image = await run_with_timeout(
-                    _render_pdf_page, file_path, page_number, timeout_type="general", wrap_errors=False
-                )
+                image = await run_with_timeout(_render_pdf_page, file_path, page_number, wrap_errors=False)
                 digest = hashlib.sha256(image).hexdigest()
                 page_images.append((page_number, digest, image_buffer.tell(), len(image)))
                 image_buffer.write(image)
@@ -166,7 +163,6 @@ async def read_pdf(
                     image = await run_with_timeout(
                         read_captured_image,
                         region,
-                        timeout_type="general",
                         wrap_errors=False,
                     )
                     if hashlib.sha256(image).hexdigest() != region.image_sha256:

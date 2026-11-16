@@ -251,7 +251,7 @@ async def transcribe_document_image(image: bytes, *, config: ImageTextConfig, te
     if isinstance(config, PdfDetailRegionImageTextConfig):
         from framework.utils.timeout_utils import run_with_timeout
 
-        images = await run_with_timeout(_detail_image_views, image, timeout_type="general", wrap_errors=False)
+        images = await run_with_timeout(_detail_image_views, image, wrap_errors=False)
     image_parts = []
     for pixels in images:
         image_part = create_image_content(

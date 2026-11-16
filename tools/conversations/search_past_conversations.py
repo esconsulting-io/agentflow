@@ -16,7 +16,7 @@ from framework.models.enums import NON_INTERACTIVE_ORIGIN_TYPE_FILTER
 from framework.services.conversation_service import ConversationService
 from framework.services.settings_service import SettingsService
 from framework.utils.datetime_utils import as_utc_naive
-from framework.utils.validation import require_iso_datetime_tz
+from framework.utils.validation import validate_iso_datetime_tz
 from tools.conversations._render import (
     MAX_CONTEXT_CHARS,
     log_recall_failure,
@@ -112,7 +112,7 @@ async def search_past_conversations(
 
     started_after = (
         as_utc_naive(
-            require_iso_datetime_tz(
+            validate_iso_datetime_tz(
                 start_datetime,
                 field_name="start_datetime",
                 tool_name="search_past_conversations",
@@ -123,7 +123,7 @@ async def search_past_conversations(
     )
     started_before = (
         as_utc_naive(
-            require_iso_datetime_tz(
+            validate_iso_datetime_tz(
                 end_datetime,
                 field_name="end_datetime",
                 tool_name="search_past_conversations",

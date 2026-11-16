@@ -353,7 +353,7 @@ class SubAgent(Agent):
         if not isinstance(input_value, str):
             return input_value
 
-        args = safe_json_loads(input_value, fallback=None, context="sub_agent_input")
+        args = safe_json_loads(input_value, context="sub_agent_input")
         if not isinstance(args, dict):
             return input_value
 

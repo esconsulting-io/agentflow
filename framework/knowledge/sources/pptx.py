@@ -97,4 +97,4 @@ async def read_powerpoint(file_path: str) -> tuple[str, dict]:
         # capacity ownership until parsing exits, as the render stages do.
         return await await_cancellation_safe(asyncio.to_thread(read_sync))
 
-    return await await_cancellation_safe(run_with_timeout(read_owned, timeout_type="general", wrap_errors=False))
+    return await await_cancellation_safe(run_with_timeout(read_owned, wrap_errors=False))

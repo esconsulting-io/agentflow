@@ -53,18 +53,9 @@ class TestSafeJsonLoads:
         for raw, expected in cases:
             assert safe_json_loads(raw) == expected, f"JSON parsing failed for {raw!r}"
 
-    def test_invalid_json_uses_original_or_explicit_fallback(self):
-        cases = [
-            ("not json at all", None, "not json at all"),
-            ('{"a": 1', None, '{"a": 1'),
-            ("bad", {"default": True}, {"default": True}),
-            ("", "fb", "fb"),
-            ("", None, ""),
-        ]
-
-        for raw, fallback, expected in cases:
-            result = safe_json_loads(raw) if fallback is None else safe_json_loads(raw, fallback=fallback)
-            assert result == expected, f"fallback handling failed for {raw!r}"
+    def test_invalid_json_returns_input_unchanged(self):
+        for raw in ("not json at all", '{"a": 1', ""):
+            assert safe_json_loads(raw) == raw, f"unparseable input changed: {raw!r}"
 
     def test_non_string_inputs_are_returned_unchanged(self):
         values = [42, None, [1, 2], {"k": "v"}]

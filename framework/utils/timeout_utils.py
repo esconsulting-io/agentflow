@@ -9,6 +9,7 @@ import asyncio
 from collections.abc import Callable
 from concurrent.futures import Executor
 import functools
+import inspect
 from typing import TypeVar
 
 from framework.exceptions import ToolError
@@ -17,9 +18,7 @@ T = TypeVar("T")
 
 # Default timeouts (in seconds)
 DEFAULT_TIMEOUTS = {
-    "salesforce_api": 30,
     "file_operations": 30,
-    "model_inference": 300,
     "general": 60,
 }
 
@@ -41,8 +40,7 @@ async def run_with_timeout(
         timeout: Custom timeout in seconds (overrides timeout_type)
         timeout_type: Type of operation for default timeout
         _executor: Executor for the sync branch. ``None`` uses the asyncio
-            default executor (the historical behavior for I/O callers). The
-            secure-tool path passes its own dedicated, bounded executor so a
+            default executor. The secure-tool path passes its own dedicated, bounded executor so a
             sandbox storm can't starve the shared default pool — and the
             default pool can't starve sandboxed tools.
         *args, **kwargs: Arguments for func
@@ -57,9 +55,6 @@ async def run_with_timeout(
         timeout = DEFAULT_TIMEOUTS.get(timeout_type, DEFAULT_TIMEOUTS["general"])
 
     try:
-        # Check if func is async (coroutine function) or sync
-        import inspect
-
         if inspect.iscoroutinefunction(func):
             # Async function - call directly with wait_for
             result = await asyncio.wait_for(func(*args, **kwargs), timeout=timeout)
