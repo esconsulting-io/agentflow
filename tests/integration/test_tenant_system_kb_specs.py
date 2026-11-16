@@ -61,7 +61,7 @@ async def test_concurrent_tenant_kb_specs_stay_with_their_tenant(owned_tenant, m
     _write_template(
         root, key="other_docs", kb_id="d1c2b3a4-0000-4000-8000-000000000002", name="Other Docs", tenant=OTHER_TENANT
     )
-    monkeypatch.setattr(kb_templates, "extension_knowledge_base_roots", lambda: [root])
+    monkeypatch.setattr(kb_templates, "extension_content_roots", lambda _kind: [root])
     framework_specs = dict(SYSTEM_KB_SPECS)
 
     owned_specs, other_specs = await asyncio.gather(

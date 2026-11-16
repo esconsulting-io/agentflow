@@ -7,7 +7,7 @@ from pathlib import Path
 import sys
 from typing import Any
 
-from framework.content_paths import base_mention_roots, bundled_content_pack_mention_roots, extension_mention_roots
+from framework.content_paths import base_content_roots, bundled_pack_content_roots, extension_content_roots
 from framework.logging.enhanced_logger import get_logger
 from framework.mentions.models import MentionDefinition, MentionTrigger
 
@@ -173,12 +173,12 @@ def load_mention_definitions() -> MentionDiscoveryResult:
         return _LAST_DISCOVERY_RESULT
 
     result = MentionDiscoveryResult()
-    for root in base_mention_roots():
+    for root in base_content_roots("mentions"):
         _scan_mention_root(root, result)
     register_mention_definitions(CORE_MENTION_DEFINITIONS, layer="framework", source="framework.mentions.defaults")
-    for root in bundled_content_pack_mention_roots():
+    for root in bundled_pack_content_roots("mentions"):
         _scan_mention_root(root, result)
-    for root in extension_mention_roots():
+    for root in extension_content_roots("mentions"):
         _scan_mention_root(root, result)
     _validate_registered_provider_references()
     _DISCOVERED = True

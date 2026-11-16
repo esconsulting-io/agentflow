@@ -462,12 +462,12 @@ def test_extension_descriptor_owns_every_supported_content_root(tmp_path: Path):
         registry_snapshot = extension_registry.snapshot()
         extension_registry.restore(registry.snapshot())
         try:
-            assert content_paths.extension_prompt_roots() == [content_root / "prompts"]
-            assert content_paths.extension_artifact_roots() == [content_root / "artifacts"]
-            assert content_paths.extension_skill_roots() == [content_root / "skills"]
-            assert content_paths.extension_knowledge_base_roots() == [content_root / "knowledge_bases"]
-            assert content_paths.extension_mention_roots() == [content_root / "mentions"]
-            assert content_paths.extension_entity_resolver_roots() == [content_root / "entity_resolvers"]
+            assert content_paths.extension_content_roots("prompts") == (content_root / "prompts",)
+            assert content_paths.extension_content_roots("artifacts") == (content_root / "artifacts",)
+            assert content_paths.extension_content_roots("skills") == (content_root / "skills",)
+            assert content_paths.extension_content_roots("knowledge_bases") == (content_root / "knowledge_bases",)
+            assert content_paths.extension_content_roots("mentions") == (content_root / "mentions",)
+            assert content_paths.extension_content_roots("entity_resolvers") == (content_root / "entity_resolvers",)
         finally:
             extension_registry.restore(registry_snapshot)
     finally:

@@ -1170,8 +1170,9 @@ can replace prompts, artifacts, skills, and KB templates by using the same folde
 name. Descriptor-owned extension content loads after the effective base and can
 add content; duplicate extension names produce a WARN log and the later entry is
 skipped. Entity resolver modules are imported for `@entity_resolver(...)` side
-effects from either `entity_resolvers/` or `context/resolvers/`; duplicate
-resolver systems remain invalid.
+effects from `entity_resolvers/`; duplicate resolver systems remain invalid. A
+content root that contains `context/resolvers/` fails at startup; rename the
+folder to `entity_resolvers/`.
 
 ---
 

@@ -13,7 +13,7 @@ package so their registration side-effects run before any prompt renders.
 
 from pathlib import Path
 
-from framework.content_paths import base_prompt_roots, bundled_content_pack_prompt_roots, extension_prompt_roots
+from framework.content_paths import base_content_roots, bundled_pack_content_roots, extension_content_roots
 from framework.prompts.discovery import default_prompt_root, discover_prompts
 
 
@@ -31,16 +31,16 @@ def discover_extension_prompts() -> None:
     Startup paths call this both when this package is first imported and again
     once extension registration completes; each root is scanned only once.
     """
-    new_roots = [root for root in extension_prompt_roots() if root not in _discovered_extension_prompt_roots]
+    new_roots = [root for root in extension_content_roots("prompts") if root not in _discovered_extension_prompt_roots]
     _discover_prompt_roots(new_roots)
     _discovered_extension_prompt_roots.update(new_roots)
 
 
 _discover_prompt_roots(
     [
-        *base_prompt_roots(),
+        *base_content_roots("prompts"),
         default_prompt_root(),
-        *bundled_content_pack_prompt_roots(),
+        *bundled_pack_content_roots("prompts"),
     ]
 )
 discover_extension_prompts()

@@ -84,7 +84,7 @@ def discover_prompts(
             if not folder.is_dir() or folder.name.startswith("_") or folder.name.startswith("."):
                 continue
             try:
-                _name, prefix_order = split_order_prefix(folder.name)
+                folder_name, prefix_order = split_order_prefix(folder.name)
                 if prefix_order is not None:
                     existing_folder = seen_prefix_orders.get(prefix_order)
                     if existing_folder is not None:
@@ -92,7 +92,13 @@ def discover_prompts(
                             f"Duplicate prompt folder order prefix {prefix_order}: {existing_folder} and {folder}"
                         )
                     seen_prefix_orders[prefix_order] = folder
-                kind, name = _register_folder(folder, expected_file=expected_file, existing_names=existing_names)
+                kind = _register_folder(
+                    folder,
+                    name=folder_name,
+                    order=prefix_order,
+                    expected_file=expected_file,
+                    existing_names=existing_names,
+                )
             except Exception as exc:  # noqa: BLE001 — want every folder's failure captured
                 result.errors[str(folder)] = str(exc)
                 logger.warning(f"Failed to load prompt at {folder}: {exc}")
@@ -102,24 +108,25 @@ def discover_prompts(
             if kind == "skipped":
                 continue
             if kind == "static":
-                result.static.append(name)
+                result.static.append(folder_name)
             else:
-                result.dynamic.append(name)
+                result.dynamic.append(folder_name)
     return result
 
 
 def _register_folder(
     folder: Path,
     *,
+    name: str,
+    order: int | None,
     expected_file: str,
     existing_names: frozenset[str],
-) -> tuple[str, str]:
+) -> str:
     md = folder / _PROMPT_MD
     py = folder / _PROMPT_PY
-    name, order = split_order_prefix(folder.name)
     if name in existing_names:
         logger.warning(f"Skipping prompt block {name!r} from {folder}; first registration wins")
-        return "skipped", name
+        return "skipped"
 
     if expected_file == _PROMPT_MD:
         if py.exists():
@@ -133,7 +140,7 @@ def _register_folder(
                 f"Static content uses .md; dynamic content goes under prompts/{_DYNAMIC_SUBDIR}/."
             )
         _register_static_from_md(md, name=name, order=order)
-        return "static", name
+        return "static"
 
     if md.exists():
         raise ValueError(
@@ -146,7 +153,7 @@ def _register_folder(
             f"Dynamic content uses .py; static content goes under prompts/{_STATIC_SUBDIR}/."
         )
     _import_prompt_module(py, name=name)
-    return "dynamic", name
+    return "dynamic"
 
 
 def _register_static_from_md(path: Path, *, name: str, order: int | None) -> None:

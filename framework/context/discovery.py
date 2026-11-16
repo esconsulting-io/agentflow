@@ -14,11 +14,7 @@ from pathlib import Path
 import pkgutil
 import sys
 
-from framework.content_paths import (
-    base_entity_resolver_roots,
-    bundled_content_pack_entity_resolver_roots,
-    extension_entity_resolver_roots,
-)
+from framework.content_paths import base_content_roots, bundled_pack_content_roots, extension_content_roots
 
 
 @dataclass(slots=True)
@@ -99,9 +95,9 @@ def import_context_modules() -> ContextDiscoveryResult:
     result = ContextDiscoveryResult()
     _scan_package("framework.context.resolvers", result)
     for root in [
-        *base_entity_resolver_roots(),
-        *bundled_content_pack_entity_resolver_roots(),
-        *extension_entity_resolver_roots(),
+        *base_content_roots("entity_resolvers"),
+        *bundled_pack_content_roots("entity_resolvers"),
+        *extension_content_roots("entity_resolvers"),
     ]:
         _scan_path(root, result)
     return result

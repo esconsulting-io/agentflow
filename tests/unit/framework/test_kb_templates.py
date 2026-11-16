@@ -346,7 +346,7 @@ source:
     )
 
     monkeypatch.setattr(kb_templates, "default_kb_template_root", lambda: default_root)
-    monkeypatch.setattr(kb_templates, "extension_knowledge_base_roots", lambda: [customer_root])
+    monkeypatch.setattr(kb_templates, "extension_content_roots", lambda _kind: [customer_root])
 
     with pytest.raises(ValueError, match="schema_version must be 1"):
         kb_templates.load_kb_templates()

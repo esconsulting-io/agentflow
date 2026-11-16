@@ -39,7 +39,6 @@ from framework.prompts.agent_targets import (
     validate_prompt_block_agents,
     validate_prompt_block_roles,
 )
-from framework.prompts.configuration import validate_unique_string_list
 from framework.prompts.errors import PromptBlockContractError
 from framework.prompts.metadata_overrides import (
     prompt_block_available,
@@ -48,6 +47,7 @@ from framework.prompts.metadata_overrides import (
     prompt_block_ttl,
 )
 from framework.utils.prompt_read_budget import prompt_database_reads
+from framework.utils.validation import validate_unique_string_list
 
 if TYPE_CHECKING:
     from framework.database.base import PromptBlockDefinition
@@ -238,7 +238,9 @@ def validate_prompt_tags(tags: Any) -> list[str]:
     """Validate exact public prompt block tag lists."""
     if tags is None:
         return []
-    return validate_unique_string_list(tags, list_label="prompt block tags", item_label="prompt block tag")
+    return validate_unique_string_list(
+        tags, list_label="prompt block tags", item_label="prompt block tag", error=PromptBlockContractError
+    )
 
 
 def prompt_block_is_wrapped(name: str, body: str) -> bool:

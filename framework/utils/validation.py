@@ -40,6 +40,33 @@ def require_non_empty_str(value: Any, field_name: str) -> str:
     return stripped
 
 
+def validate_unique_string_list(
+    value: Any,
+    *,
+    list_label: str,
+    item_label: str,
+    error: type[ValueError],
+) -> list[str]:
+    """Return ``value`` when it is a list of unique, non-blank strings without surrounding whitespace.
+
+    Every violation raises ``error``; ``list_label`` names the list and ``item_label`` names one entry.
+    """
+    if not isinstance(value, list):
+        raise error(f"{list_label} must be a list")
+    seen: set[str] = set()
+    for index, item in enumerate(value):
+        if not isinstance(item, str):
+            raise error(f"{item_label} at index {index} must be a string; got {type(item).__name__}")
+        if not item:
+            raise error(f"{item_label} at index {index} cannot be blank")
+        if item != item.strip():
+            raise error(f"{item_label} at index {index} cannot contain leading or trailing whitespace")
+        if item in seen:
+            raise error(f"duplicate {item_label} {item!r}")
+        seen.add(item)
+    return list(value)
+
+
 def require_int_range(value: Any, *, minimum: int, maximum: int, field_name: str) -> int:
     """Return ``value`` when it is an integer inside the inclusive range."""
     if isinstance(value, bool) or not isinstance(value, int):

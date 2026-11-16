@@ -45,27 +45,27 @@ class TestValidateAgentNames:
         assert validate_agent_names(["MainAgent", "RecordsAgent"]) == ["MainAgent", "RecordsAgent"]
 
     def test_duplicates_are_rejected(self):
-        with pytest.raises(ValueError, match="duplicate agent name 'MainAgent'"):
+        with pytest.raises(ValueError, match="duplicate agents entry 'MainAgent'"):
             validate_agent_names(["MainAgent", "MainAgent", "RecordsAgent"])
 
     def test_whitespace_list_elements_rejected(self):
-        with pytest.raises(ValueError, match="agents\\[0\\] cannot contain leading or trailing whitespace"):
+        with pytest.raises(ValueError, match="agents entry at index 0 cannot contain leading or trailing whitespace"):
             validate_agent_names([" MainAgent ", "RecordsAgent"])
 
     def test_empty_strings_rejected(self):
-        with pytest.raises(ValueError, match="agents\\[1\\] cannot be blank"):
+        with pytest.raises(ValueError, match="agents entry at index 1 cannot be blank"):
             validate_agent_names(["MainAgent", "", "RecordsAgent"])
 
     def test_non_string_list_elements_raise(self):
-        with pytest.raises(ValueError, match="agents list entries must be strings; item 1 has type int"):
+        with pytest.raises(ValueError, match="agents entry at index 1 must be a string; got int"):
             validate_agent_names(["MainAgent", 42, None, "RecordsAgent"])
 
     def test_invalid_type_raises(self):
-        with pytest.raises(ValueError, match="agents must be str | list"):
+        with pytest.raises(ValueError, match=r"agents must be list\[str\] \| None; got int"):
             validate_agent_names(42)
 
     def test_dict_raises(self):
         # YAML like ``agents: {key: value}`` decodes to a dict — reject it
         # instead of silently treating the keys as agent names.
-        with pytest.raises(ValueError, match="agents must be str | list"):
+        with pytest.raises(ValueError, match=r"agents must be list\[str\] \| None; got dict"):
             validate_agent_names({"MainAgent": True})

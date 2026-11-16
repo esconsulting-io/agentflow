@@ -21,9 +21,9 @@ def _isolate_prompt_block_registry():
 def test_bundled_content_pack_roots_empty_when_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(content_paths, "AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED", False)
 
-    assert content_paths.bundled_content_pack_prompt_roots() == []
-    assert content_paths.bundled_content_pack_mention_roots() == []
-    assert content_paths.bundled_content_pack_entity_resolver_roots() == []
+    assert content_paths.bundled_pack_content_roots("prompts") == ()
+    assert content_paths.bundled_pack_content_roots("mentions") == ()
+    assert content_paths.bundled_pack_content_roots("entity_resolvers") == ()
 
 
 def test_bundled_content_pack_discovers_arbitrary_pack(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -39,11 +39,11 @@ def test_bundled_content_pack_discovers_arbitrary_pack(monkeypatch: pytest.Monke
         "    return 'example'\n",
         encoding="utf-8",
     )
-    monkeypatch.setattr(content_paths, "_bundled_content_pack_dirs", lambda: [pack])
+    monkeypatch.setattr(content_paths, "_bundled_content_pack_dirs", lambda: (pack,))
 
-    assert content_paths.bundled_content_pack_mention_roots() == [pack / "mentions"]
-    assert content_paths.bundled_content_pack_entity_resolver_roots() == [pack / "entity_resolvers"]
-    assert content_paths.bundled_content_pack_prompt_roots() == [pack / "prompts"]
+    assert content_paths.bundled_pack_content_roots("mentions") == (pack / "mentions",)
+    assert content_paths.bundled_pack_content_roots("entity_resolvers") == (pack / "entity_resolvers",)
+    assert content_paths.bundled_pack_content_roots("prompts") == (pack / "prompts",)
 
     result = discover_prompts(pack / "prompts")
 

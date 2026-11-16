@@ -29,7 +29,7 @@ import sys
 from typing import TYPE_CHECKING, Any, Literal, get_args
 import uuid
 
-from framework.content_paths import base_artifact_roots, extension_artifact_roots
+from framework.content_paths import base_content_roots, extension_content_roots
 from framework.logging.enhanced_logger import get_logger
 
 if TYPE_CHECKING:
@@ -261,9 +261,9 @@ def _import_artifact_module(name: str, path: Path) -> None:
 
 def _artifact_discovery_roots() -> tuple[tuple[Path, str], ...]:
     return (
-        *((root, "base") for root in base_artifact_roots()),
+        *((root, "base") for root in base_content_roots("artifacts")),
         (_default_artifacts_root(), "framework"),
-        *((root, "extension") for root in extension_artifact_roots()),
+        *((root, "extension") for root in extension_content_roots("artifacts")),
     )
 
 

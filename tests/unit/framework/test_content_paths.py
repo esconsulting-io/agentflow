@@ -18,6 +18,13 @@ def restore_extension_registry():
         extension_registry.restore(snapshot)
 
 
+@pytest.fixture(autouse=True)
+def reset_base_content_dirs():
+    content_paths._base_content_dirs.cache_clear()
+    yield
+    content_paths._base_content_dirs.cache_clear()
+
+
 def test_extension_roots_come_from_loaded_descriptor(tmp_path: Path) -> None:
     root = tmp_path / "content"
     prompt_root = root / "prompts" / "static"
@@ -25,15 +32,14 @@ def test_extension_roots_come_from_loaded_descriptor(tmp_path: Path) -> None:
     descriptor = AgentFlowExtension(id="customer", version="1.0.0", content_root=root.resolve())
     extension_registry.register(LoadedExtension(module_name="customer.extension", descriptor=descriptor))
 
-    assert content_paths.resolve_extension_content_roots() == (root.resolve(),)
-    assert content_paths.extension_prompt_roots() == [root.resolve() / "prompts"]
+    assert content_paths.extension_content_roots("prompts") == (root.resolve() / "prompts",)
 
 
 def test_base_content_path_errors_on_missing_root(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(content_paths, "AGENTFLOW_BASE_CONTENT_PATHS", [str(tmp_path / "missing")])
 
     with pytest.raises(ValueError, match="AGENTFLOW_BASE_CONTENT_PATHS entry does not exist"):
-        content_paths.resolve_base_content_roots()
+        content_paths.base_content_roots("prompts")
 
 
 def test_base_roots_keep_supported_content_root(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -42,5 +48,4 @@ def test_base_roots_keep_supported_content_root(monkeypatch: pytest.MonkeyPatch,
     skill_root.mkdir(parents=True)
     monkeypatch.setattr(content_paths, "AGENTFLOW_BASE_CONTENT_PATHS", [str(root)])
 
-    assert content_paths.resolve_base_content_roots() == (root.resolve(),)
-    assert content_paths.base_skill_roots() == [root.resolve() / "skills"]
+    assert content_paths.base_content_roots("skills") == (root.resolve() / "skills",)

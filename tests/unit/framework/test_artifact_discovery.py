@@ -659,7 +659,7 @@ def summarize(content):
         from framework.artifacts import defaults as artifact_defaults_module
         from framework.artifacts.defaults import load_artifact_defaults
 
-        monkeypatch.setattr(artifact_defaults_module, "extension_artifact_roots", lambda: [extension_root])
+        monkeypatch.setattr(artifact_defaults_module, "extension_content_roots", lambda _kind: [extension_root])
 
         names = {d.name for d in load_artifact_defaults()}
         assert "extension_only_type" in names, (
@@ -708,7 +708,7 @@ def summarize(content):
                 None if base == artifact_defaults_module._default_artifacts_root() else _real_scan(base, layer=layer)
             ),
         )
-        monkeypatch.setattr(artifact_defaults_module, "extension_artifact_roots", lambda: [extension_root])
+        monkeypatch.setattr(artifact_defaults_module, "extension_content_roots", lambda _kind: [extension_root])
 
         load_artifact_defaults()
 
@@ -753,7 +753,7 @@ def summarize(content):
                 None if base == artifact_defaults_module._default_artifacts_root() else _real_scan(base, layer=layer)
             ),
         )
-        monkeypatch.setattr(artifact_defaults_module, "extension_artifact_roots", lambda: [extension_root])
+        monkeypatch.setattr(artifact_defaults_module, "extension_content_roots", lambda _kind: [extension_root])
 
         warnings = _spy_on_logger_warnings(monkeypatch, artifact_defaults_module)
         load_artifact_defaults()
@@ -795,9 +795,9 @@ def summarize(content):
         from framework.artifacts import defaults as artifact_defaults_module
         from framework.artifacts.defaults import _DEFAULTS, load_artifact_defaults
 
-        monkeypatch.setattr(artifact_defaults_module, "base_artifact_roots", lambda: [base_root])
+        monkeypatch.setattr(artifact_defaults_module, "base_content_roots", lambda _kind: [base_root])
         monkeypatch.setattr(artifact_defaults_module, "_default_artifacts_root", lambda: framework_root)
-        monkeypatch.setattr(artifact_defaults_module, "extension_artifact_roots", lambda: [extension_root])
+        monkeypatch.setattr(artifact_defaults_module, "extension_content_roots", lambda _kind: [extension_root])
 
         warnings = _spy_on_logger_warnings(monkeypatch, artifact_defaults_module)
         load_artifact_defaults()
@@ -825,7 +825,7 @@ def summarize(content):
         from framework.artifacts import defaults as artifact_defaults_module
         from framework.artifacts.defaults import _DEFAULTS, load_artifact_defaults
 
-        monkeypatch.setattr(artifact_defaults_module, "base_artifact_roots", lambda: [base_root])
+        monkeypatch.setattr(artifact_defaults_module, "base_content_roots", lambda _kind: [base_root])
         monkeypatch.setattr(
             artifact_defaults_module,
             "_scan_artifact_root",
@@ -857,8 +857,8 @@ def summarize(content):
         from framework.artifacts import defaults as artifact_defaults_module
         from framework.artifacts.defaults import load_artifact_defaults
 
-        monkeypatch.setattr(artifact_defaults_module, "base_artifact_roots", list)
-        monkeypatch.setattr(artifact_defaults_module, "extension_artifact_roots", list)
+        monkeypatch.setattr(artifact_defaults_module, "base_content_roots", lambda _kind: ())
+        monkeypatch.setattr(artifact_defaults_module, "extension_content_roots", lambda _kind: ())
 
         framework_only = {
             d.name for d in load_artifact_defaults(root=artifact_defaults_module._default_artifacts_root())
@@ -890,9 +890,9 @@ def test_unknown_artifact_reads_bound_discovery_and_notice_new_roots(isolated_re
     framework_root.mkdir()
     extension_root = tmp_path / "extension"
     monkeypatch.setattr(defaults, "_DISCOVERED_ROOTS", None)
-    monkeypatch.setattr(defaults, "base_artifact_roots", lambda: [])
+    monkeypatch.setattr(defaults, "base_content_roots", lambda _kind: [])
     monkeypatch.setattr(defaults, "_default_artifacts_root", lambda: framework_root)
-    monkeypatch.setattr(defaults, "extension_artifact_roots", lambda: [])
+    monkeypatch.setattr(defaults, "extension_content_roots", lambda _kind: [])
     scanned = []
     original = defaults._scan_artifact_root
 
@@ -924,7 +924,7 @@ def summarize(content, _type):
     return {}
 """,
     )
-    monkeypatch.setattr(defaults, "extension_artifact_roots", lambda: [extension_root])
+    monkeypatch.setattr(defaults, "extension_content_roots", lambda _kind: [extension_root])
     discovered = defaults.get_artifact_default("late_discovery_fixture")
     assert discovered is not None and discovered.stream_result is False
     assert scanned == [framework_root, framework_root, extension_root]

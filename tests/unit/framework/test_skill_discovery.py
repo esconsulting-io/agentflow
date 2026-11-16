@@ -184,7 +184,7 @@ class TestContentRoots:
         from framework.skills import defaults as skill_defaults_module
         from framework.skills.defaults import load_skill_defaults
 
-        monkeypatch.setattr(skill_defaults_module, "extension_skill_roots", lambda: [extension_root])
+        monkeypatch.setattr(skill_defaults_module, "extension_content_roots", lambda _kind: [extension_root])
 
         skills = load_skill_defaults()
         names = {s.name for s in skills}
@@ -222,7 +222,7 @@ class TestContentRoots:
                 else []
             ),
         )
-        monkeypatch.setattr(skill_defaults_module, "extension_skill_roots", lambda: [extension_root])
+        monkeypatch.setattr(skill_defaults_module, "extension_content_roots", lambda _kind: [extension_root])
 
         warnings = _spy_on_warnings(monkeypatch, skill_defaults_module)
         skills = load_skill_defaults()
@@ -266,7 +266,7 @@ class TestContentRoots:
                 else []
             ),
         )
-        monkeypatch.setattr(skill_defaults_module, "base_skill_roots", lambda: [base_root])
+        monkeypatch.setattr(skill_defaults_module, "base_content_roots", lambda _kind: [base_root])
 
         warnings = _spy_on_warnings(monkeypatch, skill_defaults_module)
         skills = load_skill_defaults()
@@ -287,8 +287,8 @@ class TestContentRoots:
 
         monkeypatch.setattr(
             skill_defaults_module,
-            "extension_skill_roots",
-            lambda: [root_a, root_b],
+            "extension_content_roots",
+            lambda _kind: [root_a, root_b],
         )
 
         skills = load_skill_defaults()
@@ -299,8 +299,8 @@ class TestContentRoots:
         from framework.skills import defaults as skill_defaults_module
         from framework.skills.defaults import load_skill_defaults, scan_skill_root
 
-        monkeypatch.setattr(skill_defaults_module, "base_skill_roots", list)
-        monkeypatch.setattr(skill_defaults_module, "extension_skill_roots", list)
+        monkeypatch.setattr(skill_defaults_module, "base_content_roots", lambda _kind: ())
+        monkeypatch.setattr(skill_defaults_module, "extension_content_roots", lambda _kind: ())
 
         framework_only = scan_skill_root(skill_defaults_module._default_skills_root())
         default_call = load_skill_defaults()
@@ -343,7 +343,7 @@ def _write_skill_with_frontmatter(dir_path: Path, folder_name: str, frontmatter_
     [
         ("agents: MainAgent", "agents must be list[str] | None"),
         ("agents: [' MainAgent']", "leading or trailing whitespace"),
-        ("agents: [MainAgent, MainAgent]", "duplicate agent name 'MainAgent'"),
+        ("agents: [MainAgent, MainAgent]", "duplicate agents entry 'MainAgent'"),
     ],
 )
 def test_invalid_skill_agents_are_rejected(tmp_path: Path, frontmatter_agents: str, expected_substring: str):

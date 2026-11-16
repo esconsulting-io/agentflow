@@ -30,7 +30,7 @@ import zlib
 from pydantic import JsonValue
 
 from framework.content_layout import split_order_prefix
-from framework.content_paths import base_skill_roots, extension_skill_roots
+from framework.content_paths import base_content_roots, extension_content_roots
 from framework.extensions.contributions import extension_contribution_registry
 from framework.logging.enhanced_logger import get_logger
 from framework.skills.document import ignored_skill_frontmatter_fields, parse_skill_document
@@ -84,9 +84,9 @@ def load_skill_defaults() -> list[SkillDefault]:
     call.
     """
     layers: tuple[SkillLayer, ...] = (
-        *(("base", base_root) for base_root in base_skill_roots()),
+        *(("base", base_root) for base_root in base_content_roots("skills")),
         ("framework", _default_skills_root()),
-        *(("extension", extension_root) for extension_root in extension_skill_roots()),
+        *(("extension", extension_root) for extension_root in extension_content_roots("skills")),
     )
     return [
         replace(skill, default_agents=tuple(policy.default_agents))

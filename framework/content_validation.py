@@ -14,7 +14,6 @@ implementation, suggesting a close match when one exists.
 from __future__ import annotations
 
 from collections.abc import Collection
-from dataclasses import dataclass
 import difflib
 
 from framework.artifacts.defaults import load_artifact_defaults
@@ -24,30 +23,6 @@ from framework.prompts.block_registry import prompt_block_registry
 from framework.skills.defaults import load_skill_defaults
 
 logger = get_logger()
-
-
-@dataclass(frozen=True, slots=True)
-class ContentCounts:
-    prompt_blocks_static: int
-    prompt_blocks_dynamic: int
-    artifacts: int
-    skills: int
-    knowledge_base_templates: int
-
-    @property
-    def prompt_blocks_total(self) -> int:
-        return self.prompt_blocks_static + self.prompt_blocks_dynamic
-
-
-def _count_prompt_blocks() -> tuple[int, int]:
-    static = 0
-    dynamic = 0
-    for reg in prompt_block_registry.get_all_blocks():
-        if reg.content is not None:
-            static += 1
-        elif reg.builder is not None:
-            dynamic += 1
-    return static, dynamic
 
 
 def _suggest(unknown: str, known: Collection[str]) -> str:
@@ -76,23 +51,17 @@ def validate_content_targeting(registered_agent_names: Collection[str]) -> None:
         raise ValueError("Content validation failed: " + "; ".join(unknown))
 
 
-def log_content_summary() -> ContentCounts:
+def log_content_summary() -> None:
     """Count discovered content and log the startup summary."""
-    prompt_blocks_static, prompt_blocks_dynamic = _count_prompt_blocks()
-    counts = ContentCounts(
-        prompt_blocks_static=prompt_blocks_static,
-        prompt_blocks_dynamic=prompt_blocks_dynamic,
-        artifacts=len(load_artifact_defaults()),
-        skills=len(load_skill_defaults()),
-        knowledge_base_templates=len(load_kb_templates()),
-    )
+    block_types = [reg.block_type for reg in prompt_block_registry.get_all_blocks()]
+    static_blocks = block_types.count("static")
+    dynamic_blocks = block_types.count("dynamic")
     logger.info(
-        f"[startup] Content discovered — prompts: {counts.prompt_blocks_total} "
-        f"({counts.prompt_blocks_static} static, {counts.prompt_blocks_dynamic} dynamic), "
-        f"artifacts: {counts.artifacts}, skills: {counts.skills}, "
-        f"KB templates: {counts.knowledge_base_templates}."
+        f"[startup] Content discovered — prompts: {len(block_types)} "
+        f"({static_blocks} static, {dynamic_blocks} dynamic), "
+        f"artifacts: {len(load_artifact_defaults())}, skills: {len(load_skill_defaults())}, "
+        f"KB templates: {len(load_kb_templates())}."
     )
-    return counts
 
 
-__all__ = ["ContentCounts", "log_content_summary", "validate_content_targeting"]
+__all__ = ["log_content_summary", "validate_content_targeting"]

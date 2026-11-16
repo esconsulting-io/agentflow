@@ -16,7 +16,7 @@ from typing import Any
 import yaml
 
 from framework.content_layout import validate_agent_names
-from framework.content_paths import base_knowledge_base_roots, extension_knowledge_base_roots
+from framework.content_paths import base_content_roots, extension_content_roots
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -133,7 +133,7 @@ def load_kb_templates() -> list[KnowledgeBaseTemplate]:
     base_keys: set[str] = set()
     framework_keys: set[str] = set()
 
-    for root in base_knowledge_base_roots():
+    for root in base_content_roots("knowledge_bases"):
         for template in scan_kb_template_root(root):
             if template.key in by_key:
                 logger.warning(
@@ -155,7 +155,7 @@ def load_kb_templates() -> list[KnowledgeBaseTemplate]:
         by_key[template.key] = template
         framework_keys.add(template.key)
 
-    for root in extension_knowledge_base_roots():
+    for root in extension_content_roots("knowledge_bases"):
         for template in scan_kb_template_root(root):
             if template.key in by_key:
                 if template.key in base_keys:

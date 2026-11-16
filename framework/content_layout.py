@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import re
 
+from framework.utils.validation import validate_unique_string_list
+
 _NUMERIC_PREFIX = re.compile(r"^(\d+)-(.+)$")
 
 
@@ -34,33 +36,14 @@ def validate_agent_names(
     """
     if agents is None:
         return []
-    if isinstance(agents, str):
-        if not allow_single:
-            raise ValueError(f"{field_name} must be list[str] | None; got str")
-        _validate_agent_name(agents, field_name=field_name)
-        return [agents]
-    if isinstance(agents, list):
-        validated: list[str] = []
-        seen: set[str] = set()
-        for index, item in enumerate(agents):
-            if not isinstance(item, str):
-                raise ValueError(
-                    f"{field_name} list entries must be strings; item {index} has type {type(item).__name__}"
-                )
-            _validate_agent_name(item, field_name=f"{field_name}[{index}]")
-            if item in seen:
-                raise ValueError(f"{field_name} contains duplicate agent name {item!r}")
-            seen.add(item)
-            validated.append(item)
-        return validated
-    raise ValueError(f"{field_name} must be str | list[str] | None, got {type(agents).__name__}")
-
-
-def _validate_agent_name(agent_name: str, *, field_name: str) -> None:
-    if not agent_name:
-        raise ValueError(f"{field_name} cannot be blank")
-    if agent_name != agent_name.strip():
-        raise ValueError(f"{field_name} cannot contain leading or trailing whitespace")
+    accepted = "str | list[str] | None" if allow_single else "list[str] | None"
+    if isinstance(agents, str) and allow_single:
+        agents = [agents]
+    if not isinstance(agents, list):
+        raise ValueError(f"{field_name} must be {accepted}; got {type(agents).__name__}")
+    return validate_unique_string_list(
+        agents, list_label=field_name, item_label=f"{field_name} entry", error=ValueError
+    )
 
 
 __all__ = ["split_order_prefix", "validate_agent_names"]

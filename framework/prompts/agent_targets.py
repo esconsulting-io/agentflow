@@ -6,8 +6,8 @@ from collections.abc import Collection
 from typing import Any
 
 from framework.models.enums import ExecutionType
-from framework.prompts.configuration import validate_unique_string_list
 from framework.prompts.errors import PromptBlockContractError
+from framework.utils.validation import validate_unique_string_list
 
 UNSUPPORTED_PROMPT_BLOCK_AGENT_ALIASES = frozenset({"all_agents", "all_sub_agents", "root_agent"})
 PROMPT_BLOCK_ROLE_VALUES = frozenset({ExecutionType.AGENT.value, ExecutionType.SUB_AGENT.value})
@@ -104,7 +104,9 @@ def validate_prompt_block_agents(
     if not isinstance(agents, list):
         raise PromptBlockContractError("prompt block ``agents`` must be list[str] | None")
 
-    validated = validate_unique_string_list(agents, list_label="prompt block agents", item_label="agent name")
+    validated = validate_unique_string_list(
+        agents, list_label="prompt block agents", item_label="agent name", error=PromptBlockContractError
+    )
     aliases = [agent_name for agent_name in validated if agent_name in UNSUPPORTED_PROMPT_BLOCK_AGENT_ALIASES]
     if aliases:
         raise PromptBlockContractError(
@@ -138,7 +140,9 @@ def validate_prompt_block_roles(
     if not isinstance(roles, list):
         raise PromptBlockContractError("prompt block ``roles`` must be list[str] | None")
 
-    validated = validate_unique_string_list(roles, list_label="prompt block roles", item_label="role")
+    validated = validate_unique_string_list(
+        roles, list_label="prompt block roles", item_label="role", error=PromptBlockContractError
+    )
     unknown = [role for role in validated if role not in PROMPT_BLOCK_ROLE_VALUES]
     if unknown:
         raise PromptBlockContractError(

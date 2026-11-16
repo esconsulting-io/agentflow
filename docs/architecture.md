@@ -341,16 +341,17 @@ lineages and catalog bootstrap.
 
 - **Content primitives.** `prompts/`, `artifacts/`, `skills/`, and
   `knowledge_bases/` are folder-per-item; external entity resolvers are
-  Python modules under `entity_resolvers/` or `context/resolvers/`. New
+  Python modules under `entity_resolvers/`. New
   entries are discovered automatically. Base content roots live under
   `AGENTFLOW_BASE_CONTENT_PATHS` and load before framework built-ins for named
   content, so they can replace generic prompt, artifact, skill, and KB-template
   defaults by name. Loaded `AgentFlowExtension` descriptors own extension roots,
   which load after the effective base; name collisions are skipped with a WARN log.
   Each content root may contain `prompts/`, `artifacts/`, `skills/`, and
-  `knowledge_bases/` plus either `entity_resolvers/` or `context/resolvers/`
-  subdirectories. Entity resolvers are imported for decorator side effects and
-  duplicate resolver systems remain invalid. Resolution helpers are in
+  `knowledge_bases/`, `mentions/`, and `entity_resolvers/` subdirectories; a
+  content root that contains `context/resolvers/` fails at startup. Entity
+  resolvers are imported for decorator side effects and duplicate resolver
+  systems remain invalid. Resolution helpers are in
   `framework/content_paths.py`.
 - **Agents.** Classes decorated with `@agent(...)` or
   `@sub_agent(..., parents=[MAIN_AGENT_NAME])`, registered by the descriptor
