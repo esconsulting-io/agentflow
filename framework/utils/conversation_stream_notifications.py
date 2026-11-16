@@ -48,14 +48,17 @@ _local_wakes: OrderedDict[str, _LocalWakeState] = OrderedDict()
 
 
 def _tenant_segment(tenant_id: str | None = None) -> str:
-    if tenant_id is not None:
-        return redis_key_segment(tenant_id)
-    try:
-        from framework.database.connection import get_current_tenant
+    """Return the wake namespace for ``tenant_id``, else the tenant ``get_database`` would write to."""
+    # connection imports postgresql, whose conversation-parts mixin imports this module.
+    from framework.database.connection import resolved_tenant_name
 
-        return redis_key_segment(get_current_tenant())
-    except Exception:  # noqa: BLE001 - notifications are an optimization.
-        return redis_key_segment(None)
+    tenant_name = tenant_id if tenant_id is not None else resolved_tenant_name()
+    if not tenant_name:
+        raise RuntimeError(
+            "Tenant is required for a conversation stream wake. "
+            "Set tenant via Auth0 request context or set TENANT env var."
+        )
+    return redis_key_segment(tenant_name)
 
 
 def _wake_key(conversation_id: str, *, tenant_id: str | None = None) -> str:

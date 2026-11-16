@@ -48,7 +48,7 @@ async def poll_tenant(tenant: str, *, limit: int = ORPHANED_RUN_SWEEP_LIMIT) -> 
         )
         for conversation_id in conversation_ids:
             try:
-                await notify_conversation_stream_changed(conversation_id)
+                await notify_conversation_stream_changed(conversation_id, tenant_id=tenant)
             except Exception:  # noqa: BLE001 — a missed stream wake must not stop the sweep
                 logger.warning(
                     f"Failed to notify conversation stream {conversation_id} after stale-run recovery",

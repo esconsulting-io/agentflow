@@ -588,6 +588,7 @@ async def test_get_cached_result_raises_retryable_error_when_live_hint_races_res
     expected_source,
 ):
     """A live retrieval hint can arrive before the async response outbox applies."""
+    monkeypatch.setenv("TENANT", "tenant_a")
 
     async def _missing_response(conversation_id: str, call_id: str):
         assert conversation_id == "conv_current"

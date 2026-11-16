@@ -30,6 +30,12 @@ from tests.utils.postgresql_helpers import make_postgresql_db
 
 
 @pytest.fixture(autouse=True)
+def _single_tenant(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Stream wakes after these writes resolve the tenant the way ``get_database`` does.
+    monkeypatch.setenv("TENANT", "tenant_a")
+
+
+@pytest.fixture(autouse=True)
 def _mock_owned_writer_boundary(monkeypatch: pytest.MonkeyPatch) -> None:
     # These sessions record SQL shape, not writer admission. Actual PG ownership
     # and parent timestamp behavior have their own integration flows.

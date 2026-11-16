@@ -107,20 +107,20 @@ class _FakeRedis:
 
 @pytest.mark.asyncio
 async def test_conversation_stream_notification_wakes_local_waiter() -> None:
-    cursor = await notifications.capture_conversation_stream_wake_cursor("conv_notify")
+    cursor = await notifications.capture_conversation_stream_wake_cursor("conv_notify", tenant_id="tenant_a")
     wait_task = asyncio.create_task(
         notifications.wait_for_conversation_stream_change(cursor, timeout_seconds=1),
     )
 
     await asyncio.sleep(0)
-    await notifications.notify_conversation_stream_changed("conv_notify")
+    await notifications.notify_conversation_stream_changed("conv_notify", tenant_id="tenant_a")
 
     assert await asyncio.wait_for(wait_task, timeout=0.5) is True
 
 
 @pytest.mark.asyncio
 async def test_conversation_stream_notification_wait_times_out_without_change() -> None:
-    cursor = await notifications.capture_conversation_stream_wake_cursor("conv_idle")
+    cursor = await notifications.capture_conversation_stream_wake_cursor("conv_idle", tenant_id="tenant_a")
 
     with pytest.raises(asyncio.TimeoutError):
         await notifications.wait_for_conversation_stream_change(cursor, timeout_seconds=0.01)
@@ -128,9 +128,9 @@ async def test_conversation_stream_notification_wait_times_out_without_change() 
 
 @pytest.mark.asyncio
 async def test_conversation_stream_notification_cursor_prevents_local_race() -> None:
-    cursor = await notifications.capture_conversation_stream_wake_cursor("conv_race")
+    cursor = await notifications.capture_conversation_stream_wake_cursor("conv_race", tenant_id="tenant_a")
 
-    await notifications.notify_conversation_stream_changed("conv_race")
+    await notifications.notify_conversation_stream_changed("conv_race", tenant_id="tenant_a")
 
     assert await notifications.wait_for_conversation_stream_change(cursor, timeout_seconds=1) is True
 

@@ -1438,7 +1438,7 @@ async def test_apply_block_reuses_first_visible_assistant_row(monkeypatch) -> No
     assert session.assistant_rows[0].extra_metadata["guardrail_label"] == "PII"
     assert session.assistant_rows[1].extra_metadata["ui_hidden"] is True
     assert session.bumped is True
-    notify.assert_awaited_once_with("conv_1")
+    notify.assert_awaited_once_with("conv_1", tenant_id="contoso")
 
 
 @pytest.mark.asyncio
@@ -1484,7 +1484,7 @@ async def test_apply_block_succeeds_when_stream_notification_fails(monkeypatch) 
     assert applied is True
     assert session.assistant_rows[0].content == REPLACEMENT_MESSAGE
     assert session.assistant_rows[0].extra_metadata["guardrail_block"] is True
-    notify.assert_awaited_once_with("conv_1")
+    notify.assert_awaited_once_with("conv_1", tenant_id="contoso")
 
 
 @pytest.mark.asyncio

@@ -83,7 +83,7 @@ def interim_wake_slot() -> asyncio.Semaphore:
     return _interim_wake_semaphore
 
 
-def _conversation_wake_key(tenant_id: str | None, conversation_id: str) -> str:
+def _conversation_wake_key(tenant_id: str, conversation_id: str) -> str:
     return f"agentflow_conversation_wake_budget:{redis_key_segment(tenant_id)}:{conversation_id}"
 
 
@@ -101,7 +101,7 @@ def _bump_local_wake_count(key: str) -> int:
     return total
 
 
-async def increment_conversation_wake_count(*, tenant_id: str | None, conversation_id: str) -> int:
+async def increment_conversation_wake_count(*, tenant_id: str, conversation_id: str) -> int:
     """Atomically bump the per-conversation aggregate wake counter and return the new total.
 
     Bounds total interim child->parent wakes on one conversation regardless of how
@@ -123,7 +123,7 @@ async def increment_conversation_wake_count(*, tenant_id: str | None, conversati
     return _bump_local_wake_count(key)
 
 
-async def decrement_conversation_wake_count(*, tenant_id: str | None, conversation_id: str) -> None:
+async def decrement_conversation_wake_count(*, tenant_id: str, conversation_id: str) -> None:
     """Return one reserved wake that was rejected or never published."""
     key = _conversation_wake_key(tenant_id, conversation_id)
     redis_client = await get_shared_redis()

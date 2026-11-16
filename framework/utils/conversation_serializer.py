@@ -54,7 +54,7 @@ _LEGACY_TURN_KEY_TTL_MS = 960_000
 class _LegacyTurnKey:
     """The Redis key that pods on the Redis-only protocol hold for a root turn."""
 
-    def __init__(self, tenant_id: str | None, conversation_id: str) -> None:
+    def __init__(self, tenant_id: str, conversation_id: str) -> None:
         self.key = f"agentflow_conversation_follow_up_lock:{redis_key_segment(tenant_id)}:{conversation_id}"
         self.token = uuid.uuid4().hex
         self._redis: Any | None = None
@@ -162,7 +162,7 @@ async def _renew_lease(lease: RootTurnLease, legacy_key: _LegacyTurnKey) -> None
 @contextlib.asynccontextmanager
 async def hold_root_turn(
     *,
-    tenant_id: str | None,
+    tenant_id: str,
     conversation_id: str,
     run_id: str | None = None,
     on_wait: Callable[[], Awaitable[None]] | None = None,
@@ -179,8 +179,8 @@ async def hold_root_turn(
         acquisition_timeout_seconds = ROOT_TURN_ACQUISITION_TIMEOUT_SECONDS
     if acquisition_timeout_seconds < 0:
         raise ValueError("acquisition_timeout_seconds must not be negative")
-    # The lease always acts on the resolved tenant database; a named tenant must be that one.
-    if tenant_id is not None and tenant_id != resolved_tenant_name():
+    # The lease always acts on the resolved tenant database; the named tenant must be that one.
+    if tenant_id != resolved_tenant_name():
         raise ValueError("Root-turn ownership requires the exact canonical tenant")
     if not conversation_id:
         raise ValueError("Root-turn ownership requires a conversation")

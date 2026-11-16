@@ -22,11 +22,12 @@ _redis_checked = False
 _redis_loop: asyncio.AbstractEventLoop | None = None
 
 
-def redis_key_segment(value: str | None) -> str:
-    """Normalise a value into a safe ``agentflow:{segment}:`` key namespace segment."""
-    normalized = str(value or "dev").strip().lower()
-    segment = "".join(ch if ch.isalnum() or ch in {"-", "_"} else "_" for ch in normalized)
-    return segment or "dev"
+def redis_key_segment(value: str) -> str:
+    """Normalise a non-empty value into a safe ``agentflow:{segment}:`` key namespace segment."""
+    normalized = value.strip().lower() if value else ""
+    if not normalized:
+        raise ValueError("Redis key segment requires a non-empty value")
+    return "".join(ch if ch.isalnum() or ch in {"-", "_"} else "_" for ch in normalized)
 
 
 async def close_redis_client(client: Any) -> None:

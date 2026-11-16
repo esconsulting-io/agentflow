@@ -282,7 +282,7 @@ async def _persist_child_message_receipt(
                 },
             ),
         )
-    await notify_conversation_stream_changed(conversation_id)
+    await notify_conversation_stream_changed(conversation_id, tenant_id=tenant_id)
     return True
 
 

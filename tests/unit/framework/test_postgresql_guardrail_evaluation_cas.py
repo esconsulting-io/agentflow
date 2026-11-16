@@ -70,7 +70,10 @@ def _db(session: _Session) -> PostgreSQLDatabase:
 
 
 @pytest.mark.asyncio
-async def test_guardrail_evaluation_cas_initializes_settlement_without_losing_keyed_audits() -> None:
+async def test_guardrail_evaluation_cas_initializes_settlement_without_losing_keyed_audits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TENANT", "tenant_a")
     row = _run(evaluation_status="unused")
     guardrails = row.extra_metadata["guardrails"]
     guardrails.pop("evaluation")

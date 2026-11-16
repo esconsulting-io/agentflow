@@ -12,6 +12,7 @@ from typing import Any
 from framework.agents.message_seq import message_seq
 from framework.context.tool_context import get_tenant_context
 from framework.database.base import AGENT_TEXT_PART_TYPE
+from framework.database.connection import resolved_tenant_name
 from framework.database.migration_models import EXECUTION_KIND_KEY
 from framework.execution.background_turn_priority import BackgroundTurnDeferred, background_turn_priority
 from framework.execution.runtime_partition import bound_scope_partition
@@ -199,7 +200,8 @@ async def trigger_agent_follow_up(
             # not reserve seq blocks and rebuild/append root history concurrently.
             try:
                 async with hold_root_turn(
-                    tenant_id=tenant_id,
+                    # A bound tool-context tenant must be the database tenant; hold_root_turn checks it.
+                    tenant_id=tenant_id if tenant_id is not None else resolved_tenant_name(),
                     conversation_id=conversation_id,
                     run_id=conversation_run_id,
                     **({"acquisition_timeout_seconds": 0} if background else {}),

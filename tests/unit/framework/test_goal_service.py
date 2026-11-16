@@ -57,6 +57,12 @@ def _now() -> datetime:
 
 
 @pytest.fixture(autouse=True)
+def _single_tenant(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Stream wakes after these writes resolve the tenant the way ``get_database`` does.
+    monkeypatch.setenv("TENANT", "tenant_a")
+
+
+@pytest.fixture(autouse=True)
 def persisted_system_events(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     """Record durable conversation events and stub the state capture they need.
 

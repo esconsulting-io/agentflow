@@ -25,10 +25,6 @@ def test_wake_key_isolates_tenant_and_conversation():
     assert _conversation_wake_key("tenant-a", "conv-1") == "agentflow_conversation_wake_budget:tenant-a:conv-1"
 
 
-def test_wake_key_missing_tenant_uses_placeholder():
-    assert _conversation_wake_key(None, "conv-1") == "agentflow_conversation_wake_budget:dev:conv-1"
-
-
 @pytest.fixture()
 def _no_redis(monkeypatch):
     async def _none():

@@ -81,6 +81,12 @@ def _context_spec(
 
 
 @pytest.fixture(autouse=True)
+def _single_tenant(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Stream wakes after these writes resolve the tenant the way ``get_database`` does.
+    monkeypatch.setenv("TENANT", "tenant_a")
+
+
+@pytest.fixture(autouse=True)
 def _accept_review_projection_lock(monkeypatch: pytest.MonkeyPatch) -> None:
     async def _lock(_session, projection: ArtifactReviewMarkerProjection, *, include_archived: bool = False):
         return projection.projector

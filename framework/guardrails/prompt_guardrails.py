@@ -982,7 +982,7 @@ async def _replace_or_insert_blocked_assistant_part(
 
 async def _notify_guardrail_block_applied(job: PromptGuardrailJob) -> None:
     try:
-        await notify_conversation_stream_changed(job.conversation_id)
+        await notify_conversation_stream_changed(job.conversation_id, tenant_id=job.tenant)
     except Exception as exc:  # noqa: BLE001 - background notification failure must not undo the applied block
         logger.warning(
             "Prompt guardrail block applied but stream notification failed for "
