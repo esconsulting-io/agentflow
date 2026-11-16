@@ -7,13 +7,11 @@ from pathlib import Path
 from typing import Any
 
 from framework.evals import dispatcher
-from framework.evals.builtin_environments import register_builtin_eval_environments
 from framework.extensions.eval_environments import EvalEnvironmentContribution, eval_environment_registry
 
 
 def register_test_eval_environment(monkeypatch: Any, environment_root: Path) -> None:
     """Register ``environment_root/ENVIRONMENT.json`` under its directory name for one test."""
-    register_builtin_eval_environments()
     monkeypatch.setattr(eval_environment_registry, "_environments", dict(eval_environment_registry._environments))
     eval_environment_registry.register(
         EvalEnvironmentContribution(name=environment_root.name, environment_root=environment_root.resolve())

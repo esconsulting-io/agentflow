@@ -14,6 +14,7 @@ from framework.extensions.eval_environments import (
     EvalEnvironmentAttemptResources,
     EvalEnvironmentContribution,
     EvalEnvironmentError,
+    EvalEnvironmentRegistry,
     eval_environment_registry,
 )
 
@@ -191,7 +192,9 @@ async def test_verified_judge_cannot_reset_or_bypass_completed_candidate_receipt
 
 
 async def test_fresh_worker_registry_accepts_builtin_demo_environment(monkeypatch):
-    monkeypatch.setattr(eval_environment_registry, "_environments", {})
+    from framework.evals import attempt
+
+    monkeypatch.setattr(attempt, "eval_environment_registry", EvalEnvironmentRegistry())
     request = EvalEnvironmentAttemptRequest("demo", "tenant", "owner", "agent", "run", "attempt")
 
     async with prepare_eval_attempt(request) as resources:

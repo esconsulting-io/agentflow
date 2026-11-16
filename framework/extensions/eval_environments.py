@@ -255,21 +255,25 @@ class EvalEnvironmentContribution:
 
 
 class EvalEnvironmentRegistry:
-    """Deterministic process-local registry for core and extension eval environments."""
+    """Deterministic process-local registry for core and extension eval environments.
+
+    Every registry starts with core's built-in eval environments registered.
+    """
 
     def __init__(self) -> None:
+        from framework.evals.builtin_environments import builtin_eval_environments
+
         self._environments: dict[str, EvalEnvironmentContribution] = {}
         self._lock = threading.RLock()
+        for contribution in builtin_eval_environments():
+            self.register(contribution)
 
     def register(self, contribution: EvalEnvironmentContribution) -> None:
         if not isinstance(contribution, EvalEnvironmentContribution):
             raise EvalEnvironmentError("eval environment contribution must be an EvalEnvironmentContribution")
         self._validate_packaged_paths(contribution)
         with self._lock:
-            existing = self._environments.get(contribution.name)
-            if existing == contribution:
-                return
-            if existing is not None:
+            if contribution.name in self._environments:
                 raise EvalEnvironmentError(f"eval environment {contribution.name!r} is already registered")
             registered_ids = {
                 dataset.id for environment in self._environments.values() for dataset in environment.datasets

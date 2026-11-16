@@ -4,13 +4,10 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from framework.extensions.eval_environments import (
-    EvalEnvironmentContribution,
-    EvalEnvironmentDataset,
-    EvalEnvironmentReferenceGuidance,
-    eval_environment_registry,
-)
+if TYPE_CHECKING:
+    from framework.extensions.eval_environments import EvalEnvironmentContribution, EvalEnvironmentReferenceGuidance
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 _REFERENCE_DATETIME = datetime(2026, 7, 15, 12, 0, 0, tzinfo=timezone.utc)
@@ -18,6 +15,7 @@ _REFERENCE_DATETIME = datetime(2026, 7, 15, 12, 0, 0, tzinfo=timezone.utc)
 
 def _generic_reference_guidance() -> EvalEnvironmentReferenceGuidance:
     from framework.evals.reference import CORE_EVAL_TIMEZONE
+    from framework.extensions.eval_environments import EvalEnvironmentReferenceGuidance
 
     return EvalEnvironmentReferenceGuidance(
         reference_datetime=_REFERENCE_DATETIME,
@@ -32,12 +30,14 @@ def _generic_reference_guidance() -> EvalEnvironmentReferenceGuidance:
 
 
 def builtin_eval_environments() -> tuple[EvalEnvironmentContribution, ...]:
-    """Return immutable built-in contributions for a fresh registry.
+    """Return the immutable built-in contributions every `EvalEnvironmentRegistry` starts with.
 
     `generic` holds wiki pages, memories, knowledge bases, web research, calculator and goal-turn fixtures for the
     bundled agents and tools, and refuses unmocked calls outside its live tools. `demo` is a one-page smoke environment
     that leaves every unmocked call live. Product environments are contributed by extensions.
     """
+    from framework.extensions.eval_environments import EvalEnvironmentContribution, EvalEnvironmentDataset
+
     environment_root = _PROJECT_ROOT / "eval_environments"
     dataset_root = _PROJECT_ROOT / "eval_datasets" / "local"
     return (
@@ -69,9 +69,4 @@ def builtin_eval_environments() -> tuple[EvalEnvironmentContribution, ...]:
     )
 
 
-def register_builtin_eval_environments() -> None:
-    for contribution in builtin_eval_environments():
-        eval_environment_registry.register(contribution)
-
-
-__all__ = ["builtin_eval_environments", "register_builtin_eval_environments"]
+__all__ = ["builtin_eval_environments"]

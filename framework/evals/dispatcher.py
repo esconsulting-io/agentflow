@@ -22,7 +22,6 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from framework.database.connection import get_async_session
 from framework.database.migration_models import EvaluationEnvironmentSession
 from framework.evals.actor import eval_actor_name, eval_actor_subject
-from framework.evals.builtin_environments import register_builtin_eval_environments
 from framework.evals.eval_accounts import resolve_eval_record_key
 from framework.exceptions import ToolExecutionError
 from framework.extensions.eval_environments import (
@@ -476,7 +475,6 @@ def _load_environment(eval_environment: str) -> EvalEnvironment:
     cached = _environment_cache.get(eval_environment)
     if cached is not None:
         return cached
-    register_builtin_eval_environments()
     contribution = eval_environment_registry.get(eval_environment)
     if contribution is None:
         raise ValueError(f"Unknown eval environment {eval_environment!r}")

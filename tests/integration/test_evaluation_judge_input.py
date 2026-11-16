@@ -21,7 +21,6 @@ from framework.database.base import ConversationPartData
 from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.database.migration_models import Agent, Conversation
 from framework.evals.actor import eval_actor_email, eval_actor_name
-from framework.evals.builtin_environments import register_builtin_eval_environments
 from framework.evals.datasets import QuestionTurn
 from framework.evals.judge_input import JUDGE_SECTION_HEADINGS, curated_judge_trace
 from framework.evals.reference import CORE_EVAL_REFERENCE_DATETIME
@@ -74,7 +73,6 @@ async def test_judge_sees_the_candidates_artifacts_and_the_eval_user_reference_t
         ),
         encoding="utf-8",
     )
-    register_builtin_eval_environments()
     monkeypatch.setattr(eval_environment_registry, "_environments", dict(eval_environment_registry._environments))
     eval_environment_registry.register(
         EvalEnvironmentContribution(

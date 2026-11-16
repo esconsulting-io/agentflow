@@ -7,7 +7,6 @@ import json
 import pytest
 
 from framework.evals import dispatcher
-from framework.evals.builtin_environments import register_builtin_eval_environments
 from framework.evals.context import eval_environment_scope
 from framework.exceptions import ToolError
 from framework.execution.runtime_context import RuntimeContext
@@ -29,9 +28,6 @@ pytestmark = [pytest.mark.unit, pytest.mark.fast]
 @pytest.fixture(autouse=True)
 def _reset_environment_runtime(monkeypatch: pytest.MonkeyPatch):
     dispatcher.reset_eval_environment_runtime_for_testing()
-    # Tests that hand-build an EvalEnvironment skip _load_environment, which is
-    # what registers the builtin key resolvers they depend on.
-    register_builtin_eval_environments()
     install_in_memory_eval_environment_dispatcher(monkeypatch)
     yield
     dispatcher.reset_eval_environment_runtime_for_testing()

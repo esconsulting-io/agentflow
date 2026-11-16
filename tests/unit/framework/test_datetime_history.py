@@ -347,10 +347,7 @@ async def test_eval_environment_run_stamps_the_same_bytes_live_and_on_rebuild(mo
     the rebuilt turn the wall clock the row actually carried.
     """
     from app.endpoints import chat_preparation as prep_mod
-    from framework.evals.builtin_environments import register_builtin_eval_environments
     from framework.evals.reference import CORE_EVAL_REFERENCE_DATETIME
-
-    register_builtin_eval_environments()
 
     persisted: dict[str, Any] = {}
 

@@ -17,21 +17,12 @@ from framework.extensions.eval_environments import (
     EvalEnvironmentAttemptPhase,
     EvalEnvironmentAttemptRequest,
     EvalEnvironmentAttemptResources,
-    EvalEnvironmentContribution,
     EvalEnvironmentError,
     EvalEnvironmentJudgeAttemptRequest,
     eval_environment_registry,
 )
 
 EVAL_ATTEMPT_LIFECYCLE_TIMEOUT_SECONDS = 30
-
-
-def _require_registered_eval_environment(eval_environment: str) -> EvalEnvironmentContribution:
-    if eval_environment_registry.get(eval_environment) is None:
-        from framework.evals.builtin_environments import register_builtin_eval_environments
-
-        register_builtin_eval_environments()
-    return eval_environment_registry.require(eval_environment)
 
 
 async def verify_eval_attempt(phase: EvalEnvironmentAttemptPhase) -> None:
@@ -45,12 +36,12 @@ async def verify_eval_attempt(phase: EvalEnvironmentAttemptPhase) -> None:
     binding = active_eval_attempt()
     environment = active_eval_environment()
     if binding is None:
-        if environment is not None and _require_registered_eval_environment(environment).verify_attempt is not None:
+        if environment is not None and eval_environment_registry.require(environment).verify_attempt is not None:
             raise EvalEnvironmentError("verified eval environment requires an active attempt binding")
         return
     if environment is not None and environment != binding.request.eval_environment:
         raise EvalEnvironmentError("eval attempt binding does not match the active environment")
-    verifier = _require_registered_eval_environment(binding.request.eval_environment).verify_attempt
+    verifier = eval_environment_registry.require(binding.request.eval_environment).verify_attempt
     if verifier is not None:
         async with asyncio.timeout(EVAL_ATTEMPT_LIFECYCLE_TIMEOUT_SECONDS):
             result = await verifier(binding.request, binding.resources, phase)
@@ -68,7 +59,7 @@ async def prepare_eval_attempt(
         with eval_attempt_binding_scope(None):
             yield None
         return
-    contribution = _require_registered_eval_environment(request.eval_environment)
+    contribution = eval_environment_registry.require(request.eval_environment)
     if judge_candidate_attempt_id is None:
         preparer = contribution.prepare_attempt
         preparation = preparer(request) if preparer is not None else None

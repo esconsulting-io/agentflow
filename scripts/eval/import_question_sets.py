@@ -19,7 +19,6 @@ import os
 from pathlib import Path
 
 from framework.database.connection import close_database, tenant_context
-from framework.evals.builtin_environments import register_builtin_eval_environments
 from framework.evals.datasets import load_answered_questions
 from framework.extensions.eval_environments import eval_environment_registry
 from framework.identity.principal import local_dev_principal_ref
@@ -34,7 +33,6 @@ DEFAULT_DATASET_DIRECTORY = PROJECT_ROOT / "eval_datasets" / "local"
 
 def _eval_environment_for_dataset(path: Path) -> str | None:
     """Resolve a local dataset through the registered eval-environment catalog."""
-    register_builtin_eval_environments()
     resolved = eval_environment_registry.resolve_dataset(path.stem)
     return resolved[0] if resolved is not None else None
 

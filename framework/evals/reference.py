@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from framework.evals.builtin_environments import register_builtin_eval_environments
 from framework.extensions.eval_environments import (
     EvalEnvironmentError,
     EvalEnvironmentReferenceGuidance,
@@ -19,7 +18,6 @@ CORE_EVAL_TIMEZONE = "America/New_York"
 def _guidance(eval_environment: str | None):
     if eval_environment is None:
         return None
-    register_builtin_eval_environments()
     contribution = eval_environment_registry.get(eval_environment)
     if contribution is None or contribution.reference_guidance is None:
         return None

@@ -86,7 +86,8 @@ def test_environment_registry_rejects_duplicate_names_and_dataset_ids(tmp_path: 
     registry = EvalEnvironmentRegistry()
     first = _packaged_eval_environment(tmp_path, "customer")
     registry.register(first)
-    registry.register(first)
+    with pytest.raises(EvalEnvironmentError, match="already registered"):
+        registry.register(first)
 
     second = _packaged_eval_environment(tmp_path, "replacement")
     with pytest.raises(EvalEnvironmentError, match="already registered"):

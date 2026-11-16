@@ -15,7 +15,6 @@ from framework.database.connection import parse_database_url
 from framework.database.migration_models import Conversation, EvaluationEnvironmentSession
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.evals import dispatcher
-from framework.evals.builtin_environments import register_builtin_eval_environments
 from framework.extensions.eval_environments import (
     EvalEnvironmentContribution,
     eval_environment_registry,
@@ -38,7 +37,6 @@ async def test_eval_environment_state_survives_process_cache_reset_and_serialize
     environment_name = f"persist_{uuid4().hex}"
     conversation_ids = [f"conv_{uuid4().hex[:16]}" for _ in range(3)]
     owner_user_id = f"eval-environment-test-{uuid4().hex}"
-    register_builtin_eval_environments()
     registry_snapshot = eval_environment_registry.snapshot()
     environment_root = tmp_path / environment_name
     environment_root.mkdir()

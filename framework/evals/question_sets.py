@@ -5,7 +5,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from framework.evals.builtin_environments import register_builtin_eval_environments
 from framework.evals.datasets import EvaluationQuestionInput
 from framework.extensions.eval_environments import eval_environment_registry
 from framework.extensions.registry import extension_registry
@@ -33,7 +32,6 @@ def packaged_question_set_id(eval_environment: str, dataset_id: str) -> str:
 
 
 def _question_set_sources() -> tuple[_QuestionSetSource, ...]:
-    register_builtin_eval_environments()
     builtin_sources = [
         _QuestionSetSource(
             id=packaged_question_set_id(environment_name, dataset.id),

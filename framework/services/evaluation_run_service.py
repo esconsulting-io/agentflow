@@ -55,7 +55,6 @@ from framework.database.migration_models import (
     EvaluationRun,
     ExecutionMetric,
 )
-from framework.evals.builtin_environments import register_builtin_eval_environments
 from framework.evals.datasets import EvaluationQuestionInput, QuestionTurn
 from framework.evals.question_sets import find_packaged_question_set
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
@@ -1147,7 +1146,6 @@ class EvaluationRunService:
     @staticmethod
     async def count_questions(*, question_set_ids: Sequence[str]) -> int:
         """Count the questions a run over these sets would snapshot, without creating it."""
-        register_builtin_eval_environments()
         count = 0
         database_question_set_ids = []
         for question_set_id in question_set_ids:
@@ -1383,7 +1381,6 @@ class EvaluationRunService:
                 session.add(run)
 
                 question_rows = []
-                register_builtin_eval_environments()
                 for question_set_id in question_set_ids if snapshot_questions is None else [None]:
                     packaged = packaged_question_sets.get(question_set_id)
                     if snapshot_questions is not None:

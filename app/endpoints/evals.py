@@ -77,7 +77,6 @@ from framework.database.base import EXPERIMENT_ORIGIN_TYPE, is_user_visible_part
 from framework.database.connection import get_async_session
 from framework.database.migration_models import EvaluationQuestionSet, EvaluationRun
 from framework.evals.attempt import prepare_eval_attempt
-from framework.evals.builtin_environments import register_builtin_eval_environments
 from framework.evals.datasets import QuestionTurn, QuestionTurnMetadata
 from framework.evals.dispatcher import eval_environment_live_tools, eval_environment_mocked_tools
 from framework.evals.judge_input import (
@@ -264,7 +263,6 @@ class EvaluationQuestionCreateRequest(EvaluationQuestionSetQuestionResponse):
     @classmethod
     def validate_eval_environment(cls, value: str | None) -> str | None:
         if value is not None:
-            register_builtin_eval_environments()
             eval_environment_registry.require(value)
         return value
 
@@ -1037,7 +1035,6 @@ class EvaluationQuestionSetRequest(BaseModel):
     def validate_eval_environment(cls, value: str | None) -> str | None:
         if value is None:
             return None
-        register_builtin_eval_environments()
         if eval_environment_registry.get(value) is None:
             raise ValueError(f"Unknown eval environment: {value}")
         return value
@@ -1046,7 +1043,6 @@ class EvaluationQuestionSetRequest(BaseModel):
 def _evaluation_question_set_response(
     question_set: EvaluationQuestionSet | PackagedEvaluationQuestionSet,
 ) -> EvaluationQuestionSetResponse:
-    register_builtin_eval_environments()
     environment = cast(str | None, question_set.eval_environment)
     mocked_tools = []
     live_tools = None
@@ -2050,7 +2046,6 @@ async def list_evaluation_environments(
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> EvaluationEnvironmentListResponse:
     require_user_principal(current_user, detail="Evaluation environments require a user principal.")
-    register_builtin_eval_environments()
     names = list(eval_environment_registry.names())
     return EvaluationEnvironmentListResponse(
         eval_environments=names,

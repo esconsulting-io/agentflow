@@ -184,10 +184,8 @@ DEFAULT_EVAL_AGENT_NAME = "MainAgent"
 def _load_registered_eval_environments() -> None:
     """Load configured extension callbacks once so their eval environments are visible."""
     from config import settings as config_settings
-    from framework.evals.builtin_environments import register_builtin_eval_environments
     from framework.extensions.loader import load_extensions
 
-    register_builtin_eval_environments()
     if config_settings.AGENTFLOW_EXTENSION_MODULES:
         load_extensions(config_settings.AGENTFLOW_EXTENSION_MODULES)
 
