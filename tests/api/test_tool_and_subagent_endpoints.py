@@ -38,6 +38,7 @@ from framework.utils.datetime_utils import utc_now_naive
 from framework.utils.request_dedup import RequestLockUnavailable
 from tests.fixtures.nonpersistent_agent import nonpersistent_agent_admission
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+from tests.fixtures.request_lock import TEST_LOCK_OWNER, grant_request_lock, request_lock_outcomes
 from tests.fixtures.root_turn import patch_root_turn_ownership
 from tests.fixtures.settings import user_settings_fixture
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
@@ -1423,8 +1424,8 @@ async def test_subagent_run_direct_finalizes_conversation_run_on_cancellation(te
         "reserve_conversation_part_seq_block",
         _mock_reserve_conversation_part_seq_block,
     )
-    monkeypatch.setattr(execution_endpoints, "try_acquire_request_lock", AsyncMock(return_value=True))
-    monkeypatch.setattr(request_dedup_module, "release_request_lock", release_lock)
+    monkeypatch.setattr(execution_endpoints, "try_acquire_request_lock", AsyncMock(side_effect=grant_request_lock))
+    monkeypatch.setattr(request_dedup_module, "_release_lock", release_lock)
     monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "start_conversation_run", start_run)
     monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "settle_conversation_run", finish_run)
     monkeypatch.setattr(execution_endpoints, "_persist_error_assistant_message", persist_error)
@@ -1456,9 +1457,9 @@ async def test_subagent_run_direct_finalizes_conversation_run_on_cancellation(te
     # Existing conversation → the turn-serialization guard acquires the
     # conversation-turn lock (released after run creation) in addition to the
     # per-turn lock (released in cleanup).
-    release_lock.assert_any_await("test-tenant", "c_sub_cancel", "m_sub_cancel", owner_token=None)
+    release_lock.assert_any_await("test-tenant", "c_sub_cancel", "m_sub_cancel", owner_token=TEST_LOCK_OWNER)
     release_lock.assert_any_await(
-        "test-tenant", "c_sub_cancel", execution_endpoints._CONVERSATION_TURN_LOCK_MESSAGE, owner_token=None
+        "test-tenant", "c_sub_cancel", execution_endpoints._CONVERSATION_TURN_LOCK_MESSAGE, owner_token=TEST_LOCK_OWNER
     )
     persist_error.assert_not_awaited()
 
@@ -1555,10 +1556,10 @@ async def test_subagent_run_stream_requires_conversation_run_before_handoff(test
     sse_lease = Mock()
     start_detached = AsyncMock(return_value=None)
     persist_error = AsyncMock(return_value=None)
-    release_request_lock = AsyncMock(return_value=None)
+    release_lock_mock = AsyncMock(return_value=None)
     monkeypatch.setattr("framework.utils.sse.try_acquire_sse_slot", AsyncMock(return_value=sse_lease))
-    monkeypatch.setattr(execution_endpoints, "try_acquire_request_lock", AsyncMock(return_value=True))
-    monkeypatch.setattr(request_dedup_module, "release_request_lock", release_request_lock)
+    monkeypatch.setattr(execution_endpoints, "try_acquire_request_lock", AsyncMock(side_effect=grant_request_lock))
+    monkeypatch.setattr(request_dedup_module, "_release_lock", release_lock_mock)
     monkeypatch.setattr(
         execution_endpoints.ConversationService,
         "get_conversation",
@@ -1591,17 +1592,17 @@ async def test_subagent_run_stream_requires_conversation_run_before_handoff(test
     sse_lease.release.assert_called_once_with()
     # Existing conversation → the turn-serialization guard runs and acquires the
     # conversation-turn lock, so cleanup releases BOTH it and the per-turn lock.
-    release_request_lock.assert_any_await(
+    release_lock_mock.assert_any_await(
         "test-tenant",
         "c_sub_run_required",
         "m_sub_run_required",
-        owner_token=None,
+        owner_token=TEST_LOCK_OWNER,
     )
-    release_request_lock.assert_any_await(
+    release_lock_mock.assert_any_await(
         "test-tenant",
         "c_sub_run_required",
         execution_endpoints._CONVERSATION_TURN_LOCK_MESSAGE,
-        owner_token=None,
+        owner_token=TEST_LOCK_OWNER,
     )
     persist_error.assert_not_awaited()
 
@@ -2591,11 +2592,11 @@ async def test_chat_request_lock_unavailability_reaches_registered_asgi_contract
 async def test_chat_second_lock_unavailability_releases_stream_capacity(test_registry, monkeypatch):
     master = Agent(name="MainAgent", description="conversation lock error contract")
     agent_id = test_registry.register(master)
-    lock_mock = AsyncMock(side_effect=[True, RequestLockUnavailable(retry_after_seconds=29)])
-    release_request_lock = AsyncMock(return_value=None)
+    lock_mock = AsyncMock(side_effect=request_lock_outcomes(True, RequestLockUnavailable(retry_after_seconds=29)))
+    release_lock_mock = AsyncMock(return_value=None)
     sse_lease = Mock()
     monkeypatch.setattr(execution_endpoints, "try_acquire_request_lock", lock_mock)
-    monkeypatch.setattr(request_dedup_module, "release_request_lock", release_request_lock)
+    monkeypatch.setattr(request_dedup_module, "_release_lock", release_lock_mock)
     monkeypatch.setattr("framework.utils.sse.try_acquire_sse_slot", AsyncMock(return_value=sse_lease))
     monkeypatch.setenv("AGENTFLOW_STRUCTURED_ERRORS", "true")
     asgi._structured_errors_enabled.cache_clear()
@@ -2624,11 +2625,11 @@ async def test_chat_second_lock_unavailability_releases_stream_capacity(test_reg
     assert response.json()["error_category"] == "request_coordination"
     assert response.json()["retryable"] is True
     sse_lease.release.assert_called_once_with()
-    release_request_lock.assert_awaited_once_with(
+    release_lock_mock.assert_awaited_once_with(
         "test-tenant",
         f"conv_second_lock_unavailable:agent:{agent_id}",
         "msg_second_lock_unavailable",
-        owner_token=None,
+        owner_token=TEST_LOCK_OWNER,
     )
     execution_endpoints.agent_chat_runtime.start_conversation_run.assert_not_awaited()
 
@@ -2659,10 +2660,10 @@ async def test_direct_subagent_prompt_config_timeout_reaches_registered_asgi_con
         "_prepare_agent_chat_run",
         AsyncMock(side_effect=PromptConfigReadTimeout),
     )
-    release_request_lock = AsyncMock(return_value=None)
+    release_lock_mock = AsyncMock(return_value=None)
     sse_lease = Mock()
-    monkeypatch.setattr(execution_endpoints, "try_acquire_request_lock", AsyncMock(return_value=True))
-    monkeypatch.setattr(request_dedup_module, "release_request_lock", release_request_lock)
+    monkeypatch.setattr(execution_endpoints, "try_acquire_request_lock", AsyncMock(side_effect=grant_request_lock))
+    monkeypatch.setattr(request_dedup_module, "_release_lock", release_lock_mock)
     monkeypatch.setattr("framework.utils.sse.try_acquire_sse_slot", AsyncMock(return_value=sse_lease))
     monkeypatch.setenv("AGENTFLOW_STRUCTURED_ERRORS", "true")
     asgi._structured_errors_enabled.cache_clear()
@@ -2707,17 +2708,17 @@ async def test_direct_subagent_prompt_config_timeout_reaches_registered_asgi_con
     )
     assert settlement.await_args.kwargs["status"] == "failed"
     execution_endpoints.agent_chat_runtime.start_conversation_run_best_effort.assert_not_awaited()
-    release_request_lock.assert_any_await(
+    release_lock_mock.assert_any_await(
         "test-tenant",
         f"conv_prompt_timeout_{stream}",
         f"msg_prompt_timeout_{stream}",
-        owner_token=None,
+        owner_token=TEST_LOCK_OWNER,
     )
-    release_request_lock.assert_any_await(
+    release_lock_mock.assert_any_await(
         "test-tenant",
         f"conv_prompt_timeout_{stream}",
         execution_endpoints._CONVERSATION_TURN_LOCK_MESSAGE,
-        owner_token=None,
+        owner_token=TEST_LOCK_OWNER,
     )
     if stream:
         sse_lease.release.assert_called_once_with()
@@ -2838,7 +2839,7 @@ async def test_tool_run_duplicate_idempotency_returns_409(test_registry, monkeyp
     master.register_tool(Tool(name="dedup_tool", description="d", func=lambda: {"ok": True}))
     agent_id = test_registry.register(master)
 
-    monkeypatch.setattr(execution_endpoints, "try_acquire_request_lock", AsyncMock(return_value=False))
+    monkeypatch.setattr(execution_endpoints, "try_acquire_request_lock", AsyncMock(return_value=None))
     resolve_conversation = AsyncMock(
         return_value=execution_endpoints.ConversationResolveResult(was_created=True, conversation=None)
     )
@@ -3274,7 +3275,7 @@ async def test_tool_run_idempotency_key_rejects_duplicate_in_flight(test_registr
     master.register_tool(Tool(name="simple_tool", description="d", func=simple_tool))
     agent_id = test_registry.register(master)
 
-    try_lock = AsyncMock(return_value=False)
+    try_lock = AsyncMock(return_value=None)
     monkeypatch.setattr(execution_endpoints, "try_acquire_request_lock", try_lock)
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", AsyncMock(return_value=None))
 
@@ -3314,9 +3315,9 @@ async def test_tool_run_idempotency_key_releases_after_non_stream_completion(tes
     master.register_tool(Tool(name="simple_tool", description="d", func=simple_tool))
     agent_id = test_registry.register(master)
 
-    monkeypatch.setattr(execution_endpoints, "try_acquire_request_lock", AsyncMock(return_value=True))
+    monkeypatch.setattr(execution_endpoints, "try_acquire_request_lock", AsyncMock(side_effect=grant_request_lock))
     release_lock = AsyncMock(return_value=None)
-    monkeypatch.setattr(request_dedup_module, "release_request_lock", release_lock)
+    monkeypatch.setattr(request_dedup_module, "_release_lock", release_lock)
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", AsyncMock(return_value=None))
 
     async def _mock_get_conversation(conversation_id: str, **_kwargs):
@@ -3344,7 +3345,7 @@ async def test_tool_run_idempotency_key_releases_after_non_stream_completion(tes
         "test-tenant",
         f"direct_tool:{agent_id}:simple_tool",
         "toolrun-c2-m2",
-        owner_token=None,
+        owner_token=TEST_LOCK_OWNER,
     )
 
 

@@ -24,6 +24,7 @@ from framework.tools.tool_manager import ToolManager
 from tests.fixtures.nonpersistent_agent import nonpersistent_agent_admission
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.fixtures.prompt_blocks import prompt_block_row
+from tests.fixtures.request_lock import grant_request_lock
 from tests.fixtures.root_turn import patch_root_turn_ownership
 from tests.fixtures.settings import user_settings_fixture
 
@@ -681,8 +682,8 @@ async def test_chat_endpoint_preserves_owned_prompt_without_admitted_root_checkp
             assert event.type is not EventType.ERROR, event.content
         return []
 
-    async def _fake_try_acquire_request_lock(**kwargs):  # noqa: ARG001
-        return True
+    async def _fake_try_acquire_request_lock(**kwargs):
+        return await grant_request_lock(**kwargs)
 
     async def _fake_release_request_lock(*args, **kwargs):  # noqa: ARG001
         return None
@@ -724,7 +725,7 @@ async def test_chat_endpoint_preserves_owned_prompt_without_admitted_root_checkp
     monkeypatch.setattr(exec_mod, "resolve_requested_agent_knowledge_base_scope", AsyncMock(return_value=None))
     monkeypatch.setattr(exec_mod, "prime_tenant_artifact_types_best_effort", AsyncMock(return_value=None))
     monkeypatch.setattr(exec_mod, "try_acquire_request_lock", _fake_try_acquire_request_lock)
-    monkeypatch.setattr(request_dedup_module, "release_request_lock", _fake_release_request_lock)
+    monkeypatch.setattr(request_dedup_module, "_release_lock", _fake_release_request_lock)
     monkeypatch.setattr(prep_mod, "_reserve_seq_and_persist_user_message", _fake_reserve_seq_and_persist_user_message)
     monkeypatch.setattr(
         prep_mod.ConversationService,
@@ -873,9 +874,9 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
     async def _fake_try_acquire_request_lock(**kwargs):  # noqa: ARG001
         nonlocal acquire_kwargs
         acquire_kwargs = kwargs
-        return True
+        return await grant_request_lock(**kwargs)
 
-    async def _fake_release_request_lock(tenant_id, conversation_id, message_id, *, owner_token=None):  # noqa: ARG001
+    async def _fake_release_request_lock(tenant_id, conversation_id, message_id, *, owner_token):  # noqa: ARG001
         release_calls.append((tenant_id, conversation_id, message_id))
 
     async def _fake_reserve_seq_and_persist_user_message(**kwargs):  # noqa: ARG001
@@ -907,7 +908,7 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
 
     monkeypatch.setattr(prep_mod, "gather_authorized_attachment_contents", _fake_gather_authorized_attachment_contents)
     monkeypatch.setattr(exec_mod, "try_acquire_request_lock", _fake_try_acquire_request_lock)
-    monkeypatch.setattr(request_dedup_module, "release_request_lock", _fake_release_request_lock)
+    monkeypatch.setattr(request_dedup_module, "_release_lock", _fake_release_request_lock)
     monkeypatch.setattr(prep_mod, "_reserve_seq_and_persist_user_message", _fake_reserve_seq_and_persist_user_message)
     monkeypatch.setattr(
         prep_mod.ConversationService,

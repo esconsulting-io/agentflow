@@ -671,7 +671,7 @@ async def test_consume_agent_chat_stream_publishes_events_and_finalizes(monkeypa
         return _SpanHandle()
 
     monkeypatch.setattr(agent_chat_runtime, "settle_conversation_run", finish_run)
-    monkeypatch.setattr(request_dedup_module, "release_request_lock", release_lock)
+    monkeypatch.setattr(request_dedup_module, "_release_lock", release_lock)
     monkeypatch.setattr(agent_chat_runtime, "schedule_memory_creation", schedule_memory)
     monkeypatch.setattr(agent_chat_runtime, "record_conversation_run_event_markers", record_marker)
     monkeypatch.setattr(agent_chat_runtime, "resolve_ml_app", lambda: "agentflow-test")

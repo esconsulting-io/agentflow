@@ -28,42 +28,40 @@ async def test_real_redis_request_lock_isolates_scopes_and_releases(monkeypatch)
     scope_a = f"__agentflow_new_thread__:user-a:agent:MainAgent:{unique}"
     scope_b = f"__agentflow_new_thread__:user-b:agent:MainAgent:{unique}"
 
+    leases = []
     try:
+        lease_a = await request_dedup.try_acquire_request_lock(
+            tenant_id=tenant_id,
+            conversation_id=scope_a,
+            message_id=message_id,
+        )
+        assert lease_a is not None
+        leases.append(lease_a)
         assert (
             await request_dedup.try_acquire_request_lock(
                 tenant_id=tenant_id,
                 conversation_id=scope_a,
                 message_id=message_id,
             )
-            is True
+            is None
         )
-        assert (
-            await request_dedup.try_acquire_request_lock(
-                tenant_id=tenant_id,
-                conversation_id=scope_a,
-                message_id=message_id,
-            )
-            is False
+        lease_b = await request_dedup.try_acquire_request_lock(
+            tenant_id=tenant_id,
+            conversation_id=scope_b,
+            message_id=message_id,
         )
-        assert (
-            await request_dedup.try_acquire_request_lock(
-                tenant_id=tenant_id,
-                conversation_id=scope_b,
-                message_id=message_id,
-            )
-            is True
-        )
+        assert lease_b is not None
+        leases.append(lease_b)
 
-        await request_dedup.release_request_lock(tenant_id, scope_a, message_id)
-        assert (
-            await request_dedup.try_acquire_request_lock(
-                tenant_id=tenant_id,
-                conversation_id=scope_a,
-                message_id=message_id,
-            )
-            is True
+        await lease_a.release()
+        lease_a_again = await request_dedup.try_acquire_request_lock(
+            tenant_id=tenant_id,
+            conversation_id=scope_a,
+            message_id=message_id,
         )
+        assert lease_a_again is not None
+        leases.append(lease_a_again)
     finally:
-        await request_dedup.release_request_lock(tenant_id, scope_a, message_id)
-        await request_dedup.release_request_lock(tenant_id, scope_b, message_id)
+        for lease in leases:
+            await lease.release()
         await redis_pool.close_shared_redis()

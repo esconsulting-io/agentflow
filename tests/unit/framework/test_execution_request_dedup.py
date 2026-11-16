@@ -42,6 +42,7 @@ from framework.utils import request_dedup as request_dedup_module
 from framework.utils.datetime_utils import utc_now_naive
 from framework.utils.request_dedup import RequestLockLease, RequestLockUnavailable
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+from tests.fixtures.request_lock import TEST_LOCK_OWNER, grant_request_lock, request_lock_outcomes
 from tests.fixtures.root_turn import patch_root_turn_ownership
 from tests.fixtures.settings import user_settings_fixture
 
@@ -569,7 +570,7 @@ def _patch_common_chat_dependencies(
             raise runtime_kwargs_error
         return {}
 
-    try_lock_mock = AsyncMock(return_value=lock_acquired)
+    try_lock_mock = AsyncMock(side_effect=grant_request_lock) if lock_acquired else AsyncMock(return_value=None)
     release_lock_mock = AsyncMock(return_value=None)
     auto_skip_mock = AsyncMock(return_value=None)
 
@@ -638,7 +639,7 @@ def _patch_common_chat_dependencies(
     )
     monkeypatch.setattr(exec_mod.agent_chat_runtime, "auto_skip_pending_question_requests", auto_skip_mock)
     monkeypatch.setattr(exec_mod, "try_acquire_request_lock", try_lock_mock)
-    monkeypatch.setattr(request_dedup_module, "release_request_lock", release_lock_mock)
+    monkeypatch.setattr(request_dedup_module, "_release_lock", release_lock_mock)
     # Conversation-turn serialization guard: default to "no in-flight run" so
     # continuation requests proceed. Individual tests override to exercise the
     # ``turn_in_flight`` rejection.
@@ -739,7 +740,7 @@ def _patch_direct_subagent_lock_dependencies(
             ),
         )
 
-    try_lock_mock = AsyncMock(return_value=lock_acquired)
+    try_lock_mock = AsyncMock(side_effect=grant_request_lock) if lock_acquired else AsyncMock(return_value=None)
     release_lock_mock = AsyncMock(return_value=None)
     resolve_mock = AsyncMock(side_effect=_fake_resolve_or_create_conversation)
 
@@ -748,7 +749,7 @@ def _patch_direct_subagent_lock_dependencies(
     monkeypatch.setattr(direct_run_mod, "_resolve_or_create_conversation", resolve_mock)
     monkeypatch.setattr(direct_run_mod, "_existing_chat_response_payload", AsyncMock(return_value=None))
     monkeypatch.setattr(exec_mod, "try_acquire_request_lock", try_lock_mock)
-    monkeypatch.setattr(request_dedup_module, "release_request_lock", release_lock_mock)
+    monkeypatch.setattr(request_dedup_module, "_release_lock", release_lock_mock)
 
     return try_lock_mock, release_lock_mock, resolve_mock
 
@@ -1715,7 +1716,9 @@ async def test_chat_releases_lock_on_http_exception_before_handoff(monkeypatch):
         )
 
     assert exc_info.value.status_code == 400
-    release_lock_mock.assert_awaited_once_with("contoso", "conv-lock:agent:AnyAgent", "msg-lock", owner_token=None)
+    release_lock_mock.assert_awaited_once_with(
+        "contoso", "conv-lock:agent:AnyAgent", "msg-lock", owner_token=TEST_LOCK_OWNER
+    )
 
 
 @pytest.mark.asyncio
@@ -1737,7 +1740,7 @@ async def test_chat_preserves_request_lock_unavailability_and_releases_prior_loc
             conversation=conversation,
         ),
     )
-    try_lock_mock.side_effect = [True, RequestLockUnavailable()]
+    try_lock_mock.side_effect = request_lock_outcomes(True, RequestLockUnavailable())
 
     with pytest.raises(RequestLockUnavailable):
         await exec_mod.chat_with_agent(
@@ -1751,7 +1754,7 @@ async def test_chat_preserves_request_lock_unavailability_and_releases_prior_loc
         "contoso",
         "conv-lock:agent:AnyAgent",
         "msg-lock",
-        owner_token=None,
+        owner_token=TEST_LOCK_OWNER,
     )
     exec_mod.agent_chat_runtime.start_conversation_run_best_effort.assert_not_awaited()
     assert _patch_common_chat_dependencies.last_agent.call_ids == []
@@ -1814,7 +1817,7 @@ async def test_chat_prompt_config_timeout_settles_the_admitted_turn_and_releases
         "contoso",
         "conv-lock:agent:AnyAgent",
         "msg-lock",
-        owner_token=None,
+        owner_token=TEST_LOCK_OWNER,
     )
     exec_mod.agent_chat_runtime.settle_conversation_run.assert_awaited_once_with(
         run_id=start_run_mock.await_args.kwargs["run_id"], status="failed", error_info=ANY
@@ -1880,7 +1883,9 @@ async def test_chat_releases_lock_after_non_stream_completion(monkeypatch):
     )
 
     _assert_non_stream_response(response, conversation_id="conv-lock", message_id="msg-lock")
-    release_lock_mock.assert_awaited_once_with("contoso", "conv-lock:agent:AnyAgent", "msg-lock", owner_token=None)
+    release_lock_mock.assert_awaited_once_with(
+        "contoso", "conv-lock:agent:AnyAgent", "msg-lock", owner_token=TEST_LOCK_OWNER
+    )
 
 
 @pytest.mark.asyncio
@@ -2091,7 +2096,9 @@ async def test_chat_non_stream_client_disconnect_lets_run_complete(monkeypatch):
         status="completed",
         error_info=None,
     )
-    release_lock_mock.assert_awaited_once_with("contoso", "conv-lock:agent:AnyAgent", "msg-lock", owner_token=None)
+    release_lock_mock.assert_awaited_once_with(
+        "contoso", "conv-lock:agent:AnyAgent", "msg-lock", owner_token=TEST_LOCK_OWNER
+    )
 
 
 @pytest.mark.asyncio
@@ -2143,7 +2150,9 @@ async def test_chat_non_stream_orphaned_failure_finalizes_run(monkeypatch):
     assert finish_run_mock.await_args.kwargs["status"] == "failed"
     assert finish_run_mock.await_args.kwargs["error_info"]["error_type"] == "RuntimeError"
     persist_error_mock.assert_awaited_once()
-    release_lock_mock.assert_awaited_once_with("contoso", "conv-lock:agent:AnyAgent", "msg-lock", owner_token=None)
+    release_lock_mock.assert_awaited_once_with(
+        "contoso", "conv-lock:agent:AnyAgent", "msg-lock", owner_token=TEST_LOCK_OWNER
+    )
 
 
 @pytest.mark.asyncio
@@ -2882,7 +2891,7 @@ async def test_chat_stream_duplicate_acceptance_returns_recovery_without_reprepa
     # Existing conversation → the turn-serialization guard also acquires and
     # releases its conversation-scoped lease, so the per-turn request lock
     # release is one of two awaited releases.
-    release_lock_mock.assert_any_await("contoso", "conv-lock:agent:AnyAgent", "msg-lock", owner_token=None)
+    release_lock_mock.assert_any_await("contoso", "conv-lock:agent:AnyAgent", "msg-lock", owner_token=TEST_LOCK_OWNER)
     accept_turn_mock.assert_awaited_once()
     assert accept_turn_mock.await_args.kwargs["message_id"] == "msg-lock"
     gather_attachments_mock.assert_not_awaited()
@@ -3023,7 +3032,7 @@ async def test_chat_stream_duplicate_insert_race_returns_recovery_event(monkeypa
         "contoso",
         new_thread_key,
         "msg-lock",
-        owner_token=None,
+        owner_token=TEST_LOCK_OWNER,
     )
     accept_turn_mock.assert_awaited_once()
     assert accept_turn_mock.await_args.kwargs["message_id"] == "msg-lock"
@@ -3582,7 +3591,9 @@ async def test_chat_stream_reports_run_start_failure_without_generated_error_wri
     start_run_mock.assert_awaited_once()
     # The stream was accepted, but run admission failed before any root writer existed.
     persist_error.assert_not_awaited()
-    release_lock_mock.assert_awaited_once_with("contoso", "conv-lock:agent:AnyAgent", "msg-lock", owner_token=None)
+    release_lock_mock.assert_awaited_once_with(
+        "contoso", "conv-lock:agent:AnyAgent", "msg-lock", owner_token=TEST_LOCK_OWNER
+    )
 
 
 @pytest.mark.asyncio
@@ -3621,7 +3632,7 @@ async def test_preflight_failure_bounds_persistence_then_settlement_and_releases
     monkeypatch.setattr(det_mod, "current_root_turn", lambda: SimpleNamespace(run_id=run_id))
     monkeypatch.setattr(det_mod, "_persist_error_assistant_message", persist_error)
     monkeypatch.setattr(det_mod.agent_chat_runtime, "settle_conversation_run", settle)
-    monkeypatch.setattr(request_dedup_module, "release_request_lock", release)
+    monkeypatch.setattr(request_dedup_module, "_release_lock", release)
     monkeypatch.setattr(det_mod, "_finish_detached_run_watchdog", finish_watchdog)
     relay = det_mod._DetachedSseRelay()
     lock = RequestLockLease("contoso", "conv-lock:agent:AnyAgent", "msg-lock", "preflight-owner")
@@ -3720,7 +3731,7 @@ async def test_chat_stream_prompt_config_timeout_settles_unbound_turn_without_ge
         "contoso",
         "conv-lock:agent:AnyAgent",
         "msg-lock",
-        owner_token=None,
+        owner_token=TEST_LOCK_OWNER,
     )
 
 
@@ -3924,7 +3935,9 @@ async def test_chat_stream_preflight_failure_cancels_setup_tasks_when_fire_and_f
 
     assert kb_cancelled.is_set()
     assert artifact_cancelled.is_set()
-    release_lock_mock.assert_awaited_once_with("contoso", "conv-lock:agent:AnyAgent", "msg-lock", owner_token=None)
+    release_lock_mock.assert_awaited_once_with(
+        "contoso", "conv-lock:agent:AnyAgent", "msg-lock", owner_token=TEST_LOCK_OWNER
+    )
 
 
 @pytest.mark.asyncio
@@ -3940,7 +3953,7 @@ async def test_chat_stream_shutdown_cancellation_releases_preflight_resources(mo
         exec_mod,
         lock_acquired=True,
     )
-    try_lock_mock.side_effect = [True, True]
+    try_lock_mock.side_effect = request_lock_outcomes(True, True)
 
     async def _blocked_guardrail_preparation(**_kwargs: Any) -> GuardrailExecutionPlan:
         guardrail_started.set()
@@ -4004,7 +4017,7 @@ async def test_chat_stream_shutdown_cancellation_releases_preflight_resources(mo
             "contoso",
             "conv_test",
             exec_mod._CONVERSATION_TURN_LOCK_MESSAGE,
-            owner_token=None,
+            owner_token=TEST_LOCK_OWNER,
         )
         in release_lock_mock.await_args_list
     )
@@ -4013,7 +4026,7 @@ async def test_chat_stream_shutdown_cancellation_releases_preflight_resources(mo
             "contoso",
             f"{exec_mod._NEW_THREAD_LOCK_NAMESPACE}:{TEST_USER.user_id}:agent:AnyAgent",
             "msg-lock",
-            owner_token=None,
+            owner_token=TEST_LOCK_OWNER,
         )
         in release_lock_mock.await_args_list
     )
@@ -4265,7 +4278,9 @@ async def test_chat_kb_search_rejects_mixed_assigned_and_denied_kbs(monkeypatch)
     )
     search_knowledge_bases.assert_not_awaited()
     assert fake_agent.run_kwargs == []
-    release_lock_mock.assert_awaited_once_with("contoso", "conv-lock:agent:AnyAgent", "msg-lock", owner_token=None)
+    release_lock_mock.assert_awaited_once_with(
+        "contoso", "conv-lock:agent:AnyAgent", "msg-lock", owner_token=TEST_LOCK_OWNER
+    )
 
 
 @pytest.mark.asyncio
@@ -4534,7 +4549,9 @@ async def test_chat_streaming_rejects_capacity_before_persisting_user_message(mo
     assert exc_info.value.status_code == 503
     acquire_sse_mock.assert_awaited_once()
     persist_user_message_mock.assert_not_awaited()
-    release_lock_mock.assert_awaited_once_with("contoso", "conv-lock:agent:AnyAgent", "msg-lock", owner_token=None)
+    release_lock_mock.assert_awaited_once_with(
+        "contoso", "conv-lock:agent:AnyAgent", "msg-lock", owner_token=TEST_LOCK_OWNER
+    )
 
 
 @pytest.mark.asyncio
@@ -4626,7 +4643,7 @@ async def test_detached_consumer_releases_dedup_lock_after_background_completion
     finish_run_mock = AsyncMock(return_value=None)
     release_lock_mock = AsyncMock(return_value=None)
     monkeypatch.setattr(exec_mod.agent_chat_runtime, "settle_conversation_run", finish_run_mock)
-    monkeypatch.setattr(request_dedup_module, "release_request_lock", release_lock_mock)
+    monkeypatch.setattr(request_dedup_module, "_release_lock", release_lock_mock)
     schedule_memory_mock = Mock()
     monkeypatch.setattr(det_mod, "schedule_memory_creation", schedule_memory_mock)
 
@@ -5061,7 +5078,9 @@ async def test_chat_releases_lock_on_unexpected_error_before_handoff(monkeypatch
         assert settlement["error_info"]["error_category"] == (
             "validation_error" if error_class is ReasoningBudgetTooLargeError else "model_policy"
         )
-    release_lock_mock.assert_awaited_once_with("contoso", "conv-lock:agent:AnyAgent", "msg-lock", owner_token=None)
+    release_lock_mock.assert_awaited_once_with(
+        "contoso", "conv-lock:agent:AnyAgent", "msg-lock", owner_token=TEST_LOCK_OWNER
+    )
 
 
 @pytest.mark.asyncio
@@ -5160,7 +5179,7 @@ async def test_finish_preflight_detached_stream_does_not_raise_on_lock_release_f
     relay = exec_mod._DetachedSseRelay(root_call_id="root_preflight_cleanup", conversation_id="conv_cleanup")
     release_lock_mock = AsyncMock(side_effect=RuntimeError("redis unavailable"))
     finish_watchdog_mock = AsyncMock(return_value=None)
-    monkeypatch.setattr(request_dedup_module, "release_request_lock", release_lock_mock)
+    monkeypatch.setattr(request_dedup_module, "_release_lock", release_lock_mock)
     monkeypatch.setattr(det_mod, "_finish_detached_run_watchdog", finish_watchdog_mock)
 
     await det_mod._finish_preflight_detached_stream(
@@ -5213,7 +5232,9 @@ async def test_chat_finalizes_conversation_run_on_cancellation_before_handoff(mo
             credentials=None,
         )
 
-    release_lock_mock.assert_awaited_once_with("contoso", "conv-lock:agent:AnyAgent", "msg-lock", owner_token=None)
+    release_lock_mock.assert_awaited_once_with(
+        "contoso", "conv-lock:agent:AnyAgent", "msg-lock", owner_token=TEST_LOCK_OWNER
+    )
     finish_run_mock.assert_awaited_once_with(
         run_id=start_run_mock.await_args.kwargs["run_id"],
         status="cancelled",
@@ -5312,10 +5333,13 @@ async def test_chat_concurrent_conversation_turn_lock_rejects_second_submit(monk
     # First call to the conversation-turn lock acquires; second loses.
     lock_results = iter([True, False])
 
-    async def _turn_lock(*, tenant_id, conversation_id, message_id, ttl_sec):  # noqa: ANN001, ARG001
-        if message_id == exec_mod._CONVERSATION_TURN_LOCK_MESSAGE:
-            return next(lock_results)
-        return True
+    async def _turn_lock(*, tenant_id, conversation_id, message_id, ttl_sec):  # noqa: ANN001
+        granted = next(lock_results) if message_id == exec_mod._CONVERSATION_TURN_LOCK_MESSAGE else True
+        if not granted:
+            return None
+        return await grant_request_lock(
+            tenant_id=tenant_id, conversation_id=conversation_id, message_id=message_id, ttl_sec=ttl_sec
+        )
 
     monkeypatch.setattr(exec_mod, "try_acquire_request_lock", _turn_lock)
 
@@ -5363,10 +5387,14 @@ async def test_chat_first_message_without_conversation_id_locks_on_message_id(mo
 
     captured_keys: list[tuple[str | None, str]] = []
 
-    async def _lock(*, tenant_id, conversation_id, message_id, ttl_sec):  # noqa: ANN001, ARG001
+    async def _lock(*, tenant_id, conversation_id, message_id, ttl_sec):  # noqa: ANN001
         captured_keys.append((conversation_id, message_id))
         # First acquire succeeds; the immediate retry on the same key is a duplicate.
-        return captured_keys.count((conversation_id, message_id)) == 1
+        if captured_keys.count((conversation_id, message_id)) != 1:
+            return None
+        return await grant_request_lock(
+            tenant_id=tenant_id, conversation_id=conversation_id, message_id=message_id, ttl_sec=ttl_sec
+        )
 
     monkeypatch.setattr(exec_mod, "try_acquire_request_lock", _lock)
 
@@ -5476,7 +5504,7 @@ async def test_chat_new_thread_lock_is_per_user_so_two_users_same_message_id_bot
     # Patch everything EXCEPT the request lock so its real keying logic arbitrates.
     _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True)
     monkeypatch.setattr(exec_mod, "try_acquire_request_lock", request_dedup.try_acquire_request_lock)
-    monkeypatch.setattr(request_dedup_module, "release_request_lock", request_dedup.release_request_lock)
+    monkeypatch.setattr(request_dedup_module, "_release_lock", request_dedup._release_lock)
 
     resolved_ids: list[str] = []
 
@@ -5562,8 +5590,8 @@ async def test_direct_subagent_second_turn_with_different_message_id_gets_turn_i
     monkeypatch.setattr(direct_run_mod, "require_sub_agent", _fake_require_sub_agent)
     monkeypatch.setattr(direct_run_mod, "_resolve_or_create_conversation", _fake_resolve_or_create_conversation)
     monkeypatch.setattr(direct_run_mod, "_existing_chat_response_payload", AsyncMock(return_value=None))
-    monkeypatch.setattr(exec_mod, "try_acquire_request_lock", AsyncMock(return_value=True))
-    monkeypatch.setattr(request_dedup_module, "release_request_lock", AsyncMock(return_value=None))
+    monkeypatch.setattr(exec_mod, "try_acquire_request_lock", AsyncMock(side_effect=grant_request_lock))
+    monkeypatch.setattr(request_dedup_module, "_release_lock", AsyncMock(return_value=None))
     # An in-flight run already exists on the conversation → second turn rejected.
     active_run = SimpleNamespace(id="run-active", root_call_id="root-active", status="running")
     monkeypatch.setattr(exec_mod, "_active_conversation_run", AsyncMock(return_value=active_run))
@@ -5635,16 +5663,19 @@ async def test_direct_subagent_concurrent_conversation_turn_lock_rejects_second_
     monkeypatch.setattr(direct_run_mod, "_existing_chat_response_payload", AsyncMock(return_value=None))
     # No in-flight run row yet (the race window) → the lock is the only guard.
     monkeypatch.setattr(exec_mod, "_active_conversation_run", AsyncMock(return_value=None))
-    monkeypatch.setattr(request_dedup_module, "release_request_lock", AsyncMock(return_value=None))
+    monkeypatch.setattr(request_dedup_module, "_release_lock", AsyncMock(return_value=None))
 
     # Per-turn request lock always grants (different message_ids); the
     # conversation-turn lock grants once then denies the second submit.
     turn_lock_results = iter([True, False])
 
-    async def _lock(*, tenant_id, conversation_id, message_id, ttl_sec):  # noqa: ANN001, ARG001
-        if message_id == exec_mod._CONVERSATION_TURN_LOCK_MESSAGE:
-            return next(turn_lock_results)
-        return True
+    async def _lock(*, tenant_id, conversation_id, message_id, ttl_sec):  # noqa: ANN001
+        granted = next(turn_lock_results) if message_id == exec_mod._CONVERSATION_TURN_LOCK_MESSAGE else True
+        if not granted:
+            return None
+        return await grant_request_lock(
+            tenant_id=tenant_id, conversation_id=conversation_id, message_id=message_id, ttl_sec=ttl_sec
+        )
 
     monkeypatch.setattr(exec_mod, "try_acquire_request_lock", _lock)
     # Stop the winner right after the guard so the test only exercises serialization.
@@ -5788,8 +5819,8 @@ def _patch_direct_subagent_execution_deps(
     monkeypatch.setattr(direct_run_mod, "admit_agent_chat_input", _fake_admit)
     monkeypatch.setattr(direct_run_mod, "prepare_prompt_guardrails", prepare_prompt_guardrails)
     monkeypatch.setattr(direct_run_mod, "_build_runtime_kwargs", lambda request, **kwargs: {})  # noqa: ARG005
-    monkeypatch.setattr(exec_mod, "try_acquire_request_lock", AsyncMock(return_value=True))
-    monkeypatch.setattr(request_dedup_module, "release_request_lock", release_lock_mock)
+    monkeypatch.setattr(exec_mod, "try_acquire_request_lock", AsyncMock(side_effect=grant_request_lock))
+    monkeypatch.setattr(request_dedup_module, "_release_lock", release_lock_mock)
     monkeypatch.setattr(exec_mod.agent_chat_runtime, "start_conversation_run", AsyncMock(return_value="run-subagent"))
     monkeypatch.setattr(exec_mod.agent_chat_runtime, "settle_conversation_run", finish_run_mock)
     patch_root_turn_ownership(monkeypatch, exec_mod, direct_mod=direct_run_mod)
@@ -5896,7 +5927,7 @@ async def test_direct_subagent_duplicate_retry_returns_replay_payload(monkeypatc
     finish_run_mock.assert_not_awaited()
     # Existing conversation → the turn-serialization guard also releases its
     # conversation-scoped lease, so the per-turn request lock release is one of two.
-    release_lock_mock.assert_any_await("contoso", "conv-subagent", "msg-dup", owner_token=None)
+    release_lock_mock.assert_any_await("contoso", "conv-subagent", "msg-dup", owner_token=TEST_LOCK_OWNER)
 
 
 @pytest.mark.asyncio
@@ -5979,7 +6010,7 @@ async def test_direct_subagent_non_stream_survives_client_disconnect(monkeypatch
     # The conversation-turn lock is released eagerly once the run row exists, but
     # the per-turn dedup lock (msg-sa) must stay held until the shielded run
     # finishes so a fast-follow retry can't double-process the disconnected turn.
-    main_lock_release = call("contoso", "conv-subagent", "msg-sa", owner_token=None)
+    main_lock_release = call("contoso", "conv-subagent", "msg-sa", owner_token=TEST_LOCK_OWNER)
     finish_run_mock.assert_not_awaited()
     assert main_lock_release not in release_lock_mock.await_args_list
 
@@ -6010,9 +6041,9 @@ async def test_request_lock_and_sse_slot_are_acquired_concurrently(monkeypatch):
     slot_started = asyncio.Event()
     lease = _fake_sse_lease()
 
-    async def _lock(**_kwargs):
+    async def _lock(**kwargs):
         await asyncio.wait_for(slot_started.wait(), timeout=2)
-        return True
+        return await grant_request_lock(**kwargs)
 
     async def _slot(**_kwargs):
         slot_started.set()
@@ -6043,14 +6074,14 @@ async def test_lost_request_lock_releases_the_sse_slot(monkeypatch):
     release_lock_mock = AsyncMock(return_value=None)
 
     async def _lock(**_kwargs):
-        return False
+        return None
 
     async def _slot(**_kwargs):
         return lease
 
     monkeypatch.setattr(exec_mod, "try_acquire_request_lock", _lock)
     monkeypatch.setattr(exec_mod, "acquire_sse_slot_or_503", _slot)
-    monkeypatch.setattr(request_dedup_module, "release_request_lock", release_lock_mock)
+    monkeypatch.setattr(request_dedup_module, "_release_lock", release_lock_mock)
 
     with pytest.raises(HTTPException) as excinfo:
         await exec_mod._acquire_request_lock_and_slot(
@@ -6073,15 +6104,15 @@ async def test_sse_slot_rejection_releases_the_request_lock(monkeypatch):
     """The reverse order: the slot refuses, so the lock the gather took goes back."""
     release_lock_mock = AsyncMock(return_value=None)
 
-    async def _lock(**_kwargs):
-        return True
+    async def _lock(**kwargs):
+        return await grant_request_lock(**kwargs)
 
     async def _slot(**_kwargs):
         raise HTTPException(status_code=503, detail="no slots")
 
     monkeypatch.setattr(exec_mod, "try_acquire_request_lock", _lock)
     monkeypatch.setattr(exec_mod, "acquire_sse_slot_or_503", _slot)
-    monkeypatch.setattr(request_dedup_module, "release_request_lock", release_lock_mock)
+    monkeypatch.setattr(request_dedup_module, "_release_lock", release_lock_mock)
 
     with pytest.raises(HTTPException) as excinfo:
         await exec_mod._acquire_request_lock_and_slot(
@@ -6120,7 +6151,7 @@ async def test_cancelling_the_gather_releases_the_slot_the_lock_never_needed(mon
 
     monkeypatch.setattr(exec_mod, "try_acquire_request_lock", _lock)
     monkeypatch.setattr(exec_mod, "acquire_sse_slot_or_503", _slot)
-    monkeypatch.setattr(request_dedup_module, "release_request_lock", release_lock_mock)
+    monkeypatch.setattr(request_dedup_module, "_release_lock", release_lock_mock)
 
     task = asyncio.ensure_future(
         exec_mod._acquire_request_lock_and_slot(
@@ -6148,9 +6179,9 @@ async def test_cancelling_the_gather_releases_the_lock_the_slot_never_needed(mon
     release_lock_mock = AsyncMock(return_value=None)
     lock_taken = asyncio.Event()
 
-    async def _lock(**_kwargs):
+    async def _lock(**kwargs):
         lock_taken.set()
-        return True
+        return await grant_request_lock(**kwargs)
 
     async def _slot(**_kwargs):
         await asyncio.Event().wait()  # never returns; cancelled below
@@ -6158,7 +6189,7 @@ async def test_cancelling_the_gather_releases_the_lock_the_slot_never_needed(mon
 
     monkeypatch.setattr(exec_mod, "try_acquire_request_lock", _lock)
     monkeypatch.setattr(exec_mod, "acquire_sse_slot_or_503", _slot)
-    monkeypatch.setattr(request_dedup_module, "release_request_lock", release_lock_mock)
+    monkeypatch.setattr(request_dedup_module, "_release_lock", release_lock_mock)
 
     task = asyncio.ensure_future(
         exec_mod._acquire_request_lock_and_slot(
@@ -6184,14 +6215,14 @@ async def test_slot_error_behind_a_duplicate_refusal_is_logged(monkeypatch, capl
     release_lock_mock = AsyncMock(return_value=None)
 
     async def _lock(**_kwargs):
-        return False
+        return None
 
     async def _slot(**_kwargs):
         raise HTTPException(status_code=503, detail="no slots")
 
     monkeypatch.setattr(exec_mod, "try_acquire_request_lock", _lock)
     monkeypatch.setattr(exec_mod, "acquire_sse_slot_or_503", _slot)
-    monkeypatch.setattr(request_dedup_module, "release_request_lock", release_lock_mock)
+    monkeypatch.setattr(request_dedup_module, "_release_lock", release_lock_mock)
 
     with caplog.at_level(logging.WARNING), pytest.raises(HTTPException) as excinfo:
         await exec_mod._acquire_request_lock_and_slot(

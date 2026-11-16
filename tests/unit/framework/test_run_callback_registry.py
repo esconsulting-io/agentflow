@@ -11,6 +11,7 @@ import json
 from unittest.mock import AsyncMock
 
 import pytest
+from redis.exceptions import ConnectionError as RedisConnectionError
 
 from framework.utils import run_callback_registry as registry_mod
 from framework.utils.run_callback_registry import (
@@ -46,7 +47,7 @@ class _FakeRedis:
 @pytest.fixture
 def fake_redis(monkeypatch: pytest.MonkeyPatch) -> _FakeRedis:
     redis = _FakeRedis()
-    monkeypatch.setattr(registry_mod, "_get_redis", AsyncMock(return_value=redis))
+    monkeypatch.setattr(registry_mod, "get_shared_redis", AsyncMock(return_value=redis))
     return redis
 
 
@@ -110,7 +111,7 @@ async def test_registry_failure_is_terminal_and_loud_rather_than_silently_local(
     it existed to cover, while looking like resilience.
     """
     counted: list[str] = []
-    monkeypatch.setattr(registry_mod, "_get_redis", AsyncMock(side_effect=ConnectionError("redis down")))
+    monkeypatch.setattr(registry_mod, "get_shared_redis", AsyncMock(side_effect=RedisConnectionError("redis down")))
     monkeypatch.setattr(registry_mod, "safe_increment", lambda name, *_args, **_kwargs: counted.append(name))
 
     registered = await register_run_callback("run-1", url="https://example.com/hook", secret=_SECRET)
@@ -121,21 +122,16 @@ async def test_registry_failure_is_terminal_and_loud_rather_than_silently_local(
     assert registered is False
     assert counted == ["run_callback.register_failed"]
 
-    monkeypatch.setattr(registry_mod, "_get_redis", AsyncMock(return_value=_FakeRedis()))
+    monkeypatch.setattr(registry_mod, "get_shared_redis", AsyncMock(return_value=_FakeRedis()))
     assert await read_run_callback("run-1") is None
 
 
 async def test_registration_without_a_configured_redis_reports_failure(monkeypatch: pytest.MonkeyPatch) -> None:
-    """``get_shared_redis()`` returns None when Redis is unconfigured.
-
-    That used to surface as an ``AttributeError`` on ``None`` caught by the
-    same handler as a genuine Redis fault, so the most likely deployment
-    mistake was reported as an anonymous failure with a NoneType traceback.
-    """
-    monkeypatch.setattr("framework.utils.redis_pool.get_shared_redis", AsyncMock(return_value=None))
+    """``get_shared_redis()`` returns None when Redis is unconfigured; that is a named error, not a NoneType one."""
+    monkeypatch.setattr(registry_mod, "get_shared_redis", AsyncMock(return_value=None))
 
     with pytest.raises(registry_mod.RedisUnavailableError):
-        await registry_mod._get_redis()
+        await registry_mod._require_redis()
 
     assert await register_run_callback("run-1", url="https://example.com/hook", secret=_SECRET) is False
 

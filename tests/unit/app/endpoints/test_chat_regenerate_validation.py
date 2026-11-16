@@ -45,7 +45,9 @@ from framework.services.conversation_service import ConversationService
 from framework.tools.tool_manager import ToolManager
 from framework.utils import request_dedup as request_dedup_module
 from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.request_dedup import RequestLockLease
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+from tests.fixtures.request_lock import grant_request_lock
 from tests.fixtures.root_turn import patch_root_turn_ownership
 from tests.fixtures.settings import user_settings_fixture
 from tests.utils.real_data_factory import RealTestDataFactory
@@ -267,8 +269,8 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
     ) -> list[dict[str, Any]]:
         return []
 
-    async def _stub_try_acquire_request_lock(**_kwargs: Any) -> bool:
-        return True
+    async def _stub_try_acquire_request_lock(**kwargs: Any) -> RequestLockLease:
+        return await grant_request_lock(**kwargs)
 
     async def _stub_release_request_lock(*_args: Any, **_kwargs: Any) -> None:
         return None
@@ -332,7 +334,7 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
         _stub_gather_authorized_attachment_contents,
     )
     monkeypatch.setattr(execution_module, "try_acquire_request_lock", _stub_try_acquire_request_lock)
-    monkeypatch.setattr(request_dedup_module, "release_request_lock", _stub_release_request_lock)
+    monkeypatch.setattr(request_dedup_module, "_release_lock", _stub_release_request_lock)
     monkeypatch.setattr(
         execution_module.agent_chat_runtime,
         "start_conversation_run_best_effort",

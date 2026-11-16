@@ -26,15 +26,11 @@ has been told something false. Deliveries in flight are unaffected: the
 terminal path reads this registry once and hands the details to a durable
 outbox row, so a Redis flush after that point cannot lose the delivery.
 
-**There is deliberately no in-process fallback.** An earlier version kept a
-per-process dict for deployments without Redis. It was wrong in exactly the
-case it existed to cover: the worker that finalises a run is frequently not the
-one that accepted it — the stale-run reaper runs on whichever replica sweeps
-first — so the registration was invisible to the process that needed it, and
-the run went undelivered anyway. It also grew without bound, since a run that
-never terminalises never removes its entry. A fallback that fails precisely
-when it is needed is worse than none: it converts a loud, single, greppable
-failure into a silent one that looks like resilience.
+**There is no in-process fallback.** The worker that finalises a run is often
+not the one that accepted it — the stale-run reaper runs on whichever replica
+sweeps first — so a per-process registration would be invisible exactly where
+it is needed, while looking like resilience. A per-process map would also grow
+without bound, since a run that never terminalises never removes its entry.
 
 A failed registration is therefore terminal for that turn's callback, and is
 logged and counted so it is visible rather than inferred. The caller still has
@@ -44,11 +40,14 @@ its own deadline, so the cost is latency, not correctness.
 from __future__ import annotations
 
 import json
+from typing import Any
+
+from redis.exceptions import RedisError
 
 from config.settings import settings
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
-from framework.utils.redis_pool import redis_key_segment
+from framework.utils.redis_pool import get_shared_redis, redis_key_segment
 
 logger = get_logger()
 
@@ -63,21 +62,18 @@ def _key(run_id: str) -> str:
 
 
 class RedisUnavailableError(RuntimeError):
-    """Raised when there is no shared Redis client to hold a registration.
+    """There is no shared Redis client to hold a registration.
 
-    ``get_shared_redis()`` returns ``None`` for a deployment with Redis
-    unconfigured or unreachable, and reaching for an attribute on that ``None``
-    raised an ``AttributeError`` that the handlers below caught alongside
-    genuine Redis faults. That reported the single most likely
-    misconfiguration — Redis not wired up at all — as an anonymous registration
-    failure with a ``NoneType`` traceback. Naming it makes the log line say
-    what an operator actually has to fix.
+    ``get_shared_redis()`` returns ``None`` when Redis is unconfigured or its URL
+    is invalid. This is a named error so the failure log names that
+    misconfiguration instead of showing a generic Redis fault.
     """
 
 
-async def _get_redis():
-    from framework.utils.redis_pool import get_shared_redis
+_REGISTRY_ERRORS = (RedisError, RedisUnavailableError)
 
+
+async def _require_redis() -> Any:
     redis = await get_shared_redis()
     if redis is None:
         raise RedisUnavailableError("No shared Redis client is configured; run callbacks cannot be registered")
@@ -97,9 +93,9 @@ async def register_run_callback(run_id: str, *, url: str, secret: str) -> bool:
         raise ValueError("run_id is required to register a completion callback")
     payload = json.dumps({"url": url, "secret": secret}, separators=(",", ":"))
     try:
-        redis = await _get_redis()
+        redis = await _require_redis()
         await redis.set(_key(run_id), payload, ex=_TTL_SECONDS)
-    except Exception:  # noqa: BLE001 — reported to the caller as False, which fails the turn with 503
+    except _REGISTRY_ERRORS:  # reported to the caller as False, which fails the turn with 503
         logger.error(
             f"Failed to register completion callback for run {run_id}; the turn is refused",
             event="run_callback.register_failed",
@@ -114,21 +110,18 @@ async def register_run_callback(run_id: str, *, url: str, secret: str) -> bool:
 async def read_run_callback(run_id: str) -> dict[str, str] | None:
     """Read this run's delivery details without consuming them.
 
-    Deliberately not read-and-clear. An earlier version used ``GETDEL`` for
-    duplicate protection, but the terminal compare-and-set already provides
-    that completely — exactly one caller ever observes the transition, so only
-    one can reach this function for a given run. What ``GETDEL`` did buy was a
-    durability hole: a failure between clearing the key and committing the
-    outbox row left the run terminal, the destination gone, and nothing to
-    retry from. Clearing after the row commits closes it.
+    Reading does not clear the key: clearing before the outbox row commits would
+    lose the destination on a failure in between. The caller clears it after the
+    commit. Duplicate delivery is already prevented by the terminal
+    compare-and-set, which lets exactly one caller reach this for a given run.
     """
     if not run_id:
         return None
     raw: str | None = None
     try:
-        redis = await _get_redis()
+        redis = await _require_redis()
         raw = await redis.get(_key(run_id))
-    except Exception:  # noqa: BLE001 — see module docstring
+    except _REGISTRY_ERRORS:  # see module docstring
         logger.error(
             f"Failed to read completion callback for run {run_id}; this turn will not be delivered",
             event="run_callback.read_failed",
@@ -142,6 +135,8 @@ async def read_run_callback(run_id: str) -> dict[str, str] | None:
     try:
         decoded = json.loads(raw)
     except json.JSONDecodeError:
+        decoded = None
+    if not isinstance(decoded, dict):
         logger.warning(
             f"Discarding malformed completion callback entry for run {run_id}",
             event="run_callback.malformed",
@@ -165,7 +160,7 @@ async def clear_run_callback(run_id: str) -> None:
     if not run_id:
         return
     try:
-        redis = await _get_redis()
+        redis = await _require_redis()
         await redis.delete(_key(run_id))
-    except Exception:  # noqa: BLE001 — the TTL reclaims the key regardless
-        logger.debug(f"Failed to clear completion callback for run {run_id}")
+    except _REGISTRY_ERRORS as exc:  # the TTL reclaims the key regardless
+        logger.debug(f"Failed to clear completion callback for run {run_id}: {exc}")

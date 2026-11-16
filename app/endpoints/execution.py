@@ -244,7 +244,6 @@ from framework.utils.redis_pool import get_shared_redis, redis_key_segment
 from framework.utils.request_dedup import (
     RequestLockLease,
     RequestLockUnavailable,
-    get_request_lock_owner_token,
     try_acquire_request_lock,
 )
 from framework.utils.run_callback_registry import register_run_callback
@@ -1147,13 +1146,13 @@ async def _guard_conversation_turn_serialization(
     conversations. Origin-keyed creators serialize because a unique-key race
     can resolve multiple nominally new requests onto the same conversation.
     """
-    acquired = await try_acquire_request_lock(
+    lease = await try_acquire_request_lock(
         tenant_id=current_user.tenant_name,
         conversation_id=conversation_id,
         message_id=_CONVERSATION_TURN_LOCK_MESSAGE,
         ttl_sec=lock_ttl_sec,
     )
-    if not acquired:
+    if lease is None:
         raise conflict_error(
             error_code=ERROR_CODE_DUPLICATE_IN_FLIGHT,
             message=(
@@ -1162,16 +1161,7 @@ async def _guard_conversation_turn_serialization(
             ),
             extra={"conversation_id": conversation_id},
         )
-    lifecycle.conversation_turn_lock_lease = RequestLockLease(
-        tenant_id=current_user.tenant_name,
-        conversation_id=conversation_id,
-        message_id=_CONVERSATION_TURN_LOCK_MESSAGE,
-        owner_token=get_request_lock_owner_token(
-            tenant_id=current_user.tenant_name,
-            conversation_id=conversation_id,
-            message_id=_CONVERSATION_TURN_LOCK_MESSAGE,
-        ),
-    )
+    lifecycle.conversation_turn_lock_lease = lease
 
     active_run = await _active_conversation_run(conversation_id)
     if active_run is not None and await ConversationService.reap_orphaned_run(active_run) is not None:
@@ -1556,24 +1546,13 @@ async def _acquire_request_lock_and_slot(
     async def _acquire_lock() -> bool:
         if not lock_requested:
             return True
-        acquired = await try_acquire_request_lock(
+        lifecycle.lock_lease = await try_acquire_request_lock(
             tenant_id=current_user.tenant_name,
             conversation_id=lock_conversation_id,
             message_id=lock_message_id,
             ttl_sec=lock_ttl_sec,
         )
-        if acquired:
-            lifecycle.lock_lease = RequestLockLease(
-                tenant_id=current_user.tenant_name,
-                conversation_id=lock_conversation_id,
-                message_id=lock_message_id,
-                owner_token=get_request_lock_owner_token(
-                    tenant_id=current_user.tenant_name,
-                    conversation_id=lock_conversation_id,
-                    message_id=lock_message_id,
-                ),
-            )
-        return acquired
+        return lifecycle.lock_lease is not None
 
     async def _acquire_slot() -> None:
         if not stream:

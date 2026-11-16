@@ -48,6 +48,7 @@ from framework.services.scoped_config_override_service import ScopedConfigOverri
 from framework.services.scoped_resource_binding_service import ScopedResourceBinding, ScopedResourceBindingService
 from framework.utils import request_dedup as request_dedup_module
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+from tests.fixtures.request_lock import TEST_LOCK_OWNER, grant_request_lock
 from tests.fixtures.settings import user_settings_fixture
 
 pytestmark = [
@@ -916,8 +917,8 @@ def _patch_chat_endpoint_dependencies(monkeypatch, *, assigned_kb_ids: list[str]
         "auto_recall_conversations",
         AsyncMock(return_value=None),
     )
-    monkeypatch.setattr(execution_endpoints, "try_acquire_request_lock", AsyncMock(return_value=True))
-    monkeypatch.setattr(request_dedup_module, "release_request_lock", release_lock)
+    monkeypatch.setattr(execution_endpoints, "try_acquire_request_lock", AsyncMock(side_effect=grant_request_lock))
+    monkeypatch.setattr(request_dedup_module, "_release_lock", release_lock)
     monkeypatch.setattr(chat_preparation_endpoints, "search_knowledge_bases_by_ids", search_knowledge_bases)
     return {
         "agent": fake_agent,
@@ -1214,7 +1215,7 @@ async def test_agent_chat_returns_403_when_requested_kbs_are_not_assigned(
             "test-tenant",
             "conv-denied-kb:agent:test-agent",
             "msg-denied-kb",
-            owner_token=None,
+            owner_token=TEST_LOCK_OWNER,
         )
     finally:
         app.dependency_overrides.pop(get_current_principal, None)
@@ -1255,7 +1256,7 @@ async def test_agent_chat_returns_403_when_any_requested_kb_is_not_assigned(
             "test-tenant",
             "conv-mixed-kb:agent:test-agent",
             "msg-mixed-kb",
-            owner_token=None,
+            owner_token=TEST_LOCK_OWNER,
         )
     finally:
         app.dependency_overrides.pop(get_current_principal, None)

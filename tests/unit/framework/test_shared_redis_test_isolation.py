@@ -5,7 +5,7 @@ its connection pool to the event loop that first uses it. pytest-asyncio
 runs every async test on a fresh loop, so a client cached during one test
 raises ``Event loop is closed`` for every operation in the next. That
 silently neuters the request-dedup compare-and-delete in
-``release_request_lock``: a successfully-acquired ``agentflow_request_lock:*``
+``RequestLockLease.release``: a successfully-acquired ``agentflow_request_lock:*``
 key is never freed, so the next same-key request 409s for the full 30s
 TTL. Concretely it made
 ``tests/unit/app/endpoints/test_chat_regenerate_validation.py`` flake under
@@ -49,7 +49,7 @@ def test_autouse_fixture_resets_shared_redis_and_dedup_state() -> None:
     # Dirty the module-global caches the autouse fixture exists to reset.
     redis_pool._redis_checked = True
     redis_pool._redis_client = object()  # stand-in for a loop-bound client
-    assert request_dedup._local_acquire(_SENTINEL_KEY, 30) is True
+    assert request_dedup._local_acquire(_SENTINEL_KEY, 30) is not None
     assert _SENTINEL_KEY in request_dedup._local_locks
 
     # Invoke the same reset code the autouse fixture calls. If either
@@ -60,4 +60,4 @@ def test_autouse_fixture_resets_shared_redis_and_dedup_state() -> None:
     assert redis_pool._redis_checked is False
     assert redis_pool._redis_client is None
     assert _SENTINEL_KEY not in request_dedup._local_locks
-    assert request_dedup._local_acquire(_SENTINEL_KEY, 30) is True
+    assert request_dedup._local_acquire(_SENTINEL_KEY, 30) is not None
