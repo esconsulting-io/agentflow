@@ -784,7 +784,7 @@ async def test_catalog_priced_openrouter_model_survives_save_reload_and_runtime_
             disabled_models=frozenset(),
         )
     )
-    service._apply_byo_mode_if_policy_ready_in_session = AsyncMock()
+    service._validate_active_byo_policy_in_session = AsyncMock()
     service._register_byo_billing_scope = AsyncMock()  # type: ignore[method-assign]
 
     saved = await service.save_tenant_key(
@@ -852,7 +852,7 @@ async def test_first_byo_credential_uses_code_prices_without_scope_import(monkey
     service._get_encryption = MagicMock()
     service._get_encryption.return_value.encrypt.return_value = "encrypted-openai-key"
     service._lock_model_policy_state_in_session = AsyncMock(return_value=SimpleNamespace(mode="platform"))
-    service._apply_byo_mode_if_policy_ready_in_session = AsyncMock()
+    service._validate_active_byo_policy_in_session = AsyncMock()
     service._register_byo_billing_scope = AsyncMock()  # type: ignore[method-assign]
     pricing_lookup = AsyncMock(side_effect=AssertionError("credential-only setup must not require a rate card"))
     monkeypatch.setattr("sqlalchemy.ext.asyncio.create_async_engine", pricing_lookup)
@@ -908,7 +908,7 @@ async def test_save_tenant_key_rejects_only_new_byo_models_missing_from_credenti
     service._get_encryption = MagicMock()
     service._get_encryption.return_value.encrypt.return_value = "encrypted-new-key"
     service._lock_model_policy_state_in_session = AsyncMock(return_value=SimpleNamespace(mode="platform"))
-    service._apply_byo_mode_if_policy_ready_in_session = AsyncMock()
+    service._validate_active_byo_policy_in_session = AsyncMock()
     service._register_byo_billing_scope = AsyncMock()  # type: ignore[method-assign]
     catalog_price = MagicMock(return_value=_chat_rate_card(retained_model))
     monkeypatch.setattr(tenant_llm_service_module, "code_catalog_rate_card", catalog_price)
@@ -963,7 +963,7 @@ async def test_save_tenant_key_can_remove_retained_byo_model_without_current_car
     service._get_encryption = MagicMock()
     service._get_encryption.return_value.encrypt.return_value = "encrypted-new-key"
     service._lock_model_policy_state_in_session = AsyncMock(return_value=SimpleNamespace(mode="platform"))
-    service._apply_byo_mode_if_policy_ready_in_session = AsyncMock()
+    service._validate_active_byo_policy_in_session = AsyncMock()
     service._register_byo_billing_scope = AsyncMock()  # type: ignore[method-assign]
     catalog_price = MagicMock(side_effect=AssertionError("removal must not query pricing"))
     monkeypatch.setattr(tenant_llm_service_module, "code_catalog_rate_card", catalog_price)
@@ -1014,7 +1014,7 @@ async def test_update_model_preferences_rejects_new_model_missing_from_credentia
     service._get_encryption = MagicMock()
     service._get_encryption.return_value.decrypt.return_value = "sk-existing"
     service._lock_model_policy_state_in_session = AsyncMock(return_value=SimpleNamespace(mode="platform"))
-    service._apply_byo_mode_if_policy_ready_in_session = AsyncMock()
+    service._validate_active_byo_policy_in_session = AsyncMock()
     service._register_byo_billing_scope = AsyncMock()  # type: ignore[method-assign]
     catalog_price = MagicMock(return_value=_chat_rate_card(retained_model))
     monkeypatch.setattr(tenant_llm_service_module, "code_catalog_rate_card", catalog_price)
@@ -1066,7 +1066,7 @@ async def test_update_model_preferences_can_remove_retained_model_without_curren
     service._get_encryption = MagicMock()
     service._get_encryption.return_value.decrypt.return_value = "sk-existing"
     service._lock_model_policy_state_in_session = AsyncMock(return_value=SimpleNamespace(mode="platform"))
-    service._apply_byo_mode_if_policy_ready_in_session = AsyncMock()
+    service._validate_active_byo_policy_in_session = AsyncMock()
     service._register_byo_billing_scope = AsyncMock()  # type: ignore[method-assign]
     catalog_price = MagicMock(side_effect=AssertionError("removal must not query pricing"))
     monkeypatch.setattr(tenant_llm_service_module, "code_catalog_rate_card", catalog_price)

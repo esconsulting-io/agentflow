@@ -74,48 +74,28 @@ async def seed_agent(factory, *, model=SELECTED, active=True):
     return agent_id
 
 
-@pytest.mark.parametrize("operation", ["save_key", "set_mode"])
-async def test_byo_transition_preserves_selected_model_and_original_configuration(model_access_database, operation):
+async def test_explicit_byo_activation_preserves_selected_model_and_saved_configuration(model_access_database):
     _db, service, factory = model_access_database
     agent_id = await seed_agent(factory)
-    config_id = str(uuid.uuid4())
-    if operation == "set_mode":
-        async with factory() as session:
-            session.add(
-                LLMConfigurationModel(
-                    uuid=config_id,
-                    provider="openai",
-                    key_source="tenant",
-                    encrypted_api_key="original",
-                    allowed_models=[RETAINED],
-                    is_active=True,
-                    created_by_user_id="admin",
-                    updated_by_user_id="admin",
-                )
-            )
-            await session.commit()
+    saved = await service.save_tenant_key("owned-test", "openai", "key", "admin", allowed_models=[RETAINED])
+    assert await service.get_llm_key_mode("owned-test") == "platform"
+
     with pytest.raises(ModelAccessReferenced) as caught:
-        if operation == "save_key":
-            await service.save_tenant_key("owned-test", "openai", "key", "admin", allowed_models=[RETAINED])
-        else:
-            await service.set_llm_key_mode("owned-test", "byo", updated_by="admin")
+        await service.set_llm_key_mode("owned-test", "byo", updated_by="admin")
     assert caught.value.agent_ids == [agent_id]
     assert caught.value.model_ids == [SELECTED]
+
     async with factory() as session:
         assert (await session.execute(sa.select(TenantConfigModel.llm_key_mode))).scalar_one() == "platform"
-        configs = (await session.execute(sa.select(LLMConfigurationModel))).scalars().all()
-        assert [(config.uuid, config.encrypted_api_key) for config in configs] == (
-            [(config_id, "original")] if operation == "set_mode" else []
-        )
+        config = (await session.scalars(sa.select(LLMConfigurationModel))).one()
+        assert (config.uuid, config.encrypted_api_key, config.allowed_models) == (saved.uuid, "encrypted", [RETAINED])
+        agent = await session.get(Agent, agent_id)
+        assert agent.llm_config["model"] == SELECTED
         await session.execute(sa.update(Agent).where(Agent.id == agent_id).values(llm_config={"model": RETAINED}))
         await session.commit()
-    # The transition succeeds once the reference has actually been changed.
-    if operation == "save_key":
-        await service.save_tenant_key("owned-test", "openai", "key", "admin", allowed_models=[RETAINED])
-    else:
-        await service.set_llm_key_mode("owned-test", "byo", updated_by="admin")
-    async with factory() as session:
-        assert (await session.execute(sa.select(TenantConfigModel.llm_key_mode))).scalar_one() == "byo"
+
+    await service.set_llm_key_mode("owned-test", "byo", updated_by="admin")
+    assert await service.get_llm_key_mode("owned-test") == "byo"
 
 
 async def wait_until_blocked(factory, blocker_pid, task):

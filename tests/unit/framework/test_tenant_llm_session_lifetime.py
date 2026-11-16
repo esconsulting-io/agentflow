@@ -530,7 +530,7 @@ async def test_bedrock_model_discovery_runs_after_read_session_closes() -> None:
         )
     )
     service._bedrock_discovery.discover_cached = AsyncMock(side_effect=discover)
-    service._apply_byo_mode_if_policy_ready_in_session = AsyncMock()
+    service._validate_active_byo_policy_in_session = AsyncMock()
     service._validate_new_byo_model_pricing_for_scope = AsyncMock()
 
     updated = await service.update_model_preferences(

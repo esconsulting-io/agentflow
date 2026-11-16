@@ -1147,7 +1147,7 @@ class TestKeyCaching:
         service._get_encryption = MagicMock()
         service._get_encryption.return_value.encrypt.return_value = "encrypted-value"
         service._lock_model_policy_state_in_session = AsyncMock(return_value=SimpleNamespace(mode="platform"))
-        service._apply_byo_mode_if_policy_ready_in_session = AsyncMock()
+        service._validate_active_byo_policy_in_session = AsyncMock()
         service._validate_model_list = MagicMock(side_effect=AssertionError("omitted allowlist must not validate"))
 
         saved = await service.save_tenant_key("tenant-a", "openai", "sk-new", "user-1", allowed_models=None)
@@ -1202,7 +1202,7 @@ class TestKeyCaching:
             return_value=[BedrockDiscoveredModel(id="bedrock/anthropic.claude-3-5-haiku-20241022-v1:0")]
         )
         service._lock_model_policy_state_in_session = AsyncMock(return_value=SimpleNamespace(mode="platform"))
-        service._apply_byo_mode_if_policy_ready_in_session = AsyncMock()
+        service._validate_active_byo_policy_in_session = AsyncMock()
         service._validate_model_list = MagicMock(side_effect=AssertionError("omitted allowlist must not validate"))
 
         saved = await service.save_bedrock_credentials(
@@ -1254,8 +1254,7 @@ class TestKeyCaching:
                 enabled_embedding_models=frozenset(),
             )
         )
-        service._apply_byo_mode_if_policy_ready_in_session = AsyncMock()
-        service._set_tenant_uses_custom_keys_in_session = AsyncMock()
+        service._validate_active_byo_policy_in_session = AsyncMock()
 
         with patch("framework.services.tenant_llm_service.get_database", AsyncMock(return_value=mock_db)):
             saved = await service.save_tenant_key(
@@ -1266,9 +1265,8 @@ class TestKeyCaching:
             )
 
         assert saved.allowed_models == [retained]
-        assert service._apply_byo_mode_if_policy_ready_in_session.await_count == 2
+        assert service._validate_active_byo_policy_in_session.await_count == 2
         assert service._lock_model_policy_state_in_session.await_count == 2
-        service._set_tenant_uses_custom_keys_in_session.assert_not_awaited()
 
     async def test_delete_tenant_key_invalidates_cache(self, service):
         """delete_tenant_key pops cached entries for the deleted config's tenant+provider."""

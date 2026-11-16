@@ -1278,25 +1278,16 @@ class TenantLLMService:
         row = result.one()
         return self._model_policy_state_from_row(row)
 
-    async def _apply_byo_mode_if_policy_ready_in_session(
+    async def _validate_active_byo_policy_in_session(
         self,
-        tenant_id: str,
         session,
         *,
         policy_state: _TenantModelPolicyState,
     ) -> None:
-        await session.flush()
-        try:
-            following = await self._validate_byo_policy_ready_in_session(session, policy_state=policy_state)
-        except ValueError:
-            if policy_state.mode == "byo":
-                raise
-            return
-
         if policy_state.mode != "byo":
-            previous = await self._get_model_policy_in_session(session, policy_state)
-            await self._validate_model_policy_transition_in_session(session, previous, following)
-        await self._set_tenant_uses_custom_keys_in_session(tenant_id, True, session)
+            return
+        await session.flush()
+        await self._validate_byo_policy_ready_in_session(session, policy_state=policy_state)
 
     async def get_model_access_settings(self, tenant_id: str) -> TenantModelAccessSettings:
         """Read only saved policy columns, without credentials, discovery, or initialization."""
@@ -1334,9 +1325,8 @@ class TenantLLMService:
     async def get_llm_key_mode(self, tenant_id: str) -> Literal["platform", "byo"]:
         """Return tenant-wide LLM key mode.
 
-        New tenants default to platform mode. Saving tenant keys switches the
-        mode to BYO once the resulting policy has required chat and embedding
-        coverage; BYO mode stays on until explicitly changed.
+        New tenants default to platform mode. Provider configuration changes
+        preserve the active mode; source activation is an explicit operation.
         """
         async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
             result = await session.execute(
@@ -2352,31 +2342,6 @@ class TenantLLMService:
         )
         return ResolvedTenantModel(model=candidates[0], policy=policy) if candidates else None
 
-    async def _set_tenant_uses_custom_keys_in_session(self, tenant_id: str, use_custom: bool, _session) -> None:
-        """
-        Set the tenant's opt-in flag for using custom API keys (within existing session).
-
-        Args:
-            tenant_id: Tenant identifier
-            use_custom: True to use custom keys, False to use platform-default keys
-            session: Database session (must be active)
-        """
-
-        mode = "byo" if use_custom else "platform"
-        await _session.execute(
-            sa.text(
-                """
-                INSERT INTO tenant_config (id, llm_key_mode, updated_at)
-                VALUES (CAST(:id AS UUID), :mode, NOW())
-                ON CONFLICT (id) DO UPDATE SET
-                    llm_key_mode = EXCLUDED.llm_key_mode,
-                    updated_at = NOW()
-                """
-            ),
-            {"id": _TENANT_CONFIG_SINGLETON_ID, "mode": mode},
-        )
-        logger.info(f"Set tenant LLM key mode for {tenant_id}: {mode}")
-
     async def _get_tenant_key(self, tenant_id: str, provider: str) -> str | None:
         """Fetch and decrypt tenant API key from database.
 
@@ -2810,7 +2775,7 @@ class TenantLLMService:
         """
         Save or update tenant API key configuration.
 
-        Enables BYO mode when the saved configuration leaves the tenant with a complete BYO policy.
+        Preserves the active source and required coverage for an already active BYO policy.
 
         Args:
             tenant_id: Tenant identifier
@@ -2906,11 +2871,9 @@ class TenantLLMService:
                 session.add(existing)
                 logger.info(f"Created new LLM config for {tenant_id}/{provider}")
 
-            # If the resulting policy is usable, enable BYO mode atomically with
-            # the key update. Existing BYO tenants fail fast if this edit would
-            # remove required chat or embedding coverage.
-            await self._apply_byo_mode_if_policy_ready_in_session(
-                tenant_id,
+            # Preserve the active source. Existing BYO tenants fail atomically
+            # if this edit would remove required chat or embedding coverage.
+            await self._validate_active_byo_policy_in_session(
                 session,
                 policy_state=policy_state,
             )
@@ -2967,8 +2930,7 @@ class TenantLLMService:
                 existing.updated_by_user_id = user_id
                 existing.is_active = True
                 existing.provider = provider
-                await self._apply_byo_mode_if_policy_ready_in_session(
-                    tenant_id,
+                await self._validate_active_byo_policy_in_session(
                     session,
                     policy_state=policy_state,
                 )
@@ -3114,8 +3076,7 @@ class TenantLLMService:
                 session.add(existing)
                 logger.info(f"Created Bedrock LLM config for {tenant_id}")
 
-            await self._apply_byo_mode_if_policy_ready_in_session(
-                tenant_id,
+            await self._validate_active_byo_policy_in_session(
                 session,
                 policy_state=policy_state,
             )
@@ -3293,8 +3254,7 @@ class TenantLLMService:
             if normalized_allowed is not None:
                 config.allowed_models = normalized_allowed
             config.updated_by_user_id = user_id
-            await self._apply_byo_mode_if_policy_ready_in_session(
-                tenant_id,
+            await self._validate_active_byo_policy_in_session(
                 session,
                 policy_state=policy_state,
             )
