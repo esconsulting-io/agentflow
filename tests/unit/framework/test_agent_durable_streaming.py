@@ -1189,7 +1189,7 @@ async def test_dict_sentinel_terminal_event_never_reaches_consumer(monkeypatch):
         for event in consumer_events:
             yield event
 
-    collected = await collect_events_to_json(_replay_consumer_events(), collection_error_policy="raise")
+    collected = await collect_events_to_json(_replay_consumer_events())
     assert all(
         not ("final_response" in (item.get("content") or {}) and "tool_calls" in (item.get("content") or {}))
         for item in collected

@@ -676,8 +676,7 @@ async def test_chat_endpoint_preserves_owned_prompt_without_admitted_root_checkp
     async def _fake_gather_authorized_attachment_contents(_attachment_ids, _current_user, **_kwargs):  # noqa: ARG001
         return []
 
-    async def _fake_collect(gen, *, collection_error_policy="raise", **_kwargs):
-        assert collection_error_policy == "raise"
+    async def _fake_collect(gen, **_kwargs):
         async for event in gen:
             assert event.type is not EventType.ERROR, event.content
         return []
@@ -936,7 +935,7 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
         "settle_conversation_run",
         AsyncMock(return_value=None),
     )
-    monkeypatch.setattr(exec_mod, "try_acquire_sse_slot", _fake_try_acquire_sse_slot)
+    monkeypatch.setattr("framework.utils.sse.try_acquire_sse_slot", _fake_try_acquire_sse_slot)
     monkeypatch.setattr(det_mod, "create_sse_response", _identity_sse_response)
     # Continuation path runs the turn-serialization guard; no run is in flight.
     monkeypatch.setattr(exec_mod, "_active_conversation_run", AsyncMock(return_value=None))

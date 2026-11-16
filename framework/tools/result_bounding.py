@@ -283,7 +283,7 @@ def bound_result(
     state = _Bounding(remaining=budget_chars)
     # Normalize once before sizing whole list items. Keep the depth guard at
     # this module's boundary so every structural cut still gets a manifest path.
-    jsonable = safe_json_serialize(value, _max_depth=MAX_RESULT_DEPTH)
+    jsonable = safe_json_serialize(value, max_depth=MAX_RESULT_DEPTH)
     return _bound(
         jsonable, state, base_path, 0, base_indices if base_indices is not None else [], root_keys
     ), state.truncations

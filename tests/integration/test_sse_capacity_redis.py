@@ -1,7 +1,6 @@
 """Real Lua admission reports the binding limit without leaking rolled-back leases."""
 
 import os
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 import uuid
 
@@ -14,22 +13,14 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 _REDIS_URL = os.getenv("REDIS_URL")
 
 
-@pytest.mark.parametrize("batched", [True, False])
 @pytest.mark.parametrize("scope", ["global", "tenant", "user"])
-async def test_redis_capacity_diagnostic_and_rollback(monkeypatch, scope, batched):
+async def test_redis_capacity_diagnostic_and_rollback(monkeypatch, scope):
     if not _REDIS_URL:
         pytest.skip("REDIS_URL required")
     redis = Redis.from_url(_REDIS_URL)
     prefix = f"load-diagnostics-test:{uuid.uuid4().hex}"
     monkeypatch.setattr(sse, "_DISTRIBUTED_SSE_SLOT_KEY", prefix)
-    client = (
-        redis
-        if batched
-        else SimpleNamespace(
-            eval=redis.eval, zrem=redis.zrem, zcard=redis.zcard, expire=redis.expire, delete=redis.delete
-        )
-    )
-    monkeypatch.setattr(sse, "_get_sse_redis", AsyncMock(return_value=client))
+    monkeypatch.setattr(sse, "get_shared_redis", AsyncMock(return_value=redis))
     for name, dimension in (
         ("_MAX_SSE_CONNECTIONS", "global"),
         ("_MAX_SSE_CONNECTIONS_PER_TENANT", "tenant"),

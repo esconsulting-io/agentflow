@@ -68,7 +68,7 @@ async def test_llm_chat_streaming_acquires_sse_slot_before_response_creation():
     with (
         patch.object(llm.ServiceRegistry, "get", Mock(return_value=service)),
         patch.object(llm, "_resolve_request_model", new=AsyncMock(return_value="openai/gpt-5.4-mini")),
-        patch.object(llm, "try_acquire_sse_slot", new=_acquire),
+        patch("framework.utils.sse.try_acquire_sse_slot", new=_acquire),
         patch.object(llm, "create_sse_response", new=_create_sse_response),
     ):
         response = await llm.llm_chat(_request(stream=True), _http_request(), current_user=_user())
@@ -84,7 +84,7 @@ async def test_llm_chat_streaming_rejects_at_capacity_without_creating_sse_respo
     with (
         patch.object(llm.ServiceRegistry, "get", Mock(return_value=service)),
         patch.object(llm, "_resolve_request_model", new=AsyncMock(return_value="openai/gpt-5.4-mini")),
-        patch.object(llm, "try_acquire_sse_slot", new=AsyncMock(return_value=None)),
+        patch("framework.utils.sse.try_acquire_sse_slot", new=AsyncMock(return_value=None)),
         patch.object(llm, "create_sse_response", Mock()) as create_sse_response,
         pytest.raises(HTTPException) as exc_info,
     ):
@@ -116,7 +116,7 @@ async def test_llm_chat_streaming_preserves_user_budget_exception_and_releases_s
     with (
         patch.object(llm.ServiceRegistry, "get", Mock(return_value=service)),
         patch.object(llm, "_resolve_request_model", new=AsyncMock(return_value="openai/gpt-5.4-mini")),
-        patch.object(llm, "try_acquire_sse_slot", new=AsyncMock(return_value=lease)),
+        patch("framework.utils.sse.try_acquire_sse_slot", new=AsyncMock(return_value=lease)),
         patch.object(llm, "create_sse_response", Mock()) as create_sse_response,
         pytest.raises(UserBudgetLimitReached),
     ):
@@ -155,7 +155,7 @@ async def test_llm_chat_streaming_closes_provider_stream_when_sse_closes_before_
     with (
         patch.object(llm.ServiceRegistry, "get", Mock(return_value=service)),
         patch.object(llm, "_resolve_request_model", new=AsyncMock(return_value="openai/gpt-5.4-mini")),
-        patch.object(llm, "try_acquire_sse_slot", new=AsyncMock(return_value=lease)),
+        patch("framework.utils.sse.try_acquire_sse_slot", new=AsyncMock(return_value=lease)),
         patch.object(llm, "create_sse_response", new=_create_sse_response),
     ):
         await llm.llm_chat(_request(stream=True), _http_request(), current_user=_user())

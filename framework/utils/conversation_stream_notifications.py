@@ -18,14 +18,9 @@ _MAX_LOCAL_WAKE_STATES = 10_000
 _REDIS_WAKE_TTL_SECONDS = 86_400
 _DEFAULT_WAIT_TIMEOUT_SECONDS = 300.0
 
-# Bumping the generation, refreshing its TTL, and publishing the new value are
-# one logical wake, and PUBLISH needs the value INCR returns. Running them as
-# three awaited commands cost three round trips per notification — roughly 25
-# times per streamed response. One script does the whole wake in one trip and
-# keeps the ordering (a subscriber that reacts to the message and then reads the
-# counter can never see a value older than the one it was told about). It is
-# dispatched via ``register_script``, which sends EVALSHA and only falls back to
-# EVAL after a NOSCRIPT — the body no longer travels on every wake.
+# One wake is a single round trip: bump the generation, refresh its TTL, and
+# publish the new value atomically. A subscriber that reads the counter after
+# receiving the message never sees a value older than the one it was sent.
 _WAKE_SCRIPT = """
 local generation = redis.call('INCR', KEYS[1])
 redis.call('EXPIRE', KEYS[1], ARGV[1])
@@ -281,5 +276,6 @@ __all__ = [
     "ConversationStreamWakeCursor",
     "capture_conversation_stream_wake_cursor",
     "notify_conversation_stream_changed",
+    "notify_conversation_streams_changed",
     "wait_for_conversation_stream_change",
 ]

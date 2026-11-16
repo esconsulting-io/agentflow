@@ -50,7 +50,7 @@ from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.refresh import KB_REFRESH_OPERATION, reconcile_refresh_finalization
 from framework.logging.enhanced_logger import get_logger
 from framework.services.conversation_service import ConversationService
-from framework.utils.sse import acquire_sse_slot_or_503, create_sse_response, try_acquire_sse_slot
+from framework.utils.sse import acquire_sse_slot_or_503, create_sse_response
 
 router = APIRouter(
     prefix="/batches",
@@ -601,7 +601,6 @@ async def stream_batch_status(
     sse_lease = await acquire_sse_slot_or_503(
         tenant_id=current_user.tenant_name,
         user_id=current_user.user_id,
-        acquire=try_acquire_sse_slot,
     )
     try:
         return create_sse_response(

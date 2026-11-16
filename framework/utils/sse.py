@@ -7,39 +7,37 @@ and standard SSE features.
 """
 
 import asyncio
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Mapping
 import contextlib
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import inspect
 import json
-import os
 import re
 import time
-from typing import TYPE_CHECKING, Any
+from typing import Any
 import uuid
 
 from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
 
+from config import settings
 from framework.artifacts.progress import ARTIFACT_RESULT_DELTA_CONTENT_TYPE, ArtifactResultDelta
-from framework.context.tool_context import get_tenant_id, get_user_id
 from framework.context_usage import public_context_usage_from_metrics
 from framework.logging.enhanced_logger import get_logger
+from framework.models.executable import USER_INTERACTION_EVENT_TYPES, Event
 from framework.observability.request_debug import DEBUG_CAPTURE_METRIC_KEY
 from framework.security.redaction import redact_text
 from framework.services.agent_chat_error_classifier import enrich_error_info, project_public_error_content
 from framework.services.artifact_draft_projection import LiveDraftWithholder
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.kwargs_utils import build_call_id
+from framework.utils.redis_pool import get_shared_redis
 
 logger = get_logger()
 
-if TYPE_CHECKING:  # pragma: no cover
-    from framework.models.executable import Event
 
-
-def event_to_base_dict(event: "Event") -> dict[str, Any]:
+def event_to_base_dict(event: Event) -> dict[str, Any]:
     """
     Convert an Event to a JSON-ready dict (shared between SSE + non-stream collection).
 
@@ -64,7 +62,7 @@ def event_to_base_dict(event: "Event") -> dict[str, Any]:
                 "show_in_panel": event.metadata.show_in_panel,
                 "source_type": event.metadata.source_type,
                 # Include additional data (e.g., reflection metadata)
-                **(event.metadata.additional_data if hasattr(event.metadata, "additional_data") else {}),
+                **event.metadata.additional_data,
             }
             if event.metadata
             else None
@@ -129,10 +127,8 @@ _PRIMARY_CUSTOM_METRIC_OBJECT_KEYS = {"primary_pricing_basis"}
 _CANONICAL_COST_PATTERN = re.compile(r"^(?:0|[1-9]\d*)(?:\.\d+)?$")
 
 
-def event_to_public_dict(event: "Event") -> dict[str, Any]:
+def event_to_public_dict(event: Event) -> dict[str, Any]:
     """Convert an Event to the enriched JSON shape used by both SSE and non-stream responses."""
-    from framework.models.executable import USER_INTERACTION_EVENT_TYPES
-
     event_data = event_to_base_dict(event)
     error_content = event_data.get("content") if event_data["type"] == "error" else None
     if isinstance(error_content, dict):
@@ -166,10 +162,9 @@ def event_to_public_dict(event: "Event") -> dict[str, Any]:
     return event_data
 
 
-def is_trace_phase_public_event(event: "Event") -> bool:
-    """Return true for hidden internal trace-phase events."""
-    additional_data = getattr(getattr(event, "metadata", None), "additional_data", None)
-    return isinstance(additional_data, dict) and additional_data.get("trace_phase") is True
+def is_trace_phase_event(event: Event) -> bool:
+    """Return true for internal trace-phase diagnostic events, which public streams hide by default."""
+    return event.metadata is not None and event.metadata.additional_data.get("trace_phase") is True
 
 
 def _primary_custom_metric_metadata(custom_metrics: Any) -> dict[str, Any]:
@@ -231,16 +226,16 @@ _MAX_JSON_CONTAINER_DEPTH = 128
 def safe_json_serialize(
     obj: Any,
     *,
+    max_depth: int | None = 6,
     _seen: set[int] | None = None,
     _depth: int = 0,
-    _max_depth: int | None = 6,
 ) -> Any:
     """
     Safely serialize objects to JSON, handling problematic types.
 
     Args:
         obj: Object to serialize
-        _max_depth: Nesting depth past which values become ``"<type>"`` placeholders.
+        max_depth: Nesting depth past which values become ``"<type>"`` placeholders.
             ``None`` disables the depth cap for complete wire payloads; cycle detection
             and non-JSON-native handling still apply.
 
@@ -263,7 +258,7 @@ def safe_json_serialize(
         _seen = set()
 
     # Bound object introspection, not native JSON envelopes and payloads.
-    if _max_depth is not None and _depth > _max_depth and type(obj) not in (dict, list, tuple, set):
+    if max_depth is not None and _depth > max_depth and type(obj) not in (dict, list, tuple, set):
         return f"<{type(obj).__name__}>"
     obj_id = id(obj)
     if obj_id in _seen:
@@ -273,32 +268,16 @@ def safe_json_serialize(
         # Handle basic JSON-serializable containers first.
         # MappingProxyType and other Mapping views are not isinstance(..., dict)
         # and must become plain dicts — deepcopy/pickle of mappingproxy fails.
-        if isinstance(obj, dict):
-            return {
-                k: safe_json_serialize(v, _seen=_seen, _depth=_depth + 1, _max_depth=_max_depth) for k, v in obj.items()
-            }
         if isinstance(obj, Mapping):
             return {
-                k: safe_json_serialize(v, _seen=_seen, _depth=_depth + 1, _max_depth=_max_depth) for k, v in obj.items()
+                k: safe_json_serialize(v, _seen=_seen, _depth=_depth + 1, max_depth=max_depth) for k, v in obj.items()
             }
         if isinstance(obj, (list, tuple, set)):
-            return [safe_json_serialize(item, _seen=_seen, _depth=_depth + 1, _max_depth=_max_depth) for item in obj]
+            return [safe_json_serialize(item, _seen=_seen, _depth=_depth + 1, max_depth=max_depth) for item in obj]
 
         # Prefer Pydantic BaseModel serialization when available to avoid deep, non-serializable internals
-        try:
-            # Pydantic v2
-            if hasattr(obj, "model_dump") and callable(obj.model_dump):
-                try:
-                    dumped = obj.model_dump(mode="json")
-                except TypeError:
-                    dumped = obj.model_dump()
-                return safe_json_serialize(dumped, _seen=_seen, _depth=_depth + 1, _max_depth=_max_depth)
-            # Pydantic v1
-            if hasattr(obj, "dict") and callable(obj.dict):
-                return safe_json_serialize(obj.dict(), _seen=_seen, _depth=_depth + 1, _max_depth=_max_depth)
-        except (json.JSONDecodeError, KeyError, TypeError):
-            # Fall through to generic handling below
-            pass
+        if hasattr(obj, "model_dump") and callable(obj.model_dump):
+            return safe_json_serialize(obj.model_dump(mode="json"), _seen=_seen, _depth=_depth + 1, max_depth=max_depth)
 
         # Handle async generators and other async objects
         if inspect.isasyncgen(obj):
@@ -315,7 +294,7 @@ def safe_json_serialize(
             try:
                 # Try to convert to dict
                 return {
-                    k: safe_json_serialize(v, _seen=_seen, _depth=_depth + 1, _max_depth=_max_depth)
+                    k: safe_json_serialize(v, _seen=_seen, _depth=_depth + 1, max_depth=max_depth)
                     for k, v in obj.__dict__.items()
                 }
             except (TypeError, ValueError, AttributeError):
@@ -368,18 +347,16 @@ def create_error_event(error: Exception, call_id: str | None = None) -> dict[str
 
 
 DEFAULT_SSE_CONNECTION_TIMEOUT = 1800  # 30 minutes max for any SSE connection
-DEFAULT_SSE_HEARTBEAT_INTERVAL = float(os.getenv("SSE_HEARTBEAT_INTERVAL_SECONDS", "15"))
+DEFAULT_SSE_HEARTBEAT_INTERVAL = settings.SSE_HEARTBEAT_INTERVAL_SECONDS
 _DISTRIBUTED_SSE_SLOT_KEY = "agentflow:sse:active_connections"
-_DISTRIBUTED_SSE_SLOT_TTL_SECONDS = int(
-    os.getenv("SSE_CONNECTION_SLOT_TTL_SECONDS", str(DEFAULT_SSE_CONNECTION_TIMEOUT + 300))
-)
+_DISTRIBUTED_SSE_SLOT_TTL_SECONDS = settings.SSE_CONNECTION_SLOT_TTL_SECONDS
 
 # Cap concurrent SSE streams. Redis, when configured, turns this into a
 # best-effort fleet-wide cap; the local semaphore remains the per-replica guard
 # and fallback when Redis is unavailable.
-_MAX_SSE_CONNECTIONS = int(os.getenv("MAX_SSE_CONNECTIONS", "200"))
-_MAX_SSE_CONNECTIONS_PER_TENANT = int(os.getenv("MAX_SSE_CONNECTIONS_PER_TENANT", "50"))
-_MAX_SSE_CONNECTIONS_PER_USER = int(os.getenv("MAX_SSE_CONNECTIONS_PER_USER", "10"))
+_MAX_SSE_CONNECTIONS = settings.MAX_SSE_CONNECTIONS
+_MAX_SSE_CONNECTIONS_PER_TENANT = settings.MAX_SSE_CONNECTIONS_PER_TENANT
+_MAX_SSE_CONNECTIONS_PER_USER = settings.MAX_SSE_CONNECTIONS_PER_USER
 
 
 def _record_sse_rejection(
@@ -408,12 +385,9 @@ _shutting_down = False
 
 
 def _get_running_loop_or_none() -> asyncio.AbstractEventLoop | None:
-    """Return the active loop without failing during interpreter teardown."""
-    get_running_loop = getattr(asyncio, "get_running_loop", None)
-    if get_running_loop is None:
-        return None
+    """Return the running event loop, or None when called outside one."""
     try:
-        return get_running_loop()
+        return asyncio.get_running_loop()
     except RuntimeError:
         return None
 
@@ -473,28 +447,6 @@ def _encode_sse_frame(payload: Any) -> str:
     return f"data: {data}\n\n"
 
 
-async def _get_sse_redis():
-    from framework.utils.redis_pool import get_shared_redis
-
-    return await get_shared_redis()
-
-
-_DISTRIBUTED_SSE_ACQUIRE_SCRIPT = """
-redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', ARGV[2])
-local count = redis.call('ZCARD', KEYS[1])
-if count >= tonumber(ARGV[3]) then
-    if count == 0 then
-        redis.call('DEL', KEYS[1])
-    else
-        redis.call('EXPIRE', KEYS[1], tonumber(ARGV[5]))
-    end
-    return {0, count}
-end
-redis.call('ZADD', KEYS[1], tonumber(ARGV[1]), ARGV[4])
-redis.call('EXPIRE', KEYS[1], tonumber(ARGV[5]))
-return {1, count}
-"""
-
 _DISTRIBUTED_SSE_ACQUIRE_ALL_SCRIPT = """
 local now = tonumber(ARGV[1])
 local stale_before = ARGV[2]
@@ -533,40 +485,6 @@ return {1}
 """
 
 
-async def _try_acquire_distributed_sse_slot_for_key(
-    key: str, limit: int, *, reason: str, tenant_id: str | None
-) -> tuple[bool, _SSELeaseToken | None]:
-    """Return (allowed, lease_id)."""
-    redis = await _get_sse_redis()
-    if redis is None:
-        return True, None
-    lease_id = uuid.uuid4().hex
-    now = time.time()
-    stale_before = now - _DISTRIBUTED_SSE_SLOT_TTL_SECONDS
-    try:
-        allowed = await redis.eval(
-            _DISTRIBUTED_SSE_ACQUIRE_SCRIPT,
-            1,
-            key,
-            now,
-            stale_before,
-            limit,
-            lease_id,
-            _DISTRIBUTED_SSE_SLOT_TTL_SECONDS,
-        )
-    except asyncio.CancelledError:
-        await _release_distributed_sse_slot((key, lease_id))
-        raise
-    except Exception as exc:  # noqa: BLE001 — Redis is an optional cross-process capacity mirror
-        await _release_distributed_sse_slot((key, lease_id))
-        logger.warning(f"Distributed SSE capacity check failed; using local capacity only: {exc}")
-        return True, None
-    if int(allowed[0]) == 1:
-        return True, (key, lease_id)
-    _record_sse_rejection(reason, active=int(allowed[1]), limit=limit, tenant_id=tenant_id)
-    return False, None
-
-
 async def _try_acquire_distributed_sse_slot(
     *,
     tenant_id: str | None,
@@ -574,13 +492,9 @@ async def _try_acquire_distributed_sse_slot(
 ) -> tuple[bool, _SSELeaseGroup | None]:
     """Acquire fleet-wide global and scoped SSE slots when Redis is configured.
 
-    ``tenant_id`` / ``user_id`` are passed in explicitly because endpoint
-    handlers acquire SSE slots BEFORE ``set_request_tool_context`` /
-    ``set_full_context`` populates the contextvars — looking them up
-    here via ``get_tenant_id()`` / ``get_user_id()`` quietly degrades
-    every production call site to the global limit only, defeating the
-    per-tenant and per-user caps. Pass explicit ``None`` to skip the
-    scoped key (e.g. an internal cron that doesn't have a principal).
+    The global slot is always acquired. A ``tenant_id`` adds the per-tenant
+    slot, and ``tenant_id`` with ``user_id`` adds the per-user slot; ``None``
+    skips that scope.
     """
     keys_and_limits: list[tuple[str, int]] = [(_DISTRIBUTED_SSE_SLOT_KEY, _MAX_SSE_CONNECTIONS)]
     if tenant_id:
@@ -591,27 +505,9 @@ async def _try_acquire_distributed_sse_slot(
         )
 
     reasons = ("global_capacity", "tenant_capacity", "user_capacity")
-    redis = await _get_sse_redis()
+    redis = await get_shared_redis()
     if redis is None:
         return True, None
-    if not hasattr(redis, "register_script"):
-        acquired_tokens: list[_SSELeaseToken] = []
-        try:
-            for index, (key, limit) in enumerate(keys_and_limits):
-                allowed, token = await _try_acquire_distributed_sse_slot_for_key(
-                    key, limit, reason=reasons[index], tenant_id=tenant_id
-                )
-                if not allowed:
-                    for acquired_token in acquired_tokens:
-                        await _release_distributed_sse_slot(acquired_token)
-                    return False, None
-                if token is not None:
-                    acquired_tokens.append(token)
-        except asyncio.CancelledError:
-            for acquired_token in acquired_tokens:
-                await _release_distributed_sse_slot(acquired_token)
-            raise
-        return True, tuple(acquired_tokens) if acquired_tokens else None
 
     now = time.time()
     stale_before = now - _DISTRIBUTED_SSE_SLOT_TTL_SECONDS
@@ -643,7 +539,7 @@ async def _try_acquire_distributed_sse_slot(
 
 
 async def _release_distributed_sse_slot(lease_token: _SSELeaseToken) -> bool:
-    redis = await _get_sse_redis()
+    redis = await get_shared_redis()
     if redis is None:
         return True
     key, lease_id = lease_token
@@ -728,12 +624,9 @@ async def try_acquire_sse_slot(
     immediately if the process is shutting down so new requests get a 503
     instead of racing the drain window.
 
-    Endpoint handlers MUST pass ``tenant_id`` and ``user_id`` explicitly
-    — slot acquisition runs before ``set_request_tool_context`` /
-    ``set_full_context``, so the tool-context fallback below is only a
-    safety net for callers that genuinely run after context is set
-    (some test paths, internal cron). Without explicit IDs the per-
-    tenant and per-user caps silently degrade to global-only enforcement.
+    Endpoint handlers acquire the slot before request context is set, so they
+    pass ``tenant_id`` and ``user_id`` explicitly. ``None`` skips the
+    corresponding per-tenant or per-user cap.
     """
     if _shutting_down:
         _record_sse_rejection("shutting_down", tenant_id=tenant_id)
@@ -744,13 +637,8 @@ async def try_acquire_sse_slot(
     except asyncio.TimeoutError:
         _record_sse_rejection("local_capacity", limit=_MAX_SSE_CONNECTIONS, tenant_id=tenant_id)
         return None
-    resolved_tenant = tenant_id if tenant_id is not None else get_tenant_id()
-    resolved_user = user_id if user_id is not None else get_user_id()
     try:
-        allowed, lease_ids = await _try_acquire_distributed_sse_slot(
-            tenant_id=resolved_tenant,
-            user_id=resolved_user,
-        )
+        allowed, lease_ids = await _try_acquire_distributed_sse_slot(tenant_id=tenant_id, user_id=user_id)
     except BaseException:
         acquired_semaphore.release()
         raise
@@ -767,9 +655,8 @@ async def acquire_sse_slot_or_503(
     *,
     tenant_id: str | None,
     user_id: str | None,
-    acquire: Callable[..., Awaitable[SseSlotLease | None]] = try_acquire_sse_slot,
 ) -> SseSlotLease:
-    lease = await acquire(tenant_id=tenant_id, user_id=user_id)
+    lease = await try_acquire_sse_slot(tenant_id=tenant_id, user_id=user_id)
     if lease is None:
         raise HTTPException(status_code=503, detail="Server at streaming capacity")
     return lease
@@ -802,16 +689,18 @@ def create_sse_response(
     """
     Create a Server-Sent Events (SSE) response from an event generator.
 
-    This function provides a centralized, production-ready SSE implementation with:
-    - Proper SSE media type and headers
-    - Safe JSON serialization
-    - Consistent error handling
-    - Retry configuration
+    Events become ``data:`` frames (with ``id:`` when the payload carries one),
+    stream failures and the connection timeout become a terminal error frame,
+    and the capacity lease is released when the stream ends.
 
     Args:
         event_generator: Async generator yielding Event objects or other data
-        retry_timeout: Client retry timeout in milliseconds (default: 5000)
-        connection_timeout: Max connection duration in seconds
+        retry_timeout: Reconnect delay in milliseconds sent to the client as the
+            first ``retry:`` directive.
+        connection_timeout: Maximum stream duration in seconds; when reached the
+            stream emits a ``TimeoutError`` error frame and closes.
+        heartbeat_interval: Seconds of producer silence after which a
+            ``: heartbeat`` comment frame is sent to keep the connection open.
         cancel_on_disconnect: When true, cancel the tracked root call if the
             client disconnects. Set false only for streams backed by detached
             background execution that should continue after navigation.
@@ -823,8 +712,6 @@ def create_sse_response(
     Returns:
         StreamingResponse configured for SSE
     """
-    cancelled_error = asyncio.CancelledError
-    timeout_error = asyncio.TimeoutError
 
     async def sse_event_stream():
         """Convert events to proper SSE format."""
@@ -836,10 +723,6 @@ def create_sse_response(
         last_emitted_seq: int | None = None
         last_root_call_id: str | None = None  # track for error event attribution
         pump_task: asyncio.Task[None] | None = None
-
-        def _release_slot_once() -> None:
-            if sse_lease is not None:
-                sse_lease.release()
 
         def _record_sse_metric(method_name: str, *args: Any, **kwargs: Any) -> None:
             if _sse_metrics is None:
@@ -862,8 +745,12 @@ def create_sse_response(
 
                     await cancel_call(last_root_call_id)
                     logger.info(f"Cancelled agent execution {last_root_call_id} on client disconnect")
-                except (ValueError, TypeError, RuntimeError):
-                    pass
+                except (ValueError, TypeError, RuntimeError) as exc:
+                    logger.warning(
+                        f"SSE disconnect could not cancel root call: {exc}",
+                        event="sse.disconnect_cancel_failed",
+                        data={"root_call_id": last_root_call_id},
+                    )
             if hasattr(event_generator, "aclose"):
                 with contextlib.suppress(Exception):
                     await event_generator.aclose()
@@ -877,10 +764,6 @@ def create_sse_response(
             return (last_emitted_seq + 1) if last_emitted_seq is not None else seq
 
         try:
-            # Lazy imports avoid circular import at module import time:
-            # framework.models.executable -> framework.utils.serialization -> framework.utils.sse
-            from framework.models.executable import Event
-
             try:
                 from framework.observability.metrics import MetricsClient as _SSEMetrics
 
@@ -932,7 +815,7 @@ def create_sse_response(
                 wait_timeout = min(max(heartbeat_interval, 0.001), remaining)
                 try:
                     item = await asyncio.wait_for(queue.get(), timeout=wait_timeout)
-                except timeout_error:
+                except asyncio.TimeoutError:
                     yield ": heartbeat\n\n"
                     continue
 
@@ -953,7 +836,7 @@ def create_sse_response(
                     if event.seq is None:
                         raise ValueError(f"Event missing seq (call_id={event.call_id}, type={event.type.value})")
 
-                    if not include_trace_phases and is_trace_phase_public_event(event):
+                    if not include_trace_phases and is_trace_phase_event(event):
                         _record_emitted_seq(event.seq)
                         continue
 
@@ -967,7 +850,7 @@ def create_sse_response(
                     # A plain payload is the complete wire frame, so it must not be
                     # depth-truncated; nested event content sits below several
                     # envelope levels (e.g. conversation stream snapshots/updates).
-                    safe_event = safe_json_serialize(event, _max_depth=None)
+                    safe_event = safe_json_serialize(event, max_depth=None)
                     if isinstance(safe_event, dict):
                         safe_event = dict(safe_event)
                         safe_event.setdefault("seq", seq)
@@ -975,30 +858,16 @@ def create_sse_response(
                     seq += 1
                     yield _encode_sse_frame(safe_event)
 
-        except cancelled_error:
+        except asyncio.CancelledError:
             # Client disconnected — either cancel the backing call or only
             # detach from it, depending on how the stream was constructed.
             logger.debug(f"SSE stream cancelled (client disconnect, root_call_id={last_root_call_id})")
             _record_sse_metric("increment", "sse.disconnects", tags=["reason:cancelled"])
-            # Release BEFORE re-raise: CancelledError propagation during task
-            # teardown can prevent the finally block from executing. Swallow
-            # any release failure so the primary CancelledError propagates —
-            # a slot leak is recoverable; a masked cancel is not.
-            try:
-                _release_slot_once()
-            except Exception as release_exc:  # noqa: BLE001
-                logger.warning(f"SSE slot release failed during cancel: {release_exc}")
             await _handle_stream_disconnect()
             raise
         except GeneratorExit:
             logger.debug(f"SSE generator exit (client disconnect, root_call_id={last_root_call_id})")
             _record_sse_metric("increment", "sse.disconnects", tags=["reason:generator_exit"])
-            # Release BEFORE re-raise: GeneratorExit during GC can skip finally.
-            # Same swallow-on-release pattern: never mask GeneratorExit.
-            try:
-                _release_slot_once()
-            except Exception as release_exc:  # noqa: BLE001
-                logger.warning(f"SSE slot release failed during generator exit: {release_exc}")
             loop = _get_running_loop_or_none()
             if loop is not None:
                 with contextlib.suppress(RuntimeError):
@@ -1017,11 +886,12 @@ def create_sse_response(
             error_event["seq"] = _next_terminal_seq()
             yield _encode_sse_frame(error_event)
         finally:
+            if sse_lease is not None:
+                sse_lease.release()
             if pump_task is not None and not pump_task.done():
                 pump_task.cancel()
                 with contextlib.suppress(BaseException):
                     await pump_task
-            _release_slot_once()
             _sse_duration = time.perf_counter() - _sse_start
             _record_sse_metric("histogram", "sse.duration_seconds", _sse_duration)
             _record_sse_metric("increment", "sse.connections_closed")

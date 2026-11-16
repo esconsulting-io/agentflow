@@ -234,7 +234,7 @@ async def test_compress_endpoint_hands_long_summary_to_background(monkeypatch):
     monkeypatch.setattr(exec_mod, "require_conversation_access", _allow_access)
     monkeypatch.setattr(exec_mod, "get_agent_by_id", _get_agent_by_id)
     monkeypatch.setattr(exec_mod, "resolve_tenant_model", _resolve_tenant_model)
-    monkeypatch.setattr(exec_mod, "try_acquire_sse_slot", _try_acquire_sse_slot)
+    monkeypatch.setattr("framework.utils.sse.try_acquire_sse_slot", _try_acquire_sse_slot)
     monkeypatch.setattr(jobs_mod, "find_job_by_idempotency_key", _find_job_by_idempotency_key)
     monkeypatch.setattr(jobs_mod, "create_claimed_job", _create_job)
     monkeypatch.setattr(jobs_mod, "delete_job", _delete_job)
@@ -316,7 +316,7 @@ async def test_compress_endpoint_rejects_duplicate_summary_before_stream(monkeyp
     monkeypatch.setattr(exec_mod, "require_conversation_access", _allow_access)
     monkeypatch.setattr(jobs_mod, "find_job_by_idempotency_key", _find_job_by_idempotency_key)
     monkeypatch.setattr(jobs_mod, "create_claimed_job", _create_job)
-    monkeypatch.setattr(exec_mod, "try_acquire_sse_slot", _unexpected_sse_slot)
+    monkeypatch.setattr("framework.utils.sse.try_acquire_sse_slot", _unexpected_sse_slot)
 
     current_user = authenticated_principal_fixture(
         user_id=canonical_test_user_id("auth0|test"),
@@ -409,7 +409,7 @@ async def test_compress_endpoint_marks_background_job_failed_when_stream_setup_f
         raise AssertionError("Failed setup must not complete the background job")
 
     monkeypatch.setattr(exec_mod, "require_conversation_access", _allow_access)
-    monkeypatch.setattr(exec_mod, "try_acquire_sse_slot", _try_acquire_sse_slot)
+    monkeypatch.setattr("framework.utils.sse.try_acquire_sse_slot", _try_acquire_sse_slot)
     monkeypatch.setattr(jobs_mod, "find_job_by_idempotency_key", _find_job_by_idempotency_key)
     monkeypatch.setattr(jobs_mod, "create_claimed_job", _create_job)
     monkeypatch.setattr(exec_mod, "get_agent_by_id", _get_agent_by_id)
@@ -503,7 +503,7 @@ async def test_compress_endpoint_preserves_original_compaction_error_if_job_fail
     monkeypatch.setattr(exec_mod, "require_conversation_access", _allow_access)
     monkeypatch.setattr(exec_mod, "get_agent_by_id", _get_agent_by_id)
     monkeypatch.setattr(exec_mod, "resolve_tenant_model", _resolve_tenant_model)
-    monkeypatch.setattr(exec_mod, "try_acquire_sse_slot", _try_acquire_sse_slot)
+    monkeypatch.setattr("framework.utils.sse.try_acquire_sse_slot", _try_acquire_sse_slot)
     monkeypatch.setattr(jobs_mod, "find_job_by_idempotency_key", _find_job_by_idempotency_key)
     monkeypatch.setattr(jobs_mod, "create_claimed_job", _create_job)
     monkeypatch.setattr(exec_mod, "fail_manual_compression_job", _fail_manual_compression_job)
@@ -575,7 +575,7 @@ async def test_compress_endpoint_creates_durable_job_before_sse_capacity_check(m
     monkeypatch.setattr(exec_mod, "require_conversation_access", _allow_access)
     monkeypatch.setattr(jobs_mod, "find_job_by_idempotency_key", _find_job_by_idempotency_key)
     monkeypatch.setattr(jobs_mod, "create_claimed_job", _create_job)
-    monkeypatch.setattr(exec_mod, "try_acquire_sse_slot", _try_acquire_sse_slot)
+    monkeypatch.setattr("framework.utils.sse.try_acquire_sse_slot", _try_acquire_sse_slot)
     monkeypatch.setattr(jobs_mod, "save_batch_job_results", _save_results)
     monkeypatch.setattr(jobs_mod, "mark_batch_job_failed", _mark_failed)
 

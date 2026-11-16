@@ -253,7 +253,6 @@ from framework.utils.sse import (
     SseSlotLease,
     acquire_sse_slot_or_503,
     create_sse_response,
-    try_acquire_sse_slot,
 )
 
 # Create router with authentication required for all routes
@@ -1582,7 +1581,6 @@ async def _acquire_request_lock_and_slot(
         lifecycle.sse_lease = await acquire_sse_slot_or_503(
             tenant_id=current_user.tenant_name,
             user_id=current_user.user_id,
-            acquire=try_acquire_sse_slot,
         )
 
     # Two independent Redis admissions. Serializing them cost one extra round
@@ -2681,10 +2679,8 @@ async def _execute_non_stream_run(
         # outlive the staleness threshold, and without the heartbeat
         # stale-run recovery would fail it mid-flight.
         async with agent_chat_runtime.conversation_run_freshness(run_id):
-            # Production non-stream responses fail closed; capture mode is only for explicit diagnostics.
             events = await collect_events_to_json(
                 _project_run_markers(),
-                collection_error_policy="raise",
                 include_trace_phases=include_trace_phases,
             )
         final_status, error_info = await _finish_conversation_run_from_events(

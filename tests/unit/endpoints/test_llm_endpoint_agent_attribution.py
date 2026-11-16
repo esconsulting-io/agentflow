@@ -36,7 +36,7 @@ def _isolate_endpoint_state(monkeypatch: pytest.MonkeyPatch):
     async def _acquire_sse_slot(**_kwargs: object):
         return Mock()
 
-    monkeypatch.setattr(llm_endpoint, "try_acquire_sse_slot", _acquire_sse_slot)
+    monkeypatch.setattr("framework.utils.sse.try_acquire_sse_slot", _acquire_sse_slot)
     clear_context()
     yield
     clear_context()

@@ -313,6 +313,18 @@ LLM_RATE_LIMIT_RPM_PER_TENANT = int(os.getenv("LLM_RATE_LIMIT_RPM_PER_TENANT", "
 LLM_RATE_LIMIT_RPM_PER_USER = int(os.getenv("LLM_RATE_LIMIT_RPM_PER_USER", "0"))
 HEAVY_ROUTE_RATE_LIMIT_RPM = int(os.getenv("AGENTFLOW_HEAVY_ROUTE_RPM", "30"))
 
+# ============ SSE STREAMING ============
+# Seconds of producer silence before an SSE stream sends a heartbeat comment.
+SSE_HEARTBEAT_INTERVAL_SECONDS = float(os.getenv("SSE_HEARTBEAT_INTERVAL_SECONDS", "15"))
+# Age after which a distributed SSE slot lease counts as stale: the 30-minute
+# SSE connection timeout plus a 5-minute margin.
+SSE_CONNECTION_SLOT_TTL_SECONDS = int(os.getenv("SSE_CONNECTION_SLOT_TTL_SECONDS", str(30 * 60 + 5 * 60)))
+# Concurrent SSE stream caps: per replica and fleet-wide (Redis) for the global
+# cap, fleet-wide only for the per-tenant and per-user caps.
+MAX_SSE_CONNECTIONS = int(os.getenv("MAX_SSE_CONNECTIONS", "200"))
+MAX_SSE_CONNECTIONS_PER_TENANT = int(os.getenv("MAX_SSE_CONNECTIONS_PER_TENANT", "50"))
+MAX_SSE_CONNECTIONS_PER_USER = int(os.getenv("MAX_SSE_CONNECTIONS_PER_USER", "10"))
+
 # ============ UNATTENDED APPROVALS ============
 # An approval requested by an automated (workflow) run waits this long for the
 # owner (24 hours by default, A7) before it expires with a recorded timeout

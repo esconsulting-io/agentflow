@@ -1494,7 +1494,7 @@ async def test_non_stream_collection_includes_public_ui_metadata():
             seq=0,
         )
 
-    events = await collect_events_to_json(_events(), collection_error_policy="raise")
+    events = await collect_events_to_json(_events())
 
     assert events[0]["metadata"]["content_type"] == "json"
     assert events[0]["metadata"]["icon_color"] == "blue"
@@ -1511,7 +1511,7 @@ async def test_non_stream_collection_hides_trace_phase_events_by_default():
         yield Event.delta(call_id="call_1", root_call_id="call_1", content="visible", seq=context.next_seq())
         yield phase.end_event(context)
 
-    events = await collect_events_to_json(_events(), collection_error_policy="raise")
+    events = await collect_events_to_json(_events())
 
     assert [event["content"] for event in events] == ["visible"]
     assert all((event.get("metadata") or {}).get("trace_phase") is not True for event in events)
@@ -1527,7 +1527,7 @@ async def test_non_stream_collection_includes_trace_phase_events_when_requested(
         yield Event.delta(call_id="call_1", root_call_id="call_1", content="visible", seq=context.next_seq())
         yield phase.end_event(context)
 
-    events = await collect_events_to_json(_events(), collection_error_policy="raise", include_trace_phases=True)
+    events = await collect_events_to_json(_events(), include_trace_phases=True)
 
     trace_events = [event for event in events if (event.get("metadata") or {}).get("trace_phase") is True]
     assert len(trace_events) == 2
@@ -1649,54 +1649,4 @@ async def test_non_stream_collection_rejects_malformed_event_without_synthetic_e
         )
 
     with pytest.raises(ValueError, match="Event missing seq"):
-        await collect_events_to_json(_events(), collection_error_policy="raise")
-
-
-@pytest.mark.asyncio
-async def test_non_stream_collection_can_capture_malformed_event_when_requested():
-    async def _events():
-        yield Event.delta(
-            call_id="call_1",
-            root_call_id="call_1",
-            content="missing seq",
-            seq=None,
-        )
-
-    events = await collect_events_to_json(_events(), collection_error_policy="capture")
-
-    assert events == [
-        {
-            "type": "error",
-            "content": {
-                "error_message": "Event missing seq (call_id=call_1, type=delta)",
-                "error_type": "ValueError",
-            },
-            "seq": 0,
-        }
-    ]
-
-
-@pytest.mark.asyncio
-async def test_capture_policy_drains_remaining_generator_items():
-    consumed: list[str] = []
-
-    async def _events():
-        yield Event.delta(
-            call_id="call_1",
-            root_call_id="call_1",
-            content="missing seq",
-            seq=None,
-        )
-        consumed.append("continued")
-        yield Event.delta(
-            call_id="call_1",
-            root_call_id="call_1",
-            content="drained",
-            seq=1,
-        )
-        consumed.append("finished")
-
-    events = await collect_events_to_json(_events(), collection_error_policy="capture")
-
-    assert events[0]["type"] == "error"
-    assert consumed == ["continued", "finished"]
+        await collect_events_to_json(_events())

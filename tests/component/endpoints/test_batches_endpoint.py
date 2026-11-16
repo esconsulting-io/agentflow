@@ -195,7 +195,7 @@ async def test_stream_batch_status_emits_initial_and_terminal_statuses():
 
     with (
         patch.object(batches, "get_status", new=get_status),
-        patch.object(batches, "try_acquire_sse_slot", new=acquire_slot),
+        patch("framework.utils.sse.try_acquire_sse_slot", new=acquire_slot),
         patch.object(batches, "create_sse_response", new=_create_sse_response),
     ):
         stream = await batches.stream_batch_status("batch-1", poll_interval=0.001, current_user=_user())
@@ -236,7 +236,7 @@ async def test_stream_batch_status_hides_non_owner_before_acquiring_sse_slot():
         patch.object(
             batches, "get_status", new=AsyncMock(return_value=_job(canonical_test_user_id("auth0|someone_else")))
         ),
-        patch.object(batches, "try_acquire_sse_slot", new=acquire_slot),
+        patch("framework.utils.sse.try_acquire_sse_slot", new=acquire_slot),
         pytest.raises(HTTPException) as exc_info,
     ):
         await batches.stream_batch_status("batch-1", current_user=_user())
@@ -250,7 +250,7 @@ async def test_stream_batch_status_hides_other_tenant_before_acquiring_sse_slot(
     acquire_slot = AsyncMock(return_value=True)
     with (
         patch.object(batches, "get_status", new=AsyncMock(return_value=_job_with_tenant("tenant-b"))),
-        patch.object(batches, "try_acquire_sse_slot", new=acquire_slot),
+        patch("framework.utils.sse.try_acquire_sse_slot", new=acquire_slot),
         pytest.raises(HTTPException) as exc_info,
     ):
         await batches.stream_batch_status("batch-1", current_user=_user())
@@ -268,7 +268,7 @@ async def test_stream_batch_status_releases_sse_slot_if_response_creation_fails(
 
     with (
         patch.object(batches, "get_status", new=AsyncMock(return_value=_job(canonical_test_user_id("auth0|owner")))),
-        patch.object(batches, "try_acquire_sse_slot", new=AsyncMock(return_value=lease)),
+        patch("framework.utils.sse.try_acquire_sse_slot", new=AsyncMock(return_value=lease)),
         patch.object(batches, "create_sse_response", new=_raise_create_sse_response),
         pytest.raises(RuntimeError, match="response setup failed"),
     ):
