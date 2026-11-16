@@ -12,6 +12,7 @@ import pytest
 from framework.budget import BudgetContext, BudgetSubject
 from framework.budget.contributed_context import attach_budget_actor
 from framework.extensions.contributions import ExtensionContributionError
+from framework.plugins.contracts import AuthPrincipal
 
 
 class _ProviderInvoked(AssertionError):
@@ -29,18 +30,8 @@ class _SentinelProvider:
         raise _ProviderInvoked("provider was invoked before funding was resolved")
 
 
-class _Principal:
-    def __init__(
-        self,
-        user_id: str,
-        provider: str = "auth0",
-        principal_type: str = "human",
-        display_name: str | None = None,
-    ) -> None:
-        self.user_id = user_id
-        self.provider = provider
-        self.principal_type = principal_type
-        self.display_name = display_name
+def _principal(user_id: str) -> AuthPrincipal:
+    return AuthPrincipal(provider="auth0", issuer="https://auth.example.test/", subject=user_id, user_id=user_id)
 
 
 def _subject(subject_id: str, *, provider: str = "customer", subject_type: str = "account") -> BudgetSubject:
@@ -72,7 +63,7 @@ def test_spoofed_actor_is_rejected_before_provider_io() -> None:
         }
     )
     with pytest.raises(ExtensionContributionError, match="does not match the authenticated principal"):
-        attach_budget_actor(principal=_Principal(user_id="genuine-user"), context=context)
+        attach_budget_actor(principal=_principal("genuine-user"), context=context)
     assert provider.calls == 0
 
 
@@ -83,7 +74,7 @@ def test_actor_binds_to_authenticated_principal_and_stays_separate_from_the_fund
             "funderSubject": _subject("tenant-a", subject_type="tenant").model_dump(mode="json", by_alias=True),
         }
     )
-    bound = attach_budget_actor(principal=_Principal(user_id="user-1"), context=context)
+    bound = attach_budget_actor(principal=_principal("user-1"), context=context)
 
     assert bound.funder_subject.subject_id == "tenant-a"
     assert bound.actor_subject is not None

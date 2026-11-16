@@ -23,6 +23,7 @@ from framework.context.tool_context import (
 )
 from framework.execution.runtime_session_tokens import RUNTIME_SESSION_TOKEN_USE
 from framework.extensions import budget_context as extensions
+from framework.plugins.principal_adapter import to_plugin_auth_principal
 from framework.vision import analyzer as analyzer_module
 from tests.fixtures.principals import authenticated_principal_fixture
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
@@ -183,7 +184,7 @@ async def test_image_parser_preserves_trusted_funding_without_resolution(image_r
     context = tenant_funding().model_copy(
         update={"funder_subject": BudgetSubject(provider="example", subjectType="hq_pool", subjectId="sealed-hq")}
     )
-    context = await attach_budget_guardrail_identity(principal=image_owner, context=context)
+    context = await attach_budget_guardrail_identity(principal=to_plugin_auth_principal(image_owner), context=context)
 
     async def unexpected_resolution(**_kwargs):
         raise AssertionError("trusted image funding must not be re-resolved")

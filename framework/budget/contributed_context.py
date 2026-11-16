@@ -19,9 +19,7 @@ from framework.extensions.budget_context import (
     get_scoped_budget_funding_resolver,
 )
 from framework.extensions.contributions import ExtensionContributionError
-from framework.identity.principal import AuthenticatedPrincipal
 from framework.plugins.contracts import AuthPrincipal, ScopePath, ScopeRef
-from framework.plugins.principal_adapter import plugin_principal_type
 
 
 def resolve_scoped_budget_funding(*, scope: ScopeRef, document: dict[str, object]) -> ScopedBudgetFundingDefinition:
@@ -62,29 +60,14 @@ def validate_scoped_budget_definition(*, provider: str, scope_type: str, documen
         raise ValueError("budget definition validator must return None or raise a validation error")
 
 
-def _authenticated_actor_subject(*, principal: AuthPrincipal | AuthenticatedPrincipal) -> BudgetSubject:
+def _authenticated_actor_subject(*, principal: AuthPrincipal) -> BudgetSubject:
     """Project one verified principal into the immutable budget snapshot."""
 
-    actor_id = getattr(principal, "user_id", None) or getattr(principal, "subject", None)
-    if not isinstance(actor_id, str) or not actor_id:
-        raise ExtensionContributionError("authenticated principal has no stable budget actor identity")
-    actor_provider = getattr(principal, "provider", None)
-    if not isinstance(actor_provider, str) or not actor_provider:
-        identity = getattr(principal, "identity", None)
-        actor_provider = getattr(identity, "provider", None)
-    if not isinstance(actor_provider, str) or not actor_provider:
-        raise ExtensionContributionError("authenticated principal has no stable budget actor provider")
-    display_name = getattr(principal, "display_name", None) or getattr(principal, "name", None)
-    subject_type = (
-        plugin_principal_type(principal.principal_kind)
-        if isinstance(principal, AuthenticatedPrincipal)
-        else principal.principal_type
-    )
     return BudgetSubject(
-        provider=actor_provider,
-        subjectType=subject_type,
-        subjectId=actor_id,
-        displayName=display_name,
+        provider=principal.provider,
+        subjectType=principal.principal_type,
+        subjectId=principal.user_id or principal.subject,
+        displayName=principal.display_name,
     )
 
 

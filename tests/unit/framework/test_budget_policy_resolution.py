@@ -163,6 +163,7 @@ async def test_tenant_seeded_context_resolves_a_user_counter_once_identity_is_bo
     from framework.budget.contributed_context import attach_budget_guardrail_identity
     from framework.budget.providers import tenant_budget_context
     from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef
+    from framework.plugins.principal_adapter import to_plugin_auth_principal
 
     principal = AuthenticatedPrincipal(
         identity=PrincipalRef(
@@ -189,7 +190,7 @@ async def test_tenant_seeded_context_resolves_a_user_counter_once_identity_is_bo
             attempt_dimensions=BudgetAttemptDimensions(),
         )
 
-    bound = await attach_budget_guardrail_identity(principal=principal, context=seeded)
+    bound = await attach_budget_guardrail_identity(principal=to_plugin_auth_principal(principal), context=seeded)
 
     assert bound.guardrail_identity is not None
     assert bound.guardrail_identity.user_id == principal.user_id

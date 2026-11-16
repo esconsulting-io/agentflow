@@ -34,6 +34,7 @@ from config.settings import (
     settings,
 )
 from framework.budget import BudgetContext, tenant_budget_context
+from framework.budget.contributed_context import attach_budget_guardrail_identity
 from framework.context.tool_context import set_auth_principal, set_tenant_context
 from framework.database.connection import set_current_tenant, validate_tenant_name
 from framework.execution.runtime_session_tokens import (
@@ -54,6 +55,7 @@ from framework.identity.principal import (
 )
 from framework.logging.enhanced_logger import get_logger
 from framework.plugins.contracts import AuthPrincipal, ScopeRef, ValidatedScopePathResolver
+from framework.plugins.principal_adapter import to_plugin_auth_principal
 from framework.utils.timeout_utils import run_with_timeout
 
 logger = get_logger()
@@ -870,10 +872,8 @@ async def _bind_principal_with_budget_identity(
     the signed snapshot with its identity already resolved, and re-deriving it
     per request would let a later identity change outrank the sealed one.
     """
-    from framework.budget.contributed_context import attach_budget_guardrail_identity
-
     budget_context = await attach_budget_guardrail_identity(
-        principal=principal,
+        principal=to_plugin_auth_principal(principal),
         context=principal.runtime_budget_context,
     )
     return _bind_authenticated_principal(principal.model_copy(update={"runtime_budget_context": budget_context}))
