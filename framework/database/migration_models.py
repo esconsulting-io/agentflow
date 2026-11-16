@@ -4235,8 +4235,18 @@ class BudgetPolicyVersion(Base):
     version = Column(BigInteger, primary_key=True)
     policy_document = Column(JSONB, nullable=False)
     policy_digest = Column(Text, nullable=False)
+    cap_override_known = Column(Boolean, nullable=False, server_default=sa.false())
+    cap_override_usd = Column(sa.Numeric(20, 8), nullable=True)
     created_by_user_id = Column(Text, nullable=True)
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+    __table_args__ = (
+        sa.CheckConstraint(
+            "cap_override_usd IS NULL OR "
+            "(cap_override_known AND cap_override_usd >= 0 AND cap_override_usd < 'Infinity'::numeric)",
+            name="budget_policy_versions_cap_override_check",
+        ),
+    )
 
 
 class BudgetPolicyActive(Base):

@@ -15,6 +15,7 @@ import sqlalchemy as sa
 from framework.budget.context import BudgetSubject
 from framework.budget.policy import BudgetPolicyDocument
 from framework.budget.policy_store import (
+    BudgetCapOverride,
     append_budget_policy_version_in_session,
     ensure_budget_policy_in_session,
     get_active_budget_policy_in_session,
@@ -66,6 +67,26 @@ async def isolated_definitions(monkeypatch):
             yield sessions
 
 
+async def test_saved_zero_cap_bootstraps_without_becoming_default_or_unknown(monkeypatch):
+    async with isolated_definitions(monkeypatch) as sessions:
+        async with sessions() as session:
+            await session.execute(
+                sa.text(
+                    "INSERT INTO tenant_config(id, monthly_budget_usd) "
+                    "VALUES ('00000000-0000-0000-0000-000000000001', 0)"
+                )
+            )
+            await ensure_budget_policy_in_session(
+                session, policy_id="default", default_document=BudgetPolicyDocument(monthly_cap_usd="100")
+            )
+            await session.commit()
+        async with sessions() as session:
+            saved = await get_active_budget_policy_in_session(session, policy_id="default")
+        assert saved.document.monthly_cap_usd == 0
+        assert saved.cap_override is not None
+        assert saved.cap_override.monthly_budget_usd == 0
+
+
 async def test_policy_edit_records_exact_old_new_and_rollback_cannot_publish_audit(monkeypatch):
     async with isolated_definitions(monkeypatch) as sessions:
         async with sessions() as session:
@@ -82,6 +103,7 @@ async def test_policy_edit_records_exact_old_new_and_rollback_cannot_publish_aud
                 updated_by_user_id="admin",
                 request_id="request-1",
                 reason="New allowance",
+                cap_override=BudgetCapOverride(monthly_budget_usd=Decimal("200")),
             )
             await session.commit()
         async with sessions() as session:
@@ -93,6 +115,7 @@ async def test_policy_edit_records_exact_old_new_and_rollback_cannot_publish_aud
                 updated_by_user_id="admin",
                 request_id="rolled-back",
                 reason="Rollback",
+                cap_override=BudgetCapOverride(monthly_budget_usd=None),
             )
             await session.rollback()
         async with sessions() as session:
@@ -105,6 +128,9 @@ async def test_policy_edit_records_exact_old_new_and_rollback_cannot_publish_aud
         assert rows[0]["reason"] == "New allowance"
         assert rows[0]["old_value"]["monthly_cap_usd"] == "100.00000000"
         assert rows[0]["new_value"]["monthly_cap_usd"] == "200.00000000"
+        assert rows[0]["old_value"]["cap_override"] == {"monthly_budget_usd": None}
+        assert rows[0]["new_value"]["cap_override"] == {"monthly_budget_usd": "200"}
+        assert active.cap_override == BudgetCapOverride(monthly_budget_usd=Decimal("200"))
         assert rows[0]["effective_from"].tzinfo is not None
         assert initial.document.monthly_cap_usd == 100
         assert active.document.monthly_cap_usd == 200

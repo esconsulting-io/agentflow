@@ -18,6 +18,7 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from httpx import ASGITransport, AsyncClient
 import pytest
+import sqlalchemy as sa
 
 from app.asgi import app
 from app.middleware.auth0_middleware import get_current_user
@@ -304,8 +305,12 @@ async def test_put_stores_caps_exactly_to_their_stored_precision(authed_client):
 
     assert tenant_put.status_code == 200, tenant_put.text
     assert tenant_get.json()["tenant_cap_usd_exact"] == "12.345"
+    assert tenant_get.json()["monthly_budget_usd_exact"] == "12.345"
+    assert tenant_put.json()["monthly_budget_usd"] == 12.345
     assert user_too_fine.status_code == 422, user_too_fine.text
     assert user_put.status_code == 200, user_put.text
+    assert user_put.json()["monthly_budget_usd"] == 12.34
+    assert user_put.json()["monthly_budget_usd_exact"] == "12.34"
     assert await get_user_monthly_budget(alice) == pytest.approx(12.34)
 
 
@@ -504,3 +509,163 @@ async def test_tenant_isolation_put_on_a_does_not_affect_b_cache():
     assert tenant_config_service._cache.get(OTHER_TENANT) == 999.0, (
         "tenant B's cache entry must survive a PUT against tenant A"
     )
+
+
+async def test_saved_tenant_intent_distinguishes_explicit_default_from_clear(authed_client):
+    async with authed_client as client:
+        initial = await client.get("/api/v1/admin/budget")
+        assert initial.status_code == 200, initial.text
+        assert initial.json()["monthly_budget_usd"] is None
+        explicit = await client.put(
+            "/api/v1/admin/budget",
+            json={
+                "tenant_cap_usd": LLM_BUDGET_PER_TENANT,
+                "expected_lock_version": initial.json()["policy_lock_version"],
+            },
+        )
+        assert explicit.status_code == 200, explicit.text
+        assert explicit.json()["monthly_budget_usd"] == LLM_BUDGET_PER_TENANT
+        assert explicit.json()["policy_lock_version"] == initial.json()["policy_lock_version"] + 1
+        unchanged = await client.put("/api/v1/admin/budget", json={"tenant_cap_usd": LLM_BUDGET_PER_TENANT})
+        assert unchanged.status_code == 200, unchanged.text
+        assert unchanged.json()["policy_lock_version"] == explicit.json()["policy_lock_version"]
+        stale = await client.put(
+            "/api/v1/admin/budget",
+            json={"tenant_cap_usd": 25, "expected_lock_version": initial.json()["policy_lock_version"]},
+        )
+        assert stale.status_code == 409, stale.text
+        assert stale.json()["detail"] == "Budget policy changed; reload before saving"
+        for enabled in (True, False):
+            unrelated = await client.put("/api/v1/admin/budget", json={"user_budget_enabled": enabled})
+            assert unrelated.status_code == 200, unrelated.text
+            assert unrelated.json()["monthly_budget_usd"] == LLM_BUDGET_PER_TENANT
+
+    # A new HTTP client and database session must recover persisted intent.
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        reloaded = await client.get("/api/v1/admin/budget")
+        assert reloaded.status_code == 200, reloaded.text
+        assert reloaded.json()["monthly_budget_usd"] == LLM_BUDGET_PER_TENANT
+        cleared = await client.put(
+            "/api/v1/admin/budget",
+            json={"tenant_cap_usd": None, "expected_lock_version": reloaded.json()["policy_lock_version"]},
+        )
+        assert cleared.status_code == 200, cleared.text
+        assert cleared.json()["monthly_budget_usd"] is None
+        assert cleared.json()["monthly_budget_usd_exact"] is None
+        assert cleared.json()["policy_lock_version"] == reloaded.json()["policy_lock_version"] + 1
+        saved = await client.get("/api/v1/admin/budget")
+        assert saved.status_code == 200, saved.text
+        assert saved.json()["monthly_budget_usd"] is None
+        assert saved.json()["tenant_cap_usd"] == LLM_BUDGET_PER_TENANT
+        assert saved.json()["primary_budget"]["effective_cap_usd"] == LLM_BUDGET_PER_TENANT
+        assert saved.json()["policy_digest"] == initial.json()["policy_digest"]
+
+
+async def test_cap_intent_migration_preserves_policy_and_unknown_stays_read_only(authed_client):
+    migration = importlib.import_module("migrations.versions.0346_budget_cap_intent")
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        before = (
+            (
+                await session.execute(
+                    sa.text(
+                        "SELECT policy_id, version, policy_document, policy_digest "
+                        "FROM budget_policy_versions ORDER BY 1,2"
+                    )
+                )
+            )
+            .mappings()
+            .all()
+        )
+
+        def round_trip(connection):
+            with Operations.context(MigrationContext.configure(connection)):
+                migration.downgrade()
+                migration.upgrade()
+
+        await (await session.connection()).run_sync(round_trip)
+        await session.commit()
+    async with db.async_session_factory() as session:
+        await ensure_budget_policy_in_session(
+            session, policy_id="default", default_document=BudgetPolicyDocument(monthly_cap_usd="1")
+        )
+        await session.commit()
+    async with authed_client as client:
+        unknown = await client.get("/api/v1/admin/budget")
+        assert unknown.status_code == 200, unknown.text
+        assert "monthly_budget_usd" not in unknown.json()
+        assert "monthly_budget_usd_exact" not in unknown.json()
+        assert unknown.json()["tenant_cap_usd"] == LLM_BUDGET_PER_TENANT
+        async with db.async_session_factory() as session:
+            after = (
+                (
+                    await session.execute(
+                        sa.text(
+                            "SELECT policy_id, version, policy_document, policy_digest "
+                            "FROM budget_policy_versions ORDER BY 1,2"
+                        )
+                    )
+                )
+                .mappings()
+                .all()
+            )
+            assert after == before
+            assert (
+                await session.scalar(sa.text("SELECT bool_or(cap_override_known) FROM budget_policy_versions")) is False
+            )
+        established = await client.put("/api/v1/admin/budget", json={"tenant_cap_usd": None})
+        assert established.status_code == 200, established.text
+        readback = await client.get("/api/v1/admin/budget")
+        assert readback.status_code == 200, readback.text
+        assert readback.json()["monthly_budget_usd"] is None
+        assert readback.json()["policy_lock_version"] == unknown.json()["policy_lock_version"] + 1
+
+
+async def test_saved_user_intent_survives_default_equality_and_clear_query(authed_client):
+    user_id = canonical_test_user_id("auth0|alice")
+    async with authed_client as client:
+        explicit = await client.put(
+            "/api/v1/admin/budget/users", json={"user_id": user_id, "user_cap_usd": LLM_BUDGET_PER_USER}
+        )
+        assert explicit.status_code == 200, explicit.text
+        assert explicit.json()["monthly_budget_usd"] == LLM_BUDGET_PER_USER
+        query = await client.post("/api/v1/admin/budget/users/query", json={"user_ids": [user_id], "limit": 1})
+        assert query.status_code == 200, query.text
+        assert query.json()["users"][0]["user_id"] == user_id
+        assert query.json()["users"][0]["monthly_budget_usd"] == LLM_BUDGET_PER_USER
+        cleared = await client.put("/api/v1/admin/budget/users", json={"user_id": user_id, "user_cap_usd": None})
+        assert cleared.status_code == 200, cleared.text
+        assert cleared.json()["monthly_budget_usd"] is None
+        assert cleared.json()["user_cap_usd"] == LLM_BUDGET_PER_USER
+
+    user_budget_service.invalidate_user_budget_cache(user_id)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        query = await client.post("/api/v1/admin/budget/users/query", json={"user_ids": [user_id], "limit": 1})
+        assert query.status_code == 200, query.text
+        assert query.json()["users"][0]["user_id"] == user_id
+        assert query.json()["users"][0]["monthly_budget_usd"] is None
+        assert query.json()["users"][0]["monthly_budget_usd_exact"] is None
+        assert query.json()["users"][0]["user_cap_usd"] == LLM_BUDGET_PER_USER
+        stored = await client.get("/api/v1/admin/budget/users")
+        assert stored.status_code == 200, stored.text
+        assert stored.json()["users"] == []
+
+
+async def test_tenant_service_keeps_stored_precision_and_clear_intent(authed_client):
+    stored = await set_tenant_monthly_budget(12.345, updated_by=canonical_test_user_id("auth0|admin"))
+    assert stored == 12.35
+    async with authed_client as client:
+        prepared = await client.post("/api/v1/admin/budget/prepare")
+        assert prepared.status_code == 200, prepared.text
+        read = await client.get("/api/v1/admin/budget")
+        assert read.status_code == 200, read.text
+        assert read.json()["tenant_cap_usd"] == stored
+        assert read.json()["monthly_budget_usd"] == stored
+        assert read.json()["monthly_budget_usd_exact"] == "12.35"
+        assert await set_tenant_monthly_budget(None, updated_by=canonical_test_user_id("auth0|admin")) is None
+        prepared = await client.post("/api/v1/admin/budget/prepare")
+        assert prepared.status_code == 200, prepared.text
+        cleared = await client.get("/api/v1/admin/budget")
+        assert cleared.status_code == 200, cleared.text
+        assert cleared.json()["monthly_budget_usd"] is None
+        assert cleared.json()["tenant_cap_usd"] == LLM_BUDGET_PER_TENANT

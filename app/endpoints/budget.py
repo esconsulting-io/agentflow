@@ -20,7 +20,7 @@ from decimal import Decimal
 from typing import Literal, TypedDict
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler, model_serializer
 
 from app.endpoints.decimal_response import DecimalCompatibilityResponse, ExactDecimal, LegacyDecimal
 from app.endpoints.principal_guards import require_tenant_admin_principal
@@ -37,6 +37,7 @@ from framework.budget.effective_policy import resolve_effective_budget_policy
 from framework.budget.policy import BudgetCounterRule, BudgetPolicyDocument, registered_counter_rule_types
 from framework.budget.policy_store import (
     ActiveBudgetPolicy,
+    BudgetCapOverride,
     BudgetPolicyConflictError,
     BudgetPolicyNotProvisionedError,
     append_budget_policy_version_in_session,
@@ -117,6 +118,13 @@ class BudgetResponse(DecimalCompatibilityResponse):
 
     tenant_cap_usd: LegacyDecimal = Field(..., description="The monthly cap enforced across the tenant's LLM calls.")
     tenant_cap_usd_exact: ExactDecimal
+    monthly_budget_usd: LegacyDecimal | None = Field(
+        default=None,
+        description=(
+            "Saved explicit policy cap; null means reset to default. Omitted when historical intent is unknown."
+        ),
+    )
+    monthly_budget_usd_exact: ExactDecimal | None = None
     period_resets_at: str = Field(..., description="ISO-8601 UTC timestamp when the monthly window rolls over.")
     reservation_usd: LegacyDecimal | None = Field(
         None,
@@ -132,6 +140,15 @@ class BudgetResponse(DecimalCompatibilityResponse):
     primary_budget: PrimaryBudgetResponse
     counter_rules: dict[str, BudgetCounterRule]
     available_counter_rule_types: list[dict[str, object]]
+
+    @model_serializer(mode="wrap")
+    def _serialize_saved_cap(self, handler: SerializerFunctionWrapHandler):
+        # A dict return annotation would replace this response's OpenAPI schema.
+        result = handler(self)
+        if "monthly_budget_usd" not in self.model_fields_set:
+            result.pop("monthly_budget_usd", None)
+            result.pop("monthly_budget_usd_exact", None)
+        return result
 
 
 class BudgetSubjectResponse(BaseModel):
@@ -264,6 +281,8 @@ class BudgetUsageSummaryResponse(BaseModel):
 
 class UserBudgetResponse(DecimalCompatibilityResponse):
     user_id: str
+    monthly_budget_usd: LegacyDecimal | None
+    monthly_budget_usd_exact: ExactDecimal | None
     user_cap_usd: LegacyDecimal = Field(..., description="The monthly cap applied to this user's LLM calls.")
     user_cap_usd_exact: ExactDecimal
     tenant_cap_usd: LegacyDecimal = Field(..., description="The monthly cap shared by all users in the tenant.")
@@ -403,7 +422,7 @@ async def _current_budget_payload(current_user: AuthenticatedPrincipal) -> Budge
     over_limit = authorized > cap
     enabled_guardrails = _enabled_guardrails(current_user)
     reset_iso = next_month_reset_utc().isoformat().replace("+00:00", "Z")
-    return BudgetResponse(
+    response = BudgetResponse(
         tenant_cap_usd=cap,
         period_resets_at=reset_iso,
         reservation_usd=None,
@@ -442,6 +461,10 @@ async def _current_budget_payload(current_user: AuthenticatedPrincipal) -> Budge
             source=effective.source,
         ),
     )
+    if active.cap_override is not None:
+        response.monthly_budget_usd = active.cap_override.monthly_budget_usd
+        response.monthly_budget_usd_exact = active.cap_override.monthly_budget_usd
+    return response
 
 
 async def _user_budget_payload(
@@ -455,8 +478,11 @@ async def _user_budget_payload(
     if user_cap is None:
         user_cap = LLM_BUDGET_PER_USER  # Display-only default while user budgets are disabled.
     reset_iso = next_month_reset_utc().isoformat().replace("+00:00", "Z")
+    saved_override = Decimal(str(user_override_usd)) if user_override_usd is not None else None
     return UserBudgetResponse(
         user_id=user_id,
+        monthly_budget_usd=saved_override,
+        monthly_budget_usd_exact=saved_override,
         user_cap_usd=user_cap,
         tenant_cap_usd=tenant_cap_usd,
         period_resets_at=reset_iso,
@@ -529,7 +555,9 @@ async def update_budget(
     budget_context = current_user.runtime_budget_context or tenant_budget_context(current_user.tenant_name)
     enabled_guardrails = _enabled_guardrails(current_user)
     update_fields: dict[str, object] = {}
+    cap_override = None
     if "tenant_cap_usd" in request.model_fields_set:
+        cap_override = BudgetCapOverride(monthly_budget_usd=request.tenant_cap_usd)
         update_fields["monthly_cap_usd"] = (
             registered_budget_policy_default(budget_context.policy_template_id).monthly_cap_usd
             if request.tenant_cap_usd is None
@@ -565,6 +593,7 @@ async def update_budget(
                             {**current.model_dump(mode="python"), **update_fields}
                         ),
                         updated_by_user_id=current_user.user_id,
+                        cap_override=cap_override,
                         **audit,
                     )
                 else:
@@ -574,6 +603,7 @@ async def update_budget(
                         document=next_document,
                         expected_lock_version=request.expected_lock_version,
                         updated_by_user_id=current_user.user_id,
+                        cap_override=cap_override,
                         **audit,
                     )
                 await session.commit()

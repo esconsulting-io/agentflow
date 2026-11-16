@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from decimal import Decimal
 import hashlib
 import json
 from typing import Any
 
+from pydantic import BaseModel, ConfigDict, Field
 import sqlalchemy as sa
 
 from framework.budget.audit import audit_budget_change
@@ -22,6 +24,14 @@ class BudgetPolicyNotProvisionedError(RuntimeError):
     """The requested registered policy has not been provisioned yet."""
 
 
+class BudgetCapOverride(BaseModel):
+    """Known saved intent; a present null means an explicit reset to default."""
+
+    monthly_budget_usd: Decimal | None = Field(ge=Decimal("0"), allow_inf_nan=False)
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
 @dataclass(frozen=True, slots=True)
 class ActiveBudgetPolicy:
     policy_id: str
@@ -29,6 +39,7 @@ class ActiveBudgetPolicy:
     lock_version: int
     digest: str
     document: BudgetPolicyDocument
+    cap_override: BudgetCapOverride | None = None
 
 
 def _serialize_budget_policy(document: BudgetPolicyDocument) -> str:
@@ -54,7 +65,8 @@ async def get_active_budget_policy_in_session(
         sa.text(
             """
             SELECT active.active_version, active.lock_version,
-                   version.policy_digest, version.policy_document
+                   version.policy_digest, version.policy_document,
+                   version.cap_override_known, version.cap_override_usd
             FROM budget_policy_active active
             JOIN budget_policy_versions version
               ON version.policy_id = active.policy_id
@@ -73,6 +85,9 @@ async def get_active_budget_policy_in_session(
         lock_version=int(row["lock_version"]),
         digest=str(row["policy_digest"]),
         document=BudgetPolicyDocument.model_validate(row["policy_document"]),
+        cap_override=(
+            BudgetCapOverride(monthly_budget_usd=row["cap_override_usd"]) if row["cap_override_known"] else None
+        ),
     )
 
 
@@ -85,6 +100,7 @@ async def ensure_budget_policy_in_session(
 ) -> ActiveBudgetPolicy:
     """Provision a registered template once during bootstrap or admin access."""
 
+    saved_cap = None
     if policy_id == "default":
         saved_cap = await session.scalar(
             sa.text("SELECT monthly_budget_usd FROM tenant_config WHERE id='00000000-0000-0000-0000-000000000001'")
@@ -93,14 +109,17 @@ async def ensure_budget_policy_in_session(
             default_document = BudgetPolicyDocument.model_validate(
                 {**default_document.model_dump(), "monthly_cap_usd": saved_cap}
             )
+    # New templates start without an override; ON CONFLICT leaves historical
+    # intent metadata untouched, including versions whose intent is unknown.
     serialized = _serialize_budget_policy(default_document)
     digest = hashlib.sha256(serialized.encode()).hexdigest()
     await session.execute(
         sa.text(
             """
             INSERT INTO budget_policy_versions (
-                policy_id, version, policy_document, policy_digest, created_by_user_id
-            ) VALUES (:policy_id, 1, CAST(:document AS jsonb), :digest, :updated_by)
+                policy_id, version, policy_document, policy_digest, created_by_user_id,
+                cap_override_known, cap_override_usd
+            ) VALUES (:policy_id, 1, CAST(:document AS jsonb), :digest, :updated_by, true, :cap_override)
             ON CONFLICT (policy_id, version) DO NOTHING
             """
         ),
@@ -109,6 +128,7 @@ async def ensure_budget_policy_in_session(
             "document": serialized,
             "digest": digest,
             "updated_by": created_by_user_id,
+            "cap_override": saved_cap,
         },
     )
     await session.execute(
@@ -133,6 +153,7 @@ async def append_budget_policy_version_in_session(
     updated_by_user_id: str,
     request_id: str | None = None,
     reason: str = "Administrative budget policy update",
+    cap_override: BudgetCapOverride | None = None,
 ) -> ActiveBudgetPolicy:
     """Append and activate one version while rejecting stale editors."""
 
@@ -176,22 +197,33 @@ async def append_budget_policy_version_in_session(
         "policy_digest": locked.digest,
         "policy_document": locked.document.model_dump(mode="json"),
     }
+    if (
+        cap_override is not None
+        and cap_override.monthly_budget_usd is not None
+        and cap_override.monthly_budget_usd != document.monthly_cap_usd
+    ):
+        raise ValueError("Saved cap override must match the policy monthly cap")
+    if cap_override is None and locked.document.monthly_cap_usd == document.monthly_cap_usd:
+        cap_override = locked.cap_override
     digest = budget_policy_digest(document)
-    if str(current["policy_digest"]) == digest:
+    if str(current["policy_digest"]) == digest and cap_override == locked.cap_override:
         return ActiveBudgetPolicy(
             policy_id=policy_id,
             version=int(current["active_version"]),
             lock_version=int(current["lock_version"]),
             digest=digest,
             document=BudgetPolicyDocument.model_validate(current["policy_document"]),
+            cap_override=cap_override,
         )
     next_version = int(current["active_version"]) + 1
     await session.execute(
         sa.text(
             """
             INSERT INTO budget_policy_versions (
-                policy_id, version, policy_document, policy_digest, created_by_user_id
-            ) VALUES (:policy_id, :version, CAST(:document AS jsonb), :digest, :updated_by)
+                policy_id, version, policy_document, policy_digest, created_by_user_id,
+                cap_override_known, cap_override_usd
+            ) VALUES (:policy_id, :version, CAST(:document AS jsonb), :digest, :updated_by,
+                      :cap_override_known, :cap_override)
             """
         ),
         {
@@ -200,6 +232,8 @@ async def append_budget_policy_version_in_session(
             "document": _serialize_budget_policy(document),
             "digest": digest,
             "updated_by": updated_by_user_id,
+            "cap_override_known": cap_override is not None,
+            "cap_override": cap_override.monthly_budget_usd if cap_override is not None else None,
         },
     )
     next_lock = await session.scalar(
@@ -244,8 +278,14 @@ async def append_budget_policy_version_in_session(
         actor_id=updated_by_user_id,
         request_id=request_id,
         reason=reason,
-        old_value=current["policy_document"],
-        new_value=document.model_dump(mode="json"),
+        old_value={
+            **current["policy_document"],
+            "cap_override": locked.cap_override.model_dump(mode="json") if locked.cap_override is not None else None,
+        },
+        new_value={
+            **document.model_dump(mode="json"),
+            "cap_override": cap_override.model_dump(mode="json") if cap_override is not None else None,
+        },
     )
     return ActiveBudgetPolicy(
         policy_id=policy_id,
@@ -253,6 +293,7 @@ async def append_budget_policy_version_in_session(
         lock_version=int(next_lock),
         digest=digest,
         document=document,
+        cap_override=cap_override,
     )
 
 
@@ -264,6 +305,7 @@ async def merge_budget_policy_in_session(
     updated_by_user_id: str,
     request_id: str | None = None,
     reason: str = "Administrative budget policy update",
+    cap_override: BudgetCapOverride | None = None,
 ) -> ActiveBudgetPolicy:
     """Serialize a field-level merge so unrelated settings cannot be lost."""
 
@@ -279,6 +321,7 @@ async def merge_budget_policy_in_session(
         updated_by_user_id=updated_by_user_id,
         request_id=request_id,
         reason=reason,
+        cap_override=cap_override,
     )
 
 
@@ -306,6 +349,7 @@ def registered_budget_policy_default(policy_id: str) -> BudgetPolicyDocument:
 
 __all__ = [
     "ActiveBudgetPolicy",
+    "BudgetCapOverride",
     "BudgetPolicyConflictError",
     "BudgetPolicyNotProvisionedError",
     "append_budget_policy_version_in_session",

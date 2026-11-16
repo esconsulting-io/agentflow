@@ -1140,6 +1140,7 @@ async def set_tenant_monthly_budget(value: float | None, *, updated_by: str) -> 
     """
     from framework.budget.policy import BudgetPolicyDocument
     from framework.budget.policy_store import (
+        BudgetCapOverride,
         ensure_budget_policy_in_session,
         merge_budget_policy_in_session,
         registered_budget_policy_default,
@@ -1168,9 +1169,13 @@ async def set_tenant_monthly_budget(value: float | None, *, updated_by: str) -> 
             session,
             policy_id="default",
             update=lambda document: BudgetPolicyDocument.model_validate(
-                {**document.model_dump(), "monthly_cap_usd": value if value is not None else default.monthly_cap_usd}
+                {
+                    **document.model_dump(),
+                    "monthly_cap_usd": stored_value if stored_value is not None else default.monthly_cap_usd,
+                }
             ),
             updated_by_user_id=updated_by,
+            cap_override=BudgetCapOverride(monthly_budget_usd=stored_value),
         )
         await session.commit()
     stored_budget = float(stored_value) if stored_value is not None else None
