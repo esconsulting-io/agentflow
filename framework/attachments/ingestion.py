@@ -1106,7 +1106,7 @@ async def search_attachment_page(
     offset: int,
     tenant: str,
 ) -> tuple[list[dict[str, Any]], int]:
-    """One page of matching attachments and the total match count, in a single database round trip."""
+    """One page of matching attachments' metadata and the total match count, in a single database round trip."""
     from framework.database.connection import get_database
 
     async with _optional_tenant_context(tenant):
@@ -1121,7 +1121,7 @@ async def search_attachment_page(
             limit=limit,
             offset=offset,
         )
-    return [_attachment_search_result(att) for att in attachments], total
+    return [_attachment_metadata(att) for att in attachments], total
 
 
 # The public subset of the attachment metadata shape returned by attachment search.

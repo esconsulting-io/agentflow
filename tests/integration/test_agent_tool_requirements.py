@@ -40,6 +40,7 @@ async def state(monkeypatch):
         "search_past_conversations",
         "read_conversation",
         "search_attachments",
+        "search_attachment_text",
         "read_attachment",
         "get_mention_context",
         "planning",
@@ -274,6 +275,7 @@ async def test_convergence_is_idempotent_and_query_count_is_independent_of_agent
             "read_conversation",
             "read_attachment",
             "search_attachments",
+            "search_attachment_text",
             "get_mention_context",
         }
         for tools in requirements.values()

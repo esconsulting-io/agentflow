@@ -318,7 +318,8 @@ EXPECTED_FULL_TURN = "\n".join(
         "",
         (
             "[Inline attachment content is limited to 50,000 tokens for this turn. Read the complete original with "
-            "read_attachment(file_id=<this UUID>), continuing from each page's Next start_line.]"
+            "read_attachment(file_id=<this UUID>), continuing from each page's Next start_line, or find a passage "
+            "with search_attachment_text(pattern, file_id=<this UUID>).]"
         ),
         "</attached_document>",
         "",

@@ -73,6 +73,7 @@ dependencies = [
     "python-multipart>=0.0.31",
     "python-pptx>=0.6.21",
     "redis[hiredis]>=5.0.0",
+    "regex>=2026.4.4",
     "reportlab>=4.4.0",
     "requests",
     # resvg (MIT) rasterizes validated SVG slide images before Office conversion.

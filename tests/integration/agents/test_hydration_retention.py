@@ -60,6 +60,7 @@ EVICTABLE_TOOL_NAMES: tuple[str, ...] = (
     "read_file",
     "read_kb_document",
     "retrieval",
+    "search_attachment_text",
     "search_current_conversation",
     "search_past_conversations",
     "search_web",

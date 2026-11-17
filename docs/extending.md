@@ -377,7 +377,7 @@ bundled-agent defaults; restricted authoring agents retain their explicit manife
 `framework/services/agent_tool_requirements.py` reconciles required assignments:
 the conversation tools (`get_cached_result`, `search_current_conversation`,
 `search_past_conversations`, `read_conversation`), attachment tools (`search_attachments`,
-`read_file`), mention refresh (`get_mention_context`), resource loaders and skill dependencies,
+`search_attachment_text`, `read_attachment`), mention refresh (`get_mention_context`), resource loaders and skill dependencies,
 parent controls for active children, `message_parent` for active parents, MCP resource
 listing/reading when MCP tools are assigned, and `update_plan` when optional `planning` is assigned. Parent
 messaging is offered only during noninteractive delegated runs. Catalog responses expose
@@ -420,7 +420,7 @@ independent attachment policies. New source tools need an explicit disposition b
 | Family | Tools | Attachment policy |
 | --- | --- | --- |
 | Conversation recovery | `get_cached_result`, `search_current_conversation`, `search_past_conversations`, `read_conversation` | Required baseline; explicit history search/read works with automatic memory off. |
-| Attachments | `search_attachments`, `read_attachment` | Required baseline; authorization remains per file/user/conversation. |
+| Attachments | `search_attachments`, `search_attachment_text`, `read_attachment` | Required baseline; authorization remains per file/user/conversation. |
 | Mentions | `get_mention_context` | Required baseline; available mention types and resolver access remain enforced. |
 | KBs | `retrieval`, `read_kb_document`, `view_file` | Assigned KB or authorized run KB scope adds these tools; neither is preselected on new agents. Independent retrieval also requires the source reader. Automatic mode and an empty run KB scope hide `retrieval` and `read_kb_document`. See the [KB audit](agent-resource-dependencies.md#knowledge-base-audit). |
 | Skills/artifacts | `load_skill`, `load_artifact_spec` | Assigned resource or authorized run resource scope; skills also declare their tool requirements. |

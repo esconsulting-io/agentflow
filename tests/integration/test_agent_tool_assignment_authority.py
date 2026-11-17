@@ -106,9 +106,10 @@ async def test_canonical_reader_counts_only_active_direct_catalog_assignments() 
             "read_conversation",
             "read_attachment",
             "search_attachments",
+            "search_attachment_text",
             "get_mention_context",
         }
-        assert snapshots[agent_id].tool_count == 8
+        assert snapshots[agent_id].tool_count == 9
     finally:
         async with database.async_session_factory() as session:
             await session.execute(text("DELETE FROM agents WHERE id = :agent_id"), {"agent_id": agent_id})

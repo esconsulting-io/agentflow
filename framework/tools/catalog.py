@@ -59,6 +59,7 @@ BASELINE_TOOL_LABELS: dict[str, tuple[str, ...]] = {
     "search_past_conversations": ("Conversation history",),
     "read_conversation": ("Conversation history",),
     "search_attachments": ("Attachments",),
+    "search_attachment_text": ("Attachments",),
     "read_attachment": ("Attachments",),
     "get_mention_context": ("Mentions",),
 }

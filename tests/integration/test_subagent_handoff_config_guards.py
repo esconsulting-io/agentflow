@@ -511,6 +511,7 @@ async def test_evaluated_agent_clone_preserves_behavior_without_mutating_source_
                 "search_past_conversations",
                 "read_conversation",
                 "search_attachments",
+                "search_attachment_text",
                 "read_attachment",
                 "get_mention_context",
             }

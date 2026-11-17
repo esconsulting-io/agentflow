@@ -260,7 +260,7 @@ def render_attached_document(
                 f"{candidate}\n\n[Inline attachment content is limited to "
                 f"{MAX_ATTACHMENT_CONTEXT_TOKENS:,} tokens for this turn. "
                 "Read the complete original with read_attachment(file_id=<this UUID>), continuing from each page's "
-                "Next start_line.]"
+                "Next start_line, or find a passage with search_attachment_text(pattern, file_id=<this UUID>).]"
             )
         attrs: dict[str, object | None] = {
             "id": file_id,

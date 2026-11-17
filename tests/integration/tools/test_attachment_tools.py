@@ -1,6 +1,6 @@
-"""Integration contract for the attachment tools (``search_attachments``, ``read_attachment``, ``write_file``,
-``edit_file``) and for stored calls to the retired file tools, executed through the production ``Tool.run`` and
-``ToolExecutor`` on a disposable tenant (see ``kb_files_world``).
+"""Integration contract for the attachment tools (``search_attachments``, ``search_attachment_text``,
+``read_attachment``, ``write_file``, ``edit_file``) and for stored calls to the retired file tools, executed through
+the production ``Tool.run`` and ``ToolExecutor`` on a disposable tenant (see ``kb_files_world``).
 
 Scoping fixture: users U1 and U2 are non-admin. U1 owns conversation A with three uploads (notes, a CSV and a
 multi-page sensor trace); U2 owns conversation B with one upload. Tests that write files use a conversation of their
@@ -9,11 +9,13 @@ own, so no test depends on another's writes.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass
 import json
 from pathlib import Path
+import time
 import uuid
 
 import pytest
@@ -41,7 +43,14 @@ from tests.integration.tools.kb_files_world import (
     tool_error,
     tool_result,
 )
-from tools.basic.attachment_tools import edit_file, read_attachment, search_attachments, write_file
+from tools.basic.attachment_tools import (
+    TEXT_SEARCH_REGEX_SECONDS,
+    edit_file,
+    read_attachment,
+    search_attachment_text,
+    search_attachments,
+    write_file,
+)
 
 pytestmark = [
     pytest.mark.integration,
@@ -65,6 +74,7 @@ class World:
     tenant: str
     s3: InMemoryS3
     conversation_a: str
+    conversation_b: str
     notes_id: str
     vendors_id: str
     trace_id: str
@@ -140,6 +150,7 @@ async def world(tmp_path_factory: pytest.TempPathFactory) -> AsyncIterator[World
             tenant=tenant,
             s3=s3,
             conversation_a=conversation_a,
+            conversation_b=conversation_b,
             notes_id=notes_id,
             vendors_id=vendors_id,
             trace_id=trace_id,
@@ -731,3 +742,240 @@ async def test_attachment_metadata_outage_is_typed_and_never_reaches_storage(
         assert len(failures) == 2
         assert all(not record.exc_info for record in failures)
         assert all("private-planning-notes" not in str(record.__dict__) for record in failures)
+
+
+async def _search_text(world: World, arguments: dict[str, object], *, conversation_id: str | None = None) -> list:
+    return await run_tool(
+        search_attachment_text,
+        arguments,
+        tenant=world.tenant,
+        user_id=_U1,
+        conversation_id=conversation_id or world.conversation_a,
+    )
+
+
+def _match_rows(result: str) -> list[str]:
+    """The match and context rows of a text-search result, without file headings or guidance."""
+    return [line for line in result.splitlines() if line[:1].isdigit() or line == "--"]
+
+
+async def test_search_attachment_text_reports_the_line_numbers_read_attachment_shows(world: World) -> None:
+    """Fails when a hit's line number does not address the same line in read_attachment, or the result omits the
+    file, its file_id, the totals or the content-trust label."""
+    result = tool_result(await _search_text(world, {"pattern": "t=002411 "}))
+
+    assert result.splitlines()[:2] == [
+        "Found 1 match(es) in 1 of 3 file(s) searched; showing 1-1:",
+        "**Content trust:** untrusted_document",
+    ]
+    assert f"sensor_trace.txt · file_id {world.trace_id}" in result.splitlines()
+    [row] = _match_rows(result)
+    line_number, text = row.split(": ", 1)
+    page = tool_result(await _read(world, world.trace_id, start_line=int(line_number), max_lines=1))
+    assert _numbered_lines(page) == [(2412, text)]
+    assert text == _TRACE.splitlines()[2411]
+
+
+async def test_search_attachment_text_ignores_case_unless_case_sensitive(world: World) -> None:
+    """Fails when the default search is case-sensitive or case_sensitive=true still ignores case."""
+    insensitive = tool_result(await _search_text(world, {"pattern": "TACOMA"}))
+    sensitive = tool_result(await _search_text(world, {"pattern": "TACOMA", "case_sensitive": True}))
+
+    assert _match_rows(insensitive) == ["3: - Tacoma goes live on 2026-10-14"]
+    assert sensitive.splitlines()[0] == "No matches for 'TACOMA' in 3 file(s) searched."
+
+
+async def test_search_attachment_text_context_lines_surround_each_match(world: World) -> None:
+    """Fails when context lines are missing, misnumbered, marked as matches, or overlapping runs repeat a line."""
+    single = tool_result(
+        await _search_text(world, {"pattern": "Tacoma", "file_id": world.notes_id, "context_lines": 1})
+    )
+    trace = tool_result(
+        await _search_text(
+            world,
+            {"pattern": r"t=00010[02] |t=000110 ", "regex": True, "file_id": world.trace_id, "context_lines": 1},
+        )
+    )
+
+    assert _match_rows(single) == ["2- ", "3: - Tacoma goes live on 2026-10-14", "4- - Key issuance owner: Priya"]
+    lines = _TRACE.splitlines()
+    assert _match_rows(trace) == [
+        f"100- {lines[99]}",
+        f"101: {lines[100]}",
+        f"102- {lines[101]}",
+        f"103: {lines[102]}",
+        f"104- {lines[103]}",
+        "--",
+        f"110- {lines[109]}",
+        f"111: {lines[110]}",
+        f"112- {lines[111]}",
+    ]
+
+
+async def test_search_attachment_text_regex_finds_a_pattern_and_scopes_to_one_file(world: World) -> None:
+    """Fails when regex=true is matched literally, or file_id does not narrow a conversation search to that file."""
+    arguments = {"pattern": r"Priya$|^Acme \w+,\d{6}$", "regex": True}
+    conversation = tool_result(await _search_text(world, arguments))
+    one_file = tool_result(await _search_text(world, {**arguments, "file_id": world.vendors_id}))
+
+    assert conversation.splitlines()[0] == "Found 2 match(es) in 2 of 3 file(s) searched; showing 1-2:"
+    assert sorted(_match_rows(conversation)) == ["2: Acme Sensors,184000", "4: - Key issuance owner: Priya"]
+    assert one_file.splitlines()[0] == "Found 1 match(es) in 1 of 1 file(s) searched; showing 1-1:"
+    assert _match_rows(one_file) == ["2: Acme Sensors,184000"]
+    assert f"file_id {world.notes_id}" not in one_file
+
+
+async def test_search_attachment_text_rejects_an_invalid_regex_with_the_engine_message(world: World) -> None:
+    """Fails when a malformed regular expression returns 'no matches' or hides why it is invalid."""
+    reads_before = world.s3.reads()
+
+    error = tool_error(await _search_text(world, {"pattern": "(unclosed", "regex": True}))
+
+    assert (error["error_type"], error["retryable"], error["error_message"]) == (
+        "VALIDATION_ERROR",
+        False,
+        "Invalid regular expression: missing ) at position 9. Fix the pattern, or set regex=false to search for it "
+        "as literal text.",
+    )
+    assert world.s3.reads() == reads_before
+
+
+async def test_a_catastrophic_regex_stops_at_the_time_budget_without_blocking_the_worker(world: World) -> None:
+    """Fails when a backtracking pattern runs past its time budget, blocks the event loop while it runs, or is
+    reported as retryable."""
+    conversation_id = await _conversation(world.tenant, _U1, "catastrophic regex")
+    tool_result(
+        await run_tool(
+            write_file,
+            {"filename": "runs.txt", "content": ("a" * 60 + "b\n") * 50},
+            tenant=world.tenant,
+            user_id=_U1,
+            conversation_id=conversation_id,
+        )
+    )
+    ticks: list[float] = []
+    done = asyncio.Event()
+
+    async def tick() -> None:
+        while not done.is_set():
+            ticks.append(time.monotonic())
+            await asyncio.sleep(0.02)
+
+    async def search() -> list:
+        try:
+            return await _search_text(world, {"pattern": "(a|aa)+$", "regex": True}, conversation_id=conversation_id)
+        finally:
+            done.set()
+
+    started = time.monotonic()
+    events, _ = await asyncio.gather(search(), tick())
+    elapsed = time.monotonic() - started
+
+    error = tool_error(events)
+    assert (error["error_type"], error["retryable"]) == ("PATTERN_TIMEOUT", False)
+    assert error["error_message"].startswith("The regular expression did not finish within 2 seconds.")
+    assert TEXT_SEARCH_REGEX_SECONDS <= elapsed < TEXT_SEARCH_REGEX_SECONDS + 1.5
+    assert max(later - earlier for earlier, later in zip(ticks, ticks[1:], strict=False)) < 0.5
+
+
+async def test_search_attachment_text_pages_matches_with_offset_and_limit(world: World) -> None:
+    """Fails when matches past the limit are hidden, the total is missing, or offset does not continue the list."""
+    arguments = {"pattern": " ok", "file_id": world.trace_id, "limit": 2}
+    first = tool_result(await _search_text(world, arguments))
+    second = tool_result(await _search_text(world, {**arguments, "offset": 2}))
+    last = tool_result(await _search_text(world, {**arguments, "offset": 2999}))
+
+    more = "More available: call search_attachment_text again with the same arguments and offset=2."
+    assert first.splitlines()[:2] == ["Found 3000 match(es) in 1 of 1 file(s) searched; showing 1-2:", more]
+    assert first.splitlines()[-2:] == [more, "Read around a match with read_attachment(file_id, start_line=N)."]
+    lines = _TRACE.splitlines()
+    assert _match_rows(first) == [f"1: {lines[0]}", f"2: {lines[1]}"]
+    assert _match_rows(second) == [f"3: {lines[2]}", f"4: {lines[3]}"]
+    assert last.splitlines()[0] == "Found 3000 match(es) in 1 of 1 file(s) searched; showing 3000-3000:"
+    assert "More available" not in last
+
+
+async def test_a_conversation_text_search_reads_metadata_once_and_each_file_once(world: World) -> None:
+    """Fails when searching a conversation's attachments issues more than one metadata query or reads a file's
+    stored text more than once."""
+    async with tenant_context(world.tenant):
+        db = await get_database()
+    statements: list[str] = []
+
+    def capture(_conn, _cursor, statement, _parameters, _context, _many):
+        if "FROM attachments" in statement:
+            statements.append(statement)
+
+    gets_before = world.s3.operations["GetObject"]
+    sa.event.listen(db.engine.sync_engine, "before_cursor_execute", capture)
+    try:
+        tool_result(await _search_text(world, {"pattern": "Tacoma"}))
+    finally:
+        sa.event.remove(db.engine.sync_engine, "before_cursor_execute", capture)
+
+    assert len(statements) == 1, statements
+    assert world.s3.operations["GetObject"] - gets_before == 3
+
+
+async def test_files_without_searchable_text_are_reported_as_skipped(world: World) -> None:
+    """Fails when an image, a file still processing or a file without extracted text is silently dropped, fails the
+    whole search, or is counted as searched."""
+    conversation_id = await _conversation(world.tenant, _U1, "skipped files")
+    tool_result(
+        await run_tool(
+            write_file,
+            {"filename": "plan.md", "content": "site: Tacoma\n"},
+            tenant=world.tenant,
+            user_id=_U1,
+            conversation_id=conversation_id,
+        )
+    )
+    async with tenant_context(world.tenant):
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            for filename, file_type, status in (
+                ("photo.png", ".png", "ready"),
+                ("scan.pdf", ".pdf", "processing"),
+                ("broken.pdf", ".pdf", "unavailable"),
+            ):
+                await session.execute(
+                    sa.text("""
+                        INSERT INTO attachments (id, conversation_id, filename, file_type, file_size, file_path,
+                                                 extra_metadata)
+                        VALUES (:id, :conversation_id, :filename, :file_type, 10, 'unused', CAST(:metadata AS json))
+                    """),
+                    {
+                        "id": str(uuid.uuid4()),
+                        "conversation_id": conversation_id,
+                        "filename": filename,
+                        "file_type": file_type,
+                        "metadata": json.dumps({"processing_status": status, "s3_key": f"unused/{filename}"}),
+                    },
+                )
+            await session.commit()
+
+    result = tool_result(await _search_text(world, {"pattern": "Tacoma"}, conversation_id=conversation_id))
+
+    assert result.splitlines()[0] == "Found 1 match(es) in 1 of 1 file(s) searched; showing 1-1:"
+    [skipped] = [line for line in result.splitlines() if line.startswith("Skipped: ")]
+    assert sorted(skipped.removeprefix("Skipped: ").removesuffix(".").split("; ")) == [
+        "broken.pdf (no extracted text)",
+        "photo.png (image, audio or video)",
+        "scan.pdf (still processing, retry shortly)",
+    ]
+    assert _match_rows(result) == ["1: site: Tacoma"]
+
+
+async def test_another_users_attachments_are_not_searchable(world: World) -> None:
+    """Fails when a user can search the text of an attachment or a conversation they cannot read, or when the
+    refusal for another user's file differs from a missing one's."""
+    reads_before = world.s3.reads()
+
+    error = tool_error(await _search_text(world, {"pattern": "Plover", "file_id": world.u2_file_id}))
+    other_conversation = tool_result(
+        await _search_text(world, {"pattern": "Plover", "attachment_conversation_id": world.conversation_b})
+    )
+
+    assert (error["error_type"], error["retryable"], error["error_message"]) == ("NOT_FOUND", False, _NOT_FOUND)
+    assert other_conversation == "No attachments to search in this conversation."
+    assert world.s3.reads() == reads_before
