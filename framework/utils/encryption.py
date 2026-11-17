@@ -39,12 +39,14 @@ class EncryptionService:
         self.aesgcm = AESGCM(self.key)
         logger.debug("EncryptionService initialized successfully")
 
-    def encrypt(self, plaintext: str) -> str:
+    def encrypt(self, plaintext: str, *, associated_data: bytes | None = None) -> str:
         """
         Encrypt a string and return as base64-encoded JSON.
 
         Args:
             plaintext: String to encrypt (e.g., tenant's API key)
+            associated_data: Authenticated but unencrypted context the ciphertext is bound to; decrypt() must be
+                given the same bytes.
 
         Returns:
             JSON string with {"nonce": "...", "ciphertext": "..."}
@@ -65,7 +67,7 @@ class EncryptionService:
         nonce = os.urandom(12)
 
         # GCM is authenticated encryption: the appended tag lets decrypt() detect tampering.
-        ciphertext = self.aesgcm.encrypt(nonce, plaintext.encode("utf-8"), None)
+        ciphertext = self.aesgcm.encrypt(nonce, plaintext.encode("utf-8"), associated_data)
 
         # Base64 stores the binary nonce and ciphertext as text in the database.
         encrypted_data = {
@@ -75,12 +77,13 @@ class EncryptionService:
 
         return json.dumps(encrypted_data)
 
-    def decrypt(self, encrypted_json: str) -> str:
+    def decrypt(self, encrypted_json: str, *, associated_data: bytes | None = None) -> str:
         """
         Decrypt a JSON string produced by encrypt().
 
         Args:
             encrypted_json: JSON string with nonce and ciphertext
+            associated_data: The associated data given to encrypt(); a mismatch fails like tampering.
 
         Returns:
             Decrypted plaintext string
@@ -109,7 +112,7 @@ class EncryptionService:
             raise ValueError("Invalid encrypted data format: invalid base64 encoding") from e
 
         try:
-            plaintext = self.aesgcm.decrypt(nonce, ciphertext, None)
+            plaintext = self.aesgcm.decrypt(nonce, ciphertext, associated_data)
             return plaintext.decode("utf-8")
         except InvalidTag:
             # The tag check fails when the data was tampered with or a different key encrypted it.

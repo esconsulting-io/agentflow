@@ -15,6 +15,14 @@ the pair out of the durable conversation model entirely is simpler to reason
 about than redacting it at each serializer, where the next serializer someone
 writes reintroduces the leak.
 
+**The secret is stored encrypted.** It is AES-GCM encrypted under
+``ENCRYPTION_KEY`` with the run id as associated data before it reaches Redis,
+travels to the outbox in that form, and is decrypted only by the delivery
+handler at the moment it signs. Binding to the run id means an entry copied
+under another run's key fails to decrypt instead of signing that run's
+callback. Without a configured key a registration is refused rather than
+stored in plain text.
+
 Entries are TTL'd to the hard-ceiling duration, matching
 ``detached_run_state``: a run cannot outlive its ceiling, so neither should its
 delivery details, and an abandoned run reclaims its own key without cleanup.
@@ -47,6 +55,7 @@ from redis.exceptions import RedisError
 from config.settings import settings
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
+from framework.utils.encryption import get_encryption_service
 from framework.utils.redis_pool import get_shared_redis, redis_key_segment
 
 logger = get_logger()
@@ -59,6 +68,36 @@ _TTL_SECONDS = max(1, int(settings.DETACHED_RUN_HARD_CEILING_SECONDS))
 
 def _key(run_id: str) -> str:
     return f"{_KEY_PREFIX}{run_id}"
+
+
+def _associated_data(run_id: str) -> bytes:
+    return run_id.encode("utf-8")
+
+
+class CallbackSecretUndecryptableError(ValueError):
+    """A stored callback secret does not decrypt for this run.
+
+    Raised for a wrong key, a tampered ciphertext, or a ciphertext bound to a
+    different run. Retrying cannot change the outcome.
+    """
+
+
+def decrypt_run_callback_secret(run_id: str, secret_enc: str) -> str:
+    """Return the signing secret that ``register_run_callback`` encrypted for *run_id*.
+
+    A missing or malformed ``ENCRYPTION_KEY`` raises the service's own
+    ``ValueError``, which is configuration rather than a property of the
+    ciphertext; every decryption failure raises ``CallbackSecretUndecryptableError``.
+    """
+    if not run_id or not secret_enc:
+        raise ValueError("run_id and secret_enc are required to decrypt a completion callback secret")
+    encryption = get_encryption_service()
+    try:
+        return encryption.decrypt(secret_enc, associated_data=_associated_data(run_id))
+    except ValueError:
+        raise CallbackSecretUndecryptableError(
+            f"Completion callback secret for run {run_id} does not decrypt"
+        ) from None
 
 
 class RedisUnavailableError(RuntimeError):
@@ -91,7 +130,20 @@ async def register_run_callback(run_id: str, *, url: str, secret: str) -> bool:
     """
     if not run_id:
         raise ValueError("run_id is required to register a completion callback")
-    payload = json.dumps({"url": url, "secret": secret}, separators=(",", ":"))
+    if not secret:
+        raise ValueError("secret is required to register a completion callback")
+    try:
+        encryption = get_encryption_service()
+    except ValueError as exc:  # EncryptionService refuses to construct when ENCRYPTION_KEY is unset or malformed
+        logger.error(
+            f"Cannot encrypt the completion callback secret for run {run_id}; the turn is refused",
+            event="run_callback.encryption_unavailable",
+            data={"run_id": run_id, "error": str(exc)},
+        )
+        safe_increment("run_callback.encryption_unavailable")
+        return False
+    secret_enc = encryption.encrypt(secret, associated_data=_associated_data(run_id))
+    payload = json.dumps({"url": url, "secret_enc": secret_enc}, separators=(",", ":"))
     try:
         redis = await _require_redis()
         await redis.set(_key(run_id), payload, ex=_TTL_SECONDS)
@@ -109,6 +161,9 @@ async def register_run_callback(run_id: str, *, url: str, secret: str) -> bool:
 
 async def read_run_callback(run_id: str) -> dict[str, str] | None:
     """Read this run's delivery details without consuming them.
+
+    Returns ``{"url", "secret_enc"}`` with the secret still encrypted, or
+    ``{"url", "secret"}`` for an entry that holds it in plain text.
 
     Reading does not clear the key: clearing before the outbox row commits would
     lose the destination on a failure in between. The caller clears it after the
@@ -144,15 +199,17 @@ async def read_run_callback(run_id: str) -> dict[str, str] | None:
         )
         return None
     url = decoded.get("url")
-    secret = decoded.get("secret")
-    if not isinstance(url, str) or not isinstance(secret, str) or not url or not secret:
+    # Entries without ``secret_enc`` carry the secret in plain text under ``secret``; they are still delivered.
+    secret_field = "secret_enc" if "secret_enc" in decoded else "secret"
+    secret_value = decoded.get(secret_field)
+    if not isinstance(url, str) or not isinstance(secret_value, str) or not url or not secret_value:
         logger.warning(
             f"Discarding incomplete completion callback entry for run {run_id}",
             event="run_callback.incomplete",
             data={"run_id": run_id},
         )
         return None
-    return {"url": url, "secret": secret}
+    return {"url": url, secret_field: secret_value}
 
 
 async def clear_run_callback(run_id: str) -> None:

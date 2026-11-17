@@ -14,8 +14,11 @@ import pytest
 from redis.exceptions import ConnectionError as RedisConnectionError
 
 from framework.utils import run_callback_registry as registry_mod
+from framework.utils.encryption import get_encryption_service
 from framework.utils.run_callback_registry import (
+    CallbackSecretUndecryptableError,
     clear_run_callback,
+    decrypt_run_callback_secret,
     read_run_callback,
     register_run_callback,
 )
@@ -44,6 +47,14 @@ class _FakeRedis:
         self.store.pop(key, None)
 
 
+@pytest.fixture(autouse=True)
+def encryption_key(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)
+    get_encryption_service.cache_clear()
+    yield
+    get_encryption_service.cache_clear()
+
+
 @pytest.fixture
 def fake_redis(monkeypatch: pytest.MonkeyPatch) -> _FakeRedis:
     redis = _FakeRedis()
@@ -51,10 +62,51 @@ def fake_redis(monkeypatch: pytest.MonkeyPatch) -> _FakeRedis:
     return redis
 
 
-async def test_registration_round_trips(fake_redis: _FakeRedis) -> None:
+async def test_registration_stores_the_secret_encrypted_for_its_run(fake_redis: _FakeRedis) -> None:
     registered = await register_run_callback("run-1", url="https://example.com/hook", secret=_SECRET)
 
     assert registered is True
+    stored = fake_redis.store[registry_mod._key("run-1")]
+    assert _SECRET not in stored
+    assert set(json.loads(stored)) == {"url", "secret_enc"}
+
+    callback = await read_run_callback("run-1")
+    assert callback is not None
+    assert set(callback) == {"url", "secret_enc"}
+    assert callback["url"] == "https://example.com/hook"
+    assert decrypt_run_callback_secret("run-1", callback["secret_enc"]) == _SECRET
+
+
+async def test_a_secret_moved_to_another_run_does_not_decrypt(fake_redis: _FakeRedis) -> None:
+    await register_run_callback("run-1", url="https://example.com/hook", secret=_SECRET)
+    fake_redis.store[registry_mod._key("run-2")] = fake_redis.store[registry_mod._key("run-1")]
+
+    moved = await read_run_callback("run-2")
+    assert moved is not None
+
+    with pytest.raises(CallbackSecretUndecryptableError):
+        decrypt_run_callback_secret("run-2", moved["secret_enc"])
+
+
+async def test_registration_without_an_encryption_key_is_refused_and_stores_nothing(
+    fake_redis: _FakeRedis,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    counted: list[str] = []
+    monkeypatch.delenv("ENCRYPTION_KEY")
+    get_encryption_service.cache_clear()
+    monkeypatch.setattr(registry_mod, "safe_increment", lambda name, *_args, **_kwargs: counted.append(name))
+
+    registered = await register_run_callback("run-1", url="https://example.com/hook", secret=_SECRET)
+
+    assert registered is False
+    assert fake_redis.store == {}
+    assert counted == ["run_callback.encryption_unavailable"]
+
+
+async def test_a_plain_text_entry_is_still_read(fake_redis: _FakeRedis) -> None:
+    fake_redis.store[registry_mod._key("run-1")] = json.dumps({"url": "https://example.com/hook", "secret": _SECRET})
+
     assert await read_run_callback("run-1") == {"url": "https://example.com/hook", "secret": _SECRET}
 
 

@@ -57,9 +57,8 @@ _REDIRECT_STATUSES = {301, 302, 303, 307, 308}
 # 4xx statuses that will not become 2xx by waiting. The outbox has no
 # max-attempts and no dead-letter, so anything that propagates from here is
 # retried until it succeeds — hourly, forever. For a permanently-rejected
-# delivery that means one immortal row per run, each holding a signing secret
-# in plaintext. 408 and 429 are excluded because they are explicitly
-# "try again".
+# delivery that means one immortal row per run, each holding a signing
+# secret. 408 and 429 are excluded because they are explicitly "try again".
 _PERMANENT_CLIENT_ERRORS = frozenset({400, 401, 403, 404, 405, 409, 410, 413, 414, 415, 422, 451})
 
 
@@ -123,11 +122,35 @@ async def deliver_run_callback(payload: dict[str, Any]) -> None:
     the next attempt. A host DNS simply failed to answer for is the opposite
     case and is re-raised, so the outbox retries it.
     """
+    from framework.utils.run_callback_registry import (
+        CallbackSecretUndecryptableError,
+        decrypt_run_callback_secret,
+    )
+
     url = require_non_empty_str(payload.get("callback_url"), "callback_url")
-    secret = require_non_empty_str(payload.get("callback_secret"), "callback_secret")
     body_payload = payload.get("body")
     if not isinstance(body_payload, dict):
         raise ValueError("Run callback payload must carry a 'body' object")
+    if "callback_secret_enc" in payload:
+        secret_enc = require_non_empty_str(payload.get("callback_secret_enc"), "callback_secret_enc")
+        run_id = require_non_empty_str(body_payload.get("run_id"), "body.run_id")
+        try:
+            secret = decrypt_run_callback_secret(run_id, secret_enc)
+        except CallbackSecretUndecryptableError:
+            # Dropped rather than retried: the ciphertext will not decrypt on
+            # the next attempt either, and sending without the right secret
+            # would be an unsigned or wrongly signed callback.
+            logger.error(
+                "Run callback secret does not decrypt; delivery dropped",
+                event="run_callback.secret_undecryptable",
+                data={"run_id": run_id},
+            )
+            safe_increment("run_callback.secret_undecryptable")
+            return
+    else:
+        # Rows without ``callback_secret_enc`` carry the secret in plain text under ``callback_secret``; they are
+        # still delivered.
+        secret = require_non_empty_str(payload.get("callback_secret"), "callback_secret")
 
     try:
         safe_url = await assert_url_fetch_allowed(url)
@@ -239,11 +262,17 @@ async def enqueue_run_completion_callback(
     # instead of shipping ``"message_id": null`` and letting them discover it.
     delivered_message_id = require_non_empty_str(message_id, "message_id")
 
+    if "secret_enc" in callback:
+        secret_field = {"callback_secret_enc": callback["secret_enc"]}
+    else:
+        # Registry entries without ``secret_enc`` carry the secret in plain text; they are still delivered.
+        secret_field = {"callback_secret": callback["secret"]}
+
     await enqueue_outbox(
         RUN_CALLBACK_HANDLER,
         {
             "callback_url": callback["url"],
-            "callback_secret": callback["secret"],
+            **secret_field,
             "body": {
                 "run_id": run_id,
                 "conversation_id": conversation_id,

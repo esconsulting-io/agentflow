@@ -31,6 +31,7 @@ from framework.services.conversation_title_store import TITLE_STATE_KEY, TitleSt
 from framework.services.root_agent_follow_up_service import AgentFollowUpResult, trigger_agent_follow_up
 from framework.utils import async_tasks, conversation_serializer, redis_pool
 from framework.utils.conversation_serializer import hold_root_turn
+from framework.utils.encryption import get_encryption_service
 from framework.utils.run_callback_registry import read_run_callback, register_run_callback
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.utils.real_data_factory import RealTestDataFactory
@@ -86,11 +87,15 @@ async def _expire(conversation_id: str) -> None:
         )
 
 
-async def test_takeover_reaps_dead_owner_run_through_service_settlement(conversation, processing_tenant, shared_redis):
+async def test_takeover_reaps_dead_owner_run_through_service_settlement(
+    conversation, processing_tenant, shared_redis, monkeypatch
+):
+    monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)
+    get_encryption_service.cache_clear()
     run_id = await _start_run(conversation, "dead-owner")
     grant = await acquire_root_turn(conversation.id, "dead-owner", run_id=run_id)
     assert grant is not None
-    await register_run_callback(run_id, url="https://callbacks.example.test/run", secret="callback-secret")
+    assert await register_run_callback(run_id, url="https://callbacks.example.test/run", secret="callback-secret")
     assert await read_run_callback(run_id) is not None
     await _expire(conversation.id)
 

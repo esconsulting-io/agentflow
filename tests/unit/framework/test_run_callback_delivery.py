@@ -33,7 +33,9 @@ from framework.services.run_callback_delivery import (
     enqueue_run_completion_callback,
     sign_callback_body,
 )
+from framework.utils import run_callback_registry as registry_mod
 from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.encryption import get_encryption_service
 
 pytestmark = pytest.mark.unit
 
@@ -41,13 +43,49 @@ _BODY = {"run_id": "run-1", "conversation_id": "conv-1", "message_id": "msg-1", 
 _SECRET = "s" * 32
 
 
+@pytest.fixture(autouse=True)
+def encryption_key(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("ENCRYPTION_KEY", "0" * 64)
+    get_encryption_service.cache_clear()
+    yield
+    get_encryption_service.cache_clear()
+
+
 def _payload(**overrides: Any) -> dict[str, Any]:
     payload = {
         "callback_url": "https://example.com/hook",
-        "callback_secret": _SECRET,
+        "callback_secret_enc": get_encryption_service().encrypt(_SECRET, associated_data=b"run-1"),
         "body": dict(_BODY),
     }
     payload.update(overrides)
+    return payload
+
+
+class _FakeRedis:
+    def __init__(self) -> None:
+        self.store: dict[str, str] = {}
+
+    async def set(self, key: str, value: str, ex: int | None = None) -> None:
+        self.store[key] = value
+
+    async def get(self, key: str) -> str | None:
+        return self.store.get(key)
+
+    async def delete(self, key: str) -> None:
+        self.store.pop(key, None)
+
+
+async def _registered_outbox_payload(monkeypatch: pytest.MonkeyPatch, *, run_id: str = "run-1") -> dict[str, Any]:
+    """Register a callback for *run_id* and return the outbox payload its terminal transition enqueues."""
+    monkeypatch.setattr(registry_mod, "get_shared_redis", AsyncMock(return_value=_FakeRedis()))
+    enqueue = AsyncMock(return_value="outbox-1")
+    monkeypatch.setattr("framework.services.outbox_service.enqueue_outbox", enqueue)
+
+    assert await registry_mod.register_run_callback(run_id, url="https://example.com/hook", secret=_SECRET) is True
+    assert await enqueue_run_completion_callback(
+        run_id=run_id, conversation_id="conv-1", message_id="msg-1", run_status="completed"
+    )
+    _handler_name, payload = enqueue.await_args.args
     return payload
 
 
@@ -121,6 +159,75 @@ async def test_delivery_signs_the_body_it_posts(monkeypatch: pytest.MonkeyPatch)
     assert json.loads(sent["body"]) == _BODY
     assert sign_callback_body(_SECRET, sent["body"]).startswith("sha256=")
     assert CALLBACK_SIGNATURE_HEADER == "X-AgentFlow-Signature"
+
+
+async def test_a_registered_secret_reaches_the_outbox_encrypted_and_signs_with_the_original(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    payload = await _registered_outbox_payload(monkeypatch)
+
+    assert set(payload) == {"callback_url", "callback_secret_enc", "body"}
+    assert _SECRET not in json.dumps(payload)
+
+    calls, _closed = _fake_transport(monkeypatch, 200)
+    monkeypatch.setattr(delivery_mod, "assert_url_fetch_allowed", AsyncMock(side_effect=lambda url: url))
+
+    await deliver_run_callback(payload)
+
+    assert len(calls) == 1
+    expected = hmac.new(_SECRET.encode(), calls[0]["data"], hashlib.sha256).hexdigest()
+    assert calls[0]["headers"][CALLBACK_SIGNATURE_HEADER] == f"sha256={expected}"
+
+
+async def test_a_secret_bound_to_another_run_is_never_sent(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A ciphertext moved onto another run's delivery fails closed instead of signing it."""
+    counted: list[str] = []
+    payload = await _registered_outbox_payload(monkeypatch, run_id="run-2")
+    payload["body"] = dict(_BODY)
+    transport = AsyncMock()
+    monkeypatch.setattr(delivery_mod, "assert_url_fetch_allowed", AsyncMock(side_effect=lambda url: url))
+    monkeypatch.setattr(delivery_mod, "_deliver", transport)
+    monkeypatch.setattr(delivery_mod, "safe_increment", lambda name, *_args, **_kwargs: counted.append(name))
+
+    await deliver_run_callback(payload)
+
+    transport.assert_not_awaited()
+    assert counted == ["run_callback.secret_undecryptable"]
+
+
+async def test_a_secret_under_a_different_key_is_never_sent(monkeypatch: pytest.MonkeyPatch) -> None:
+    payload = _payload()
+    monkeypatch.setenv("ENCRYPTION_KEY", "1" * 64)
+    get_encryption_service.cache_clear()
+    transport = AsyncMock()
+    monkeypatch.setattr(delivery_mod, "assert_url_fetch_allowed", AsyncMock(side_effect=lambda url: url))
+    monkeypatch.setattr(delivery_mod, "_deliver", transport)
+
+    await deliver_run_callback(payload)
+
+    transport.assert_not_awaited()
+
+
+async def test_a_plain_text_registry_entry_is_still_delivered(monkeypatch: pytest.MonkeyPatch) -> None:
+    redis = _FakeRedis()
+    redis.store[registry_mod._key("run-1")] = json.dumps({"url": "https://example.com/hook", "secret": _SECRET})
+    monkeypatch.setattr(registry_mod, "get_shared_redis", AsyncMock(return_value=redis))
+    enqueue = AsyncMock(return_value="outbox-1")
+    monkeypatch.setattr("framework.services.outbox_service.enqueue_outbox", enqueue)
+
+    assert await enqueue_run_completion_callback(
+        run_id="run-1", conversation_id="conv-1", message_id="msg-1", run_status="completed"
+    )
+    _handler_name, payload = enqueue.await_args.args
+    assert payload["callback_secret"] == _SECRET
+
+    calls, _closed = _fake_transport(monkeypatch, 200)
+    monkeypatch.setattr(delivery_mod, "assert_url_fetch_allowed", AsyncMock(side_effect=lambda url: url))
+
+    await deliver_run_callback(payload)
+
+    expected = hmac.new(_SECRET.encode(), calls[0]["data"], hashlib.sha256).hexdigest()
+    assert calls[0]["headers"][CALLBACK_SIGNATURE_HEADER] == f"sha256={expected}"
 
 
 async def test_delivery_does_not_contact_a_rejected_destination(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -346,7 +453,7 @@ async def test_enqueue_sends_identifiers_and_status_but_not_the_answer(monkeypat
     enqueue = AsyncMock(return_value="outbox-1")
     monkeypatch.setattr(
         "framework.utils.run_callback_registry.read_run_callback",
-        AsyncMock(return_value={"url": "https://example.com/hook", "secret": _SECRET}),
+        AsyncMock(return_value={"url": "https://example.com/hook", "secret_enc": "ciphertext"}),
     )
     monkeypatch.setattr("framework.services.outbox_service.enqueue_outbox", enqueue)
     cleared = AsyncMock()
@@ -381,7 +488,7 @@ async def test_enqueue_refuses_to_deliver_a_null_message_id(monkeypatch: pytest.
     enqueue = AsyncMock()
     monkeypatch.setattr(
         "framework.utils.run_callback_registry.read_run_callback",
-        AsyncMock(return_value={"url": "https://example.com/hook", "secret": _SECRET}),
+        AsyncMock(return_value={"url": "https://example.com/hook", "secret_enc": "ciphertext"}),
     )
     monkeypatch.setattr("framework.services.outbox_service.enqueue_outbox", enqueue)
 
