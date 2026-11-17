@@ -42,7 +42,7 @@ from framework.services.system_events import (
     SystemEventKind,
     build_system_event,
 )
-from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
+from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.datetime_utils import utc_now_naive
 
 logger = get_logger()

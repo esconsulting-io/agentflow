@@ -936,7 +936,7 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
         "settle_conversation_run",
         AsyncMock(return_value=None),
     )
-    monkeypatch.setattr("framework.utils.sse.try_acquire_sse_slot", _fake_try_acquire_sse_slot)
+    monkeypatch.setattr("framework.streaming.capacity.try_acquire_sse_slot", _fake_try_acquire_sse_slot)
     monkeypatch.setattr(det_mod, "create_sse_response", _identity_sse_response)
     # Continuation path runs the turn-serialization guard; no run is in flight.
     monkeypatch.setattr(exec_mod, "_active_conversation_run", AsyncMock(return_value=None))

@@ -244,7 +244,7 @@ async def test_application_lifespan_mounts_routes_registered_during_application_
     monkeypatch.setattr("framework.bootstrap.startup.get_application", get_application)
     monkeypatch.setattr("framework.tools.tool_pool.init_tool_pools", lambda: None)
     monkeypatch.setattr("framework.tools.tool_pool.shutdown_tool_pools", no_async_cleanup)
-    monkeypatch.setattr("framework.utils.sse.mark_sse_shutting_down", lambda: None)
+    monkeypatch.setattr("framework.streaming.capacity.mark_sse_shutting_down", lambda: None)
     monkeypatch.setattr("app.endpoints.shared.set_agent_registry", lambda _registry: None)
 
     try:

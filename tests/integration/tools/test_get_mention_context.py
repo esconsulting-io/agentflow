@@ -33,7 +33,7 @@ from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.models.executable import Event, EventType
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils.datetime_utils import iso_or_none
-from framework.utils.sse import safe_json_serialize
+from framework.utils.serialization import safe_json_serialize
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.utils.real_data_factory import RealTestDataFactory
 from tools.mentions.mention_tools import get_mention_context

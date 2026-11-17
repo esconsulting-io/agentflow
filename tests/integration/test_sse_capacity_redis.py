@@ -7,7 +7,7 @@ import uuid
 import pytest
 from redis.asyncio import Redis
 
-from framework.utils import sse
+from framework.streaming import capacity
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 _REDIS_URL = os.getenv("REDIS_URL")
@@ -19,22 +19,22 @@ async def test_redis_capacity_diagnostic_and_rollback(monkeypatch, scope):
         pytest.skip("REDIS_URL required")
     redis = Redis.from_url(_REDIS_URL)
     prefix = f"load-diagnostics-test:{uuid.uuid4().hex}"
-    monkeypatch.setattr(sse, "_DISTRIBUTED_SSE_SLOT_KEY", prefix)
-    monkeypatch.setattr(sse, "get_shared_redis", AsyncMock(return_value=redis))
+    monkeypatch.setattr(capacity, "_DISTRIBUTED_SSE_SLOT_KEY", prefix)
+    monkeypatch.setattr(capacity, "get_shared_redis", AsyncMock(return_value=redis))
     for name, dimension in (
         ("_MAX_SSE_CONNECTIONS", "global"),
         ("_MAX_SSE_CONNECTIONS_PER_TENANT", "tenant"),
         ("_MAX_SSE_CONNECTIONS_PER_USER", "user"),
     ):
-        monkeypatch.setattr(sse, name, 1 if scope == dimension else 5)
+        monkeypatch.setattr(capacity, name, 1 if scope == dimension else 5)
     diagnostic_log = Mock()
-    monkeypatch.setattr(sse.logger, "warning", diagnostic_log)
+    monkeypatch.setattr(capacity.logger, "warning", diagnostic_log)
     tokens = None
     try:
-        allowed, tokens = await sse._try_acquire_distributed_sse_slot(tenant_id="tenant-a", user_id="user-a")
+        allowed, tokens = await capacity._try_acquire_distributed_sse_slot(tenant_id="tenant-a", user_id="user-a")
         assert allowed is True
         assert tokens is not None and len(tokens) == 3
-        assert await sse._try_acquire_distributed_sse_slot(tenant_id="tenant-a", user_id="user-a") == (False, None)
+        assert await capacity._try_acquire_distributed_sse_slot(tenant_id="tenant-a", user_id="user-a") == (False, None)
         diagnostic_log.assert_called_once_with(
             "SSE admission refused",
             event="sse.capacity_rejected",
@@ -43,7 +43,7 @@ async def test_redis_capacity_diagnostic_and_rollback(monkeypatch, scope):
         for key, lease_id in tokens:
             assert await redis.zrange(key, 0, -1) == [lease_id.encode()]
         for token in tokens:
-            await sse._release_distributed_sse_slot(token)
+            await capacity._release_distributed_sse_slot(token)
         assert [await redis.exists(key) for key, _ in tokens] == [0, 0, 0]
     finally:
         if tokens:

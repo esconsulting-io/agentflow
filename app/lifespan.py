@@ -230,7 +230,7 @@ async def lifespan(app: FastAPI):
         # Reject new SSE streams immediately so the load balancer routes
         # them to a healthy replica. In-flight streams continue through the
         # drain window below — this flag only gates ``try_acquire_sse_slot``.
-        from framework.utils.sse import mark_sse_shutting_down
+        from framework.streaming.capacity import mark_sse_shutting_down
 
         mark_sse_shutting_down()
 

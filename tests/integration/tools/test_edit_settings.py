@@ -35,7 +35,7 @@ from framework.services.approval_manager import get_approval_manager
 from framework.services.conversation_service import ConversationService
 from framework.services.settings_service import get_settings_service
 from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
-from framework.utils.sse import safe_json_serialize
+from framework.utils.serialization import safe_json_serialize
 from tests.fixtures.principals import (
     authenticated_principal_fixture,
     canonical_test_user_id,

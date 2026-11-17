@@ -31,6 +31,10 @@ from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import CACHED_TOOL_RESULT_KEY
 from framework.observability.metrics import safe_increment
 from framework.services.conversation_service import ConversationService
+from framework.streaming.conversation_stream_notifications import (
+    capture_conversation_stream_wake_cursor,
+    wait_for_conversation_stream_change,
+)
 from framework.tools.result_bounding import (
     STORED_RESULT_MAX_CHARS,
     ResultPathIndex,
@@ -53,10 +57,6 @@ from framework.tools.tool import (
     get_full_tool_result,
     is_private_artifact_read_result,
     private_artifact_read_result,
-)
-from framework.utils.conversation_stream_notifications import (
-    capture_conversation_stream_wake_cursor,
-    wait_for_conversation_stream_change,
 )
 
 logger = get_logger()

@@ -48,7 +48,7 @@ from framework.models.executable import EventType
 from framework.security.redaction import redact_text
 from framework.services.artifact_service import ArtifactService
 from framework.services.service_registry import ServiceRegistry
-from framework.utils.event_collection import get_end_event_result, visible_text_delta
+from framework.streaming.event_collection import get_end_event_result, visible_text_delta
 from tools.internal._model_council_personas import (
     CAST_ASSEMBLED_TEMPLATE,
     CASTING_MODELS,

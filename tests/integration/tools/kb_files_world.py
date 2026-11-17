@@ -42,7 +42,7 @@ from framework.database.tenant_provisioning import TenantProvisioner
 from framework.models.executable import Event, EventType
 from framework.services.s3_service import get_s3_service
 from framework.tools.runtime_context import build_tool_runtime_context
-from framework.utils.sse import safe_json_serialize
+from framework.utils.serialization import safe_json_serialize
 from tests.fixtures.principals import set_full_context_fixture
 from tests.utils.real_data_factory import RealTestDataFactory
 

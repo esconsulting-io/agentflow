@@ -47,7 +47,7 @@ from framework.services.execution_contract import (
 from framework.services.execution_service import ExecutionService
 from framework.services.outbox_handlers import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
 from framework.services.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
-from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
+from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.validation import require_non_empty_str
 
 logger = get_logger()

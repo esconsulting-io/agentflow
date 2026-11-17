@@ -53,8 +53,8 @@ Agent._do()                            (framework/agents/agent.py)
   |     |                    (framework/agents/tool_executor.py)
   |     +-- if content and no tool_calls -> optional reflection -> END
   v
-create_sse_response(event_generator)   (framework/utils/sse.py)
-  |-- try_acquire_sse_slot()           (bounded semaphore, 503 when full)
+create_sse_response(event_generator)   (framework/streaming/response.py)
+  |-- try_acquire_sse_slot()           (framework/streaming/capacity.py; bounded semaphore, 503 when full)
   |-- encode Event -> "data: {...}\n\n"
   |-- on client disconnect: cancel_call(root_call_id)
   |-- on shutdown: mark_sse_shutting_down() rejects new slots
@@ -92,7 +92,8 @@ check `context.cancellation_token`.
   (batch, scheduled, outbox, stale-call cleanup), `bootstrap/`
   (application startup, tenant pre-warm, and system-data convergence),
   `execution/` (request preparation and attachment assembly),
-  `observability/`, `cancellation.py`, `utils/sse.py`. Framework code
+  `observability/`, `cancellation.py`, `streaming/` (SSE responses,
+  capacity, event JSON, stream wakes). Framework code
   must not import from `app/`; `framework/bootstrap/` is the composition-root
   exception that imports concrete `agents/` and extension modules at startup.
 - `agents/` — concrete classes (`MainAgent`, `DefaultSubAgent`, `ModelCouncilAgent`, `RecordsAgent`,
@@ -304,8 +305,8 @@ not leave the DB inconsistent with what the user saw.
   deterministic batch job from child job ID plus transcript sequence.
   The batch worker processes that job if the post-commit dispatch never
   ran or the process died.
-- **SSE lifecycle.** `create_sse_response` in `framework/utils/sse.py`
-  enforces a per-replica SSE semaphore (`MAX_SSE_CONNECTIONS`, default
+- **SSE lifecycle.** `create_sse_response` in `framework/streaming/response.py`
+  (slot admission in `framework/streaming/capacity.py`) enforces a per-replica SSE semaphore (`MAX_SSE_CONNECTIONS`, default
   200, 503 when full), a 30-minute connection timeout, and graceful
   disconnect handling: on `CancelledError` or `GeneratorExit` the
   handler calls `cancel_call(root_call_id)` and releases the slot

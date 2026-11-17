@@ -164,7 +164,8 @@ def test_chat_registry_failures_release_admission_and_preserve_error_contract(mo
     from app.middleware.auth0_middleware import get_current_principal, get_current_user
     from framework.agents import database_registry
     from framework.bootstrap import tenant_bootstrap
-    from framework.utils import request_dedup, sse
+    from framework.streaming import capacity
+    from framework.utils import request_dedup
     from tests.fixtures.principals import authenticated_principal_fixture
     from tests.fixtures.settings import user_settings_fixture
 
@@ -194,9 +195,9 @@ def test_chat_registry_failures_release_admission_and_preserve_error_contract(mo
     monkeypatch.setattr(request_dedup, "get_shared_redis", AsyncMock(return_value=None))
     monkeypatch.setattr(request_dedup, "_local_locks", {})
     semaphore = asyncio.Semaphore(1)
-    monkeypatch.setattr(sse, "_sse_semaphore", semaphore)
-    monkeypatch.setattr(sse, "_shutting_down", False)
-    monkeypatch.setattr(sse, "_try_acquire_distributed_sse_slot", AsyncMock(return_value=(True, ())))
+    monkeypatch.setattr(capacity, "_sse_semaphore", semaphore)
+    monkeypatch.setattr(capacity, "_shutting_down", False)
+    monkeypatch.setattr(capacity, "_try_acquire_distributed_sse_slot", AsyncMock(return_value=(True, ())))
 
     client = TestClient(app, raise_server_exceptions=False)
     for _ in range(2):

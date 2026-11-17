@@ -67,7 +67,7 @@ from framework.services.agent_lab_conversations import (
     AGENT_LAB_METADATA_KEY,
 )
 from framework.services.execution_contract import TERMINAL_OUTCOME_INCOMPLETE
-from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
+from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.datetime_utils import utc_now_naive
 
 logger = get_logger()

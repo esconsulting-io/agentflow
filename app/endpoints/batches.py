@@ -50,7 +50,8 @@ from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.refresh import KB_REFRESH_OPERATION, reconcile_refresh_finalization
 from framework.logging.enhanced_logger import get_logger
 from framework.services.conversation_service import ConversationService
-from framework.utils.sse import acquire_sse_slot_or_503, create_sse_response
+from framework.streaming.capacity import acquire_sse_slot_or_503
+from framework.streaming.response import create_sse_response
 
 router = APIRouter(
     prefix="/batches",

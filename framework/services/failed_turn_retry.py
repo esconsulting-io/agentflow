@@ -36,7 +36,7 @@ from framework.prompts.block_registry import prompt_block_registry
 from framework.prompts.catalog import build_agent_prompt_block_catalog, default_prompt_block_ids
 from framework.services.agent_chat_runtime import ACCEPTED_REQUEST_METADATA_KEY, start_conversation_run
 from framework.services.conversation_service import ConversationService
-from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
+from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.datetime_utils import utc_now_naive
 
 _REQUEST_PART_TYPES = ("tool_request", "sub_agent_request")

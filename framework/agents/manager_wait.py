@@ -18,7 +18,7 @@ from framework.cancellation import OperationCancelled, await_with_cancellation
 from framework.database.connection import get_database
 from framework.models.executable import ExecutionContext
 from framework.services.conversation_service import ConversationService
-from framework.utils.conversation_stream_notifications import (
+from framework.streaming.conversation_stream_notifications import (
     capture_conversation_stream_wake_cursor,
     wait_for_conversation_stream_change,
 )

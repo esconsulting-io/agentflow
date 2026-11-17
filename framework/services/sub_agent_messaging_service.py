@@ -60,9 +60,9 @@ from framework.security.redaction import redact_text
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
 from framework.services.sub_agent_progress_service import SUB_AGENT_OUTPUT_TRUST
+from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.tools.clean_validation import AppliesWhen
 from framework.tools.runtime_context import ToolRuntimeContext
-from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.datetime_utils import as_utc_naive
 
 logger = get_logger()

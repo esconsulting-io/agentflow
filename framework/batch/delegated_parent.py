@@ -20,7 +20,7 @@ from framework.database.base import ConversationPartData
 from framework.database.connection import get_database
 from framework.database.migration_models import BatchJob, ConversationPart
 from framework.services.conversation_service import ConversationService
-from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
+from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.datetime_utils import utc_now_aware, utc_now_naive
 from framework.utils.validation import require_non_empty_str
 

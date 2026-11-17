@@ -10,7 +10,7 @@ from framework.database.connection import get_database
 from framework.llm.model_registry import background_reasoning_for_model
 from framework.observability.usage_context import LLMUsageContext
 from framework.services import ServiceRegistry
-from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
+from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 
 
 async def correct_published_answer(

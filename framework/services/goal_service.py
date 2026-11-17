@@ -72,7 +72,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.services.conversation_service import ConversationService
 from framework.services.goal_progress_jobs import enqueue_goal_progress_follow_up
 from framework.services.system_events import OpenConversationGoalSystemEventAction, SystemEventKind, write_system_event
-from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
+from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.datetime_utils import utc_now_naive
 
 logger = get_logger()

@@ -24,10 +24,11 @@ from framework.services import agent_chat_runtime
 from framework.services.agent_chat_error_classifier import classification_from_error_info, enrich_error_info
 from framework.services.budget_warning_service import BudgetWarningPreflight, project_completed_turn
 from framework.services.conversation_root_turn_service import current_root_turn
+from framework.streaming.capacity import SseSlotLease
+from framework.streaming.response import create_sse_response
 from framework.utils import detached_run_state
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.request_dedup import RequestLockLease
-from framework.utils.sse import SseSlotLease, create_sse_response
 
 PREFLIGHT_FAILURE_FINALIZATION_TIMEOUT_SECONDS = 5.0
 

@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from framework.utils import conversation_stream_notifications as notifications
+from framework.streaming import conversation_stream_notifications as notifications
 
 pytestmark = pytest.mark.unit
 

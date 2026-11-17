@@ -27,8 +27,8 @@ from framework.slack.stream_sink import (
     post_slack_blocks_message,
     post_slack_message,
 )
+from framework.streaming.event_collection import visible_text_delta
 from framework.tools.progress import TOOL_PROGRESS_CONTENT_TYPE
-from framework.utils.event_collection import visible_text_delta
 
 logger = get_logger()
 

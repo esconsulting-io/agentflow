@@ -28,11 +28,11 @@ from framework.models.executable import (
     ExecutionMetrics,
 )
 from framework.services.timeline_service import TimelineBuilder, _execution_error_content
+from framework.streaming import event_json
+from framework.streaming.event_collection import collect_events_to_json, get_end_event_result, visible_text_delta
+from framework.streaming.event_json import event_to_base_dict, event_to_public_dict
 from framework.tools.progress import TOOL_PROGRESS_CONTENT_TYPE
 from framework.tools.runtime_context import build_tool_runtime_context
-from framework.utils import sse as sse_utils
-from framework.utils.event_collection import collect_events_to_json, get_end_event_result, visible_text_delta
-from framework.utils.sse import event_to_base_dict, event_to_public_dict
 
 pytestmark = pytest.mark.unit
 
@@ -907,7 +907,7 @@ def test_public_event_metadata_omits_missing_primary_llm_metrics():
 def test_public_event_metadata_rejects_invalid_primary_llm_metrics(monkeypatch):
     warnings = []
     monkeypatch.setattr(
-        sse_utils.logger,
+        event_json.logger,
         "warning",
         lambda message, **kwargs: warnings.append((message, kwargs)),
     )

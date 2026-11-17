@@ -32,7 +32,7 @@ from framework.models.memory_policy import MemoryPolicy
 from framework.services.approval_manager import get_approval_manager
 from framework.services.conversation_service import ConversationService
 from framework.tools.runtime_context import build_tool_runtime_context
-from framework.utils.sse import safe_json_serialize
+from framework.utils.serialization import safe_json_serialize
 from tests.fixtures.principals import set_full_context_fixture
 from tests.utils.real_data_factory import RealTestDataFactory
 

@@ -30,7 +30,7 @@ from pydantic import Field
 from framework.llm.model_registry import get_model_context_window
 from framework.logging.enhanced_logger import get_logger
 from framework.models.child_notice import CHILD_NOTICE_RESULT_KEY, ChildNoticeResult
-from framework.utils.sse import safe_json_serialize
+from framework.utils.serialization import safe_json_serialize
 
 logger = get_logger()
 

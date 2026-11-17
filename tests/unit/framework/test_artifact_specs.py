@@ -29,7 +29,7 @@ from framework.artifacts.specs import (
 from framework.artifacts.summarizers import get_summarizer
 from framework.database.base import ArtifactData
 from framework.models.executable import Event
-from framework.utils.sse import event_to_public_dict
+from framework.streaming.event_json import event_to_public_dict
 
 # Trigger filesystem discovery so each ``artifacts/<type>/ARTIFACT.py`` fires
 # its ``@artifact`` decorator and registers its summarizer in _SUMMARIZERS.

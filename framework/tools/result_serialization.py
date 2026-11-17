@@ -36,7 +36,7 @@ from framework.tools.result_bounding import (
     fit_tool_message_content,
     truncated_envelope,
 )
-from framework.utils.sse import safe_json_serialize
+from framework.utils.serialization import safe_json_serialize
 
 if TYPE_CHECKING:
     from framework.database.base import ConversationPartData

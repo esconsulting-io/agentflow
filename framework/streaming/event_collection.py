@@ -13,7 +13,8 @@ from typing import Any
 from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import Event, EventType, is_reasoning_content_type
 from framework.services.artifact_draft_projection import LiveDraftWithholder
-from framework.utils.sse import event_to_public_dict, is_trace_phase_event, safe_json_serialize
+from framework.streaming.event_json import event_to_public_dict, is_trace_phase_event
+from framework.utils.serialization import safe_json_serialize
 
 logger = get_logger()
 

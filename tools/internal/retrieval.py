@@ -55,7 +55,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import RetrievalResult
 from framework.security.redaction import redact_text
 from framework.tools.tool import MAX_TOOL_EVENT_CONTENT_CHARS
-from framework.utils.sse import safe_json_serialize
+from framework.utils.serialization import safe_json_serialize
 
 SearchType = Literal["semantic", "keyword", "hybrid"]
 RetrievalQuery = Annotated[str, Field(min_length=1, max_length=1000)]

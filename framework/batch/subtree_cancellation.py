@@ -27,7 +27,7 @@ from framework.database.migration_models import BatchJob, BatchJobItem
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
 from framework.services.execution_contract import TERMINAL_OUTCOME_INCOMPLETE, TERMINAL_OUTCOME_USER_STOPPED
-from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
+from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.validation import require_non_empty_str
 
 if TYPE_CHECKING:

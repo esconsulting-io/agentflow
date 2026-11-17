@@ -33,7 +33,7 @@ from framework.services.execution_contract import (
     validate_execution_status,
 )
 from framework.services.trace_phase_payloads import TracePhasePayloadWrite
-from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
+from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.datetime_utils import as_utc_aware, as_utc_naive, utc_now_naive
 
 logger = get_logger()

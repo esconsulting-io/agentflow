@@ -23,7 +23,7 @@ from __future__ import annotations
 from framework.database.connection import tenant_context
 from framework.logging.enhanced_logger import get_logger
 from framework.services.conversation_service import ORPHANED_RUN_SWEEP_LIMIT, ConversationService
-from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
+from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 
 logger = get_logger()
 

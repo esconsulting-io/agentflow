@@ -131,8 +131,9 @@ from framework.services.tenant_llm_service import (
     resolve_model_access_availability,
     resolve_reflection_model_from_policy,
 )
+from framework.streaming.capacity import acquire_sse_slot_or_503
+from framework.streaming.response import create_sse_response
 from framework.utils.kwargs_utils import build_call_id
-from framework.utils.sse import acquire_sse_slot_or_503, create_sse_response
 
 # Router with authentication required for all routes
 router = APIRouter(

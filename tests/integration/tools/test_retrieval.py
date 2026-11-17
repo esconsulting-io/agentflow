@@ -74,7 +74,7 @@ from framework.tools.tool import (
     _ClientBoundedToolResult,
     bounded_tool_result_to_jsonable,
 )
-from framework.utils.sse import safe_json_serialize
+from framework.utils.serialization import safe_json_serialize
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.utils.real_data_factory import RealTestDataFactory
 from tools.internal.retrieval import (

@@ -479,5 +479,5 @@ Dashboard API docs: `POST /api/runs` with `{dataset_id, tag, commit_sha, scores[
 - **Import errors**: Run from project root with venv activated (`source venv/bin/activate`)
 - **Tool not found**: Check tool discovery, `agents/tool_defaults.py` for bundled defaults, and active `agent_tools` rows
 - **KB issues**: Verify PostgreSQL running and PGVector extension installed
-- **Streaming**: Check CORS settings, use `framework/utils/sse.py` helper
+- **Streaming**: Check CORS settings, use `framework/streaming/response.py` helper
 - **Migration conflicts**: `alembic heads` then merge if multiple

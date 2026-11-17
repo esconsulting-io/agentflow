@@ -8,7 +8,7 @@ from fastapi import HTTPException
 import pytest
 
 from app.endpoints import conversation_changes as changes, conversations
-from framework.utils import conversation_stream_notifications as notifications
+from framework.streaming import conversation_stream_notifications as notifications
 from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.core, pytest.mark.unit]

@@ -52,7 +52,7 @@ from framework.services.trace_phase_payloads import (
     decode_trace_phase_payload,
     encode_trace_phase_payload,
 )
-from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
+from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.datetime_utils import utc_now_naive
 from framework.utils.db_session import session_scope
 from framework.workflow_output import WORKFLOW_OUTPUT_METADATA_KEY

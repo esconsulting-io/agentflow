@@ -90,7 +90,7 @@ from framework.tools.progress import (
 )
 from framework.tools.runtime_context import ToolRuntimeContext, tool_runtime_scope
 from framework.tools.tool_pool import get_sandbox_tool_executor, get_tool_executor
-from framework.utils.sse import safe_json_serialize
+from framework.utils.serialization import safe_json_serialize
 from framework.utils.timeout_utils import run_with_timeout
 
 logger = get_logger()

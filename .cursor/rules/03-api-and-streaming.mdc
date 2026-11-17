@@ -180,10 +180,11 @@ Every customer-facing route lives under **`/api/v1`**.
   unreachable.
 
 ## SSE Streaming
-- **Helper**: `framework/utils/sse.py` — `create_sse_response(async_gen)`
+- **Helper**: `framework/streaming/response.py` — `create_sse_response(async_gen)`; event JSON projection in
+  `framework/streaming/event_json.py`
 - **Events**: All generators yield events with `type`, `content`, optional `metadata`
 - **Headers**: Automatic `X-Accel-Buffering: no` and `text/event-stream` media type
-- **Capacity/shutdown**: `framework/utils/sse.py` enforces a per-replica connection semaphore and a best-effort
+- **Capacity/shutdown**: `framework/streaming/capacity.py` enforces a per-replica connection semaphore and a best-effort
   Redis fleet-wide slot cap when Redis is configured. Tune with `MAX_SSE_CONNECTIONS` (default 200),
   `SSE_HEARTBEAT_INTERVAL_SECONDS`, and `SSE_CONNECTION_SLOT_TTL_SECONDS`; Redis-backed slots use the
   `agentflow:sse:active_connections` sorted set. `app/lifespan.py` calls `mark_sse_shutting_down()` during shutdown

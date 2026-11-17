@@ -220,7 +220,7 @@ async def _persist_completion_receipt(ownership: BatchJobOwnership, request: Bac
     from framework.models.enums import CACHED_TOOL_RESULT_KEY
     from framework.services.child_notice_receipts import child_notice_metadata, persist_child_notice_in_session
     from framework.services.execution_contract import build_execution_part_id, build_execution_response_part_id
-    from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
+    from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 
     db = await get_database()
     completion = request.completion

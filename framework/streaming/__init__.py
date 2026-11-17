@@ -1,12 +1,3 @@
 """
-Streaming utilities for processing LLM output streams.
+Streaming: SSE responses and capacity, event projection and collection, stream wakes, and artifact stream processing.
 """
-
-from framework.streaming.artifact_middleware import ArtifactMiddleware
-from framework.streaming.artifact_parsers import get_artifact_types, parse_artifact_xml
-
-__all__ = [
-    "ArtifactMiddleware",
-    "get_artifact_types",
-    "parse_artifact_xml",
-]

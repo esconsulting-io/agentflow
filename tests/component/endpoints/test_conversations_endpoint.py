@@ -3407,7 +3407,7 @@ async def test_stream_conversation_updates_uses_detached_sse_response():
             "_build_conversation_stream_snapshot",
             new=build_snapshot_mock,
         ),
-        patch("framework.utils.sse.try_acquire_sse_slot", new=AsyncMock(return_value=lease)),
+        patch("framework.streaming.capacity.try_acquire_sse_slot", new=AsyncMock(return_value=lease)),
         patch.object(conversations, "_conversation_stream_events", new=stream_events_mock),
         patch.object(conversations, "create_sse_response", new=create_sse_response_mock),
     ):
@@ -3448,7 +3448,7 @@ async def test_stream_conversation_updates_rejects_invalid_query_cursor_before_s
             "_build_conversation_stream_snapshot",
             new=build_snapshot_mock,
         ),
-        patch("framework.utils.sse.try_acquire_sse_slot", new=acquire_slot_mock),
+        patch("framework.streaming.capacity.try_acquire_sse_slot", new=acquire_slot_mock),
         pytest.raises(HTTPException) as exc_info,
     ):
         await conversations.stream_conversation_updates(
@@ -3492,7 +3492,7 @@ async def test_stream_conversation_updates_scopes_sse_slot_by_tenant_and_user():
             "_build_conversation_stream_snapshot",
             new=AsyncMock(return_value=snapshot),
         ),
-        patch("framework.utils.sse.try_acquire_sse_slot", new=_acquire),
+        patch("framework.streaming.capacity.try_acquire_sse_slot", new=_acquire),
         patch.object(conversations, "_conversation_stream_events", new=stream_events_mock),
         patch.object(conversations, "create_sse_response", new=Mock(return_value=object())),
     ):
@@ -3516,7 +3516,7 @@ async def test_stream_conversation_updates_rejects_before_building_snapshot_when
             "_build_conversation_stream_snapshot",
             new=build_snapshot_mock,
         ),
-        patch("framework.utils.sse.try_acquire_sse_slot", new=AsyncMock(return_value=None)),
+        patch("framework.streaming.capacity.try_acquire_sse_slot", new=AsyncMock(return_value=None)),
         pytest.raises(HTTPException) as exc_info,
     ):
         await conversations.stream_conversation_updates(

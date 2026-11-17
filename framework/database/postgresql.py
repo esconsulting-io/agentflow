@@ -161,7 +161,7 @@ from framework.models.approval_models import ApprovalStatus
 from framework.models.enums import ExecutionType
 from framework.security.redaction import redact_text
 from framework.services.child_notice_receipts import consume_receipts_in_session
-from framework.utils.conversation_stream_notifications import (
+from framework.streaming.conversation_stream_notifications import (
     notify_conversation_stream_changed,
     notify_conversation_streams_changed,
 )

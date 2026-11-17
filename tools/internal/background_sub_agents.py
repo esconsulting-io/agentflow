@@ -50,7 +50,7 @@ from framework.services.sub_agent_messaging_service import (
     stop_sub_agent_job,
 )
 from framework.services.sub_agent_progress_service import build_progress_snapshot
-from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
+from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 
 
 @tool(

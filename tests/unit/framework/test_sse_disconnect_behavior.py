@@ -4,8 +4,9 @@ from unittest.mock import AsyncMock
 import pytest
 
 from framework.models.executable import Event
-from framework.utils import sse as sse_utils
-from framework.utils.sse import create_sse_response, try_acquire_sse_slot
+from framework.streaming import capacity
+from framework.streaming.capacity import try_acquire_sse_slot
+from framework.streaming.response import create_sse_response
 
 pytestmark = pytest.mark.unit
 
@@ -62,7 +63,7 @@ async def test_sse_cancelled_disconnect_releases_slot_once(monkeypatch):
     monkeypatch.setattr("framework.cancellation.cancel_call", cancel_call)
 
     semaphore = asyncio.Semaphore(1)
-    monkeypatch.setattr(sse_utils, "_sse_semaphore", semaphore)
+    monkeypatch.setattr(capacity, "_sse_semaphore", semaphore)
 
     async def event_generator():
         yield Event.start(call_id="root-call", name="Agent", role="agent", input={}, seq=0)

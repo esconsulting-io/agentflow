@@ -3197,7 +3197,7 @@ async def test_raised_tool_exception_serializes_compact_error_without_traceback(
     assert decoded == {"error_message": "boom happened", "error_type": "RuntimeError"}
     assert "Traceback" not in tool_messages[0]["content"]
     assert executor.captured_batch.tool_results["call_1"]["success"] is False
-    from framework.utils.sse import event_to_public_dict
+    from framework.streaming.event_json import event_to_public_dict
 
     public_errors = [event_to_public_dict(event) for event in events if event.type == EventType.ERROR]
     assert len(public_errors) == 1
@@ -3247,7 +3247,7 @@ async def test_mcp_auth_exception_preserves_only_safe_jit_connection_details():
     }
     assert "provider_token" not in decoded["details"]
 
-    from framework.utils.sse import event_to_public_dict
+    from framework.streaming.event_json import event_to_public_dict
 
     public_errors = [event_to_public_dict(event) for event in events if event.type == EventType.ERROR]
     assert len(public_errors) == 1

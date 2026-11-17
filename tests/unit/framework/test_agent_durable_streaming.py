@@ -29,7 +29,7 @@ from framework.models.executable import Event, EventMetadata, EventType, Executi
 from framework.services.artifact_service import ArtifactPresentationContractError
 from framework.services.outbox_handlers import HANDLER_RECORD_AGENT_TEXT_SEGMENT
 from framework.streaming.artifact_middleware import ArtifactFinalizationError, ArtifactMiddleware
-from framework.utils.event_collection import collect_events_to_json
+from framework.streaming.event_collection import collect_events_to_json
 from tests.fixtures.nonpersistent_agent import nonpersistent_agent_admission
 from tests.utils.mock_services import MockLLMService
 

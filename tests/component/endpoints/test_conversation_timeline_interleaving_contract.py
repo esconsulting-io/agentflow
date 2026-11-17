@@ -12,8 +12,8 @@ from framework.exceptions import ToolExecutionError
 from framework.models.enums import CACHED_TOOL_RESULT_KEY
 from framework.models.executable import Event, EventType
 from framework.services.agent_chat_error_classifier import classify_agent_chat_error
+from framework.streaming.event_json import event_to_public_dict
 from framework.tools.result_serialization import tool_result_storage_metadata, tool_result_to_storage
-from framework.utils.sse import event_to_public_dict
 
 pytestmark = [pytest.mark.core]
 

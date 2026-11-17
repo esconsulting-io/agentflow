@@ -162,7 +162,7 @@ def _configure_lifespan_test(monkeypatch, *, worker_mode: str) -> tuple[FastAPI,
     monkeypatch.setattr("framework.extensions.api_routes.mount_extension_api_routers", lambda _app: None)
     monkeypatch.setattr("framework.tools.tool_pool.init_tool_pools", lambda: None)
     monkeypatch.setattr("framework.tools.tool_pool.shutdown_tool_pools", no_async_work)
-    monkeypatch.setattr("framework.utils.sse.mark_sse_shutting_down", lambda: None)
+    monkeypatch.setattr("framework.streaming.capacity.mark_sse_shutting_down", lambda: None)
     monkeypatch.setattr("app.endpoints.shared.set_agent_registry", lambda _registry: None)
     return FastAPI(), initialize_worker_tenants, worker_loops
 

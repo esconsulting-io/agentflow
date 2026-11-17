@@ -29,9 +29,10 @@ from framework.security.redaction import redact_text
 from framework.services.access_control_service import require_conversation_access
 from framework.services.conversation_service import ConversationService
 from framework.services.tenant_llm_service import resolve_tenant_model
+from framework.streaming.capacity import acquire_sse_slot_or_503
+from framework.streaming.response import create_sse_response
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.kwargs_utils import build_call_id
-from framework.utils.sse import acquire_sse_slot_or_503, create_sse_response
 
 
 @router.post("/agents/{agent_id}/conversations/{conversation_id}/compress")

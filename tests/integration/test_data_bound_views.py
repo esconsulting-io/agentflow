@@ -4151,7 +4151,7 @@ async def test_layered_map_shared_refs_snapshot_identity_and_bounded_source_read
     from framework.database.migration_models import ConversationPart
     from framework.services import dataset_service
     from framework.services.dataset_service import DatasetUnavailableError
-    from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
+    from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
     from tests.fixtures.conversation_history import insert_historical_conversation_parts
 
     sources = await get_result_cache().get_sources(conversation_id, cache_ids)

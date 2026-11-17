@@ -147,7 +147,7 @@ from framework.services.tenant_llm_service import (
     get_tenant_llm_service,
     resolve_model_access_availability,
 )
-from framework.utils.conversation_stream_notifications import (
+from framework.streaming.conversation_stream_notifications import (
     capture_conversation_stream_wake_cursor,
     wait_for_conversation_stream_change,
 )

@@ -41,7 +41,7 @@ framework/                 # Core framework
   database/                # PostgreSQL layer (base, connection, postgresql, tenant_database, tenant_provisioning, migration_models)
   execution/               # Request preparation and attachment assembly used by execution routes/services
   services/                # Service registry, approval manager, conversation/agent persistence, usage/budget helpers
-  streaming/               # Artifact middleware, parsers, context builder, plan payloads
+  streaming/               # SSE responses/capacity/event JSON, event collection, stream wakes, artifact middleware/parsers
   observability/           # DataDog APM metrics and tracing
   workers/                 # Background: batch_worker, scheduled_job_worker/handlers, funder recovery, outbox, reapers
   batch/                   # Batch processing: job store, processor
@@ -55,7 +55,7 @@ framework/                 # Core framework
   cancellation.py          # Cooperative cancellation manager
   base_client.py           # Client singleton pattern
   exceptions.py            # Framework-wide exception hierarchy
-  utils/                   # SSE helpers, file utils
+  utils/                   # Serialization, file utils
 
 tools/                     # Tool implementations by domain
   basic/                   # Common utilities

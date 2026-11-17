@@ -228,10 +228,12 @@ from framework.services.prompt_config_service import PromptConfigReadTimeout
 from framework.services.tenant_llm_service import resolve_tenant_model
 from framework.services.tool_pre_authorization import effective_pre_authorized_tools
 from framework.streaming.artifact_parsers import prime_tenant_artifact_types_best_effort
+from framework.streaming.capacity import SseSlotLease, acquire_sse_slot_or_503
+from framework.streaming.event_collection import collect_events_to_json
+from framework.streaming.response import DEFAULT_SSE_CONNECTION_TIMEOUT, create_sse_response
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.conversation_serializer import RootTurnBusy, hold_root_turn
 from framework.utils.datetime_utils import as_utc_naive
-from framework.utils.event_collection import collect_events_to_json
 
 # Import execution utilities directly
 from framework.utils.kwargs_utils import (
@@ -247,12 +249,6 @@ from framework.utils.request_dedup import (
     try_acquire_request_lock,
 )
 from framework.utils.run_callback_registry import register_run_callback
-from framework.utils.sse import (
-    DEFAULT_SSE_CONNECTION_TIMEOUT,
-    SseSlotLease,
-    acquire_sse_slot_or_503,
-    create_sse_response,
-)
 
 # Create router with authentication required for all routes
 router = APIRouter(

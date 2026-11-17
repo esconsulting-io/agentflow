@@ -5,7 +5,7 @@ from framework.llm import litellm_service
 from framework.llm.litellm_service import LiteLLMService
 from framework.models.executable import Event, EventMetadata, ExecutionMetrics
 from framework.services.timeline_service import build_assistant_metadata
-from framework.utils.sse import event_to_public_dict
+from framework.streaming.event_json import event_to_public_dict
 
 
 class _MetricsContext:

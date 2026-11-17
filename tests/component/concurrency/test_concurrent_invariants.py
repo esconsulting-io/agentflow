@@ -230,7 +230,7 @@ class TestPromptBlockRegistryConcurrentEviction:
 class TestSSESlotCap:
     @pytest.mark.asyncio
     async def test_concurrent_acquire_respects_cap(self, monkeypatch):
-        from framework.utils import sse as sse_utils
+        from framework.streaming import capacity
 
         cap = 8
         n = 30
@@ -238,11 +238,11 @@ class TestSSESlotCap:
         # to the process-wide default or leaving the live semaphore in a
         # partially-depleted state for later tests.
         semaphore = asyncio.Semaphore(cap)
-        monkeypatch.setattr(sse_utils, "_sse_semaphore", semaphore)
+        monkeypatch.setattr(capacity, "_sse_semaphore", semaphore)
         # Defensive: if any earlier test flipped the shutdown flag, undo it.
-        monkeypatch.setattr(sse_utils, "_shutting_down", False)
+        monkeypatch.setattr(capacity, "_shutting_down", False)
 
-        results = await asyncio.gather(*(sse_utils.try_acquire_sse_slot() for _ in range(n)))
+        results = await asyncio.gather(*(capacity.try_acquire_sse_slot() for _ in range(n)))
 
         leases = [result for result in results if result is not None]
         acquired = len(leases)
@@ -254,7 +254,7 @@ class TestSSESlotCap:
         for lease in leases:
             lease.release()
         # Acquire again — every call should now succeed up to cap.
-        round_two = await asyncio.gather(*(sse_utils.try_acquire_sse_slot() for _ in range(cap)))
+        round_two = await asyncio.gather(*(capacity.try_acquire_sse_slot() for _ in range(cap)))
         assert all(lease is not None for lease in round_two), "slots not fully released after first wave"
 
         # Clean up so later tests inherit a known-empty semaphore.
@@ -265,13 +265,13 @@ class TestSSESlotCap:
     @pytest.mark.asyncio
     async def test_shutdown_flag_rejects_all_acquisitions(self, monkeypatch):
         """When shutdown is marked, every concurrent acquisition must fail fast."""
-        from framework.utils import sse as sse_utils
+        from framework.streaming import capacity
 
         semaphore = asyncio.Semaphore(10)
-        monkeypatch.setattr(sse_utils, "_sse_semaphore", semaphore)
-        monkeypatch.setattr(sse_utils, "_shutting_down", True)
+        monkeypatch.setattr(capacity, "_sse_semaphore", semaphore)
+        monkeypatch.setattr(capacity, "_shutting_down", True)
 
-        results = await asyncio.gather(*(sse_utils.try_acquire_sse_slot() for _ in range(25)))
+        results = await asyncio.gather(*(capacity.try_acquire_sse_slot() for _ in range(25)))
         assert not any(results), "shutdown flag must reject every acquire"
         # No slot should have been consumed — the semaphore starts full and
         # stays full.

@@ -1488,7 +1488,7 @@ async def test_subagent_run_stream_response_failure_does_not_schedule_detached_c
     def _raise_create_sse_response(_event_generator, **_kwargs):
         raise RuntimeError("sse construction failed")
 
-    monkeypatch.setattr("framework.utils.sse.try_acquire_sse_slot", AsyncMock(return_value=sse_lease))
+    monkeypatch.setattr("framework.streaming.capacity.try_acquire_sse_slot", AsyncMock(return_value=sse_lease))
     monkeypatch.setattr(
         execution_endpoints.ConversationService,
         "get_conversation",
@@ -1557,7 +1557,7 @@ async def test_subagent_run_stream_requires_conversation_run_before_handoff(test
     start_detached = AsyncMock(return_value=None)
     persist_error = AsyncMock(return_value=None)
     release_lock_mock = AsyncMock(return_value=None)
-    monkeypatch.setattr("framework.utils.sse.try_acquire_sse_slot", AsyncMock(return_value=sse_lease))
+    monkeypatch.setattr("framework.streaming.capacity.try_acquire_sse_slot", AsyncMock(return_value=sse_lease))
     monkeypatch.setattr(execution_endpoints, "try_acquire_request_lock", AsyncMock(side_effect=grant_request_lock))
     monkeypatch.setattr(request_dedup_module, "_release_lock", release_lock_mock)
     monkeypatch.setattr(
@@ -1624,7 +1624,7 @@ async def test_subagent_run_streaming_rejects_capacity_before_persisting(test_re
 
     reserve_and_persist = AsyncMock(return_value=(10, None))
     start_run = AsyncMock(return_value="run-sub-capacity")
-    monkeypatch.setattr("framework.utils.sse.try_acquire_sse_slot", AsyncMock(return_value=None))
+    monkeypatch.setattr("framework.streaming.capacity.try_acquire_sse_slot", AsyncMock(return_value=None))
     monkeypatch.setattr(chat_preparation_endpoints, "_reserve_seq_and_persist_user_message", reserve_and_persist)
     monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "start_conversation_run", start_run)
 
@@ -2597,7 +2597,7 @@ async def test_chat_second_lock_unavailability_releases_stream_capacity(test_reg
     sse_lease = Mock()
     monkeypatch.setattr(execution_endpoints, "try_acquire_request_lock", lock_mock)
     monkeypatch.setattr(request_dedup_module, "_release_lock", release_lock_mock)
-    monkeypatch.setattr("framework.utils.sse.try_acquire_sse_slot", AsyncMock(return_value=sse_lease))
+    monkeypatch.setattr("framework.streaming.capacity.try_acquire_sse_slot", AsyncMock(return_value=sse_lease))
     monkeypatch.setenv("AGENTFLOW_STRUCTURED_ERRORS", "true")
     asgi._structured_errors_enabled.cache_clear()
 
@@ -2664,7 +2664,7 @@ async def test_direct_subagent_prompt_config_timeout_reaches_registered_asgi_con
     sse_lease = Mock()
     monkeypatch.setattr(execution_endpoints, "try_acquire_request_lock", AsyncMock(side_effect=grant_request_lock))
     monkeypatch.setattr(request_dedup_module, "_release_lock", release_lock_mock)
-    monkeypatch.setattr("framework.utils.sse.try_acquire_sse_slot", AsyncMock(return_value=sse_lease))
+    monkeypatch.setattr("framework.streaming.capacity.try_acquire_sse_slot", AsyncMock(return_value=sse_lease))
     monkeypatch.setenv("AGENTFLOW_STRUCTURED_ERRORS", "true")
     asgi._structured_errors_enabled.cache_clear()
 
@@ -2873,7 +2873,7 @@ async def test_tool_run_streaming_rejects_capacity_before_durable_state(test_reg
     )
     start_run = AsyncMock(return_value="run-tool-capacity")
     start_execution_part = AsyncMock(return_value=None)
-    monkeypatch.setattr("framework.utils.sse.try_acquire_sse_slot", AsyncMock(return_value=None))
+    monkeypatch.setattr("framework.streaming.capacity.try_acquire_sse_slot", AsyncMock(return_value=None))
     monkeypatch.setattr(direct_run_endpoints, "_resolve_or_create_conversation", resolve_conversation)
     monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "start_conversation_run", start_run)
     monkeypatch.setattr(direct_run_endpoints.ExecutionService, "start_execution_part", start_execution_part)
@@ -2914,7 +2914,7 @@ async def test_tool_run_stream_requires_conversation_run_before_handoff(test_reg
     start_run = AsyncMock(return_value=None)
     start_execution_part = AsyncMock(return_value=None)
     sse_lease = Mock()
-    monkeypatch.setattr("framework.utils.sse.try_acquire_sse_slot", AsyncMock(return_value=sse_lease))
+    monkeypatch.setattr("framework.streaming.capacity.try_acquire_sse_slot", AsyncMock(return_value=sse_lease))
     monkeypatch.setattr(direct_run_endpoints, "_resolve_or_create_conversation", resolve_conversation)
     monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "start_conversation_run", start_run)
     monkeypatch.setattr(direct_run_endpoints.ExecutionService, "start_execution_part", start_execution_part)
@@ -3080,8 +3080,8 @@ async def test_tool_run_direct_blocks_tool_disabled_during_approval_wait(test_re
 
 @pytest.mark.asyncio
 async def test_tool_run_stream_releases_sse_slot_once(test_registry, monkeypatch):
+    from framework.streaming.capacity import SseSlotLease
     from framework.tools.tool import Tool
-    from framework.utils import sse as sse_utils
 
     def streaming_tool() -> dict:
         return {"ok": True}
@@ -3091,8 +3091,8 @@ async def test_tool_run_stream_releases_sse_slot_once(test_registry, monkeypatch
     agent_id = test_registry.register(master)
 
     semaphore = asyncio.Semaphore(0)
-    sse_lease = sse_utils.SseSlotLease(semaphore=semaphore)
-    monkeypatch.setattr("framework.utils.sse.try_acquire_sse_slot", AsyncMock(return_value=sse_lease))
+    sse_lease = SseSlotLease(semaphore=semaphore)
+    monkeypatch.setattr("framework.streaming.capacity.try_acquire_sse_slot", AsyncMock(return_value=sse_lease))
 
     async def _mock_create_conversation(**kwargs):
         return _conversation_stub(
@@ -3140,7 +3140,7 @@ async def test_tool_run_stream_response_failure_does_not_schedule_detached_consu
     def _raise_create_sse_response(_event_generator, **_kwargs):
         raise RuntimeError("sse construction failed")
 
-    monkeypatch.setattr("framework.utils.sse.try_acquire_sse_slot", AsyncMock(return_value=sse_lease))
+    monkeypatch.setattr("framework.streaming.capacity.try_acquire_sse_slot", AsyncMock(return_value=sse_lease))
     monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "start_conversation_run", start_run)
     monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "settle_conversation_run", finish_run)
     monkeypatch.setattr(detached_stream_endpoints, "fire_and_forget", fire_and_forget)

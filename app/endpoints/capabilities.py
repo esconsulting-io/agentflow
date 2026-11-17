@@ -18,7 +18,7 @@ from framework.agents.agent import Agent
 from framework.context.tool_context import set_agent_id, set_agent_name
 from framework.models.executable import EventType
 from framework.services.access_control_service import require_conversation_access
-from framework.utils.event_collection import get_end_event_result, visible_text_delta
+from framework.streaming.event_collection import get_end_event_result, visible_text_delta
 
 router = APIRouter(
     prefix="/agents",

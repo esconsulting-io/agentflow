@@ -32,7 +32,7 @@ from framework.guardrails.prompt_guardrails import PromptGuardrailJob
 from framework.llm.model_registry import ReasoningConfig
 from framework.models.executable import Event, EventMetadata, EventType
 from framework.services.agent_chat_runtime import is_root_error_event
-from framework.utils.sse import event_to_public_dict
+from framework.streaming.event_json import event_to_public_dict
 
 AGENT_DEFAULT_MODEL = "openai/gpt-5.5"
 TURN_ROOT_CALL_ID = "call_root"

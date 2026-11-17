@@ -36,7 +36,7 @@ from framework.services.goal_service import GoalService
 from framework.services.settings_service import get_settings_service
 from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
 from framework.tools.tool import Tool
-from framework.utils.sse import safe_json_serialize
+from framework.utils.serialization import safe_json_serialize
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.utils.real_data_factory import RealTestDataFactory
 from tools.goals.lifecycle import checkpoint_goal, complete_goal, start_goal, update_goal_criteria

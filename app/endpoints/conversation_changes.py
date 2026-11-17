@@ -12,7 +12,7 @@ from fastapi import HTTPException
 
 from framework.database.connection import get_database
 from framework.services.access_control_service import require_conversation_access
-from framework.utils.conversation_stream_notifications import (
+from framework.streaming.conversation_stream_notifications import (
     ConversationStreamWakeCursor,
     capture_conversation_stream_wake_cursor,
     wait_for_conversation_stream_change,

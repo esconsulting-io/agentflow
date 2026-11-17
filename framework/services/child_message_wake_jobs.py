@@ -248,7 +248,7 @@ async def _persist_child_message_receipt(
     from framework.database.connection import get_async_session
     from framework.services.child_notice_receipts import child_notice_metadata, persist_child_notice_in_session
     from framework.services.conversation_root_turn_service import fence_current_root_turn
-    from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
+    from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
     from framework.utils.kwargs_utils import build_call_id
 
     conversation_id = request["conversation_id"]

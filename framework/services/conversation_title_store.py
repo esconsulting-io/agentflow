@@ -9,7 +9,7 @@ from sqlalchemy import text
 
 from framework.database.connection import get_async_session
 from framework.database.migration_models import visible_root_message_sql
-from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
+from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
 
 TITLE_STATE_KEY = "title_generation"
 DEFAULT_TITLE = "New Conversation"
