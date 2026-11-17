@@ -40,6 +40,8 @@ def _valid_field() -> IntegrationField:
 def test_manifest_registry_preserves_existing_api_key_integration_ids() -> None:
     assert set(INTEGRATION_MANIFESTS) == {
         "perplexity",
+        "exa",
+        "parallel",
         "newsapi",
         "x_bearer_token",
         "reddit",
@@ -58,6 +60,8 @@ def test_manifest_registry_preserves_existing_api_key_integration_ids() -> None:
 def test_manifest_registry_derives_legacy_external_key_provider_catalog() -> None:
     expected_key_ids = {
         "perplexity",
+        "exa",
+        "parallel",
         "newsapi",
         "x_bearer_token",
         "reddit_client_id",

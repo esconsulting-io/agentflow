@@ -2787,6 +2787,7 @@ class TenantConfigModel(Base):
         server_default=sa.text("'{}'::jsonb"),
     )
     service_tier = Column(String(32), nullable=True)
+    web_search_provider = Column(String(32), nullable=True)
     default_model = Column(String(255), nullable=True)
     default_reflection_model = Column(String(255), nullable=True)
     default_image_generation_model = Column(String(255), nullable=True)

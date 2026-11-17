@@ -442,6 +442,42 @@ INTEGRATION_MANIFESTS: dict[str, IntegrationManifest] = {
             ),
         ),
     ),
+    "exa": IntegrationManifest(
+        provider_id="exa",
+        display_name="Exa",
+        category="web_search",
+        description="Web search.",
+        auth_scheme="api_key",
+        docs_url="https://docs.exa.ai/reference/search",
+        probe=_probe("exa"),
+        capabilities=("web_search",),
+        fields=(
+            _field(
+                key_id="exa",
+                display_name="Exa",
+                env_vars=("EXA_API_KEY",),
+                description="Web search.",
+            ),
+        ),
+    ),
+    "parallel": IntegrationManifest(
+        provider_id="parallel",
+        display_name="Parallel",
+        category="web_search",
+        description="Web search.",
+        auth_scheme="api_key",
+        docs_url="https://docs.parallel.ai/search/search-quickstart",
+        probe=_probe("parallel"),
+        capabilities=("web_search",),
+        fields=(
+            _field(
+                key_id="parallel",
+                display_name="Parallel",
+                env_vars=("PARALLEL_API_KEY",),
+                description="Web search.",
+            ),
+        ),
+    ),
     "reddit": IntegrationManifest(
         provider_id="reddit",
         display_name="Reddit",
@@ -711,6 +747,11 @@ _PROVIDER_ALIASES = {
     "reddit_secret": "reddit_client_secret",
     "reddit_agent": "reddit_user_agent",
 }
+
+
+def integration_providers_for_capability(capability: str) -> tuple[str, ...]:
+    """First-party integration ids whose manifest declares ``capability``."""
+    return tuple(provider_id for provider_id, spec in INTEGRATION_SPECS.items() if capability in spec.capabilities)
 
 
 def get_integration_manifest(provider_id: str) -> IntegrationManifest:

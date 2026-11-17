@@ -6,6 +6,7 @@ Exercises:
   re-render of the templated ``brand`` skill body + reference files.
 - Partial ``PUT /tenant/brand-assets`` honouring omitted keys.
 - SSRF guard on ``PUT /tenant/brand-assets`` (loopback rejected).
+- ``GET`` / ``PUT /tenant/web-search-provider`` round-trips, clearing, and rejection of unknown providers.
 - ``PATCH`` / ``DELETE /skills/{brand skill id}`` returning 409
   ``skill_not_editable`` — the templated brand skill is read-only via skill CRUD.
 - ``POST /brand-profile/regenerate`` blocks until the LLM returns and
@@ -26,6 +27,7 @@ import sqlalchemy as sa
 from app.asgi import app
 from app.middleware.auth0_middleware import get_current_principal, get_current_user
 from framework.database.connection import get_database, set_current_tenant
+from framework.integrations import web_search as web_search_selection
 from framework.services.brand_profile_service import _SINGLETON_ID as PROFILE_SINGLETON
 from framework.services.tenant_config_service import (
     _SINGLETON_ID as CONFIG_SINGLETON,
@@ -88,7 +90,8 @@ async def _wipe_state() -> None:
         await session.execute(
             sa.text(
                 "UPDATE tenant_config SET "
-                "website_url = NULL, favicon_url = NULL, logo_url = NULL, icon_url = NULL "
+                "website_url = NULL, favicon_url = NULL, logo_url = NULL, icon_url = NULL, "
+                "web_search_provider = NULL "
                 "WHERE id = CAST(:id AS UUID)"
             ),
             {"id": CONFIG_SINGLETON},
@@ -251,6 +254,114 @@ async def test_brand_assets_reject_loopback(admin_client):
             json={"website_url": "http://127.0.0.1/"},
         )
     assert resp.status_code == 400
+
+
+# ---------------------------------------------------------------------------
+# tenant web-search-provider
+# ---------------------------------------------------------------------------
+
+
+_NO_PROVIDER = (
+    "No web search provider key is configured for this tenant - an admin can add one in Integrations settings."
+)
+_PARALLEL_UNCONFIGURED = (
+    "Parallel is this tenant's selected web search provider but has no key - an admin can add its key in "
+    "Integrations settings."
+)
+
+
+@pytest.fixture
+def platform_web_search_keys(monkeypatch):
+    """Configure exactly the given web search providers through platform environment keys, with no default."""
+    monkeypatch.setattr(web_search_selection, "WEB_SEARCH_PROVIDER", None)
+
+    def configure(*providers: str) -> None:
+        for provider, env_var in (
+            ("perplexity", "PERPLEXITY_API_KEY"),
+            ("exa", "EXA_API_KEY"),
+            ("parallel", "PARALLEL_API_KEY"),
+        ):
+            if provider in providers:
+                monkeypatch.setenv(env_var, f"{provider}-platform-key")
+            else:
+                monkeypatch.delenv(env_var, raising=False)
+
+    return configure
+
+
+def _web_search_setting(stored, resolved, error):
+    return {"web_search_provider": stored, "resolved_web_search_provider": resolved, "resolution_error": error}
+
+
+async def test_web_search_provider_selection_round_trips_and_reports_the_resolved_provider(
+    admin_client, platform_web_search_keys
+):
+    platform_web_search_keys("exa")
+    async with admin_client as client:
+        unset = await client.get("/api/v1/tenant/web-search-provider")
+        selected = await client.put("/api/v1/tenant/web-search-provider", json={"web_search_provider": "parallel"})
+        stored = await client.get("/api/v1/tenant/web-search-provider")
+        reselected = await client.put("/api/v1/tenant/web-search-provider", json={"web_search_provider": "exa"})
+        cleared = await client.put("/api/v1/tenant/web-search-provider", json={"web_search_provider": ""})
+
+    responses = (unset, selected, stored, reselected, cleared)
+    assert [response.status_code for response in responses] == [200] * 5
+    assert [response.json() for response in responses] == [
+        _web_search_setting(None, "exa", None),
+        _web_search_setting("parallel", None, _PARALLEL_UNCONFIGURED),
+        _web_search_setting("parallel", None, _PARALLEL_UNCONFIGURED),
+        _web_search_setting("exa", "exa", None),
+        _web_search_setting(None, "exa", None),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("providers", "default", "expected"),
+    [
+        ((), None, _web_search_setting(None, None, _NO_PROVIDER)),
+        (
+            ("perplexity", "parallel"),
+            None,
+            _web_search_setting(
+                None,
+                None,
+                "This deployment supplies keys for several web search providers (Perplexity, Parallel) - an admin "
+                "must choose the tenant's web search provider, or the operator must set WEB_SEARCH_PROVIDER.",
+            ),
+        ),
+        (("perplexity", "parallel"), "parallel", _web_search_setting(None, "parallel", None)),
+        (
+            ("perplexity",),
+            "exa",
+            _web_search_setting(
+                None,
+                None,
+                "Exa is this deployment's default web search provider but the deployment has no key for it - an "
+                "admin can add its key in Integrations settings.",
+            ),
+        ),
+    ],
+)
+async def test_web_search_provider_get_reports_the_platform_resolution(
+    admin_client, platform_web_search_keys, monkeypatch, providers, default, expected
+):
+    platform_web_search_keys(*providers)
+    monkeypatch.setattr(web_search_selection, "WEB_SEARCH_PROVIDER", default)
+    async with admin_client as client:
+        response = await client.get("/api/v1/tenant/web-search-provider")
+
+    assert (response.status_code, response.json()) == (200, expected)
+
+
+@pytest.mark.parametrize("body", [{"web_search_provider": "bing"}, {"web_search_provider": "Exa"}, {"provider": "exa"}])
+async def test_web_search_provider_rejects_unknown_values(admin_client, platform_web_search_keys, body):
+    platform_web_search_keys()
+    async with admin_client as client:
+        rejected = await client.put("/api/v1/tenant/web-search-provider", json=body)
+        stored = await client.get("/api/v1/tenant/web-search-provider")
+
+    assert rejected.status_code == 422
+    assert stored.json() == _web_search_setting(None, None, _NO_PROVIDER)
 
 
 # ---------------------------------------------------------------------------

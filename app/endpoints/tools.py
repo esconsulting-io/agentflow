@@ -118,7 +118,7 @@ class ToolIntegrationDependencyFieldAvailabilityInfo(BaseModel):
 class ToolIntegrationDependencyAvailabilityInfo(BaseModel):
     """Non-secret availability state for one tool integration dependency."""
 
-    provider_id: str
+    provider_id: str | None
     required: bool
     visibility: Literal["catalog", "runtime"]
     configured: bool

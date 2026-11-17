@@ -104,7 +104,7 @@ class ManifestApproval(BaseModel):
 class ManifestDeclaredIntegrationDependency(BaseModel):
     """An integration dependency the tool declares."""
 
-    provider_id: str
+    provider_id: str | None
     required: bool
     visibility: str
     capability: str | None = None

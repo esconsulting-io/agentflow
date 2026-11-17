@@ -3,6 +3,7 @@
 Exposes:
 - Brand-asset URLs (``website_url``, ``favicon_url``, ``logo_url``, ``icon_url``)
 - The tenant LLM service-tier override
+- The tenant web search provider selection
 """
 
 from __future__ import annotations
@@ -18,12 +19,20 @@ from app.endpoints.principal_guards import (
     require_tenant_scope_or_admin_principal,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, get_current_user
+from framework.database.connection import get_current_tenant
+from framework.integrations.web_search import (
+    WebSearchProviderUnresolved,
+    resolve_web_search_provider,
+    validate_web_search_provider,
+)
 from framework.knowledge.sources.url_safety import UnsafeUrlError, normalize_user_url
 from framework.llm.service_tier import set_tenant_service_tier as bind_tenant_service_tier
 from framework.services.tenant_config_service import (
     get_brand_assets,
     get_tenant_service_tier,
+    get_tenant_web_search_provider,
     set_tenant_service_tier,
+    set_tenant_web_search_provider,
     update_brand_assets,
 )
 
@@ -73,6 +82,45 @@ class TenantServiceTierUpdate(BaseModel):
 
 class TenantServiceTierResponse(BaseModel):
     service_tier: Literal["auto", "default", "flex", "priority"] | None = None
+
+
+class TenantWebSearchProviderUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    web_search_provider: str | None = None
+
+    @field_validator("web_search_provider", mode="before")
+    @classmethod
+    def _blank_string_clears_provider(cls, value: object) -> object:
+        if isinstance(value, str):
+            stripped = value.strip()
+            return stripped or None
+        return value
+
+    @field_validator("web_search_provider")
+    @classmethod
+    def _known_provider(cls, value: str | None) -> str | None:
+        return validate_web_search_provider(value)
+
+
+class TenantWebSearchProviderResponse(BaseModel):
+    """The stored selection, and the provider searches will use or why none can be used."""
+
+    web_search_provider: str | None
+    resolved_web_search_provider: str | None
+    resolution_error: str | None
+
+
+async def _web_search_provider_response(stored: str | None) -> TenantWebSearchProviderResponse:
+    try:
+        resolved = await resolve_web_search_provider(stored, tenant_id=get_current_tenant())
+    except WebSearchProviderUnresolved as exc:
+        return TenantWebSearchProviderResponse(
+            web_search_provider=stored, resolved_web_search_provider=None, resolution_error=str(exc)
+        )
+    return TenantWebSearchProviderResponse(
+        web_search_provider=stored, resolved_web_search_provider=resolved, resolution_error=None
+    )
 
 
 @router.get(
@@ -136,3 +184,29 @@ async def put_tenant_service_tier_setting(
     stored = await set_tenant_service_tier(request.service_tier, updated_by=current_user.user_id)
     bind_tenant_service_tier(stored)
     return TenantServiceTierResponse(service_tier=stored)
+
+
+@router.get(
+    "/tenant/web-search-provider",
+    summary="Get the tenant's selected web search provider",
+    response_model=TenantWebSearchProviderResponse,
+    dependencies=[Depends(get_current_user)],
+)
+async def get_tenant_web_search_provider_setting() -> TenantWebSearchProviderResponse:
+    return await _web_search_provider_response(await get_tenant_web_search_provider())
+
+
+@router.put(
+    "/tenant/web-search-provider",
+    summary="Select the tenant's web search provider",
+    response_model=TenantWebSearchProviderResponse,
+)
+async def put_tenant_web_search_provider_setting(
+    request: TenantWebSearchProviderUpdate,
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+) -> TenantWebSearchProviderResponse:
+    await require_tenant_admin_principal(
+        current_user, detail="Tenant admin permission required for web search provider changes."
+    )
+    stored = await set_tenant_web_search_provider(request.web_search_provider, updated_by=current_user.user_id)
+    return await _web_search_provider_response(stored)

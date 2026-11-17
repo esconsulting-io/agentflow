@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Any, Literal, TypeAlias, cast
 
 from framework.integrations.custom_api_identity import is_custom_api_reference
+from framework.integrations.manifests import integration_providers_for_capability
 from framework.services.tenant_external_api_key_service import INTEGRATION_SPECS
 
 ToolIntegrationDependencyVisibility: TypeAlias = Literal["catalog", "runtime"]
@@ -29,32 +30,40 @@ class ToolIntegrationDependency:
 
     ``provider_id`` is the first-party integration id, not an individual secret
     field id. For example, Reddit's client id, client secret, and user-agent
-    fields are represented as one ``provider_id="reddit"`` dependency.
+    fields are represented as one ``provider_id="reddit"`` dependency. A
+    dependency without ``provider_id`` names only a ``capability``: any one
+    configured integration whose manifest declares that capability satisfies it.
     """
 
-    provider_id: str
+    provider_id: str | None
     required: bool = True
     capability: str | None = None
     visibility: ToolIntegrationDependencyVisibility = TOOL_INTEGRATION_DEPENDENCY_VISIBILITY_CATALOG
 
     def __post_init__(self) -> None:
-        if not isinstance(self.provider_id, str) or not self.provider_id:
-            raise ValueError("integration dependency provider_id must be a non-empty string")
-        if self.provider_id != self.provider_id.strip():
-            raise ValueError("integration dependency provider_id must not contain surrounding whitespace")
-        if self.provider_id not in INTEGRATION_SPECS and not is_custom_api_reference(self.provider_id):
-            supported = ", ".join(sorted(INTEGRATION_SPECS))
-            raise ValueError(
-                f"Unsupported integration dependency provider_id {self.provider_id!r}. "
-                f"Supported integrations: {supported}"
-            )
-        if not isinstance(self.required, bool):
-            raise TypeError("integration dependency required must be a boolean")
         if self.capability is not None:
             if not isinstance(self.capability, str) or not self.capability:
                 raise ValueError("integration dependency capability must be a non-empty string when provided")
             if self.capability != self.capability.strip():
                 raise ValueError("integration dependency capability must not contain surrounding whitespace")
+        if self.provider_id is None:
+            if self.capability is None:
+                raise ValueError("integration dependency requires a provider_id or a capability")
+            if not integration_providers_for_capability(self.capability):
+                raise ValueError(f"No integration declares capability {self.capability!r}")
+        else:
+            if not isinstance(self.provider_id, str) or not self.provider_id:
+                raise ValueError("integration dependency provider_id must be a non-empty string")
+            if self.provider_id != self.provider_id.strip():
+                raise ValueError("integration dependency provider_id must not contain surrounding whitespace")
+            if self.provider_id not in INTEGRATION_SPECS and not is_custom_api_reference(self.provider_id):
+                supported = ", ".join(sorted(INTEGRATION_SPECS))
+                raise ValueError(
+                    f"Unsupported integration dependency provider_id {self.provider_id!r}. "
+                    f"Supported integrations: {supported}"
+                )
+        if not isinstance(self.required, bool):
+            raise TypeError("integration dependency required must be a boolean")
         if self.visibility not in TOOL_INTEGRATION_DEPENDENCY_VISIBILITIES:
             allowed = ", ".join(sorted(TOOL_INTEGRATION_DEPENDENCY_VISIBILITIES))
             raise ValueError(f"integration dependency visibility must be one of: {allowed}")
@@ -97,9 +106,9 @@ class ToolIntegrationDependencyFieldAvailability:
 
 @dataclass(frozen=True, slots=True)
 class ToolIntegrationDependencyAvailability:
-    """Non-secret availability for one tool dependency."""
+    """Non-secret availability for one tool dependency; ``provider_id`` is null for a capability dependency."""
 
-    provider_id: str
+    provider_id: str | None
     required: bool
     capability: str | None
     visibility: ToolIntegrationDependencyVisibility
@@ -149,7 +158,7 @@ class ToolIntegrationAvailability:
         return tuple(
             dependency.provider_id
             for dependency in self.dependencies
-            if dependency.required and not dependency.configured
+            if dependency.required and not dependency.configured and dependency.provider_id is not None
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -173,7 +182,7 @@ def normalize_tool_integration_dependencies(
         raise TypeError(f"{owner_label} integration_dependencies must be a sequence")
 
     normalized: list[ToolIntegrationDependency] = []
-    seen: set[tuple[str, str | None, ToolIntegrationDependencyVisibility]] = set()
+    seen: set[tuple[str | None, str | None, ToolIntegrationDependencyVisibility]] = set()
     for raw_dependency in dependencies:
         dependency = _normalize_dependency(raw_dependency, owner_label=owner_label)
         dedupe_key = (dependency.provider_id, dependency.capability, dependency.visibility)
@@ -216,8 +225,8 @@ def _normalize_dependency(
     extra_keys = sorted(set(raw_dependency) - allowed_keys)
     if extra_keys:
         raise ValueError(f"{owner_label} integration dependency has unsupported keys: {extra_keys}")
-    if "provider_id" not in raw_dependency:
-        raise ValueError(f"{owner_label} integration dependency requires provider_id")
+    if "provider_id" not in raw_dependency and "capability" not in raw_dependency:
+        raise ValueError(f"{owner_label} integration dependency requires provider_id or capability")
 
     visibility = raw_dependency.get("visibility", TOOL_INTEGRATION_DEPENDENCY_VISIBILITY_CATALOG)
     if visibility not in TOOL_INTEGRATION_DEPENDENCY_VISIBILITIES:
@@ -225,7 +234,7 @@ def _normalize_dependency(
         raise ValueError(f"{owner_label} integration dependency visibility must be one of: {allowed}")
 
     return ToolIntegrationDependency(
-        provider_id=cast(str, raw_dependency["provider_id"]),
+        provider_id=cast(str | None, raw_dependency.get("provider_id")),
         required=raw_dependency.get("required", True),
         capability=cast(str | None, raw_dependency.get("capability")),
         visibility=cast(ToolIntegrationDependencyVisibility, visibility),

@@ -177,21 +177,6 @@ async def test_get_integration_availability_counts_optional_defaults(monkeypatch
     assert result.source == "platform"
 
 
-async def test_filter_required_integration_tools_hides_unconfigured_required_tools(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _install_status_service(monkeypatch, [_status_for("perplexity")])
-    tools = [
-        SimpleNamespace(name="search_web"),
-        SimpleNamespace(name="company_news"),
-        SimpleNamespace(name="resolve_users"),
-    ]
-
-    filtered = await filter_required_integration_tools(tools, tenant_id="tenant-a")
-
-    assert [tool.name for tool in filtered] == ["company_news", "resolve_users"]
-
-
 async def test_filter_required_integration_tools_hides_partial_required_credentials(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -205,20 +190,6 @@ async def test_filter_required_integration_tools_hides_partial_required_credenti
     filtered = await filter_required_integration_tools([tool], tenant_id="tenant-a")
 
     assert filtered == []
-
-
-async def test_filter_required_integration_tools_keeps_required_tools_when_configured(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _install_status_service(monkeypatch, [_status_for("perplexity", tenant_fields={"api_key"})])
-    tools = [
-        SimpleNamespace(name="search_web"),
-        SimpleNamespace(name="company_news"),
-    ]
-
-    filtered = await filter_required_integration_tools(tools, tenant_id="tenant-a")
-
-    assert [tool.name for tool in filtered] == ["search_web", "company_news"]
 
 
 async def test_slack_availability_is_batched_once_across_agent_and_tool_gates(

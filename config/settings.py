@@ -412,6 +412,9 @@ MODEL_CATALOG_LITELLM_PROJECTION_ENABLED = os.getenv(
 # The retired URL is accepted only to exclude its database from tenant discovery.
 AGENTFLOW_CONTROL_DATABASE_URL = os.getenv("AGENTFLOW_CONTROL_DATABASE_URL", "").strip()
 AGENTFLOW_PLATFORM_CATALOG_CREDENTIAL_PROVIDERS = _platform_catalog_credential_providers()
+# Deployment default web search provider (an integration id declaring web_search) for tenants with no selection and
+# no web search key of their own; validated when search_web resolves a provider.
+WEB_SEARCH_PROVIDER = os.getenv("WEB_SEARCH_PROVIDER", "").strip() or None
 # Web app origin for conversation deep links (``<origin>/agent/c/<id>``); None when links are not configured.
 WEB_BASE_URL = _web_base_url_env()
 AGENTFLOW_RUNTIME_DIR = os.getenv("AGENTFLOW_RUNTIME_DIR", "/tmp/agentflow").strip() or "/tmp/agentflow"

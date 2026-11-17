@@ -441,8 +441,8 @@ def test_key_id_for_field_rejects_unknown_integration_and_field():
 
 
 def test_integration_specs_cover_all_provider_key_ids():
-    # Eleven core integrations: singles, grouped reddit/alpaca, and managed Slack.
-    assert len(INTEGRATION_SPECS) == 11
+    # Thirteen core integrations: singles, grouped reddit/alpaca, and managed Slack.
+    assert len(INTEGRATION_SPECS) == 13
     assert "reddit" in INTEGRATION_SPECS
     assert "alpaca" in INTEGRATION_SPECS
     assert "slack_agent" in INTEGRATION_SPECS

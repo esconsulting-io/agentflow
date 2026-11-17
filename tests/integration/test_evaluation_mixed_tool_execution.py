@@ -103,16 +103,16 @@ async def test_candidate_turn_persists_one_live_and_one_mocked_tool_call(
 
     # A live search_web resolves this key and sends its request through this client; the mock must do neither.
     monkeypatch.setenv("PERPLEXITY_API_KEY", "eval-test-perplexity-key")
-    perplexity_requests: list[httpx.Request] = []
+    web_search_requests: list[httpx.Request] = []
 
-    def record_perplexity_request(request: httpx.Request) -> httpx.Response:
-        perplexity_requests.append(request)
+    def record_web_search_request(request: httpx.Request) -> httpx.Response:
+        web_search_requests.append(request)
         return httpx.Response(503, json={"error": "unreachable test endpoint"})
 
     monkeypatch.setattr(
         search_web_module,
-        "_get_perplexity_http_client",
-        lambda: httpx.AsyncClient(transport=httpx.MockTransport(record_perplexity_request)),
+        "_get_http_client",
+        lambda: httpx.AsyncClient(transport=httpx.MockTransport(record_web_search_request)),
     )
     ServiceRegistry.register("llm_service", _ScriptedEvaluationLLM())
     monkeypatch.setattr(shared_registry, "_agent_registry", DatabaseBackedRegistry(cache_enabled=False))
@@ -222,7 +222,7 @@ async def test_candidate_turn_persists_one_live_and_one_mocked_tool_call(
         (_MOCK_CALL_ID, "search_web", "tool_request", _SEARCH_ARGUMENTS, None),
         (_MOCK_CALL_ID, "search_web", "tool_response", None, mock_result),
     ]
-    assert len(perplexity_requests) == 0
+    assert len(web_search_requests) == 0
 
     timeline_tool_events = [
         (event["call_id"], event["call_name"], event["type"], event["content"])

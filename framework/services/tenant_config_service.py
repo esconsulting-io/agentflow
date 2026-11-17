@@ -3,7 +3,7 @@
 The ``tenant_config`` table holds a single row per tenant DB with settings
 that apply to the whole tenant — ``monthly_budget_usd`` (per-tenant LLM spend
 cap that overrides :data:`config.settings.LLM_BUDGET_PER_TENANT`), LLM
-``service_tier``, plus four brand-asset URLs (``website_url``, ``favicon_url``,
+``service_tier``, the ``web_search_provider`` selection, plus four brand-asset URLs (``website_url``, ``favicon_url``,
 ``logo_url``, ``icon_url``) consumed by the ``brand`` skill renderer.
 
 Guardrail settings live in the per-tenant ``guardrails`` catalog table
@@ -52,6 +52,7 @@ from framework.guardrails.definition import (
     is_custom_guardrail_slug,
 )
 from framework.guardrails.model_probe import probe_guardrail_model
+from framework.integrations.web_search import validate_web_search_provider
 from framework.llm.service_tier import ServiceTier, validate_service_tier
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
@@ -129,6 +130,9 @@ _CACHE_MAX_ENTRIES = 1024
 
 _cache: TtlLruCache[str, float | None] = TtlLruCache(max_entries=_CACHE_MAX_ENTRIES, ttl_seconds=_CACHE_TTL_SECONDS)
 _service_tier_cache: TtlLruCache[str, ServiceTier | None] = TtlLruCache(
+    max_entries=_CACHE_MAX_ENTRIES, ttl_seconds=_CACHE_TTL_SECONDS
+)
+_web_search_provider_cache: TtlLruCache[str, str | None] = TtlLruCache(
     max_entries=_CACHE_MAX_ENTRIES, ttl_seconds=_CACHE_TTL_SECONDS
 )
 
@@ -340,6 +344,7 @@ def invalidate_tenant_cache(tenant: str | None = None) -> None:
     if tenant:
         _cache.delete(tenant)
         _service_tier_cache.delete(tenant)
+        _web_search_provider_cache.delete(tenant)
 
 
 async def get_tenant_monthly_cap() -> float:
@@ -395,6 +400,25 @@ async def get_tenant_service_tier() -> ServiceTier | None:
         result = row.first()
     value = validate_service_tier(result[0]) if result is not None else None
     _service_tier_cache.set(tenant, value)
+    return value
+
+
+async def get_tenant_web_search_provider() -> str | None:
+    """Return the tenant's selected web search provider, or ``None`` when unset."""
+    tenant = _cache_key()
+    cached = _web_search_provider_cache.get(tenant)
+    if cached is not MISSING:
+        return cached
+
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        row = await session.execute(
+            sa_text("SELECT web_search_provider FROM tenant_config WHERE id = CAST(:id AS UUID)"),
+            {"id": _SINGLETON_ID},
+        )
+        result = row.first()
+    value = validate_web_search_provider(result[0]) if result is not None else None
+    _web_search_provider_cache.set(tenant, value)
     return value
 
 
@@ -1217,3 +1241,34 @@ async def set_tenant_service_tier(value: str | None, *, updated_by: str) -> Serv
         data={"service_tier": stored_tier, "updated_by": updated_by},
     )
     return stored_tier
+
+
+async def set_tenant_web_search_provider(value: str | None, *, updated_by: str) -> str | None:
+    """Upsert the tenant's selected web search provider; ``None`` clears the selection."""
+    validated = validate_web_search_provider(value)
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        result = await session.execute(
+            sa_text(
+                """
+                INSERT INTO tenant_config (id, web_search_provider, updated_by_user_id, updated_at)
+                VALUES (CAST(:id AS UUID), :value, :updated_by, NOW())
+                ON CONFLICT (id) DO UPDATE SET
+                    web_search_provider = EXCLUDED.web_search_provider,
+                    updated_by_user_id = EXCLUDED.updated_by_user_id,
+                    updated_at = NOW()
+                RETURNING web_search_provider
+                """
+            ),
+            {"id": _SINGLETON_ID, "value": validated, "updated_by": updated_by},
+        )
+        stored_value = result.scalar_one()
+        await session.commit()
+    stored_provider = validate_web_search_provider(stored_value)
+    invalidate_tenant_cache()
+    logger.info(
+        f"Tenant web search provider updated: value={stored_provider} by={updated_by}",
+        event="tenant_config.web_search_provider.updated",
+        data={"web_search_provider": stored_provider, "updated_by": updated_by},
+    )
+    return stored_provider

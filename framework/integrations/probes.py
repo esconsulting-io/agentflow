@@ -8,9 +8,10 @@ consumes each credential (``tools/research/...``, ``tools/basic/weather.py``,
 
 Probes are kept as cheap as faithful validation allows: most are read-only
 lookups bounded to a single result, or token/auth handshakes that return
-nothing billable. A couple still incur a small per-press cost — the Perplexity
-probe issues a one-result Search API request (billed per request) and the
-YouTube probe spends 1 quota unit — so a connection test is not entirely free for those providers.
+nothing billable. A few still incur a small per-press cost — the web search
+probes (Perplexity, Exa, Parallel) each issue a one-result search request
+(billed per request) and the YouTube probe spends 1 quota unit — so a
+connection test is not entirely free for those providers.
 
 Inputs are already-resolved plaintext credentials (``field_id -> value``);
 they are never interpolated into error text. Every externally visible error
@@ -30,9 +31,10 @@ import httpx
 
 from framework.integrations.alpaca import ALPACA_ACCOUNT_ENDPOINT, ALPACA_DISPLAY_NAME
 from framework.integrations.manifests import IntegrationProbeBinding, get_integration_manifest
-from framework.integrations.perplexity import PERPLEXITY_SEARCH_ENDPOINT
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
+from tools.research.web_search_providers import WEB_SEARCH_PROVIDERS
+from tools.research.web_search_providers.contract import WebSearchProvider
 
 logger = get_logger()
 
@@ -104,31 +106,33 @@ def _new_client() -> httpx.AsyncClient:
     return httpx.AsyncClient(timeout=_PROBE_TIMEOUT)
 
 
-async def _probe_perplexity(credentials: dict[str, str]) -> ProbeResult:
-    """Validate a Perplexity key with a one-result search.
+def _web_search_probe(provider: WebSearchProvider) -> ProbeFn:
+    """Validate a web search key with the provider's one-result ``search_web`` request.
 
-    Mirrors ``tools/research/search_web.py`` (Bearer auth at the Search API endpoint). ``max_results=1`` is the
-    smallest search request; a bad key returns 401. The search is billed per request, not free.
+    Mirrors ``tools/research/search_web.py``: the same endpoint, auth headers, and request mapping with
+    ``limit=1``, the smallest search request. A bad key returns 401/403. The search is billed per request, not free.
     """
-    if "api_key" not in credentials:
-        return _missing_field("Perplexity", "api_key")
-    api_key = credentials["api_key"]
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Content-Type": "application/json",
-        "Accept": "application/json",
-    }
-    payload = {"query": "ping", "max_results": 1}
-    try:
-        async with _new_client() as client:
-            response = await client.post(
-                PERPLEXITY_SEARCH_ENDPOINT,
-                headers=headers,
-                json=payload,
-            )
-    except _PROBE_TRANSPORT_ERRORS:
-        return _unreachable("Perplexity")
-    return _classify("Perplexity", response.status_code)
+
+    async def probe(credentials: dict[str, str]) -> ProbeResult:
+        if "api_key" not in credentials:
+            return _missing_field(provider.display_name, "api_key")
+        headers = {
+            **provider.auth_headers(credentials["api_key"]),
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        }
+        try:
+            async with _new_client() as client:
+                response = await client.post(
+                    provider.endpoint,
+                    headers=headers,
+                    json=provider.build_request("ping", 1, None),
+                )
+        except _PROBE_TRANSPORT_ERRORS:
+            return _unreachable(provider.display_name)
+        return _classify(provider.display_name, response.status_code)
+
+    return probe
 
 
 async def _probe_newsapi(credentials: dict[str, str]) -> ProbeResult:
@@ -425,7 +429,7 @@ async def _probe_alpaca(credentials: dict[str, str]) -> ProbeResult:
 
 
 INTEGRATION_PROBES: dict[str, ProbeFn] = {
-    "perplexity": _probe_perplexity,
+    **{provider_id: _web_search_probe(provider) for provider_id, provider in WEB_SEARCH_PROVIDERS.items()},
     "newsapi": _probe_newsapi,
     "x_bearer_token": _probe_x_bearer_token,
     "reddit": _probe_reddit,

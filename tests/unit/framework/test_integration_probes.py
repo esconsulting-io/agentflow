@@ -177,6 +177,8 @@ async def test_alpaca_probe_success_on_2xx(monkeypatch):
 def test_integration_probes_registry_covers_every_probe():
     expected = {
         "perplexity",
+        "exa",
+        "parallel",
         "newsapi",
         "x_bearer_token",
         "reddit",
@@ -222,6 +224,8 @@ def test_integration_probes_match_external_key_integration_specs():
 # dedicated tests below.
 _SIMPLE_PROBE_CASES = [
     ("perplexity", {"api_key": _SECRET_MARKER}),
+    ("exa", {"api_key": _SECRET_MARKER}),
+    ("parallel", {"api_key": _SECRET_MARKER}),
     ("newsapi", {"api_key": _SECRET_MARKER}),
     ("x_bearer_token", {"api_key": _SECRET_MARKER}),
     ("theirstack", {"api_key": _SECRET_MARKER}),
@@ -285,20 +289,50 @@ async def test_probe_unexpected_status_never_echoes_provider_body(monkeypatch):
     _assert_no_secret_leak(result)
 
 
-async def test_simple_probe_sends_credential_on_the_wire(monkeypatch):
-    """Sanity check that the probe is actually wired to the credential.
-
-    The fake records request kwargs; the bearer key must reach the Authorization
-    header even though it must never reach the *result*.
-    """
+@pytest.mark.parametrize(
+    ("integration_id", "url", "auth_header", "auth_value", "body"),
+    [
+        (
+            "perplexity",
+            "https://api.perplexity.ai/search",
+            "Authorization",
+            f"Bearer {_SECRET_MARKER}",
+            {"query": "ping", "max_results": 1, "search_type": "web"},
+        ),
+        (
+            "exa",
+            "https://api.exa.ai/search",
+            "x-api-key",
+            _SECRET_MARKER,
+            {"query": "ping", "type": "auto", "numResults": 1, "contents": {"highlights": {"maxCharacters": 1500}}},
+        ),
+        (
+            "parallel",
+            "https://api.parallel.ai/v1/search",
+            "x-api-key",
+            _SECRET_MARKER,
+            {
+                "objective": "ping",
+                "search_queries": ["ping"],
+                "mode": "advanced",
+                "max_chars_total": 1500,
+                "advanced_settings": {"max_results": 1},
+            },
+        ),
+    ],
+)
+async def test_web_search_probe_sends_the_one_result_search_with_the_credential(
+    monkeypatch, integration_id, url, auth_header, auth_value, body
+):
+    """Each web search probe sends that provider's one-result search with the key in its auth header, even though
+    the key must never reach the *result*."""
     client = _install_client(monkeypatch, response=_FakeResponse(200))
-    result = await run_integration_probe("perplexity", {"api_key": _SECRET_MARKER})
+    result = await run_integration_probe(integration_id, {"api_key": _SECRET_MARKER})
     assert result.ok is True
     assert client.calls, "probe issued no HTTP request"
-    assert client.calls[0]["url"] == "https://api.perplexity.ai/search"
-    headers = client.calls[0]["headers"]
-    assert headers["Authorization"] == f"Bearer {_SECRET_MARKER}"
-    assert client.calls[0]["json"] == {"query": "ping", "max_results": 1}
+    assert client.calls[0]["url"] == url
+    assert client.calls[0]["headers"][auth_header] == auth_value
+    assert client.calls[0]["json"] == body
 
 
 @pytest.mark.parametrize("provider_id", ["x_bearer_token", "theirstack", "technologychecker"])
@@ -496,6 +530,8 @@ async def test_youtube_probe_uses_quota_light_endpoint(monkeypatch):
 
 _CREDS_BY_INTEGRATION: dict[str, dict[str, str]] = {
     "perplexity": {"api_key": _SECRET_MARKER},
+    "exa": {"api_key": _SECRET_MARKER},
+    "parallel": {"api_key": _SECRET_MARKER},
     "newsapi": {"api_key": _SECRET_MARKER},
     "x_bearer_token": {"api_key": _SECRET_MARKER},
     "reddit": _REDDIT_CREDS,

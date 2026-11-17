@@ -179,11 +179,14 @@ When a tool should remain inline below a domain-specific row count, pass a stric
 `minimum_items=` to `register_cached_tool`; threshold-mode size checks still apply independently.
 Retrieval and `get_cached_result` remain `cache="never"` so cache reads are never recursively cached.
 
-External-API-key-aware tools (Perplexity, NewsAPI, X bearer token, Reddit, TheirStack, TechnologyChecker,
+External-API-key-aware tools (Perplexity, Exa, Parallel, NewsAPI, X bearer token, Reddit, TheirStack, TechnologyChecker,
 OpenCorporates, OpenWeather, YouTube) resolve credentials through
 `framework/services/tenant_external_api_key_service.py` so a tenant-supplied override stored via
 `/api/v1/llm/config` (provider type `external`) takes precedence over the process-level `*_API_KEY` env vars;
 tools fall back to the platform key when no tenant override is set.
+`search_web` picks one web search provider per tenant: the tenant's selection, else its only provider with a
+tenant key, else the deployment default `WEB_SEARCH_PROVIDER`, else the only provider with a platform key; a named
+provider without a key is a configuration error, never a switch to another provider.
 
 For tools whose result should be cached + rendered as an artifact, set `cache="threshold"` or `cache="always"`,
 declare the artifact via `@artifact` in `artifacts/<type>/ARTIFACT.py`, and add a sibling

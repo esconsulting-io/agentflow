@@ -1641,11 +1641,7 @@ async def _fetch_brand_search_context(*, company_information: CompanyInformation
     query = _build_brand_search_query(company_information)
 
     try:
-        from framework.services.tenant_external_api_key_service import resolve_external_api_key
         from tools.research.search_web import search_web_text
-
-        if not await resolve_external_api_key("perplexity"):
-            return None
 
         result = await asyncio.wait_for(
             search_web_text(query=query, num_results=_SEARCH_CONTEXT_RESULT_CAP),

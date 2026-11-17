@@ -1,9 +1,8 @@
-"""Tool-to-integration dependency declarations.
+"""Integration dependencies registered by tool name for customer tools.
 
-The tool registry remains code/static, but tenant-facing tool availability can
-depend on whether a tenant has configured the integration a tool needs. These
-bindings are intentionally small and explicit so integration rollout changes do
-not get hidden in tool implementation code.
+Tenant-facing tool availability can depend on whether a tenant has configured
+the integration a tool needs. Code-defined tools declare theirs on ``@tool``;
+customer tools register theirs here from their persisted definitions.
 """
 
 from __future__ import annotations
@@ -26,14 +25,6 @@ class IntegrationToolDependency:
     tool_name: str
     mode: IntegrationDependencyMode
 
-
-_TOOL_DEPENDENCIES: tuple[IntegrationToolDependency, ...] = (
-    IntegrationToolDependency(
-        integration_id="perplexity",
-        tool_name="search_web",
-        mode=IntegrationDependencyMode.REQUIRED,
-    ),
-)
 
 _CUSTOMER_TOOL_DEPENDENCIES: dict[str, tuple[IntegrationToolDependency, ...]] = {}
 
@@ -76,10 +67,8 @@ def clear_customer_tool_integration_dependencies() -> None:
 
 
 def get_tool_integration_dependencies(tool_name: str) -> tuple[IntegrationToolDependency, ...]:
-    """Return integration dependencies declared for one LLM-callable tool."""
-    static = tuple(dependency for dependency in _TOOL_DEPENDENCIES if dependency.tool_name == tool_name)
-    dynamic = _CUSTOMER_TOOL_DEPENDENCIES.get(tool_name, ())
-    return static + dynamic
+    """Return integration dependencies registered for one customer tool."""
+    return _CUSTOMER_TOOL_DEPENDENCIES.get(tool_name, ())
 
 
 def get_required_integration_ids_for_tool(tool_name: str) -> tuple[str, ...]:
@@ -88,19 +77,6 @@ def get_required_integration_ids_for_tool(tool_name: str) -> tuple[str, ...]:
         dependency.integration_id
         for dependency in get_tool_integration_dependencies(tool_name)
         if dependency.mode == IntegrationDependencyMode.REQUIRED
-    )
-
-
-def get_tool_names_for_integration(
-    integration_id: str,
-    *,
-    mode: IntegrationDependencyMode | None = None,
-) -> tuple[str, ...]:
-    """Return tool names bound to ``integration_id``, optionally filtered by mode."""
-    return tuple(
-        dependency.tool_name
-        for dependency in _TOOL_DEPENDENCIES
-        if dependency.integration_id == integration_id and (mode is None or dependency.mode == mode)
     )
 
 
@@ -118,7 +94,6 @@ __all__ = [
     "clear_customer_tool_integration_dependencies",
     "get_required_integration_ids_for_tool",
     "get_tool_integration_dependencies",
-    "get_tool_names_for_integration",
     "integration_dependency_payload",
     "parse_tool_integration_dependencies",
     "register_customer_tool_integration_dependencies",

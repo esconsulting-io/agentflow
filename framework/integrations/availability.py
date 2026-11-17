@@ -14,6 +14,7 @@ from framework.evals.context import active_eval_attempt, active_eval_tool_catalo
 from framework.exceptions import ToolError
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.integrations.custom_api_identity import is_custom_api_reference
+from framework.integrations.manifests import integration_providers_for_capability
 from framework.integrations.tool_dependencies import IntegrationDependencyMode, get_tool_integration_dependencies
 from framework.services.tenant_external_api_key_service import (
     INTEGRATION_SPECS,
@@ -41,7 +42,7 @@ class _NamedTool(Protocol):
 
 _NamedToolT = TypeVar("_NamedToolT", bound=_NamedTool)
 _AvailabilityT = TypeVar("_AvailabilityT")
-IntegrationDependencyKey = tuple[str, str | None]
+IntegrationDependencyKey = tuple[str | None, str | None]
 _REQUEST_CACHE_AVAILABILITY_TASKS_KEY = "integration_availability_tasks"
 
 
@@ -406,10 +407,11 @@ async def build_tool_integration_availability_snapshot(
     async def resolve_dependency(
         dependency: ToolIntegrationDependency,
     ) -> ToolIntegrationDependencyAvailability:
-        spec = INTEGRATION_SPECS.get(dependency.provider_id)
-        if spec and spec.uses_external_api_keys and dependency.provider_id not in _CUSTOM_AVAILABILITY_RESOLVERS:
+        provider_id = dependency.provider_id
+        spec = INTEGRATION_SPECS.get(provider_id) if provider_id is not None else None
+        if spec and spec.uses_external_api_keys and provider_id not in _CUSTOM_AVAILABILITY_RESOLVERS:
             statuses = await _get_external_integration_statuses(effective_tenant_id)
-            integration_availability = _integration_availability_from_statuses(dependency.provider_id, statuses)
+            integration_availability = _integration_availability_from_statuses(spec.provider_id, statuses)
             return _dependency_availability_from_integration(dependency, integration_availability)
         return await get_integration_dependency_availability(dependency, tenant_id=effective_tenant_id)
 
@@ -443,11 +445,13 @@ async def get_integration_dependency_availability(
     *,
     tenant_id: str | None = None,
 ) -> ToolIntegrationDependencyAvailability:
-    """Return non-secret availability for one concrete tool dependency."""
+    """Return non-secret availability for one tool dependency."""
+    effective_tenant_id = tenant_id if tenant_id is not None else get_current_tenant()
+    if dependency.provider_id is None:
+        return await _capability_dependency_availability(dependency, tenant_id=effective_tenant_id)
     if dependency.provider_id not in INTEGRATION_SPECS and not is_custom_api_reference(dependency.provider_id):
         raise ValueError(f"Unknown integration id {dependency.provider_id!r}.")
 
-    effective_tenant_id = tenant_id if tenant_id is not None else get_current_tenant()
     custom_resolver = _CUSTOM_DEPENDENCY_AVAILABILITY_RESOLVERS.get(dependency.provider_id)
     if custom_resolver is not None:
         result = await custom_resolver(effective_tenant_id, dependency, get_auth_principal())
@@ -466,6 +470,43 @@ async def get_integration_dependency_availability(
 
     availability = await get_integration_availability(dependency.provider_id, tenant_id=effective_tenant_id)
     return _dependency_availability_from_integration(dependency, availability)
+
+
+async def _capability_dependency_availability(
+    dependency: ToolIntegrationDependency,
+    *,
+    tenant_id: str | None,
+) -> ToolIntegrationDependencyAvailability:
+    """Any one configured integration that declares the dependency's capability satisfies it."""
+    capability = cast(str, dependency.capability)
+    configured_sources = {
+        availability.source
+        for availability in [
+            await get_integration_availability(provider_id, tenant_id=tenant_id)
+            for provider_id in integration_providers_for_capability(capability)
+        ]
+        if availability.configured
+    }
+    configured = bool(configured_sources)
+    if not configured:
+        source = "none"
+    elif len(configured_sources) == 1:
+        source = next(iter(configured_sources))
+    else:
+        source = "mixed"
+    return ToolIntegrationDependencyAvailability(
+        provider_id=None,
+        required=dependency.required,
+        capability=capability,
+        visibility=dependency.visibility,
+        configured=configured,
+        available=configured or not dependency.required,
+        source=cast(IntegrationDependencySource, source),
+        missing_fields=(),
+        fields=(),
+        missing_capabilities=(capability,) if dependency.required and not configured else (),
+        reason=None if configured else f"No {capability} integration is configured.",
+    )
 
 
 def _dependency_availability_from_integration(

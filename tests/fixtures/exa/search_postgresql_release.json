@@ -1,0 +1,60 @@
+{
+  "requestId": "recorded-postgresql-release",
+  "searchTime": 812.4,
+  "costDollars": {"total": 0.007},
+  "results": [
+    {
+      "id": "https://www.postgresql.org/?lang=en",
+      "title": "PostgreSQL: The world's most advanced open source database",
+      "url": "https://www.postgresql.org/?lang=en",
+      "publishedDate": "2026-09-24T00:00:00.000Z",
+      "author": null,
+      "highlights": [
+        "2026-09-24 - PostgreSQL 19 Beta 4 Released!",
+        "The PostgreSQL Global Development Group announces that the 4th beta release of PostgreSQL 19 is now available for download."
+      ]
+    },
+    {
+      "id": "https://www.postgresql.org/docs/release/",
+      "title": "Release Notes",
+      "url": "https://www.postgresql.org/docs/release/",
+      "publishedDate": null,
+      "author": null,
+      "highlights": ["Below is the complete archive of release notes for every version of PostgreSQL. PostgreSQL 18 - 18.6"]
+    },
+    {
+      "id": "postgresql-release-discussion",
+      "title": "PostgreSQL release discussion",
+      "publishedDate": "2026-09-01T00:00:00.000Z",
+      "author": null,
+      "highlights": ["Community thread about upgrading to the latest minor release."]
+    },
+    {
+      "id": "unsafe-mirror",
+      "title": "Unsafe mirror",
+      "url": "javascript:alert(1)",
+      "publishedDate": null,
+      "author": null,
+      "highlights": ["Mirror listing"]
+    },
+    {
+      "id": "https://www.postgresql.org/support/versioning/",
+      "title": "Versioning Policy",
+      "url": "https://www.postgresql.org/support/versioning/",
+      "publishedDate": null,
+      "author": null,
+      "highlights": [
+        "The PostgreSQL Global Development Group releases a new major version about once a year.",
+        "Current minor for version 18: 18.6"
+      ]
+    },
+    {
+      "id": "https://www.postgresql.org/about/news/postgresql-186-1710-1614-1518-and-1423-released-3150/",
+      "title": "PostgreSQL 18.6, 17.10, 16.14, 15.18, and 14.23 Released!",
+      "url": "https://www.postgresql.org/about/news/postgresql-186-1710-1614-1518-and-1423-released-3150/",
+      "publishedDate": "2026-08-13T00:00:00.000Z",
+      "author": "PostgreSQL Global Development Group",
+      "highlights": ["The PostgreSQL Global Development Group has released an update to all supported versions of PostgreSQL, including 18.6."]
+    }
+  ]
+}

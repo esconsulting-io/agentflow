@@ -392,11 +392,11 @@ async def _close_shared_http_client() -> None:
     except Exception as e:  # noqa: BLE001 — shutdown path must not raise
         logger.debug(f"Error closing shared LiteLLM HTTP client: {e}")
     try:
-        from tools.research.search_web import close_perplexity_http_clients
+        from tools.research.search_web import close_web_search_http_clients
 
-        await close_perplexity_http_clients()
+        await close_web_search_http_clients()
     except Exception as e:  # noqa: BLE001 — shutdown path must not raise
-        logger.debug(f"Error closing shared Perplexity HTTP client: {e}")
+        logger.debug(f"Error closing shared web search HTTP client: {e}")
     try:
         from tools.research.url_context import close_url_context_sessions
 
