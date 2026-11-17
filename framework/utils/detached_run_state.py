@@ -2,8 +2,8 @@
 
 A chat run is consumed in a background task so its answer persists for
 reconnect after the originating browser SSE closes. The idle watchdog
-(``app.endpoints.execution._DetachedRunIdleWatchdog``) cancels a run that
-is detached (no live SSE subscriber) AND making no progress.
+(``app.endpoints.detached_stream._DetachedRunIdleWatchdog``) cancels a run
+that is detached (no live SSE subscriber) and making no progress.
 
 Both inputs to that decision must be shared across API workers, because a
 run consumed on worker A can be watched by a recovery-stream reconnect on
@@ -27,7 +27,7 @@ running the consume loop:
   events does not look idle. The watchdog reads it on a coarse poll.
 
 * **Detach-grace one-shot gate** — a key keyed by ``root_call_id`` that
-  bounds the last-detach idle-clock refresh to ONCE per stall. The first
+  bounds the last-detach idle-clock refresh to once per stall. The first
   drop-to-zero detach atomically claims it (``SET NX``) and refreshes the
   idle clock; later detaches with no genuine progress between find the key
   present and are no-ops, so a flaky client reconnecting across workers
@@ -37,11 +37,14 @@ running the consume loop:
   workers — a per-process gate is defeated cross-worker.
 
 Keys are TTL'd to the hard-ceiling duration (the grace key to the idle
-window it guards) so an abandoned run's state is
-reclaimed even if the owning worker dies without running cleanup. When Redis
-is unavailable the state falls back to a per-process map — correct for a
-single worker, best-effort for multi-worker deployments without Redis
-(matching ``request_dedup`` and the distributed SSE slot).
+window it guards) so an abandoned run's state is reclaimed even if the owning
+worker dies without running cleanup.
+
+When Redis is not configured all state lives in per-process maps — correct for
+a single worker, best-effort for multi-worker deployments (matching
+``request_dedup`` and the distributed SSE slot). When Redis is configured,
+subscriber presence lives only in Redis: a subscriber attach that Redis rejects
+raises instead of recording presence the watchdog cannot read.
 """
 
 from __future__ import annotations
@@ -53,7 +56,7 @@ import uuid
 from config.settings import settings
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
-from framework.utils.redis_pool import redis_key_segment
+from framework.utils.redis_pool import get_shared_redis, redis_key_segment
 
 logger = get_logger()
 
@@ -89,26 +92,11 @@ def _grace_key(root_call_id: str) -> str:
     return f"{_GRACE_KEY_PREFIX}{root_call_id}"
 
 
-async def _get_redis():
-    from framework.utils.redis_pool import get_shared_redis
-
-    return await get_shared_redis()
-
-
-# Per-process fallback when Redis is unavailable. Subscriber tokens are kept
-# per ``root_call_id`` so the count and token-scoped removal match the Redis
-# semantics for a single worker.
+# Per-process state used when Redis is not configured. Subscriber tokens are
+# kept per ``root_call_id`` so the count and token-scoped removal match the
+# Redis semantics for a single worker.
 _local_subscribers: dict[str, dict[str, float]] = {}
 _local_progress: dict[str, float] = {}
-
-# NO-REDIS LOCAL FALLBACK ONLY for the detach-grace one-shot gate. When Redis
-# is present the gate is a cluster-wide ``SET NX`` key (see ``_grace_key``), so
-# the "refresh the idle clock at most once per stall" guarantee holds across
-# workers: the recovery stream's attach/detach churn is load-balanced across
-# workers, and a per-process set would grant a fresh grace on each worker a
-# flaky client reconnects to, defeating the bound the Redis migration closes.
-# This map is the single-worker fallback, matching the module's local-fallback
-# pattern for the other shared state.
 _local_grace_refreshed: set[str] = set()
 
 
@@ -134,13 +122,13 @@ async def _stamp_progress(root_call_id: str) -> None:
     the consuming worker), so a Redis write blip that leaves only the local
     stamp cannot let the poll judge a freshly-progressing run as idle.
 
-    This bare stamp does NOT touch the detach-grace gate. ``note_progress``
+    This bare stamp does not touch the detach-grace gate. ``note_progress``
     (genuine progress) re-arms the gate around it; the last-detach path stamps
     via this without re-arming, so its own one-shot grace is not cleared.
     """
     now = time.time()
     _local_progress[root_call_id] = now
-    redis = await _get_redis()
+    redis = await get_shared_redis()
     if redis is not None:
         try:
             await redis.set(_progress_key(root_call_id), str(now), ex=_STATE_TTL_SECONDS)
@@ -158,7 +146,7 @@ async def note_progress(root_call_id: str) -> None:
     B; the per-process set is cleared only as the no-Redis fallback.
     """
     await _stamp_progress(root_call_id)
-    redis = await _get_redis()
+    redis = await get_shared_redis()
     if redis is not None:
         try:
             await redis.delete(_grace_key(root_call_id))
@@ -169,23 +157,23 @@ async def note_progress(root_call_id: str) -> None:
 
 
 async def _refresh_idle_clock_on_last_detach(root_call_id: str) -> None:
-    """Grant at most ONE idle-window grace when the last subscriber leaves.
+    """Grant at most one idle-window grace when the last subscriber leaves.
 
     A run that was being watched and just lost its viewer is judged on a stale
     pre-watch progress mark unless the clock is refreshed; but refreshing on
     *every* drop-to-zero lets a client that reconnects in a tight loop reset
     the clock indefinitely (the recovery stream attaches+detaches per connect).
 
-    The "only refresh once per stall" gate is CLUSTER-WIDE: the recovery
-    stream's reconnect churn is load-balanced across workers, so a per-process
-    gate would re-grant on every worker a flaky client reaches, defeating the
-    bound. The gate is a namespaced ``SET <grace_key> 1 NX EX``: only the worker
-    that wins the atomic claim (the first last-detach of this stall, anywhere in
-    the cluster) refreshes the shared idle clock. Genuine progress
-    (:func:`note_progress`) ``DEL``s the key, re-arming a single fresh grace for
-    the next stall. Without Redis it falls back to the per-process set.
+    The gate is shared across workers because the recovery stream's reconnect
+    churn is load-balanced across them; a per-process gate would re-grant on
+    every worker a flaky client reaches. The gate is a namespaced
+    ``SET <grace_key> 1 NX EX``: only the worker that wins the atomic claim (the
+    first last-detach of this stall, anywhere in the cluster) refreshes the
+    shared idle clock. Genuine progress (:func:`note_progress`) ``DEL``s the
+    key, re-arming a single fresh grace for the next stall. Without Redis, or
+    when the claim fails, the per-process set is the gate.
     """
-    redis = await _get_redis()
+    redis = await get_shared_redis()
     if redis is not None:
         try:
             claimed = await redis.set(_grace_key(root_call_id), "1", nx=True, ex=_GRACE_TTL_SECONDS)
@@ -217,7 +205,7 @@ async def seconds_since_progress(root_call_id: str) -> float | None:
     """
     now = time.time()
     stamped = _local_progress.get(root_call_id)
-    redis = await _get_redis()
+    redis = await get_shared_redis()
     if redis is not None:
         try:
             raw = await redis.get(_progress_key(root_call_id))
@@ -246,18 +234,26 @@ async def attach_subscriber(root_call_id: str) -> str:
     The token must be passed back to :func:`detach_subscriber`; only that
     exact token is removed, so a detach without a matching attach cannot
     corrupt another subscriber's presence or drive the count negative.
+
+    When Redis is configured a failed write raises: :func:`subscriber_count`
+    reads only Redis then, so presence recorded anywhere else would be
+    invisible to the idle watchdog. The caller receives no token and has
+    nothing to detach.
     """
     token = uuid.uuid4().hex
     now = time.time()
-    redis = await _get_redis()
-    if redis is not None:
-        try:
-            await redis.zadd(_subscribers_key(root_call_id), {token: now})
-            await redis.expire(_subscribers_key(root_call_id), _STATE_TTL_SECONDS)
-            return token
-        except Exception as exc:  # noqa: BLE001 — tolerate Redis hiccups; fall back to local
-            logger.warning(f"Detached-run subscriber attach failed for {root_call_id}: {exc}")
-    _local_subscribers.setdefault(root_call_id, {})[token] = now
+    redis = await get_shared_redis()
+    if redis is None:
+        _local_subscribers.setdefault(root_call_id, {})[token] = now
+        return token
+    try:
+        async with redis.pipeline(transaction=True) as pipe:
+            pipe.zadd(_subscribers_key(root_call_id), {token: now})
+            pipe.expire(_subscribers_key(root_call_id), _STATE_TTL_SECONDS)
+            await pipe.execute()
+    except Exception as exc:
+        logger.warning(f"Detached-run subscriber attach failed for {root_call_id}: {exc}")
+        raise
     return token
 
 
@@ -272,17 +268,18 @@ async def refresh_subscriber(root_call_id: str, token: str) -> None:
     so a refresh racing an eviction or detach cannot resurrect a gone member.
     """
     now = time.time()
-    redis = await _get_redis()
+    redis = await get_shared_redis()
     if redis is not None:
         try:
-            # GT keeps this monotonic and makes "member absent" observable: ZADD
-            # XX|GT adds nothing when the token is gone and only raises an
+            # ZADD XX|GT adds nothing when the token is gone and only raises an
             # existing score, never lowering one under a concurrent attach.
-            await redis.zadd(_subscribers_key(root_call_id), {token: now}, xx=True, gt=True)
-            await redis.expire(_subscribers_key(root_call_id), _STATE_TTL_SECONDS)
-            return
-        except Exception as exc:  # noqa: BLE001 — tolerate Redis hiccups; presence stays best-effort
+            async with redis.pipeline(transaction=True) as pipe:
+                pipe.zadd(_subscribers_key(root_call_id), {token: now}, xx=True, gt=True)
+                pipe.expire(_subscribers_key(root_call_id), _STATE_TTL_SECONDS)
+                await pipe.execute()
+        except Exception as exc:  # noqa: BLE001 — presence is best-effort; the next refresh retries
             logger.warning(f"Detached-run subscriber refresh failed for {root_call_id}: {exc}")
+        return
     tokens = _local_subscribers.get(root_call_id)
     if tokens is not None and token in tokens:
         tokens[token] = now
@@ -297,15 +294,16 @@ async def detach_subscriber(root_call_id: str, token: str) -> None:
     being judged on a stale pre-watch mark — without letting a reconnect loop
     reset the clock on every drop-to-zero.
     """
-    redis = await _get_redis()
+    redis = await get_shared_redis()
     if redis is not None:
         try:
             await redis.zrem(_subscribers_key(root_call_id), token)
-            if await subscriber_count(root_call_id) == 0:
-                await _refresh_idle_clock_on_last_detach(root_call_id)
-            return
-        except Exception as exc:  # noqa: BLE001 — tolerate Redis hiccups; fall back to local
+        except Exception as exc:  # noqa: BLE001 — the hard-ceiling TTL evicts a token a failed ZREM leaves behind
             logger.warning(f"Detached-run subscriber detach failed for {root_call_id}: {exc}")
+            return
+        if await subscriber_count(root_call_id) == 0:
+            await _refresh_idle_clock_on_last_detach(root_call_id)
+        return
     tokens = _local_subscribers.get(root_call_id)
     if tokens is not None:
         tokens.pop(token, None)
@@ -324,14 +322,12 @@ _SUBSCRIBERS_UNKNOWN = 1
 async def subscriber_count(root_call_id: str) -> int:
     """Return the live subscriber count across workers, evicting stale members.
 
-    When Redis is the source of truth (a client exists) but the count read
-    fails, returns a fail-safe positive (``subscribers unknown``) rather than
-    falling through to the per-process map: a cross-worker subscriber lives
-    only in Redis, so coercing a transient read error to the empty local map's
-    ``0`` would expose a genuinely-watched run to idle-cancel.
+    When Redis is configured but the count read fails, returns
+    ``_SUBSCRIBERS_UNKNOWN`` rather than reading the per-process map, which
+    holds no subscribers in that mode.
     """
     now = time.time()
-    redis = await _get_redis()
+    redis = await get_shared_redis()
     if redis is not None:
         try:
             await redis.zremrangebyscore(_subscribers_key(root_call_id), "-inf", now - _STATE_TTL_SECONDS)
@@ -352,7 +348,7 @@ async def clear_run_state(root_call_id: str) -> None:
     reuses the same ``root_call_id``.
     """
     try:
-        redis = await _get_redis()
+        redis = await get_shared_redis()
         if redis is not None:
             try:
                 async with asyncio.timeout(_REDIS_CLEAR_TIMEOUT_SECONDS):

@@ -140,6 +140,34 @@ class _FakeRedis:
     async def expire(self, key: str, _ttl: int) -> None:
         return None
 
+    def pipeline(self, *, transaction: bool) -> "_FakePipeline":
+        assert transaction is True
+        return _FakePipeline(self)
+
+
+class _FakePipeline:
+    """Queues ``zadd`` / ``expire`` and applies them to the fake on ``execute``."""
+
+    def __init__(self, redis: _FakeRedis):
+        self._redis = redis
+        self._queued: list = []
+
+    async def __aenter__(self) -> "_FakePipeline":
+        return self
+
+    async def __aexit__(self, *_exc) -> None:
+        self._queued.clear()
+
+    def zadd(self, key: str, mapping: dict[str, float], *, xx: bool = False, gt: bool = False) -> None:
+        self._queued.append(self._redis.zadd(key, mapping, xx=xx, gt=gt))
+
+    def expire(self, key: str, ttl: int) -> None:
+        self._queued.append(self._redis.expire(key, ttl))
+
+    async def execute(self) -> list:
+        queued, self._queued = self._queued, []
+        return [await op for op in queued]
+
 
 @pytest.fixture(autouse=True)
 def fake_redis(monkeypatch):
@@ -153,7 +181,7 @@ def fake_redis(monkeypatch):
         return redis
 
     monkeypatch.setattr(cancellation_module, "_get_redis", _get_redis)
-    monkeypatch.setattr(detached_run_state, "_get_redis", _get_redis)
+    monkeypatch.setattr(detached_run_state, "get_shared_redis", _get_redis)
     monkeypatch.setattr(exec_mod.settings, "DETACHED_RUN_IDLE_CANCEL_SECONDS", _IDLE_SECONDS)
     monkeypatch.setattr(exec_mod.settings, "DETACHED_RUN_HARD_CEILING_SECONDS", _HARD_CEILING_SECONDS)
     yield redis
