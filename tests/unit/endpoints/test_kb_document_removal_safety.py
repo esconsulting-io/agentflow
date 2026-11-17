@@ -14,7 +14,7 @@ from app.endpoints.knowledge_bases.update import (
     _resolve_remove_targets,
     _validate_kb_update_file_paths,
 )
-from framework.utils.file_utils import resolve_kb_upload_dir
+from framework.utils.file_utils import UploadValidationError, resolve_kb_upload_dir
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
@@ -57,7 +57,7 @@ def test_validate_kb_update_file_paths_rejects_sibling_kb_escape(tmp_path, monke
     sibling.write_text("stale")
 
     assert _validate_kb_update_file_paths([str(allowed)], tenant="test", kb_id=_KB_ID) == [str(allowed)]
-    with pytest.raises(HTTPException) as exc:
+    with pytest.raises(UploadValidationError) as exc:
         _validate_kb_update_file_paths([str(sibling)], tenant="test", kb_id=_KB_ID)
 
     assert exc.value.status_code == 400
@@ -68,7 +68,7 @@ def test_validate_kb_update_file_paths_rejects_home_expansion(tmp_path, monkeypa
     monkeypatch.chdir(tmp_path)
     resolve_kb_upload_dir(tenant="test", kb_id=_KB_ID).mkdir(parents=True)
 
-    with pytest.raises(HTTPException) as exc:
+    with pytest.raises(UploadValidationError) as exc:
         _validate_kb_update_file_paths(
             ["~/uploads/knowledge_bases/kb-a/own.txt"],
             tenant="test",

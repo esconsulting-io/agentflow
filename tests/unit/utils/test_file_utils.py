@@ -3,16 +3,17 @@ from pathlib import Path
 import tempfile
 import zipfile
 
-from fastapi import HTTPException, UploadFile
+from fastapi import UploadFile
 import pytest
 
 from framework.knowledge.chunking import ChunkingOverrides
 from framework.knowledge.sources.file import FileKnowledgeSource
 from framework.utils.file_utils import (
+    UploadValidationError,
+    _save_uploaded_file,
     cleanup_kb_data,
     cleanup_legacy_kb_source_paths,
     resolve_kb_upload_dir,
-    save_uploaded_file,
     validate_single_file,
 )
 
@@ -24,7 +25,7 @@ pytestmark = pytest.mark.unit
 async def test_upload_rejects_types_without_an_extraction_path(extension: str) -> None:
     upload = UploadFile(filename=f"source{extension}", file=BytesIO(b"\x89PNG binary payload"))
 
-    with pytest.raises(HTTPException) as exc_info:
+    with pytest.raises(UploadValidationError) as exc_info:
         await validate_single_file(upload)
 
     assert exc_info.value.status_code == 415
@@ -34,7 +35,7 @@ async def test_upload_rejects_types_without_an_extraction_path(extension: str) -
 @pytest.mark.asyncio
 async def test_upload_rejects_names_that_cannot_enter_exact_source_custody(filename):
     upload = UploadFile(filename=filename, file=BytesIO(b"Supplier evidence"))
-    with pytest.raises(HTTPException) as exc_info:
+    with pytest.raises(UploadValidationError) as exc_info:
         await validate_single_file(upload)
     assert exc_info.value.status_code == 400
 
@@ -86,7 +87,7 @@ async def test_validate_then_save_round_trips_exact_bytes(tmp_path: Path, filena
     kb_dir.mkdir()
 
     await validate_single_file(upload)
-    saved_path = await save_uploaded_file(upload, kb_dir)
+    saved_path = await _save_uploaded_file(upload, kb_dir)
 
     assert saved_path.read_bytes() == payload
     assert saved_path.suffix == ".txt"

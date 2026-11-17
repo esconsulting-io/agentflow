@@ -105,6 +105,7 @@ from framework.services.agent_chat_error_classifier import (
 from framework.services.prompt_config_service import PromptConfigReadTimeout
 from framework.services.s3_service import TenantStorageNotProvisioned, TenantStorageUnavailable
 from framework.services.tenant_llm_service import TenantModelPolicyError
+from framework.utils.file_utils import UploadValidationError
 from framework.utils.request_dedup import (
     REQUEST_LOCK_UNAVAILABLE_MESSAGE,
     RequestLockUnavailable,
@@ -275,6 +276,12 @@ async def http_exception_handler(request: Request, exc: HTTPException):
         headers=exc.headers,
     )
     return _attach_cors_headers(request, response)
+
+
+@app.exception_handler(UploadValidationError)
+async def upload_validation_error_handler(request: Request, exc: UploadValidationError):
+    """Respond to a rejected knowledge-base upload exactly as the equivalent HTTPException."""
+    return await http_exception_handler(request, HTTPException(status_code=exc.status_code, detail=exc.detail))
 
 
 @app.exception_handler(RequestValidationError)

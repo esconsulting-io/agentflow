@@ -1,4 +1,5 @@
 # pyright: reportArgumentType=false
+import asyncio
 from collections import OrderedDict
 import contextlib
 import json
@@ -38,6 +39,7 @@ from framework.knowledge.sources.url_safety import UnsafeUrlError, assert_url_fe
 from framework.knowledge.sources.website import WebsiteIngestionError, WebsiteKnowledgeSource
 from framework.knowledge.utils import get_document_type_from_extension
 from framework.security.redaction import redact_text
+from framework.utils.async_tasks import await_cancellation_safe
 from framework.utils.file_utils import SUPPORTED_FILE_TYPES, ZipExtractionError, safe_extract_zip, save_temp_file
 
 _MAX_PREVIEW_CRAWL_DELAY_SECONDS = 1.0
@@ -79,7 +81,13 @@ async def _materialize_uploads(files: list[UploadFile]) -> tuple[list[dict[str, 
                     extract_dir = tempfile.mkdtemp(prefix="kb_preview_")
                     temp_dirs.append(extract_dir)
                     try:
-                        for full in safe_extract_zip(tmp_zip, extract_dir, allowed_extensions=SUPPORTED_FILE_TYPES):
+                        # A cancelled request waits for extraction to exit so cleanup cannot race its writes.
+                        extracted = await await_cancellation_safe(
+                            asyncio.to_thread(
+                                safe_extract_zip, tmp_zip, extract_dir, allowed_extensions=SUPPORTED_FILE_TYPES
+                            )
+                        )
+                        for full in extracted:
                             paths.append({"path": str(full), "original_name": full.name})
                     except ZipExtractionError as e:
                         raise HTTPException(status_code=e.status_code, detail=e.detail) from e

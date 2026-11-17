@@ -2,11 +2,11 @@ from io import BytesIO
 import os
 from pathlib import Path
 
-from fastapi import HTTPException, UploadFile
+from fastapi import UploadFile
 import pytest
 
 from framework.knowledge.sources.file import extract_file_bytes
-from framework.utils.file_utils import validate_single_file
+from framework.utils.file_utils import UploadValidationError, validate_single_file
 
 pytestmark = pytest.mark.unit
 
@@ -16,7 +16,7 @@ pytestmark = pytest.mark.unit
 async def test_upload_rejects_legacy_office_formats_without_a_parser(filename: str) -> None:
     upload = UploadFile(filename=filename, file=BytesIO(b"legacy binary source"))
 
-    with pytest.raises(HTTPException) as exc_info:
+    with pytest.raises(UploadValidationError) as exc_info:
         await validate_single_file(upload)
 
     assert exc_info.value.status_code == 415

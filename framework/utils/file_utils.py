@@ -1,10 +1,7 @@
-"""
-File utilities for knowledge base operations.
+"""Knowledge-base upload staging: upload validation, tenant/KB staging paths,
+safe zip extraction, temp files, and local upload cleanup."""
 
-Extracted from KnowledgeBaseService to follow .cursorrules principle of
-simplicity over extensibility - removing unnecessary service layer abstraction.
-"""
-
+import asyncio
 import contextlib
 from datetime import datetime, timezone
 import hashlib
@@ -18,10 +15,11 @@ from typing import Any
 import uuid
 import zipfile
 
-from fastapi import HTTPException, UploadFile
+from fastapi import UploadFile
 
 from framework.database.connection import validate_tenant_name
 from framework.logging.enhanced_logger import get_logger
+from framework.utils.async_tasks import await_cancellation_safe
 from framework.utils.timeout_utils import run_with_timeout
 
 logger = get_logger()
@@ -57,6 +55,15 @@ SUPPORTED_FILE_TYPES = {
 _SAFE_UPLOAD_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
 
 
+class UploadValidationError(Exception):
+    """An upload or staging path was rejected; ``status_code`` is the HTTP status it maps to."""
+
+    def __init__(self, detail: str, *, status_code: int = 400):
+        super().__init__(detail)
+        self.detail = detail
+        self.status_code = status_code
+
+
 class ZipExtractionError(Exception):
     """Archive validation failed before or during safe extraction."""
 
@@ -82,7 +89,7 @@ def _validate_zip_member_path(member_name: str) -> PurePosixPath:
     return member_path
 
 
-def safe_upload_filename(filename: str | None) -> str:
+def _safe_upload_filename(filename: str | None) -> str:
     """Return a single path-safe filename segment for user supplied upload names."""
     basename = Path(filename or "upload").name
     sanitized = _SAFE_UPLOAD_FILENAME_RE.sub("_", basename).strip("._")
@@ -98,8 +105,13 @@ def resolve_path_under_root(root: Path, *path_parts: str, detail: str = "Path ca
     except ValueError:
         is_contained = False
     if not is_contained:
-        raise HTTPException(status_code=400, detail=detail)
+        raise UploadValidationError(detail)
     return Path(candidate_path)
+
+
+def _kb_upload_root() -> Path:
+    """Return the KB upload root, resolved against the current working directory."""
+    return Path("uploads/knowledge_bases").resolve()
 
 
 def resolve_kb_upload_dir(*, tenant: str, kb_id: str) -> Path:
@@ -111,9 +123,8 @@ def resolve_kb_upload_dir(*, tenant: str, kb_id: str) -> Path:
         raise ValueError("KB upload staging requires a canonical UUID") from exc
     if canonical_kb_id != kb_id:
         raise ValueError("KB upload staging requires a canonical UUID")
-    upload_root = Path("uploads/knowledge_bases").resolve()
     return resolve_path_under_root(
-        upload_root,
+        _kb_upload_root(),
         tenant_partition,
         canonical_kb_id,
         detail="KB upload identity cannot escape upload root",
@@ -265,7 +276,7 @@ def get_file_metadata(file_path: str) -> dict[str, Any]:
 async def validate_uploaded_files(files: list[UploadFile]) -> None:
     """Comprehensive file validation with security checks."""
     if not files:
-        raise HTTPException(status_code=400, detail="No files provided")
+        raise UploadValidationError("No files provided")
 
     total_size = 0
 
@@ -275,9 +286,9 @@ async def validate_uploaded_files(files: list[UploadFile]) -> None:
     if total_size > MAX_TOTAL_SIZE:
         size_mb = total_size / (1024 * 1024)
         limit_mb = MAX_TOTAL_SIZE / (1024 * 1024)
-        raise HTTPException(
+        raise UploadValidationError(
+            f"Total file size ({size_mb:.1f}MB) exceeds limit ({limit_mb:.1f}MB)",
             status_code=413,
-            detail=f"Total file size ({size_mb:.1f}MB) exceeds limit ({limit_mb:.1f}MB)",
         )
 
 
@@ -291,58 +302,63 @@ async def validate_single_file(file: UploadFile) -> int:
     if file_size > MAX_FILE_SIZE:
         size_mb = file_size / (1024 * 1024)
         limit_mb = MAX_FILE_SIZE / (1024 * 1024)
-        raise HTTPException(
+        raise UploadValidationError(
+            f"File '{file.filename}' ({size_mb:.1f}MB) exceeds size limit ({limit_mb:.1f}MB)",
             status_code=413,
-            detail=f"File '{file.filename}' ({size_mb:.1f}MB) exceeds size limit ({limit_mb:.1f}MB)",
         )
 
     # Validate filename
     if not file.filename or file.filename.strip() == "":
-        raise HTTPException(status_code=400, detail="File must have a valid filename")
+        raise UploadValidationError("File must have a valid filename")
     if len(file.filename) > 255 or any(ord(char) < 32 or ord(char) == 127 for char in file.filename):
-        raise HTTPException(
-            status_code=400, detail="Filename must be at most 255 characters and contain no control characters"
-        )
+        raise UploadValidationError("Filename must be at most 255 characters and contain no control characters")
 
     # Check for dangerous filenames
     dangerous_patterns = ["..", "/", "\\", ":", "*", "?", '"', "<", ">", "|"]
     if any(pattern in file.filename for pattern in dangerous_patterns):
-        raise HTTPException(
-            status_code=400,
-            detail=f"Filename '{file.filename}' contains invalid characters",
-        )
+        raise UploadValidationError(f"Filename '{file.filename}' contains invalid characters")
 
     # Validate file extension
     file_ext = Path(file.filename).suffix.lower()
     if file_ext not in SUPPORTED_FILE_TYPES:
         supported = ", ".join(sorted(SUPPORTED_FILE_TYPES))
-        raise HTTPException(
+        raise UploadValidationError(
+            f"File type '{file_ext}' not supported. Supported types: {supported}",
             status_code=415,
-            detail=f"File type '{file_ext}' not supported. Supported types: {supported}",
         )
 
     return file_size
 
 
-async def save_uploaded_file(file: UploadFile, kb_dir: Path) -> Path:
+async def _save_uploaded_file(file: UploadFile, kb_dir: Path) -> Path:
     """Save an uploaded file to the KB directory."""
     # Generate unique filename to avoid conflicts
     file_id = uuid.uuid4().hex[:8]
-    safe_name = safe_upload_filename(file.filename)
+    safe_name = _safe_upload_filename(file.filename)
     suffix = Path(safe_name).suffix
     # The randomized prefix shares the filesystem's 255-byte component limit.
     # Original display names are retained separately by source custody.
     filename = f"{file_id}_{Path(safe_name).stem[: 246 - len(suffix)]}{suffix}"
     file_path = resolve_path_under_root(kb_dir, filename, detail="Upload filename cannot escape KB directory")
 
-    # Stream to disk without buffering the whole upload in memory
-    file.file.seek(0)
-    with open(file_path, "xb") as f:
-        try:
-            shutil.copyfileobj(file.file, f, length=1024 * 1024)
-        except BaseException:
-            file_path.unlink(missing_ok=True)
-            raise
+    def _copy() -> None:
+        # Stream to disk without buffering the whole upload in memory
+        file.file.seek(0)
+        with open(file_path, "xb") as f:
+            try:
+                shutil.copyfileobj(file.file, f, length=1024 * 1024)
+            except BaseException:
+                file_path.unlink(missing_ok=True)
+                raise
+
+    # No timeout: a timeout cannot stop the copying thread, and callers validate the upload
+    # against MAX_FILE_SIZE first. A cancelled caller waits for the copy to exit, so the
+    # thread cannot recreate the file after the unlink below.
+    try:
+        await await_cancellation_safe(asyncio.to_thread(_copy))
+    except asyncio.CancelledError:
+        file_path.unlink(missing_ok=True)
+        raise
 
     logger.debug(f"Saved uploaded file: {file_path}")
     return file_path
@@ -363,7 +379,7 @@ async def save_uploaded_files(files: list[UploadFile], *, tenant: str, kb_id: st
 
     try:
         for file in files:
-            file_path = await save_uploaded_file(file, kb_dir)
+            file_path = await _save_uploaded_file(file, kb_dir)
             saved_files.append(str(file_path))
     except BaseException:
         for saved_path in saved_files:
@@ -423,16 +439,15 @@ async def cleanup_kb_data(*, tenant: str, kb_id: str) -> None:
     """Remove the KB's local upload directory. S3 objects are ID-keyed and owned by the KB delete lifecycle."""
     kb_dir = resolve_kb_upload_dir(tenant=tenant, kb_id=kb_id)
     if kb_dir.exists():
-        shutil.rmtree(kb_dir)
+        await await_cancellation_safe(asyncio.to_thread(shutil.rmtree, kb_dir))
     logger.debug(f"Cleaned up upload directory for KB '{kb_id}'")
 
 
 def cleanup_legacy_kb_source_paths(*, kb_name: str, source_paths: list[str]) -> bool:
     """Remove only tracked files from the shared legacy name-keyed directory."""
-    upload_root = Path("uploads/knowledge_bases").resolve()
     try:
-        legacy_dir = resolve_path_under_root(upload_root, kb_name, detail="KB name cannot escape upload root")
-    except HTTPException:
+        legacy_dir = resolve_path_under_root(_kb_upload_root(), kb_name, detail="KB name cannot escape upload root")
+    except UploadValidationError:
         # The legacy writer used the same containment check, so no owned
         # name-keyed directory could have been created for this name.
         return True

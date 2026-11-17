@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from collections import defaultdict
 from collections.abc import AsyncGenerator, Mapping
 import contextlib
@@ -205,7 +206,9 @@ class FileKnowledgeSource(BaseKnowledgeSource):
                 LLMRateLimitExceeded,
                 RunBudgetReached,
             )
-        expanded_files = self._extract_zip_files(self.paths)
+        # The worker thread holds a reference to self, so __del__ cannot remove its
+        # temp directories before extraction exits even if this await is cancelled.
+        expanded_files = await asyncio.to_thread(self._extract_zip_files, self.paths)
 
         files_to_process = []
 

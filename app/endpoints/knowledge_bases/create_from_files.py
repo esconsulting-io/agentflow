@@ -61,6 +61,7 @@ from framework.utils.file_utils import (
     INVALID_ZIP_ARCHIVE_DETAIL,
     MAX_ZIP_COMPRESSION_RATIO,
     SUPPORTED_FILE_TYPES,
+    UploadValidationError,
     ZipExtractionError,
     determine_source_type,
     resolve_kb_upload_dir,
@@ -149,13 +150,17 @@ async def _append_archive_bytes(
     extract_dir = tempfile.mkdtemp(prefix="kb_")
     temp_dirs.append(extract_dir)
     try:
-        extracted_paths = safe_extract_zip(
-            tmp_path,
-            extract_dir,
-            allowed_extensions=SUPPORTED_FILE_TYPES,
-            max_entries=MAX_ARCHIVE_ENTRIES,
-            max_total_size=MAX_ARCHIVE_UNCOMPRESSED_BYTES,
-            max_compression_ratio=MAX_ARCHIVE_COMPRESSION_RATIO,
+        # A cancelled request waits for extraction to exit so cleanup cannot race its writes.
+        extracted_paths = await await_cancellation_safe(
+            asyncio.to_thread(
+                safe_extract_zip,
+                tmp_path,
+                extract_dir,
+                allowed_extensions=SUPPORTED_FILE_TYPES,
+                max_entries=MAX_ARCHIVE_ENTRIES,
+                max_total_size=MAX_ARCHIVE_UNCOMPRESSED_BYTES,
+                max_compression_ratio=MAX_ARCHIVE_COMPRESSION_RATIO,
+            )
         )
         _append_extracted_archive_files(
             extracted_paths,
@@ -832,7 +837,7 @@ async def create_kb_from_files(
             "source_type": source_type,
         }
 
-    except HTTPException:
+    except (HTTPException, UploadValidationError):
         raise
     except Exception as e:
         logger.error(f"Error creating KB '{name}' from files: {e}", exc_info=True)
