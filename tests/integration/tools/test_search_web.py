@@ -282,13 +282,16 @@ async def test_search_web_returns_cited_sources_and_resolves_synthesis_markers(
     tenant_keys: dict[str, str],
     perplexity: RecordedPerplexity,
 ) -> None:
-    """Fails when the model-facing payload drifts from the contract or a synthesis [n] marker has no source."""
+    """Fails when the model-facing payload drifts from the contract, a synthesis [n] marker has no source, or a
+    recency window is not sent to Perplexity or shares a cache entry with another window."""
     tenant = tenants[0]
     query = _unique_query("What is the latest stable release of PostgreSQL?")
-    perplexity.reply(200, _recorded("sonar_postgresql_release.json"), times=2)
+    perplexity.reply(200, _recorded("sonar_postgresql_release.json"), times=3)
 
     default_result = _final_result(await _run_search_web(tenant, {"query": query}))
     wide_result = _final_result(await _run_search_web(tenant, {"query": query, "limit": 5}))
+    recent_result = _final_result(await _run_search_web(tenant, {"query": query, "recency": "week"}))
+    repeat_recent = _final_result(await _run_search_web(tenant, {"query": query, "recency": "week"}))
 
     assert default_result == {
         "type": "search_web_result",
@@ -333,11 +336,15 @@ async def test_search_web_returns_cited_sources_and_resolves_synthesis_markers(
     )
     assert wide_result["synthesis"] == _POSTGRES_SYNTHESIS_LIMIT_3
 
+    assert recent_result == repeat_recent == default_result
+
     request = perplexity.requests[0]
     assert str(request.url) == PERPLEXITY_SONAR_ENDPOINT
     assert request.headers["Authorization"] == f"Bearer {tenant_keys[tenant]}"
     assert json.loads(request.content)["messages"][1] == {"role": "user", "content": query}
-    assert len(perplexity.requests) == 2
+    bodies = [json.loads(request.content) for request in perplexity.requests]
+    assert [body.get("search_recency_filter") for body in bodies] == [None, None, "week"]
+    assert "search_recency_filter" not in bodies[0]
 
 
 async def test_search_web_reports_no_results_when_perplexity_finds_nothing(
@@ -542,6 +549,7 @@ async def test_search_web_without_a_tenant_key_is_a_configuration_error(
         {"query": "x" * 1001},
         {"query": "   "},
         {"query": "latest PostgreSQL release", "limit": 11},
+        {"query": "latest PostgreSQL release", "recency": "fortnight"},
     ],
 )
 async def test_search_web_rejects_invalid_arguments_before_calling_perplexity(
@@ -550,7 +558,7 @@ async def test_search_web_rejects_invalid_arguments_before_calling_perplexity(
     perplexity: RecordedPerplexity,
     arguments: dict[str, Any],
 ) -> None:
-    """Fails when an over-long, blank, or out-of-range argument reaches the paid provider."""
+    """Fails when an over-long, blank, out-of-range, or unknown-recency argument reaches the paid provider."""
     error = _error(await _run_search_web(tenants[0], arguments))
 
     assert (error["error_type"], error["retryable"]) == ("ToolValidationError", False)

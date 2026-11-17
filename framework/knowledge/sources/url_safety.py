@@ -98,6 +98,7 @@ class SafeUrlFetchResult:
     status: int
     headers: Mapping[str, str]
     text: str
+    body: bytes
 
 
 def parse_http_url(raw_url: str) -> ParseResult:
@@ -225,7 +226,7 @@ async def fetch_text_with_safe_redirects(
     max_redirects: int = URL_MAX_REDIRECTS,
     max_response_bytes: int = URL_MAX_RESPONSE_BYTES,
 ) -> SafeUrlFetchResult:
-    """Fetch text while validating each redirect target before following it."""
+    """Fetch a 200 response's body and decoded text while validating each redirect target before following it."""
     current_url = raw_url
     for redirect_count in range(max_redirects + 1):
         safe_url = await assert_url_fetch_allowed(current_url)
@@ -241,12 +242,14 @@ async def fetch_text_with_safe_redirects(
         try:
             response_headers = {str(key).lower(): value for key, value in response.headers.items()}
             if response.status not in _REDIRECT_STATUS_CODES:
-                text = await _bounded_response_text(response, max_response_bytes) if response.status == 200 else ""
+                body = await _bounded_response_body(response, max_response_bytes) if response.status == 200 else b""
+                text = body.decode(response.charset or "utf-8", errors="replace") if response.status == 200 else ""
                 return SafeUrlFetchResult(
                     url=safe_url,
                     status=response.status,
                     headers=response_headers,
                     text=text,
+                    body=body,
                 )
 
             if redirect_count >= max_redirects:
@@ -264,7 +267,7 @@ async def fetch_text_with_safe_redirects(
     raise UnsafeUrlError("URL exceeded redirect limit")
 
 
-async def _bounded_response_text(response: aiohttp.ClientResponse, max_response_bytes: int) -> str:
+async def _bounded_response_body(response: aiohttp.ClientResponse, max_response_bytes: int) -> bytes:
     content_length = response.headers.get("Content-Length")
     if content_length:
         try:
@@ -279,7 +282,7 @@ async def _bounded_response_text(response: aiohttp.ClientResponse, max_response_
         body.extend(chunk)
         if len(body) > max_response_bytes:
             raise UrlResponseTooLargeError("URL response is too large")
-    return bytes(body).decode(response.charset or "utf-8", errors="replace")
+    return bytes(body)
 
 
 class PublicNetworkResolver(AbstractResolver):

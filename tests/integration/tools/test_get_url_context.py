@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
+from io import BytesIO
 import logging
 import os
 from pathlib import Path
@@ -23,6 +24,7 @@ import uuid
 import aiohttp
 from aiohttp import web
 from aiohttp.abc import AbstractResolver, ResolveResult
+from pypdf import PdfWriter
 import pytest
 import pytest_asyncio
 
@@ -33,6 +35,7 @@ from framework.extensions import PublicFetchPolicyError, register_public_fetch_p
 from framework.knowledge.sources import public_fetch_policy
 from framework.models.executable import Event, EventType
 from framework.tools.runtime_context import build_tool_runtime_context
+from tests.fixtures.pdf_documents import Fill, Page, Text, build_pdf
 from tests.fixtures.principals import canonical_test_user_id
 from tests.utils.real_data_factory import RealTestDataFactory
 from tools.research import url_context as url_context_module
@@ -209,7 +212,14 @@ async def test_get_url_context_returns_a_typed_page_with_collapsed_whitespace(
     assert (result["type"], result["content_trust"]) == ("url_context_result", "untrusted_web")
     (page,) = result["pages"]
     text = page.pop("text")
-    assert page == {"url": url, "status": "ok", "title": "Release Notes", "truncated": False, "total_chars": len(text)}
+    assert page == {
+        "url": url,
+        "status": "ok",
+        "title": "Release Notes",
+        "start_char": 0,
+        "truncated": False,
+        "total_chars": len(text),
+    }
     assert text.startswith("Below is the complete archive of release notes for every version of PostgreSQL.\n")
     assert "PostgreSQL 18\nPostgreSQL 17\n" in text
     assert "  " not in text and "\n\n" not in text and "\t" not in text
@@ -217,20 +227,33 @@ async def test_get_url_context_returns_a_typed_page_with_collapsed_whitespace(
     assert site.requests == ["www.postgresql.org" + _RELEASE_NOTES]
 
 
-async def test_get_url_context_returns_full_long_page_and_drops_unfollowable_link_targets(
+async def test_get_url_context_pages_a_long_page_from_one_download_and_drops_unfollowable_link_targets(
     tenants: tuple[str, str],
     site: RecordedSite,
 ) -> None:
-    """Fails when tool-level truncation loses page text or fragment and relative link targets reach the model."""
+    """Fails when paging loses or repeats page text, a follow-up page downloads again, or fragment and relative link
+    targets reach the model."""
     site.route("www.postgresql.org", _RELEASE_18, _page("postgresql_release_18.html"))
+    url = _url("www.postgresql.org", _RELEASE_18)
 
-    page = _final_result(await _run(tenants[0], {"urls": [_url("www.postgresql.org", _RELEASE_18)]}))["pages"][0]
+    first = _final_result(await _run(tenants[0], {"urls": [url], "max_chars": 10_000}))["pages"][0]
+    pages = [first]
+    while pages[-1]["truncated"]:
+        arguments = {"urls": [url], "max_chars": 10_000, "start_char": pages[-1]["next_start_char"]}
+        pages.append(_final_result(await _run(tenants[0], arguments))["pages"][0])
 
-    assert page["status"] == "ok"
-    assert page["truncated"] is False
-    assert len(page["text"]) == page["total_chars"]
-    assert page["total_chars"] > 15000
-    assert "](#" not in page["text"] and "](/" not in page["text"] and "](</" not in page["text"]
+    total_chars = first["total_chars"]
+    assert total_chars > 15000
+    assert [(page["start_char"], len(page["text"])) for page in pages[:-1]] == [
+        (index * 10_000, 10_000) for index in range(len(pages) - 1)
+    ]
+    assert [page["next_start_char"] for page in pages[:-1]] == [page["start_char"] for page in pages[1:]]
+    assert "next_start_char" not in pages[-1]
+    assert {page["total_chars"] for page in pages} == {total_chars}
+    text = "".join(page["text"] for page in pages)
+    assert len(text) == total_chars
+    assert "](#" not in text and "](/" not in text and "](</" not in text
+    assert site.requests == ["www.postgresql.org" + _RELEASE_18]
 
 
 _LINKED_ARTICLE = (
@@ -280,6 +303,16 @@ async def test_get_url_context_reports_each_failed_page_beside_the_readable_ones
         "/latin/",
         Reply(200, b"<html><body><p>caf\xe9</p></body></html>", content_type="text/html; charset=x-unknown-8bit"),
     )
+    report = build_pdf(
+        [Page([Text((72, 72), "Supplier overview"), Text((72, 92), "Second line")]), Page([Text((72, 72), "Annex")])]
+    )
+    encrypted = BytesIO()
+    writer = PdfWriter(clone_from=BytesIO(report))
+    writer.encrypt("reader-password")
+    writer.write(encrypted)
+    scanned = build_pdf([Page([Fill((72, 72, 300, 300), (0.2, 0.2, 0.2))])])
+    for path, body in [("/report.pdf", report), ("/encrypted.pdf", encrypted.getvalue()), ("/scanned.pdf", scanned)]:
+        site.route("www.postgresql.org", path, Reply(200, body, content_type="application/pdf"))
     ok_url = _url("www.postgresql.org", "/")
     limited_url = _url("example.com", "/limited/")
     missing_url = _url("www.postgresql.org", "/missing/")
@@ -287,6 +320,9 @@ async def test_get_url_context_reports_each_failed_page_beside_the_readable_ones
     metadata_url = "http://169.254.169.254/latest/meta-data/"
     localhost_url = "http://localhost:8000/health"
     malformed_url = "http://[broken/"
+    pdf_url, encrypted_url, scanned_url = (
+        _url("www.postgresql.org", path) for path in ["/report.pdf", "/encrypted.pdf", "/scanned.pdf"]
+    )
 
     with caplog.at_level(logging.WARNING):
         result = _final_result(
@@ -301,12 +337,15 @@ async def test_get_url_context_reports_each_failed_page_beside_the_readable_ones
                         localhost_url,
                         malformed_url,
                         limited_url,
+                        pdf_url,
+                        encrypted_url,
+                        scanned_url,
                     ]
                 },
             )
         )
 
-    ok, missing, metadata, undecodable, localhost, malformed, limited = result["pages"]
+    ok, missing, metadata, undecodable, localhost, malformed, limited, pdf, encrypted_pdf, scanned_pdf = result["pages"]
     assert ok == {
         "url": ok_url,
         "status": "ok",
@@ -315,6 +354,7 @@ async def test_get_url_context_reports_each_failed_page_beside_the_readable_ones
             "This domain is for use in documentation examples without needing permission. This is not a service, "
             "avoid relying on it for testing and monitoring purposes."
         ),
+        "start_char": 0,
         "truncated": False,
         "total_chars": 156,
     }
@@ -349,8 +389,37 @@ async def test_get_url_context_reports_each_failed_page_beside_the_readable_ones
         "error_message": "Public source access is busy.",
         "is_retryable": True,
     }
+    assert pdf == {
+        "url": pdf_url,
+        "status": "ok",
+        "text": "Supplier overview\nSecond line\nAnnex",
+        "start_char": 0,
+        "truncated": False,
+        "total_chars": 35,
+    }
+    assert encrypted_pdf == {
+        "url": encrypted_url,
+        "status": "error",
+        "error_type": "NO_CONTENT",
+        "error_message": "PDF is encrypted and cannot be read without a password.",
+        "is_retryable": False,
+    }
+    assert scanned_pdf == {
+        "url": scanned_url,
+        "status": "error",
+        "error_type": "NO_CONTENT",
+        "error_message": "No readable text (often a scanned PDF without a text layer).",
+        "is_retryable": False,
+    }
     assert sorted(site.requests) == sorted(
-        ["www.postgresql.org/", "www.postgresql.org/missing/", "www.postgresql.org/latin/"]
+        [
+            "www.postgresql.org/",
+            "www.postgresql.org/missing/",
+            "www.postgresql.org/latin/",
+            "www.postgresql.org/report.pdf",
+            "www.postgresql.org/encrypted.pdf",
+            "www.postgresql.org/scanned.pdf",
+        ]
     )
 
     refusals = [record for record in caplog.records if getattr(record, "event", None) == "get_url_context.url_refused"]
