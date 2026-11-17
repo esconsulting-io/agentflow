@@ -94,6 +94,9 @@ class IntegrationField:
 
     ``key_id`` is the runtime resolver key used by existing tools. ``field_id``
     is the credential slot stored under a row in ``tenant_integrations``.
+    ``display_name`` names the value (for example "API key"), ``description``
+    says in one sentence where an admin gets it, and ``default`` is the value
+    used when an optional field is not configured.
     """
 
     field_id: str
@@ -262,9 +265,6 @@ class IntegrationManifest:
         return [binding.to_dict() for binding in self.agent_bindings]
 
 
-IntegrationSpec = IntegrationManifest
-
-
 def validate_integration_manifest_agent_bindings(
     registered_agent_names: Collection[str],
     *,
@@ -356,9 +356,9 @@ INTEGRATION_MANIFESTS: dict[str, IntegrationManifest] = {
         fields=(
             _field(
                 key_id="newsapi",
-                display_name="NewsAPI",
+                display_name="API key",
                 env_vars=("NEWSAPI_API_KEY",),
-                description="Company news article search.",
+                description="The API key from your NewsAPI account.",
             ),
         ),
     ),
@@ -374,9 +374,9 @@ INTEGRATION_MANIFESTS: dict[str, IntegrationManifest] = {
         fields=(
             _field(
                 key_id="opencorporates",
-                display_name="OpenCorporates",
+                display_name="API token",
                 env_vars=("OPENCORPORATES_API_KEY",),
-                description="Company registry API token for higher OpenCorporates limits.",
+                description="The API token from your OpenCorporates account.",
             ),
         ),
     ),
@@ -393,16 +393,16 @@ INTEGRATION_MANIFESTS: dict[str, IntegrationManifest] = {
             _field(
                 field_id="api_key_id",
                 key_id="alpaca_api_key_id",
-                display_name="Alpaca API Key ID",
+                display_name="API key ID",
                 env_vars=("ALPACA_API_KEY_ID",),
-                description="Alpaca Markets API key id for trading and market data.",
+                description="The API key ID from your Alpaca dashboard.",
             ),
             _field(
                 field_id="secret_key",
                 key_id="alpaca_secret_key",
-                display_name="Alpaca Secret Key",
+                display_name="Secret key",
                 env_vars=("ALPACA_SECRET_KEY",),
-                description="Alpaca Markets API secret key.",
+                description="The secret key shown when you create the Alpaca API key.",
             ),
         ),
     ),
@@ -414,13 +414,13 @@ INTEGRATION_MANIFESTS: dict[str, IntegrationManifest] = {
         auth_scheme="api_key",
         docs_url="https://openweathermap.org/api",
         probe=_probe("openweather"),
-        capabilities=("weather",),
+        capabilities=("current_weather", "weather_forecast"),
         fields=(
             _field(
                 key_id="openweather",
-                display_name="OpenWeather",
+                display_name="API key",
                 env_vars=("OPENWEATHER_API_KEY",),
-                description="Current weather and forecast tools.",
+                description="The API key from your OpenWeather account.",
             ),
         ),
     ),
@@ -436,9 +436,9 @@ INTEGRATION_MANIFESTS: dict[str, IntegrationManifest] = {
         fields=(
             _field(
                 key_id="perplexity",
-                display_name="Perplexity",
+                display_name="API key",
                 env_vars=("PERPLEXITY_API_KEY",),
-                description="Web search and research synthesis.",
+                description="The API key from your Perplexity API settings.",
             ),
         ),
     ),
@@ -454,9 +454,9 @@ INTEGRATION_MANIFESTS: dict[str, IntegrationManifest] = {
         fields=(
             _field(
                 key_id="exa",
-                display_name="Exa",
+                display_name="API key",
                 env_vars=("EXA_API_KEY",),
-                description="Web search.",
+                description="The API key from your Exa dashboard.",
             ),
         ),
     ),
@@ -472,9 +472,9 @@ INTEGRATION_MANIFESTS: dict[str, IntegrationManifest] = {
         fields=(
             _field(
                 key_id="parallel",
-                display_name="Parallel",
+                display_name="API key",
                 env_vars=("PARALLEL_API_KEY",),
-                description="Web search.",
+                description="The API key from your Parallel account.",
             ),
         ),
     ),
@@ -486,28 +486,28 @@ INTEGRATION_MANIFESTS: dict[str, IntegrationManifest] = {
         auth_scheme="oauth_client_credentials",
         docs_url="https://www.reddit.com/dev/api/oauth/",
         probe=_probe("reddit"),
-        capabilities=("social",),
+        capabilities=("social_discussions",),
         fields=(
             _field(
                 field_id="client_id",
                 key_id="reddit_client_id",
-                display_name="Reddit Client ID",
+                display_name="Client ID",
                 env_vars=("REDDIT_CLIENT_ID",),
-                description="Reddit OAuth client id.",
+                description="The client ID of a script app in your Reddit app preferences.",
             ),
             _field(
                 field_id="client_secret",
                 key_id="reddit_client_secret",
-                display_name="Reddit Client Secret",
+                display_name="Client secret",
                 env_vars=("REDDIT_CLIENT_SECRET",),
-                description="Reddit OAuth client secret.",
+                description="The secret of the same Reddit app.",
             ),
             _field(
                 field_id="user_agent",
                 key_id="reddit_user_agent",
-                display_name="Reddit User Agent",
+                display_name="User agent",
                 env_vars=("REDDIT_USER_AGENT",),
-                description="Reddit API user agent string.",
+                description="The User-Agent string sent with Reddit API requests.",
                 required=False,
                 default=_REDDIT_USER_AGENT_DEFAULT,
                 secret=False,
@@ -551,13 +551,13 @@ INTEGRATION_MANIFESTS: dict[str, IntegrationManifest] = {
         auth_scheme="bearer_token",
         docs_url="https://technologychecker.io/docs/api-reference/introduction",
         probe=_probe("technologychecker"),
-        capabilities=("technographics",),
+        capabilities=("technology_stack",),
         fields=(
             _field(
                 key_id="technologychecker",
-                display_name="TechnologyChecker",
+                display_name="API key",
                 env_vars=("TECHNOLOGYCHECKER_API_KEY",),
-                description="Company technology-stack enrichment.",
+                description="The API key from your TechnologyChecker account.",
             ),
         ),
     ),
@@ -569,13 +569,13 @@ INTEGRATION_MANIFESTS: dict[str, IntegrationManifest] = {
         auth_scheme="bearer_token",
         docs_url="https://theirstack.com/en/docs/api-reference",
         probe=_probe("theirstack"),
-        capabilities=("jobs",),
+        capabilities=("job_postings",),
         fields=(
             _field(
                 key_id="theirstack",
-                display_name="TheirStack",
+                display_name="API key",
                 env_vars=("THEIRSTACK_API_KEY",),
-                description="Broad public job-posting aggregator.",
+                description="The API key from your TheirStack account.",
             ),
         ),
     ),
@@ -587,13 +587,13 @@ INTEGRATION_MANIFESTS: dict[str, IntegrationManifest] = {
         auth_scheme="bearer_token",
         docs_url="https://docs.x.com/fundamentals/authentication/oauth-2-0/application-only",
         probe=_probe("x_bearer_token"),
-        capabilities=("social",),
+        capabilities=("social_mentions",),
         fields=(
             _field(
                 key_id="x_bearer_token",
-                display_name="X Bearer Token",
+                display_name="Bearer token",
                 env_vars=("X_BEARER_TOKEN", "TWITTER_BEARER_TOKEN"),
-                description="Recent public X posts and profile signals.",
+                description="The app-only bearer token from your X developer app.",
             ),
         ),
     ),
@@ -605,13 +605,13 @@ INTEGRATION_MANIFESTS: dict[str, IntegrationManifest] = {
         auth_scheme="api_key",
         docs_url="https://developers.google.com/youtube/v3/docs",
         probe=_probe("youtube"),
-        capabilities=("video",),
+        capabilities=("video_search", "video_details"),
         fields=(
             _field(
                 key_id="youtube",
-                display_name="YouTube Data API",
+                display_name="API key",
                 env_vars=("GOOGLE_API_KEY",),
-                description="YouTube Data API search and video details.",
+                description="A Google Cloud API key with the YouTube Data API v3 enabled.",
             ),
         ),
     ),
@@ -619,7 +619,7 @@ INTEGRATION_MANIFESTS: dict[str, IntegrationManifest] = {
 
 # Backward-compatible name for existing callers while the service and endpoint
 # migrate to manifest terminology.
-INTEGRATION_SPECS: Mapping[str, IntegrationSpec] = INTEGRATION_MANIFESTS
+INTEGRATION_SPECS: Mapping[str, IntegrationManifest] = INTEGRATION_MANIFESTS
 
 EXTERNAL_API_KEY_PROVIDERS: dict[str, ExternalApiKeyProvider] = {
     field.key_id: ExternalApiKeyProvider(
@@ -771,18 +771,6 @@ def is_integration_provider_id(provider_id: str) -> bool:
     return provider_id in INTEGRATION_MANIFESTS
 
 
-def get_integration_manifests() -> list[IntegrationManifest]:
-    return [INTEGRATION_MANIFESTS[key] for key in sorted(INTEGRATION_MANIFESTS)]
-
-
-def get_integration_specs() -> list[IntegrationSpec]:
-    return get_integration_manifests()
-
-
-def get_external_api_key_integration_manifests() -> list[IntegrationManifest]:
-    return [manifest for manifest in get_integration_manifests() if manifest.uses_external_api_keys]
-
-
 def is_external_api_key_integration(integration_id: str) -> bool:
     manifest = INTEGRATION_MANIFESTS.get(integration_id)
     return bool(manifest and manifest.uses_external_api_keys)
@@ -831,7 +819,3 @@ def is_external_api_key_provider(provider: str) -> bool:
         normalize_external_api_key_provider(provider)
         return True
     return False
-
-
-def get_external_api_key_provider_options() -> list[ExternalApiKeyProvider]:
-    return [EXTERNAL_API_KEY_PROVIDERS[key] for key in sorted(EXTERNAL_API_KEY_PROVIDERS)]

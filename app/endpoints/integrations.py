@@ -17,7 +17,9 @@ endpoints). Secret values are never echoed back; only non-secret descriptors
 from __future__ import annotations
 
 import asyncio
+from collections import defaultdict
 from datetime import datetime
+import json
 from typing import Annotated, Any, Literal, cast
 import uuid
 
@@ -30,6 +32,7 @@ from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.request_context import set_request_tool_context, set_resolved_request_tool_context
 from app.endpoints.shared import SuccessResponse, get_agent_registry, invalidate_agent_runtime_cache
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, security
+from framework.agents.display_name import resolve_tool_display_name
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
 from framework.exceptions import ToolError
 from framework.extensions.catalog_exposure import is_tool_exposed_in_catalog
@@ -39,7 +42,12 @@ from framework.integrations.custom_api_service import (
     CustomApiIntegrationRecord,
     get_custom_api_integration_service,
 )
-from framework.integrations.manifests import INTEGRATION_SPECS, IntegrationField, IntegrationManifest
+from framework.integrations.manifests import (
+    INTEGRATION_SPECS,
+    IntegrationField,
+    IntegrationManifest,
+    integration_providers_for_capability,
+)
 from framework.integrations.native_provisioning import (
     NativeIntegrationState,
     get_native_integration_provisioning_service,
@@ -86,6 +94,7 @@ class IntegrationFieldSpecResponse(BaseModel):
     required: bool
     placeholder: str | None = None
     help: str | None = None
+    default: str | None = None
 
 
 class IntegrationFieldStatusResponse(BaseModel):
@@ -103,6 +112,13 @@ class IntegrationToolBindingResponse(BaseModel):
     tool_name: str
     agent_name: str | None = None
     capability: str | None = None
+
+
+class IntegrationUnlockedToolResponse(BaseModel):
+    """A code-defined tool that requires this integration, directly or through a capability it declares."""
+
+    tool_name: str
+    display_name: str
 
 
 class IntegrationAgentBindingResponse(BaseModel):
@@ -153,6 +169,10 @@ class IntegrationResponse(BaseModel):
     fields: list[IntegrationFieldSpecResponse]
     tool_bindings: list[IntegrationToolBindingResponse]
     agent_bindings: list[IntegrationAgentBindingResponse]
+    unlocks_tools: list[IntegrationUnlockedToolResponse] = Field(
+        description="Code-defined tools that cannot run until this integration is configured."
+    )
+    testable: bool = Field(description="POST /integrations/{id}/test runs a live connection test for it.")
     availability: IntegrationAvailabilityResponse
     provisioning: IntegrationProvisioningResponse | None = None
     configured: bool
@@ -397,9 +417,49 @@ def _native_provisioning_response(native_state: NativeIntegrationState) -> Integ
     )
 
 
+def _tools_unlocked_by_integration() -> dict[str, list[IntegrationUnlockedToolResponse]]:
+    """Map each first-party integration id to the catalog tools whose required dependencies name it.
+
+    A provider dependency names its integration; a capability-only dependency names every integration whose manifest
+    declares that capability. Built from one pass over the code tool registry.
+    """
+    unlocked: dict[str, list[IntegrationUnlockedToolResponse]] = defaultdict(list)
+    for tool in tool_registry.list_all_tools():
+        if not is_tool_exposed_in_catalog(tool.name):
+            continue
+        integration_ids: set[str] = set()
+        for dependency in tool.integration_dependencies:
+            if not dependency.required or not dependency.catalog_visible:
+                continue
+            if dependency.provider_id is None:
+                integration_ids.update(integration_providers_for_capability(cast(str, dependency.capability)))
+            elif dependency.provider_id in INTEGRATION_SPECS:
+                integration_ids.add(dependency.provider_id)
+        entry = IntegrationUnlockedToolResponse(
+            tool_name=tool.name,
+            display_name=resolve_tool_display_name(name=tool.name, decorator_label=tool.label),
+        )
+        for integration_id in integration_ids:
+            unlocked[integration_id].append(entry)
+    return {
+        integration_id: sorted(entries, key=lambda entry: (entry.display_name.lower(), entry.tool_name))
+        for integration_id, entries in unlocked.items()
+    }
+
+
+def _is_testable(spec: IntegrationManifest) -> bool:
+    """Whether ``test_integration`` runs a live connection test for this manifest."""
+    if _uses_native_provisioning(spec):
+        return True
+    if _uses_managed_oauth_installation(spec):
+        return spec.probe is not None or spec.provider_id == "slack_agent"
+    return spec.probe is not None
+
+
 def _integration_response(
     status: IntegrationStatus,
     *,
+    unlocked_tools: dict[str, list[IntegrationUnlockedToolResponse]],
     native_state: NativeIntegrationState | None = None,
     runtime_availability: IntegrationAvailability | None = None,
 ) -> IntegrationResponse:
@@ -411,7 +471,8 @@ def _integration_response(
             secret=_field_is_secret(field),
             required=field.required,
             placeholder=field.placeholder,
-            help=field.description or None,
+            help=field.description,
+            default=field.default,
         )
         for field in spec.fields
     ]
@@ -462,6 +523,8 @@ def _integration_response(
         agent_bindings=[
             IntegrationAgentBindingResponse(**binding_payload) for binding_payload in spec.agent_bindings_to_dicts()
         ],
+        unlocks_tools=unlocked_tools.get(status.integration_id, []),
+        testable=_is_testable(spec),
         availability=availability,
         provisioning=provisioning,
         configured=configured,
@@ -512,6 +575,8 @@ def _custom_integration_response(record: CustomApiIntegrationRecord) -> Integrat
             if is_tool_exposed_in_catalog(tool_name)
         ],
         agent_bindings=[],
+        unlocks_tools=[],
+        testable=True,
         availability=_availability_response(configured=record.configured, source=source),
         configured=record.configured,
         source=source,
@@ -713,10 +778,12 @@ async def list_integrations(
     )
     native_states = await _native_states_for_statuses(statuses, current_user.tenant_name)
     managed_oauth_availabilities = await _managed_oauth_availabilities_for_statuses(statuses, current_user.tenant_name)
+    unlocked_tools = _tools_unlocked_by_integration()
     return IntegrationListResponse(
         integrations=[
             _integration_response(
                 status,
+                unlocked_tools=unlocked_tools,
                 native_state=native_states.get(status.integration_id),
                 runtime_availability=managed_oauth_availabilities.get(status.integration_id),
             )
@@ -787,7 +854,12 @@ async def get_integration(
         native_state = await _safe_native_state(integration_id, current_user.tenant_name)
     elif _uses_managed_oauth_installation(spec):
         runtime_availability = await get_integration_availability(integration_id, tenant_id=current_user.tenant_name)
-    return _integration_response(status, native_state=native_state, runtime_availability=runtime_availability)
+    return _integration_response(
+        status,
+        unlocked_tools=_tools_unlocked_by_integration(),
+        native_state=native_state,
+        runtime_availability=runtime_availability,
+    )
 
 
 @router.put("/{integration_id}", response_model=IntegrationResponse)
@@ -879,11 +951,53 @@ async def save_integration(
         raise_on_failure=False,
     )
     status = await _integration_status_or_404(current_user.tenant_name, integration_id)
-    return _integration_response(status)
+    return _integration_response(status, unlocked_tools=_tools_unlocked_by_integration())
+
+
+async def _unsaved_test_credentials(request: Request, integration_id: str) -> dict[str, str] | None:
+    """The optional ``{"credentials": {field_id: value}}`` test body; ``None`` when the request has no body.
+
+    Only external-key integrations accept unsaved values, and only for their own non-empty fields. Rejections never
+    echo a submitted value.
+    """
+    body = await request.body()
+    if not body:
+        return None
+    try:
+        payload = json.loads(body)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Request body must be valid JSON.") from exc
+    credentials = _validate_save_integration_payload(payload)
+    spec = INTEGRATION_SPECS.get(integration_id)
+    if spec is None and not _is_custom_integration_id(integration_id):
+        raise HTTPException(status_code=404, detail=f"Unknown integration id {integration_id!r}.")
+    if spec is None or not spec.uses_external_api_keys:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Integration {integration_id!r} tests its saved connection only and does not accept credentials.",
+        )
+    field_ids = {field.field_id for field in spec.fields}
+    unknown = sorted(set(credentials) - field_ids)
+    if unknown:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"Integration {integration_id!r} has no field(s) {unknown}. "
+                f"Allowed fields: {', '.join(sorted(field_ids))}"
+            ),
+        )
+    blank = sorted(field_id for field_id, value in credentials.items() if not value.strip())
+    if blank:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Integration {integration_id!r} received empty value(s) for: {', '.join(blank)}",
+        )
+    return credentials
 
 
 @router.post("/{integration_id}/test", response_model=IntegrationTestResponse)
 async def test_integration(
+    request: Request,
     integration_id: Annotated[str, Path(min_length=1, max_length=64)],
     current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
     authorization: Annotated[HTTPAuthorizationCredentials | None, Depends(security)],
@@ -896,6 +1010,10 @@ async def test_integration(
     (2xx) from an invalid one (401/403). When a required field cannot be
     resolved, the probe is skipped and the missing-credential error is returned
     directly. The probe result is persisted on the active integration row.
+
+    An optional body ``{"credentials": {field_id: value}}`` tests unsaved values
+    for an external-key integration: supplied fields replace their resolved
+    values, the rest resolve as above, and nothing is persisted.
     """
     await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
     set_resolved_request_tool_context(
@@ -903,6 +1021,7 @@ async def test_integration(
         credentials=authorization,
         is_tenant_admin=True,
     )
+    unsaved_credentials = await _unsaved_test_credentials(request, integration_id)
     if integration_id not in INTEGRATION_SPECS:
         if not _is_custom_integration_id(integration_id):
             raise HTTPException(status_code=404, detail=f"Unknown integration id {integration_id!r}.")
@@ -937,6 +1056,9 @@ async def test_integration(
         credentials: dict[str, str] = {}
         unresolved: list[str] = []
         for field in spec.fields:
+            if unsaved_credentials is not None and field.field_id in unsaved_credentials:
+                credentials[field.field_id] = unsaved_credentials[field.field_id]
+                continue
             resolved = await credential_resolver.resolve_api_key(field.key_id, tenant_id)
             if resolved.secret_value:
                 credentials[field.field_id] = resolved.secret_value
@@ -978,6 +1100,9 @@ async def test_integration(
             event="integration.test.probe_drift",
             data={"integration_id": integration_id, "error_type": type(exc).__name__},
         )
+
+    if unsaved_credentials is not None:
+        return IntegrationTestResponse(ok=ok, error=error)
 
     persisted_status = INTEGRATION_STATUS_CONNECTED if ok else INTEGRATION_STATUS_ERROR
     try:
@@ -1040,7 +1165,9 @@ async def install_integration(
         raise HTTPException(status_code=500, detail="Native integration install failed.") from exc
     await _invalidate_integration_caches("native integration install")
     status = await _integration_status_or_404(current_user.tenant_name, integration_id)
-    integration = _integration_response(status, native_state=result.state)
+    integration = _integration_response(
+        status, unlocked_tools=_tools_unlocked_by_integration(), native_state=result.state
+    )
     exposed_provisioned_tool_names = [
         name for name in result.provisioned_tool_names if is_tool_exposed_in_catalog(name)
     ]

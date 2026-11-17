@@ -185,8 +185,11 @@ def _require_num_results(value: Any) -> int:
         ) from exc
 
 
-def _configuration_error(message: str) -> ToolError:
-    return ToolError(message, tool_name=TOOL_NAME, error_type="CONFIGURATION_ERROR", is_retryable=False)
+def _configuration_error(message: str, *, details: dict[str, str]) -> ToolError:
+    """A CONFIGURATION_ERROR whose ``details`` names the ``integration_id`` or ``capability`` an admin must set up."""
+    return ToolError(
+        message, tool_name=TOOL_NAME, error_type="CONFIGURATION_ERROR", is_retryable=False, details=details
+    )
 
 
 def _raise_provider_status_error(provider: WebSearchProvider, status: int, raw: str) -> NoReturn:
@@ -204,7 +207,10 @@ def _raise_provider_status_error(provider: WebSearchProvider, status: int, raw: 
             is_retryable=True,
         )
     if status in {401, 403}:
-        raise _configuration_error(f"{provider.display_name} credentials were rejected: {detail}")
+        raise _configuration_error(
+            f"{provider.display_name} credentials were rejected: {detail}",
+            details={"integration_id": provider.provider_id},
+        )
     if status in {400, 422}:
         raise ToolError(
             f"{provider.display_name} rejected the search request: {detail}",
@@ -224,7 +230,7 @@ def _raise_provider_status_error(provider: WebSearchProvider, status: int, raw: 
 @tool(
     label="Search Web",
     description=SEARCH_WEB_DESCRIPTION,
-    icon="perplexity",
+    icon="web-crawl",
     tags=["web", "search", "internet"],
     group="Web & Search",
     timeline_source="web",
@@ -339,7 +345,11 @@ async def _resolve_web_search_provider(tenant_id: str | None) -> WebSearchProvid
     try:
         provider_id = await resolve_web_search_provider(selected, tenant_id=tenant_id)
     except WebSearchProviderUnresolved as exc:
-        raise _configuration_error(str(exc)) from exc
+        if exc.integration_id is None:
+            details = {"capability": WEB_SEARCH_CAPABILITY}
+        else:
+            details = {"integration_id": exc.integration_id}
+        raise _configuration_error(str(exc), details=details) from exc
     return WEB_SEARCH_PROVIDERS[provider_id]
 
 

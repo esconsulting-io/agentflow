@@ -15,7 +15,11 @@ from framework.exceptions import ToolError
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.integrations.custom_api_identity import is_custom_api_reference
 from framework.integrations.manifests import integration_providers_for_capability
-from framework.integrations.tool_dependencies import IntegrationDependencyMode, get_tool_integration_dependencies
+from framework.integrations.tool_dependencies import (
+    IntegrationDependencyMode,
+    IntegrationToolDependency,
+    get_tool_integration_dependencies,
+)
 from framework.services.tenant_external_api_key_service import (
     INTEGRATION_SPECS,
     IntegrationStatus,
@@ -356,27 +360,6 @@ async def filter_required_integration_tools(
     ]
 
 
-async def get_tool_integration_availability(
-    tool: _NamedTool,
-    *,
-    tenant_id: str | None = None,
-    include_runtime_only: bool = True,
-) -> ToolIntegrationAvailability:
-    """Return non-secret availability for one tool's concrete integration dependencies."""
-    dependencies = _integration_dependencies_for_tool(
-        tool,
-        include_runtime_only=include_runtime_only,
-        include_declared_dependencies=True,
-    )
-    if not dependencies:
-        return ToolIntegrationAvailability(tool_name=tool.name, dependencies=())
-
-    dependency_availability: list[ToolIntegrationDependencyAvailability] = []
-    for dependency in dependencies:
-        dependency_availability.append(await get_integration_dependency_availability(dependency, tenant_id=tenant_id))
-    return ToolIntegrationAvailability(tool_name=tool.name, dependencies=tuple(dependency_availability))
-
-
 async def build_tool_integration_availability_snapshot(
     tools: Iterable[_NamedTool],
     *,
@@ -573,9 +556,20 @@ def _integration_dependencies_for_tool(
                 return declared_dependencies
             return catalog_visible_integration_dependencies(declared_dependencies)
 
+    return toolkit_integration_dependencies(
+        get_tool_integration_dependencies(tool.name), include_runtime_only=include_runtime_only
+    )
+
+
+def toolkit_integration_dependencies(
+    entries: Iterable[IntegrationToolDependency],
+    *,
+    include_runtime_only: bool,
+) -> tuple[ToolIntegrationDependency, ...]:
+    """Express toolkit ``integration_id``/``mode`` entries as tool dependencies; the first entry per id wins."""
     dependencies: list[ToolIntegrationDependency] = []
     seen_provider_ids: set[str] = set()
-    for dependency in get_tool_integration_dependencies(tool.name):
+    for dependency in entries:
         if dependency.integration_id in seen_provider_ids:
             continue
         if dependency.mode == IntegrationDependencyMode.RUNTIME_ONLY and not include_runtime_only:
@@ -662,7 +656,7 @@ async def resolve_required_integration_api_key(
     display_name: str,
     tenant_id: str | None = None,
 ) -> str:
-    """Resolve a provider key or raise a tool-shaped integration error."""
+    """Resolve a provider key or raise INTEGRATION_NOT_CONFIGURED with ``details={"integration_id": ...}``."""
     availability = await get_integration_availability(integration_id, tenant_id=tenant_id)
     if not availability.configured:
         raise ToolError(
@@ -670,6 +664,7 @@ async def resolve_required_integration_api_key(
             tool_name=tool_name,
             is_retryable=False,
             error_type="INTEGRATION_NOT_CONFIGURED",
+            details={"integration_id": integration_id},
         )
 
     api_key = await resolve_external_api_key(provider, tenant_id=tenant_id)
@@ -680,6 +675,7 @@ async def resolve_required_integration_api_key(
         tool_name=tool_name,
         is_retryable=False,
         error_type="INTEGRATION_NOT_CONFIGURED",
+        details={"integration_id": integration_id},
     )
 
 
@@ -694,7 +690,7 @@ __all__ = [
     "filter_required_integration_tools",
     "get_integration_availability",
     "get_integration_dependency_availability",
-    "get_tool_integration_availability",
+    "toolkit_integration_dependencies",
     "register_integration_availability_resolver",
     "resolve_required_integration_api_key",
     "resolve_request_cached_integration_availability",

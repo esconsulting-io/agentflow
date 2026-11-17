@@ -46,6 +46,9 @@ from framework.services.tenant_external_api_key_service import (
     IntegrationStatus,
 )
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+import tools.basic.weather  # noqa: F401 - registers the weather tools whose dependencies the catalog reports
+import tools.research.search_web  # noqa: F401 - registers search_web
+import tools.youtube.youtube_tools  # noqa: F401 - registers the YouTube tools
 
 _NATIVE_PROVIDER_ID = "managed_warehouse"
 _NATIVE_PROVIDER_NAME = "Managed Warehouse"
@@ -466,6 +469,45 @@ def test_list_integrations_returns_per_tenant_status(monkeypatch, _stub_native_i
     assert required_by_field["user_agent"] is False
     assert required_by_field["client_id"] is True
     assert required_by_field["client_secret"] is True
+    assert [(field["label"], field["default"]) for field in reddit["fields"]] == [
+        ("Client ID", None),
+        ("Client secret", None),
+        ("User agent", "AccountResearch/1.0"),
+    ]
+    assert perplexity["fields"] == [
+        {
+            "id": "api_key",
+            "label": "API key",
+            "secret": True,
+            "required": True,
+            "placeholder": None,
+            "help": "The API key from your Perplexity API settings.",
+            "default": None,
+        }
+    ]
+
+    # Each integration lists the catalog tools whose required dependency it satisfies: a provider dependency names
+    # its integration, the capability-only search_web dependency names every web search integration.
+    search_web = {"tool_name": "search_web", "display_name": "Search Web"}
+    assert {integration_id: by_id[integration_id]["unlocks_tools"] for integration_id in by_id} == {
+        **{integration_id: [] for integration_id in by_id},
+        "perplexity": [search_web],
+        "exa": [search_web],
+        "parallel": [search_web],
+        "openweather": [
+            {"tool_name": "get_current_weather", "display_name": "Get Current Weather"},
+            {"tool_name": "get_weather_forecast", "display_name": "Get Weather Forecast"},
+        ],
+        "youtube": [
+            {"tool_name": "list_youtube_videos", "display_name": "Get Video Details"},
+            {"tool_name": "search_youtube_videos", "display_name": "Search YouTube"},
+        ],
+    }
+    assert {integration_id for integration_id, item in by_id.items() if not item["testable"]} == set()
+    assert (by_id["openweather"]["capabilities"], by_id["youtube"]["capabilities"]) == (
+        ["current_weather", "weather_forecast"],
+        ["video_search", "video_details"],
+    )
     service.list_integration_status.assert_awaited_once_with("tenant-a")
 
 
@@ -1074,6 +1116,75 @@ def test_test_integration_ok_when_probe_succeeds(monkeypatch):
     kwargs = service.set_integration_probe_result.await_args.kwargs
     assert kwargs["status"] == "connected"
     assert kwargs["last_test_error"] is None
+
+
+def test_test_integration_probes_unsaved_credentials_without_persisting(monkeypatch):
+    """Fails when unsaved values are stored, not used, logged, echoed, or when an omitted field is not resolved."""
+    app = _build_test_app()
+    app.dependency_overrides[integrations.get_current_principal] = _user_principal
+    client = TestClient(app)
+
+    service = AsyncMock()
+    monkeypatch.setattr(integrations, "get_tenant_external_api_key_service", lambda: service)
+    resolver = _resolver_with(return_value=_resolved_api_key("saved-key-id", provider_id="alpaca_api_key_id"))
+    monkeypatch.setattr(integrations, "get_credential_resolver", lambda: resolver)
+    requests: list = []
+
+    def handle(request):
+        requests.append(request)
+        return probes.httpx.Response(200, json={"status": "ACTIVE"})
+
+    monkeypatch.setattr(
+        probes, "_new_client", lambda: probes.httpx.AsyncClient(transport=probes.httpx.MockTransport(handle))
+    )
+    logged: list[str] = []
+    monkeypatch.setattr(integrations.logger, "warning", lambda message, **kwargs: logged.append(f"{message} {kwargs}"))
+
+    response = client.post(
+        "/api/v1/integrations/alpaca/test", json={"credentials": {"secret_key": "unsaved-secret-value"}}
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {"ok": True, "error": None}
+    assert [(request.headers["APCA-API-KEY-ID"], request.headers["APCA-API-SECRET-KEY"]) for request in requests] == [
+        ("saved-key-id", "unsaved-secret-value")
+    ]
+    resolver.resolve_api_key.assert_awaited_once_with("alpaca_api_key_id", "tenant-a")
+    service.set_integration_probe_result.assert_not_called()
+    service.save_integration_credentials.assert_not_called()
+    assert "unsaved-secret-value" not in " ".join(logged)
+
+
+@pytest.mark.parametrize(
+    ("integration_id", "credentials", "detail"),
+    [
+        (
+            "alpaca",
+            {"secret": "unsaved-secret-value"},
+            "Integration 'alpaca' has no field(s) ['secret']. Allowed fields: api_key_id, secret_key",
+        ),
+        ("alpaca", {"secret_key": "   "}, "Integration 'alpaca' received empty value(s) for: secret_key"),
+        (
+            _NATIVE_PROVIDER_ID,
+            {"api_key": "unsaved-secret-value"},
+            f"Integration '{_NATIVE_PROVIDER_ID}' tests its saved connection only and does not accept credentials.",
+        ),
+    ],
+)
+def test_test_integration_rejects_unsaved_credentials_it_cannot_use(monkeypatch, integration_id, credentials, detail):
+    """Fails when an unknown or empty field, or credentials for a managed integration, reach a probe or echo back."""
+    app = _build_test_app()
+    app.dependency_overrides[integrations.get_current_principal] = _user_principal
+    client = TestClient(app)
+    probe = AsyncMock()
+    monkeypatch.setattr(integrations, "run_integration_probe", probe)
+
+    response = client.post(f"/api/v1/integrations/{integration_id}/test", json={"credentials": credentials})
+
+    assert response.status_code == 422
+    assert response.json() == {"detail": detail}
+    assert "unsaved-secret-value" not in response.text
+    probe.assert_not_called()
 
 
 def test_test_integration_error_when_probe_rejects_credentials(monkeypatch):

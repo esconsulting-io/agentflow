@@ -116,6 +116,7 @@ class SandboxHostBridge:
                 tool_name=self._context.tool_name,
                 is_retryable=False,
                 error_type="INTEGRATION_NOT_CONFIGURED",
+                details={"integration_id": integration_id},
             )
 
         credentials = await resolve_integration_credentials(integration_id, tenant_id=tenant_id)
@@ -130,6 +131,7 @@ class SandboxHostBridge:
                 tool_name=self._context.tool_name,
                 is_retryable=False,
                 error_type="INTEGRATION_NOT_CONFIGURED",
+                details={"integration_id": integration_id},
             )
         return {field.field_id: credentials[field.field_id] for field in spec.fields if field.field_id in credentials}
 
@@ -144,6 +146,7 @@ class SandboxHostBridge:
                 tool_name=self._context.tool_name,
                 is_retryable=False,
                 error_type="INTEGRATION_NOT_CONFIGURED",
+                details={"integration_id": integration_id},
             )
         credentials = {"base_url": definition.base_url, "auth_type": definition.auth_type}
         try:
@@ -161,6 +164,7 @@ class SandboxHostBridge:
                 tool_name=self._context.tool_name,
                 is_retryable=False,
                 error_type="INTEGRATION_NOT_CONFIGURED",
+                details={"integration_id": integration_id},
             ) from None
         if key:
             credentials["api_key"] = key

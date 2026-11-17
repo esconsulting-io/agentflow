@@ -41,15 +41,10 @@ from framework.integrations.credentials import (
 from framework.integrations.manifests import (
     EXTERNAL_API_KEY_PROVIDERS,
     INTEGRATION_SPECS,
-    ExternalApiKeyProvider,
     IntegrationField,
-    IntegrationSpec,
-    get_external_api_key_integration_manifests,
-    get_external_api_key_provider_options,
-    get_integration_specs,
+    IntegrationManifest,
     integration_key_ids_for_provider,
     integration_location_for_key_id,
-    is_external_api_key_integration,
     is_external_api_key_provider,
     key_id_for_field,
     normalize_external_api_key_provider,
@@ -77,19 +72,13 @@ __all__ = (
     "INTEGRATION_STATUS_CONNECTED",
     "INTEGRATION_STATUS_ERROR",
     "INTEGRATION_STATUS_UNCONFIGURED",
-    "ExternalApiKeyProvider",
     "IntegrationField",
     "IntegrationFieldStatus",
-    "IntegrationSpec",
     "IntegrationStatus",
     "TenantExternalApiKeyService",
-    "get_external_api_key_provider_options",
-    "get_external_api_key_integration_manifests",
-    "get_integration_specs",
     "get_tenant_external_api_key_service",
     "integration_location_for_key_id",
     "is_external_api_key_provider",
-    "is_external_api_key_integration",
     "key_id_for_field",
     "normalize_external_api_key_provider",
     "resolve_external_api_key",
@@ -192,7 +181,7 @@ class TenantExternalApiKeyService:
             self.invalidate_tenant_cache(tenant_id, key_id)
 
     @staticmethod
-    def _require_external_api_key_integration(integration_id: str) -> IntegrationSpec:
+    def _require_external_api_key_integration(integration_id: str) -> IntegrationManifest:
         spec = INTEGRATION_SPECS.get(integration_id)
         if spec is None:
             supported = ", ".join(sorted(INTEGRATION_SPECS))

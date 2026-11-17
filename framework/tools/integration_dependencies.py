@@ -32,7 +32,8 @@ class ToolIntegrationDependency:
     field id. For example, Reddit's client id, client secret, and user-agent
     fields are represented as one ``provider_id="reddit"`` dependency. A
     dependency without ``provider_id`` names only a ``capability``: any one
-    configured integration whose manifest declares that capability satisfies it.
+    configured integration whose manifest declares that capability satisfies it. A capability on a dependency whose
+    ``provider_id`` names a registered manifest must be one that manifest declares.
     """
 
     provider_id: str | None
@@ -61,6 +62,12 @@ class ToolIntegrationDependency:
                 raise ValueError(
                     f"Unsupported integration dependency provider_id {self.provider_id!r}. "
                     f"Supported integrations: {supported}"
+                )
+            spec = INTEGRATION_SPECS.get(self.provider_id)
+            if spec is not None and self.capability is not None and self.capability not in spec.capabilities:
+                raise ValueError(
+                    f"Integration {self.provider_id!r} does not declare capability {self.capability!r}. "
+                    f"Declared capabilities: {', '.join(spec.capabilities)}"
                 )
         if not isinstance(self.required, bool):
             raise TypeError("integration dependency required must be a boolean")

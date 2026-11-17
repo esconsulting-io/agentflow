@@ -242,11 +242,12 @@ async def _resolve_api_key(tool_name: str) -> str:
     except ToolError as exc:
         if exc.error_type == "INTEGRATION_NOT_CONFIGURED":
             raise ToolError(
-                "No YouTube API key is configured for this workspace; tell the user an admin must add one. "
-                "Do not retry.",
+                "No YouTube API key is configured for this workspace; tell the user an admin can add one in "
+                "Integrations settings. Do not retry.",
                 tool_name=tool_name,
                 error_type="CONFIGURATION_ERROR",
                 is_retryable=False,
+                details={"integration_id": YOUTUBE_INTEGRATION_ID},
             ) from exc
         raise
 
@@ -301,10 +302,12 @@ def _raise_status_error(response: httpx.Response, *, tool_name: str) -> NoReturn
         )
     if status in {401, 403} or reasons & _REJECTED_KEY_REASONS:
         raise ToolError(
-            "YouTube rejected the configured API key; tell the user an admin must fix the YouTube key. Do not retry.",
+            "YouTube rejected the configured API key; tell the user an admin can update it in Integrations settings. "
+            "Do not retry.",
             tool_name=tool_name,
             error_type="CONFIGURATION_ERROR",
             is_retryable=False,
+            details={"integration_id": YOUTUBE_INTEGRATION_ID},
         )
     if status == 400:
         message = error.get("message") if error is not None else None

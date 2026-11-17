@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Sequence
 import copy
+from dataclasses import dataclass
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
@@ -58,9 +59,11 @@ from framework.database.connection import get_database
 from framework.database.errors import AgentsNotFoundError
 from framework.extensions.catalog_exposure import is_tool_exposed_in_catalog
 from framework.integrations.availability import (
-    get_tool_integration_availability,
+    ToolIntegrationAvailabilitySnapshot,
+    build_tool_integration_availability_snapshot,
+    toolkit_integration_dependencies,
 )
-from framework.integrations.tool_dependencies import integration_dependency_payload
+from framework.integrations.tool_dependencies import parse_tool_integration_dependencies
 from framework.logging.enhanced_logger import get_logger
 from framework.mcp.service import McpService
 from framework.models.approval_models import (
@@ -85,7 +88,11 @@ from framework.tools.catalog import (
     is_default_for_new_agent,
     required_for_resource_labels,
 )
-from framework.tools.integration_dependencies import integration_dependencies_to_dicts
+from framework.tools.integration_dependencies import (
+    ToolIntegrationDependency,
+    integration_dependencies_to_dicts,
+    normalize_tool_integration_dependencies,
+)
 from framework.tools.tool import Tool
 from framework.utils.db_session import session_scope
 
@@ -174,6 +181,10 @@ class _ToolFields(CatalogResourceBase):
     required_skills: list[str]
     required_artifacts: list[str]
     available_during: list[str] = Field(description="Run modes that offer the tool.")
+    integration_dependencies: list[dict[str, JsonValue]]
+    integration_availability: ToolIntegrationAvailabilityInfo | None = Field(
+        description="Non-secret readiness of the tool's integration dependencies; null when it has none."
+    )
 
 
 class ToolSummary(_ToolFields):
@@ -195,10 +206,6 @@ class ToolDetail(_ToolFields):
     auth: Literal["user", "service", "internal"] | None
     supports_async: bool
     client_dependencies: list[str]
-    integration_dependencies: list[dict[str, JsonValue]]
-    integration_availability: ToolIntegrationAvailabilityInfo | None = Field(
-        description="Non-secret readiness of the tool's integration dependencies; null when it has none."
-    )
     has_credentials: bool
 
 
@@ -552,6 +559,8 @@ def _tool_fields(
     graph: ResourceGraph,
     server_names: dict[str, str],
     editable: bool,
+    dependencies: _CatalogToolDependencies,
+    integrations: ToolIntegrationAvailabilitySnapshot,
 ) -> dict[str, Any]:
     """The ``_ToolFields`` of one catalog row, read from the registered runtime tool when there is one."""
     runtime = tool_registry.get_tool(row.name)
@@ -607,6 +616,8 @@ def _tool_fields(
         "required_skills": required_resource_names("tool", row.name, "skill", graph=graph),
         "required_artifacts": required_resource_names("tool", row.name, "artifact", graph=graph),
         "available_during": list(RUN_RESOURCE_TOOL_LABELS.get(row.name, ())),
+        "integration_dependencies": dependencies.payload,
+        "integration_availability": _integration_availability(dependencies, integrations),
     }
 
 
@@ -643,13 +654,21 @@ async def _load_summaries(
         graph = await read_skill_dependency_graph(scoped)
         server_names = await _mcp_server_names(rows, session=scoped)
     editable = await _can_edit_custom_tools(current_user, rows)
+    dependencies = [_catalog_tool_dependencies(row) for row in rows]
+    integrations = await _integration_snapshot(dependencies)
     summaries = [
         ToolSummary(
             **_tool_fields(
-                row, agents=agents_by_tool[row.id], graph=graph, server_names=server_names, editable=editable
+                row,
+                agents=agents_by_tool[row.id],
+                graph=graph,
+                server_names=server_names,
+                editable=editable,
+                dependencies=tool_dependencies,
+                integrations=integrations,
             )
         )
-        for row in rows
+        for row, tool_dependencies in zip(rows, dependencies, strict=True)
     ]
     return sorted(summaries, key=lambda tool: tool.display_name.lower())
 
@@ -687,25 +706,56 @@ def _parameter_type_hints(tool: Tool) -> dict[str, str]:
     return dict(hints)
 
 
-def _integration_dependencies(tool: Tool) -> list[dict[str, Any]]:
-    declared = getattr(tool, "integration_dependencies", ()) or ()
-    if declared:
-        return integration_dependencies_to_dicts(declared)
-    return integration_dependency_payload(tool.name)
+@dataclass(frozen=True)
+class _CatalogToolDependencies:
+    """One catalog tool's integration dependencies and their response payload."""
+
+    name: str
+    integration_dependencies: tuple[ToolIntegrationDependency, ...]
+    payload: list[dict[str, Any]]
 
 
-async def _integration_availability(tool: Tool) -> dict[str, Any] | None:
-    """Catalog-visible integration readiness; a failed lookup leaves the rest of the detail visible."""
-    if not _integration_dependencies(tool):
+def _catalog_tool_dependencies(row: ToolCatalogRow) -> _CatalogToolDependencies:
+    """Declared by the registered code tool, else persisted on the row in either the toolkit or the provider form."""
+    runtime = tool_registry.get_tool(row.name)
+    if runtime is not None:
+        declared = runtime.integration_dependencies
+        return _CatalogToolDependencies(row.name, declared, integration_dependencies_to_dicts(declared))
+    entries = row.configuration.get("integration_dependencies", [])
+    if entries and "integration_id" in entries[0]:
+        parsed = parse_tool_integration_dependencies(row.name, entries)
+        return _CatalogToolDependencies(
+            row.name,
+            toolkit_integration_dependencies(parsed, include_runtime_only=True),
+            [{"integration_id": entry.integration_id, "mode": entry.mode.value} for entry in parsed],
+        )
+    declared = normalize_tool_integration_dependencies(entries, owner_label=f"Tool {row.name!r}")
+    return _CatalogToolDependencies(row.name, declared, integration_dependencies_to_dicts(declared))
+
+
+async def _integration_snapshot(
+    dependencies: Sequence[_CatalogToolDependencies],
+) -> ToolIntegrationAvailabilitySnapshot:
+    """Catalog-visible integration state for every listed tool, resolved once per distinct dependency."""
+    return await build_tool_integration_availability_snapshot(
+        [tool for tool in dependencies if tool.integration_dependencies], include_runtime_only=False
+    )
+
+
+def _integration_availability(
+    dependencies: _CatalogToolDependencies, integrations: ToolIntegrationAvailabilitySnapshot
+) -> dict[str, Any] | None:
+    """Catalog-visible integration readiness; a failed lookup leaves the rest of the tool visible."""
+    if not dependencies.integration_dependencies:
         return None
     try:
-        availability = await get_tool_integration_availability(tool, include_runtime_only=False)
+        availability = integrations.for_tool(dependencies.name)
     except Exception as exc:  # noqa: BLE001 - catalog metadata must remain visible if availability lookup fails.
         logger.warning(
-            f"Could not resolve integration availability for tool '{tool.name}': "
+            f"Could not resolve integration availability for tool '{dependencies.name}': "
             f"{redact_text(str(exc), max_chars=500)}",
             event="tool_catalog.integration_availability_lookup_failed",
-            data={"tool_name": tool.name, "error_type": type(exc).__name__},
+            data={"tool_name": dependencies.name, "error_type": type(exc).__name__},
         )
         return None
     return availability.to_dict() if availability.dependencies else None
@@ -726,6 +776,7 @@ async def _tool_detail(tool: ToolData, current_user: AuthenticatedPrincipal) -> 
     runtime = _runtime_tool(tool)
     examples = runtime.get_examples() if callable(getattr(runtime, "get_examples", None)) else []
     execution_timeout = getattr(runtime, "execution_timeout", None)
+    dependencies = _catalog_tool_dependencies(row)
     return ToolDetail(
         **_tool_fields(
             row,
@@ -733,6 +784,8 @@ async def _tool_detail(tool: ToolData, current_user: AuthenticatedPrincipal) -> 
             graph=graph,
             server_names=server_names,
             editable=await _can_edit_custom_tools(current_user, rows),
+            dependencies=dependencies,
+            integrations=await _integration_snapshot([dependencies]),
         ),
         # The runtime caches its OpenAI schema; copy it so a response mutation cannot reach the cache.
         parameters=copy.deepcopy(getattr(runtime, "input_schema_openai", None) or {}),
@@ -747,8 +800,6 @@ async def _tool_detail(tool: ToolData, current_user: AuthenticatedPrincipal) -> 
         auth=getattr(runtime, "auth", None),
         supports_async=getattr(runtime, "supports_async", False),
         client_dependencies=list(getattr(runtime, "client_dependencies", ()) or []),
-        integration_dependencies=_integration_dependencies(runtime),
-        integration_availability=await _integration_availability(runtime),
         has_credentials=getattr(runtime, "credentials", None) is not None,
     )
 

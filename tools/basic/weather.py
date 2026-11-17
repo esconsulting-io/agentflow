@@ -10,6 +10,7 @@ from framework.models.core_models import RetryConfig, RetryStrategy
 from framework.security.redaction import redact_text
 from framework.services.tenant_external_api_key_service import resolve_external_api_key
 
+OPENWEATHER_INTEGRATION_ID = "openweather"
 MAX_WEATHER_LOCATION_CHARS = 200
 MAX_WEATHER_ERROR_CHARS = 500
 
@@ -36,6 +37,16 @@ def _validate_location(location: Any, *, tool_name: str) -> str:
     return location
 
 
+def _configuration_error(message: str, *, tool_name: str) -> ToolError:
+    return ToolError(
+        message,
+        tool_name=tool_name,
+        error_type="CONFIGURATION_ERROR",
+        is_retryable=False,
+        details={"integration_id": OPENWEATHER_INTEGRATION_ID},
+    )
+
+
 def _raise_provider_error(status: int, *, tool_name: str, location: str, raw: str) -> NoReturn:
     if status == 404:
         message = (
@@ -45,9 +56,10 @@ def _raise_provider_error(status: int, *, tool_name: str, location: str, raw: st
         error_type = "VALIDATION_ERROR"
         is_retryable = False
     elif status == 401:
-        message = "Invalid OpenWeatherMap API key."
-        error_type = "CONFIGURATION_ERROR"
-        is_retryable = False
+        raise _configuration_error(
+            "OpenWeatherMap rejected the configured key - an admin can update it in Integrations settings.",
+            tool_name=tool_name,
+        )
     else:
         # Other non-2xx (4xx that isn't 404/401, or 5xx). 5xx is retryable; the
         # framework retry set covers network/timeout errors but not HTTPStatusError,
@@ -122,13 +134,11 @@ async def get_current_weather(
     """
     location = _validate_location(location, tool_name="get_current_weather")
 
-    api_key = await resolve_external_api_key("openweather")
+    api_key = await resolve_external_api_key(OPENWEATHER_INTEGRATION_ID)
     if not api_key:
-        raise ToolError(
-            "OpenWeatherMap API key not found. Please set OPENWEATHER_API_KEY environment variable.",
+        raise _configuration_error(
+            "No OpenWeatherMap key is configured - an admin can add one in Integrations settings.",
             tool_name="get_current_weather",
-            error_type="CONFIGURATION_ERROR",
-            is_retryable=False,
         )
 
     weather_url = "https://api.openweathermap.org/data/2.5/weather"
@@ -214,13 +224,11 @@ async def get_weather_forecast(
     """
     location = _validate_location(location, tool_name="get_weather_forecast")
 
-    api_key = await resolve_external_api_key("openweather")
+    api_key = await resolve_external_api_key(OPENWEATHER_INTEGRATION_ID)
     if not api_key:
-        raise ToolError(
-            "OpenWeatherMap API key not found. Please set OPENWEATHER_API_KEY environment variable.",
+        raise _configuration_error(
+            "No OpenWeatherMap key is configured - an admin can add one in Integrations settings.",
             tool_name="get_weather_forecast",
-            error_type="CONFIGURATION_ERROR",
-            is_retryable=False,
         )
 
     forecast_url = "https://api.openweathermap.org/data/2.5/forecast"

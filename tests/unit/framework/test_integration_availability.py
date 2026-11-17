@@ -21,7 +21,6 @@ from framework.integrations.availability import (
     filter_required_integration_tools,
     get_integration_availability,
     get_required_integration_ids_for_agent,
-    get_tool_integration_availability,
     register_integration_availability_resolver,
     resolve_required_integration_api_key,
 )
@@ -401,11 +400,15 @@ async def test_eval_catalog_bypasses_credentials_only_for_exact_mocked_tools(
     tools = [
         SimpleNamespace(
             name="load_wiki",
-            integration_dependencies=(ToolIntegrationDependency(provider_id="slack_agent", capability="query"),),
+            integration_dependencies=(
+                ToolIntegrationDependency(provider_id="slack_agent", capability="message_search"),
+            ),
         ),
         SimpleNamespace(
             name="search_slack_messages",
-            integration_dependencies=(ToolIntegrationDependency(provider_id="slack_agent", capability="query"),),
+            integration_dependencies=(
+                ToolIntegrationDependency(provider_id="slack_agent", capability="message_search"),
+            ),
         ),
     ]
 
@@ -429,7 +432,7 @@ async def test_eval_catalog_bypasses_credentials_only_for_exact_mocked_tools(
     assert len(checked_dependencies) == 1
 
 
-async def test_get_tool_integration_availability_returns_per_capability_details(
+async def test_tool_availability_snapshot_returns_per_capability_details(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _install_shared_slack_availability(
@@ -443,13 +446,15 @@ async def test_get_tool_integration_availability_returns_per_capability_details(
             ToolIntegrationDependency(provider_id="slack_agent", capability="message_search"),
             ToolIntegrationDependency(
                 provider_id="slack_agent",
-                capability="admin_runtime",
+                capability="users_read_email",
                 visibility="runtime",
             ),
         ),
     )
 
-    result = await get_tool_integration_availability(tool, tenant_id="tenant-a", include_runtime_only=False)
+    result = (
+        await build_tool_integration_availability_snapshot([tool], tenant_id="tenant-a", include_runtime_only=False)
+    ).for_tool(tool.name)
 
     assert result.tool_name == "slack_mixed"
     assert result.available is False
@@ -726,7 +731,7 @@ async def test_custom_api_tool_catalog_uses_tenant_availability(monkeypatch, con
     )
     monkeypatch.setattr("framework.integrations.custom_api_service.get_custom_api_integration_service", lambda: service)
     tool = SimpleNamespace(name="call_api", integration_dependencies=[{"provider_id": integration_id}])
-    result = await get_tool_integration_availability(tool, tenant_id="tenant-custom")
+    result = (await build_tool_integration_availability_snapshot([tool], tenant_id="tenant-custom")).for_tool(tool.name)
     assert result.dependencies[0].configured is (configured and active and exists)
     service.get_integration.assert_awaited_once_with("tenant-custom", integration_id)
     snapshot = await build_tool_integration_availability_snapshot([tool], tenant_id="tenant-custom")
@@ -779,7 +784,7 @@ async def test_requester_dependency_owner_is_authoritative_over_an_installed_bot
         register_integration_availability_resolver(
             "slack_agent", integration_owner, dependency_resolver=dependency_owner
         )
-        result = await get_tool_integration_availability(tool, tenant_id="tenant-a")
+        result = (await build_tool_integration_availability_snapshot([tool], tenant_id="tenant-a")).for_tool(tool.name)
         assert result.dependencies[0].configured is False
         assert result.dependencies[0].available is (not required)
         assert result.dependencies[0].reason_code == "reconnect_required"

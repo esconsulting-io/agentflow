@@ -801,7 +801,7 @@ async def test_search_web_prefers_a_tenant_key_then_the_deployment_default_then_
 
 
 @pytest.mark.parametrize(
-    ("tenant_providers", "platform_providers", "selected", "default", "message"),
+    ("tenant_providers", "platform_providers", "selected", "default", "message", "details"),
     [
         (
             ("perplexity", "exa"),
@@ -810,6 +810,7 @@ async def test_search_web_prefers_a_tenant_key_then_the_deployment_default_then_
             None,
             "Parallel is this tenant's selected web search provider but has no key - an admin can add its key in "
             "Integrations settings.",
+            {"integration_id": "parallel"},
         ),
         (
             (),
@@ -817,6 +818,7 @@ async def test_search_web_prefers_a_tenant_key_then_the_deployment_default_then_
             None,
             None,
             "No web search provider key is configured for this tenant - an admin can add one in Integrations settings.",
+            {"capability": "web_search"},
         ),
         (
             ("perplexity", "exa"),
@@ -825,6 +827,7 @@ async def test_search_web_prefers_a_tenant_key_then_the_deployment_default_then_
             "parallel",
             "Several web search providers have keys in this tenant (Perplexity, Exa) - an admin must choose the "
             "tenant's web search provider.",
+            {"capability": "web_search"},
         ),
         (
             (),
@@ -833,6 +836,7 @@ async def test_search_web_prefers_a_tenant_key_then_the_deployment_default_then_
             None,
             "This deployment supplies keys for several web search providers (Perplexity, Exa) - an admin must choose "
             "the tenant's web search provider, or the operator must set WEB_SEARCH_PROVIDER.",
+            {"capability": "web_search"},
         ),
         (
             (),
@@ -841,6 +845,16 @@ async def test_search_web_prefers_a_tenant_key_then_the_deployment_default_then_
             "parallel",
             "Parallel is this deployment's default web search provider but the deployment has no key for it - an "
             "admin can add its key in Integrations settings.",
+            {"integration_id": "parallel"},
+        ),
+        (
+            (),
+            ("perplexity",),
+            None,
+            "tavily",
+            "This deployment's WEB_SEARCH_PROVIDER is 'tavily', which is not a web search integration "
+            "(exa, parallel, perplexity) - the operator must correct it.",
+            {"capability": "web_search"},
         ),
     ],
 )
@@ -854,9 +868,11 @@ async def test_search_web_reports_an_unresolvable_provider_as_a_configuration_er
     selected: str | None,
     default: str | None,
     message: str,
+    details: dict[str, str],
 ) -> None:
-    """Fails when a selected or default provider without a key falls over to another provider, or when no or
-    several candidate providers reach any provider or produce a retryable error."""
+    """Fails when a selected or default provider without a key falls over to another provider, when no or several
+    candidate providers reach any provider or produce a retryable error, or when the error does not name the
+    integration (or, when any web search integration would do, the capability) an admin must set up."""
     await configure_web_search(tenants[1], tenant_providers, selected=selected)
     for provider in platform_providers:
         monkeypatch.setenv(_PLATFORM_ENV_VARS[provider], f"{provider}-platform-key")
@@ -865,6 +881,8 @@ async def test_search_web_reports_an_unresolvable_provider_as_a_configuration_er
     error = _error(await _run_search_web(tenants[1], {"query": _unique_query("latest PostgreSQL release")}))
 
     assert (error["error_type"], error["retryable"], error["error_message"]) == ("CONFIGURATION_ERROR", False, message)
+    assert error["error_info"]["details"] == details
+    assert error["error_category"] == "tool_configuration"
     assert provider_http.requests == []
 
 

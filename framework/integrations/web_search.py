@@ -10,16 +10,25 @@ from framework.integrations.manifests import INTEGRATION_SPECS, integration_prov
 WEB_SEARCH_CAPABILITY = "web_search"
 
 WebSearchUnresolvedCase = Literal[
-    "selected_unconfigured", "platform_default_unconfigured", "none_configured", "several_configured"
+    "selected_unconfigured",
+    "platform_default_invalid",
+    "platform_default_unconfigured",
+    "none_configured",
+    "several_configured",
 ]
 
 
 class WebSearchProviderUnresolved(Exception):
-    """No single web search provider can serve the tenant; ``case`` names which selection rule failed."""
+    """No single web search provider can serve the tenant.
 
-    def __init__(self, case: WebSearchUnresolvedCase, message: str) -> None:
+    ``case`` names which selection rule failed; ``integration_id`` is the named provider missing its key, or ``None``
+    when the fix is choosing or configuring any web search integration.
+    """
+
+    def __init__(self, case: WebSearchUnresolvedCase, message: str, *, integration_id: str | None = None) -> None:
         super().__init__(message)
         self.case = case
+        self.integration_id = integration_id
 
 
 def web_search_provider_ids() -> tuple[str, ...]:
@@ -54,6 +63,7 @@ async def resolve_web_search_provider(selected: str | None, *, tenant_id: str | 
                 "selected_unconfigured",
                 f"{_display_name(selected)} is this tenant's selected web search provider but has no key - an admin "
                 "can add its key in Integrations settings.",
+                integration_id=selected,
             )
         return selected
 
@@ -71,13 +81,20 @@ async def resolve_web_search_provider(selected: str | None, *, tenant_id: str | 
             "choose the tenant's web search provider.",
         )
 
-    default = validate_web_search_provider(WEB_SEARCH_PROVIDER)
+    default = WEB_SEARCH_PROVIDER
     if default is not None:
+        if default not in availability:
+            raise WebSearchProviderUnresolved(
+                "platform_default_invalid",
+                f"This deployment's WEB_SEARCH_PROVIDER is {default!r}, which is not a web search integration "
+                f"({', '.join(sorted(availability))}) - the operator must correct it.",
+            )
         if not availability[default].configured:
             raise WebSearchProviderUnresolved(
                 "platform_default_unconfigured",
                 f"{_display_name(default)} is this deployment's default web search provider but the deployment has "
                 "no key for it - an admin can add its key in Integrations settings.",
+                integration_id=default,
             )
         return default
 

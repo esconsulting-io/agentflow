@@ -368,6 +368,16 @@ class TestToolDecorator:
                 """Fixture invalid integration dependency tool."""
                 return "ok"
 
+        with pytest.raises(ValueError, match="Integration 'openweather' does not declare capability 'weather'"):
+
+            @tool(
+                name="undeclared_capability_dependency_tool",
+                integration_dependencies=({"provider_id": "openweather", "capability": "weather"},),
+            )
+            async def undeclared_capability_dependency_tool() -> str:
+                """Fixture dependency on a capability its integration does not declare."""
+                return "ok"
+
     def test_duplicate_decorator_name_with_different_function_raises(self, isolated_service_registry):  # noqa: ARG002
         """Duplicate decorator names must not silently keep stale behavior."""
         unique_name = "duplicate_decorator_conflict"

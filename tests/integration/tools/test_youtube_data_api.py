@@ -278,6 +278,8 @@ async def test_list_youtube_videos_maps_provider_rejections_without_retrying(
 
     assert (error["error_type"], error["retryable"]) == (error_type, retryable)
     assert error["error_info"]["tool_name"] == "list_youtube_videos"
+    expected_details = {"integration_id": "youtube"} if error_type == "CONFIGURATION_ERROR" else None
+    assert error["error_info"].get("details") == expected_details
     assert tenant_key not in json.dumps(error)
     assert len(youtube.requests) == 1
 
@@ -334,9 +336,11 @@ async def test_list_youtube_videos_without_a_key_is_a_configuration_error(
     assert (error["error_type"], error["retryable"], error["error_message"]) == (
         "CONFIGURATION_ERROR",
         False,
-        "No YouTube API key is configured for this workspace; tell the user an admin must add one. Do not retry.",
+        "No YouTube API key is configured for this workspace; tell the user an admin can add one in Integrations "
+        "settings. Do not retry.",
     )
     assert error["error_info"]["tool_name"] == "list_youtube_videos"
+    assert error["error_info"]["details"] == {"integration_id": "youtube"}
     assert youtube.requests == []
 
 

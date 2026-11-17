@@ -21,6 +21,7 @@ from app.middleware.auth0_middleware import get_current_user
 from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.models.agent_models import AgentConfig
 from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
+from framework.services.tenant_external_api_key_service import TenantExternalApiKeyService
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -55,6 +56,8 @@ _SUMMARY_FIELDS = {
     "required_skills",
     "required_artifacts",
     "available_during",
+    "integration_dependencies",
+    "integration_availability",
 }
 _DETAIL_FIELDS = _SUMMARY_FIELDS | {
     "parameters",
@@ -69,8 +72,6 @@ _DETAIL_FIELDS = _SUMMARY_FIELDS | {
     "auth",
     "supports_async",
     "client_dependencies",
-    "integration_dependencies",
-    "integration_availability",
     "has_credentials",
 }
 
@@ -202,6 +203,84 @@ async def test_unavailable_tool_leaves_every_run_and_cannot_be_assigned(client: 
     restored = await client.patch(f"/api/v1/tools/{created['id']}", json={"available": True})
     assert restored.status_code == 200, restored.text
     assert created["name"] in await _runtime_tool_names(agent)
+
+
+@pytest.mark.asyncio
+async def test_catalog_lists_tools_whose_integration_is_missing_from_one_status_read(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the catalog omits a tool whose integration is unconfigured, reports a requirement the tool does
+    not declare, or reads tenant integration state once per listed tool."""
+    for env_var in ("OPENWEATHER_API_KEY", "PERPLEXITY_API_KEY", "EXA_API_KEY", "PARALLEL_API_KEY"):
+        monkeypatch.delenv(env_var, raising=False)
+    monkeypatch.setenv("GOOGLE_API_KEY", "platform-youtube-key")
+    status_reads = 0
+    load_rows = TenantExternalApiKeyService._load_integration_rows
+
+    async def counted_load_rows(self: TenantExternalApiKeyService, tenant_id: str):
+        nonlocal status_reads
+        status_reads += 1
+        return await load_rows(self, tenant_id)
+
+    monkeypatch.setattr(TenantExternalApiKeyService, "_load_integration_rows", counted_load_rows)
+
+    listed = await client.get("/api/v1/tools", params={"include_unavailable": True})
+
+    assert listed.status_code == 200, listed.text
+    assert status_reads == 1
+    by_name = {tool["name"]: tool for tool in listed.json()}
+    assert by_name["get_current_weather"]["integration_dependencies"] == [
+        {"provider_id": "openweather", "required": True, "visibility": "catalog", "capability": "current_weather"}
+    ]
+    assert by_name["get_current_weather"]["integration_availability"] == {
+        "tool_name": "get_current_weather",
+        "available": False,
+        "missing_required_provider_ids": ["openweather"],
+        "dependencies": [
+            {
+                "provider_id": "openweather",
+                "required": True,
+                "visibility": "catalog",
+                "configured": False,
+                "available": False,
+                "source": "none",
+                "missing_fields": [],
+                "missing_capabilities": ["current_weather"],
+                "fields": [],
+                "capability": "current_weather",
+                "reason_code": None,
+                "reason": "OpenWeather integration is not configured.",
+            }
+        ],
+    }
+    assert by_name["search_web"]["integration_availability"]["dependencies"] == [
+        {
+            "provider_id": None,
+            "required": True,
+            "visibility": "catalog",
+            "configured": False,
+            "available": False,
+            "source": "none",
+            "missing_fields": [],
+            "missing_capabilities": ["web_search"],
+            "fields": [],
+            "capability": "web_search",
+            "reason_code": None,
+            "reason": "No web_search integration is configured.",
+        }
+    ]
+    youtube = by_name["search_youtube_videos"]["integration_availability"]
+    assert (youtube["available"], youtube["dependencies"][0]["source"]) == (True, "platform")
+    assert (
+        by_name["get_url_context"]["integration_dependencies"],
+        by_name["get_url_context"]["integration_availability"],
+    ) == ([], None)
+
+    detail = await client.get(f"/api/v1/tools/{by_name['get_current_weather']['id']}")
+    assert detail.status_code == 200, detail.text
+    assert {key: detail.json()[key] for key in ("integration_dependencies", "integration_availability")} == {
+        key: by_name["get_current_weather"][key] for key in ("integration_dependencies", "integration_availability")
+    }
 
 
 @pytest.mark.asyncio
