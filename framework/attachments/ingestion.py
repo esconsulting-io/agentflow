@@ -541,7 +541,7 @@ async def ingest_file(
 
         try:
             await enqueue_slide_deck(file_id, tenant=normalized_tenant, user_id=uploaded_by_user_id)
-        except Exception:  # noqa: BLE001 - native evidence remains usable; explicit view_slides can prepare a cold deck
+        except Exception:  # noqa: BLE001 - native evidence remains usable; explicit view_file can prepare a cold deck
             logger.exception("Slide asset preparation could not be queued", event="attachment.slides.queue_failed")
 
     return {"file_id": file_id, "metadata": metadata, "content": response_content}
@@ -944,7 +944,7 @@ async def get_attachment_content(
                     content = {
                         "text": text if full else truncate_context_text(text),
                         "summary": (
-                            f"PowerPoint with {len(deck.manifest.slides)} slides; visuals available with view_slides"
+                            f"PowerPoint with {len(deck.manifest.slides)} slides; visuals available with view_file"
                         ),
                         "structured": {"slide_count": len(deck.manifest.slides)},
                     }

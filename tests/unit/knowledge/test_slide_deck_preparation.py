@@ -130,7 +130,7 @@ async def test_concurrent_cold_preparation_publishes_one_reusable_original_bound
     warm = await slide_deck.prepare_slide_deck("review", cold_deck.key, cold_deck.checksum)
     assert warm.checksum == first.checksum
     assert len(cold_deck.conversions) == 1
-    images = slide_deck.render_slide_images(warm, [1, 2])
+    images = slide_deck.render_pages(warm.pdf, [1, 2])
     assert all(image.startswith(b"\x89PNG") for image in images)
     assert images[0] != images[1]
 

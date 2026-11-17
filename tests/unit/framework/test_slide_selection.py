@@ -14,7 +14,7 @@ from framework.knowledge.sources.slide_deck import (
     SlideCrop,
     SlideDeck,
     SlideEvidence,
-    render_slide_images,
+    render_pages,
 )
 from framework.vision.slide_selection import build_automatic_slide_context, relevant_slides, retrieved_slide_context
 
@@ -116,7 +116,7 @@ def test_zoom_renders_the_requested_region_from_pdf_at_its_own_resolution():
     )
 
     def render(crop):
-        return Image.open(io.BytesIO(render_slide_images(deck, [1], crop=crop)[0])).convert("RGB")
+        return Image.open(io.BytesIO(render_pages(deck.pdf, [1], crop=crop)[0])).convert("RGB")
 
     overview = render(None)
     zoom = render(SlideCrop(left=0.5, top=0.0, right=1.0, bottom=1.0))

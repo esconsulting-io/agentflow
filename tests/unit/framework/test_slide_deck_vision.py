@@ -23,17 +23,17 @@ from framework.models.executable import ExecutionContext
 from framework.tools.result_serialization import tool_result_to_json_string
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool import Tool
-from framework.vision import slide_messages
+from framework.vision import file_views
 from framework.vision.slide_context import AutomaticSlideContext
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
-from tools.attachments.view_slides import view_slides as _view_slides
+from tools.attachments.view_file import view_file as _view_file
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
-async def view_slides(source, slides):
-    return await _view_slides(
-        source, slides, previous_slide_observations="", runtime=build_tool_runtime_context(call_id="slide-test")
+async def view_pages(source, pages):
+    return await _view_file(
+        source, previous_observations="", pages=pages, runtime=build_tool_runtime_context(call_id="slide-test")
     )
 
 
@@ -107,7 +107,7 @@ def authorized_deck(monkeypatch):
         "content_hash": "a" * 64,
         "s3_key": key,
     }
-    monkeypatch.setattr(slide_messages, "get_attachment_metadata", AsyncMock(return_value=metadata))
+    monkeypatch.setattr(file_views, "get_attachment_metadata", AsyncMock(return_value=metadata))
     stores = {tenant: store, "other-tenant": ObjectStore()}
     monkeypatch.setattr(slide_deck, "get_s3_service", lambda selected: stores[selected])
     yield SimpleNamespace(source=file_id, store=store, key=key, metadata=metadata, tenant=tenant)
@@ -132,7 +132,7 @@ async def test_invalid_original_checksum_is_nonretryable_before_asset_reads(
     if source_kind == "kb":
         source = "kb://test-kb/test-document"
         monkeypatch.setattr(
-            slide_messages,
+            file_views,
             "require_kb_document_reference",
             AsyncMock(
                 return_value=(
@@ -144,9 +144,9 @@ async def test_invalid_original_checksum_is_nonretryable_before_asset_reads(
     else:
         authorized_deck.metadata["content_hash"] = checksum
 
-    selection = slide_messages.SlideSelection(source=source, slides=[1], asset_sha256="b" * 64)
+    selection = file_views.ViewSelection(source=source, kind="slides", pages=[1], asset_sha256="b" * 64)
     with pytest.raises(ToolError, match="checksum.*Rebuild or re-upload") as caught:
-        await slide_messages.require_selected_deck(selection)
+        await file_views.require_selected_view(selection)
 
     assert caught.value.is_retryable is False
     assert authorized_deck.store.reads == []
@@ -157,11 +157,11 @@ async def test_invalid_original_checksum_is_nonretryable_before_asset_reads(
     "source", ["attached_document:899fc198-e411-428f-bac2-a3a21470e851", " file ", "kb://bad/path/extra"]
 )
 async def test_malformed_slide_source_is_a_nonretryable_validation_error(authorized_deck, source):
-    tool = Tool(name="view_slides", description="Inspect slides", func=_view_slides.func, strict_runtime_contract=True)
+    tool = Tool(name="view_file", description="Inspect files", func=_view_file.func, strict_runtime_contract=True)
     events = [
         event
         async for event in tool.run(
-            input={"source": source, "slides": [1], "previous_slide_observations": ""},
+            input={"source": source, "pages": [1], "previous_observations": ""},
             runtime=build_tool_runtime_context(call_id="malformed-source"),
             stream=False,
         )
@@ -177,14 +177,14 @@ async def test_malformed_slide_source_is_a_nonretryable_validation_error(authori
 @pytest.mark.asyncio
 async def test_zoom_reaches_dispatch_with_overview_and_preserves_automatic_context(authorized_deck):
     crop = slide_deck.SlideCrop(left=0.5, top=0.0, right=1.0, bottom=1.0)
-    tool = Tool(name="view_slides", description="Inspect slides", func=_view_slides.func, strict_runtime_contract=True)
+    tool = Tool(name="view_file", description="Inspect files", func=_view_file.func, strict_runtime_contract=True)
     events = [
         event
         async for event in tool.run(
             input={
                 "source": authorized_deck.source,
-                "slides": [2],
-                "previous_slide_observations": "",
+                "pages": [2],
+                "previous_observations": "",
                 "crop": crop.model_dump(),
             },
             runtime=build_tool_runtime_context(call_id="zoom"),
@@ -202,21 +202,22 @@ async def test_zoom_reaches_dispatch_with_overview_and_preserves_automatic_conte
                 {
                     "id": "zoom",
                     "function": {
-                        "name": "view_slides",
+                        "name": "view_file",
                         "arguments": json.dumps(
-                            {"source": authorized_deck.source, "slides": [2], "crop": crop.model_dump()}
+                            {"source": authorized_deck.source, "pages": [2], "crop": crop.model_dump()}
                         ),
                     },
                 }
             ],
         },
-        {"role": "tool", "name": "view_slides", "tool_call_id": "zoom", "content": json.dumps(result)},
+        {"role": "tool", "name": "view_file", "tool_call_id": "zoom", "content": json.dumps(result)},
     ]
     original = json.dumps(history)
     authorized_deck.store.reads.clear()
-    request = await slide_messages.append_slide_images(
+    request = await file_views.append_view_images(
         history,
         model="openai/gpt-5.4",
+        conversation_id=None,
         automatic=AutomaticSlideContext(query="Read screenshot", sources=[authorized_deck.source]),
     )
     parts = request[-1]["content"]
@@ -235,14 +236,14 @@ async def test_zoom_reaches_dispatch_with_overview_and_preserves_automatic_conte
 
 @pytest.mark.asyncio
 async def test_invalid_zoom_geometry_is_rejected_before_any_source_read(authorized_deck):
-    tool = Tool(name="view_slides", description="Inspect slides", func=_view_slides.func, strict_runtime_contract=True)
+    tool = Tool(name="view_file", description="Inspect files", func=_view_file.func, strict_runtime_contract=True)
     events = [
         event
         async for event in tool.run(
             input={
                 "source": authorized_deck.source,
-                "slides": [2],
-                "previous_slide_observations": "",
+                "pages": [2],
+                "previous_observations": "",
                 "crop": {"left": 0.8, "top": 0.0, "right": 0.2, "bottom": 1.0},
             },
             runtime=build_tool_runtime_context(call_id="invalid-zoom"),
@@ -320,9 +321,10 @@ async def test_first_provider_request_has_relevant_slides_without_a_tool_call(au
 @pytest.mark.asyncio
 async def test_automatic_slide_pixels_do_not_bypass_revoked_attachment_access(authorized_deck):
     authorized_deck.metadata["uploaded_by_user_id"] = "other-owner"
-    messages = await slide_messages.append_slide_images(
+    messages = await file_views.append_view_images(
         [{"role": "user", "content": "Read diagram"}],
         model="openai/gpt-5.4",
+        conversation_id=None,
         automatic=AutomaticSlideContext(query="Read diagram", sources=[authorized_deck.source]),
     )
     assert "Do not guess" in str(messages[-1])
@@ -335,7 +337,7 @@ async def test_automatic_slide_pixels_do_not_bypass_revoked_attachment_access(au
     "recovery", ["none", "checkpoint", "retry", "checkpoint_revoked", "retry_revoked", "checkpoint_oversized"]
 )
 async def test_selected_slide_reaches_provider_and_not_durable_history(authorized_deck, recovery, monkeypatch):
-    result = await view_slides(authorized_deck.source, [2])
+    result = await view_pages(authorized_deck.source, [2])
     authorized_deck.store.reads.clear()
     history = [
         {"role": "user", "content": "What is the screenshot secret?"},
@@ -347,17 +349,17 @@ async def test_selected_slide_reaches_provider_and_not_durable_history(authorize
                     "id": "call_slide",
                     "type": "function",
                     "function": {
-                        "name": "view_slides",
-                        "arguments": json.dumps({"source": authorized_deck.source, "slides": [2]}),
+                        "name": "view_file",
+                        "arguments": json.dumps({"source": authorized_deck.source, "pages": [2]}),
                     },
                 }
             ],
         },
         {
             "role": "tool",
-            "name": "view_slides",
+            "name": "view_file",
             "tool_call_id": "call_slide",
-            "content": tool_result_to_json_string(result, tool_name="view_slides", tool_call_id="call_slide"),
+            "content": tool_result_to_json_string(result, tool_name="view_file", tool_call_id="call_slide"),
         },
     ]
     original = json.dumps(history)
@@ -451,13 +453,13 @@ async def test_selected_slide_reaches_provider_and_not_durable_history(authorize
 
 @pytest.mark.asyncio
 async def test_attachment_permission_is_rechecked_before_cached_pixels(authorized_deck):
-    result = await view_slides(authorized_deck.source, [1])
+    result = await view_pages(authorized_deck.source, [1])
     authorized_deck.metadata["uploaded_by_user_id"] = "different-owner"
     authorized_deck.store.reads.clear()
     with pytest.raises(ToolError) as error:
-        await slide_messages.require_selected_deck(
-            slide_messages.SlideSelection(
-                source=authorized_deck.source, slides=[1], asset_sha256=result["asset_sha256"]
+        await file_views.require_selected_view(
+            file_views.ViewSelection(
+                source=authorized_deck.source, kind="slides", pages=[1], asset_sha256=result["asset_sha256"]
             )
         )
     assert error.value.error_type == "ACCESS_DENIED"
@@ -478,7 +480,7 @@ async def test_kb_text_and_slide_reads_share_signed_scope_denial(monkeypatch):
     # ``read_kb_document`` denies through ``kb_document_reader`` (its own integration coverage); only the slide
     # reader resolves KB documents through ``document_access``.
     with pytest.raises(ToolError) as error:
-        await view_slides("kb://blocked/document", [1])
+        await view_pages("kb://blocked/document", [1])
     assert error.value.error_type == "NOT_FOUND"
     reads.assert_not_awaited()
     clear_context()
@@ -514,9 +516,9 @@ async def test_assets_are_tenant_bound_and_checksum_checked(authorized_deck):
             "another-original",
             authorized_deck.metadata["content_hash"],
         )
-    selection = slide_messages.SlideSelection(source=authorized_deck.source, slides=[1], asset_sha256="b" * 64)
+    selection = file_views.ViewSelection(source=authorized_deck.source, kind="slides", pages=[1], asset_sha256="b" * 64)
     with pytest.raises(ToolError, match="changed or are unavailable"):
-        await slide_messages.require_selected_deck(selection)
+        await file_views.require_selected_view(selection)
     assert deck.manifest.slides[1].ocr_text == "SCREENSHOT SECRET 7391"
 
 
@@ -562,10 +564,10 @@ async def test_native_and_ocr_publish_in_their_physical_slide_chunks(authorized_
 async def test_large_native_evidence_still_supplies_requested_pixels(authorized_deck, monkeypatch):
     from framework.tools.result_bounding import fit_tool_message_content
 
-    result = await view_slides(authorized_deck.source, [2])
+    result = await view_pages(authorized_deck.source, [2])
     result["evidence"] = ["x" * 100_000]
     bounded = fit_tool_message_content(
-        json.dumps(result), budget_chars=4000, tool_call_id="large_slide", tool_name="view_slides"
+        json.dumps(result), budget_chars=4000, tool_call_id="large_slide", tool_name="view_file"
     )
     messages = [
         {"role": "user", "content": "Inspect slide 2"},
@@ -575,21 +577,21 @@ async def test_large_native_evidence_still_supplies_requested_pixels(authorized_
                 {
                     "id": "large_slide",
                     "function": {
-                        "name": "view_slides",
-                        "arguments": json.dumps({"source": authorized_deck.source, "slides": [2]}),
+                        "name": "view_file",
+                        "arguments": json.dumps({"source": authorized_deck.source, "pages": [2]}),
                     },
                 }
             ],
         },
-        {"role": "tool", "name": "view_slides", "tool_call_id": "large_slide", "content": bounded},
+        {"role": "tool", "name": "view_file", "tool_call_id": "large_slide", "content": bounded},
     ]
-    request = await slide_messages.append_slide_images(messages, model="openai/gpt-5.4")
+    request = await file_views.append_view_images(messages, model="openai/gpt-5.4", conversation_id=None)
     assert sum(part["type"] == "image_url" for part in request[-1]["content"]) == 1
 
 
 @pytest.mark.asyncio
 async def test_text_only_model_reports_missing_visuals_instead_of_claiming_to_view(authorized_deck, monkeypatch):
-    result = await view_slides(authorized_deck.source, [2])
+    result = await view_pages(authorized_deck.source, [2])
     messages = [
         {
             "role": "assistant",
@@ -597,17 +599,17 @@ async def test_text_only_model_reports_missing_visuals_instead_of_claiming_to_vi
                 {
                     "id": "slide",
                     "function": {
-                        "name": "view_slides",
-                        "arguments": json.dumps({"source": authorized_deck.source, "slides": [2]}),
+                        "name": "view_file",
+                        "arguments": json.dumps({"source": authorized_deck.source, "pages": [2]}),
                     },
                 }
             ],
         },
-        {"role": "tool", "name": "view_slides", "tool_call_id": "slide", "content": json.dumps(result)},
+        {"role": "tool", "name": "view_file", "tool_call_id": "slide", "content": json.dumps(result)},
     ]
-    monkeypatch.setattr(slide_messages, "supports_vision", lambda _model: False)
+    monkeypatch.setattr(file_views, "supports_vision", lambda _model: False)
     authorized_deck.store.reads.clear()
-    request = await slide_messages.append_slide_images(messages, model="text-only-test")
+    request = await file_views.append_view_images(messages, model="text-only-test", conversation_id=None)
     assert "does not support vision" in request[-1]["content"]
     assert authorized_deck.store.reads == []
 
@@ -661,7 +663,7 @@ async def test_warm_view_remote_io_is_independent_of_selected_slide_count(author
     ] = archive(authorized_deck.key, count=8)
     for numbers in ([1], list(range(1, 9))):
         authorized_deck.store.reads.clear()
-        result = await view_slides(authorized_deck.source, numbers)
+        result = await view_pages(authorized_deck.source, numbers)
         messages = [
             {
                 "role": "assistant",
@@ -669,15 +671,15 @@ async def test_warm_view_remote_io_is_independent_of_selected_slide_count(author
                     {
                         "id": "batch",
                         "function": {
-                            "name": "view_slides",
-                            "arguments": json.dumps({"source": authorized_deck.source, "slides": numbers}),
+                            "name": "view_file",
+                            "arguments": json.dumps({"source": authorized_deck.source, "pages": numbers}),
                         },
                     }
                 ],
             },
-            {"role": "tool", "name": "view_slides", "tool_call_id": "batch", "content": json.dumps(result)},
+            {"role": "tool", "name": "view_file", "tool_call_id": "batch", "content": json.dumps(result)},
         ]
-        request = await slide_messages.append_slide_images(messages, model="openai/gpt-5.4")
+        request = await file_views.append_view_images(messages, model="openai/gpt-5.4", conversation_id=None)
         assert sum(part["type"] == "image_url" for part in request[-1]["content"]) == len(numbers)
         assert (
             authorized_deck.store.reads

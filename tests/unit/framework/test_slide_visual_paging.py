@@ -18,8 +18,8 @@ from framework.models.enums import INJECTED_CONTINUATION_KEY
 from framework.models.executable import ExecutionContext
 from framework.tools.result_serialization import tool_result_to_json_string
 from framework.tools.runtime_context import build_tool_runtime_context
-from framework.vision import slide_messages
-from tools.attachments.view_slides import view_slides
+from framework.vision import file_views
+from tools.attachments.view_file import view_file
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -41,19 +41,23 @@ def visual_deck(monkeypatch):
         slides=[SlideEvidence(number=n, native_text=f"SLIDE {n}\n[Image]", ocr_text="") for n in range(1, 25)],
     )
     deck = SlideDeck(manifest, payload, "b" * 64)
-    module = importlib.import_module("tools.attachments.view_slides")
+    module = importlib.import_module("tools.attachments.view_file")
     monkeypatch.setattr(
-        module, "require_slide_original", AsyncMock(return_value=("tenant", manifest.original_key, "a" * 64))
+        module,
+        "require_view_source",
+        AsyncMock(return_value=file_views.ViewSource("tenant", "slides", manifest.original_key, "a" * 64)),
     )
-    prepare = AsyncMock(return_value=deck)
-    monkeypatch.setattr(module, "prepare_slide_deck", prepare)
-    monkeypatch.setattr(slide_messages, "require_selected_deck", AsyncMock(return_value=deck))
+    prepare = AsyncMock(return_value=file_views.ViewedFile.from_deck(deck))
+    monkeypatch.setattr(module, "load_view", prepare)
+    monkeypatch.setattr(
+        file_views, "require_selected_view", AsyncMock(return_value=file_views.ViewedFile.from_deck(deck))
+    )
     return SimpleNamespace(deck=deck, source=str(uuid4()), prepare=prepare)
 
 
 async def _view(history, source, numbers, observations):
     call_id = str(uuid4())
-    arguments = {"source": source, "slides": numbers, "previous_slide_observations": observations}
+    arguments = {"source": source, "pages": numbers, "previous_observations": observations}
     history.append(
         {
             "role": "assistant",
@@ -61,20 +65,20 @@ async def _view(history, source, numbers, observations):
                 {
                     "id": call_id,
                     "type": "function",
-                    "function": {"name": "view_slides", "arguments": json.dumps(arguments)},
+                    "function": {"name": "view_file", "arguments": json.dumps(arguments)},
                 }
             ],
         }
     )
-    result = await view_slides(
+    result = await view_file(
         **arguments, runtime=build_tool_runtime_context(call_id=call_id, conversation_history=history)
     )
     history.append(
         {
             "role": "tool",
-            "name": "view_slides",
+            "name": "view_file",
             "tool_call_id": call_id,
-            "content": tool_result_to_json_string(result, tool_name="view_slides", tool_call_id=call_id),
+            "content": tool_result_to_json_string(result, tool_name="view_file", tool_call_id=call_id),
         }
     )
     return result
@@ -151,11 +155,11 @@ async def test_replacement_requires_bound_observations_before_loading_new_visual
     history = [{"role": "user", "content": "Review the deck"}]
     await _view(history, visual_deck.source, [1, 2], "")
     visual_deck.prepare.reset_mock()
-    with pytest.raises(ToolError, match="Before replacing the current slide batch"):
-        await view_slides(
+    with pytest.raises(ToolError, match="Before replacing the current view batch"):
+        await view_file(
             visual_deck.source,
-            [3, 4],
             "",
+            [3, 4],
             runtime=build_tool_runtime_context(call_id=str(uuid4()), conversation_history=history),
         )
     visual_deck.prepare.assert_not_awaited()
@@ -180,7 +184,8 @@ async def test_full_deck_paging_keeps_durable_visual_findings_beyond_sixteen_sli
                 "selections": [
                     {
                         "source": visual_deck.source,
-                        "slides": list(range(1 + (index - 1) * 8, 9 + (index - 1) * 8)),
+                        "kind": "slides",
+                        "pages": list(range(1 + (index - 1) * 8, 9 + (index - 1) * 8)),
                         "asset_sha256": "b" * 64,
                     }
                 ],

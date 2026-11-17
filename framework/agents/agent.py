@@ -220,7 +220,6 @@ from framework.utils.datetime_utils import iso_or_none, utc_now_aware
 from framework.utils.kwargs_utils import build_call_id
 from framework.utils.local_ttl_cache import TtlLruCache
 from framework.vision.content_parts import extract_text_from_content
-from framework.vision.tool_images import with_tool_images
 from framework.workflow_output import (
     WORKFLOW_OUTPUT_METADATA_KEY,
     build_workflow_output_metadata,
@@ -2062,9 +2061,7 @@ class Agent(PromptMixin, Executable):
             )
             if position_message is not None:
                 finalized = [*finalized, position_message]
-            return await with_tool_images(
-                finalized, model=effective_model, tenant=context.tenant_id, conversation_id=context.conversation_id
-            )
+            return finalized
 
         llm_config = self.config.llm_config.copy()
         if params.model is not None:
@@ -2088,15 +2085,16 @@ class Agent(PromptMixin, Executable):
         llm_config.pop("reasoning_effort", None)
         requested_model = llm_config.get("model") or turn_model
         effective_model = turn_model
-        from framework.vision.slide_messages import append_slide_images
+        from framework.vision.file_views import append_view_images
 
         async def _prepare_llm_messages(history: list[dict[str, Any]]) -> list[dict[str, Any]]:
             finalized = await _finalize_llm_messages(history)
             slide_started = time.perf_counter()
             previous_message_count = len(finalized)
-            finalized = await append_slide_images(
+            finalized = await append_view_images(
                 finalized,
                 model=effective_model,
+                conversation_id=context.conversation_id,
                 automatic=request_context.slide_context,
                 selection_history=messages,
             )

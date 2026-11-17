@@ -280,7 +280,7 @@ async def test_pdf_parser_joins_page_text_in_page_and_line_order(tmp_path) -> No
 
     assert result["text"] == "Alpha heading\nalpha body\n\nGamma heading\n"
     assert result["structured"] == {"page_count": 3}
-    assert result["summary"] == "PDF with 3 pages"
+    assert result["summary"] == "PDF with 3 pages; page images available with view_file"
 
 
 @pytest.mark.asyncio

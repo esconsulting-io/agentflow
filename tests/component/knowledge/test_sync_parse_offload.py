@@ -147,7 +147,7 @@ async def test_pdf_parser_extracts_and_stays_off_loop(tmp_path, monkeypatch):
 
     assert result["text"] == "sample text\n"
     assert result["structured"]["page_count"] == 1
-    assert result["summary"] == "PDF with 1 page"
+    assert result["summary"] == "PDF with 1 page; page images available with view_file"
     assert ticks > 0, "PDF parse blocked the event loop (no heartbeat ticks)"
 
     assert open_threads

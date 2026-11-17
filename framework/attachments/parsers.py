@@ -269,7 +269,10 @@ class PDFParser:
                 {
                     "text": text,
                     "structured": {"page_count": page_count},
-                    "summary": f"PDF with {page_count} page{'s' if page_count != 1 else ''}",
+                    "summary": (
+                        f"PDF with {page_count} page{'s' if page_count != 1 else ''}; "
+                        "page images available with view_file"
+                    ),
                 },
                 page_truncated or (max_length is not None and raw_text_length > max_length),
             )

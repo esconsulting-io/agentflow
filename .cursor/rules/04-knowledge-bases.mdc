@@ -73,7 +73,7 @@ image transcription remain separate provider-backed operations; a recursive nati
 
 Native PowerPoint extraction is shared with chat attachments and retains physical slide boundaries, grouped text,
 tables, chart values and speaker notes. Managed ingestion prepares cached PDF visuals and English OCR, publishing
-slide-local chunks. The authorized `view_slides` tool supplies selected actual images directly to the answering model;
+slide-local chunks. The authorized `view_file` tool supplies selected actual slide or PDF page images directly to the answering model;
 visual preparation makes no captioning-model calls. Existing KB indexes require an explicit rebuild for OCR, notes
 and slide-local metadata. See `docs/pptx-attachments-and-vision.md` for limits, storage, failure and rollback contracts.
 

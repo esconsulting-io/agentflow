@@ -78,7 +78,7 @@ SYSTEM_AGENT_TOOL_DEFAULTS: dict[str, frozenset[str]] = {
         "reopen_goal",
         "save_as_file",
         "start_goal",
-        "view_slides",
+        "view_file",
         "search_youtube_videos",
         "write_file",
     },

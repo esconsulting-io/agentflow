@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
+from PIL import Image
 import pytest
 
 from framework.agents import _prompt_mixin
@@ -12,12 +13,12 @@ from framework.agents.agent import Agent
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.llm.litellm_service import LiteLLMService
 from framework.models.executable import ExecutionContext
-from framework.vision import tool_images as media
+from framework.vision import file_views
 
 pytestmark = [pytest.mark.component, pytest.mark.regression]
 
 
-async def test_agent_chat_projects_inspection_image_into_provider_messages(monkeypatch):
+async def test_agent_chat_projects_inspection_image_into_provider_messages(monkeypatch, tmp_path):
     async def stream():
         yield SimpleNamespace(
             choices=[
@@ -29,12 +30,22 @@ async def test_agent_chat_projects_inspection_image_into_provider_messages(monke
     service = LiteLLMService(enable_cost_tracking=False)
     request = AsyncMock(return_value=stream())
     monkeypatch.setattr(service, "create_response", request)
-    metadata = {"conversation_id": "conv_pixels", "source": "artifact_image", "file_size": 30, "file_type": ".png"}
-    pixels = "data:image/png;base64,cGl4ZWxz"
-    monkeypatch.setattr(media, "get_attachment_metadata", AsyncMock(return_value=metadata))
-    monkeypatch.setattr(
-        media, "get_attachment_content", AsyncMock(return_value={"metadata": metadata, "vision_image": {"url": pixels}})
-    )
+    metadata = {
+        "conversation_id": "conv_pixels",
+        "source": "artifact_image",
+        "file_size": 30,
+        "file_type": ".png",
+        "s3_key": "attachments/universal/conv_pixels/capture.png",
+    }
+
+    async def download_file(_key):
+        path = tmp_path / f"{uuid4().hex}.png"
+        Image.new("RGB", (4, 4), (10, 20, 30)).save(path, format="PNG")
+        return str(path)
+
+    monkeypatch.setattr(file_views, "get_tenant_id", lambda: "test")
+    monkeypatch.setattr(file_views, "get_attachment_metadata", AsyncMock(return_value=metadata))
+    monkeypatch.setattr(file_views, "get_s3_service", lambda _tenant: SimpleNamespace(download_file=download_file))
     agent = Agent(
         name="InspectionBoundary",
         llm_service=service,
@@ -98,7 +109,8 @@ async def test_agent_chat_projects_inspection_image_into_provider_messages(monke
         pass
     sent = request.await_args.kwargs["messages"]
     assert sent[-1]["role"] == "user"
-    assert sent[-1]["content"][1] == {"type": "image_url", "image_url": {"url": pixels, "detail": "high"}}
+    images = [part for part in sent[-1]["content"] if part["type"] == "image_url"]
+    assert len(images) == 1 and images[0]["image_url"]["url"].startswith("data:image/png;base64,")
     assert sent[-2]["tool_call_id"] == "capture"
     assert "base64" not in json.dumps(messages)
     lookup.assert_awaited_once_with("test", "owner", viewer_id, "conv_pixels")

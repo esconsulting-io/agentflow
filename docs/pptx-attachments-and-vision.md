@@ -34,11 +34,13 @@ and bubble sizes are explicitly identified as missing native evidence.
   or caption-model call is added. Failures yield a visible limitation rather than
   silently presenting native text as visual evidence.
 - The model can read/search native text. Retrieval exposes `section: Slide N`.
-  `view_slides(source, slides)` takes an attachment UUID or an exact `kb://` source
-  and explicit physical slide numbers. A cold call explicitly prepares missing
+  `view_file(source, previous_observations, pages)` takes an attachment UUID or an
+  exact `kb://` source and explicit physical slide numbers. The same tool shows PDF
+  pages (attachments and `kb://` PDFs, rendered with PDFium at dispatch) and image
+  attachments (no `pages`, no `crop`) through this dispatch-time projection. A cold call explicitly prepares missing
   assets; ordinary reads never rebuild them. Inspect successive batches when a
   complete visual review is needed. OCR cannot discover text-free image semantics.
-- `view_slides` optionally accepts a normalized `crop` rectangle (top-left origin,
+- `view_file` optionally accepts a normalized `crop` rectangle (top-left origin,
   coordinates from 0 to 1, minimum width/height 0.02). It renders that PDF region
   at its own resolution while retaining the overview and available automatic
   context. Crop references are retained in observation checkpoints; pixels stay
@@ -105,7 +107,7 @@ KB visuals reuse the same signed scope, agent assignment, owner and managed-file
 policy as full KB reads. Attachment visuals reuse owner/conversation authorization.
 No model-supplied storage key or arbitrary URL can request pixels.
 
-Warm asset loading uses one bounded archive GET per load. A warm `view_slides`
+Warm asset loading uses one bounded archive GET per load. A warm `view_file`
 call followed by model dispatch uses two archive GETs and two authorization checks
 per source. It performs no per-slide remote calls. Cold preparation uses three cache GET attempts (including
 post-admission recheck and winner load), at most one original GET, one conditional
@@ -135,7 +137,7 @@ capability convergence adds it through the existing assignment policy, preservin
 user-owned choices. Existing KB indexes require an explicit rebuild to add OCR,
 notes and slide-local chunk metadata. Reading/searching does not reindex them.
 PPTX attachments with a stored original checksum can prepare assets through an
-explicit `view_slides` call. A missing checksum requires re-upload/rebuild; there
+explicit `view_file` call. A missing checksum requires re-upload/rebuild; there
 is no key-only cache fallback.
 
 Rollback reverts this code and container dependencies together; it need not delete

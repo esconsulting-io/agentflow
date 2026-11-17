@@ -32,7 +32,7 @@ from framework.utils.async_tasks import await_cancellation_safe
 
 MAX_DECK_BYTES = 128 * 1024 * 1024
 MAX_DECK_SLIDES = 200
-MAX_VIEW_SLIDES = 8
+MAX_VIEW_PAGES = 8
 RENDER_WIDTH = 1600
 ASSET_VERSION = "slides-v2"
 ASSET_SUFFIX = f".{ASSET_VERSION}.zip"
@@ -41,7 +41,7 @@ _render_slots = asyncio.Semaphore(2)
 
 
 class SlideCrop(BaseModel):
-    """Normalized PDF coordinates: top-left origin, with at most 50x magnification."""
+    """Normalized page coordinates: top-left origin, with at most 50x magnification."""
 
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
     left: StrictFloat = Field(ge=0, le=1)
@@ -322,12 +322,13 @@ async def prepare_slide_deck(
         return winner
 
 
-def render_slide_images(deck: SlideDeck, numbers: list[int], *, crop: SlideCrop | None = None) -> list[bytes]:
+def render_pages(pdf: bytes, numbers: list[int], *, crop: SlideCrop | None = None) -> list[bytes]:
+    """Render 1-based PDF pages (a deck's rendered slides or a PDF file) at the slide viewing width."""
     from framework.utils import pdf_pages
 
-    with pdf_pages.open_pdf(deck.pdf) as document:
-        if len(document) != len(deck.manifest.slides):
-            raise ValueError("Slide PDF does not match its manifest")
+    with pdf_pages.open_pdf(pdf) as document:
+        if max(numbers) > len(document):
+            raise ValueError("Requested page is outside the PDF")
         images = []
         for number in numbers:
             page = document[number - 1]

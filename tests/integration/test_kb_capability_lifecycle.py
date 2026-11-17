@@ -141,7 +141,7 @@ async def _fresh_db_instance(_tenant_context):
         "tools.internal.retrieval",
         "tools.basic.attachment_tools",
         "tools.knowledge.read_kb_document",
-        "tools.attachments.view_slides",
+        "tools.attachments.view_file",
     ):
         importlib.import_module(module)
     await tool_registry.ensure_system_tools_synced_to_db(await get_database())
@@ -149,7 +149,7 @@ async def _fresh_db_instance(_tenant_context):
     await close_database()
 
 
-# An independently selected search keeps its document reader; view_slides is granted only by an available KB.
+# An independently selected search keeps its document reader; view_file is granted only by an available KB.
 INDEPENDENT_SEARCH_TOOL_NAMES = {"retrieval", "read_kb_document"}
 
 
