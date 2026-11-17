@@ -69,8 +69,8 @@ _COLOR_HEX_CAP = 80
 # than this and the regenerate / background-autofill UX feels broken.
 _FETCH_TIMEOUT_SECONDS = 12.0
 
-# Optional Perplexity-backed enrichment via the existing ``search_web`` tool
-# helper. Keep this bounded because the regenerate endpoint is synchronous.
+# Optional web-search enrichment via the ``search_web_text`` helper. Keep this
+# bounded because the regenerate endpoint is synchronous.
 _SEARCH_CONTEXT_TIMEOUT_SECONDS = 12.0
 _SEARCH_CONTEXT_CHAR_CAP = 6_000
 _SEARCH_CONTEXT_RESULT_CAP = 4
@@ -1675,38 +1675,17 @@ def _build_brand_search_query(company_information: CompanyInformation) -> str:
     )
 
 
-def _format_search_context(result: Any) -> str | None:
-    if not isinstance(result, dict):
-        return None
-    results = result.get("results")
-    if not isinstance(results, list):
-        return None
-
+def _format_search_context(result: dict[str, Any]) -> str | None:
+    """Render a ``search_web_result``'s ranked sources as titled, URL-labelled excerpts."""
     sections: list[str] = []
-    for raw in results[:_SEARCH_CONTEXT_RESULT_CAP]:
-        if isinstance(raw, dict):
-            content = str(raw.get("content") or "").strip()
-            metadata_value = raw.get("metadata")
-            metadata = metadata_value if isinstance(metadata_value, dict) else {}
-            citation_value = metadata.get("citation")
-            citation = citation_value if isinstance(citation_value, dict) else {}
-            title = str(citation.get("title") or "").strip()
-            source_url = str(citation.get("url") or "").strip()
-        else:
-            content = str(raw or "").strip()
-            title = ""
-            source_url = ""
-
-        if not content:
+    for source in result["sources"]:
+        citation = source["citation"]
+        excerpt = citation.get("description")
+        if excerpt is None:
             continue
-
-        header_parts = [part for part in (title, source_url) if part]
-        if header_parts:
-            sections.append(f"Source: {' | '.join(header_parts)}\n{content}")
-        else:
-            sections.append(content)
-
-    return "\n\n".join(sections).strip() or None
+        header = " | ".join(part for part in (citation.get("title"), citation["url"]) if part is not None)
+        sections.append(f"Source: {header}\n{excerpt}")
+    return "\n\n".join(sections) or None
 
 
 async def _extract_profile_with_llm(

@@ -9,9 +9,8 @@ consumes each credential (``tools/research/...``, ``tools/basic/weather.py``,
 Probes are kept as cheap as faithful validation allows: most are read-only
 lookups bounded to a single result, or token/auth handshakes that return
 nothing billable. A couple still incur a small per-press cost — the Perplexity
-probe issues a 1-token ``sonar-pro`` Sonar request (sonar models carry a per-request
-fee that ``max_tokens=1`` only minimizes) and the YouTube probe spends 1 quota
-unit — so a connection test is not entirely free for those providers.
+probe issues a one-result Search API request (billed per request) and the
+YouTube probe spends 1 quota unit — so a connection test is not entirely free for those providers.
 
 Inputs are already-resolved plaintext credentials (``field_id -> value``);
 they are never interpolated into error text. Every externally visible error
@@ -31,7 +30,7 @@ import httpx
 
 from framework.integrations.alpaca import ALPACA_ACCOUNT_ENDPOINT, ALPACA_DISPLAY_NAME
 from framework.integrations.manifests import IntegrationProbeBinding, get_integration_manifest
-from framework.integrations.perplexity import PERPLEXITY_SONAR_ENDPOINT, PERPLEXITY_SONAR_MODEL
+from framework.integrations.perplexity import PERPLEXITY_SEARCH_ENDPOINT
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 
@@ -106,12 +105,10 @@ def _new_client() -> httpx.AsyncClient:
 
 
 async def _probe_perplexity(credentials: dict[str, str]) -> ProbeResult:
-    """Validate a Perplexity key with a 1-token chat completion.
+    """Validate a Perplexity key with a one-result search.
 
-    Mirrors ``tools/research/search_web.py`` (Bearer auth, sonar-pro at
-    ``https://api.perplexity.ai/v1/sonar``). ``max_tokens=1`` keeps the
-    request cheap while still requiring a valid key (401 on a bad one). Note the
-    completion is billable (sonar models carry a per-request fee), not free.
+    Mirrors ``tools/research/search_web.py`` (Bearer auth at the Search API endpoint). ``max_results=1`` is the
+    smallest search request; a bad key returns 401. The search is billed per request, not free.
     """
     if "api_key" not in credentials:
         return _missing_field("Perplexity", "api_key")
@@ -121,15 +118,11 @@ async def _probe_perplexity(credentials: dict[str, str]) -> ProbeResult:
         "Content-Type": "application/json",
         "Accept": "application/json",
     }
-    payload = {
-        "model": PERPLEXITY_SONAR_MODEL,
-        "messages": [{"role": "user", "content": "ping"}],
-        "max_tokens": 1,
-    }
+    payload = {"query": "ping", "max_results": 1}
     try:
         async with _new_client() as client:
             response = await client.post(
-                PERPLEXITY_SONAR_ENDPOINT,
+                PERPLEXITY_SEARCH_ENDPOINT,
                 headers=headers,
                 json=payload,
             )

@@ -386,25 +386,23 @@ def test_format_tool_log_for_judge_surfaces_search_web_citations():
                 "content": {
                     "result": {
                         "type": "search_web_result",
-                        "results": [
+                        "sources": [
                             {
-                                "content": "Anthropic raised $65B in Series H funding.",
-                                "metadata": {
-                                    "citation": {
-                                        "type": "web",
-                                        "url": "https://www.anthropic.com/news/series-h",
-                                        "title": "Anthropic raises $65B in Series H funding",
-                                    }
+                                "index": 1,
+                                "citation": {
+                                    "type": "web",
+                                    "url": "https://www.anthropic.com/news/series-h",
+                                    "title": "Anthropic raises $65B in Series H funding",
+                                    "description": "Anthropic raised $65B in Series H funding.",
                                 },
                             },
                             {
-                                "content": "Anthropic closed a $30B round.",
-                                "metadata": {
-                                    "citation": {
-                                        "type": "web",
-                                        "url": "https://www.cnbc.com/2026/02/12/anthropic-closes-30-billion-funding-round.html",
-                                        "title": "Anthropic closes $30 billion funding round",
-                                    }
+                                "index": 2,
+                                "citation": {
+                                    "type": "web",
+                                    "url": "https://www.cnbc.com/2026/02/12/anthropic-closes-30-billion-funding-round.html",
+                                    "title": "Anthropic closes $30 billion funding round",
+                                    "description": "Anthropic closed a $30B round.",
                                 },
                             },
                         ],
@@ -437,21 +435,19 @@ def test_format_tool_log_for_judge_includes_search_hit_dates():
                 "call_id": "tool_1",
                 "content": {
                     "result": {
-                        "results": [
+                        "type": "search_web_result",
+                        "sources": [
                             {
-                                "title": "Anthropic announces Claude 4 research preview",
-                                "url": "https://news.example.com/anthropic",
-                                "snippet": "Anthropic released a Claude 4 research preview.",
+                                "index": 1,
                                 "date": "2026-07-10",
-                                "metadata": {
-                                    "citation": {
-                                        "type": "web",
-                                        "url": "https://news.example.com/anthropic",
-                                        "title": "Anthropic announces Claude 4 research preview",
-                                    }
+                                "citation": {
+                                    "type": "web",
+                                    "url": "https://news.example.com/anthropic",
+                                    "title": "Anthropic announces Claude 4 research preview",
+                                    "description": "Anthropic released a Claude 4 research preview.",
                                 },
                             }
-                        ]
+                        ],
                     }
                 },
                 "metadata": {"call_type": "tool"},

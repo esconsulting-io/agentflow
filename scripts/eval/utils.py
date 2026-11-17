@@ -756,54 +756,17 @@ def _format_search_web_output_for_judge(result: object, *, max_chars: int) -> st
     citations = _extract_web_citations_from_value(result, set())
     parts: list[str] = []
     hit_lines: list[str] = []
-    if isinstance(result, dict):
-        results = result.get("results")
-        sources = result.get("sources")
-        if isinstance(sources, list):
-            for source in sources[:8]:
-                if not isinstance(source, dict) or not isinstance(source.get("citation"), dict):
-                    continue
-                citation = source["citation"]
-                line = f"  - [{source.get('index')}] {citation.get('title') or '(untitled)'}: {citation.get('url')}"
-                if source.get("date"):
-                    line += f" (date: {source['date']})"
-                if citation.get("description"):
-                    line += f" — {_truncate_for_judge(str(citation['description']).strip(), max_chars=180)}"
-                hit_lines.append(line)
-            synthesis = result.get("synthesis")
-            if isinstance(synthesis, str) and synthesis.strip():
-                parts.append(
-                    f"Synthesis preview: {_truncate_for_judge(synthesis.strip(), max_chars=max(200, max_chars // 3))}"
-                )
-        elif isinstance(results, list):
-            for item in results[:8]:
-                if not isinstance(item, dict):
-                    continue
-                citation = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
-                nested = citation.get("citation") if isinstance(citation, dict) else {}
-                if not isinstance(nested, dict):
-                    nested = {}
-                title = item.get("title") or nested.get("title") or nested.get("source_name") or ""
-                url = item.get("url") or nested.get("url") or ""
-                date = item.get("date") or item.get("published_at") or nested.get("date") or ""
-                snippet = item.get("snippet") or item.get("content") or nested.get("description") or ""
-                if not any((title, url, date, snippet)):
-                    continue
-                line = f"  - {title or '(untitled)'}"
-                if url:
-                    line += f": {url}"
-                if date:
-                    line += f" (date: {date})"
-                if snippet:
-                    line += f" — {_truncate_for_judge(str(snippet).strip(), max_chars=180)}"
-                hit_lines.append(line)
-            first = results[0] if results else None
-            if isinstance(first, dict):
-                content = first.get("content")
-                if isinstance(content, str) and content.strip() and not first.get("snippet"):
-                    parts.append(
-                        f"Synthesis preview: {_truncate_for_judge(content.strip(), max_chars=max(200, max_chars // 3))}"
-                    )
+    if isinstance(result, dict) and isinstance(result.get("sources"), list):
+        for source in result["sources"][:8]:
+            if not isinstance(source, dict) or not isinstance(source.get("citation"), dict):
+                continue
+            citation = source["citation"]
+            line = f"  - [{source.get('index')}] {citation.get('title') or '(untitled)'}: {citation.get('url')}"
+            if source.get("date"):
+                line += f" (date: {source['date']})"
+            if citation.get("description"):
+                line += f" — {_truncate_for_judge(str(citation['description']).strip(), max_chars=180)}"
+            hit_lines.append(line)
     if hit_lines:
         parts.insert(0, "Hits:\n" + "\n".join(hit_lines))
     elif citations:

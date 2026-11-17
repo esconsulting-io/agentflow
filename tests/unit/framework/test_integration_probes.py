@@ -295,10 +295,10 @@ async def test_simple_probe_sends_credential_on_the_wire(monkeypatch):
     result = await run_integration_probe("perplexity", {"api_key": _SECRET_MARKER})
     assert result.ok is True
     assert client.calls, "probe issued no HTTP request"
-    assert client.calls[0]["url"] == "https://api.perplexity.ai/v1/sonar"
+    assert client.calls[0]["url"] == "https://api.perplexity.ai/search"
     headers = client.calls[0]["headers"]
     assert headers["Authorization"] == f"Bearer {_SECRET_MARKER}"
-    assert client.calls[0]["json"]["model"] == "sonar-pro"
+    assert client.calls[0]["json"] == {"query": "ping", "max_results": 1}
 
 
 @pytest.mark.parametrize("provider_id", ["x_bearer_token", "theirstack", "technologychecker"])

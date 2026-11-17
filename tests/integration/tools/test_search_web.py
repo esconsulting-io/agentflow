@@ -3,10 +3,9 @@
 Each case runs against real, freshly provisioned and bootstrapped tenant databases with the tenant's Perplexity key
 stored through ``TenantExternalApiKeyService``. Perplexity itself is replayed at the HTTP transport layer: an
 ``httpx.MockTransport`` backs the pooled Perplexity client and serves recorded bodies from
-``tests/fixtures/perplexity``. ``sonar_postgresql_release.json`` keeps the synthesis and the first two search results
-recorded by the tool-review smoke run for "What is the latest stable release of PostgreSQL?" and adds rows 3-6
-(two cited postgresql.org pages, a URL-less row, and a ``javascript:`` row) so marker resolution and row skipping are
-exercised. The ``real_api`` case calls live Perplexity.
+``tests/fixtures/perplexity``. ``search_postgresql_release.json`` is a Search API response for "What is the latest
+stable release of PostgreSQL?" with six ranked rows, including a URL-less row and a ``javascript:`` row, so rank order
+and row skipping are exercised. The ``real_api`` case calls live Perplexity.
 """
 
 from __future__ import annotations
@@ -14,6 +13,7 @@ from __future__ import annotations
 import asyncio
 from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable
+from datetime import UTC, datetime, timedelta
 import json
 import os
 from pathlib import Path
@@ -35,7 +35,7 @@ from framework.context.tool_context import clear_context
 from framework.database.connection import _tenant_database_registry, get_database, tenant_context
 from framework.database.migration_models import ConversationCitationHandle
 from framework.database.tenant_provisioning import TenantProvisioner
-from framework.integrations.perplexity import PERPLEXITY_INTEGRATION_ID, PERPLEXITY_SONAR_ENDPOINT
+from framework.integrations.perplexity import PERPLEXITY_INTEGRATION_ID, PERPLEXITY_SEARCH_ENDPOINT
 from framework.models.executable import Event, EventType
 from framework.registry import tool_registry
 from framework.services.conversation_service import ConversationService
@@ -45,7 +45,7 @@ from framework.utils.encryption import get_encryption_service
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.utils.real_data_factory import RealTestDataFactory
 from tools.research import search_web as search_web_module
-from tools.research.search_web import search_web
+from tools.research.search_web import search_web, search_web_text
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio(loop_scope="module")]
 
@@ -233,14 +233,19 @@ def _unique_query(topic: str) -> str:
     return f"{topic} ({RealTestDataFactory.create_unique_id('q')})"
 
 
-_POSTGRES_SYNTHESIS_LIMIT_3 = (
-    "The latest **stable release** of PostgreSQL is **PostgreSQL 18.6**.[2][3][6]\n\n"
-    "PostgreSQL’s own release notes list **18.6** as the current release for PostgreSQL 18, and the PostgreSQL "
-    "Global Development Group announced it as part of the latest update to supported versions.[2][3][6] The "
-    "PostgreSQL versioning policy also shows **18.6** as the current minor release for version 18."
-)
+_HOMEPAGE_SOURCE = {
+    "date": "2026-09-24",
+    "citation": {
+        "type": "web",
+        "url": "https://www.postgresql.org/?lang=en",
+        "title": "PostgreSQL: The world's most advanced open source database",
+        "description": (
+            "**2026-09-24 - PostgreSQL 19 Beta 4 Released!\n**\nThe PostgreSQL Global Development Group announces "
+            "that the 4th\nbeta release of PostgreSQL 19 is now\navailable for download."
+        ),
+    },
+}
 _RELEASE_NOTES_SOURCE = {
-    "index": 2,
     "citation": {
         "type": "web",
         "url": "https://www.postgresql.org/docs/release/",
@@ -251,7 +256,6 @@ _RELEASE_NOTES_SOURCE = {
     },
 }
 _VERSIONING_SOURCE = {
-    "index": 3,
     "citation": {
         "type": "web",
         "url": "https://www.postgresql.org/support/versioning/",
@@ -263,7 +267,6 @@ _VERSIONING_SOURCE = {
     },
 }
 _ANNOUNCEMENT_SOURCE = {
-    "index": 6,
     "date": "2026-08-13",
     "citation": {
         "type": "web",
@@ -277,33 +280,41 @@ _ANNOUNCEMENT_SOURCE = {
 }
 
 
-async def test_search_web_returns_cited_sources_and_resolves_synthesis_markers(
+def _ranked(*sources: dict[str, Any]) -> list[dict[str, Any]]:
+    return [{"index": rank, **source} for rank, source in enumerate(sources, 1)]
+
+
+def _search_result(query: str, sources: list[dict[str, Any]], **fields: Any) -> dict[str, Any]:
+    return {
+        "type": "search_web_result",
+        "query": query,
+        "provider": "perplexity",
+        "recency": None,
+        "published_after": None,
+        "sources": sources,
+        "content_trust": "untrusted_web",
+        **fields,
+    }
+
+
+async def test_search_web_returns_ranked_sources_in_the_standard_shape(
     tenants: tuple[str, str],
     tenant_keys: dict[str, str],
     perplexity: RecordedPerplexity,
 ) -> None:
-    """Fails when the model-facing payload drifts from the contract, a synthesis [n] marker has no source, or a
-    recency window is not sent to Perplexity or shares a cache entry with another window."""
+    """Fails when the model-facing payload drifts from the standard shape, provider rank order is not kept, an
+    uncitable row is not skipped, or the request body sent to the Search API changes."""
     tenant = tenants[0]
     query = _unique_query("What is the latest stable release of PostgreSQL?")
-    perplexity.reply(200, _recorded("sonar_postgresql_release.json"), times=3)
+    perplexity.reply(200, _recorded("search_postgresql_release.json"))
 
-    default_result = _final_result(await _run_search_web(tenant, {"query": query}))
-    wide_result = _final_result(await _run_search_web(tenant, {"query": query, "limit": 5}))
-    recent_result = _final_result(await _run_search_web(tenant, {"query": query, "recency": "week"}))
-    repeat_recent = _final_result(await _run_search_web(tenant, {"query": query, "recency": "week"}))
+    result = _final_result(await _run_search_web(tenant, {"query": query}))
 
-    assert default_result == {
-        "type": "search_web_result",
-        "query": query,
-        "synthesis": _POSTGRES_SYNTHESIS_LIMIT_3,
-        "sources": _cited_sources(_RELEASE_NOTES_SOURCE, _VERSIONING_SOURCE, _ANNOUNCEMENT_SOURCE),
-        "total_sources": 6,
-        "content_trust": "untrusted_web",
-    }
-    model = build_web_search_model_view(default_result)
-    assert model == {
-        **default_result,
+    assert result == _search_result(
+        query, _cited_sources(*_ranked(_HOMEPAGE_SOURCE, _RELEASE_NOTES_SOURCE, _VERSIONING_SOURCE))
+    )
+    assert build_web_search_model_view(result) == {
+        **result,
         "sources": [
             {
                 "index": source["index"],
@@ -312,39 +323,85 @@ async def test_search_web_returns_cited_sources_and_resolves_synthesis_markers(
                 "title": source["citation"]["title"],
                 "description": source["citation"]["description"],
             }
-            for source in default_result["sources"]
+            for source in result["sources"]
         ],
     }
-    returned_indexes = {source["index"] for source in default_result["sources"]}
-    assert {int(marker) for marker in re.findall(r"\[(\d+)\]", default_result["synthesis"])} == returned_indexes
 
-    homepage = _recorded("sonar_postgresql_release.json")["search_results"][0]
-    assert wide_result["sources"] == _cited_sources(
-        _RELEASE_NOTES_SOURCE,
-        _VERSIONING_SOURCE,
-        _ANNOUNCEMENT_SOURCE,
-        {
-            "index": 1,
-            "date": "2026-09-24",
-            "citation": {
-                "type": "web",
-                "url": homepage["url"],
-                "title": homepage["title"],
-                "description": homepage["snippet"],
-            },
-        },
-    )
-    assert wide_result["synthesis"] == _POSTGRES_SYNTHESIS_LIMIT_3
-
-    assert recent_result == repeat_recent == default_result
-
-    request = perplexity.requests[0]
-    assert str(request.url) == PERPLEXITY_SONAR_ENDPOINT
+    [request] = perplexity.requests
+    assert str(request.url) == PERPLEXITY_SEARCH_ENDPOINT
     assert request.headers["Authorization"] == f"Bearer {tenant_keys[tenant]}"
-    assert json.loads(request.content)["messages"][1] == {"role": "user", "content": query}
+    assert json.loads(request.content) == {"query": query, "max_results": 3}
+
+
+async def test_search_web_skips_rows_without_a_citable_http_url(
+    tenants: tuple[str, str],
+    tenant_keys: dict[str, str],
+    perplexity: RecordedPerplexity,
+) -> None:
+    """Fails when a URL-less, ``javascript:``, or unparsable row is returned or consumes a rank."""
+    payload = _recorded("search_postgresql_release.json")
+    payload["results"][0]["url"] = "https://[broken"
+    perplexity.reply(200, payload)
+    query = _unique_query("malformed source")
+
+    result = _final_result(await _run_search_web(tenants[0], {"query": query, "limit": 5}))
+
+    assert result["sources"] == _cited_sources(
+        *_ranked(_RELEASE_NOTES_SOURCE, _VERSIONING_SOURCE, _ANNOUNCEMENT_SOURCE)
+    )
+    assert json.loads(perplexity.requests[0].content) == {"query": query, "max_results": 5}
+
+
+@pytest.mark.parametrize(("recency", "days"), [("day", 1), ("week", 7), ("month", 30), ("year", 365)])
+async def test_search_web_sends_recency_as_a_published_after_date(
+    tenants: tuple[str, str],
+    tenant_keys: dict[str, str],
+    perplexity: RecordedPerplexity,
+    recency: str,
+    days: int,
+) -> None:
+    """Fails when a recency window is not converted to the UTC start date sent as the published-after filter and
+    echoed in the result, or when the provider's own recency switch is sent instead."""
+    perplexity.reply(200, _recorded("search_postgresql_release.json"))
+    query = _unique_query("PostgreSQL release news")
+
+    result = _final_result(await _run_search_web(tenants[0], {"query": query, "recency": recency}))
+
+    published_after = datetime.now(UTC).date() - timedelta(days=days)
+    assert (result["recency"], result["published_after"]) == (recency, published_after.isoformat())
+    assert json.loads(perplexity.requests[0].content) == {
+        "query": query,
+        "max_results": 3,
+        "search_after_date_filter": published_after.strftime("%m/%d/%Y"),
+    }
+
+
+async def test_search_web_caches_by_tenant_query_limit_and_published_after_date(
+    tenants: tuple[str, str],
+    tenant_keys: dict[str, str],
+    perplexity: RecordedPerplexity,
+) -> None:
+    """Fails when a repeated search pays the provider again, or when a different limit or date filter is served
+    from another search's cache entry."""
+    tenant = tenants[0]
+    query = _unique_query("latest PostgreSQL release")
+    perplexity.reply(200, _recorded("search_postgresql_release.json"), times=3)
+
+    default = _final_result(await _run_search_web(tenant, {"query": query}))
+    repeat = _final_result(await _run_search_web(tenant, {"query": f"  {query.upper()} "}))
+    wide = _final_result(await _run_search_web(tenant, {"query": query, "limit": 5}))
+    recent = _final_result(await _run_search_web(tenant, {"query": query, "recency": "week"}))
+    repeat_recent = _final_result(await _run_search_web(tenant, {"query": query, "recency": "week"}))
+
+    assert repeat["sources"] == default["sources"]
+    assert len(wide["sources"]) == 4
+    assert repeat_recent == recent
     bodies = [json.loads(request.content) for request in perplexity.requests]
-    assert [body.get("search_recency_filter") for body in bodies] == [None, None, "week"]
-    assert "search_recency_filter" not in bodies[0]
+    assert [(body["max_results"], body.get("search_after_date_filter")) for body in bodies] == [
+        (3, None),
+        (5, None),
+        (3, (datetime.now(UTC).date() - timedelta(days=7)).strftime("%m/%d/%Y")),
+    ]
 
 
 async def test_search_web_reports_no_results_when_perplexity_finds_nothing(
@@ -352,57 +409,36 @@ async def test_search_web_reports_no_results_when_perplexity_finds_nothing(
     tenant_keys: dict[str, str],
     perplexity: RecordedPerplexity,
 ) -> None:
-    """Fails when an empty provider answer is not reported with the no_results_found discriminator."""
+    """Fails when an empty provider result list is not reported with the no_results_found discriminator."""
     query = _unique_query("zqxv plorbnik vemmtrasq")
-    perplexity.reply(200, _recorded("sonar_no_results.json"))
+    perplexity.reply(200, _recorded("search_no_results.json"))
 
     result = _final_result(await _run_search_web(tenants[0], {"query": query}))
 
-    assert result == {
-        "type": "search_web_result",
-        "query": query,
-        "synthesis": None,
-        "sources": [],
-        "total_sources": 0,
-        "content_trust": "untrusted_web",
-        "no_results_reason": "no_results_found",
-    }
+    assert result == _search_result(query, [], no_results_reason="no_results_found")
 
 
-async def test_search_web_keeps_code_literals_out_of_citation_selection(
+async def test_search_web_text_returns_the_standard_shape_without_cite_handles(
     tenants: tuple[str, str],
     tenant_keys: dict[str, str],
     perplexity: RecordedPerplexity,
 ) -> None:
-    """Code indices must survive and must not displace actual cited evidence at a small result limit."""
-    payload = _recorded("sonar_postgresql_release.json")
-    synthesis = (
-        "Use `values[6]`, literal \\[6], and [6](https://example.com/manual).\n\n"
-        "```python\nvalues[6]\n```\n\nActual release evidence [2]."
+    """Fails when the conversation-free helper drifts from the tool's result shape."""
+    tenant = tenants[0]
+    query = _unique_query("PostgreSQL company profile")
+    perplexity.reply(200, _recorded("search_postgresql_release.json"))
+
+    async with tenant_context(tenant):
+        set_full_context_fixture(None, tenant, _USER_ID)
+        try:
+            result = await search_web_text(query=query, num_results=4)
+        finally:
+            clear_context()
+
+    assert result == _search_result(
+        query, _ranked(_HOMEPAGE_SOURCE, _RELEASE_NOTES_SOURCE, _VERSIONING_SOURCE, _ANNOUNCEMENT_SOURCE)
     )
-    payload["choices"][0]["message"]["content"] = synthesis
-    perplexity.reply(200, payload)
-
-    result = _final_result(await _run_search_web(tenants[0], {"query": _unique_query("code example"), "limit": 1}))
-
-    assert result["sources"] == _cited_sources(_RELEASE_NOTES_SOURCE)
-    assert result["synthesis"] == synthesis
-
-
-async def test_search_web_skips_a_malformed_source_url_without_losing_valid_evidence(
-    tenants: tuple[str, str],
-    tenant_keys: dict[str, str],
-    perplexity: RecordedPerplexity,
-) -> None:
-    """One malformed scraped URL must not turn an otherwise usable search into an internal error."""
-    payload = _recorded("sonar_postgresql_release.json")
-    payload["search_results"][0]["url"] = "https://[broken"
-    perplexity.reply(200, payload)
-
-    result = _final_result(await _run_search_web(tenants[0], {"query": _unique_query("malformed source")}))
-
-    assert result["sources"] == _cited_sources(_RELEASE_NOTES_SOURCE, _VERSIONING_SOURCE, _ANNOUNCEMENT_SOURCE)
-    assert result["synthesis"] == _POSTGRES_SYNTHESIS_LIMIT_3
+    assert json.loads(perplexity.requests[0].content) == {"query": query, "max_results": 4}
 
 
 @pytest.mark.parametrize(
@@ -461,11 +497,11 @@ async def test_search_web_recovers_when_a_429_clears_within_the_retry_bound(
 ) -> None:
     """Fails when a single burst 429 reaches the model instead of being absorbed by the Retry-After wait."""
     perplexity.reply(429, '{"error":"rate limit"}', headers={"retry-after": "0"})
-    perplexity.reply(200, _recorded("sonar_postgresql_release.json"))
+    perplexity.reply(200, _recorded("search_postgresql_release.json"))
 
     result = _final_result(await _run_search_web(tenants[0], {"query": _unique_query("latest PostgreSQL release")}))
 
-    assert result["sources"] == _cited_sources(_RELEASE_NOTES_SOURCE, _VERSIONING_SOURCE, _ANNOUNCEMENT_SOURCE)
+    assert result["sources"] == _cited_sources(*_ranked(_HOMEPAGE_SOURCE, _RELEASE_NOTES_SOURCE, _VERSIONING_SOURCE))
     assert len(perplexity.requests) == 2
 
 
@@ -494,19 +530,20 @@ async def test_search_web_recovers_when_the_retry_after_a_503_succeeds(
 ) -> None:
     """Fails when a single transient 503 reaches the model instead of being absorbed by the retry."""
     perplexity.reply(503, "upstream unavailable")
-    perplexity.reply(200, _recorded("sonar_postgresql_release.json"))
+    perplexity.reply(200, _recorded("search_postgresql_release.json"))
 
     result = _final_result(await _run_search_web(tenants[0], {"query": _unique_query("latest PostgreSQL release")}))
 
-    assert result["sources"] == _cited_sources(_RELEASE_NOTES_SOURCE, _VERSIONING_SOURCE, _ANNOUNCEMENT_SOURCE)
+    assert result["sources"] == _cited_sources(*_ranked(_HOMEPAGE_SOURCE, _RELEASE_NOTES_SOURCE, _VERSIONING_SOURCE))
     assert len(perplexity.requests) == 2
 
 
 @pytest.mark.parametrize(
     ("body", "message"),
     [
-        (_recorded("sonar_malformed_shape.json"), "Perplexity returned an unexpected response shape."),
-        ('{"choices":', "Perplexity returned malformed JSON."),
+        (_recorded("search_malformed_shape.json"), "Perplexity returned an unexpected response shape."),
+        ({"id": "recorded-row", "results": ["not an object"]}, "Perplexity returned an unexpected response shape."),
+        ('{"results":', "Perplexity returned malformed JSON."),
     ],
 )
 async def test_search_web_fails_loudly_on_a_malformed_provider_body(
@@ -574,7 +611,7 @@ async def test_search_web_dedupes_identical_concurrent_queries_within_one_tenant
     tenant_a, tenant_b = tenants
     query = _unique_query("latest PostgreSQL release")
     perplexity.gate = asyncio.Event()
-    perplexity.reply(200, _recorded("sonar_postgresql_release.json"), times=2)
+    perplexity.reply(200, _recorded("search_postgresql_release.json"), times=2)
 
     def start(tenant: str) -> Awaitable[list[Event]]:
         return asyncio.create_task(_run_search_web(tenant, {"query": query}))
@@ -595,7 +632,7 @@ async def test_search_web_dedupes_identical_concurrent_queries_within_one_tenant
 
 @pytest.mark.real_api
 async def test_search_web_live_perplexity_returns_resolvable_citations(tenants: tuple[str, str]) -> None:
-    """Fails when the live Perplexity response no longer projects into the cited-source contract."""
+    """Fails when the live Perplexity Search API response no longer projects into the cited-source contract."""
     if not _LIVE_PERPLEXITY_KEY:
         pytest.fail("The real_api search_web case requires PERPLEXITY_API_KEY")
     tenant = tenants[0]
@@ -612,14 +649,9 @@ async def test_search_web_live_perplexity_returns_resolvable_citations(tenants: 
     finally:
         await service.delete_integration(tenant_id=tenant, integration_id=PERPLEXITY_INTEGRATION_ID, user_id=_USER_ID)
 
-    assert set(result) == {"type", "query", "synthesis", "sources", "total_sources", "content_trust"}
-    assert result["type"] == "search_web_result"
-    assert result["content_trust"] == "untrusted_web"
-    assert isinstance(result["synthesis"], str) and result["synthesis"]
+    assert result == _search_result(query, result["sources"])
     assert 1 <= len(result["sources"]) <= 3
-    assert result["total_sources"] >= len(result["sources"])
-    indexes = {source["index"] for source in result["sources"]}
-    assert {int(marker) for marker in re.findall(r"\[(\d+)\]", result["synthesis"])} <= indexes
+    assert [source["index"] for source in result["sources"]] == list(range(1, len(result["sources"]) + 1))
     for source in result["sources"]:
         assert source["citation"]["type"] == "web"
         assert source["citation"]["url"].startswith(("https://", "http://"))

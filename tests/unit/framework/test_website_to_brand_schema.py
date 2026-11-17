@@ -43,7 +43,6 @@ from framework.services.website_to_brand import (
     _extract_site_links,
     _extract_stylesheet_hexes_from_texts,
     _extract_typography_hints,
-    _fetch_brand_search_context,
     _fetch_linked_stylesheet_texts,
     _format_search_context,
     suggest_brand_profile_from_url,
@@ -66,18 +65,24 @@ _UNSUPPORTED_STRICT_KEYWORDS = ("pattern", "format", "default")
 def test_format_search_context_reads_canonical_web_citation() -> None:
     context = _format_search_context(
         {
-            "results": [
+            "type": "search_web_result",
+            "query": "LangChain company profile",
+            "provider": "perplexity",
+            "recency": None,
+            "published_after": None,
+            "sources": [
                 {
-                    "content": "LangChain explains why companies should own their agent systems.",
-                    "metadata": {
-                        "citation": {
-                            "type": "web",
-                            "url": "https://www.langchain.com/blog/own-your-intelligence",
-                            "title": "Own Your Intelligence: The Key to Lasting AI Advantage",
-                        }
+                    "index": 1,
+                    "citation": {
+                        "type": "web",
+                        "url": "https://www.langchain.com/blog/own-your-intelligence",
+                        "title": "Own Your Intelligence: The Key to Lasting AI Advantage",
+                        "description": "LangChain explains why companies should own their agent systems.",
                     },
-                }
-            ]
+                },
+                {"index": 2, "citation": {"type": "web", "url": "https://www.langchain.com/"}},
+            ],
+            "content_trust": "untrusted_web",
         }
     )
 
@@ -1089,21 +1094,3 @@ async def test_fetch_linked_stylesheet_texts_returns_empty_when_no_links() -> No
 
     mock_fetch.assert_not_called()
     assert result == []
-
-
-@pytest.mark.asyncio
-async def test_fetch_brand_search_context_ignores_unexpected_shape(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Search context is optional; malformed tool output should not abort deterministic extraction."""
-    monkeypatch.setenv("PERPLEXITY_API_KEY", "test")
-
-    with patch("tools.research.search_web.search_web_text", new_callable=AsyncMock) as mock_search:
-        mock_search.return_value = "not a result dict"
-        result = await _fetch_brand_search_context(
-            company_information=CompanyInformation(
-                source_url="https://acme.test",
-                domain="acme.test",
-                company_name_candidate="Acme Corp",
-            )
-        )
-
-    assert result is None

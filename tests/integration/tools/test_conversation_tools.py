@@ -262,7 +262,7 @@ async def test_read_conversation_pages_whole_records_with_exact_markers(tenant: 
         1,
         "search_web",
         {"query": "Kestrel spares", "limit": 3},
-        {"type": "search_web_result", "synthesis": "Kestrel uses part K-7.", "content_trust": "untrusted_web"},
+        {"type": "search_web_result", "query": "Kestrel spares", "sources": [], "content_trust": "untrusted_web"},
     )
     await _assistant(tenant, conversation_id, 3, draft)
     await _user(tenant, conversation_id, 4, "Thanks.")
@@ -280,7 +280,7 @@ async def test_read_conversation_pages_whole_records_with_exact_markers(tenant: 
         "[seq:0 | User | 2026-08-31T23:50Z] List the Kestrel spare parts we stock.\n"
         '[seq:1 | Tool:search_web] args={"limit": 3, "query": "Kestrel spares"}\n'
         "[seq:2 | ToolResult:search_web | untrusted_web] "
-        '{"content_trust": "untrusted_web", "synthesis": "Kestrel uses part K-7.", "type": "search_web_result"}\n'
+        '{"content_trust": "untrusted_web", "query": "Kestrel spares", "sources": [], "type": "search_web_result"}\n'
         "[next_seq: 3]"
     )
     assert rest == "\n".join(
