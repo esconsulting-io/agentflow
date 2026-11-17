@@ -15,10 +15,10 @@ def _fixture(name: str) -> str:
 
 
 def test_parse_upload_file_accepts_repository_sample_formats():
-    """Batch uploads accept the repository's JSONL, JSON, and CSV sample files."""
-    jsonl_items = parse_upload_file(_fixture("emails.jsonl"))
-    json_items = parse_upload_file(_fixture("emails.json"))
-    csv_items = parse_upload_file(_fixture("emails.csv"))
+    """Batch uploads accept the repository's JSONL, JSON, and CSV sample files in their declared formats."""
+    jsonl_items = parse_upload_file(_fixture("emails.jsonl"), file_format="jsonl")
+    json_items = parse_upload_file(_fixture("emails.json"), file_format="json")
+    csv_items = parse_upload_file(_fixture("emails.csv"), file_format="csv")
 
     assert len(jsonl_items) == 5
     assert len(json_items) == 3
@@ -28,8 +28,8 @@ def test_parse_upload_file_accepts_repository_sample_formats():
     assert csv_items[2]["subject"] == "Bug Report: Export Crash"
 
 
-def test_parse_upload_file_treats_arbitrary_text_as_content_records():
-    """Plain text with punctuation should not be coerced into CSV rows."""
+def test_parse_upload_file_splits_text_into_paragraph_content_records():
+    """Text uploads keep punctuation and split on blank lines."""
     items = parse_upload_file(
         """
 Meeting notes, April 2026
@@ -37,6 +37,7 @@ Follow up with the customer, then send pricing.
 
 Second paragraph is still plain text.
 """,
+        file_format="text",
     )
 
     assert items == [
@@ -45,17 +46,17 @@ Second paragraph is still plain text.
     ]
 
 
-def test_parse_upload_file_accepts_single_content_column_csv():
-    """A common one-column content CSV should not include the header as an item."""
-    assert parse_upload_file("content\nFirst row\nSecond row") == [
+def test_parse_upload_file_reads_single_column_csv_header_as_field_name():
+    """A one-column CSV uses its header as the field name, not as an item."""
+    assert parse_upload_file("content\nFirst row\nSecond row", file_format="csv") == [
         {"content": "First row"},
         {"content": "Second row"},
     ]
 
 
-def test_parse_upload_file_keeps_simple_plain_text_lines_as_text():
-    """Single-word plain text headings should not be treated as arbitrary one-column CSV headers."""
-    assert parse_upload_file("Title\nFirst row\nSecond row") == [
+def test_parse_upload_file_keeps_every_text_line_as_content():
+    """A single-paragraph text upload yields one item per line, including a heading-like first line."""
+    assert parse_upload_file("Title\nFirst row\nSecond row", file_format="text") == [
         {"content": "Title"},
         {"content": "First row"},
         {"content": "Second row"},

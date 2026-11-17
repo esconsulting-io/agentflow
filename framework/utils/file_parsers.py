@@ -1,108 +1,125 @@
-"""
-File parsing utilities.
+"""Parsers for batch-upload files.
 
-Supports parsing of JSONL, JSON, and CSV file formats for batch processing.
+``parse_upload_file`` turns an uploaded file's text into batch items, parsing
+exactly the format the caller declares and raising ``ValueError`` with a
+user-facing message when the content does not match that format.
 """
 
-from collections.abc import Sequence
 import csv
 import io
 import json
-import re
-from typing import Any
+from typing import Any, Literal, assert_never
 
-_CSV_HEADER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]*$")
-_SINGLE_COLUMN_TEXT_HEADERS = {"body", "content", "input", "message", "prompt", "text"}
+UploadFileFormat = Literal["jsonl", "json", "csv", "tsv", "text"]
 
-
-def _looks_like_csv_header(fieldnames: Sequence[str] | None) -> bool:
-    if not fieldnames:
-        return False
-    if len(fieldnames) == 1:
-        fieldname = fieldnames[0].strip().lower()
-        return fieldnames[0] == fieldnames[0].strip() and fieldname in _SINGLE_COLUMN_TEXT_HEADERS
-    return all(field == field.strip() and _CSV_HEADER_RE.fullmatch(field) for field in fieldnames)
+_JSON_TYPE_NAMES: dict[type, str] = {
+    list: "array",
+    str: "string",
+    int: "number",
+    float: "number",
+    bool: "boolean",
+    type(None): "null",
+}
 
 
-def parse_upload_file(content: str) -> list[dict[str, Any]]:
-    """
-    Parse uploaded file content, attempting multiple formats.
+def _json_type_name(value: Any) -> str:
+    return _JSON_TYPE_NAMES[type(value)]
 
-    Tries formats in order:
-    1. JSONL (newline-delimited JSON)
-    2. JSON array
-    3. CSV with headers
 
-    Args:
-        content: File content as string
-
-    Returns:
-        List of dictionaries representing items
-
-    Raises:
-        ValueError: If content cannot be parsed in any supported format
-    """
-    text = content.strip()
-
-    if not text:
-        return []
-
+def _parse_jsonl(content: str) -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
-
-    # Try JSONL (newline-delimited JSON)
-    lines = text.splitlines()
-    if len(lines) > 1:
+    for line_number, line in enumerate(content.splitlines(), start=1):
+        if not line.strip():
+            continue
         try:
-            for line in lines:
-                line = line.strip()
-                if line:
-                    parsed = json.loads(line)
-                    # JSONL should have objects on each line, not arrays
-                    if isinstance(parsed, dict):
-                        items.append(parsed)
-                    else:
-                        # Not valid JSONL, try other formats
-                        items.clear()
-                        break
-            if items:
-                return items
-        except json.JSONDecodeError:
-            items.clear()
+            value = json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"JSONL line {line_number} is not valid JSON ({exc.msg}).") from exc
+        if not isinstance(value, dict):
+            raise ValueError(f"JSONL line {line_number} is a JSON {_json_type_name(value)}, not a JSON object.")
+        items.append(value)
+    return items
 
-    # Try JSON array
-    try:
-        data = json.loads(text)
-        if isinstance(data, list) and all(isinstance(item, dict) for item in data):
-            return data
-        # Single object - wrap in list
-        if isinstance(data, dict):
-            return [data]
-    except json.JSONDecodeError:
-        pass
 
-    # Fallback to CSV
+def _parse_json(text: str) -> list[dict[str, Any]]:
     try:
-        reader = csv.DictReader(io.StringIO(text))
-        items = list(reader)
-        # Ensure we actually got valid CSV data
-        looks_delimited = _looks_like_csv_header(reader.fieldnames) and (
-            len(reader.fieldnames or []) == 1 or any(separator in lines[0] for separator in (",", "\t"))
+        value = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"File is not valid JSON ({exc.msg} at line {exc.lineno}, column {exc.colno}).") from exc
+    if isinstance(value, dict):
+        return [value]
+    if not isinstance(value, list):
+        raise ValueError(
+            f"A JSON file must contain an object or an array of objects, not a JSON {_json_type_name(value)}."
         )
-        if items and looks_delimited and all(isinstance(item, dict) for item in items):
-            return items
-    except (csv.Error, ValueError, TypeError, UnicodeDecodeError):
-        pass
+    for index, item in enumerate(value, start=1):
+        if not isinstance(item, dict):
+            raise ValueError(f"JSON array item {index} is a JSON {_json_type_name(item)}, not a JSON object.")
+    return value
 
-    # Plain text fallback: split paragraphs first, then lines.
+
+def _parse_delimited(content: str, *, delimiter: str, label: str) -> list[dict[str, Any]]:
+    reader = csv.DictReader(io.StringIO(content.strip("\r\n")), delimiter=delimiter, strict=True)
+    try:
+        header = reader.fieldnames
+        if not header:
+            raise ValueError(f"{label} file has no header row.")
+        if any(not name.strip() for name in header):
+            raise ValueError(f"{label} header has an empty column name.")
+        duplicates = sorted({name for name in header if header.count(name) > 1})
+        if duplicates:
+            raise ValueError(f"{label} header repeats column name(s): {', '.join(duplicates)}.")
+        items: list[dict[str, Any]] = []
+        for row in reader:
+            if None in row or None in row.values():
+                raise ValueError(
+                    f"{label} line {reader.line_num} has a different number of fields than the header "
+                    f"({len(header)} columns)."
+                )
+            items.append(row)
+    except csv.Error as exc:
+        raise ValueError(f"{label} line {reader.line_num + 1} could not be parsed ({exc}).") from exc
+    return items
+
+
+def _parse_text(text: str) -> list[dict[str, Any]]:
     paragraphs = [part.strip() for part in text.split("\n\n") if part.strip()]
     if len(paragraphs) > 1:
         return [{"content": paragraph} for paragraph in paragraphs]
-    lines = [line.strip() for line in text.splitlines() if line.strip()]
-    if lines:
-        return [{"content": line} for line in lines]
-
-    # If we get here, parsing failed
-    raise ValueError("Could not parse file. Supported formats: JSONL, JSON array, CSV with headers, or plain text.")
+    return [{"content": line.strip()} for line in text.splitlines() if line.strip()]
 
 
-__all__ = ["parse_upload_file"]
+def parse_upload_file(content: str, *, file_format: UploadFileFormat) -> list[dict[str, Any]]:
+    """Parse an uploaded batch file in its declared format.
+
+    - ``jsonl``: every non-blank line is one JSON object.
+    - ``json``: an array of JSON objects, or a single object (one item).
+    - ``csv`` / ``tsv``: a header row of unique, non-empty column names, then one
+      item per row keyed by those names; every row has the header's field count.
+      A header with no data rows yields no items.
+    - ``text``: one ``{"content": ...}`` item per blank-line-separated paragraph,
+      or per non-blank line when the text is a single paragraph.
+
+    Empty or whitespace-only content yields no items in every format.
+
+    Raises:
+        ValueError: The content does not match ``file_format``; the message
+            names the offending line or item and is safe to show to users.
+    """
+    text = content.strip()
+    if not text:
+        return []
+    if file_format == "jsonl":
+        return _parse_jsonl(content)
+    if file_format == "json":
+        return _parse_json(text)
+    if file_format == "csv":
+        return _parse_delimited(content, delimiter=",", label="CSV")
+    if file_format == "tsv":
+        return _parse_delimited(content, delimiter="\t", label="TSV")
+    if file_format == "text":
+        return _parse_text(text)
+    assert_never(file_format)
+
+
+__all__ = ["UploadFileFormat", "parse_upload_file"]

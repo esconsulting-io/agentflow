@@ -16,7 +16,7 @@ from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from app.endpoints.batch_helpers import MAX_RESULTS_LIMIT, submit_async_operation
-from app.endpoints.files import submit_uploaded_batch_file
+from app.endpoints.files import UPLOAD_FORMATS_DESCRIPTION, submit_uploaded_batch_file
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.batch.job_store import (
     ASYNC_JOB_TERMINAL_STATUSES,
@@ -342,7 +342,7 @@ async def create_batch(
     return await submit_async_operation(request, current_user, idempotency_key=idempotency_key)
 
 
-@router.post("/upload", response_model=OperationJobResponse)
+@router.post("/upload", response_model=OperationJobResponse, description=UPLOAD_FORMATS_DESCRIPTION)
 async def upload_batch_file(
     file: UploadFile = File(...),
     operation: str | None = Form(default=None),

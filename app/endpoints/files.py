@@ -5,6 +5,7 @@ File management endpoints
 from __future__ import annotations
 
 import json
+from pathlib import PurePath
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 
@@ -12,7 +13,7 @@ from app.endpoints.batch_helpers import submit_async_operation
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.batch.models import CompletionRequest, OperationItemModel, OperationJobResponse
 from framework.logging.enhanced_logger import get_logger
-from framework.utils.file_parsers import parse_upload_file
+from framework.utils.file_parsers import UploadFileFormat, parse_upload_file
 
 router = APIRouter(
     prefix="/files",
@@ -23,6 +24,39 @@ logger = get_logger()
 # File upload limits
 MAX_FILE_SIZE = 100 * 1024 * 1024  # 100MB
 MAX_ITEMS_PER_FILE = 1_000_000  # 1 million items
+
+UPLOAD_FORMAT_BY_EXTENSION: dict[str, UploadFileFormat] = {
+    ".jsonl": "jsonl",
+    ".ndjson": "jsonl",
+    ".json": "json",
+    ".csv": "csv",
+    ".tsv": "tsv",
+    ".txt": "text",
+    ".md": "text",
+}
+
+UPLOAD_FORMATS_DESCRIPTION = """The file's extension declares its format:
+
+- `.jsonl` / `.ndjson`: one JSON object per line.
+- `.json`: an array of JSON objects, or a single JSON object.
+- `.csv` / `.tsv`: a header row of unique column names, then one item per row.
+- `.txt` / `.md`: one `content` item per blank-line-separated paragraph, or per line for a single paragraph.
+
+A file with any other extension is rejected with 415; content that does not match its declared format is rejected
+with 400."""
+
+
+def _upload_file_format(filename: str | None) -> UploadFileFormat:
+    """Return the format declared by ``filename``'s extension, or raise 415."""
+    extension = PurePath(filename).suffix.lower() if filename else ""
+    file_format = UPLOAD_FORMAT_BY_EXTENSION.get(extension)
+    if file_format is None:
+        accepted = ", ".join(UPLOAD_FORMAT_BY_EXTENSION)
+        raise HTTPException(
+            status_code=415,
+            detail=f"Unsupported batch file {filename!r}. The file name must end in one of: {accepted}.",
+        )
+    return file_format
 
 
 async def submit_uploaded_batch_file(
@@ -49,6 +83,7 @@ async def submit_uploaded_batch_file(
     current_user: AuthenticatedPrincipal,
 ) -> OperationJobResponse:
     """Shared implementation for multipart batch uploads."""
+    file_format = _upload_file_format(file.filename)
     content_bytes = await file.read()
 
     # Check file size
@@ -58,7 +93,7 @@ async def submit_uploaded_batch_file(
         )
 
     try:
-        items_raw = parse_upload_file(content_bytes.decode("utf-8"))
+        items_raw = parse_upload_file(content_bytes.decode("utf-8-sig"), file_format=file_format)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
@@ -130,7 +165,7 @@ async def submit_uploaded_batch_file(
     return await submit_async_operation(request, current_user)
 
 
-@router.post("", response_model=OperationJobResponse)
+@router.post("", response_model=OperationJobResponse, description=UPLOAD_FORMATS_DESCRIPTION)
 async def upload_file(
     file: UploadFile = File(...),
     operation: str | None = Form(default=None),
