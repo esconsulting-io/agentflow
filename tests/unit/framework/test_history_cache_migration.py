@@ -33,6 +33,7 @@ from framework.prompts.context_aggregation import TURN_INPUT_ENRICHMENT_KEY, bui
 from framework.prompts.system_context import system_event_block
 from framework.registry import tool_registry
 from framework.tools import result_serialization
+from framework.utils import shared_cache
 from framework.utils.async_tasks import drain_background_tasks
 from framework.utils.shared_cache import SharedCache
 
@@ -1479,10 +1480,8 @@ async def test_background_cache_write_serializes_history_payload(monkeypatch, _i
         async def set(self, key, payload, ex=None):  # noqa: ANN001, ARG002
             self.payload = payload
 
-    cache = _isolate_history_cache
     redis = CaptureRedis()
-    cache._redis = redis
-    cache._redis_checked = True
+    monkeypatch.setattr(shared_cache, "get_shared_redis", AsyncMock(return_value=redis))
 
     monkeypatch.setattr(history_rebuilder, "get_tenant_id", lambda: "tenant-a")
     parts = [_part(1, "user", "hello"), _part(2, "agent_text", "hi", call_id="a1")]

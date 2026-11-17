@@ -1,29 +1,12 @@
-"""Shared-cache abstraction: Redis when ``REDIS_URL`` is set, in-process
-TTL+LRU fallback otherwise.
+"""Two-tier JSON cache: a per-worker TTL+LRU map in front of the shared Redis.
 
-Purpose
--------
-
-Several hot-path caches in agentflow are per-worker (settings, history
-snapshots, prompt context, etc.). Under multi-worker deployments, every worker
-pays the cold-fetch cost independently: N replicas → N × the latency and
-N × the backend load for the first request per (cache_key) per TTL window.
-
-This module gives those caches a drop-in replacement that:
-
-- Uses Redis when available, so cache hits are shared across all workers
-  (one cold fetch per cluster per TTL window instead of one per worker)
-- Falls back to the in-process TTL+LRU when Redis is unavailable or when
-  a Redis operation fails mid-request, so we never crash a hot path on
-  cache infrastructure failure
-- Bounds and catches every Redis call so transient Redis hiccups don't
-  cascade to user-visible failures
-- Emits hit/miss metrics via the observability client so we can graph
-  each cache's contribution
-
-The API is deliberately small: ``get(key)``, ``set(key, value)``. Values
-must be JSON-serializable. Keys are namespaced by a cache name so one
-Redis instance can back multiple caches without collisions.
+``SharedCache`` stores JSON-serializable values under
+``agentflow_cache:<cache_name>:<key>`` in the process's shared Redis client
+(``framework.utils.redis_pool.get_shared_redis``) and in a bounded in-process
+TTL+LRU map. Without ``REDIS_URL`` it is a local-only cache. Every Redis call
+is bounded by a timeout, and a Redis failure is logged and served from the
+local map instead of failing the caller. Each operation emits a
+``shared_cache`` hit/miss metric tagged with the cache name and backend.
 """
 
 from __future__ import annotations
@@ -31,20 +14,18 @@ from __future__ import annotations
 import asyncio
 import json
 from typing import Any
-from weakref import WeakSet
 
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.local_ttl_cache import MISSING, TtlLruCache
-from framework.utils.redis_pool import close_redis_client
+from framework.utils.redis_pool import get_shared_redis
 
 logger = get_logger()
-_shared_cache_instances: WeakSet[SharedCache] = WeakSet()
 _REDIS_OPERATION_TIMEOUT_SECONDS = 1.0
 _REDIS_DELETE_BATCH_SIZE = 500
 
 
 class SharedCache:
-    """A shared cache with Redis-first, in-process fallback.
+    """A two-tier cache: an in-process TTL+LRU map in front of the shared Redis client.
 
     Keys are automatically namespaced with ``cache_name`` so one Redis
     instance can back multiple independent caches. Values must be
@@ -58,9 +39,6 @@ class SharedCache:
         ttl_sec: TTL applied to both Redis and the in-process fallback.
         max_local_entries: Bound for the in-process fallback. Not enforced
             on Redis (use Redis's own eviction policy).
-        namespace: Optional deployment-level prefix (e.g. environment name)
-            so dev/staging/prod can share a Redis instance without key
-            collisions.
     """
 
     def __init__(
@@ -69,84 +47,37 @@ class SharedCache:
         cache_name: str,
         ttl_sec: float,
         max_local_entries: int = 500,
-        namespace: str | None = None,
     ) -> None:
         if not cache_name or not cache_name.strip():
             raise ValueError("cache_name must be a non-empty string")
         self._cache_name = cache_name.strip()
         self._ttl_sec = float(ttl_sec)
-        self._namespace = (namespace or "").strip()
         self._local: TtlLruCache[str, Any] = TtlLruCache(max_entries=max_local_entries, ttl_seconds=ttl_sec)
-        self._redis: Any | None = None
-        self._redis_checked = False
-        _shared_cache_instances.add(self)
 
     @property
     def cache_name(self) -> str:
         return self._cache_name
 
     def _redis_key(self, key: str) -> str:
-        parts = ["agentflow_cache"]
-        if self._namespace:
-            parts.append(self._namespace)
-        parts.append(self._cache_name)
-        parts.append(key)
-        return ":".join(parts)
-
-    async def _get_redis(self) -> Any | None:
-        """Lazy-load a Redis client on first use. Returns None when
-        ``REDIS_URL`` is unset or when the client library is missing.
-        """
-        if self._redis_checked:
-            return self._redis
-        self._redis_checked = True
-        try:
-            from config.settings import REDIS_URL
-        except Exception:  # noqa: BLE001 — config import is infallible in practice
-            return None
-        if not REDIS_URL:
-            return None
-        try:
-            import redis.asyncio as aioredis  # type: ignore[import-not-found]
-
-            self._redis = aioredis.from_url(REDIS_URL, decode_responses=True)
-            logger.info(f"SharedCache[{self._cache_name}]: Redis backend initialized ({REDIS_URL.split('@')[-1]})")
-        except Exception as e:  # noqa: BLE001 — redis is optional
-            logger.warning(f"SharedCache[{self._cache_name}]: Redis unavailable, using in-process fallback: {e}")
-            self._redis = None
-        return self._redis
+        return f"agentflow_cache:{self._cache_name}:{key}"
 
     async def get(self, key: str) -> Any | None:
         """Return the cached value for ``key``, or None on miss / TTL expiry.
 
-        **Local-first** read strategy: check the in-process LRU before
-        hitting Redis. Same-worker consecutive reads (e.g. history
-        rebuilder during a tool-call loop, settings reads across
-        prompt-building stages) then pay O(1) instead of a Redis
-        round-trip + JSON deserialization per call. Redis is still
-        consulted on local miss, and Redis hits populate the local LRU
-        so subsequent reads of the same key on the same worker short
-        circuit. Writes always go to both backends via ``set()``.
+        Reads the in-process map first, then Redis on a local miss. A Redis
+        hit is stored in the in-process map so later reads of that key on this
+        worker skip Redis. ``set()`` writes both tiers.
 
-        Consistency notes:
-        - Cross-worker updates propagate at most one TTL later because
-          worker B's local LRU has its own TTL. This matches the
-          pre-SharedCache behavior where each worker had its own
-          stale-for-TTL cache, so we're no worse off than before.
-        - The history cache path layers an explicit incremental-delta
-          query on top of ``get()``, so stale cross-worker snapshots
-          get corrected by the next ``get_conversation_parts(min_seq=...)``
-          call anyway.
-        - Transient Redis outages are still survivable: the local LRU
-          served whatever the worker last saw, and writes buffered in
-          Redis propagate when it recovers.
+        Consistency: each worker's in-process entry lives for up to one TTL,
+        so a value written by another worker can be stale here for up to one
+        TTL. A Redis error or timeout is logged and treated as a miss.
         """
         local_value = self._local.get(key)
         if local_value is not MISSING:
             _emit_metric(self._cache_name, hit=True, backend="local")
             return local_value
 
-        redis_client = await self._get_redis()
+        redis_client = await get_shared_redis()
         if redis_client is not None:
             try:
                 async with asyncio.timeout(_REDIS_OPERATION_TIMEOUT_SECONDS):
@@ -177,7 +108,7 @@ class SharedCache:
         changes the cache contract and corrupts readback shape.
         """
         self._local.set(key, value)
-        redis_client = await self._get_redis()
+        redis_client = await get_shared_redis()
         if redis_client is None:
             return
         try:
@@ -209,7 +140,7 @@ class SharedCache:
         Tolerates Redis hiccups; the local eviction is unconditional.
         """
         self._local.delete(key)
-        redis_client = await self._get_redis()
+        redis_client = await get_shared_redis()
         if redis_client is None:
             return
         try:
@@ -221,7 +152,7 @@ class SharedCache:
     async def delete_prefix(self, prefix: str) -> None:
         """Evict every key beginning with ``prefix`` from both backends."""
         self._local.delete_where(lambda local_key: local_key.startswith(prefix))
-        redis_client = await self._get_redis()
+        redis_client = await get_shared_redis()
         if redis_client is None:
             return
         try:
@@ -241,20 +172,6 @@ class SharedCache:
                     break
         except Exception as e:  # noqa: BLE001 — tolerate Redis hiccups
             logger.warning(f"SharedCache[{self._cache_name}]: Redis prefix delete failed for {prefix}: {e}")
-
-    async def aclose(self) -> None:
-        """Close this cache's Redis client, if one was opened."""
-        redis_client = self._redis
-        self._redis = None
-        self._redis_checked = False
-        if redis_client is not None:
-            await close_redis_client(redis_client)
-
-
-async def close_shared_cache_clients() -> None:
-    """Close Redis clients owned by all live SharedCache instances."""
-    for cache in list(_shared_cache_instances):
-        await cache.aclose()
 
 
 def _emit_metric(cache_name: str, *, hit: bool, backend: str) -> None:

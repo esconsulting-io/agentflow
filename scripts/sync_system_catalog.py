@@ -109,11 +109,8 @@ async def main() -> int:
     finally:
         from framework.database.connection import close_database
         from framework.utils.redis_pool import close_shared_redis
-        from framework.utils.shared_cache import close_shared_cache_clients
 
-        cleanup = await asyncio.gather(
-            close_database(), close_shared_redis(), close_shared_cache_clients(), return_exceptions=True
-        )
+        cleanup = await asyncio.gather(close_database(), close_shared_redis(), return_exceptions=True)
         for failure in cleanup:
             if isinstance(failure, BaseException):
                 logger.warning(f"System catalog sync cleanup failed: {type(failure).__name__}")

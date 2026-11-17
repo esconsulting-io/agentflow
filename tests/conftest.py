@@ -147,7 +147,6 @@ from framework.utils import (  # noqa: E402 — must follow sys.path setup above
     detached_run_state as _detached_run_state,
     redis_pool as _redis_pool,
     request_dedup as _request_dedup,
-    shared_cache as _shared_cache,
 )
 
 
@@ -209,7 +208,6 @@ def _finish_clean_test_environment() -> None:
 async def _close_loop_bound_test_clients() -> None:
     """Close async clients on the event loop that used them."""
     await _redis_pool.close_shared_redis()
-    await _shared_cache.close_shared_cache_clients()
     vector_module = sys.modules.get("framework.knowledge.vectordb.pgvector_db")
     if vector_module is not None:
         await vector_module.close_shared_pools()
