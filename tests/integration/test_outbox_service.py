@@ -493,9 +493,9 @@ class TestHandlerRegistry:
 @pytest.fixture
 def protected_writer():
     """The actual nullable-message execution run; never seed private authority JSON."""
+    from framework.execution.root_turn import hold_root_turn
     from framework.services.conversation_root_turn_service import bind_root_turn
     from framework.services.conversation_service import ConversationService
-    from framework.utils.conversation_serializer import hold_root_turn
 
     @asynccontextmanager
     async def opened():
@@ -995,9 +995,9 @@ async def test_released_unsealed_writer_cannot_enqueue_or_be_regranted_by_succes
     with pytest.raises(RootTurnAuthorityLost):
         await enqueue_outbox("record_text_segment", payload, apply_inline=False)
     # A new run on that same conversation cannot make the old envelope valid.
+    from framework.execution.root_turn import hold_root_turn
     from framework.services.conversation_root_turn_service import bind_root_turn
     from framework.services.conversation_service import ConversationService
-    from framework.utils.conversation_serializer import hold_root_turn
 
     successor = await ConversationService.create_run(
         conversation_id=writer.conversation_id,

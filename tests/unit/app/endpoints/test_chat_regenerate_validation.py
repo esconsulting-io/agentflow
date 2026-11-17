@@ -35,6 +35,8 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_
 from framework import cancellation as cancellation_registry
 from framework.agents.conversation_memory import build_memory_checkpoint_fingerprint
 from framework.database.base import ConversationData, ConversationPartData
+from framework.execution import request_lock as request_dedup_module
+from framework.execution.request_lock import RequestLockLease
 from framework.execution.runtime_context import RuntimeContext
 from framework.guardrails.execution import GuardrailExecutionPlan
 from framework.models.agent_models import AgentConfig
@@ -43,9 +45,7 @@ from framework.models.kb_retrieval_options import KBRetrievalOptions
 from framework.models.memory_policy import MemoryPolicy
 from framework.services.conversation_service import ConversationService
 from framework.tools.tool_manager import ToolManager
-from framework.utils import request_dedup as request_dedup_module
 from framework.utils.datetime_utils import utc_now_naive
-from framework.utils.request_dedup import RequestLockLease
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.request_lock import grant_request_lock
 from tests.fixtures.root_turn import patch_root_turn_ownership

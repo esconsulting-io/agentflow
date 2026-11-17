@@ -15,7 +15,7 @@ import pytest
 
 from app.endpoints.knowledge_bases import create_from_files
 from framework.knowledge.sources.image_text import PdfRegionImageTextConfig
-from framework.utils.file_utils import ZipExtractionError, safe_extract_zip
+from framework.knowledge.upload_staging import ZipExtractionError, safe_extract_zip
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.unit]

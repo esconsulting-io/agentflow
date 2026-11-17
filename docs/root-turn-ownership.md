@@ -6,7 +6,7 @@ background follow-up (goal start, goal wake, goal progress, artifact action,
 background completion, child-message wake). Ownership is the
 PostgreSQL lease in `conversation_root_turn_leases`
 (`framework/services/conversation_root_turn_service.py`), held through
-`hold_root_turn` (`framework/utils/conversation_serializer.py`).
+`hold_root_turn` (`framework/execution/root_turn.py`).
 
 ## Contract
 

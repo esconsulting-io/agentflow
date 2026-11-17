@@ -48,16 +48,7 @@ from framework.knowledge.creation_runtime import (
 )
 from framework.knowledge.kb_lifecycle import delete_kb_resources_by_identity
 from framework.knowledge.sources.image_text import default_file_image_text_config
-from framework.llm.litellm_service import (
-    BudgetEnforcementUnavailable,
-    BudgetLimitReached,
-    LLMRateLimitExceeded,
-    RunBudgetReached,
-)
-from framework.services.s3_service import TenantStorageNotProvisioned, TenantStorageUnavailable
-from framework.services.tenant_llm_service import TenantModelPolicyError
-from framework.utils.async_tasks import await_cancellation_safe, fire_and_forget
-from framework.utils.file_utils import (
+from framework.knowledge.upload_staging import (
     INVALID_ZIP_ARCHIVE_DETAIL,
     MAX_ZIP_COMPRESSION_RATIO,
     SUPPORTED_FILE_TYPES,
@@ -70,6 +61,15 @@ from framework.utils.file_utils import (
     save_uploaded_files,
     validate_uploaded_files,
 )
+from framework.llm.litellm_service import (
+    BudgetEnforcementUnavailable,
+    BudgetLimitReached,
+    LLMRateLimitExceeded,
+    RunBudgetReached,
+)
+from framework.services.s3_service import TenantStorageNotProvisioned, TenantStorageUnavailable
+from framework.services.tenant_llm_service import TenantModelPolicyError
+from framework.utils.async_tasks import await_cancellation_safe, fire_and_forget
 
 MAX_ARCHIVE_BYTES = 25 * 1024 * 1024
 MAX_ARCHIVE_ENTRIES = 500

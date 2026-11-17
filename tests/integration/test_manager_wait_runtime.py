@@ -22,6 +22,7 @@ from framework.agents.tool_executor import _background_child_context
 from framework.batch import job_store
 from framework.budget.providers import tenant_budget_context
 from framework.database.connection import get_async_session, get_database, set_current_tenant
+from framework.execution.root_turn import hold_root_turn
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.models.agent_models import AgentConfig
@@ -31,7 +32,6 @@ from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import build_execution_part_id, build_execution_response_part_id
 from framework.services.execution_service import ExecutionService
 from framework.utils.async_tasks import drain_background_tasks
-from framework.utils.conversation_serializer import hold_root_turn
 from framework.workers.batch_capacity import BatchJobBackgroundCapacity
 from framework.workers.batch_worker import BatchJobWorker
 from tests.integration.conftest import CompletionIntent, provider_user_text

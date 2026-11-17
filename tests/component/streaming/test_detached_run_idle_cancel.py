@@ -9,7 +9,7 @@ must not bill tokens forever.
 
 These tests drive the real cancellation registry (``register_call`` /
 ``cancel_call`` / ``is_call_active``) and the real cross-worker shared-state
-store (``framework.utils.detached_run_state``) backed by a fake Redis, so
+store (``framework.execution.detached_run_state``) backed by a fake Redis, so
 subscriber presence and progress are exercised exactly as in production —
 including the cross-worker case where presence recorded by one ``attach`` is
 read by the watchdog poll without any in-process watchdog object linking them.
@@ -38,7 +38,7 @@ from framework.cancellation import (
     is_call_active,
     register_call,
 )
-from framework.utils import detached_run_state
+from framework.execution import detached_run_state
 
 pytestmark = [pytest.mark.core]
 

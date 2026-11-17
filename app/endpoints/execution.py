@@ -152,11 +152,18 @@ from framework.database.connection import get_async_session
 from framework.evals.context import eval_environment_scope, eval_environment_tool_catalog_scope
 from framework.evals.reference import eval_environment_now
 from framework.exceptions import FrameworkError
+from framework.execution.request_lock import (
+    RequestLockLease,
+    RequestLockUnavailable,
+    try_acquire_request_lock,
+)
 from framework.execution.request_preparation import (
     _extract_personalization,
     _load_prompt_configs,
     _load_user_settings,
 )
+from framework.execution.root_turn import RootTurnBusy, hold_root_turn
+from framework.execution.run_callback_registry import register_run_callback
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.execution.runtime_partition import current_runtime_scope_partition
 from framework.execution.scoped_runtime import (
@@ -232,7 +239,6 @@ from framework.streaming.capacity import SseSlotLease, acquire_sse_slot_or_503
 from framework.streaming.event_collection import collect_events_to_json
 from framework.streaming.response import DEFAULT_SSE_CONNECTION_TIMEOUT, create_sse_response
 from framework.utils.async_tasks import fire_and_forget
-from framework.utils.conversation_serializer import RootTurnBusy, hold_root_turn
 from framework.utils.datetime_utils import as_utc_naive
 
 # Import execution utilities directly
@@ -243,12 +249,6 @@ from framework.utils.kwargs_utils import (
     extract_client_continuation_ids,
 )
 from framework.utils.redis_pool import get_shared_redis, redis_key_segment
-from framework.utils.request_dedup import (
-    RequestLockLease,
-    RequestLockUnavailable,
-    try_acquire_request_lock,
-)
-from framework.utils.run_callback_registry import register_run_callback
 
 # Create router with authentication required for all routes
 router = APIRouter(

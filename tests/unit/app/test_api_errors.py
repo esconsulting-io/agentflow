@@ -164,8 +164,8 @@ def test_chat_registry_failures_release_admission_and_preserve_error_contract(mo
     from app.middleware.auth0_middleware import get_current_principal, get_current_user
     from framework.agents import database_registry
     from framework.bootstrap import tenant_bootstrap
+    from framework.execution import request_lock
     from framework.streaming import capacity
-    from framework.utils import request_dedup
     from tests.fixtures.principals import authenticated_principal_fixture
     from tests.fixtures.settings import user_settings_fixture
 
@@ -191,9 +191,9 @@ def test_chat_registry_failures_release_admission_and_preserve_error_contract(mo
     monkeypatch.setattr(execution, "_load_user_settings", AsyncMock(return_value=user_settings_fixture()))
     monkeypatch.setattr(execution, "_resolve_request_tool_context_admin", AsyncMock(return_value=False))
     # Own local admission state; Redis is an external boundary, not the failure under test.
-    monkeypatch.setattr(request_dedup.config_settings, "REDIS_URL", "")
-    monkeypatch.setattr(request_dedup, "get_shared_redis", AsyncMock(return_value=None))
-    monkeypatch.setattr(request_dedup, "_local_locks", {})
+    monkeypatch.setattr(request_lock.config_settings, "REDIS_URL", "")
+    monkeypatch.setattr(request_lock, "get_shared_redis", AsyncMock(return_value=None))
+    monkeypatch.setattr(request_lock, "_local_locks", {})
     semaphore = asyncio.Semaphore(1)
     monkeypatch.setattr(capacity, "_sse_semaphore", semaphore)
     monkeypatch.setattr(capacity, "_shutting_down", False)

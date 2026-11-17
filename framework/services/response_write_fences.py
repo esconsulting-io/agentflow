@@ -1936,11 +1936,11 @@ async def standalone_conversation_writer(
     """Adopt only a genuine otherwise-unowned root; an existing delegate never becomes a new root."""
     from framework.batch.job_store import current_job_claim
     from framework.context.tool_context import get_auth_principal
+    from framework.execution.root_turn import hold_root_turn
     from framework.services.access_control_service import require_conversation_access
     from framework.services.agent_chat_runtime import error_payload_from_exception, settle_conversation_run
     from framework.services.conversation_root_turn_service import bind_root_turn, current_root_turn
     from framework.services.conversation_service import ConversationService
-    from framework.utils.conversation_serializer import hold_root_turn
 
     if conversation_id is None:
         yield None

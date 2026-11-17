@@ -18,6 +18,7 @@ from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.connection import get_database
 from framework.database.migration_models import BatchJob, Conversation, ConversationGrant, ConversationPart
 from framework.exceptions import ToolError
+from framework.execution.root_turn import hold_root_turn
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.services import background_follow_up_jobs
 from framework.services.agent_chat_runtime import settle_conversation_run
@@ -29,7 +30,6 @@ from framework.services.execution_contract import build_execution_part_id, build
 from framework.tools.result_bounding import tool_result_budget_tokens
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool import get_full_tool_result
-from framework.utils.conversation_serializer import hold_root_turn
 from framework.utils.datetime_utils import utc_now_naive
 from tests.fixtures.principals import canonical_test_user_id
 from tests.integration.conftest import create_completed_sub_agent_source

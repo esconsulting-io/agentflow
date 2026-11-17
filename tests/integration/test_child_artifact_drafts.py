@@ -25,6 +25,7 @@ from framework.artifacts.child_drafts import ArtifactAuthoringScope, artifact_au
 from framework.artifacts.json_contract import canonical_json_hash
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.connection import get_async_session, get_database
+from framework.execution.root_turn import hold_root_turn
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.models.approval_models import ApprovalRequest
 from framework.models.enums import CACHED_TOOL_RESULT_KEY
@@ -55,7 +56,6 @@ from framework.streaming.artifact_middleware import ArtifactMiddleware
 from framework.streaming.event_json import event_to_public_dict
 from framework.streaming.response import create_sse_response
 from framework.tools.runtime_context import build_tool_runtime_context
-from framework.utils.conversation_serializer import hold_root_turn
 from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.integration.api.canonical_usage_columns import (

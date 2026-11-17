@@ -36,6 +36,7 @@ from app.middleware.auth0_middleware import (
     get_current_principal,
     get_current_user,
 )
+from framework.execution import request_lock as request_dedup_module
 from framework.knowledge import kb_registry
 from framework.knowledge.base import Document as KBDocument
 from framework.knowledge.knowledge_base import KnowledgeBase
@@ -46,7 +47,6 @@ from framework.services.catalog_agent_associations import AgentRef
 from framework.services.scoped_config_effective_service import ScopedConfigEffectiveService
 from framework.services.scoped_config_override_service import ScopedConfigOverrideService
 from framework.services.scoped_resource_binding_service import ScopedResourceBinding, ScopedResourceBindingService
-from framework.utils import request_dedup as request_dedup_module
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.request_lock import TEST_LOCK_OWNER, grant_request_lock
 from tests.fixtures.settings import user_settings_fixture

@@ -18,6 +18,8 @@ from app.endpoints.sse_event_shapes import (
 )
 from config.settings import settings
 from framework.cancellation import cancel_call, is_call_active
+from framework.execution import detached_run_state
+from framework.execution.request_lock import RequestLockLease
 from framework.memory.sleep_time import schedule_memory_creation
 from framework.security.redaction import redact_text, redact_value
 from framework.services import agent_chat_runtime
@@ -26,9 +28,7 @@ from framework.services.budget_warning_service import BudgetWarningPreflight, pr
 from framework.services.conversation_root_turn_service import current_root_turn
 from framework.streaming.capacity import SseSlotLease
 from framework.streaming.response import create_sse_response
-from framework.utils import detached_run_state
 from framework.utils.async_tasks import fire_and_forget
-from framework.utils.request_dedup import RequestLockLease
 
 PREFLIGHT_FAILURE_FINALIZATION_TIMEOUT_SECONDS = 5.0
 
@@ -49,7 +49,7 @@ class _DetachedRunIdleWatchdog:
 
     * Both governance inputs — subscriber presence and last-progress time —
       live in Redis keyed by ``root_call_id`` (see
-      ``framework.utils.detached_run_state``), so a run consumed on worker A
+      ``framework.execution.detached_run_state``), so a run consumed on worker A
       is governed correctly when a recovery-stream reconnect on worker B is
       watching it, and progress observed only on the consuming worker is
       visible to the poll wherever it runs. Without Redis the state degrades
@@ -222,7 +222,7 @@ class _DetachedRunIdleWatchdog:
 # Active idle watchdogs keyed by ``root_call_id``. These hold the per-worker
 # asyncio poll/ceiling tasks for runs consumed on THIS worker; the governance
 # state they read (subscriber presence, last-progress time) is shared across
-# workers via ``framework.utils.detached_run_state``. A run consumed on
+# workers via ``framework.execution.detached_run_state``. A run consumed on
 # another worker has no entry here, but its subscriber/progress state is still
 # visible to that worker's poll.
 _DETACHED_RUN_IDLE_WATCHDOGS: dict[str, _DetachedRunIdleWatchdog] = {}

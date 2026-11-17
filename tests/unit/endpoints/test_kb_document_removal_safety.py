@@ -14,7 +14,7 @@ from app.endpoints.knowledge_bases.update import (
     _resolve_remove_targets,
     _validate_kb_update_file_paths,
 )
-from framework.utils.file_utils import UploadValidationError, resolve_kb_upload_dir
+from framework.knowledge.upload_staging import UploadValidationError, resolve_kb_upload_dir
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
@@ -186,9 +186,9 @@ async def test_save_uploaded_files_confines_untrusted_filename_to_kb_directory(
 ) -> None:
     monkeypatch.chdir(tmp_path)
 
-    from framework.utils import file_utils
+    from framework.knowledge import upload_staging
 
-    paths = await file_utils.save_uploaded_files(
+    paths = await upload_staging.save_uploaded_files(
         [UploadFile(file=io.BytesIO(b"staged content"), filename="../../../../escaped.txt")],
         tenant="test",
         kb_id=_KB_ID,
@@ -204,14 +204,14 @@ async def test_save_uploaded_files_confines_untrusted_filename_to_kb_directory(
 
 @pytest.mark.asyncio
 async def test_failed_upload_staging_cleans_partial_batch_and_preserves_existing_inputs(tmp_path, monkeypatch):
-    from framework.utils import file_utils
+    from framework.knowledge import upload_staging
 
     monkeypatch.chdir(tmp_path)
     directory = resolve_kb_upload_dir(tenant="test", kb_id=_KB_ID)
     directory.mkdir(parents=True)
     retained = directory / "retained.txt"
     retained.write_bytes(b"Existing input")
-    copy = file_utils.shutil.copyfileobj
+    copy = upload_staging.shutil.copyfileobj
     copied = 0
 
     def fail_second_copy(source, destination, length):
@@ -222,9 +222,9 @@ async def test_failed_upload_staging_cleans_partial_batch_and_preserves_existing
             raise OSError("Disk write failed")
         copy(source, destination, length)
 
-    monkeypatch.setattr(file_utils.shutil, "copyfileobj", fail_second_copy)
+    monkeypatch.setattr(upload_staging.shutil, "copyfileobj", fail_second_copy)
     with pytest.raises(OSError, match="Disk write failed"):
-        await file_utils.save_uploaded_files(
+        await upload_staging.save_uploaded_files(
             [
                 UploadFile(file=io.BytesIO(b"first"), filename="first.txt"),
                 UploadFile(file=io.BytesIO(b"second"), filename="second.txt"),
@@ -239,7 +239,7 @@ async def test_failed_upload_staging_cleans_partial_batch_and_preserves_existing
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("prefix", "suffix"), [("../escape_", ".txt"), ("kb_", "/escape.txt")])
 async def test_save_temp_file_rejects_path_components(prefix: str, suffix: str) -> None:
-    from framework.utils.file_utils import save_temp_file
+    from framework.knowledge.upload_staging import save_temp_file
 
     with pytest.raises(ValueError, match="must be a single path segment"):
         await save_temp_file(b"content", prefix=prefix, suffix=suffix)

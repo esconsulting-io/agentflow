@@ -4,7 +4,7 @@ import sys
 
 import pytest
 
-from framework.utils.file_utils import kb_upload_tenant_partition, resolve_kb_upload_dir
+from framework.knowledge.upload_staging import kb_upload_tenant_partition, resolve_kb_upload_dir
 from scripts.quarantine_legacy_kb_uploads import (
     classify_legacy_directories,
     main as quarantine_main,

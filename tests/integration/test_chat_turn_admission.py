@@ -23,10 +23,10 @@ from framework.agents.conversation_memory import HistoryBudgetExceeded
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.cancellation import OperationCancelled
 from framework.database.connection import get_async_session, get_database
+from framework.execution import root_turn
 from framework.models.agent_models import AgentConfig
 from framework.services.conversation_root_turn_service import acquire_root_turn, release_root_turn
 from framework.services.conversation_service import ConversationService
-from framework.utils import conversation_serializer
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -72,13 +72,13 @@ async def chat(bootstrapped_tenant):
 def lease_released(monkeypatch):
     """Resolves once the chat turn's own root-turn lease is released."""
     released = asyncio.Event()
-    real_release = conversation_serializer.release_root_turn
+    real_release = root_turn.release_root_turn
 
     async def observe(authority):
         await real_release(authority)
         released.set()
 
-    monkeypatch.setattr(conversation_serializer, "release_root_turn", observe)
+    monkeypatch.setattr(root_turn, "release_root_turn", observe)
     return released
 
 
@@ -183,7 +183,7 @@ async def test_pre_handoff_failure_settles_run_while_root_turn_is_held(
 
 async def test_busy_turn_keeps_admitted_input_and_returns_retryable_503(chat, monkeypatch):
     client, agent_id, conversation_id = chat
-    monkeypatch.setattr(conversation_serializer, "ROOT_TURN_ACQUISITION_TIMEOUT_SECONDS", 0.5)
+    monkeypatch.setattr(root_turn, "ROOT_TURN_ACQUISITION_TIMEOUT_SECONDS", 0.5)
     holder = await acquire_root_turn(conversation_id, "background-follow-up")
     assert holder is not None
     message_id = f"up_{uuid.uuid4().hex[:12]}"

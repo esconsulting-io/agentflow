@@ -85,6 +85,8 @@ from framework.context.tool_context import (
 )
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, constraint_name, sqlstate
 from framework.database.connection import get_database
+from framework.execution.request_lock import RequestLockUnavailable
+from framework.execution.root_turn import RootTurnBusy, hold_root_turn
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution.scoped_runtime import (
     apply_runtime_effective_resources_to_request,
@@ -125,10 +127,8 @@ from framework.streaming.artifact_parsers import prime_tenant_artifact_types_bes
 from framework.streaming.response import DEFAULT_SSE_CONNECTION_TIMEOUT
 from framework.tools.auth import require_tool_runtime_policy
 from framework.tools.runtime_context import build_tool_runtime_context
-from framework.utils.conversation_serializer import RootTurnBusy, hold_root_turn
 from framework.utils.datetime_utils import utc_now_naive
 from framework.utils.kwargs_utils import build_call_id, extract_client_continuation_ids
-from framework.utils.request_dedup import RequestLockUnavailable
 from framework.utils.serialization import safe_json_serialize
 
 

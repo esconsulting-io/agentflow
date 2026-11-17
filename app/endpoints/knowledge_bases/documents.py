@@ -42,7 +42,7 @@ async def upload_kb_documents(
     )
     current_user = await get_execution_principal(request, current_user)
 
-    from framework.utils.file_utils import save_uploaded_files, validate_uploaded_files
+    from framework.knowledge.upload_staging import save_uploaded_files, validate_uploaded_files
 
     if current_user.runtime_budget_context is None:
         raise HTTPException(status_code=503, detail="Budget context is unavailable for document ingestion.")

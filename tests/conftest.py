@@ -143,11 +143,11 @@ if parent_dir not in sys.path:
 
 from framework.batch import wake_throttle as _wake_throttle  # noqa: E402 — must follow sys.path setup above
 from framework.database import connection as _db_connection  # noqa: E402 — must follow sys.path setup above
-from framework.utils import (  # noqa: E402 — must follow sys.path setup above
+from framework.execution import (  # noqa: E402 — must follow sys.path setup above
     detached_run_state as _detached_run_state,
-    redis_pool as _redis_pool,
-    request_dedup as _request_dedup,
+    request_lock as _request_dedup,
 )
+from framework.utils import redis_pool as _redis_pool  # noqa: E402 — must follow sys.path setup above
 
 
 # Lazy import to avoid loading framework during pytest collection

@@ -42,7 +42,7 @@ worker dies without running cleanup.
 
 When Redis is not configured all state lives in per-process maps — correct for
 a single worker, best-effort for multi-worker deployments (matching
-``request_dedup`` and the distributed SSE slot). When Redis is configured,
+``request_lock`` and the distributed SSE slot). When Redis is configured,
 subscriber presence lives only in Redis: a subscriber attach that Redis rejects
 raises instead of recording presence the watchdog cannot read.
 """

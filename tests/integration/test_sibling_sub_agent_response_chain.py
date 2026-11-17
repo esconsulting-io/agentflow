@@ -19,6 +19,7 @@ import pytest
 
 from framework.agents.sub_agent import SubAgent
 from framework.database.connection import get_database
+from framework.execution.root_turn import hold_root_turn
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.models.executable import EventType
 from framework.services.conversation_root_turn_service import bind_root_turn
@@ -26,7 +27,6 @@ from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
 from framework.services.service_registry import ServiceRegistry
 from framework.utils.async_tasks import drain_background_tasks
-from framework.utils.conversation_serializer import hold_root_turn
 from framework.utils.kwargs_utils import build_call_id
 from tests.utils.mock_services import MockLLMService
 

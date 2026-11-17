@@ -20,6 +20,7 @@ import aiohttp
 import pytest
 
 from framework.database.base import ConversationRunData
+from framework.execution import run_callback_registry as registry_mod
 from framework.knowledge.sources.url_safety import (
     UnsafeUrlError,
     UrlHostResolutionError,
@@ -33,7 +34,6 @@ from framework.services.run_callback_delivery import (
     enqueue_run_completion_callback,
     sign_callback_body,
 )
-from framework.utils import run_callback_registry as registry_mod
 from framework.utils.datetime_utils import utc_now_naive
 from framework.utils.encryption import get_encryption_service
 
@@ -432,7 +432,7 @@ async def test_deliver_accepts_any_2xx(monkeypatch: pytest.MonkeyPatch) -> None:
 async def test_enqueue_is_a_no_op_when_no_callback_was_registered(monkeypatch: pytest.MonkeyPatch) -> None:
     enqueue = AsyncMock()
     monkeypatch.setattr(delivery_mod, "register_outbox_handler", lambda *_a, **_k: None)
-    monkeypatch.setattr("framework.utils.run_callback_registry.read_run_callback", AsyncMock(return_value=None))
+    monkeypatch.setattr("framework.execution.run_callback_registry.read_run_callback", AsyncMock(return_value=None))
     monkeypatch.setattr("framework.services.outbox_service.enqueue_outbox", enqueue)
 
     enqueued = await enqueue_run_completion_callback(
@@ -452,12 +452,12 @@ async def test_enqueue_sends_identifiers_and_status_but_not_the_answer(monkeypat
     """
     enqueue = AsyncMock(return_value="outbox-1")
     monkeypatch.setattr(
-        "framework.utils.run_callback_registry.read_run_callback",
+        "framework.execution.run_callback_registry.read_run_callback",
         AsyncMock(return_value={"url": "https://example.com/hook", "secret_enc": "ciphertext"}),
     )
     monkeypatch.setattr("framework.services.outbox_service.enqueue_outbox", enqueue)
     cleared = AsyncMock()
-    monkeypatch.setattr("framework.utils.run_callback_registry.clear_run_callback", cleared)
+    monkeypatch.setattr("framework.execution.run_callback_registry.clear_run_callback", cleared)
 
     enqueued = await enqueue_run_completion_callback(
         run_id="run-1", conversation_id="conv-1", message_id="msg-1", run_status="failed"
@@ -487,7 +487,7 @@ async def test_enqueue_refuses_to_deliver_a_null_message_id(monkeypatch: pytest.
     """
     enqueue = AsyncMock()
     monkeypatch.setattr(
-        "framework.utils.run_callback_registry.read_run_callback",
+        "framework.execution.run_callback_registry.read_run_callback",
         AsyncMock(return_value={"url": "https://example.com/hook", "secret_enc": "ciphertext"}),
     )
     monkeypatch.setattr("framework.services.outbox_service.enqueue_outbox", enqueue)
@@ -508,7 +508,7 @@ async def test_enqueue_ignores_a_null_message_id_when_no_callback_is_registered(
     The contract applies to what gets delivered, so checking it before the
     registry lookup would reject a perfectly normal goal follow-up run.
     """
-    monkeypatch.setattr("framework.utils.run_callback_registry.read_run_callback", AsyncMock(return_value=None))
+    monkeypatch.setattr("framework.execution.run_callback_registry.read_run_callback", AsyncMock(return_value=None))
 
     assert (
         await enqueue_run_completion_callback(

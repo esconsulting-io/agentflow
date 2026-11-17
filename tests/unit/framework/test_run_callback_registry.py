@@ -13,15 +13,15 @@ from unittest.mock import AsyncMock
 import pytest
 from redis.exceptions import ConnectionError as RedisConnectionError
 
-from framework.utils import run_callback_registry as registry_mod
-from framework.utils.encryption import get_encryption_service
-from framework.utils.run_callback_registry import (
+from framework.execution import run_callback_registry as registry_mod
+from framework.execution.run_callback_registry import (
     CallbackSecretUndecryptableError,
     clear_run_callback,
     decrypt_run_callback_secret,
     read_run_callback,
     register_run_callback,
 )
+from framework.utils.encryption import get_encryption_service
 
 pytestmark = pytest.mark.unit
 

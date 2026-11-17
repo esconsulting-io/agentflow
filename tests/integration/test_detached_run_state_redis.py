@@ -8,7 +8,8 @@ import uuid
 import pytest
 from redis.exceptions import ResponseError
 
-from framework.utils import detached_run_state, redis_pool
+from framework.execution import detached_run_state
+from framework.utils import redis_pool
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 

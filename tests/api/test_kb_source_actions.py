@@ -34,14 +34,14 @@ pytestmark = [pytest.mark.api, pytest.mark.asyncio]
 async def test_duplicate_upload_job_returns_conflict_and_compensates_new_objects(
     owner, monkeypatch, tmp_path, source_type
 ):
-    from framework.utils import file_utils
+    from framework.knowledge import upload_staging
 
     kb = SimpleNamespace(id=str(uuid4()), source_type=source_type, vector_db_type="pgvector")
     original = tmp_path / "source.txt"
     original.write_bytes(b"New upload")
     monkeypatch.setattr(documents, "get_authorized_kb_from_database", AsyncMock(return_value=kb))
     monkeypatch.setattr(documents, "get_execution_principal", AsyncMock(return_value=owner))
-    monkeypatch.setattr(file_utils, "save_uploaded_files", AsyncMock(return_value=[str(original)]))
+    monkeypatch.setattr(upload_staging, "save_uploaded_files", AsyncMock(return_value=[str(original)]))
     storage = SimpleNamespace(upload_kb_file=AsyncMock(), delete_kb_files=AsyncMock())
     monkeypatch.setattr(documents, "get_s3_service", lambda _tenant: storage)
     message = "Source upload job identity is already in use"

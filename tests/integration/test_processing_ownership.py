@@ -754,6 +754,7 @@ async def test_reclaimed_sub_agent_settles_only_unowned_nested_requests(processi
         sub_agent_async_job_id,
     )
     from framework.database.base import ConversationPartData
+    from framework.execution.root_turn import hold_root_turn
     from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
     from framework.services.conversation_root_turn_service import bind_root_turn
     from framework.services.conversation_service import ConversationService
@@ -761,7 +762,6 @@ async def test_reclaimed_sub_agent_settles_only_unowned_nested_requests(processi
     from framework.services.execution_service import ExecutionService
     from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART, register_default_outbox_handlers
     from framework.services.outbox_service import _apply_with_claim, enqueue_outbox
-    from framework.utils.conversation_serializer import hold_root_turn
 
     register_default_outbox_handlers()
     db = await get_database()

@@ -33,12 +33,12 @@ from framework.database.connection import get_current_tenant, get_database
 from framework.database.migration_models import KnowledgeBaseModel, ScopedResourceBindingModel
 from framework.knowledge import kb_registry
 from framework.knowledge.knowledge_base import KnowledgeBase
+from framework.knowledge.upload_staging import cleanup_kb_data, cleanup_legacy_kb_source_paths
 from framework.logging.enhanced_logger import get_logger
 from framework.plugins.contracts import ScopeRef
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.services.agent_tool_requirements import sync_agent_tool_requirements
 from framework.services.execution_guard import RESOURCE_DEPENDENCY_EDIT_LOCK, acquire_locks, agent_lock_key
-from framework.utils.file_utils import cleanup_kb_data, cleanup_legacy_kb_source_paths
 
 logger = get_logger()
 

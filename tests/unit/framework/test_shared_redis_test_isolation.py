@@ -31,7 +31,8 @@ from __future__ import annotations
 
 import pytest
 
-from framework.utils import redis_pool, request_dedup
+from framework.execution import request_lock
+from framework.utils import redis_pool
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast, pytest.mark.regression]
 
@@ -44,20 +45,20 @@ def test_autouse_fixture_resets_shared_redis_and_dedup_state() -> None:
     # this assertion catches it.
     assert redis_pool._redis_checked is False
     assert redis_pool._redis_client is None
-    assert _SENTINEL_KEY not in request_dedup._local_locks
+    assert _SENTINEL_KEY not in request_lock._local_locks
 
     # Dirty the module-global caches the autouse fixture exists to reset.
     redis_pool._redis_checked = True
     redis_pool._redis_client = object()  # stand-in for a loop-bound client
-    assert request_dedup._local_acquire(_SENTINEL_KEY, 30) is not None
-    assert _SENTINEL_KEY in request_dedup._local_locks
+    assert request_lock._local_acquire(_SENTINEL_KEY, 30) is not None
+    assert _SENTINEL_KEY in request_lock._local_locks
 
     # Invoke the same reset code the autouse fixture calls. If either
     # helper regresses, the post-assertions below catch it.
     redis_pool.reset_shared_redis()
-    request_dedup._reset_for_testing()
+    request_lock._reset_for_testing()
 
     assert redis_pool._redis_checked is False
     assert redis_pool._redis_client is None
-    assert _SENTINEL_KEY not in request_dedup._local_locks
-    assert request_dedup._local_acquire(_SENTINEL_KEY, 30) is not None
+    assert _SENTINEL_KEY not in request_lock._local_locks
+    assert request_lock._local_acquire(_SENTINEL_KEY, 30) is not None

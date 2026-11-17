@@ -37,10 +37,15 @@ from framework.knowledge.exceptions import IndexingError
 from framework.knowledge.sources.file import FileKnowledgeSource
 from framework.knowledge.sources.url_safety import UnsafeUrlError, assert_url_fetch_allowed
 from framework.knowledge.sources.website import WebsiteIngestionError, WebsiteKnowledgeSource
+from framework.knowledge.upload_staging import (
+    SUPPORTED_FILE_TYPES,
+    ZipExtractionError,
+    safe_extract_zip,
+    save_temp_file,
+)
 from framework.knowledge.utils import get_document_type_from_extension
 from framework.security.redaction import redact_text
 from framework.utils.async_tasks import await_cancellation_safe
-from framework.utils.file_utils import SUPPORTED_FILE_TYPES, ZipExtractionError, safe_extract_zip, save_temp_file
 
 _MAX_PREVIEW_CRAWL_DELAY_SECONDS = 1.0
 

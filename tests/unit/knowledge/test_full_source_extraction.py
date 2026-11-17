@@ -6,7 +6,7 @@ from fastapi import UploadFile
 import pytest
 
 from framework.knowledge.sources.file import extract_file_bytes
-from framework.utils.file_utils import UploadValidationError, validate_single_file
+from framework.knowledge.upload_staging import UploadValidationError, validate_single_file
 
 pytestmark = pytest.mark.unit
 
@@ -27,8 +27,8 @@ async def test_structured_source_temp_file_is_removed_when_parser_fails(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
+    from framework.knowledge import upload_staging
     from framework.knowledge.sources import file as file_source
-    from framework.utils import file_utils
 
     temp_path = tmp_path / "failed-source.pdf"
 
@@ -41,7 +41,7 @@ async def test_structured_source_temp_file_is_removed_when_parser_fails(
     async def _fail_parser(*_args, **_kwargs):
         raise RuntimeError("parser failed")
 
-    monkeypatch.setattr(file_utils, "save_temp_file", _save_temp_file)
+    monkeypatch.setattr(upload_staging, "save_temp_file", _save_temp_file)
     monkeypatch.setattr(file_source, "extract_file_text", _fail_parser)
 
     with pytest.raises(RuntimeError, match="parser failed"):
@@ -57,7 +57,7 @@ async def test_temp_file_write_failure_closes_descriptor_and_removes_partial_fil
 ) -> None:
     import tempfile
 
-    from framework.utils import file_utils
+    from framework.knowledge import upload_staging
 
     temp_path = tmp_path / "partial-source.pdf"
     real_mkstemp = tempfile.mkstemp
@@ -73,10 +73,10 @@ async def test_temp_file_write_failure_closes_descriptor_and_removes_partial_fil
         raise RuntimeError("worker unavailable")
 
     monkeypatch.setattr(tempfile, "mkstemp", _mkstemp)
-    monkeypatch.setattr(file_utils, "run_with_timeout", _fail_before_write)
+    monkeypatch.setattr(upload_staging, "run_with_timeout", _fail_before_write)
 
     with pytest.raises(RuntimeError, match="worker unavailable"):
-        await file_utils.save_temp_file(b"source", suffix=".pdf")
+        await upload_staging.save_temp_file(b"source", suffix=".pdf")
 
     assert captured_fd is not None
     with pytest.raises(OSError):

@@ -227,12 +227,12 @@ async def test_actual_direct_producer_lifecycle_owns_generated_persistence(funde
         )
         from framework.cancellation import cancel_call, deregister_call, is_call_active, register_call
         from framework.database.base import CONVERSATION_DIRECT_SHARE_GRANT_SOURCE
+        from framework.execution.root_turn import hold_root_turn
         from framework.services.agent_chat_runtime import consume_agent_chat_stream
         from framework.services.conversation_root_turn_service import bind_root_turn, detached_root_turn
         from framework.services.execution_service import ExecutionService
         from framework.services.response_write_fences import bind_response_root
         from framework.services.retained_run_cancellation import stop_retained_run
-        from framework.utils.conversation_serializer import hold_root_turn
 
         previous_principal = get_auth_principal()
         selector = authenticated_principal_fixture(

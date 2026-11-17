@@ -15,6 +15,9 @@ import sqlalchemy as sa
 from app.endpoints import conversation_title_generation
 from app.endpoints.execution import _schedule_auto_title_if_needed
 from framework.database.connection import get_async_session, get_database
+from framework.execution import root_turn
+from framework.execution.root_turn import hold_root_turn
+from framework.execution.run_callback_registry import read_run_callback, register_run_callback
 from framework.models.agent_models import AgentConfig
 from framework.services import root_agent_follow_up_service
 from framework.services.agent_chat_runtime import start_conversation_run
@@ -29,10 +32,8 @@ from framework.services.conversation_root_turn_service import (
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_title_store import TITLE_STATE_KEY, TitleState
 from framework.services.root_agent_follow_up_service import AgentFollowUpResult, trigger_agent_follow_up
-from framework.utils import async_tasks, conversation_serializer, redis_pool
-from framework.utils.conversation_serializer import hold_root_turn
+from framework.utils import async_tasks, redis_pool
 from framework.utils.encryption import get_encryption_service
-from framework.utils.run_callback_registry import read_run_callback, register_run_callback
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.utils.real_data_factory import RealTestDataFactory
 
@@ -182,10 +183,10 @@ async def test_sweep_applies_the_same_orphan_predicate_as_targeted_recovery(conv
 
 
 def _fast_renewal(monkeypatch, *, lease_seconds: float = 60.0) -> None:
-    monkeypatch.setattr(conversation_serializer, "ROOT_TURN_RENEWAL_SECONDS", 0.05)
-    monkeypatch.setattr(conversation_serializer, "_RENEW_RETRY_INITIAL_SECONDS", 0.02)
-    monkeypatch.setattr(conversation_serializer, "_RENEW_RETRY_MAX_SECONDS", 0.05)
-    monkeypatch.setattr(conversation_serializer, "ROOT_TURN_LEASE_SECONDS", lease_seconds)
+    monkeypatch.setattr(root_turn, "ROOT_TURN_RENEWAL_SECONDS", 0.05)
+    monkeypatch.setattr(root_turn, "_RENEW_RETRY_INITIAL_SECONDS", 0.02)
+    monkeypatch.setattr(root_turn, "_RENEW_RETRY_MAX_SECONDS", 0.05)
+    monkeypatch.setattr(root_turn, "ROOT_TURN_LEASE_SECONDS", lease_seconds)
 
 
 async def _lease_expiry(conversation_id: str):
@@ -198,7 +199,7 @@ async def _lease_expiry(conversation_id: str):
 
 async def test_renewal_retries_transient_failures_and_keeps_authority(conversation, processing_tenant, monkeypatch):
     _fast_renewal(monkeypatch)
-    real_renew = conversation_serializer.renew_root_turn
+    real_renew = root_turn.renew_root_turn
     attempts: list[str] = []
 
     async def flaky_renew(authority):
@@ -208,7 +209,7 @@ async def test_renewal_retries_transient_failures_and_keeps_authority(conversati
             raise RootTurnAuthorityUnavailable("Root-turn database authority is unavailable")
         await real_renew(authority)
 
-    monkeypatch.setattr(conversation_serializer, "renew_root_turn", flaky_renew)
+    monkeypatch.setattr(root_turn, "renew_root_turn", flaky_renew)
     run = await ConversationService.create_run(
         conversation_id=conversation.id, root_call_id="renewal-proof", user_id=OWNER, message_id=None
     )
@@ -228,14 +229,14 @@ async def test_renewal_retries_transient_failures_and_keeps_authority(conversati
 
 async def test_renewal_revokes_only_after_validity_is_exhausted(conversation, processing_tenant, monkeypatch):
     _fast_renewal(monkeypatch, lease_seconds=0.6)
-    monkeypatch.setattr(conversation_serializer, "_RENEW_EXPIRY_MARGIN_SECONDS", 0.1)
+    monkeypatch.setattr(root_turn, "_RENEW_EXPIRY_MARGIN_SECONDS", 0.1)
     attempts: list[float] = []
 
     async def unavailable_renew(_authority):
         attempts.append(asyncio.get_running_loop().time())
         raise RootTurnAuthorityUnavailable("Root-turn database authority is unavailable")
 
-    monkeypatch.setattr(conversation_serializer, "renew_root_turn", unavailable_renew)
+    monkeypatch.setattr(root_turn, "renew_root_turn", unavailable_renew)
     with pytest.raises(RootTurnAuthorityLost):
         async with hold_root_turn(tenant_id=processing_tenant, conversation_id=conversation.id) as lease:
             with bind_root_turn(lease):
@@ -525,14 +526,14 @@ async def _follow_up(conversation, run_id: str, turn) -> AgentFollowUpResult:
 @pytest.fixture
 def status_at_release(monkeypatch):
     observed: list[str] = []
-    real_release = conversation_serializer.release_root_turn
+    real_release = root_turn.release_root_turn
 
     def observe(run_id: str):
         async def release(authority):
             observed.append(await _run_status(run_id))
             await real_release(authority)
 
-        monkeypatch.setattr(conversation_serializer, "release_root_turn", release)
+        monkeypatch.setattr(root_turn, "release_root_turn", release)
         return observed
 
     return observe
@@ -594,12 +595,12 @@ async def test_follow_up_that_cannot_acquire_still_settles_its_run(conversation,
     run_id = await _start_run(conversation, "follow-up-busy")
     holder = await acquire_root_turn(conversation.id, "busy-holder")
     assert holder is not None
-    monkeypatch.setattr(conversation_serializer, "ROOT_TURN_ACQUISITION_TIMEOUT_SECONDS", 0.3)
+    monkeypatch.setattr(root_turn, "ROOT_TURN_ACQUISITION_TIMEOUT_SECONDS", 0.3)
 
     async def turn(_seed: str) -> AgentFollowUpResult:
         raise AssertionError("the turn must not run without ownership")
 
-    with pytest.raises(conversation_serializer.RootTurnBusy):
+    with pytest.raises(root_turn.RootTurnBusy):
         await _follow_up(conversation, run_id, turn)
     run = await ConversationService.get_run(run_id)
     assert run is not None and run.status == "failed"
@@ -695,7 +696,7 @@ async def test_renewed_turn_keeps_the_legacy_key_past_its_ttl(
     conversation, processing_tenant, shared_redis, monkeypatch
 ):
     _fast_renewal(monkeypatch)
-    monkeypatch.setattr(conversation_serializer, "_LEGACY_TURN_KEY_TTL_MS", 300)
+    monkeypatch.setattr(root_turn, "_LEGACY_TURN_KEY_TTL_MS", 300)
     redis = await redis_pool.get_shared_redis()
     key = f"agentflow_conversation_follow_up_lock:{redis_pool.redis_key_segment(processing_tenant)}:{conversation.id}"
     async with hold_root_turn(tenant_id=processing_tenant, conversation_id=conversation.id):

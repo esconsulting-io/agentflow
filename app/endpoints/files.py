@@ -12,8 +12,8 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from app.endpoints.batch_helpers import submit_async_operation
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.batch.models import CompletionRequest, OperationItemModel, OperationJobResponse
+from framework.batch.upload_parser import UploadFileFormat, parse_upload_file
 from framework.logging.enhanced_logger import get_logger
-from framework.utils.file_parsers import UploadFileFormat, parse_upload_file
 
 router = APIRouter(
     prefix="/files",

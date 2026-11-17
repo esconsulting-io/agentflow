@@ -22,11 +22,11 @@ from framework.knowledge.chunking import (
 from framework.knowledge.exceptions import IndexingError
 from framework.knowledge.sources.image_text import ImageTextConfig, ImageTextExtractionError
 from framework.knowledge.sources.slide_errors import SlidePreparationError
+from framework.knowledge.upload_staging import SUPPORTED_FILE_TYPES, safe_extract_zip, save_temp_file
 
 # Import from utils.py in the knowledge directory (not internals/)
 from framework.knowledge.utils import get_document_type_from_extension
 from framework.logging.enhanced_logger import get_logger
-from framework.utils.file_utils import SUPPORTED_FILE_TYPES, safe_extract_zip, save_temp_file
 from framework.utils.timeout_utils import run_with_timeout
 
 if TYPE_CHECKING:

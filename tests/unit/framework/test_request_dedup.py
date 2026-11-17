@@ -22,8 +22,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from framework.utils import request_dedup
-from framework.utils.request_dedup import (
+from framework.execution import request_lock
+from framework.execution.request_lock import (
     RequestLockLease,
     RequestLockUnavailable,
     _build_key,
@@ -49,8 +49,8 @@ def _force_redis_none(monkeypatch):
     async def _none():
         return None
 
-    monkeypatch.setattr(request_dedup.config_settings, "REDIS_URL", None)
-    monkeypatch.setattr(request_dedup, "get_shared_redis", _none)
+    monkeypatch.setattr(request_lock.config_settings, "REDIS_URL", None)
+    monkeypatch.setattr(request_lock, "get_shared_redis", _none)
     yield
 
 
@@ -65,7 +65,7 @@ def _monotonic_clock(monkeypatch: pytest.MonkeyPatch) -> Callable[[float], None]
         nonlocal now
         now += seconds
 
-    monkeypatch.setattr(request_dedup, "time", SimpleNamespace(monotonic=monotonic))
+    monkeypatch.setattr(request_lock, "time", SimpleNamespace(monotonic=monotonic))
     return advance
 
 
@@ -102,7 +102,7 @@ def test_reacquiring_expired_key_moves_to_tail(_monotonic_clock: Callable[[float
     assert _local_acquire("k3", 5) is not None
 
     # Order after initial inserts: k1, k2, k3
-    assert list(request_dedup._local_locks.keys()) == ["k1", "k2", "k3"]
+    assert list(request_lock._local_locks.keys()) == ["k1", "k2", "k3"]
 
     # Advance past k2's expiry without waiting on the wall clock.
     _monotonic_clock(0.08)
@@ -112,7 +112,7 @@ def test_reacquiring_expired_key_moves_to_tail(_monotonic_clock: Callable[[float
     assert _local_acquire("k2", 5) is not None
 
     # k2 must now be at the tail, not in its old middle position.
-    assert list(request_dedup._local_locks.keys()) == ["k1", "k3", "k2"]
+    assert list(request_lock._local_locks.keys()) == ["k1", "k3", "k2"]
 
 
 # ---------------------------------------------------------------------------
@@ -256,7 +256,7 @@ async def test_try_acquire_redis_first_wins(monkeypatch, _mock_metrics_client):
     async def _fake_get_redis():
         return mock_redis
 
-    monkeypatch.setattr(request_dedup, "get_shared_redis", _fake_get_redis)
+    monkeypatch.setattr(request_lock, "get_shared_redis", _fake_get_redis)
 
     acquired = await try_acquire_request_lock(
         tenant_id="tenant-a",
@@ -290,7 +290,7 @@ async def test_redis_acquire_uses_px_for_subsecond_ttls(monkeypatch, _mock_metri
     async def _fake_get_redis():
         return mock_redis
 
-    monkeypatch.setattr(request_dedup, "get_shared_redis", _fake_get_redis)
+    monkeypatch.setattr(request_lock, "get_shared_redis", _fake_get_redis)
 
     acquired = await try_acquire_request_lock(
         tenant_id="tenant-a",
@@ -318,7 +318,7 @@ async def test_redis_acquire_clamps_zero_ttl_to_minimum(monkeypatch, _mock_metri
     async def _fake_get_redis():
         return mock_redis
 
-    monkeypatch.setattr(request_dedup, "get_shared_redis", _fake_get_redis)
+    monkeypatch.setattr(request_lock, "get_shared_redis", _fake_get_redis)
 
     await try_acquire_request_lock(
         tenant_id="tenant-a",
@@ -338,7 +338,7 @@ async def test_try_acquire_redis_duplicate_returns_false(monkeypatch, _mock_metr
     async def _fake_get_redis():
         return mock_redis
 
-    monkeypatch.setattr(request_dedup, "get_shared_redis", _fake_get_redis)
+    monkeypatch.setattr(request_lock, "get_shared_redis", _fake_get_redis)
 
     acquired = await try_acquire_request_lock(
         tenant_id="tenant-a",
@@ -360,8 +360,8 @@ async def test_configured_redis_error_fails_closed(monkeypatch, _mock_metrics_cl
     async def _fake_get_redis():
         return mock_redis
 
-    monkeypatch.setattr(request_dedup.config_settings, "REDIS_URL", "redis://configured")
-    monkeypatch.setattr(request_dedup, "get_shared_redis", _fake_get_redis)
+    monkeypatch.setattr(request_lock.config_settings, "REDIS_URL", "redis://configured")
+    monkeypatch.setattr(request_lock, "get_shared_redis", _fake_get_redis)
 
     with pytest.raises(RequestLockUnavailable):
         await try_acquire_request_lock(
@@ -370,7 +370,7 @@ async def test_configured_redis_error_fails_closed(monkeypatch, _mock_metrics_cl
             message_id="msg-1",
         )
 
-    assert _build_key("tenant-a", "conv-1", "msg-1") not in request_dedup._local_locks
+    assert _build_key("tenant-a", "conv-1", "msg-1") not in request_lock._local_locks
     _mock_metrics_client.increment.assert_not_called()
 
 
@@ -379,8 +379,8 @@ async def test_configured_redis_missing_client_fails_closed(monkeypatch):
     async def _fake_get_redis():
         return None
 
-    monkeypatch.setattr(request_dedup.config_settings, "REDIS_URL", "redis://configured")
-    monkeypatch.setattr(request_dedup, "get_shared_redis", _fake_get_redis)
+    monkeypatch.setattr(request_lock.config_settings, "REDIS_URL", "redis://configured")
+    monkeypatch.setattr(request_lock, "get_shared_redis", _fake_get_redis)
 
     with pytest.raises(RequestLockUnavailable):
         await try_acquire_request_lock(
@@ -417,9 +417,9 @@ async def test_ambiguous_redis_acquire_never_falls_back_locally(
     async def _fake_get_redis():
         return ambiguous_redis
 
-    monkeypatch.setattr(request_dedup.config_settings, "REDIS_URL", "redis://configured")
-    monkeypatch.setattr(request_dedup, "get_shared_redis", _fake_get_redis)
-    monkeypatch.setattr(request_dedup, "_REQUEST_LOCK_REDIS_TIMEOUT_SECONDS", 0.001)
+    monkeypatch.setattr(request_lock.config_settings, "REDIS_URL", "redis://configured")
+    monkeypatch.setattr(request_lock, "get_shared_redis", _fake_get_redis)
+    monkeypatch.setattr(request_lock, "_REQUEST_LOCK_REDIS_TIMEOUT_SECONDS", 0.001)
     conversation_id = RealTestDataFactory.create_unique_id("conversation")
     message_id = RealTestDataFactory.create_unique_id("message")
     key = _build_key("tenant-a", conversation_id, message_id)
@@ -433,7 +433,7 @@ async def test_ambiguous_redis_acquire_never_falls_back_locally(
             message_id=message_id,
         )
 
-    assert key not in request_dedup._local_locks
+    assert key not in request_lock._local_locks
     assert (key in ambiguous_redis.values) is not command_applied
 
 
@@ -460,8 +460,8 @@ async def test_cancelled_redis_acquire_removes_applied_owner_token(monkeypatch, 
     async def _fake_get_redis():
         return redis
 
-    monkeypatch.setattr(request_dedup.config_settings, "REDIS_URL", "redis://configured")
-    monkeypatch.setattr(request_dedup, "get_shared_redis", _fake_get_redis)
+    monkeypatch.setattr(request_lock.config_settings, "REDIS_URL", "redis://configured")
+    monkeypatch.setattr(request_lock, "get_shared_redis", _fake_get_redis)
     key = _build_key("tenant-a", "conv-1", "msg-1")
     acquisition = asyncio.create_task(
         try_acquire_request_lock(
@@ -477,7 +477,7 @@ async def test_cancelled_redis_acquire_removes_applied_owner_token(monkeypatch, 
         await acquisition
 
     assert key not in redis.values
-    assert key not in request_dedup._local_locks
+    assert key not in request_lock._local_locks
     _mock_metrics_client.increment.assert_not_called()
 
 
@@ -499,9 +499,9 @@ async def test_unconfirmed_ambiguous_acquire_advertises_lock_ttl(monkeypatch):
     async def _fake_get_redis():
         return redis
 
-    monkeypatch.setattr(request_dedup.config_settings, "REDIS_URL", "redis://configured")
-    monkeypatch.setattr(request_dedup, "get_shared_redis", _fake_get_redis)
-    monkeypatch.setattr(request_dedup, "_REQUEST_LOCK_REDIS_TIMEOUT_SECONDS", 0.001)
+    monkeypatch.setattr(request_lock.config_settings, "REDIS_URL", "redis://configured")
+    monkeypatch.setattr(request_lock, "get_shared_redis", _fake_get_redis)
+    monkeypatch.setattr(request_lock, "_REQUEST_LOCK_REDIS_TIMEOUT_SECONDS", 0.001)
     key = _build_key("tenant-a", "conv-1", "msg-1")
 
     with pytest.raises(RequestLockUnavailable) as exc_info:
@@ -528,7 +528,7 @@ async def test_release_redis_compare_and_deletes_with_owner_token(monkeypatch):
     async def _fake_get_redis():
         return mock_redis
 
-    monkeypatch.setattr(request_dedup, "get_shared_redis", _fake_get_redis)
+    monkeypatch.setattr(request_lock, "get_shared_redis", _fake_get_redis)
 
     lease = await try_acquire_request_lock(tenant_id="tenant-a", conversation_id="conv-1", message_id="msg-1")
     key = "agentflow_request_lock:tenant-a:conv-1:msg-1"
@@ -557,7 +557,7 @@ async def test_release_redis_error_does_not_raise(monkeypatch):
     async def _fake_get_redis():
         return mock_redis
 
-    monkeypatch.setattr(request_dedup, "get_shared_redis", _fake_get_redis)
+    monkeypatch.setattr(request_lock, "get_shared_redis", _fake_get_redis)
 
     lease = await try_acquire_request_lock(tenant_id="tenant-a", conversation_id="conv-1", message_id="msg-1")
     # Must not raise even when the compare-and-delete Lua call errors.
@@ -611,7 +611,7 @@ async def test_lease_releases_redis_lock_from_another_task(monkeypatch):
     async def _fake_get_redis():
         return fake
 
-    monkeypatch.setattr(request_dedup, "get_shared_redis", _fake_get_redis)
+    monkeypatch.setattr(request_lock, "get_shared_redis", _fake_get_redis)
 
     lease = await asyncio.create_task(
         try_acquire_request_lock(tenant_id="tenant-a", conversation_id="conv-1", message_id="msg-1")
@@ -623,7 +623,7 @@ async def test_lease_releases_redis_lock_from_another_task(monkeypatch):
     await asyncio.create_task(lease.release())
 
     assert key not in fake._store
-    assert key not in request_dedup._local_locks
+    assert key not in request_lock._local_locks
 
 
 @pytest.mark.asyncio
@@ -633,11 +633,11 @@ async def test_lease_releases_local_lock_from_another_task(_force_redis_none):
     )
     assert lease is not None
     key = _build_key("tenant-a", "conv-1", "msg-1")
-    assert lease.owner_token == request_dedup._local_locks[key][1]
+    assert lease.owner_token == request_lock._local_locks[key][1]
 
     await asyncio.create_task(lease.release())
 
-    assert key not in request_dedup._local_locks
+    assert key not in request_lock._local_locks
 
 
 @pytest.mark.asyncio
@@ -657,7 +657,7 @@ async def test_foreign_release_cannot_clobber_other_requests_redis_lock(monkeypa
     async def _fake_get_redis():
         return fake
 
-    monkeypatch.setattr(request_dedup, "get_shared_redis", _fake_get_redis)
+    monkeypatch.setattr(request_lock, "get_shared_redis", _fake_get_redis)
 
     key = _build_key("tenant-a", "conv-1", "msg-1")
     a_holding = asyncio.Event()
@@ -725,15 +725,15 @@ async def test_foreign_release_cannot_clobber_other_requests_local_lock(_force_r
 
     a_task = asyncio.create_task(_request_a())
     await a_holding.wait()
-    assert key in request_dedup._local_locks
-    a_entry = request_dedup._local_locks[key]
+    assert key in request_lock._local_locks
+    a_entry = request_lock._local_locks[key]
 
     await asyncio.create_task(_request_b_foreign_release())
 
-    assert key in request_dedup._local_locks, "foreign releaser popped another request's local lock"
-    assert request_dedup._local_locks[key] == a_entry  # unchanged
+    assert key in request_lock._local_locks, "foreign releaser popped another request's local lock"
+    assert request_lock._local_locks[key] == a_entry  # unchanged
 
     # A's own release DOES drop it.
     a_may_release.set()
     await a_task
-    assert key not in request_dedup._local_locks
+    assert key not in request_lock._local_locks

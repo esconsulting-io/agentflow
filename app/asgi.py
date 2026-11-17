@@ -85,6 +85,11 @@ from config.settings import local_development_features_enabled
 from framework.agents.registry_errors import AgentRegistryUnavailable
 from framework.bootstrap.tenant_bootstrap import TenantBootstrapDeferred
 from framework.database.errors import DatabaseBusyError
+from framework.execution.request_lock import (
+    REQUEST_LOCK_UNAVAILABLE_MESSAGE,
+    RequestLockUnavailable,
+)
+from framework.knowledge.upload_staging import UploadValidationError
 from framework.llm.litellm_service import (
     BudgetEnforcementUnavailable,
     BudgetLimitReached,
@@ -105,11 +110,6 @@ from framework.services.agent_chat_error_classifier import (
 from framework.services.prompt_config_service import PromptConfigReadTimeout
 from framework.services.s3_service import TenantStorageNotProvisioned, TenantStorageUnavailable
 from framework.services.tenant_llm_service import TenantModelPolicyError
-from framework.utils.file_utils import UploadValidationError
-from framework.utils.request_dedup import (
-    REQUEST_LOCK_UNAVAILABLE_MESSAGE,
-    RequestLockUnavailable,
-)
 
 logger = get_logger()
 

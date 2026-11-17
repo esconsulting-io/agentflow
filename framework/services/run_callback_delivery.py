@@ -122,7 +122,7 @@ async def deliver_run_callback(payload: dict[str, Any]) -> None:
     the next attempt. A host DNS simply failed to answer for is the opposite
     case and is re-raised, so the outbox retries it.
     """
-    from framework.utils.run_callback_registry import (
+    from framework.execution.run_callback_registry import (
         CallbackSecretUndecryptableError,
         decrypt_run_callback_secret,
     )
@@ -245,8 +245,8 @@ async def enqueue_run_completion_callback(
     and leaves the answer behind the receiver's normal authenticated read
     rather than pushing it to whatever URL was registered.
     """
+    from framework.execution.run_callback_registry import clear_run_callback, read_run_callback
     from framework.services.outbox_service import enqueue_outbox
-    from framework.utils.run_callback_registry import clear_run_callback, read_run_callback
 
     callback = await read_run_callback(run_id)
     if callback is None:

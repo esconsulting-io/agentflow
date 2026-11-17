@@ -30,10 +30,10 @@ from framework.knowledge.kb_source_objects import (
     read_kb_source_object,
 )
 from framework.knowledge.sources.slide_deck import load_slide_deck
+from framework.knowledge.upload_staging import MAX_FILE_SIZE
 from framework.logging.enhanced_logger import get_logger
 from framework.services.agent_catalog_service import get_active_agent_catalog_entry
 from framework.services.s3_service import get_s3_service
-from framework.utils.file_utils import MAX_FILE_SIZE
 
 logger = get_logger()
 

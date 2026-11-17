@@ -27,6 +27,8 @@ from framework.database.base import (
     ConversationData,
     ConversationPartData,
 )
+from framework.execution import request_lock as request_dedup_module
+from framework.execution.request_lock import RequestLockLease, RequestLockUnavailable
 from framework.execution.runtime_context import RuntimeContext
 from framework.guardrails.execution import GuardrailExecutionPlan
 from framework.llm.model_registry import ReasoningBudgetTooLargeError, ReasoningNotSupportedError
@@ -38,9 +40,7 @@ from framework.models.memory_policy import MemoryPolicy
 from framework.services.artifact_service import ArtifactService
 from framework.services.execution_contract import build_execution_part_id
 from framework.tools.tool_manager import ToolManager
-from framework.utils import request_dedup as request_dedup_module
 from framework.utils.datetime_utils import utc_now_naive
-from framework.utils.request_dedup import RequestLockLease, RequestLockUnavailable
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.request_lock import TEST_LOCK_OWNER, grant_request_lock, request_lock_outcomes
 from tests.fixtures.root_turn import patch_root_turn_ownership
@@ -5497,14 +5497,14 @@ async def test_chat_new_thread_lock_is_per_user_so_two_users_same_message_id_bot
     """
     from app.endpoints import execution as exec_mod
     from config import settings as config_settings
-    from framework.utils import request_dedup
+    from framework.execution import request_lock
 
     monkeypatch.setattr(config_settings, "REDIS_URL", None)
 
     # Patch everything EXCEPT the request lock so its real keying logic arbitrates.
     _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True)
-    monkeypatch.setattr(exec_mod, "try_acquire_request_lock", request_dedup.try_acquire_request_lock)
-    monkeypatch.setattr(request_dedup_module, "_release_lock", request_dedup._release_lock)
+    monkeypatch.setattr(exec_mod, "try_acquire_request_lock", request_lock.try_acquire_request_lock)
+    monkeypatch.setattr(request_dedup_module, "_release_lock", request_lock._release_lock)
 
     resolved_ids: list[str] = []
 

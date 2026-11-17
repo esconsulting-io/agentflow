@@ -6,7 +6,8 @@ import uuid
 import pytest
 
 from config import settings as config_settings
-from framework.utils import redis_pool, request_dedup
+from framework.execution import request_lock
+from framework.utils import redis_pool
 
 pytestmark = pytest.mark.integration
 _CONFIGURED_REDIS_URL = os.getenv("REDIS_URL")
@@ -30,7 +31,7 @@ async def test_real_redis_request_lock_isolates_scopes_and_releases(monkeypatch)
 
     leases = []
     try:
-        lease_a = await request_dedup.try_acquire_request_lock(
+        lease_a = await request_lock.try_acquire_request_lock(
             tenant_id=tenant_id,
             conversation_id=scope_a,
             message_id=message_id,
@@ -38,14 +39,14 @@ async def test_real_redis_request_lock_isolates_scopes_and_releases(monkeypatch)
         assert lease_a is not None
         leases.append(lease_a)
         assert (
-            await request_dedup.try_acquire_request_lock(
+            await request_lock.try_acquire_request_lock(
                 tenant_id=tenant_id,
                 conversation_id=scope_a,
                 message_id=message_id,
             )
             is None
         )
-        lease_b = await request_dedup.try_acquire_request_lock(
+        lease_b = await request_lock.try_acquire_request_lock(
             tenant_id=tenant_id,
             conversation_id=scope_b,
             message_id=message_id,
@@ -54,7 +55,7 @@ async def test_real_redis_request_lock_isolates_scopes_and_releases(monkeypatch)
         leases.append(lease_b)
 
         await lease_a.release()
-        lease_a_again = await request_dedup.try_acquire_request_lock(
+        lease_a_again = await request_lock.try_acquire_request_lock(
             tenant_id=tenant_id,
             conversation_id=scope_a,
             message_id=message_id,

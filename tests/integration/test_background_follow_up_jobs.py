@@ -220,7 +220,7 @@ async def follow_up_rows(completion):
 
 @pytest.mark.parametrize("completion", ["tool_async", "sub_agent_async"], indirect=True)
 async def test_lost_dispatch_is_polled_and_duplicate_completion_does_not_repeat_root_or_child(completion):
-    from framework.utils.conversation_serializer import hold_root_turn
+    from framework.execution.root_turn import hold_root_turn
 
     async with hold_root_turn(tenant_id=completion.tenant, conversation_id=completion.conversation_id):
         for _ in range(2):
@@ -360,7 +360,7 @@ async def test_internal_delivery_cannot_be_listed_cancelled_or_deleted_by_its_ex
 
 
 async def test_root_changed_while_delivery_is_deferred_is_rejected_before_agent_execution(completion):
-    from framework.utils.conversation_serializer import hold_root_turn
+    from framework.execution.root_turn import hold_root_turn
 
     job = await make_delivery(completion)
     replacement_id = f"agent_{uuid4().hex}"

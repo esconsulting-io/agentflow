@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.database.connection import get_database
 from framework.database.migration_models import EXECUTION_KIND_KEY, EXECUTION_KINDS, ExecutionKind
+from framework.execution.request_lock import RequestLockLease
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.sleep_time import schedule_memory_creation
 from framework.models.executable import (
@@ -47,7 +48,6 @@ from framework.services.execution_contract import (
 )
 from framework.services.goal_turn_review import review_goal_after_run_best_effort
 from framework.services.question_manager import get_question_manager
-from framework.utils.request_dedup import RequestLockLease
 
 logger = get_logger()
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from framework.utils.request_dedup import RequestLockLease
+from framework.execution.request_lock import RequestLockLease
 
 TEST_LOCK_OWNER = "test-lock-owner"
 

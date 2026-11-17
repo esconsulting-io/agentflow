@@ -15,6 +15,7 @@ from framework.database.base import AGENT_TEXT_PART_TYPE
 from framework.database.connection import resolved_tenant_name
 from framework.database.migration_models import EXECUTION_KIND_KEY
 from framework.execution.background_turn_priority import BackgroundTurnDeferred, background_turn_priority
+from framework.execution.root_turn import RootTurnBusy, hold_root_turn
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import reserve_owned_seq_block
@@ -35,7 +36,6 @@ from framework.services.conversation_root_turn_service import (
 from framework.services.conversation_service import ConversationService, is_duplicate_conversation_part_error
 from framework.services.response_write_fences import bind_response_root
 from framework.streaming.artifact_parsers import prime_tenant_artifact_types_best_effort
-from framework.utils.conversation_serializer import RootTurnBusy, hold_root_turn
 from framework.utils.kwargs_utils import build_call_id
 from framework.utils.validation import require_non_empty_str
 

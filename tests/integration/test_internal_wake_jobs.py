@@ -20,6 +20,7 @@ from framework.batch.wake_throttle import (
 )
 from framework.cancellation import _cancel_key, queue_call_cancellation
 from framework.database.connection import get_async_session, get_database
+from framework.execution.root_turn import hold_root_turn
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.services import background_follow_up_jobs
 from framework.services.child_message_wake_jobs import child_message_wake_job_id
@@ -31,7 +32,6 @@ from framework.services.conversation_root_turn_service import (
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import TERMINAL_OUTCOME_INCOMPLETE
 from framework.utils.async_tasks import drain_background_tasks
-from framework.utils.conversation_serializer import hold_root_turn
 from framework.utils.redis_pool import get_shared_redis
 from tests.integration.conftest import CompletionIntent
 from tests.integration.test_background_completion_coalescing import make_runnable, queue_follow_up

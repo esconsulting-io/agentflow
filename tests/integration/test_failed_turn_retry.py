@@ -23,12 +23,12 @@ import sqlalchemy as sa
 from app.endpoints import chat_preparation, execution as execution_endpoint, shared as shared_endpoint
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.database.connection import get_async_session, get_database
+from framework.execution import root_turn
 from framework.models.agent_models import AgentConfig
 from framework.services.conversation_root_turn_service import acquire_root_turn, release_root_turn
 from framework.services.conversation_service import ConversationService
 from framework.services.failed_turn_retry import FailedTurnRetryInFlight, admit_failed_turn_retry
 from framework.services.prompt_config_service import PromptConfigService
-from framework.utils import conversation_serializer
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.integration.tools.background_children import (
     MODEL,
@@ -313,7 +313,7 @@ async def test_concurrent_retries_admit_one_run(chat, monkeypatch):
 async def test_busy_root_turn_returns_retryable_503(chat, monkeypatch):
     client, agent_id, conversation_id = chat
     message_id, failed = await _failed_turn(client, agent_id, conversation_id, monkeypatch)
-    monkeypatch.setattr(conversation_serializer, "ROOT_TURN_ACQUISITION_TIMEOUT_SECONDS", 0.5)
+    monkeypatch.setattr(root_turn, "ROOT_TURN_ACQUISITION_TIMEOUT_SECONDS", 0.5)
     holder = await acquire_root_turn(conversation_id, "background-follow-up")
     assert holder is not None
     try:

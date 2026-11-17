@@ -19,8 +19,8 @@ import re
 import shutil
 from typing import Any
 
+from framework.knowledge.upload_staging import kb_upload_tenant_partition
 from framework.tenant_discovery import build_tenant_database_url, discover_tenants_from_postgres, resolve_tenants
-from framework.utils.file_utils import kb_upload_tenant_partition
 
 _PARTITION_RE = re.compile(r"^[0-9a-f]{64}$")
 _CHANGE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")

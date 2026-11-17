@@ -35,12 +35,12 @@ from framework.knowledge.icon_contract import validate_kb_icon
 from framework.knowledge.source_files import source_custody_exists
 from framework.knowledge.sources.image_text import ImageTextConfig
 from framework.knowledge.sources.url_safety import UnsafeUrlError, assert_url_fetch_allowed
+from framework.knowledge.upload_staging import resolve_kb_upload_dir, resolve_path_under_root
 from framework.llm.operation_catalog import SUPPORTED_RERANK_MODEL_IDS
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.services.agent_tool_requirements import RequiredToolError
 from framework.services.tenant_llm_service import TenantModelPolicyError, resolve_tenant_model
 from framework.utils.datetime_utils import utc_now_naive
-from framework.utils.file_utils import resolve_kb_upload_dir, resolve_path_under_root
 
 
 def _canonical_website_url_for_compare(value: str) -> tuple[str, str, int | None, str, str] | None:
@@ -553,7 +553,7 @@ async def update_kb_files(
     if action in ("append", "replace"):
         if not files:
             raise HTTPException(status_code=400, detail="files must contain at least one upload for append/replace.")
-        from framework.utils.file_utils import save_uploaded_files, validate_uploaded_files
+        from framework.knowledge.upload_staging import save_uploaded_files, validate_uploaded_files
 
         await validate_uploaded_files(files)
         saved = await save_uploaded_files(files, tenant=current_user.tenant_name, kb_id=kb.id)

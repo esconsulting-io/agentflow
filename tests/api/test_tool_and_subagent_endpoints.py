@@ -25,7 +25,8 @@ from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor
 from framework.context.entity_resolvers import ContextRefResolution, ResolvedMention
 from framework.database.base import ConversationData, ConversationOriginType, ConversationPartData
-from framework.execution import request_preparation as request_preparation_module
+from framework.execution import request_lock as request_dedup_module, request_preparation as request_preparation_module
+from framework.execution.request_lock import RequestLockUnavailable
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.guardrails.execution import GuardrailExecutionPlan
 from framework.llm.model_registry import ReasoningConfig
@@ -33,9 +34,7 @@ from framework.memory.recall import ArchivalRecallMatch
 from framework.models.executable import Event, ExecutionContext, ExecutionMetrics
 from framework.services.prompt_config_service import PromptConfigReadTimeout
 from framework.services.runtime_resource_catalog import RuntimeResourceCatalog
-from framework.utils import request_dedup as request_dedup_module
 from framework.utils.datetime_utils import utc_now_naive
-from framework.utils.request_dedup import RequestLockUnavailable
 from tests.fixtures.nonpersistent_agent import nonpersistent_agent_admission
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.request_lock import TEST_LOCK_OWNER, grant_request_lock, request_lock_outcomes

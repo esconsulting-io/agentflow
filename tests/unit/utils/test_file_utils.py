@@ -8,7 +8,7 @@ import pytest
 
 from framework.knowledge.chunking import ChunkingOverrides
 from framework.knowledge.sources.file import FileKnowledgeSource
-from framework.utils.file_utils import (
+from framework.knowledge.upload_staging import (
     UploadValidationError,
     _save_uploaded_file,
     cleanup_kb_data,

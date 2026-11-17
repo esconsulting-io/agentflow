@@ -27,12 +27,12 @@ from framework.batch import background_follow_up
 from framework.context.tool_context import get_auth_principal
 from framework.database.base import ConversationPartData
 from framework.database.connection import get_database
+from framework.execution.root_turn import hold_root_turn
 from framework.execution.runtime_partition import bound_scope_partition
 from framework.llm import litellm_service
 from framework.services.child_notice_receipts import UNCONSUMED_RECEIPT_SEQS_KEY
 from framework.services.conversation_root_turn_service import bind_root_turn
 from framework.services.conversation_service import ConversationService
-from framework.utils.conversation_serializer import hold_root_turn
 from framework.utils.datetime_utils import utc_now_naive
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.fixtures.principals import set_full_context_fixture
