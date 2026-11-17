@@ -103,8 +103,8 @@ def _middle_truncate(
 PROCESSING_ATTACHMENT_BODY = "Content not yet extracted; retry shortly or open the file with your file tools."
 DEFERRED_ATTACHMENT_BODY = (
     "Content was omitted from this turn because the remaining model context was insufficient. "
-    "The original attachment is still available; use read_attachment with this attachment UUID and its "
-    "continuation cursor."
+    "The original attachment is still available; read it with read_attachment(file_id=<this attachment UUID>), "
+    "continuing from each page's Next start_line."
 )
 
 _ATTACHED_DOCUMENT_TAG_RE = re.compile(
@@ -259,7 +259,8 @@ def render_attached_document(
             candidate = (
                 f"{candidate}\n\n[Inline attachment content is limited to "
                 f"{MAX_ATTACHMENT_CONTEXT_TOKENS:,} tokens for this turn. "
-                "Use read_attachment with this UUID and its continuation cursor for the complete original.]"
+                "Read the complete original with read_attachment(file_id=<this UUID>), continuing from each page's "
+                "Next start_line.]"
             )
         attrs: dict[str, object | None] = {
             "id": file_id,

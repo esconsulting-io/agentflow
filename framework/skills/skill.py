@@ -40,8 +40,11 @@ class SkillFileEntry:
     size: int
 
 
-def search_skill_files(files: Iterable[tuple[str, str]], query: str) -> str:
-    """Return every case-insensitive ``path:line: text`` match in file and line order."""
+def search_skill_files(files: Iterable[tuple[str, str]], query: str, *, limit: int) -> str:
+    """Return the first ``limit`` case-insensitive ``path:line: text`` matches in file and line order.
+
+    When more matches exist, a final line states how many were left out.
+    """
     query_lower = query.lower()
     results = [
         f"{path}:{line_number}: {line.strip()}"
@@ -49,7 +52,12 @@ def search_skill_files(files: Iterable[tuple[str, str]], query: str) -> str:
         for line_number, line in enumerate(content.splitlines(), 1)
         if query_lower in line.lower()
     ]
-    return "\n".join(results) if results else f"No matches for '{query}'"
+    if not results:
+        return f"No matches for '{query}'"
+    remaining = len(results) - limit
+    if remaining <= 0:
+        return "\n".join(results)
+    return "\n".join([*results[:limit], f"({remaining} more matches; narrow the query or read the file)"])
 
 
 def filter_skill_file_paths(paths: Iterable[str], directory: str | None) -> list[str]:

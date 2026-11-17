@@ -560,7 +560,7 @@ def _stitch_mp3_segments(chunks: list[bytes]) -> tuple[bytes, float]:
     required_skills=("podcast-production",),
 )
 async def create_podcast_episode(
-    brief: str,
+    brief: Annotated[str, Field(max_length=_BRIEF_CHAR_LIMIT)],
     source_context: str | None = None,
     title: str | None = None,
     duration_minutes: PodcastDurationMinutes = 3.0,

@@ -84,6 +84,8 @@ SuppliedMotionCanvasHtml = Annotated[
 _HTML_CANVAS_TYPE = "html_canvas"
 _MOTION_HTML_CANVAS_TYPE = "motion_html_canvas"
 _SOURCE_CONTEXT_LIMIT = 12000
+_BRIEF_MAX_CHARS = 4000
+CanvasBrief = Annotated[str, Field(max_length=_BRIEF_MAX_CHARS)]
 _HTML_REPAIR_LIMIT = 50000
 HTML_CANVAS_MAX_TOKENS = 20480
 _DEFAULT_ASPECT_RATIO: AspectRatio = "16:9"
@@ -548,7 +550,7 @@ async def _create_canvas_artifact(
     required_skills=("html-canvas",),
 )
 async def create_html_canvas(
-    brief: str,
+    brief: CanvasBrief,
     source_context: str | None = None,
     style_hint: str | None = None,
     title: str | None = None,
@@ -600,7 +602,7 @@ async def create_html_canvas(
     required_skills=("motion-html-canvas",),
 )
 async def create_motion_html_canvas(
-    brief: str,
+    brief: CanvasBrief,
     duration_seconds: MotionDurationSeconds = 30,
     aspect_ratio: AspectRatio = "16:9",
     source_context: str | None = None,

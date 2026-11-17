@@ -91,6 +91,7 @@ from tools.internal._model_council_prompts import (
     render_persona_header,
 )
 from tools.internal._model_panel_artifacts import (
+    PanelQuestion,
     _require_panel_deliberation_style,
     _require_panel_int_bound,
     _require_panel_question,
@@ -1533,7 +1534,7 @@ async def _stream_rapporteur_synthesis(
     required_artifacts=(_ARTIFACT_TYPE,),
 )
 async def model_council(
-    question: str,
+    question: PanelQuestion,
     council_size: CouncilSize = 3,
     rounds: RoundCount = 3,
     deliberation_style: DeliberationStyle = "balanced",

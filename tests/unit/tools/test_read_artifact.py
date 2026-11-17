@@ -55,20 +55,20 @@ async def test_large_artifact_pages_reconstruct_every_value_without_history_trun
         "metadata": {"preserved": True, "nullable": None},
     }
     fragments = []
-    offset = 0
+    start_char = 0
     content_hash = None
     while True:
-        page = await read_artifact(artifact.id, offset=offset, content_hash=content_hash, runtime=_runtime())
+        page = await read_artifact(artifact.id, start_char=start_char, content_hash=content_hash, runtime=_runtime())
         assert json.loads(tool_result_to_json_string(page)) == page
         assert page["artifact_id"] == artifact.id
         assert page["artifact_type"] == "magazine"
-        assert page["offset"] == offset
+        assert page["start_char"] == start_char
         if content_hash is not None:
             assert page["content_hash"] == content_hash
         content_hash = page["content_hash"]
         fragments.append(page["content_fragment"])
-        offset = page["next_offset"]
-        if offset is None:
+        start_char = page["next_start_char"]
+        if start_char is None:
             break
     assert json.loads("".join(fragments)) == artifact.content
     assert len("".join(fragments)) == page["total_chars"]
@@ -78,16 +78,16 @@ async def test_large_artifact_pages_reconstruct_every_value_without_history_trun
 @pytest.mark.asyncio
 async def test_changed_content_cannot_be_combined_with_a_previous_page(saved_artifact):
     artifact, _ = saved_artifact
-    first = await read_artifact(artifact.id, limit=8, runtime=_runtime())
+    first = await read_artifact(artifact.id, max_chars=8, runtime=_runtime())
     artifact.content["title"] = "Changed by user"
     with pytest.raises(ToolError) as error:
         await read_artifact(
-            artifact.id, offset=first["next_offset"], content_hash=first["content_hash"], runtime=_runtime()
+            artifact.id, start_char=first["next_start_char"], content_hash=first["content_hash"], runtime=_runtime()
         )
     assert error.value.error_type == "ArtifactContentChanged"
     restarted = await read_artifact(artifact.id, runtime=_runtime())
     assert json.loads(restarted["content_fragment"]) == artifact.content
-    assert restarted["next_offset"] is None
+    assert restarted["next_start_char"] is None
     assert restarted["content_hash"] != first["content_hash"]
 
 
@@ -104,12 +104,12 @@ async def test_artifact_from_another_conversation_does_not_disclose_content_or_h
 @pytest.mark.parametrize(
     "arguments",
     [
-        {"offset": -1},
-        {"offset": True},
-        {"offset": "1"},
-        {"limit": 0},
-        {"limit": 8193},
-        {"limit": 2.5},
+        {"start_char": -1},
+        {"start_char": True},
+        {"start_char": "1"},
+        {"max_chars": 0},
+        {"max_chars": 8193},
+        {"max_chars": 2.5},
         {"content_hash": "not-a-hash"},
         {"artifact_id": " art_qa"},
     ],
@@ -126,16 +126,16 @@ async def test_malformed_page_arguments_fail_before_storage_lookup(saved_artifac
 
 
 @pytest.mark.asyncio
-async def test_continuation_requires_a_hash_and_rejects_offsets_after_the_end(saved_artifact):
+async def test_continuation_requires_a_hash_and_rejects_a_start_after_the_end(saved_artifact):
     artifact, lookups = saved_artifact
     with pytest.raises(ToolError, match="content_hash is required"):
-        await read_artifact(artifact.id, offset=1, runtime=_runtime())
+        await read_artifact(artifact.id, start_char=1, runtime=_runtime())
     assert lookups == []
     first = await read_artifact(artifact.id, runtime=_runtime())
-    with pytest.raises(ToolError, match="offset exceeds total_chars"):
+    with pytest.raises(ToolError, match="start_char exceeds total_chars"):
         await read_artifact(
             artifact.id,
-            offset=first["total_chars"] + 1,
+            start_char=first["total_chars"] + 1,
             content_hash=first["content_hash"],
             runtime=_runtime(),
         )
@@ -146,23 +146,27 @@ async def test_page_that_exceeds_the_model_result_budget_is_rejected_instead_of_
     artifact, _ = saved_artifact
     artifact.content["html"] = "x" * 3000
     with pytest.raises(ToolError) as error:
-        await read_artifact(artifact.id, limit=1024, runtime=_runtime(result_budget_tokens=150))
+        await read_artifact(artifact.id, max_chars=1024, runtime=_runtime(result_budget_tokens=150))
     assert error.value.error_type == "ArtifactPageTooLarge"
-    page = await read_artifact(artifact.id, limit=128, runtime=_runtime(result_budget_tokens=150))
-    assert page["next_offset"] == 128
+    page = await read_artifact(artifact.id, max_chars=128, runtime=_runtime(result_budget_tokens=150))
+    assert page["next_start_char"] == 128
     assert json.loads(tool_result_to_json_string(page)) == page
 
 
 async def test_field_pages_use_the_whole_document_version(saved_artifact):
     artifact, _ = saved_artifact
     artifact.content = {"title": "Original", "html": "東京\n  Keep whitespace.\n" * 600}
-    page = await read_artifact(artifact.id, path="/html", limit=4096, runtime=_runtime())
+    page = await read_artifact(artifact.id, path="/html", max_chars=4096, runtime=_runtime())
     assert page["path"] == "/html"
     assert page["content_fragment"] == json.dumps(artifact.content["html"], ensure_ascii=False)[:4096]
     artifact.content["title"] = "Concurrent change outside selected field"
     with pytest.raises(ToolError) as error:
         await read_artifact(
-            artifact.id, path="/html", offset=page["next_offset"], content_hash=page["content_hash"], runtime=_runtime()
+            artifact.id,
+            path="/html",
+            start_char=page["next_start_char"],
+            content_hash=page["content_hash"],
+            runtime=_runtime(),
         )
     assert error.value.error_type == "ArtifactContentChanged"
 

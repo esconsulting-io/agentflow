@@ -12,7 +12,7 @@ def retired_tool_error(tool_name: str) -> ToolError | None:
         return None
     return ToolError(
         message=(
-            "read_file was retired. Use read_attachment(file_id, cursor) for chat attachments or "
+            "read_file was retired. Use read_attachment(file_id, start_line) for chat attachments or "
             "read_kb_document(source, start_line) for knowledge-base documents. "
             'Find generated files with search_attachments(origin="generated").'
         ),

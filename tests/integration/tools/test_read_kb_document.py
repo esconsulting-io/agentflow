@@ -256,12 +256,23 @@ def _source(world: World, kb: KnowledgeBase, key: str) -> str:
     return build_kb_document_locator(kb.id, world.documents[key])
 
 
-def _content_lines(page: str) -> list[str]:
+def _numbered_body(page: str) -> str:
     body = page.split("\n**Content:**\n", 1)[1]
     next_lines = [line for line in page.splitlines() if line.startswith("**Next:** ")]
-    if next_lines:
-        body = body.removesuffix(f"\n\n{next_lines[0]}")
-    return body.split("\n")
+    return body.removesuffix(f"\n\n{next_lines[0]}") if next_lines else body
+
+
+def _numbered_lines(page: str) -> list[tuple[int, str]]:
+    return [(int(number), text) for number, text in (line.split("\t", 1) for line in _numbered_body(page).split("\n"))]
+
+
+def _content_lines(page: str) -> list[str]:
+    return [text for _, text in _numbered_lines(page)]
+
+
+def _numbered(lines: list[str], *, start_line: int, total: int) -> str:
+    width = len(str(total))
+    return "\n".join(f"{start_line + index:>{width}}\t{line}" for index, line in enumerate(lines))
 
 
 @pytest.mark.parametrize("long_source_id", [False, True])
@@ -289,7 +300,7 @@ async def test_a_short_document_is_one_page_named_by_its_file(world: World, long
             f"**Lines:** 1-{len(_HANDBOOK_LINES)} of {len(_HANDBOOK_LINES)}",
             "",
             "**Content:**",
-            _HANDBOOK,
+            _numbered(_HANDBOOK_LINES, start_line=1, total=len(_HANDBOOK_LINES)),
         ]
     )
     assert str(world.source_dir) not in page
@@ -305,7 +316,8 @@ async def test_a_long_document_pages_to_its_end_from_the_next_start_line_in_each
         page = tool_result(await _read(world, source, start_line=start_line))
         pages += 1
         content = _content_lines(page)
-        assert len("\n".join(content)) <= READ_PAGE_CHARS
+        assert len(_numbered_body(page)) <= READ_PAGE_CHARS
+        assert [number for number, _ in _numbered_lines(page)] == list(range(start_line, start_line + len(content)))
         assert f"**Lines:** {start_line}-{start_line + len(content) - 1} of {len(_LEDGER_LINES)}" in page
         assert str(world.source_dir) not in page
         lines.extend(content)
@@ -330,7 +342,7 @@ async def test_max_lines_and_start_line_select_a_window_with_its_continuation(wo
         "**Next:** start_line=8",
         f"**Lines:** 3-7 of {len(_HANDBOOK_LINES)}",
     ]
-    assert _content_lines(page) == _HANDBOOK_LINES[2:7]
+    assert _numbered_lines(page) == list(zip(range(3, 8), _HANDBOOK_LINES[2:7], strict=True))
     assert page.splitlines()[-1] == "**Next:** start_line=8"
 
 

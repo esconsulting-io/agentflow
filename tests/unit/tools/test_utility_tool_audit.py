@@ -32,19 +32,21 @@ def test_calculator_schema_and_approval_are_side_effect_free() -> None:
     assert tool.get_tool_definition()["function"]["parameters"] == {
         "type": "object",
         "properties": {
-            "number1": {"description": "First number in the calculation", "type": "number"},
+            "number1": {
+                "description": "First operand, or the value whose square root sqrt takes, e.g. 12.5.",
+                "type": "number",
+            },
             "number2": {
                 "type": ["number", "null"],
                 "default": None,
                 "description": (
-                    "Second number in the calculation. "
+                    "Second operand, e.g. 4. "
                     "Required when operator is one of '+', '-', '*', '/', '^'; otherwise omit it or pass null."
                 ),
             },
             "operator": {
                 "description": (
-                    "Operation symbol to perform (+, -, *, /, ^, sqrt)\nNote: Only these exact symbols are supported, "
-                    "not words"
+                    'One of the exact symbols +, -, *, /, ^ (power) or sqrt; words such as "plus" are rejected.'
                 ),
                 "enum": ["+", "-", "*", "/", "^", "sqrt"],
                 "type": "string",

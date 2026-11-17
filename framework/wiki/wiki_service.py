@@ -27,6 +27,7 @@ from framework.database.connection import get_database
 from framework.execution.runtime_partition import current_personal_scope_partition
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.prompt_read_budget import prompt_database_read
+from framework.utils.text_edits import replace_exact_text
 
 if TYPE_CHECKING:
     from framework.memory.maintenance_progress import MaintenanceClaim
@@ -149,21 +150,6 @@ class WikiPageMoveCollision(RuntimeError):
     def __init__(self, destination_path: str) -> None:
         super().__init__(f"wiki page {destination_path!r} already exists")
         self.destination_path = destination_path
-
-
-class WikiEditTextNotFound(ValueError):
-    """Raised when an edit's ``old_text`` does not occur in the page."""
-
-    def __init__(self) -> None:
-        super().__init__("old_text was not found in the page")
-
-
-class WikiEditTextAmbiguous(ValueError):
-    """Raised when an edit's ``old_text`` occurs more than once in the page."""
-
-    def __init__(self, occurrences: int) -> None:
-        super().__init__(f"old_text appears {occurrences} times; provide a more specific edit")
-        self.occurrences = occurrences
 
 
 @dataclass(frozen=True, slots=True)
@@ -863,15 +849,20 @@ async def edit_wiki_page(
     new_text: str,
     *,
     expected_updated_at: datetime,
+    replace_all: bool = False,
     maintenance_claim: MaintenanceClaim | None = None,
     partition: WikiScopePartition | None = None,
     agent_id: str | None = None,
-) -> WikiPageData:
-    """Replace one exact passage, recording the page's prior content in its history."""
-    if not isinstance(old_text, str) or not old_text:
-        raise ValueError("old_text is required")
-    if not isinstance(new_text, str):
-        raise ValueError("new_text must be a string")
+) -> tuple[WikiPageData, int]:
+    """Replace an exact passage, recording the page's prior content in its history.
+
+    Returns the saved page and the number of replacements. ``old_text`` must occur exactly once unless
+    ``replace_all`` is true.
+
+    Raises:
+        ExactTextNotFound: ``old_text`` does not occur in the page.
+        ExactTextAmbiguous: ``old_text`` occurs more than once and ``replace_all`` is false.
+    """
     if expected_updated_at is None:
         raise ValueError("expected_updated_at is required")
 
@@ -884,13 +875,7 @@ async def edit_wiki_page(
     if current.updated_at != expected_updated_at:
         raise WikiPageConflict(validated_path, current.updated_at)
 
-    occurrences = current.content.count(old_text)
-    if occurrences == 0:
-        raise WikiEditTextNotFound()
-    if occurrences > 1:
-        raise WikiEditTextAmbiguous(occurrences)
-
-    updated_content = current.content.replace(old_text, new_text, 1)
+    updated_content, replacements = replace_exact_text(current.content, old_text, new_text, replace_all=replace_all)
     validate_wiki_page_content(updated_content)
     result = await db.upsert_wiki_page(
         user_id,
@@ -905,7 +890,7 @@ async def edit_wiki_page(
     )
     page = await _require_saved_wiki_page(result, user_id, validated_path, scope_partition_kwargs)
     _invalidate_prompt_cache(user_id)
-    return page
+    return page, replacements
 
 
 async def _conflict_error(

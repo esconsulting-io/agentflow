@@ -533,7 +533,10 @@ class TestRequestSnapshotRedaction:
         assert snapshot is not None
         assert snapshot.tools == [tool_schema]
         assert snapshot.tools[0]["function"]["description"] == (
-            "Performs basic calculations with two numbers using standard mathematical operators"
+            "Compute one arithmetic step exactly: number1 <operator> number2 for +, -, *, / or ^ (power), or the "
+            "square root of number1 for sqrt. Returns 'Result: <value>'. For multi-step formulas, statistics or data, "
+            "use python_analysis or python_stats instead. Errors (VALIDATION_ERROR): division by zero, square root of "
+            "a negative number."
         )
 
         rows = await _fetch_snapshots()

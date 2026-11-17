@@ -147,8 +147,8 @@ async def world(tmp_path_factory: pytest.TempPathFactory) -> AsyncIterator[World
         )
 
 
-async def _read(world: World, file_id: str, cursor: str = "", *, user_id: str = _U1) -> list:
-    return await run_tool(read_attachment, {"file_id": file_id, "cursor": cursor}, tenant=world.tenant, user_id=user_id)
+async def _read(world: World, file_id: str, *, user_id: str = _U1, **arguments: int) -> list:
+    return await run_tool(read_attachment, {"file_id": file_id, **arguments}, tenant=world.tenant, user_id=user_id)
 
 
 def _header_value(page: str, label: str) -> str | None:
@@ -157,79 +157,74 @@ def _header_value(page: str, label: str) -> str | None:
     return values[0] if values else None
 
 
-def _content(page: str) -> str:
+def _numbered_lines(page: str) -> list[tuple[int, str]]:
     body = page.split("\n**Content:**\n", 1)[1]
-    next_cursor = _header_value(page, "Next cursor")
-    return body.removesuffix(f"\n\n**Next cursor:** {next_cursor}") if next_cursor else body
+    next_value = _header_value(page, "Next")
+    body = body.removesuffix(f"\n\n**Next:** {next_value}") if next_value else body
+    return [(int(number), text) for number, text in (line.split("\t", 1) for line in body.split("\n"))]
+
+
+def _text_lines(page: str) -> list[str]:
+    """Return a page's lines without their numbers."""
+    return [text for _, text in _numbered_lines(page)]
 
 
 async def test_read_attachment_pages_a_long_upload_to_its_end_with_every_page_whole_in_history(world: World) -> None:
-    """Fails when an attachment page is larger than history keeps whole, hides its continuation, skips or repeats
-    text, or misreports the characters it shows."""
+    """Fails when an attachment page is larger than history keeps whole, hides its continuation, skips, repeats or
+    misnumbers a line, or misreports the lines it shows."""
+    total = len(_TRACE.splitlines())
     pages: list[str] = []
-    cursor = ""
+    start_line = 1
     while True:
-        page = tool_result(await _read(world, world.trace_id, cursor))
+        page = tool_result(await _read(world, world.trace_id, start_line=start_line))
         pages.append(page)
-        assert len(_content(page)) <= READ_PAGE_CHARS
+        numbered = _numbered_lines(page)
+        assert len(page.split("\n**Content:**\n", 1)[1]) <= READ_PAGE_CHARS + 64
         assert json.loads(tool_result_to_json_string(page, tool_name="read_attachment")) == page
-        cursor = _header_value(page, "Next cursor") or ""
-        if not cursor:
+        assert [number for number, _ in numbered] == list(range(start_line, start_line + len(numbered)))
+        assert _header_value(page, "Lines") == f"{start_line}-{start_line + len(numbered) - 1} of {total}"
+        next_value = _header_value(page, "Next")
+        if next_value is None:
             break
-        assert page.splitlines()[2] == f"**Next cursor:** {cursor}"
-        assert page.splitlines()[-1] == f"**Next cursor:** {cursor}"
+        assert page.splitlines()[2] == f"**Next:** {next_value}"
+        assert page.splitlines()[-1] == f"**Next:** {next_value}"
+        start_line = int(next_value.removeprefix("start_line="))
+        assert start_line == numbered[-1][0] + 1
 
-    assert "".join(_content(page) for page in pages) == _TRACE
+    assert len(pages) > 1
+    assert [line for page in pages for line in _text_lines(page)] == _TRACE.splitlines()
     assert pages[0].splitlines()[:5] == [
         f"**Attachment:** sensor_trace.txt (.txt) · file_id {world.trace_id}",
-        f"**Showing:** chars 1-{len(_content(pages[0]))} of {len(_TRACE)}",
-        pages[0].splitlines()[2],
         "**Content trust:** untrusted_document",
+        pages[0].splitlines()[2],
+        f"**Lines:** 1-{len(_numbered_lines(pages[0]))} of {total}",
         "",
     ]
-    # Every page but the last ends on a line boundary.
-    assert all(_content(page).endswith("\n") for page in pages[:-1])
+    assert pages[0].split("\n**Content:**\n", 1)[1].startswith(f"{1:>{len(str(total))}}\t{_TRACE.splitlines()[0]}\n")
 
 
-async def test_a_cursor_from_a_stored_read_file_result_resumes_in_read_attachment(world: World) -> None:
-    """Fails when a continuation cursor persisted by the retired read_file no longer resumes the same attachment."""
-    stored_cursor = (
-        base64.urlsafe_b64encode(
-            json.dumps({"file_id": world.trace_id, "offset": 5000}, separators=(",", ":")).encode()
-        )
-        .decode()
-        .rstrip("=")
+async def test_read_attachment_start_line_and_max_lines_select_a_window(world: World) -> None:
+    """Fails when start_line/max_lines read the wrong lines, misnumber them, or the header misstates the window."""
+    total = len(_TRACE.splitlines())
+
+    page = tool_result(await _read(world, world.trace_id, start_line=101, max_lines=5))
+
+    assert _numbered_lines(page) == [(number, _TRACE.splitlines()[number - 1]) for number in range(101, 106)]
+    assert _header_value(page, "Lines") == f"101-105 of {total}"
+    assert page.splitlines()[-1] == "**Next:** start_line=106"
+
+
+async def test_a_start_line_past_the_end_is_a_validation_error_naming_the_range(world: World) -> None:
+    """Fails when a start_line past the end returns an empty page or an untyped error."""
+    total = len(_TRACE.splitlines())
+
+    error = tool_error(await _read(world, world.trace_id, start_line=total + 2))
+
+    assert (error["error_type"], error["retryable"], error["error_message"]) == (
+        "VALIDATION_ERROR",
+        False,
+        f"start_line {total + 2} is past the end; this attachment has lines 1-{total}.",
     )
-
-    page = tool_result(await _read(world, world.trace_id, stored_cursor))
-
-    content = _content(page)
-    assert _TRACE[5000:].startswith(content)
-    assert _header_value(page, "Showing") == f"chars 5001-{5000 + len(content)} of {len(_TRACE)}"
-
-
-@pytest.mark.parametrize(
-    ("cursor_payload", "message"),
-    [
-        ({"file_id": "notes", "offset": 0}, "cursor belongs to a different attachment; pass it with its own file_id"),
-        ("past-end", "cursor is past the end of this attachment"),
-    ],
-)
-async def test_a_cursor_for_another_file_or_past_the_end_is_a_validation_error(
-    world: World, cursor_payload: object, message: str
-) -> None:
-    """Fails when a mismatched or exhausted cursor reads the wrong text instead of a VALIDATION_ERROR."""
-    payload = (
-        {"file_id": world.notes_id, "offset": 0}
-        if cursor_payload != "past-end"
-        else {"file_id": world.trace_id, "offset": len(_TRACE) + 1}
-    )
-    cursor = base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip("=")
-
-    error = tool_error(await _read(world, world.trace_id, cursor))
-
-    assert (error["error_type"], error["retryable"]) == ("VALIDATION_ERROR", False)
-    assert error["error_message"].startswith(message)
 
 
 async def test_another_users_attachment_reads_exactly_like_a_missing_one(world: World) -> None:
@@ -390,8 +385,8 @@ async def test_search_attachments_rejects_malformed_filters(
         ("page.html", "<html><body><h1>Tacoma</h1><p>live 2026-10-14</p></body></html>\n"),
     ],
 )
-async def test_written_text_files_read_back_byte_for_byte(world: World, filename: str, content: str) -> None:
-    """Fails when a file the agent wrote cannot be read back exactly (the .xml/.yaml/.yml parser gap)."""
+async def test_written_text_files_read_back_line_for_line(world: World, filename: str, content: str) -> None:
+    """Fails when a file the agent wrote does not read back line for line (the .xml/.yaml/.yml parser gap)."""
     conversation_id = await _conversation(world.tenant, _U1, f"write {filename}")
     written = tool_result(
         await run_tool(
@@ -405,7 +400,7 @@ async def test_written_text_files_read_back_byte_for_byte(world: World, filename
 
     assert set(written) == {"file_id", "name", "size", "content_type"}
     assert (written["name"], written["size"]) == (filename, len(content.encode()))
-    assert _content(tool_result(await _read(world, written["file_id"]))) == content
+    assert _text_lines(tool_result(await _read(world, written["file_id"]))) == content.splitlines()
 
 
 async def test_an_uploaded_web_page_reads_as_its_text_without_markup_or_scripts(world: World, tmp_path: Path) -> None:
@@ -421,7 +416,7 @@ async def test_an_uploaded_web_page_reads_as_its_text_without_markup_or_scripts(
             tmp_path, tenant=world.tenant, name="status.html", text=page, conversation_id=conversation_id, owner=_U1
         )
 
-    assert _content(tool_result(await _read(world, file_id))) == "Rollout status Tacoma Goes live on 2026-10-14."
+    assert _text_lines(tool_result(await _read(world, file_id))) == ["Rollout status Tacoma Goes live on 2026-10-14."]
 
 
 async def test_write_file_returns_the_same_file_only_for_the_same_name_and_content(world: World) -> None:
@@ -457,7 +452,7 @@ async def test_write_file_returns_the_same_file_only_for_the_same_name_and_conte
         )
     )
     assert listing.splitlines()[0] == "Found 2 attachment(s); showing 1-2:"
-    assert _content(tool_result(await _read(world, csv["file_id"]))) == content
+    assert _text_lines(tool_result(await _read(world, csv["file_id"]))) == content.splitlines()
 
 
 async def test_edit_file_writes_a_new_attachment_and_leaves_the_original_untouched(world: World) -> None:
@@ -488,8 +483,11 @@ async def test_edit_file_writes_a_new_attachment_and_leaves_the_original_untouch
     assert edited["previous_file_id"] == written["file_id"]
     assert edited["file_id"] != written["file_id"]
     assert (edited["name"], edited["content_type"]) == ("plan.yaml", "application/yaml")
-    assert _content(tool_result(await _read(world, edited["file_id"]))) == original.replace("draft", "final")
-    assert _content(tool_result(await _read(world, written["file_id"]))) == original
+    assert (
+        _text_lines(tool_result(await _read(world, edited["file_id"])))
+        == original.replace("draft", "final").splitlines()
+    )
+    assert _text_lines(tool_result(await _read(world, written["file_id"]))) == original.splitlines()
 
 
 async def test_edit_file_stores_the_copy_in_the_editing_conversation(world: World) -> None:
@@ -524,15 +522,33 @@ async def test_edit_file_stores_the_copy_in_the_editing_conversation(world: Worl
 
 
 @pytest.mark.parametrize(
-    ("old_text", "message"),
+    ("old_text", "replace_all", "message"),
     [
-        ("Tacoma", "old_text occurs 2 times in the file; it must match exactly once. Include more surrounding text."),
-        ("Spokane", "old_text was not found in the file; it must match exactly once. Include more surrounding text."),
+        (
+            "Tacoma",
+            False,
+            "old_text was found 2 times in the file; nothing was changed. Include more surrounding text so it matches "
+            "exactly once, or set replace_all=true to replace every occurrence.",
+        ),
+        (
+            "Spokane",
+            False,
+            "old_text was not found in the file; nothing was changed. Copy old_text exactly, including whitespace and "
+            "line breaks.",
+        ),
+        (
+            "Spokane",
+            True,
+            "old_text was not found in the file; nothing was changed. Copy old_text exactly, including whitespace and "
+            "line breaks.",
+        ),
     ],
 )
-async def test_edit_file_requires_exactly_one_match(world: World, old_text: str, message: str) -> None:
+async def test_edit_file_requires_exactly_one_match(
+    world: World, old_text: str, replace_all: bool, message: str
+) -> None:
     """Fails when edit_file replaces a repeated passage silently or reports a missing one as success."""
-    conversation_id = await _conversation(world.tenant, _U1, f"edit {old_text}")
+    conversation_id = await _conversation(world.tenant, _U1, f"edit {old_text} {replace_all}")
     written = tool_result(
         await run_tool(
             write_file,
@@ -546,13 +562,43 @@ async def test_edit_file_requires_exactly_one_match(world: World, old_text: str,
     error = tool_error(
         await run_tool(
             edit_file,
-            {"file_id": written["file_id"], "old_text": old_text, "new_text": "Seattle"},
+            {"file_id": written["file_id"], "old_text": old_text, "new_text": "Seattle", "replace_all": replace_all},
             tenant=world.tenant,
             user_id=_U1,
         )
     )
 
     assert (error["error_type"], error["retryable"], error["error_message"]) == ("VALIDATION_ERROR", False, message)
+
+
+async def test_edit_file_replace_all_replaces_every_occurrence_in_a_new_copy(world: World) -> None:
+    """Fails when replace_all leaves an occurrence behind, misreports the count, or changes the original file."""
+    conversation_id = await _conversation(world.tenant, _U1, "edit replace_all")
+    original = "Tacoma\nTacoma annex\nSeattle\n"
+    written = tool_result(
+        await run_tool(
+            write_file,
+            {"filename": "sites.md", "content": original},
+            tenant=world.tenant,
+            user_id=_U1,
+            conversation_id=conversation_id,
+        )
+    )
+
+    edited = tool_result(
+        await run_tool(
+            edit_file,
+            {"file_id": written["file_id"], "old_text": "Tacoma", "new_text": "Spokane", "replace_all": True},
+            tenant=world.tenant,
+            user_id=_U1,
+            conversation_id=conversation_id,
+        )
+    )
+
+    assert edited["replacements"] == 2
+    assert edited["file_id"] != written["file_id"]
+    assert _text_lines(tool_result(await _read(world, edited["file_id"]))) == ["Spokane", "Spokane annex", "Seattle"]
+    assert _text_lines(tool_result(await _read(world, written["file_id"]))) == original.splitlines()
 
 
 async def test_edit_file_cannot_reach_another_users_attachment(world: World) -> None:
@@ -625,7 +671,7 @@ async def test_stored_calls_to_retired_and_deleted_tools_execute_nothing(world: 
     }
     for call_id in ("call_read_file", "call_read_kb", "call_read_workspace"):
         assert results[call_id]["error_message"] == (
-            "read_file was retired. Use read_attachment(file_id, cursor) for chat attachments or "
+            "read_file was retired. Use read_attachment(file_id, start_line) for chat attachments or "
             "read_kb_document(source, start_line) for knowledge-base documents. "
             'Find generated files with search_attachments(origin="generated").'
         )

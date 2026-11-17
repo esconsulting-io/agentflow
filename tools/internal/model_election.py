@@ -23,6 +23,7 @@ from framework.tools.clean_validation import AppliesWhen
 from tools.internal._model_council_personas import DELIBERATION_STYLES
 from tools.internal._model_election_prompts import build_vote_prompt, build_vote_response_format, render_ballot_question
 from tools.internal._model_panel_artifacts import (
+    PanelQuestion,
     _require_panel_deliberation_style,
     _require_panel_int_bound,
     _require_panel_question,
@@ -392,7 +393,7 @@ def _format_answer(tally: dict[str, Any]) -> str:
     required_artifacts=(_ARTIFACT_TYPE,),
 )
 async def model_election(
-    question: str,
+    question: PanelQuestion,
     ballot_type: BallotKind = "single_choice",
     options: BallotOptions = None,
     council_size: CouncilSize = 3,

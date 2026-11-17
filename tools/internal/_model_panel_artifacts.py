@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Annotated, Any
+
+from pydantic import Field
 
 from framework.artifacts.progress import ArtifactProgress, artifact_result_delta_payload
 from framework.exceptions import ToolError
 from framework.services.artifact_service import ArtifactService
+
+PANEL_QUESTION_MAX_CHARS = 4000
+PanelQuestion = Annotated[str, Field(max_length=PANEL_QUESTION_MAX_CHARS)]
 
 
 def _require_panel_question(question: str, *, tool_name: str) -> str:

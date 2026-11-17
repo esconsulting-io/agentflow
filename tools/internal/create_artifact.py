@@ -43,10 +43,34 @@ from framework.tools.draft import ToolDraftGenerationError
 )
 async def create_artifact(
     artifact_type: Annotated[
-        str, Field(min_length=1, max_length=ARTIFACT_TYPE_MAX_LENGTH, pattern=ARTIFACT_TYPE_PATTERN.pattern)
+        str,
+        Field(
+            min_length=1,
+            max_length=ARTIFACT_TYPE_MAX_LENGTH,
+            pattern=ARTIFACT_TYPE_PATTERN.pattern,
+            description=(
+                "Exact artifact type name from your assigned artifact catalog, as passed to load_artifact_spec."
+            ),
+        ),
     ],
-    content: dict[str, JsonValue] | None = None,
-    use_template: Annotated[bool, Field(strict=True)] = False,
+    content: Annotated[
+        dict[str, JsonValue] | None,
+        Field(
+            description=(
+                "Complete artifact content JSON matching the loaded spec's schema. Required unless use_template is "
+                "true; must be omitted when it is."
+            )
+        ),
+    ] = None,
+    use_template: Annotated[
+        bool,
+        Field(
+            strict=True,
+            description=(
+                "true copies the spec's saved example unchanged instead of content; fails when the type has none."
+            ),
+        ),
+    ] = False,
     *,
     runtime: ToolRuntimeContext,
 ) -> AsyncIterator[dict[str, Any]]:

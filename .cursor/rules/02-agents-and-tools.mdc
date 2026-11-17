@@ -207,6 +207,25 @@ remain local to the child. The same rule applies to root agents, sub-agents, and
 refs (`art_*` for reports, magazines, and warehouse query results) or cached query refs (`cr_*`) into attachment
 `file_id`s for outbound email/Slack attachment contracts.
 
+### Paging and size parameters
+
+Model-facing tools use one vocabulary for reading part of something:
+
+- **Text is addressed by lines:** `start_line` (1-based) and `max_lines` (`read_kb_document`, `read_attachment`).
+- **Lists are addressed by rows:** `offset` (rows to skip) and `limit` (most rows to return).
+- **Character addressing**, only where a tool genuinely pages by characters, is `start_char` and `max_chars`
+  (`get_cached_result` text, `read_artifact`, `load_wiki` read, `get_youtube_transcript`).
+- **`cursor`** only where the position is genuinely opaque: a provider continuation token or a keyset cursor
+  (`list_mcp_resources`, `load_wiki` list and search).
+- **Time-based media keep seconds** (`start_seconds`).
+- **Domain addresses stay domain addresses:** `read_conversation` pages by message sequence (`from_seq`, with
+  `part_offset` inside one record).
+- `limit` never means characters, and `offset` never means characters or lines. A result that continues names
+  the value to pass back under that same parameter name (`next_start_char`, `next_offset`, `next_cursor`,
+  `Next: start_line=K`).
+
+Renaming a model-facing parameter needs no alias: stored tool calls are never re-executed.
+
 ## @prompt_block Decorator
 
 Registers a lazy async prompt-block builder that expands into the system prompt at build time:

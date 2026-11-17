@@ -89,6 +89,12 @@ async def owned_source_kb(requires_database, monkeypatch):
         await session.commit()
 
 
+def _page_text(page: str) -> str:
+    """Return a read_kb_document page's content without its line numbers."""
+    body = page.split("\n**Content:**\n", 1)[1]
+    return "\n".join(line.split("\t", 1)[1] for line in body.split("\n"))
+
+
 async def _ingest(owned, tmp_path, monkeypatch):
     path = tmp_path / "mixed-source.pdf"
     _pdf(path, image_pages=1, mixed=True)
@@ -116,10 +122,11 @@ async def test_full_document_read_reuses_complete_published_text_after_reload(
         assert receipt.processing_fingerprint == build_kb_cache_fingerprint(fresh)
         monkeypatch.setattr(kb_document_reader, "get_s3_service", lambda _tenant: pipeline.storage)
         read = await read_kb_document(f"kb://{kb.id}/{original.document_id}")
+        assert "**Lines:**" in read
+        read = _page_text(read)
         assert "Native procurement overview; retained verbatim." in read
         assert "Native supplier section heading" in read
         assert IMAGE_TEXT in read
-        assert "**Lines:**" in read
         assert model.create_chat_completion.await_count == 1
         rows = await list_source_files(kb_id=UUID(kb.id))
         assert [(row.document_id, row.state, row.chunk_count) for row in rows] == [(original.document_id, "indexed", 2)]
@@ -263,7 +270,7 @@ async def test_failed_extracted_text_upload_preserves_the_previous_complete_proj
     after = await lookup_kb_document_reference(kb_id=kb.id, document_id=original.document_id, file_path=None)
     assert after == before
     monkeypatch.setattr(kb_document_reader, "get_s3_service", lambda _tenant: pipeline.storage)
-    read = await read_kb_document(f"kb://{kb.id}/{original.document_id}")
+    read = _page_text(await read_kb_document(f"kb://{kb.id}/{original.document_id}"))
     assert IMAGE_TEXT in read and "Native procurement overview; retained verbatim." in read
     assert model.create_chat_completion.await_count == 1  # Retry reused vision; neither read repeated it.
 

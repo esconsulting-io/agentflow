@@ -1,18 +1,12 @@
 """Paged reads of an attachment's text for the model.
 
-A page is the largest window of the attachment's text, at most ``READ_PAGE_CHARS``, whose rendered result enters
-conversation history whole. Its header names the attachment, the characters shown and, when more remains, the
-continuation cursor, which is repeated as the last line so a later preview still carries it.
-
-Text files (``TEXT_FILE_EXTENSIONS``) are read as their original UTF-8 bytes; uploaded HTML and every other type are
-read through their parser. The cursor is base64url ``{"file_id", "offset"}`` and stays valid across releases.
+Pages are line-addressed and numbered by ``framework.tools.line_pages``; the header names the attachment and its
+content trust. Text files (``TEXT_FILE_EXTENSIONS``) are read as their original UTF-8 bytes; uploaded HTML and every
+other type are read through their parser.
 """
 
 from __future__ import annotations
 
-import base64
-import binascii
-import json
 from typing import Any
 
 from botocore.exceptions import BotoCoreError, ClientError
@@ -22,7 +16,7 @@ from framework.attachments.policy import ATTACHMENT_STATUS_PROCESSING, ATTACHMEN
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.services.s3_service import TenantStorageNotProvisioned, TenantStorageUnavailable, get_s3_service
-from framework.tools.result_serialization import READ_PAGE_CHARS
+from framework.tools.line_pages import render_line_page, select_line_page, split_page_lines
 
 logger = get_logger()
 
@@ -42,28 +36,6 @@ TEXT_FILE_CONTENT_TYPES: dict[str, str] = {
 TEXT_FILE_EXTENSIONS = frozenset(TEXT_FILE_CONTENT_TYPES)
 UNTRUSTED_DOCUMENT_CONTENT = "untrusted_document"
 _STORAGE_ERRORS = (BotoCoreError, ClientError, TenantStorageNotProvisioned, TenantStorageUnavailable, TimeoutError)
-
-
-def encode_attachment_cursor(file_id: str, offset: int) -> str:
-    payload = json.dumps({"file_id": file_id, "offset": offset}, separators=(",", ":")).encode()
-    return base64.urlsafe_b64encode(payload).decode().rstrip("=")
-
-
-def _invalid_cursor(tool_name: str, message: str) -> ToolError:
-    return ToolError(message=message, tool_name=tool_name, error_type="VALIDATION_ERROR", is_retryable=False)
-
-
-def decode_attachment_cursor(cursor: str, file_id: str, *, tool_name: str) -> int:
-    try:
-        padded = cursor + "=" * (-len(cursor) % 4)
-        payload = json.loads(base64.urlsafe_b64decode(padded.encode()).decode())
-    except (binascii.Error, ValueError, UnicodeDecodeError):
-        raise _invalid_cursor(tool_name, "cursor is invalid; pass the Next cursor from the previous page") from None
-    if not isinstance(payload, dict) or type(payload.get("offset")) is not int or payload["offset"] < 0:
-        raise _invalid_cursor(tool_name, "cursor is invalid; pass the Next cursor from the previous page")
-    if payload.get("file_id") != file_id:
-        raise _invalid_cursor(tool_name, "cursor belongs to a different attachment; pass it with its own file_id")
-    return payload["offset"]
 
 
 def _storage_unavailable(tool_name: str) -> ToolError:
@@ -147,34 +119,19 @@ async def load_attachment_text(metadata: dict[str, Any], *, tenant_id: str, tool
     return attachment["content"]["text"]
 
 
-def render_attachment_page(*, metadata: dict[str, Any], text: str, offset: int, end: int) -> str:
-    file_id = metadata["file_id"]
-    lines = [
-        f"**Attachment:** {metadata['original_name']} ({metadata['file_type']}) · file_id {file_id}",
-        f"**Showing:** chars {offset + 1 if end > offset else offset}-{end} of {len(text)}",
-    ]
-    next_line = f"**Next cursor:** {encode_attachment_cursor(file_id, end)}" if end < len(text) else None
-    if next_line is not None:
-        lines.append(next_line)
-    lines.extend([f"**Content trust:** {UNTRUSTED_DOCUMENT_CONTENT}", "", "**Content:**", text[offset:end]])
-    if next_line is not None:
-        lines.extend(["", next_line])
-    return "\n".join(lines)
-
-
-async def read_attachment_page(metadata: dict[str, Any], *, cursor: str, tenant_id: str, tool_name: str) -> str:
-    """Render the page of an authorized attachment that starts at ``cursor`` (the first page when empty)."""
-    file_id = metadata["file_id"]
-    offset = decode_attachment_cursor(cursor, file_id, tool_name=tool_name) if cursor else 0
+async def read_attachment_page(
+    metadata: dict[str, Any], *, start_line: int, max_lines: int, tenant_id: str, tool_name: str
+) -> str:
+    """Render the page of an authorized attachment that starts at ``start_line``."""
     text = await load_attachment_text(metadata, tenant_id=tenant_id, tool_name=tool_name)
-    if offset > len(text):
-        raise _invalid_cursor(tool_name, f"cursor is past the end of this attachment ({len(text)} characters)")
-    end = min(len(text), offset + READ_PAGE_CHARS)
-    if end < len(text):
-        newline = text.rfind("\n", offset + (end - offset) // 2, end)
-        if newline >= 0:
-            end = newline + 1
-    return render_attachment_page(metadata=metadata, text=text, offset=offset, end=end)
+    page = select_line_page(
+        split_page_lines(text), start_line=start_line, max_lines=max_lines, tool_name=tool_name, noun="attachment"
+    )
+    header = [
+        f"**Attachment:** {metadata['original_name']} ({metadata['file_type']}) · file_id {metadata['file_id']}",
+        f"**Content trust:** {UNTRUSTED_DOCUMENT_CONTENT}",
+    ]
+    return render_line_page(header, page)
 
 
 __all__ = [
@@ -182,10 +139,7 @@ __all__ = [
     "TEXT_FILE_CONTENT_TYPES",
     "TEXT_FILE_EXTENSIONS",
     "UNTRUSTED_DOCUMENT_CONTENT",
-    "decode_attachment_cursor",
-    "encode_attachment_cursor",
     "fetch_text_attachment_bytes",
     "load_attachment_text",
     "read_attachment_page",
-    "render_attachment_page",
 ]

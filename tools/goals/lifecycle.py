@@ -64,10 +64,19 @@ class GoalCriterionLifecycleUpdate(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    criterion_id: str = Field(min_length=1, max_length=255)
-    status: GoalCriterionStatus | None = None
-    note: str | None = Field(default=None, min_length=1, max_length=SUMMARY_MAX_CHARS)
-    evidence_summary: str | None = Field(default=None, min_length=1, max_length=SUMMARY_MAX_CHARS)
+    criterion_id: str = Field(min_length=1, max_length=255, description="Exact id of an existing criterion.")
+    status: GoalCriterionStatus | None = Field(
+        default=None, description="New status; skipped retires a criterion that no longer applies."
+    )
+    note: str | None = Field(
+        default=None, min_length=1, max_length=SUMMARY_MAX_CHARS, description="Short note shown under the criterion."
+    )
+    evidence_summary: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=SUMMARY_MAX_CHARS,
+        description="What shows the new status is true; recorded as evidence citing this turn.",
+    )
 
 
 class GoalEvidenceInput(BaseModel):
@@ -75,10 +84,14 @@ class GoalEvidenceInput(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    source_type: GoalEvidenceSourceType
-    source_id: str = Field(min_length=1, max_length=255)
-    summary: str = Field(min_length=1, max_length=SUMMARY_MAX_CHARS)
-    metadata: dict[str, Any] = Field(default_factory=dict)
+    source_type: GoalEvidenceSourceType = Field(description="Kind of source the evidence comes from.")
+    source_id: str = Field(
+        min_length=1,
+        max_length=255,
+        description="Exact id of that source, e.g. a tool call id, workflow event id, or conversation part id.",
+    )
+    summary: str = Field(min_length=1, max_length=SUMMARY_MAX_CHARS, description="What the source shows.")
+    metadata: dict[str, Any] = Field(default_factory=dict, description="Optional structured details about the source.")
 
 
 class GoalCriterionCheckpointUpdate(BaseModel):
@@ -86,11 +99,15 @@ class GoalCriterionCheckpointUpdate(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    criterion_id: str = Field(min_length=1, max_length=255)
-    status: GoalCriterionStatus | None = None
-    note: str | None = Field(default=None, min_length=1, max_length=SUMMARY_MAX_CHARS)
-    evidence: list[GoalEvidenceInput] = Field(default_factory=list, max_length=20)
-    metadata: dict[str, Any] = Field(default_factory=dict)
+    criterion_id: str = Field(min_length=1, max_length=255, description="Exact id of an existing criterion.")
+    status: GoalCriterionStatus | None = Field(default=None, description="New criterion status.")
+    note: str | None = Field(
+        default=None, min_length=1, max_length=SUMMARY_MAX_CHARS, description="Short note shown under the criterion."
+    )
+    evidence: list[GoalEvidenceInput] = Field(
+        default_factory=list, max_length=20, description="Up to 20 evidence items supporting this update."
+    )
+    metadata: dict[str, Any] = Field(default_factory=dict, description="Optional structured details for this update.")
 
 
 def _require_goal_feature(tool_name: str) -> None:
@@ -247,7 +264,9 @@ def _snapshot_response(snapshot: Any) -> dict[str, Any]:
     label="Start Goal",
     description=(
         "Create and activate a durable goal when the user asks you to own, track, or follow up on ongoing work, "
-        "or after confirming a multi-day or external-dependency responsibility."
+        "or after confirming a multi-day or external-dependency responsibility. Not for work that finishes in this "
+        "turn (use planning for a multi-step task you complete now). One active goal per conversation: fails when a "
+        "goal is already active. Returns result 'created' with the goal's goal_id, status, version, and objective."
     ),
     tags=["goal", "lifecycle"],
     group="Goals",
@@ -262,7 +281,16 @@ async def start_goal(
     *,
     runtime: ToolRuntimeContext,
 ) -> dict[str, Any]:
-    """Start a conversation goal from inside the agent turn."""
+    """Start a conversation goal from inside the agent turn.
+
+    Args:
+        objective: The outcome the goal owns, in one or two sentences, e.g. "Get signed approval of the Q3 budget
+            from finance."
+        criteria: Up to 50 success criteria, each a short checkable statement, e.g. "Finance replied with approval".
+        deadline_at: Optional true due date for the goal.
+        operating_boundaries: Limits the goal must respect on later turns, e.g. "Do not email anyone outside the
+            company."
+    """
     tool_name = "start_goal"
     conversation_id = _runtime_id(runtime.conversation.conversation_id, "conversation_id", tool_name)
     user_id = _runtime_id(runtime.identity.user_id, "user_id", tool_name)
@@ -306,7 +334,12 @@ async def start_goal(
 @tool(
     name="update_goal_criteria",
     label="Update Goal Criteria",
-    description="Add new criteria or retire/update existing criteria for the active goal.",
+    description=(
+        "Change the active goal's success criteria: add new ones (added_criteria) and update existing ones by "
+        "criterion_id (updates: status, note, evidence_summary). Retire a criterion that no longer applies with "
+        "status 'skipped'. Use checkpoint_goal instead to record progress with full evidence, and update_goal to "
+        "change the objective. Requires an active goal. Returns result 'updated' with the goal's new version."
+    ),
     tags=["goal", "criteria"],
     group="Goals",
     icon="agentic-playbook",
@@ -320,7 +353,13 @@ async def update_goal_criteria(
     *,
     runtime: ToolRuntimeContext,
 ) -> dict[str, Any]:
-    """Evolve acceptance criteria for the active goal."""
+    """Evolve acceptance criteria for the active goal.
+
+    Args:
+        summary: One sentence saying why the criteria change; becomes the goal's current summary.
+        added_criteria: Up to 50 new criteria, each a short checkable statement.
+        updates: Up to 50 changes to existing criteria, addressed by criterion_id.
+    """
     tool_name = "update_goal_criteria"
     conversation_id = _runtime_id(runtime.conversation.conversation_id, "conversation_id", tool_name)
     call_id = _runtime_id(runtime.execution.call_id, "call_id", tool_name)
@@ -348,7 +387,12 @@ async def update_goal_criteria(
 @tool(
     name="update_goal",
     label="Update Goal",
-    description="Update the active goal's objective, deadline, or operating boundaries without changing its status.",
+    description=(
+        "Change the active goal's objective, deadline, or operating boundaries without changing its status. Set at "
+        "least one of objective, deadline_at, clear_deadline, or operating_boundaries; deadline_at and "
+        "clear_deadline cannot both be set. Use update_goal_criteria for criteria and checkpoint_goal for progress. "
+        "Requires an active goal. Returns result 'updated' with the goal's new version."
+    ),
     tags=["goal", "lifecycle"],
     group="Goals",
     icon="agentic-playbook",
@@ -364,7 +408,15 @@ async def update_goal(
     *,
     runtime: ToolRuntimeContext,
 ) -> dict[str, Any]:
-    """Update the active goal definition from inside an agent turn."""
+    """Update the active goal definition from inside an agent turn.
+
+    Args:
+        summary: One sentence saying what changed and why; becomes the goal's current summary.
+        objective: Replacement objective.
+        deadline_at: New due date.
+        clear_deadline: true removes the current deadline.
+        operating_boundaries: Replacement operating boundaries.
+    """
     tool_name = "update_goal"
     conversation_id, _user_id, call_id, snapshot = await _active_goal_context(runtime, tool_name=tool_name)
     _require_goal_feature(tool_name)
@@ -397,7 +449,12 @@ async def update_goal(
 @tool(
     name="update_goal_journal",
     label="Update Goal Journal",
-    description="Replace the compact working journal the active goal should carry into future turns.",
+    description=(
+        "Replace the active goal's working journal: compact notes (what is done, what is next, ids and facts you "
+        "will need) shown to you on every later goal turn. The journal is your plan for goal work; do not create "
+        "separate plan artifacts. Each call replaces the whole journal, so include everything still relevant. "
+        "Requires an active goal. Returns result 'journal_updated' with the goal's new version."
+    ),
     tags=["goal", "journal"],
     group="Goals",
     icon="agentic-playbook",
@@ -410,7 +467,12 @@ async def update_goal_journal(
     *,
     runtime: ToolRuntimeContext,
 ) -> dict[str, Any]:
-    """Persist compact working memory for the active goal."""
+    """Persist compact working memory for the active goal.
+
+    Args:
+        summary: One sentence saying what changed in the journal; recorded in the goal's history.
+        journal: The complete new journal text (replaces the previous journal).
+    """
     tool_name = "update_goal_journal"
     conversation_id, _user_id, call_id, snapshot = await _active_goal_context(runtime, tool_name=tool_name)
     _require_goal_feature(tool_name)
@@ -450,7 +512,12 @@ async def cancel_wait(
     *,
     runtime: ToolRuntimeContext,
 ) -> dict[str, Any]:
-    """Cancel active durable continuations so the agent can checkpoint the newly actionable goal state."""
+    """Cancel active durable continuations so the agent can checkpoint the newly actionable goal state.
+
+    Args:
+        reason: Why the wait no longer applies, e.g. "The user replied in chat before the reminder fired."
+        metadata: Optional JSON object echoed back in the result.
+    """
     tool_name = "cancel_wait"
     conversation_id, _user_id, call_id, snapshot = await _active_goal_context(runtime, tool_name=tool_name)
     _require_goal_feature(tool_name)
@@ -512,7 +579,17 @@ async def checkpoint_goal(
     *,
     runtime: ToolRuntimeContext,
 ) -> dict[str, Any]:
-    """Persist an explicit checkpoint using the goal domain transition rules."""
+    """Persist an explicit checkpoint using the goal domain transition rules.
+
+    Args:
+        outcome: continue keeps working; ask_user waits for the user; block marks the goal blocked; complete
+            finishes it (needs evidence); cancel ends it.
+        summary: Progress summary; becomes the goal's current summary.
+        status_message: Message shown to the user with the goal status. Required for ask_user, block, and cancel.
+        criterion_updates: Up to 50 criterion changes, each with optional evidence.
+        evidence: Up to 20 evidence items for the checkpoint as a whole.
+        metadata: Optional JSON object stored on the checkpoint.
+    """
     return await _record_checkpoint_tool(
         tool_name="checkpoint_goal",
         outcome=outcome,
@@ -529,7 +606,12 @@ async def checkpoint_goal(
 @tool(
     name="complete_goal",
     label="Complete Goal",
-    description="Mark the active goal complete only when completion-grade evidence is available.",
+    description=(
+        "Mark the active goal complete. Call only when the objective is met and you can cite completion-grade "
+        "evidence: give at least one evidence item (or evidence on a criterion update) naming the exact source, "
+        "e.g. the tool call id of the sent email. If work remains, use checkpoint_goal instead. Requires an active "
+        "goal. Returns result 'checkpointed', outcome 'complete', and the goal's status."
+    ),
     tags=["goal", "complete"],
     group="Goals",
     icon="agentic-playbook",
@@ -544,7 +626,14 @@ async def complete_goal(
     *,
     runtime: ToolRuntimeContext,
 ) -> dict[str, Any]:
-    """Complete the active goal with evidence."""
+    """Complete the active goal with evidence.
+
+    Args:
+        summary: What was achieved; becomes the goal's final summary.
+        evidence: Up to 20 evidence items showing the objective is met.
+        criterion_updates: Up to 50 final criterion changes, e.g. marking criteria satisfied.
+        metadata: Optional JSON object stored on the completion checkpoint.
+    """
     return await _record_checkpoint_tool(
         tool_name="complete_goal",
         outcome="complete",
@@ -609,7 +698,11 @@ async def _record_checkpoint_tool(
 @tool(
     name="reopen_goal",
     label="Reopen Goal",
-    description="Reopen the latest completed or cancelled goal when new evidence shows the work is active again.",
+    description=(
+        "Reopen this conversation's latest completed or cancelled goal when new evidence shows the work is active "
+        "again, e.g. the user reports the approved change was reverted. Fails when the latest goal is still open. "
+        "Use start_goal for unrelated new work. Returns result 'reopened' with the goal's status and version."
+    ),
     tags=["goal", "lifecycle"],
     group="Goals",
     icon="agentic-playbook",
@@ -621,7 +714,12 @@ async def reopen_goal(
     *,
     runtime: ToolRuntimeContext,
 ) -> dict[str, Any]:
-    """Reopen the latest terminal goal in this conversation."""
+    """Reopen the latest terminal goal in this conversation.
+
+    Args:
+        reason: Why the goal is active again; shown to the user as the goal's status message.
+        evidence_summary: The new evidence that reopens it; recorded as evidence citing this turn.
+    """
     tool_name = "reopen_goal"
     conversation_id = _runtime_id(runtime.conversation.conversation_id, "conversation_id", tool_name)
     user_id = _runtime_id(runtime.identity.user_id, "user_id", tool_name)

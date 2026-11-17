@@ -37,9 +37,32 @@ from framework.vision.slide_messages import latest_slide_selections, require_sli
     cache="never",
 )
 async def view_slides(
-    source: Annotated[str, Field(min_length=1, max_length=4096)],
-    slides: Annotated[list[StrictInt], Field(min_length=1, max_length=MAX_VIEW_SLIDES)],
-    previous_slide_observations: Annotated[str, Field(strict=True)],
+    source: Annotated[
+        str,
+        Field(
+            min_length=1,
+            max_length=4096,
+            description="Attachment UUID of a .pptx, or a kb://<kb_id>/<document_id> source copied from retrieval.",
+        ),
+    ],
+    slides: Annotated[
+        list[StrictInt],
+        Field(
+            min_length=1,
+            max_length=MAX_VIEW_SLIDES,
+            description="Distinct 1-based physical slide numbers to view, e.g. [3, 4, 7].",
+        ),
+    ],
+    previous_slide_observations: Annotated[
+        str,
+        Field(
+            strict=True,
+            description=(
+                "Empty string for the first batch. Later batches: your findings from the slides you viewed last "
+                "(colors, layout, uncertainties); required before switching to different slides."
+            ),
+        ),
+    ],
     crop: Annotated[dict[str, StrictFloat], Field(json_schema_extra=SlideCrop.model_json_schema())] | None = None,
     *,
     runtime: ToolRuntimeContext,

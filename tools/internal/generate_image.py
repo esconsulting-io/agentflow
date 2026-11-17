@@ -1,6 +1,6 @@
 """Reusable image generation for any agent, independent of its chat transport."""
 
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from pydantic import Field
 
@@ -19,7 +19,14 @@ from framework.services.image_generation_service import (
 @tool(
     name="generate_image",
     label="Generate Image",
-    description="Generate an image from a detailed visual prompt and return a durable image artifact.",
+    description=(
+        "Generate one new image from a text prompt with the tenant's configured image model and save it as a "
+        "generated_image artifact. Returns {artifact_ids, title, image_file_id, width, height, model, display}; show "
+        'it with the returned <artifact ref="art_xxx" /> marker. Each call is a paid generation: write the full '
+        "prompt once instead of iterating. Not for charts or diagrams built from data (use an artifact or canvas "
+        "tool). Option values a model does not support are rejected with the list of supported values: OpenAI "
+        "models take size, quality and background; Gemini models take size and aspect_ratio."
+    ),
     group="Agent Capabilities",
     icon="image",
     auth="service",
@@ -31,11 +38,11 @@ from framework.services.image_generation_service import (
 async def generate_image(
     prompt: Annotated[str, Field(min_length=1, max_length=32000)],
     title: Annotated[str, Field(min_length=1, max_length=140)],
-    size: str | None = None,
-    quality: str | None = None,
-    aspect_ratio: str | None = None,
-    background: str | None = None,
-    output_format: str = "png",
+    size: Literal["1024x1024", "1536x1024", "1024x1536", "1K", "2K", "4K"] | None = None,
+    quality: Literal["low", "medium", "high"] | None = None,
+    aspect_ratio: Literal["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9"] | None = None,
+    background: Literal["auto", "opaque", "transparent"] | None = None,
+    output_format: Literal["png", "jpeg", "webp"] = "png",
     *,
     runtime: ToolRuntimeContext,
 ) -> dict[str, Any]:
@@ -46,9 +53,9 @@ async def generate_image(
         title: Short image title.
         size: OpenAI supports 1024x1024, 1536x1024, 1024x1536; Gemini supports 1K, 2K, 4K. Omit for default.
         quality: OpenAI quality: low, medium or high. Omit for other providers.
-        aspect_ratio: Gemini aspect ratio such as 1:1, 16:9 or 9:16. Omit for OpenAI.
+        aspect_ratio: Gemini aspect ratio. Omit for OpenAI.
         background: OpenAI background: auto, opaque or transparent. Transparency requires PNG or WebP.
-        output_format: png, or jpeg/webp when supported by the configured model.
+        output_format: png, or jpeg/webp when the configured model supports them (OpenAI).
     """
     identity = runtime.identity
     conversation = runtime.conversation

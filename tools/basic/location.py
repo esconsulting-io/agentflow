@@ -30,7 +30,14 @@ Longitude = Annotated[float | None, Field(ge=-180, le=180)]
     icon_color="green",
     tags=["location", "geolocation", "utility"],
     group="Basic Utilities",
-    description="Resolve a user location from browser/client-provided coordinates",
+    description=(
+        "Resolve where the user is (city, region, country, timezone, address) from coordinates. With no arguments "
+        "it uses the coordinates the user's browser shared with this request; pass latitude and longitude together "
+        "to resolve a specific point instead. Never guesses from the server IP. To look up a named place's weather, "
+        "call the weather tools with the place name directly. Errors: LOCATION_COORDINATES_REQUIRED (the browser "
+        "shared no location and none was passed: ask the user where they are), INVALID_COORDINATES, "
+        "LOCATION_DETECTION_FAILED (reverse geocoding failed; retryable)."
+    ),
 )
 async def get_user_location(
     latitude: Latitude = None,  # For manual location setting
@@ -49,8 +56,8 @@ async def get_user_location(
     IPs, so reporting that as the user's location would be misleading.
 
     Args:
-        latitude (float, optional): Manual latitude for precise location
-        longitude (float, optional): Manual longitude for precise location
+        latitude (float, optional): Latitude from -90 to 90, e.g. 42.3601; pass together with longitude.
+        longitude (float, optional): Longitude from -180 to 180, e.g. -71.0589; pass together with latitude.
         runtime: Framework-injected tool runtime context.
 
     Returns:

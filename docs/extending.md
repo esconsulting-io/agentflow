@@ -420,22 +420,23 @@ independent attachment policies. New source tools need an explicit disposition b
 | Family | Tools | Attachment policy |
 | --- | --- | --- |
 | Conversation recovery | `get_cached_result`, `search_current_conversation`, `search_past_conversations`, `read_conversation` | Required baseline; explicit history search/read works with automatic memory off. |
-| Attachments | `search_attachments`, `read_file` | Required baseline; authorization remains per file/user/conversation. |
+| Attachments | `search_attachments`, `read_attachment` | Required baseline; authorization remains per file/user/conversation. |
 | Mentions | `get_mention_context` | Required baseline; available mention types and resolver access remain enforced. |
-| KBs | `retrieval`, `read_kb_document` | Assigned KB or authorized run KB scope adds both tools; neither is preselected on new agents. Independent retrieval also requires the source reader. Automatic mode and an empty run KB scope hide both callables. See the [KB audit](agent-resource-dependencies.md#knowledge-base-audit). |
+| KBs | `retrieval`, `read_kb_document`, `view_slides` | Assigned KB or authorized run KB scope adds these tools; neither is preselected on new agents. Independent retrieval also requires the source reader. Automatic mode and an empty run KB scope hide `retrieval` and `read_kb_document`. See the [KB audit](agent-resource-dependencies.md#knowledge-base-audit). |
 | Skills/artifacts | `load_skill`, `load_artifact_spec` | Assigned resource or authorized run resource scope; skills also declare their tool requirements. |
-| Delegation | `message_sub_agent`, `get_sub_agent_progress`, `stop_sub_agent`, `message_parent` | Active relationship requirements, with existing invocation visibility. |
+| Authored artifacts | `create_artifact`, `read_artifact`, `update_artifact`, `interact_artifact`, `validate_artifact` | Optional; `create_artifact`, `read_artifact` and `update_artifact` are preselected for new agents, and `validate_artifact` is the authoring check for artifact-authoring agents. |
+| Delegation | `message_sub_agent`, `get_sub_agent_progress`, `stop_sub_agent`, `message_parent`, `wait_for_event` | Active relationship requirements, with existing invocation visibility. |
 | MCP resources | `list_mcp_resources`, `read_mcp_resource` | Assigned MCP source; run-visible MCP tools and current source authority gate actual access. |
 | Planning | `planning`, `update_plan` | Planning is optional and not preselected for new agents. Selecting it includes its Plan output, playbook, and managed updater. |
 | Goal entry/reopen | `start_goal`, `reopen_goal` | Optional explicit assignments; excluded from new-agent and bundled defaults. The app starts/reopens goals through the conversation API. |
-| Active goal lifecycle | `update_goal`, `update_goal_criteria`, `update_goal_journal`, `checkpoint_goal`, `complete_goal`, `cancel_wait`, `list_goal_wait_events`, `delay`, `wait_until`, `wait_for_any`, `create_artifact_for_review`, `wait_for_artifact_response` | Run additions only while goal mode is active, preserving goal feature/actor/action checks. |
-| Export/workspace | `save_as_file`, `list_directory`, `write_file`, `edit_file` | Optional; export recommended for general agents. Uploads do not grant writers; restricted authoring manifests stay restricted. |
+| Active goal lifecycle | `update_goal`, `update_goal_criteria`, `update_goal_journal`, `checkpoint_goal`, `complete_goal`, `cancel_wait`, `search_workflow_events`, `delay`, `wait_until`, `wait_for_any`, `create_artifact_for_review`, `wait_for_artifact_response` | Run additions only while goal mode is active, preserving goal feature/actor/action checks. |
+| Export/workspace | `save_as_file`, `write_file`, `edit_file` | Optional; export recommended for general agents. Uploads do not grant writers; restricted authoring manifests stay restricted. |
 | Saved memory | `save_memory`, `forget_memory`, `recall_memory` | Optional, respecting saved-memory settings and ownership. |
 | Wiki | `load_wiki`, `write_wiki`, `edit_wiki`, `move_wiki`, `delete_wiki` | Optional; existence of wiki content does not grant write operations. |
-| Research/web | `search_web`, `get_url_context`, `deep_research` | Optional; no automatic network capability from an input URL. |
-| Creation/models | `create_html_canvas`, `create_motion_html_canvas`, `create_podcast_episode`, `model_council`, `model_election` | Optional, retaining artifact and delegation contracts. |
-| Data analysis | `python_analysis`, `python_stats` | Optional; code runs on Pyodide in the Deno sandbox with no host file, network, environment or subprocess access. |
-| General utilities | `calculator`, `convert_text_to_structured_data`, `get_user_location`, `get_current_weather`, `get_weather_forecast`, `search_youtube_videos`, `list_youtube_videos`, `get_youtube_transcript`, `ask_question`, `get_current_conversation_link`, `read_settings`, `edit_settings`, `read_budget_status` | Optional; interactive/client/auth rules remain enforced. |
+| Research/web | `search_web`, `get_url_context` | Optional; no automatic network capability from an input URL. |
+| Creation/models | `create_html_canvas`, `create_motion_html_canvas`, `create_podcast_episode`, `generate_image`, `model_council`, `model_election` | Optional, retaining artifact and delegation contracts. |
+| Data analysis | `python_analysis`, `python_stats`, `forecast_timeseries` | Optional; `python_analysis` and `python_stats` code runs on Pyodide in the Deno sandbox with no host file, network, environment or subprocess access. `forecast_timeseries` runs fixed in-process exponential smoothing over a cached dataset. |
+| General utilities | `calculator`, `get_user_location`, `get_current_weather`, `get_weather_forecast`, `search_youtube_videos`, `list_youtube_videos`, `get_youtube_transcript`, `ask_question`, `read_settings`, `edit_settings`, `read_budget_status` | Optional; interactive/client/auth rules remain enforced. |
 
 Internal reflection stays flag-gated outside the catalog. `load_data`, `list_tables`, and `python_runner` are
 unregistered helpers in this checkout, so they are not attachable.

@@ -21,19 +21,19 @@ from framework.tools.result_bounding import ToolResultBudgetUnavailable, count_t
 ArtifactId = Annotated[str, Field(min_length=5, max_length=132, pattern=ARTIFACT_ID_PATTERN.pattern)]
 _CONTENT_HASH_PATTERN = re.compile(r"^[a-f0-9]{64}$")
 ContentHash = Annotated[str, Field(pattern=_CONTENT_HASH_PATTERN.pattern)]
-PageOffset = Annotated[int, Field(strict=True, ge=0)]
-PageLimit = Annotated[int, Field(strict=True, ge=1, le=8192)]
+StartChar = Annotated[int, Field(strict=True, ge=0)]
+MaxChars = Annotated[int, Field(strict=True, ge=1, le=8192)]
 
 
 @tool(
     label="Read Artifact",
     description=(
         "Read saved artifact content from the current conversation without truncating it. "
-        "Returns a page of its exact JSON representation, total_chars, content_hash and next_offset. "
-        "Start at offset=0 with content_hash omitted or null; never invent a hash. "
-        "Follow next_offset with the returned content_hash until next_offset is null. "
+        "Returns a page of its exact JSON representation, total_chars, content_hash and next_start_char. "
+        "Start at start_char=0 with content_hash omitted or null; never invent a hash. "
+        "Follow next_start_char with the returned content_hash until next_start_char is null. "
         "Concatenate content_fragment values in order to recover the complete JSON content. "
-        "If the artifact changes between pages, restart at offset=0 with content_hash=null; never combine hashes. "
+        "If the artifact changes between pages, restart at start_char=0 with content_hash=null; never combine hashes. "
         "Use path (a JSON pointer, e.g. /content) to page only a field for a focused patch. "
         "All pages use the whole-document content_hash, including field reads. "
         "The root exposes editable content; use an explicit path to inspect saved read-only calculation results. "
@@ -51,8 +51,8 @@ PageLimit = Annotated[int, Field(strict=True, ge=1, le=8192)]
 )
 async def read_artifact(
     artifact_id: ArtifactId,
-    offset: PageOffset = 0,
-    limit: PageLimit = 4096,
+    start_char: StartChar = 0,
+    max_chars: MaxChars = 4096,
     content_hash: ContentHash | None = None,
     path: ContentPath = "",
     *,
@@ -62,8 +62,8 @@ async def read_artifact(
 
     Args:
         artifact_id: Exact saved artifact ID.
-        offset: Zero-based character offset in the JSON representation.
-        limit: Maximum characters in this page.
+        start_char: Zero-based first character of the page in the JSON representation.
+        max_chars: Most characters in this page, 1-8192.
         content_hash: Omit or pass null on the first page and on restart. Use the returned hash for subsequent pages.
         path: JSON pointer within the saved content; keep it unchanged while paging a field.
     """
@@ -71,7 +71,7 @@ async def read_artifact(
         raise ToolError("Invalid artifact_id.", tool_name="read_artifact")
     if content_hash is not None and _CONTENT_HASH_PATTERN.fullmatch(content_hash) is None:
         raise ToolError("Invalid content_hash.", tool_name="read_artifact")
-    if offset > 0 and content_hash is None:
+    if start_char > 0 and content_hash is None:
         raise ToolError("content_hash is required for subsequent pages.", tool_name="read_artifact")
     model = runtime.execution.result_model
     budget_tokens = runtime.execution.result_budget_tokens
@@ -105,7 +105,7 @@ async def read_artifact(
     current_hash = canonical_json_hash(artifact.content)
     if content_hash is not None and content_hash != current_hash:
         raise ToolError(
-            "Artifact content changed between pages. Restart with offset=0 and content_hash=null.",
+            "Artifact content changed between pages. Restart with start_char=0 and content_hash=null.",
             tool_name="read_artifact",
             error_type="ArtifactContentChanged",
         )
@@ -118,20 +118,20 @@ async def read_artifact(
             "Content path does not exist.", tool_name="read_artifact", error_type="ArtifactPathNotFound"
         ) from exc
     serialized = canonical_json_bytes(selected).decode("utf-8")
-    if offset > len(serialized):
-        raise ToolError("offset exceeds total_chars.", tool_name="read_artifact")
-    end = min(offset + limit, len(serialized))
+    if start_char > len(serialized):
+        raise ToolError("start_char exceeds total_chars.", tool_name="read_artifact")
+    end = min(start_char + max_chars, len(serialized))
     result = {
         "artifact_id": artifact.id,
         "artifact_type": artifact.artifact_type,
         "content_hash": current_hash,
         "path": path,
-        "offset": offset,
+        "start_char": start_char,
         "total_chars": len(serialized),
-        "next_offset": end if end < len(serialized) else None,
-        "content_fragment": serialized[offset:end],
+        "next_start_char": end if end < len(serialized) else None,
+        "content_fragment": serialized[start_char:end],
     }
-    if offset == 0 and runtime.client.artifact_viewer_id:
+    if start_char == 0 and runtime.client.artifact_viewer_id:
         result.update(view_capabilities(await artifact_view_targets(artifact, runtime)))
     page_message = {
         "role": "tool",
@@ -145,7 +145,7 @@ async def read_artifact(
         raise ToolError(str(exc), tool_name="read_artifact", error_type="ContextBudgetUnavailable") from exc
     if page_tokens > budget_tokens:
         raise ToolError(
-            "Artifact page exceeds the model tool-result budget. Request a smaller limit.",
+            "Artifact page exceeds the model tool-result budget. Request a smaller max_chars.",
             tool_name="read_artifact",
             error_type="ArtifactPageTooLarge",
         )

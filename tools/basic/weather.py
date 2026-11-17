@@ -105,10 +105,15 @@ async def get_current_weather(
     units: Literal["metric", "imperial", "kelvin"] = "imperial",
 ) -> dict:
     """
-    Get current weather conditions for a location using OpenWeatherMap API.
+    Get the current weather for a named place from OpenWeatherMap.
+
+    Returns location, current_time, temperature (current, feels_like, min, max, units), conditions, humidity,
+    pressure, visibility and wind. For the coming days use get_weather_forecast. Errors: VALIDATION_ERROR when the
+    place is not found (retry with full city and state names), CONFIGURATION_ERROR when no OpenWeatherMap key is
+    configured, PROVIDER_ERROR for other provider failures (retryable).
 
     Args:
-        location: The location to get current weather for (city, state, country).
+        location: Place name as city, state, country, e.g. "Boston, Massachusetts, US".
             Use FULL names for U.S. cities and states, not abbreviations.
         units: Temperature units. Valid values: metric (Celsius), imperial (Fahrenheit), kelvin.
 
@@ -191,10 +196,16 @@ async def get_weather_forecast(
     units: Literal["metric", "imperial", "kelvin"] = "imperial",
 ) -> dict:
     """
-    Get 5-day weather forecast with 3-hour intervals for a location using OpenWeatherMap API.
+    Get a 5-day weather forecast for a named place from OpenWeatherMap.
+
+    Returns daily_summaries (per date: temp_min, temp_max, avg_humidity, max_precipitation, most_common_condition)
+    and detailed_forecast, the first 20 three-hour intervals (about 2.5 days). For conditions right now use
+    get_current_weather. Errors: VALIDATION_ERROR when the place is not found (retry with full city and state names),
+    CONFIGURATION_ERROR when no OpenWeatherMap key is configured, PROVIDER_ERROR for other provider failures
+    (retryable).
 
     Args:
-        location: The location to get forecast for (city, state, country).
+        location: Place name as city, state, country, e.g. "Boston, Massachusetts, US".
             Use FULL names for U.S. cities and states, not abbreviations.
         units: Temperature units. Valid values: metric (Celsius), imperial (Fahrenheit), kelvin.
 

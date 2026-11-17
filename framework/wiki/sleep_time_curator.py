@@ -20,6 +20,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.memory.maintenance_progress import maintenance_usage_context
 from framework.observability.usage_context import main_agent_usage_attribution
 from framework.services.system_events import OpenWikiPageSystemEventAction, SystemEventKind, write_system_event
+from framework.utils.text_edits import ExactTextAmbiguous, ExactTextNotFound, replace_exact_text
 from framework.wiki.wiki_service import (
     MAX_WIKI_PAGE_CHARS,
     WikiScopePartition,
@@ -416,8 +417,13 @@ async def run_sleep_time_wiki_curation(
             if old_text not in excerpt:
                 outcome("wiki_skipped_patch_outside_excerpt")
                 return
-            if current.content.count(old_text) != 1:
-                outcome("wiki_skipped_ambiguous_patch", occurrences=current.content.count(old_text))
+            try:
+                patched_content, _ = replace_exact_text(current.content, old_text, new_text)
+            except ExactTextNotFound:
+                outcome("wiki_skipped_ambiguous_patch", occurrences=0)
+                return
+            except ExactTextAmbiguous as exc:
+                outcome("wiki_skipped_ambiguous_patch", occurrences=exc.occurrences)
                 return
             if old_text == new_text:
                 outcome("wiki_unchanged")
@@ -425,9 +431,8 @@ async def run_sleep_time_wiki_curation(
             if len(new_text) > MAX_WIKI_CURATOR_PATCH_CHARS:
                 outcome("wiki_skipped_oversize_patch", patch_chars=len(new_text))
                 return
-            final_page_chars = len(current.content) - len(old_text) + len(new_text)
-            if final_page_chars > MAX_WIKI_PAGE_CHARS:
-                outcome("wiki_skipped_oversize_page", page_chars=final_page_chars)
+            if len(patched_content) > MAX_WIKI_PAGE_CHARS:
+                outcome("wiki_skipped_oversize_page", page_chars=len(patched_content))
                 return
             await edit_wiki_page(
                 user_id,

@@ -3613,7 +3613,7 @@ async def test_consecutive_report_charts_export_as_separate_blocks_within_the_pa
 
 
 def read_artifact_call(artifact_id: str) -> Script:
-    return lambda _messages: (None, tool_call("read_artifact", {"artifact_id": artifact_id, "limit": 8192}))
+    return lambda _messages: (None, tool_call("read_artifact", {"artifact_id": artifact_id, "max_chars": 8192}))
 
 
 def read_document(messages: list[dict[str, Any]]) -> tuple[dict[str, Any], str]:

@@ -24,7 +24,12 @@ _BINARY_OPS = {
 @tool(
     name="calculator",
     label="Calculator",
-    description="Performs basic calculations with two numbers using standard mathematical operators",
+    description=(
+        "Compute one arithmetic step exactly: number1 <operator> number2 for +, -, *, / or ^ (power), or the square "
+        "root of number1 for sqrt. Returns 'Result: <value>'. For multi-step formulas, statistics or data, use "
+        "python_analysis or python_stats instead. Errors (VALIDATION_ERROR): division by zero, square root of a "
+        "negative number."
+    ),
     tags=["math", "arithmetic", "calculation"],
     group="Calculator",
     icon="calculator",
@@ -38,10 +43,9 @@ async def calculator(
     """Performs basic calculations with two numbers.
 
     Args:
-        number1: First number in the calculation
-        number2: Second number in the calculation.
-        operator: Operation symbol to perform (+, -, *, /, ^, sqrt)
-               Note: Only these exact symbols are supported, not words
+        number1: First operand, or the value whose square root sqrt takes, e.g. 12.5.
+        number2: Second operand, e.g. 4.
+        operator: One of the exact symbols +, -, *, /, ^ (power) or sqrt; words such as "plus" are rejected.
 
     Returns:
         Result of the calculation as a formatted string

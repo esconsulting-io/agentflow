@@ -254,7 +254,7 @@ async def test_cached_ocr_preview_marks_prompt_partial_without_mutating_stored_m
         message="What did the slide show?", attachments=[attached_document(result)]
     )
     assert 'status="partial"' in context.llm_input
-    assert "Use read_attachment with this UUID" in context.llm_input
+    assert "Read the complete original with read_attachment(file_id=<this UUID>)" in context.llm_input
 
 
 async def test_replacing_original_at_same_key_cannot_reuse_prior_visuals(cold_deck):

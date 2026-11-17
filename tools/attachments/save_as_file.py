@@ -14,7 +14,9 @@ import csv
 import io
 import json
 import re
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
+
+from pydantic import Field
 
 from artifacts.saved_file.content import SavedFileResult
 from framework import ToolRuntimeContext
@@ -39,6 +41,7 @@ from framework.spreadsheets.export import escape_spreadsheet_formula
 logger = get_logger()
 
 _TOOL_NAME = "save_as_file"
+_MAX_REF_CHARS = len("art_") + 128
 
 _DOCX_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 _PDF_CONTENT_TYPE = "application/pdf"
@@ -122,7 +125,7 @@ def _source_tag(ref_prefix: str, artifact_type: str | None, fmt: str) -> str:
     show_in_timeline=False,
 )
 async def save_as_file(
-    ref: str,
+    ref: Annotated[str, Field(max_length=_MAX_REF_CHARS)],
     format: Literal["docx", "pdf", "html", "csv", "xlsx", "mp3"],
     sheet_name: str | None = None,
     *,

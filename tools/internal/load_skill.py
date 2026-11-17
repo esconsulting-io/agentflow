@@ -50,6 +50,8 @@ logger = get_logger()
 TOOL_NAME = "load_skill"
 SkillLoadAction = Literal["read", "list", "search"]
 MAX_SKILL_SEARCH_QUERY_CHARS = 200
+MAX_SKILL_SEARCH_LIMIT = 200
+DEFAULT_SKILL_SEARCH_LIMIT = 50
 MAX_NAMES_IN_ERROR = 40
 
 # No schema pattern on skill_name: invalid guesses must reach the tool body so
@@ -148,8 +150,9 @@ def _validated_search_query(action: SkillLoadAction, query: str | None, inputs: 
         "valid names. action='read' (default) returns the skill body as markdown, followed by an 'Available "
         "files' list of support-file paths; pass file_path to read one file (SKILL_FILE_NOT_FOUND lists the "
         "valid paths). action='list' returns support-file paths (file_path narrows to a directory). "
-        "action='search' (requires query) returns all case-insensitive 'path:line: text' matches from "
-        "support files (not the body). SKILL_REQUIREMENTS_UNAVAILABLE means the skill needs tools or "
+        "action='search' (requires query) returns up to limit (default 50) case-insensitive 'path:line: text' "
+        "matches from support files (not the body), then '(N more matches; ...)' when more exist. "
+        "SKILL_REQUIREMENTS_UNAVAILABLE means the skill needs tools or "
         "artifact types this run lacks: continue without it. Use load_artifact_spec for an artifact type's tag "
         "contract and load_wiki (when you have it) for the user's wiki notes. Read-only."
     ),
@@ -162,6 +165,7 @@ async def load_skill(
     file_path: LoadSkillFilePath | None = None,
     action: SkillLoadAction = "read",
     query: Annotated[LoadSkillSearchQuery | None, AppliesWhen("action", ("search",), required=True)] = None,
+    limit: Annotated[int | None, Field(ge=1, le=MAX_SKILL_SEARCH_LIMIT), AppliesWhen("action", ("search",))] = None,
 ) -> str:
     """Load one skill from the agent's run catalog: its body, one support file, the file list, or a file search.
 
@@ -172,8 +176,15 @@ async def load_skill(
             narrows to a directory.
         action: "read" (default) a body or file, "list" support-file paths, or "search" support files for query.
         query: Text to find (case-insensitive) in support files.
+        limit: Most matches to return, 1-200 (default 50).
     """
-    inputs: dict[str, object] = {"skill_name": skill_name, "file_path": file_path, "action": action, "query": query}
+    inputs: dict[str, object] = {
+        "skill_name": skill_name,
+        "file_path": file_path,
+        "action": action,
+        "query": query,
+        "limit": limit,
+    }
 
     if skill_name != skill_name.strip():
         _raise_loader_error("VALIDATION_ERROR", "skill_name must not have leading or trailing whitespace.", inputs)
@@ -249,7 +260,11 @@ async def load_skill(
     if action == "list":
         return format_skill_file_list(filter_skill_file_paths(await files.paths(), file_path))
     if search_query is not None:
-        return search_skill_files(await files.read_all(), search_query)
+        return search_skill_files(
+            await files.read_all(),
+            search_query,
+            limit=DEFAULT_SKILL_SEARCH_LIMIT if limit is None else limit,
+        )
     if file_path is not None:
         content = await files.read(file_path)
         if content is None:

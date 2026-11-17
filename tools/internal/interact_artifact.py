@@ -47,10 +47,28 @@ from framework.services.artifact_view_service import (
     cache="never",
 )
 async def interact_artifact(
-    artifact_id: Annotated[str, Field(pattern=r"^art_[A-Za-z0-9_-]{1,128}$")],
-    component_id: Annotated[str, Field(min_length=1, max_length=128)],
-    operation: Annotated[str, Field(min_length=1, max_length=100)],
-    arguments: dict[str, JsonValue],
+    artifact_id: Annotated[
+        str,
+        Field(pattern=r"^art_[A-Za-z0-9_-]{1,128}$", description="Exact art_ id of an artifact in this conversation."),
+    ],
+    component_id: Annotated[
+        str,
+        Field(
+            min_length=1, max_length=128, description="component_id of one entry in read_artifact's view_components."
+        ),
+    ],
+    operation: Annotated[
+        str,
+        Field(
+            min_length=1,
+            max_length=100,
+            description="One operation name listed for that component, e.g. artifact.inspect.",
+        ),
+    ],
+    arguments: Annotated[
+        dict[str, JsonValue],
+        Field(description="Arguments matching that operation's listed schema; {} when it takes none."),
+    ],
     *,
     runtime: ToolRuntimeContext,
 ) -> AsyncIterator[dict[str, Any]]:

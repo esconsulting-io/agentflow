@@ -15,7 +15,7 @@ from framework.artifacts.defaults import (
     is_llm_authored_artifact_type,
 )
 from framework.artifacts.json_contract import canonical_json_bytes
-from framework.utils.text_edits import replace_unique_text
+from framework.utils.text_edits import replace_exact_text
 
 ContentPath = Annotated[str, Field(strict=True, max_length=1024, pattern=r"^(?:/(?:[^~/]|~[01])*)*$")]
 
@@ -87,7 +87,7 @@ def apply_artifact_content_patch(content: dict[str, JsonValue], patch: ArtifactC
                 value = pointer.resolve(candidate)
                 if not isinstance(value, str):
                     raise ValueError("text edits require a string field")
-                replacement = replace_unique_text(value, operation.old_text, operation.new_text)
+                replacement, _ = replace_exact_text(value, operation.old_text, operation.new_text)
                 candidate = pointer.set(candidate, replacement)
             elif isinstance(operation, JsonValueEdit) and operation.op == "test":
                 # Python equality conflates true and 1; JSON tests must not.

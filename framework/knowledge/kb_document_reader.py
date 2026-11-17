@@ -4,9 +4,8 @@ Authorization mirrors retrieval's KB resolution and the document viewer: the KB 
 entitlement and the run-scoped allowlist, assigned to the calling agent, and readable by the requesting user. Every
 refusal returns the same NOT_FOUND as a missing document, so the model cannot tell unauthorized from absent.
 
-A page is at most ``READ_PAGE_CHARS`` of whole extracted lines. Its header carries ``Next: start_line=K`` before the
-``Lines`` range (and repeats it as the last line) so the executor's context fit, and any later preview, keep the
-continuation. The header names the document by file name or public URL, never by a server path.
+Pages are line-addressed and numbered by ``framework.tools.line_pages``. The header names the document by file name or
+public URL, never by a server path.
 """
 
 from __future__ import annotations
@@ -43,6 +42,7 @@ from framework.knowledge.source_text import SourceTextReference
 from framework.knowledge.sources.file import extract_file_bytes
 from framework.logging.enhanced_logger import get_logger
 from framework.services.s3_service import get_s3_service
+from framework.tools.line_pages import render_line_page, select_line_page, split_page_lines
 from framework.tools.result_serialization import READ_PAGE_CHARS
 from framework.tools.tool import MAX_TOOL_EVENT_CONTENT_CHARS
 
@@ -50,8 +50,6 @@ logger = get_logger()
 
 TOOL_NAME = "read_kb_document"
 MAX_KB_DOCUMENT_BYTES = settings.AGENTFLOW_FILE_TOOL_MAX_KB_DOCUMENT_BYTES
-# Long extracted lines are split so every line fits well inside half a page and pages stay line-aligned.
-MAX_KB_DOCUMENT_LINE_CHARS = 1024
 _HEADER_BUDGET_CHARS = 4096
 assert READ_PAGE_CHARS + _HEADER_BUDGET_CHARS <= MAX_TOOL_EVENT_CONTENT_CHARS, (
     "A knowledge-base document page must fit one tool event"
@@ -86,37 +84,6 @@ def parse_kb_source(source: str) -> tuple[str, str]:
             "VALIDATION_ERROR",
             "source must be a kb://<kb_id>/<document_id> URI copied unchanged from a retrieval passage",
         ) from None
-
-
-def _source_lines(text: str) -> list[str]:
-    return [
-        line[start : start + MAX_KB_DOCUMENT_LINE_CHARS] if line else line
-        for line in text.splitlines()
-        for start in range(0, max(len(line), 1), MAX_KB_DOCUMENT_LINE_CHARS)
-    ]
-
-
-def _render_page(
-    *,
-    name: str,
-    kb_id: str,
-    document_id: str,
-    web_sourced: bool,
-    start_line: int,
-    page_lines: list[str],
-    total_lines: int,
-) -> str:
-    end_line = start_line + len(page_lines) - 1
-    next_line = f"**Next:** start_line={end_line + 1}" if end_line < total_lines else None
-    header = [f"**Knowledge Base Document:** {name}", f"**KB ID:** {kb_id}", f"**Document ID:** {document_id}"]
-    if web_sourced:
-        header.append(f"**Content trust:** {UNTRUSTED_REFERENCE_CONTENT}")
-    if next_line is not None:
-        header.append(next_line)
-    header.extend([f"**Lines:** {start_line}-{end_line} of {total_lines}", "", "**Content:**", "\n".join(page_lines)])
-    if next_line is not None:
-        header.extend(["", next_line])
-    return "\n".join(header)
 
 
 async def read_kb_document_page(source: str, *, max_lines: int, start_line: int) -> str:
@@ -231,36 +198,19 @@ async def read_kb_document_page(source: str, *, max_lines: int, start_line: int)
             f"Text could not be extracted from this {Path(source_file).suffix or 'source'} document.",
         ) from exc
 
-    lines = _source_lines(text)
-    if start_line > max(len(lines), 1):
-        raise _error(
-            "VALIDATION_ERROR", f"start_line {start_line} is past the end; this document has lines 1-{len(lines)}."
-        )
-    start_index = start_line - 1
-    window = lines[start_index : start_index + max_lines] if max_lines else lines[start_index:]
+    page = select_line_page(
+        split_page_lines(text), start_line=start_line, max_lines=max_lines, tool_name=TOOL_NAME, noun="document"
+    )
     name = source_file if web_sourced else Path(reference.get("file_name") or source_file).name
-
-    def render(page_lines: list[str]) -> str:
-        return _render_page(
-            name=name,
-            kb_id=kb_id,
-            document_id=reference["document_id"],
-            web_sourced=web_sourced,
-            start_line=start_line,
-            page_lines=page_lines,
-            total_lines=len(lines),
-        )
-
+    header = [
+        f"**Knowledge Base Document:** {name}",
+        f"**KB ID:** {kb_id}",
+        f"**Document ID:** {reference['document_id']}",
+    ]
+    if web_sourced:
+        header.append(f"**Content trust:** {UNTRUSTED_REFERENCE_CONTENT}")
     # Model-context fitting remains owned by the executor; the source reader only chooses whole lines.
-    page_lines = []
-    used_chars = 0
-    for line in window:
-        next_size = used_chars + len(line) + bool(page_lines)
-        if next_size > READ_PAGE_CHARS:
-            break
-        page_lines.append(line)
-        used_chars = next_size
-    return render(page_lines)
+    return render_line_page(header, page)
 
 
 __all__ = ["KB_DOCUMENT_NOT_FOUND_MESSAGE", "parse_kb_source", "read_kb_document_page"]

@@ -33,7 +33,7 @@ cannot save a revision. This tool is included in bundled general-agent and new-a
 tool selections remain authoritative. Existing authored XML remains the creation contract and supports revisions
 for agents without this optional capability.
 
-Start with `read_artifact(artifact_id="art_...")`. The default page size is 4,096 characters; the maximum is the smaller
+Start with `read_artifact(artifact_id="art_...")`. The default page size (`max_chars`) is 4,096 characters; the maximum is the smaller
 of 8,192 and the configured tool-history string limit. Each response contains:
 
 | Field | Meaning |
@@ -41,23 +41,23 @@ of 8,192 and the configured tool-history string limit. Each response contains:
 | `artifact_id`, `artifact_type` | Exact identity of the saved artifact |
 | `content_hash` | SHA-256 of the complete, canonical JSON content |
 | `path` | Selected JSON Pointer within editable content; empty string selects the full projection |
-| `offset` | Character offset within that selected JSON representation |
+| `start_char` | First character of this page within that selected JSON representation |
 | `total_chars` | Length of the selected editable JSON representation |
-| `next_offset` | Next page's offset, or `null` after the last page |
+| `next_start_char` | `start_char` of the next page, or `null` after the last page |
 | `content_fragment` | Exact JSON substring; never a truncated preview |
 
-Follow each non-null `next_offset` with the same `content_hash` and `path`. Concatenate the fragments in order and decode that
+Follow each non-null `next_start_char` with the same `content_hash` and `path`. Concatenate the fragments in order and decode that
 JSON to recover all content, including HTML/CSS, Unicode, unknown metadata, and arrays larger than the history
 serializer's normal preview limits. Read relevant exact content for a focused patch, and every page for a complete rewrite. Do not reconstruct unseen
 content from a summary. Use `update_artifact` for revisions when assigned; otherwise emit the registered content tag with
 its existing `id` through the authored XML path.
 
 A continuation without a hash is rejected. `ArtifactContentChanged` means the saved content changed between pages:
-discard the previous fragments and restart at offset zero. The hash covers content, so viewed/downloaded state does
+discard the previous fragments and restart at `start_char=0`. The hash covers content, so viewed/downloaded state does
 not invalidate a read. It ensures consistent reads; it does not introduce a new write-locking contract.
 
-`ArtifactNotFound` covers both missing artifacts and artifacts in another conversation. Invalid IDs, hashes, offsets,
-or limits are rejected. `ArtifactPageTooLarge` requests a smaller explicit limit when the complete page envelope
+`ArtifactNotFound` covers both missing artifacts and artifacts in another conversation. Invalid IDs, hashes, `start_char`
+or `max_chars` values are rejected. `ArtifactPageTooLarge` requests a smaller explicit `max_chars` when the complete page envelope
 cannot fit the configured history budget; the tool never silently truncates it.
 
 The existing `get_cached_result` complete-result contract is unchanged. It still rejects values that cannot fit in

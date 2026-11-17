@@ -150,7 +150,15 @@ class WaitBranchInput(ToolArgumentModel):
 
 WaitBranchList = Annotated[
     list[WaitBranchInput],
-    Field(min_length=2, max_length=_MAX_WAIT_BRANCHES),
+    Field(
+        min_length=2,
+        max_length=_MAX_WAIT_BRANCHES,
+        description=(
+            "2-8 branches with unique ids; the first branch to be satisfied resumes the goal. Each branch sets "
+            "wait_type and that mode's fields (timer: duration_value + duration_unit; date: target_date; event: "
+            "event_id + event_filter)."
+        ),
+    ),
 ]
 
 
@@ -670,10 +678,10 @@ async def _request_primitive(
     name="delay",
     label="Delay Goal",
     description=(
-        "Pause the active goal and resume it after a fixed duration. If the goal is paused, tell the user — only "
-        "they can resume it. For a plain "
-        "conversation pause use sleep. If an equivalent wait is already active, do not schedule another; the "
-        "existing continuation owns it."
+        "Pause the active goal and resume it after a fixed duration. Requires an active goal; there is no pause "
+        "outside goal mode. To resume on a date or a workflow event, use wait_until; to race several conditions, "
+        "use wait_for_any. If the goal is paused, tell the user — only they can resume it. If an equivalent wait is "
+        "already active, do not schedule another; the existing continuation owns it."
     ),
     tags=["goal", "wait", "delay"],
     group="Goals",

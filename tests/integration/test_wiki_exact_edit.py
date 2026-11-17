@@ -14,7 +14,7 @@ async def test_native_exact_edit_preserves_surroundings_and_rejects_a_competing_
     owner = f"wiki-edit-{uuid4().hex}"
     content = "## Staging\n  Run checks.\n## Production\n  Run checks.\n東京 — 09:00\n"
     original = await upsert_wiki_page(owner, "runbook.md", content)
-    with pytest.raises(ValueError, match="appears 2 times"):
+    with pytest.raises(ValueError, match="was found 2 times"):
         await edit_wiki_page(
             owner, original.path, "Run checks.", "Record checks.", expected_updated_at=original.updated_at
         )
@@ -26,7 +26,7 @@ async def test_native_exact_edit_preserves_surroundings_and_rejects_a_competing_
         )
 
     outcomes = await asyncio.gather(edit("東京 — 10:00"), edit("東京 — 11:00"), return_exceptions=True)
-    saved = [result for result in outcomes if not isinstance(result, BaseException)]
+    saved = [result[0] for result in outcomes if not isinstance(result, BaseException)]
     failed = [result for result in outcomes if isinstance(result, BaseException)]
     assert len(saved) == len(failed) == 1
     assert isinstance(failed[0], WikiPageConflict)

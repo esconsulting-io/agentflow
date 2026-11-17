@@ -58,11 +58,11 @@ async def test_load_wiki_reads_lists_and_searches(tenant: Tenant) -> None:
 
     assert tool_result(await tenant.run(load_wiki, {})) == (
         f"path: home.md\nupdated_at: {_ts(home['updated_at'])}\n"
-        f"offset: 0\ntotal_chars: {len(home['content'])}\nnext_offset: null\n\n{home['content']}"
+        f"start_char: 0\ntotal_chars: {len(home['content'])}\nnext_start_char: null\n\n{home['content']}"
     )
     assert tool_result(await tenant.run(load_wiki, {"action": "read", "path": "projects/acme.md"})) == (
         f"path: projects/acme.md\nupdated_at: {_ts(acme['updated_at'])}\n"
-        f"offset: 0\ntotal_chars: {len(acme['content'])}\nnext_offset: null\n\n{acme['content']}"
+        f"start_char: 0\ntotal_chars: {len(acme['content'])}\nnext_start_char: null\n\n{acme['content']}"
     )
 
     first = tool_result(await tenant.run(load_wiki, {"action": "list", "path": "projects", "limit": 2}))
@@ -230,9 +230,10 @@ async def test_write_wiki_rejections_change_nothing(tenant: Tenant) -> None:
         assert await tenant.page(path) is None
 
 
-async def test_edit_wiki_applies_exactly_one_replacement(tenant: Tenant) -> None:
-    """Fails when an edit is not applied in place, its token cannot chain a second edit, or a stale, missing,
-    ambiguous, absent or oversized edit is not a typed error that leaves the page unchanged."""
+async def test_edit_wiki_applies_exact_replacements(tenant: Tenant) -> None:
+    """Fails when an edit is not applied in place, its token cannot chain a second edit, replace_all does not replace
+    every occurrence and report the count, or a stale, missing, ambiguous, absent or oversized edit is not a typed
+    error that leaves the page unchanged."""
     seeded = await tenant.seed_page("projects/acme.md", "# Acme\nOwner: Priya\nTODO one\nTODO two\nTODO three")
 
     edited = tool_result(
@@ -248,7 +249,7 @@ async def test_edit_wiki_applies_exactly_one_replacement(tenant: Tenant) -> None
     )
     row = await tenant.page("projects/acme.md")
     assert row is not None
-    assert edited == f"Wiki page edited: projects/acme.md\nupdated_at: {_ts(row['updated_at'])}"
+    assert edited == f"Wiki page edited: projects/acme.md\nreplacements: 1\nupdated_at: {_ts(row['updated_at'])}"
     assert row["content"] == "# Acme\nOwner: Marco\nTODO one\nTODO two\nTODO three"
     chained = tool_result(
         await tenant.run(
@@ -263,7 +264,7 @@ async def test_edit_wiki_applies_exactly_one_replacement(tenant: Tenant) -> None
     )
     current = await tenant.page("projects/acme.md")
     assert current is not None
-    assert chained == f"Wiki page edited: projects/acme.md\nupdated_at: {_ts(current['updated_at'])}"
+    assert chained == f"Wiki page edited: projects/acme.md\nreplacements: 1\nupdated_at: {_ts(current['updated_at'])}"
     assert current["content"] == "# Acme\nOwner: Marco\nDone one\nTODO two\nTODO three"
 
     def edit(
@@ -283,22 +284,32 @@ async def test_edit_wiki_applies_exactly_one_replacement(tenant: Tenant) -> None
     ambiguous = tool_error(await tenant.run(edit_wiki, edit("TODO")))
     assert error_summary(ambiguous) == (
         "WIKI_EDIT_TEXT_AMBIGUOUS",
-        "old_text occurs 2 times in projects/acme.md; nothing was changed. Include surrounding text so it matches "
-        "exactly once.",
+        "old_text was found 2 times in projects/acme.md; nothing was changed. Include more surrounding text so it "
+        "matches exactly once, or set replace_all=true to replace every occurrence.",
         False,
     )
     absent = tool_error(await tenant.run(edit_wiki, edit("Owner: Nobody")))
     assert error_summary(absent) == (
         "WIKI_EDIT_TEXT_NOT_FOUND",
-        "old_text does not occur in projects/acme.md; nothing was changed. Copy it exactly from "
-        "load_wiki(action='read'), including whitespace.",
+        "old_text was not found in projects/acme.md; nothing was changed. Copy old_text exactly, including "
+        "whitespace and line breaks.",
         False,
     )
     oversized = tool_error(await tenant.run(edit_wiki, edit("Owner: Marco", "y" * MAX_WIKI_PAGE_CHARS)))
     assert oversized["error_type"] == "VALIDATION_ERROR"
     empty = tool_error(await tenant.run(edit_wiki, edit("")))
     assert empty["error_type"] == "ToolValidationError"
+    absent_all = tool_error(await tenant.run(edit_wiki, {**edit("Owner: Nobody"), "replace_all": True}))
+    assert absent_all["error_type"] == "WIKI_EDIT_TEXT_NOT_FOUND"
     assert (await tenant.page("projects/acme.md"))["md5"] == current["md5"]
+
+    replaced_all = tool_result(await tenant.run(edit_wiki, {**edit("TODO", "DONE"), "replace_all": True}))
+    final = await tenant.page("projects/acme.md")
+    assert final is not None
+    assert (
+        replaced_all == f"Wiki page edited: projects/acme.md\nreplacements: 2\nupdated_at: {_ts(final['updated_at'])}"
+    )
+    assert final["content"] == "# Acme\nOwner: Marco\nDone one\nDONE two\nDONE three"
 
 
 async def test_move_wiki_moves_in_place_and_never_overwrites(tenant: Tenant) -> None:
@@ -452,28 +463,28 @@ async def test_load_wiki_pages_exact_text_and_rejects_a_changed_page(tenant: Ten
     page = await tenant.seed_page("notes/tokyo.md", content)
 
     fragments: list[str] = []
-    offset = 0
+    start_char = 0
     token: str | None = None
     while True:
-        arguments: dict[str, Any] = {"action": "read", "path": "notes/tokyo.md", "offset": offset}
+        arguments: dict[str, Any] = {"action": "read", "path": "notes/tokyo.md", "start_char": start_char}
         if token is not None:
             arguments["expected_updated_at"] = token
         result = tool_result(await tenant.run(load_wiki, arguments))
         header, fragment = result.split("\n\n", 1)
         fields = dict(line.split(": ", 1) for line in header.splitlines())
         assert fields["path"] == "notes/tokyo.md"
-        assert fields["offset"] == str(offset)
+        assert fields["start_char"] == str(start_char)
         assert fields["total_chars"] == str(len(content))
         fragments.append(fragment)
         token = fields["updated_at"]
-        if fields["next_offset"] == "null":
+        if fields["next_start_char"] == "null":
             break
-        offset = int(fields["next_offset"])
+        start_char = int(fields["next_start_char"])
     assert "".join(fragments) == content
     assert token == _ts(page["updated_at"])
 
     missing_token = tool_error(
-        await tenant.run(load_wiki, {"action": "read", "path": "notes/tokyo.md", "offset": 4096})
+        await tenant.run(load_wiki, {"action": "read", "path": "notes/tokyo.md", "start_char": 4096})
     )
     assert error_summary(missing_token) == (
         "VALIDATION_ERROR",
@@ -484,12 +495,12 @@ async def test_load_wiki_pages_exact_text_and_rejects_a_changed_page(tenant: Ten
     await tenant.run(write_wiki, {"path": "notes/tokyo.md", "content": "# Replaced", "expected_updated_at": token})
     changed = tool_error(
         await tenant.run(
-            load_wiki, {"action": "read", "path": "notes/tokyo.md", "offset": 4096, "expected_updated_at": token}
+            load_wiki, {"action": "read", "path": "notes/tokyo.md", "start_char": 4096, "expected_updated_at": token}
         )
     )
     assert error_summary(changed) == (
         "VALIDATION_ERROR",
-        "Wiki page changed; restart at offset=0 without expected_updated_at.",
+        "Wiki page changed; restart at start_char=0 without expected_updated_at.",
         False,
     )
 
@@ -504,5 +515,5 @@ async def test_load_wiki_pages_exact_text_and_rejects_a_changed_page(tenant: Ten
         False,
     )
     narrow = tool_result(await tenant.run(load_wiki, {"action": "read", "path": "notes/wide.md", "max_chars": 32}))
-    assert "next_offset: 32" in narrow
+    assert "next_start_char: 32" in narrow
     assert narrow.split("\n\n", 1)[1] == ("東京" * 500)[:32]

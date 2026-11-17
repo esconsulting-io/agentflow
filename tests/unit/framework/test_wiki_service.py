@@ -21,6 +21,7 @@ from framework.database.base import (
 )
 from framework.database.migration_models import WikiPage
 from framework.services.runtime_scope_policy_snapshot_service import canonical_scope_partition
+from framework.utils.text_edits import ExactTextAmbiguous
 from framework.wiki import wiki_service
 from tests.utils.real_data_factory import RealTestDataFactory
 
@@ -617,7 +618,7 @@ async def test_explicit_partition_keeps_background_curation_out_of_runtime_ambie
             limit=5,
             partition=explicit_partition,
         )
-        edited = await wiki_service.edit_wiki_page(
+        edited, _ = await wiki_service.edit_wiki_page(
             owner_user_id,
             "parking.md",
             "downtown",
@@ -704,7 +705,7 @@ async def test_upsert_distinguishes_concurrent_deletion_from_stale_update(fake_d
 async def test_edit_replaces_exact_text_with_cas(fake_db: FakeWikiDB) -> None:
     with patch.object(wiki_service, "get_database", return_value=fake_db):
         created = await wiki_service.upsert_wiki_page("u1", "projects/acme.md", "Alpha\nBeta\nGamma")
-        edited = await wiki_service.edit_wiki_page(
+        edited, _ = await wiki_service.edit_wiki_page(
             "u1",
             "projects/acme.md",
             "Beta",
@@ -726,7 +727,7 @@ async def test_edit_rejects_missing_and_ambiguous_old_text(fake_db: FakeWikiDB) 
                 "x",
                 expected_updated_at=created.updated_at,
             )
-        with pytest.raises(wiki_service.WikiEditTextAmbiguous, match="appears 2 times"):
+        with pytest.raises(ExactTextAmbiguous, match="was found 2 times"):
             await wiki_service.edit_wiki_page(
                 "u1",
                 "home.md",

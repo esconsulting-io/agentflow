@@ -306,7 +306,7 @@ async def test_mocked_load_wiki_returns_the_live_validation_error_then_matches_t
         ({"action": "read", "path": "projects/launch.md", "query": ".", "cursor": "."}, "ToolValidationError"),
         ({"action": "read", "path": "projects/launch.md", "cursor": "/"}, "ToolValidationError"),
         ({"action": "read", "path": "projects/launch.txt"}, "VALIDATION_ERROR"),
-        ({"action": "read", "path": "projects/launch.md", "offset": 1}, "VALIDATION_ERROR"),
+        ({"action": "read", "path": "projects/launch.md", "start_char": 1}, "VALIDATION_ERROR"),
     ):
         live = await _events(load_wiki, context=RuntimeContext(), conversation_id="wiki-call", input=call)
         mocked = await _events(

@@ -556,7 +556,6 @@ def _mixed_status_steps() -> list[dict]:
         (0, ["step_3", "step_1", "step_2"]),
         (1, ["step_1", "step_3", "step_2"]),
         (2, ["step_1", "step_2", "step_3"]),
-        (99, ["step_1", "step_2", "step_3"]),
     ],
 )
 async def test_move_step_reindexes_and_preserves_ids_and_statuses(new_index, expected_ids):
@@ -581,18 +580,34 @@ async def test_move_step_reindexes_and_preserves_ids_and_statuses(new_index, exp
     assert is_plan_steps_payload(written_steps)
 
 
-async def test_move_step_without_new_index_raises_tool_error():
+@pytest.mark.parametrize(
+    "update,message",
+    [
+        ({"operation": "move_step", "step_id": "step_2"}, "new_index is required for move_step"),
+        (
+            {"operation": "move_step", "step_id": "step_2", "new_index": 3},
+            "new_index 3 is out of range for move_step: use a position from 0 to 2",
+        ),
+        (
+            {"operation": "add_step", "step_content": "Late", "new_index": 4},
+            "new_index 4 is out of range for add_step: use a position from 0 to 3",
+        ),
+        (
+            {"operation": "add_step", "step_content": "Early", "new_index": -1},
+            "new_index -1 is out of range for add_step: use a position from 0 to 3",
+        ),
+    ],
+)
+async def test_move_or_add_step_rejects_missing_or_out_of_range_new_index(update, message):
     plan = _make_plan(version=1)
 
     with (
         _patch_get(plan),
-        pytest.raises(ToolError, match="new_index is required for move_step"),
+        _patch_update(return_value=_make_plan(version=2)) as mock_update,
+        pytest.raises(ToolError, match=message),
     ):
-        await _run_update(
-            artifact_id=_ART_ID,
-            updates=[{"operation": "move_step", "step_id": "step_2"}],
-            **_KWARGS,
-        )
+        await _run_update(artifact_id=_ART_ID, updates=[update], **_KWARGS)
+    mock_update.assert_not_called()
 
 
 async def test_add_step_with_new_index_inserts_mid_plan():

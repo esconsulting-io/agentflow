@@ -170,12 +170,25 @@ def _step_id(update: StepUpdate | UserStepUpdate) -> str:
     return update.step_id
 
 
+def _position(update: StepUpdate | UserStepUpdate, *, last: int) -> int:
+    assert update.new_index is not None
+    if not 0 <= update.new_index <= last:
+        raise ToolError(
+            tool_name="update_plan",
+            message=(
+                f"new_index {update.new_index} is out of range for {update.operation.value}: "
+                f"use a position from 0 to {last}"
+            ),
+        )
+    return update.new_index
+
+
 def _apply_update(steps: list[dict[str, Any]], update: StepUpdate | UserStepUpdate) -> list[dict[str, Any]]:
     """Apply a single update operation to the steps list. Returns the (possibly new) list.
 
     ``new_index`` (used by ``add_step`` and ``move_step``) is a 0-based target position
-    within the steps list AFTER the moved/removed step has been taken out; it is clamped
-    into ``[0, len(steps)]`` (out-of-range is saturated, not rejected).
+    within the steps list AFTER the moved step has been taken out. A position outside
+    ``[0, len(steps)]`` of that list is rejected.
     """
     op = update.operation
 
@@ -198,7 +211,7 @@ def _apply_update(steps: list[dict[str, Any]], update: StepUpdate | UserStepUpda
         if update.new_index is None:
             steps.append(new_step)
         else:
-            insert_at = max(0, min(update.new_index, len(steps)))
+            insert_at = _position(update, last=len(steps))
             new_step["order"] = insert_at
             steps.insert(insert_at, new_step)
             for idx, step in enumerate(steps):
@@ -222,7 +235,7 @@ def _apply_update(steps: list[dict[str, Any]], update: StepUpdate | UserStepUpda
             raise ToolError(tool_name="update_plan", message="new_index is required for move_step operation")
         moved_step = _find_step(steps, step_id)
         steps = [step for step in steps if step["id"] != step_id]
-        steps.insert(max(0, min(update.new_index, len(steps))), moved_step)
+        steps.insert(_position(update, last=len(steps)), moved_step)
         for idx, step in enumerate(steps):
             step["order"] = idx
 
@@ -313,8 +326,12 @@ async def apply_plan_step_updates(
     group="Plan Management",
     icon="pencil_square",
     description=(
-        "Modify existing plans using the sole ID in planning's artifact_ids result. "
-        "Accepts a batch of updates (add/remove/edit/start/complete steps) in one call."
+        "Change a plan created by planning, addressed by the sole ID in planning's artifact_ids result. Apply up "
+        "to 20 step updates (add_step, update_step, remove_step, move_step, start_step, complete_step) in one "
+        "call; they apply in order and all succeed or none do. Steps are addressed by their step_N ids. Mark a "
+        "step in progress when you start it and complete when it is done, in the same call when moving on. "
+        "Returns the updated plan with all current steps. Errors: the plan or a step_id is not found; new_index "
+        "is outside the valid positions (the error states the range)."
     ),
     show_in_timeline=False,
     required_artifacts=(PLAN_ARTIFACT_TYPE,),
@@ -340,9 +357,10 @@ async def update_plan(
             - step_id: Target step ID in `step_n` format
             - step_content: New step text
             - new_index: 0-based target position. For add_step it inserts at that position;
-              omit to append. For move_step it is required and places the step at that index
-              in the list AFTER removal. Out-of-range values clamp to the ends; step ids and
-              statuses are preserved.
+              omit to append; valid positions are 0 to the current step count. For move_step it
+              is required and places the step at that index in the list AFTER removal; valid
+              positions are 0 to the step count minus one. Any other value is rejected. Step ids
+              and statuses are preserved.
 
     Returns:
         Dict containing updated plan with all current steps and metadata
