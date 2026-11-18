@@ -127,7 +127,7 @@ class TestPreviousResponseIdSupport:
         assert LiteLLMService._supports_previous_response_id("anthropic/claude-sonnet-4-6") is False
 
     def test_gemini_does_not_support(self):
-        assert LiteLLMService._supports_previous_response_id("gemini/gemini-2.5-flash") is False
+        assert LiteLLMService._supports_previous_response_id("gemini/gemini-3.5-flash-lite") is False
 
     def test_bare_model_defaults_to_openai(self):
         assert LiteLLMService._supports_previous_response_id("gpt-5.4") is True

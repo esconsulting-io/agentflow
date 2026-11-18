@@ -100,7 +100,7 @@ async def main() -> None:
     if configured["GEMINI_API_KEY"]:
         await _probe_text_provider(
             service,
-            model="gemini/gemini-2.5-flash",
+            model="gemini/gemini-3.5-flash-lite",
             call_id="manual_responses_gemini",
         )
 

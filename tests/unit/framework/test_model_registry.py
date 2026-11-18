@@ -78,9 +78,9 @@ def test_published_batch_rates_preserve_provider_specific_source_contracts() -> 
     # Google's Batch tables discount input/output while cache reads stay at the
     # Standard rate. AgentFlow never creates Gemini cached-content resources, so
     # there is no cache-creation operation to price at any tier.
-    google_short, google_long = get_published_batch_rates("gemini/gemini-2.5-pro")
-    assert google_short == _rates(input="0.000625", output="0.005", cached="0.000125", cache_write=None)
-    assert google_long == _rates(input="0.00125", output="0.0075", cached="0.00025", cache_write=None)
+    google_short, google_long = get_published_batch_rates("gemini/gemini-3.1-pro-preview")
+    assert google_short == _rates(input="0.001", output="0.006", cached="0.0002", cache_write=None)
+    assert google_long == _rates(input="0.002", output="0.009", cached="0.0004", cache_write=None)
 
     assert get_published_batch_rates("gemini/gemini-3.5-flash") == (None, None)
 
@@ -101,7 +101,7 @@ def test_sampling_constraints_publish_safe_model_specific_defaults() -> None:
         top_p_max_inclusive=False,
         released_at="2026-09-01",
     )
-    normal = get_model_spec("gemini/gemini-2.5-pro")
+    normal = get_model_spec("gemini/gemini-3.1-pro-preview")
 
     assert normal is not None
     assert sampling_constraints_payload(restricted)["top_p"] == {
@@ -963,9 +963,9 @@ def test_gemini_models_use_litellm_route_ids_but_google_provider() -> None:
     assert "gemini/gemini-3.5-flash" in supported
     assert "gemini/gemini-3.1-flash-lite" in supported
     assert "gemini/gemini-3.1-flash-lite-preview" not in supported
-    assert "gemini/gemini-2.5-flash" in supported
-    assert "google/gemini-2.5-flash" not in supported
-    assert get_model_provider("gemini/gemini-2.5-flash") == "google"
+    assert "gemini/gemini-3.5-flash-lite" in supported
+    assert "google/gemini-3.5-flash-lite" not in supported
+    assert get_model_provider("gemini/gemini-3.5-flash-lite") == "google"
     assert get_model_provider("gemini/gemini-3.5-flash") == "google"
     assert get_model_provider("gemini/gemini-3.1-pro-preview") == "google"
     assert get_model_provider("gemini/some-new-model") == "google"
@@ -1112,8 +1112,8 @@ def test_display_model_ids_sort_grok_families_newest_first() -> None:
 
 
 def test_old_google_gemini_model_ids_are_not_supported() -> None:
-    assert is_supported_model("google/gemini-2.5-flash") is False
-    assert get_model_spec("google/gemini-2.5-flash") is None
+    assert is_supported_model("google/gemini-3.5-flash-lite") is False
+    assert get_model_spec("google/gemini-3.5-flash-lite") is None
     assert get_model_spec("gemini/gemini-3-pro-preview") is None
     assert get_model_spec("gemini/gemini-3.1-flash-lite-preview") is None
     assert get_model_spec("gemini/gemini-3.5-flash-preview") is None
@@ -1208,7 +1208,7 @@ def test_build_llm_config_validates_generation_knobs() -> None:
     [
         "anthropic/claude-sonnet-4-6",
         "bedrock/anthropic.claude-sonnet-4-20250514-v1:0",
-        "gemini/gemini-2.5-flash",
+        "gemini/gemini-3.5-flash-lite",
         "openrouter/meta-llama/llama-3.3-70b-instruct",
         "openrouter/deepseek/deepseek-v4-flash",
         "openrouter/deepseek/deepseek-v4-pro",

@@ -37,7 +37,7 @@ async def test_cancel_provider_batch_uses_gemini_cancel_endpoint(monkeypatch: py
     await provider_batches.cancel_provider_batch(
         provider_metadata={
             "provider": "google",
-            "model": "google/gemini-2.5-flash",
+            "model": "google/gemini-3.5-flash-lite",
             "provider_batch_id": "operations/batch-123",
         },
         credential_params={"api_key": "gemini-key"},
@@ -59,7 +59,7 @@ async def test_validate_provider_batch_model_rejects_unsupported_provider() -> N
 def _submitted(credential_version_id: str) -> dict[str, Any]:
     return {
         "provider": "google",
-        "model": "google/gemini-2.5-flash",
+        "model": "google/gemini-3.5-flash-lite",
         "provider_batch_id": "operations/batch-123",
         "submission": {
             "agentflow_execution_charge_plan": {"credential_version_id": credential_version_id},
@@ -69,7 +69,7 @@ def _submitted(credential_version_id: str) -> dict[str, Any]:
 
 def _active_credential(monkeypatch: pytest.MonkeyPatch, *, version: str, params: dict[str, Any]) -> None:
     async def _resolve(tenant_id: str, model: str) -> ResolvedLiteLLMCredentials:
-        assert (tenant_id, model) == ("tenant-a", "google/gemini-2.5-flash")
+        assert (tenant_id, model) == ("tenant-a", "google/gemini-3.5-flash-lite")
         return ResolvedLiteLLMCredentials(params=params, credential_version_id=version)
 
     monkeypatch.setattr(provider_batches, "resolve_tenant_litellm_credentials", _resolve)

@@ -918,8 +918,6 @@ DEFAULT_ENABLED_MODEL_IDS: tuple[str, ...] = (
     "gemini/gemini-3-flash-preview",
     "gemini/gemini-3.5-flash",
     "gemini/gemini-3.1-flash-lite",
-    "gemini/gemini-2.5-pro",
-    "gemini/gemini-2.5-flash",
     "gemini/gemini-2.5-flash-lite",
     # Current direct-provider releases; GPT-5.5 Pro remains opt-in.
     "openai/gpt-6-astra",
@@ -1438,8 +1436,6 @@ _GOOGLE_STANDARD_CACHE_BATCH_MODELS = frozenset(
     {
         "gemini/gemini-3.1-pro-preview",
         "gemini/gemini-3-flash-preview",
-        "gemini/gemini-2.5-pro",
-        "gemini/gemini-2.5-flash",
         "gemini/gemini-2.5-flash-lite",
     }
 )

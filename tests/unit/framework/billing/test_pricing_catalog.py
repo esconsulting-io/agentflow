@@ -212,16 +212,16 @@ def test_undiscounted_service_tier_without_a_long_context_table_still_fails_clos
 
 
 def test_google_overlaid_service_tier_table_drives_pricing(monkeypatch):
-    code_spec = get_code_model_spec("gemini/gemini-2.5-pro")
+    code_spec = get_code_model_spec("gemini/gemini-3.1-pro-preview")
     overlaid = replace(
         code_spec,
         service_tier_cost_per_1k_tokens={
             "priority": {"input": 0.0025, "output": 0.02, "cached": 0.00025, "cache_write": 0.0025}
         },
     )
-    override_pricing_spec(monkeypatch, "gemini/gemini-2.5-pro", overlaid)
+    override_pricing_spec(monkeypatch, "gemini/gemini-3.1-pro-preview", overlaid)
     result = compute_cost(
-        model_name="gemini/gemini-2.5-pro",
+        model_name="gemini/gemini-3.1-pro-preview",
         input_tokens=1_000,
         output_tokens=1_000,
         cached_tokens=1_000,

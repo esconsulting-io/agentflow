@@ -44,7 +44,7 @@ def isolate_provider_dispatch_intent(monkeypatch):
     [
         "openai/gpt-5.4",
         "openai/gpt-5.4-mini",
-        "gemini/gemini-2.5-flash",
+        "gemini/gemini-3.5-flash-lite",
         "bedrock/anthropic.claude-sonnet-4-20250514-v1:0",
     ],
 )
@@ -131,7 +131,7 @@ async def test_gemini_charge_plan_uses_google_billing_provider(monkeypatch):
         effective_from=datetime(2026, 8, 22, tzinfo=timezone.utc),
         entries=tuple(
             ProviderRateEntry(
-                model="gemini/gemini-2.5-flash",
+                model="gemini/gemini-3.5-flash-lite",
                 operation="chat_completion",
                 meter=meter,
                 unit="token",
@@ -149,7 +149,7 @@ async def test_gemini_charge_plan_uses_google_billing_provider(monkeypatch):
     monkeypatch.setattr(litellm_service, "_code_catalog_rate_card", lambda **_kwargs: card)
 
     plan = await litellm_service.capture_provider_charge_plan(
-        model="gemini/gemini-2.5-flash",
+        model="gemini/gemini-3.5-flash-lite",
         operation="chat_completion",
         credentials=_resolved_credentials(),
         effective_at=datetime.now(timezone.utc),
@@ -562,7 +562,7 @@ async def test_long_aged_catalog_snapshot_does_not_block_dispatch(monkeypatch):
         effective_from=datetime(2026, 8, 22, tzinfo=timezone.utc),
         entries=tuple(
             ProviderRateEntry(
-                model="gemini/gemini-2.5-flash",
+                model="gemini/gemini-3.5-flash-lite",
                 operation="chat_completion",
                 meter=meter,
                 unit="token",
@@ -580,7 +580,7 @@ async def test_long_aged_catalog_snapshot_does_not_block_dispatch(monkeypatch):
     monkeypatch.setattr(litellm_service, "_code_catalog_rate_card", lambda **_kwargs: card)
 
     plan = await litellm_service.capture_provider_charge_plan(
-        model="gemini/gemini-2.5-flash",
+        model="gemini/gemini-3.5-flash-lite",
         operation="chat_completion",
         credentials=_resolved_credentials(),
         effective_at=datetime.now(timezone.utc),

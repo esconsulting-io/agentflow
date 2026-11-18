@@ -62,7 +62,7 @@ higher tier begins at exactly 200,000 prompt tokens.
 Every Gemini chat model with a Batch table on Google's pricing page records it,
 in each context tier it publishes: input and output are half of Standard, and
 cache hits use the published Batch context-caching price, which equals Standard
-for Gemini 2.5 Pro, 2.5 Flash, 2.5 Flash-Lite, 3 Flash Preview and 3.1 Pro Preview.
+for Gemini 2.5 Flash-Lite, 3 Flash Preview and 3.1 Pro Preview.
 
 The November 17, 2026 review covers GPT-6.2 Astra, GPT-6.2 Sol, GPT-6.1 Terra,
 and Claude Fable 5.2 from the first-party sources recorded on each entry. New
@@ -81,6 +81,13 @@ and Sonnet 4 on June 15, 2026, Opus 4.1 on August 5, 2026). Bedrock's Sonnet 4
 route remains. Migration `0350_retire_claude_4_direct_models` moves saved
 choices of those ids to Anthropic's recommended replacements, Claude Opus 4.8
 and Claude Sonnet 5.5.
+
+As of November 17, 2026 the catalog carries no Gemini 2.5 Pro or Gemini 2.5
+Flash route: Google deprecated both, and from December 1, 2026 Google routes
+API requests for them to Gemini 3.8 Flash and Gemini 3.5 Flash-Lite
+respectively, billed at those models' rates. Gemini 2.5 Flash-Lite is not
+deprecated and remains. Migration `0351_retire_gemini_2_5_models` moves saved
+choices of the two ids to those routing targets.
 
 ## Response-format capabilities
 

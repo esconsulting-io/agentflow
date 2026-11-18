@@ -1010,8 +1010,8 @@ async def test_gemini_poll_maps_native_statuses_to_closed_results(
     monkeypatch.setattr(provider_batches.httpx, "AsyncClient", lambda *_args, **_kwargs: client)
 
     result = await provider_batches._poll_gemini_batch(
-        request=_request(model="google/gemini-2.5-flash"),
-        provider_metadata={"model": "google/gemini-2.5-flash", "provider_batch_id": "operations/batch-1"},
+        request=_request(model="google/gemini-3.5-flash-lite"),
+        provider_metadata={"model": "google/gemini-3.5-flash-lite", "provider_batch_id": "operations/batch-1"},
         credential_params={"api_key": "captured-key"},
     )
 
@@ -1384,7 +1384,7 @@ async def test_provider_submission_authoritative_rejection_proves_no_spend_and_t
 
 
 async def test_vertex_provider_job_fails_before_admission(submission_flow: SimpleNamespace) -> None:
-    await _submit_job_1({**_SUBMISSION_PAYLOAD, "model": "vertex_ai/gemini-2.5-flash"})
+    await _submit_job_1({**_SUBMISSION_PAYLOAD, "model": "vertex_ai/gemini-3.5-flash-lite"})
 
     submission_flow.admit.assert_not_awaited()
     submission_flow.checkpoint.assert_not_awaited()

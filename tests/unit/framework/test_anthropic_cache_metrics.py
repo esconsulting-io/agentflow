@@ -165,7 +165,7 @@ def test_non_anthropic_provider_is_not_anthropic_model():
     mis-report Anthropic hit rate."""
     assert _supports_anthropic_prompt_cache("openai/gpt-5.4") is False
     assert _supports_anthropic_prompt_cache("xai/grok-4") is False
-    assert _supports_anthropic_prompt_cache("gemini/gemini-2.5-pro") is False
+    assert _supports_anthropic_prompt_cache("gemini/gemini-3.1-pro-preview") is False
     # Plain model name with no provider prefix defaults to OpenAI — still not Anthropic.
     assert _supports_anthropic_prompt_cache("gpt-5.4") is False
     # Anthropic-prefixed models DO classify, as do cache-supporting

@@ -44,8 +44,6 @@ pytestmark = [pytest.mark.unit, pytest.mark.fast]
         ("gemini/gemini-3.1-pro-preview", "batch", "0.001", "0.0002", "0.006"),
         ("gemini/gemini-3.1-flash-lite", "batch", "0.000125", "0.0000125", "0.00075"),
         ("gemini/gemini-3-flash-preview", "batch", "0.00025", "0.00005", "0.0015"),
-        ("gemini/gemini-2.5-pro", "batch", "0.000625", "0.000125", "0.005"),
-        ("gemini/gemini-2.5-flash", "batch", "0.00015", "0.00003", "0.00125"),
         ("gemini/gemini-2.5-flash-lite", "batch", "0.00005", "0.00001", "0.0002"),
         ("xai/grok-4.7", "default", "0.002", "0.0005", "0.006"),
         ("xai/grok-4.7", "batch", "0.0016", "0.0004", "0.0048"),
@@ -81,8 +79,6 @@ def test_current_model_usage_charges_match_published_prices(model, tier, input_c
         ("xai/grok-4.7", 200000, 0, "batch", "0.6496"),
         ("gemini/gemini-3.1-pro-preview", 199000, 1000, "batch", "0.2052"),
         ("gemini/gemini-3.1-pro-preview", 199001, 1000, "batch", "0.407402"),
-        ("gemini/gemini-2.5-pro", 199000, 1000, "batch", "0.1295"),
-        ("gemini/gemini-2.5-pro", 199001, 1000, "batch", "0.25650125"),
     ],
 )
 def test_current_model_request_prices_honor_context_boundaries(
@@ -350,12 +346,12 @@ def test_unsupported_gemini_cache_writes_bill_at_the_conservative_ceiling(estima
     """AgentFlow never creates Gemini cached-content resources, so a reported
     write counter is unexpected — it must overbill at 2x input, never raise
     post-spend and never bill below cost."""
-    spec = get_model_spec("gemini/gemini-2.5-flash")
+    spec = get_model_spec("gemini/gemini-3.1-flash-lite")
     assert spec is not None and spec.cost_per_1k_tokens.get("cache_write") is None
     input_rate = spec.cost_per_1k_tokens["input"]
 
     result = compute_cost(
-        model_name="gemini/gemini-2.5-flash",
+        model_name="gemini/gemini-3.1-flash-lite",
         input_tokens=0,
         output_tokens=0,
         cache_write_tokens=1_000,
@@ -483,30 +479,6 @@ def test_gemini_35_flash_pricing_known_math():
     assert result["output_cost_usd"] == Decimal("9.0")
     assert result["cached_cost_usd"] == Decimal("0.15")
     assert result["total_cost_usd"] == Decimal("10.65")
-
-
-def test_gemini_25_flash_cached_rate_uses_current_google_pricing():
-    """Gemini 2.5 Flash cache reads are $0.03/M, not the old input/4 assumption."""
-    result = compute_cost(
-        model_name="gemini/gemini-2.5-flash",
-        input_tokens=0,
-        output_tokens=0,
-        cached_tokens=1_000_000,
-    )
-    assert result["cached_cost_usd"] == Decimal("0.03")
-    assert result["total_cost_usd"] == Decimal("0.03")
-
-
-def test_gemini_25_pro_long_context_pricing_threshold():
-    """Gemini 2.5 Pro switches tiers above 200k billable input tokens."""
-    result = compute_cost(
-        model_name="gemini/gemini-2.5-pro",
-        input_tokens=201_000,
-        output_tokens=1_000,
-    )
-    assert result["input_cost_usd"] == Decimal("0.5025")
-    assert result["output_cost_usd"] == Decimal("0.015")
-    assert result["total_cost_usd"] == Decimal("0.5175")
 
 
 def test_cache_write_tokens_billed_at_anthropic_premium():
@@ -639,7 +611,7 @@ def test_openai_unknown_service_tier_fails_closed():
         ("anthropic/claude-sonnet-4-6", "priority"),
         ("xai/grok-3", "batch"),
         ("openai/gpt-5.4-mini", "priority"),
-        ("gemini/gemini-2.5-pro", "priority"),
+        ("gemini/gemini-3.1-pro-preview", "priority"),
         ("xai/grok-4.3", "priority"),
     ],
 )

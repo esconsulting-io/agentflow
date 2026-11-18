@@ -29,7 +29,7 @@ from tools.wiki.wiki_tools import load_wiki
 
 pytestmark = [pytest.mark.component, pytest.mark.unit]
 
-_MODEL = "gemini/gemini-2.5-flash"
+_MODEL = "gemini/gemini-3.5-flash-lite"
 
 
 def _raw_gemini_response() -> dict[str, dict[str, int]]:
@@ -127,7 +127,7 @@ async def test_non_stream_gemini_usage_is_billed_at_cached_rate_without_cache_cr
     response = SimpleNamespace(
         choices=[SimpleNamespace(message=SimpleNamespace(content="ok", tool_calls=None))],
         usage=usage,
-        model="gemini-2.5-flash",
+        model="gemini-3.5-flash-lite",
         service_tier="default",
     )
     with _non_stream_dispatch() as (mock_litellm, usage_event):
@@ -167,10 +167,10 @@ async def test_streaming_gemini_usage_is_billed_at_cached_rate(service):
 
     async def provider_stream():
         yield SimpleNamespace(
-            model="gemini-2.5-flash",
+            model="gemini-3.5-flash-lite",
             choices=[SimpleNamespace(delta=SimpleNamespace(content="ok"))],
         )
-        yield SimpleNamespace(model="gemini-2.5-flash", choices=[], usage=usage)
+        yield SimpleNamespace(model="gemini-3.5-flash-lite", choices=[], usage=usage)
 
     with (
         patch("framework.llm.litellm_service._record_llm_usage_event", new=AsyncMock()) as usage_event,
@@ -209,7 +209,7 @@ async def test_gemini_call_leaves_shared_tool_schemas_as_emitted(service):
     response = SimpleNamespace(
         choices=[SimpleNamespace(message=SimpleNamespace(content="ok", tool_calls=None))],
         usage=_normalised_gemini_usage(),
-        model="gemini-2.5-flash",
+        model="gemini-3.5-flash-lite",
         service_tier="default",
     )
 

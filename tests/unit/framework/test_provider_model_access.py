@@ -55,7 +55,7 @@ def test_openrouter_model_matches_provider_list() -> None:
 
 
 def test_google_model_matches_provider_list() -> None:
-    provider_ids = {"models/gemini-3.5-flash", "models/gemini-2.5-flash"}
+    provider_ids = {"models/gemini-3.5-flash", "models/gemini-3.5-flash-lite"}
     assert _model_is_listed("gemini/gemini-3.5-flash", provider_ids) is True
 
 

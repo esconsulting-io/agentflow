@@ -32,7 +32,7 @@ from framework.llm.usage_helpers import usage_int
 pytestmark = pytest.mark.component
 
 _CLAUDE = "anthropic/claude-sonnet-4-5-20250929"
-_GEMINI = "gemini/gemini-2.5-pro"
+_GEMINI = "gemini/gemini-3.1-pro-preview"
 _RECORDED_STREAM = (
     Path(__file__).parents[2] / "fixtures" / "provider_responses" / "anthropic_stream_mixed_ttl_cache_write.sse"
 )

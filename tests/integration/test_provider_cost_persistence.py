@@ -811,7 +811,7 @@ async def test_xai_tick_receipt_flows_exactly_through_runtime_outbox_and_databas
     [
         ("openai", "openai/gpt-5.4"),
         ("anthropic", "anthropic/claude-sonnet-4-6"),
-        ("google", "gemini/gemini-2.5-pro"),
+        ("google", "gemini/gemini-3.1-pro-preview"),
         ("bedrock", "bedrock/amazon.nova-pro-v1:0"),
     ],
 )

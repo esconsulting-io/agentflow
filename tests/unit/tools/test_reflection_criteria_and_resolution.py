@@ -25,7 +25,7 @@ from tools.internal.reflection import get_reflection_tool
 pytestmark = pytest.mark.unit
 
 _AGENT_MODEL = "openai/gpt-5.4-mini"
-_RESOLVED_MODEL = "gemini/gemini-2.5-flash"  # a different enabled schema-capable model
+_RESOLVED_MODEL = "gemini/gemini-3.5-flash-lite"  # a different enabled schema-capable model
 _PASSED_JSON = '{"outcome": "passed", "critique": ""}'
 
 

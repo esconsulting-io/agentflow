@@ -73,7 +73,7 @@ def test_tool_cache_noop_for_xai_preserves_reference():
 def test_tool_cache_noop_for_gemini_preserves_reference():
     tools = [_openai_tool("a")]
     result = _apply_anthropic_tool_cache(
-        tools, "gemini/gemini-2.5-pro", ttls=resolve_anthropic_cache_ttls("gemini/gemini-2.5-pro")
+        tools, "gemini/gemini-3.1-pro-preview", ttls=resolve_anthropic_cache_ttls("gemini/gemini-3.1-pro-preview")
     )
     assert result is tools
 

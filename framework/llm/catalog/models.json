@@ -1,7 +1,7 @@
 {
   "captured_at": "2026-11-17",
   "catalog_id": "agentflow-core-2026-11-17",
-  "content_sha256": "7c9ab27f0afa4aaf0579601a14af52a581d733931144dc032e2c0d70675a91b8",
+  "content_sha256": "6e24d1b6b0a404b7c37fadef1e3657bc8845befe268b7c24fcc4f6ab37be8e72",
   "models": {
     "anthropic/claude-fable-5": {
       "spec": {
@@ -1286,82 +1286,6 @@
         "provider": "amazon-bedrock"
       }
     },
-    "gemini/gemini-2.5-flash": {
-      "spec": {
-        "catalog_discovered_at": null,
-        "catalog_source": null,
-        "context_window": 1048576,
-        "cost_per_1k_tokens": {
-          "cache_write": null,
-          "cached": "0.00003",
-          "input": "0.0003",
-          "output": "0.0025"
-        },
-        "default_temperature": 0.7,
-        "description": "Hybrid reasoning model with 1M context and thinking budgets",
-        "long_context_cost_per_1k_tokens": null,
-        "long_context_service_tier_cost_per_1k_tokens": null,
-        "long_context_token_threshold": null,
-        "max_temperature": 2.0,
-        "max_tokens": 65535,
-        "min_temperature": 0.0,
-        "name": "Gemini 2.5 Flash",
-        "provider": "google",
-        "reasoning": {
-          "default_effort": "low",
-          "effort_support": "allowlist",
-          "provider_default_effort": null,
-          "state": "supported",
-          "supported_efforts": [
-            "none",
-            "low",
-            "medium",
-            "high"
-          ],
-          "supports_disabled": true,
-          "supports_enabled": true,
-          "supports_max_tokens": null
-        },
-        "released_at": "2025-06-17",
-        "requires_responses_api": false,
-        "service_tier_cost_per_1k_tokens": {
-          "batch": {
-            "cache_write": null,
-            "cached": "0.00003",
-            "input": "0.00015",
-            "output": "0.00125"
-          }
-        },
-        "supported_prompt_cache_ttls": [],
-        "supported_sampling_params": [
-          "frequency_penalty",
-          "presence_penalty",
-          "temperature",
-          "top_p"
-        ],
-        "supported_text_verbosity": null,
-        "supports_json_object_response_format": false,
-        "supports_json_schema_response_format": true,
-        "supports_prompt_caching": false,
-        "supports_tools": true,
-        "supports_vision": true,
-        "thinking_mechanism": null,
-        "top_p_max": null,
-        "top_p_max_inclusive": true,
-        "top_p_min": null,
-        "image_generation": null
-      },
-      "upstream": {
-        "entry_sha256": "581fbd86bee98d7326cc0877f932f9dadd251870542568fe3434c32c7aa58e74",
-        "kind": "pi",
-        "model_id": "gemini-2.5-flash",
-        "provider": "google",
-        "reviewed_at": "2026-11-17",
-        "source_urls": [
-          "https://aistudio.google.com/docs/pricing"
-        ]
-      }
-    },
     "gemini/gemini-2.5-flash-lite": {
       "spec": {
         "catalog_discovered_at": null,
@@ -1431,94 +1355,6 @@
         "entry_sha256": "4102a52dc36359d5df9a3f4faa292c0b9e1ddcb378dd2b81f1996ecfa59334da",
         "kind": "pi",
         "model_id": "gemini-2.5-flash-lite",
-        "provider": "google",
-        "reviewed_at": "2026-11-17",
-        "source_urls": [
-          "https://aistudio.google.com/docs/pricing"
-        ]
-      }
-    },
-    "gemini/gemini-2.5-pro": {
-      "spec": {
-        "catalog_discovered_at": null,
-        "catalog_source": null,
-        "context_window": 1048576,
-        "cost_per_1k_tokens": {
-          "cache_write": null,
-          "cached": "0.000125",
-          "input": "0.00125",
-          "output": "0.01"
-        },
-        "default_temperature": 0.7,
-        "description": "Google's state-of-the-art multipurpose model",
-        "long_context_cost_per_1k_tokens": {
-          "cache_write": null,
-          "cached": "0.00025",
-          "input": "0.0025",
-          "output": "0.015"
-        },
-        "long_context_service_tier_cost_per_1k_tokens": {
-          "batch": {
-            "cache_write": null,
-            "cached": "0.00025",
-            "input": "0.00125",
-            "output": "0.0075"
-          }
-        },
-        "long_context_token_threshold": 200000,
-        "max_temperature": 2.0,
-        "max_tokens": 65535,
-        "min_temperature": 0.0,
-        "name": "Gemini 2.5 Pro",
-        "provider": "google",
-        "reasoning": {
-          "default_effort": "low",
-          "effort_support": "allowlist",
-          "provider_default_effort": null,
-          "state": "supported",
-          "supported_efforts": [
-            "none",
-            "low",
-            "medium",
-            "high"
-          ],
-          "supports_disabled": true,
-          "supports_enabled": true,
-          "supports_max_tokens": null
-        },
-        "released_at": "2025-06-17",
-        "requires_responses_api": false,
-        "service_tier_cost_per_1k_tokens": {
-          "batch": {
-            "cache_write": null,
-            "cached": "0.000125",
-            "input": "0.000625",
-            "output": "0.005"
-          }
-        },
-        "supported_prompt_cache_ttls": [],
-        "supported_sampling_params": [
-          "frequency_penalty",
-          "presence_penalty",
-          "temperature",
-          "top_p"
-        ],
-        "supported_text_verbosity": null,
-        "supports_json_object_response_format": false,
-        "supports_json_schema_response_format": true,
-        "supports_prompt_caching": false,
-        "supports_tools": true,
-        "supports_vision": true,
-        "thinking_mechanism": null,
-        "top_p_max": null,
-        "top_p_max_inclusive": true,
-        "top_p_min": null,
-        "image_generation": null
-      },
-      "upstream": {
-        "entry_sha256": "af04968f0652d6898164e37cc50f35e337798242a5292766f3ce6e50ad8497a9",
-        "kind": "pi",
-        "model_id": "gemini-2.5-pro",
         "provider": "google",
         "reviewed_at": "2026-11-17",
         "source_urls": [

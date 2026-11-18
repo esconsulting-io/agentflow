@@ -102,7 +102,7 @@ def test_model_spec_schedule_publishes_exact_long_context_rates() -> None:
     [
         ("anthropic/claude-sonnet-4-5-20250929", "anthropic", Decimal("0.0015")),
         ("openai/gpt-5.4", "openai", Decimal("0.00125")),
-        ("gemini/gemini-2.5-flash", "google", Decimal("0.00015")),
+        ("gemini/gemini-3.5-flash-lite", "google", Decimal("0.00015")),
     ],
 )
 def test_local_development_batch_requests_are_priceable(

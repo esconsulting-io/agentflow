@@ -578,8 +578,8 @@ def test_metadata_only_provider_chunk_is_not_first_token():
     ("model", "expects_handler"),
     [
         ("anthropic/claude-sonnet-4-6", True),
-        ("gemini/gemini-2.5-pro", True),
-        ("vertex_ai/gemini-2.5-pro", True),
+        ("gemini/gemini-3.1-pro-preview", True),
+        ("vertex_ai/gemini-3.1-pro-preview", True),
         ("openai/gpt-5.4", False),
         ("bedrock/anthropic.claude-3", False),
     ],

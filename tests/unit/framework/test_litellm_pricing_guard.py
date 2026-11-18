@@ -302,7 +302,7 @@ async def test_create_chat_completion_blocks_unpriced_service_tier_before_provid
     from framework.llm.litellm_service import LiteLLMService, ModelPricingMissingError
 
     svc = LiteLLMService.__new__(LiteLLMService)
-    svc.default_model = "gemini/gemini-2.5-pro"
+    svc.default_model = "gemini/gemini-3.1-pro-preview"
     svc.request_timeout = 60
     svc.enable_cost_tracking = True
 
@@ -313,14 +313,14 @@ async def test_create_chat_completion_blocks_unpriced_service_tier_before_provid
         patch("framework.llm.litellm_service.resolve_tenant_model", new_callable=AsyncMock, side_effect=_identity),
         patch(
             "framework.llm.litellm_service.capture_provider_charge_plan",
-            new=AsyncMock(side_effect=ModelPricingMissingError("gemini/gemini-2.5-pro")),
+            new=AsyncMock(side_effect=ModelPricingMissingError("gemini/gemini-3.1-pro-preview")),
         ) as capture_charge_plan,
         patch("litellm.acompletion", new_callable=AsyncMock) as acompletion,
         pytest.raises(ModelPricingMissingError),
     ):
         await svc.create_chat_completion(
             messages=[{"role": "user", "content": "hello"}],
-            model="gemini/gemini-2.5-pro",
+            model="gemini/gemini-3.1-pro-preview",
             temperature=0.7,
             stream=False,
             tenant_id="tenant-a",

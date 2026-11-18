@@ -95,9 +95,9 @@ def test_supports_anthropic_prompt_cache_matches_provider_prefix():
 def test_supports_anthropic_prompt_cache_rejects_other_providers_and_non_strings():
     assert _supports_anthropic_prompt_cache("openai/gpt-5.4") is False
     assert _supports_anthropic_prompt_cache("xai/grok-4") is False
-    assert _supports_anthropic_prompt_cache("gemini/gemini-2.5-pro") is False
+    assert _supports_anthropic_prompt_cache("gemini/gemini-3.1-pro-preview") is False
     assert _supports_anthropic_prompt_cache("openrouter/openai/gpt-5.4") is False
-    assert _supports_anthropic_prompt_cache("openrouter/google/gemini-2.5-pro") is False
+    assert _supports_anthropic_prompt_cache("openrouter/google/gemini-3.1-pro-preview") is False
     assert _supports_anthropic_prompt_cache(None) is False
     assert _supports_anthropic_prompt_cache(123) is False  # type: ignore[arg-type]
 

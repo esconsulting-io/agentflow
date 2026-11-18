@@ -215,7 +215,7 @@ PROVIDER_RESPONSES = [
     ("openrouter/deepseek/deepseek-v4-flash", True, ("status", 429), "rejected"),
     ("openai/gpt-5.4-mini", False, ("status", 404), "rejected"),
     ("anthropic/claude-sonnet-4-5", True, ("status", 404), "rejected"),
-    ("gemini/gemini-2.5-flash", True, ("status", 429), "rejected"),
+    ("gemini/gemini-3.5-flash-lite", True, ("status", 429), "rejected"),
     # LiteLLM labels an OpenAI HTTP 500 as BadRequestError: the class is not evidence.
     ("openai/gpt-4o-mini", True, ("status", 500), "unknown"),
     ("openrouter/deepseek/deepseek-v4-flash", True, ("status", 408), "unknown"),

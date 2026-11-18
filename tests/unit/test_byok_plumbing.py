@@ -114,7 +114,7 @@ class TestResolveApiKey:
         service.secrets_manager.get_api_key = AsyncMock(return_value=None)
 
         with patch.dict("os.environ", {"GEMINI_API_KEY": "AIza-local-gemini"}):
-            result = await service.resolve_api_key("tenant-abc", "gemini/gemini-2.5-flash")
+            result = await service.resolve_api_key("tenant-abc", "gemini/gemini-3.5-flash-lite")
 
         assert result == "AIza-local-gemini"
 
@@ -158,7 +158,7 @@ class TestResolveApiKey:
         service._tenant_uses_custom_keys = AsyncMock(return_value=True)
         service._get_tenant_key = AsyncMock(return_value="sk-key")
 
-        await service.resolve_api_key("t1", "gemini/gemini-2.5-flash")
+        await service.resolve_api_key("t1", "gemini/gemini-3.5-flash-lite")
         service._get_tenant_key.assert_awaited_with("t1", "google")
 
     async def test_provider_defaults_to_openai_without_slash(self, service):

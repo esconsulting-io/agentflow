@@ -523,7 +523,7 @@ Multi-provider abstraction via LiteLLM in `framework/llm/`:
   application provider key (Gemini routes via the LiteLLM `gemini/...` prefix but reports as
   `google` for tenant-key/provider-config purposes via the `_PROVIDER_ALIASES` table). `ModelSpec`
   carries optional `long_context_token_threshold` + `long_context_cost_per_1k_tokens` for
-  prompt-length-tiered providers (GPT-5.4, GPT-5.5, Gemini 2.5 Pro, Gemini 3.1 Pro Preview).
+  prompt-length-tiered providers (GPT-5.4, GPT-5.5, Gemini 3.1 Pro Preview).
 - `retry_manager.py` — intelligent retry with backoff
 - `batch_service.py` — batch LLM call processing
 - `task_executor.py` — LLM task execution
@@ -534,7 +534,7 @@ Current canonical model IDs include `openai/gpt-5.5`, `openai/gpt-5.4` (+ `mini`
 (plus reasoning / non-reasoning / multi-agent variants) / `grok-4-1-fast-reasoning` /
 `grok-4-1-fast-non-reasoning`, and Google Gemini under the `gemini/...` route prefix
 (`gemini/gemini-3.1-pro-preview`, `gemini/gemini-3-flash-preview`,
-`gemini/gemini-3.1-flash-lite-preview`, `gemini/gemini-2.5-pro`, `gemini/gemini-2.5-flash`,
+`gemini/gemini-3.1-flash-lite-preview`, `gemini/gemini-3.8-flash`, `gemini/gemini-3.5-flash-lite`,
 `gemini/gemini-2.5-flash-lite`). Use `get_model_provider(model)` (not the raw prefix) when
 looking up tenant API keys or provider config.
 

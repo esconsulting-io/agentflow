@@ -1674,7 +1674,7 @@ def _model_test_plan(
         "cohere": DEFAULT_RERANKER_MODEL,
         "openai": "openai/gpt-5.4-nano",
         "anthropic": "anthropic/claude-haiku-4-5-20251001",
-        "google": "gemini/gemini-2.5-flash",
+        "google": "gemini/gemini-3.5-flash-lite",
         OPENROUTER_PROVIDER_ID: "openrouter/openai/gpt-5.4-nano",
         "xai": "xai/grok-4.3",
     }

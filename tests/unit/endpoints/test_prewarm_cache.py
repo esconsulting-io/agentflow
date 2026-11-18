@@ -384,7 +384,7 @@ async def test_prewarm_uses_prompt_overrides_owned_by_the_target_agent(
 @pytest.mark.asyncio
 async def test_unsupported_provider_fails_loud(monkeypatch: pytest.MonkeyPatch) -> None:
     set_tenant_context("tenant-x")
-    agent = _FakeAgent("gemini/gemini-2.5-pro")
+    agent = _FakeAgent("gemini/gemini-3.1-pro-preview")
     _patch_prewarm_dependencies(monkeypatch, agent)
 
     with pytest.raises(HTTPException) as exc_info:

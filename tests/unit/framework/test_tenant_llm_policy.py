@@ -427,11 +427,11 @@ async def test_resolve_model_rejects_tool_incompatible_chat_model_even_when_sele
 @pytest.mark.asyncio
 async def test_resolve_model_remaps_default_chat_to_allowed_byo_model() -> None:
     service = TenantLLMService()
-    service.get_model_policy = AsyncMock(return_value=_byo_policy(allowed={"gemini/gemini-2.5-flash"}))
+    service.get_model_policy = AsyncMock(return_value=_byo_policy(allowed={"gemini/gemini-3.5-flash-lite"}))
 
     resolved = await service.resolve_model("tenant-a", "openai/gpt-5.4")
 
-    assert resolved.model == "gemini/gemini-2.5-flash"
+    assert resolved.model == "gemini/gemini-3.5-flash-lite"
     assert resolved.was_remapped is True
 
 
@@ -653,7 +653,7 @@ async def test_resolve_model_skips_disabled_byo_fallback_candidate() -> None:
 
 def test_validate_model_list_rejects_old_google_gemini_model_ids() -> None:
     with pytest.raises(ValueError, match="Unsupported model"):
-        TenantLLMService._validate_model_list(["google/gemini-2.5-flash"], "google")
+        TenantLLMService._validate_model_list(["google/gemini-3.5-flash-lite"], "google")
 
 
 def test_validate_model_list_rejects_whitespace_repair() -> None:

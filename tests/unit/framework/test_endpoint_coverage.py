@@ -946,8 +946,8 @@ class TestSupportedModels:
         assert "openai/gpt-5.5" in supported_models
         assert "openai/gpt-5.4" in supported_models
         assert "openai/gpt-5.4-mini" in supported_models
-        assert "gemini/gemini-2.5-flash" in supported_models
-        assert "google/gemini-2.5-flash" not in supported_models
+        assert "gemini/gemini-3.5-flash-lite" in supported_models
+        assert "google/gemini-3.5-flash-lite" not in supported_models
         assert len(supported_models) > 0
         assert all(isinstance(m, str) for m in supported_models)
 

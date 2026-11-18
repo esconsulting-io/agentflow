@@ -166,7 +166,7 @@ def test_google_rate_card_accepts_canonical_gemini_model_namespace() -> None:
         effective_from=datetime(2026, 8, 22, tzinfo=timezone.utc),
         entries=(
             ProviderRateEntry(
-                model="gemini/gemini-2.5-flash",
+                model="gemini/gemini-3.5-flash-lite",
                 operation="chat_completion",
                 meter="input_tokens",
                 unit="token",
