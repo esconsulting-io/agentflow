@@ -68,6 +68,6 @@ async def test_native_submission_without_a_captured_key_fails_before_any_provide
     with pytest.raises(provider_batches.ProviderBatchError, match="Captured provider batch credentials"):
         await provider_batches.submit_provider_batch(
             job_id="job-123",
-            request=_request(model="anthropic/claude-sonnet-4-20250514", max_tokens=256),
+            request=_request(model="anthropic/claude-sonnet-4-6", max_tokens=256),
             credential_params={},
         )

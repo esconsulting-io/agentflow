@@ -28,7 +28,12 @@ from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.knowledge_base_scope import bind_knowledge_base_scope_authority
 from app.endpoints.meta import tenant_model_payloads
 from app.endpoints.principal_guards import is_tenant_admin_principal, require_tenant_admin_principal
-from app.endpoints.shared import AgentRuntimeOverrides, InlinePromptBlock, _validate_attachment_id_list
+from app.endpoints.shared import (
+    AgentRuntimeOverrides,
+    InlinePromptBlock,
+    RecordedAgentRuntimeOverrides,
+    _validate_attachment_id_list,
+)
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.display_name import resolve_agent_display_name
@@ -208,7 +213,7 @@ class AgentLabStoredMessageResponse(BaseModel):
     message_id: str
     content: str = ""
     observed: bool = False
-    runtime_overrides: AgentRuntimeOverrides | None = None
+    runtime_overrides: RecordedAgentRuntimeOverrides | None = None
     effective_config: AgentLabEffectiveConfig | None = None
     recommended: bool = False
     recommended_reason: str | None = Field(default=None, max_length=2000)

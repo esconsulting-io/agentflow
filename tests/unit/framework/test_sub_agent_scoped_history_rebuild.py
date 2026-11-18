@@ -370,7 +370,7 @@ def test_rebuild_restores_thinking_blocks_from_extra_metadata():
     ]
     provenance = {
         "provider": "anthropic",
-        "model": "anthropic/claude-sonnet-4-20250514",
+        "model": "anthropic/claude-sonnet-4-6",
         "transport": "chat",
     }
     parts = [
@@ -818,7 +818,7 @@ def test_root_and_sub_agent_rebuilders_carry_reasoning_provenance_for_signed_blo
     blocks = [{"type": "thinking", "thinking": "deciding", "signature": "sig_tool_only"}]
     provenance = {
         "provider": "anthropic",
-        "model": "anthropic/claude-sonnet-4-20250514",
+        "model": "anthropic/claude-sonnet-4-6",
         "transport": "chat",
     }
     metadata = {"thinking_blocks": blocks, REASONING_PROVENANCE_KEY: provenance}
@@ -882,7 +882,7 @@ def test_root_rebuilder_round_trips_thinking_blocks_on_final_text_turn():
     blocks = [{"type": "thinking", "thinking": "answer", "signature": "sig_final"}]
     provenance = {
         "provider": "anthropic",
-        "model": "anthropic/claude-sonnet-4-20250514",
+        "model": "anthropic/claude-sonnet-4-6",
         "transport": "chat",
     }
     parts = [

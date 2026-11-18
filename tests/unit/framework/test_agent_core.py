@@ -174,38 +174,38 @@ class TestAgentConfiguration:
     def test_partial_llm_config_preserves_base_model(self, full_test_environment):  # noqa: ARG002
         base_config = AgentConfig(
             name="TestAgent",
-            llm_config={"model": "anthropic/claude-sonnet-4-20250514", "temperature": 0.3},
+            llm_config={"model": "anthropic/claude-sonnet-4-6", "temperature": 0.3},
         )
 
         agent = Agent(config=base_config, llm_config={"temperature": 0.7})
 
-        assert agent.config.llm_config["model"] == "anthropic/claude-sonnet-4-20250514"
+        assert agent.config.llm_config["model"] == "anthropic/claude-sonnet-4-6"
         assert agent.config.llm_config["temperature"] == 0.7
 
     def test_unset_override_llm_config_does_not_replace_base_model(self, full_test_environment):  # noqa: ARG002
         base_config = AgentConfig(
             name="BaseAgent",
-            llm_config={"model": "anthropic/claude-sonnet-4-20250514", "temperature": 0.3},
+            llm_config={"model": "anthropic/claude-sonnet-4-6", "temperature": 0.3},
         )
         override_config = AgentConfig(name="RenamedAgent")
 
         merged = AgentConfig.merge(base_config, override_config)
 
         assert merged.name == "RenamedAgent"
-        assert merged.llm_config["model"] == "anthropic/claude-sonnet-4-20250514"
+        assert merged.llm_config["model"] == "anthropic/claude-sonnet-4-6"
         assert merged.llm_config["temperature"] == 0.3
 
     def test_partial_agent_config_override_preserves_base_model(self, full_test_environment):  # noqa: ARG002
         base_config = AgentConfig(
             name="BaseAgent",
-            llm_config={"model": "anthropic/claude-sonnet-4-20250514", "temperature": 0.3},
+            llm_config={"model": "anthropic/claude-sonnet-4-6", "temperature": 0.3},
         )
         override_config = AgentConfig(name="RenamedAgent", llm_config={"temperature": 0.7})
 
         merged = AgentConfig.merge(base_config, override_config)
 
         assert merged.name == "RenamedAgent"
-        assert merged.llm_config["model"] == "anthropic/claude-sonnet-4-20250514"
+        assert merged.llm_config["model"] == "anthropic/claude-sonnet-4-6"
         assert merged.llm_config["temperature"] == 0.7
 
     def test_stringified_null_llm_config_model_is_rejected(self, full_test_environment):  # noqa: ARG002

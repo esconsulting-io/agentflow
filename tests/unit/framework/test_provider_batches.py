@@ -494,7 +494,7 @@ async def test_anthropic_submission_uses_deterministic_job_bound_custom_ids(
             return _BatchPollResponse({"id": "msgbatch_1", "processing_status": "in_progress"})
 
     monkeypatch.setattr(provider_batches.httpx, "AsyncClient", lambda *_args, **_kwargs: _Client())
-    request = _request(model="anthropic/claude-sonnet-4-20250514")
+    request = _request(model="anthropic/claude-sonnet-4-6")
     work_items, _ = provider_batches.build_provider_batch_work_items(request)
 
     metadata = await provider_batches._submit_anthropic_batch(
@@ -535,7 +535,7 @@ async def test_native_submission_classifies_only_authoritative_rejections(
             return response
 
     monkeypatch.setattr(provider_batches.httpx, "AsyncClient", lambda *_args, **_kwargs: _Client())
-    request = _request(model="anthropic/claude-sonnet-4-20250514")
+    request = _request(model="anthropic/claude-sonnet-4-6")
     work_items, _ = provider_batches.build_provider_batch_work_items(request)
     error_type = (
         provider_batches.ProviderBatchNotAcceptedError
@@ -743,9 +743,9 @@ async def test_anthropic_poll_maps_native_statuses_to_closed_results(
     monkeypatch.setattr(provider_batches.httpx, "AsyncClient", lambda *_args, **_kwargs: client)
 
     result = await provider_batches._poll_anthropic_batch(
-        request=_request(model="anthropic/claude-sonnet-4-20250514"),
+        request=_request(model="anthropic/claude-sonnet-4-6"),
         provider_metadata={
-            "model": "anthropic/claude-sonnet-4-20250514",
+            "model": "anthropic/claude-sonnet-4-6",
             "provider_batch_id": "batch-1",
         },
         credential_params={"api_key": "captured-key"},
@@ -790,9 +790,9 @@ async def test_anthropic_recovery_proves_exact_job_bound_result_identity(
     monkeypatch.setattr(provider_batches.httpx, "AsyncClient", lambda *_args, **_kwargs: _BatchPollClient(responses))
 
     result = await provider_batches._poll_anthropic_batch(
-        request=_request(model="anthropic/claude-sonnet-4-20250514"),
+        request=_request(model="anthropic/claude-sonnet-4-6"),
         provider_metadata={
-            "model": "anthropic/claude-sonnet-4-20250514",
+            "model": "anthropic/claude-sonnet-4-6",
             "provider_batch_id": "msgbatch_1",
             "provider_job_name": "job-1",
             "custom_id_schema": "agentflow_job_v1",
@@ -833,9 +833,9 @@ async def test_anthropic_recovery_rejects_results_bound_to_another_job(
 
     with pytest.raises(ProviderBatchError, match="does not match AgentFlow job"):
         await provider_batches._poll_anthropic_batch(
-            request=_request(model="anthropic/claude-sonnet-4-20250514"),
+            request=_request(model="anthropic/claude-sonnet-4-6"),
             provider_metadata={
-                "model": "anthropic/claude-sonnet-4-20250514",
+                "model": "anthropic/claude-sonnet-4-6",
                 "provider_batch_id": "msgbatch_1",
                 "provider_job_name": "job-1",
                 "custom_id_schema": "agentflow_job_v1",
@@ -1052,7 +1052,7 @@ async def test_anthropic_results_preserve_message_usage() -> None:
                 "type": "succeeded",
                 "message": {
                     "content": [{"type": "text", "text": "positive"}],
-                    "model": "claude-sonnet-4-20250514",
+                    "model": "claude-sonnet-4-6",
                     "usage": {
                         "input_tokens": 2000,
                         "output_tokens": 1000,
@@ -1087,7 +1087,7 @@ async def test_anthropic_results_preserve_message_usage() -> None:
                 "cache_read_input_tokens": 80,
                 "cache_creation_input_tokens": 120,
             },
-            "provider_model": "claude-sonnet-4-20250514",
+            "provider_model": "claude-sonnet-4-6",
         }
     ]
 
@@ -2556,7 +2556,7 @@ async def test_provider_batch_extracts_openrouter_cache_write_tokens() -> None:
 
 
 async def test_anthropic_provider_batch_prices_mixed_cache_write_ttls_separately() -> None:
-    model = "anthropic/claude-sonnet-4-20250514"
+    model = "anthropic/claude-sonnet-4-6"
     effective_at = datetime(2026, 8, 22, tzinfo=timezone.utc)
     dimensions = {"long_context_tier": "standard", "service_tier": "batch"}
     rate_card = ProviderRateCard(

@@ -124,7 +124,7 @@ class TestPreviousResponseIdSupport:
         assert LiteLLMService._supports_previous_response_id("xai/grok-4") is True
 
     def test_anthropic_does_not_support(self):
-        assert LiteLLMService._supports_previous_response_id("anthropic/claude-sonnet-4-20250514") is False
+        assert LiteLLMService._supports_previous_response_id("anthropic/claude-sonnet-4-6") is False
 
     def test_gemini_does_not_support(self):
         assert LiteLLMService._supports_previous_response_id("gemini/gemini-2.5-flash") is False
@@ -179,7 +179,7 @@ class TestMessagesToResponsesInput:
                     ],
                 }
             ],
-            model="anthropic/claude-sonnet-4-20250514",
+            model="anthropic/claude-sonnet-4-6",
         )
         assert result == [{"role": "user", "content": [{"type": "input_text", "text": "please inspect attachment"}]}]
 
@@ -1343,7 +1343,7 @@ class TestCreateResponse:
         correctly, so non-``previous_response_id`` providers dispatch there.
         """
         service = LiteLLMService(enable_cost_tracking=False)
-        resolved_model = SimpleNamespace(model="anthropic/claude-sonnet-4-20250514")
+        resolved_model = SimpleNamespace(model="anthropic/claude-sonnet-4-6")
         resolve_tenant_model = AsyncMock(return_value=resolved_model)
 
         async def fake_stream():
@@ -1379,7 +1379,7 @@ class TestCreateResponse:
 
             stream = await service.create_response(
                 messages=[{"role": "user", "content": "hi"}],
-                model="anthropic/claude-sonnet-4-20250514",
+                model="anthropic/claude-sonnet-4-6",
                 temperature=0.7,
                 stream=True,
                 max_tokens=200,
@@ -1402,7 +1402,7 @@ class TestCreateResponse:
             mock_litellm.aresponses.assert_not_called()
             resolve_tenant_model.assert_awaited_once()
             call_kwargs = mock_litellm.acompletion.call_args[1]
-            assert call_kwargs["model"] == "anthropic/claude-sonnet-4-20250514"
+            assert call_kwargs["model"] == "anthropic/claude-sonnet-4-6"
             assert call_kwargs["max_tokens"] == 200
             assert call_kwargs["top_p"] == 0.8
             assert call_kwargs["frequency_penalty"] == 0.1
@@ -1520,7 +1520,7 @@ class TestCreateResponse:
 
             stream = await service.create_response(
                 messages=[{"role": "user", "content": "hi"}],
-                model="anthropic/claude-sonnet-4-20250514",
+                model="anthropic/claude-sonnet-4-6",
                 temperature=0.7,
                 stream=True,
                 tools=[SLACK_GET_MESSAGE_TOOL],
@@ -1563,7 +1563,7 @@ class TestCreateResponse:
 
             stream = await service.create_response(
                 messages=[{"role": "user", "content": "hi"}],
-                model="anthropic/claude-sonnet-4-20250514",
+                model="anthropic/claude-sonnet-4-6",
                 temperature=0.7,
                 stream=True,
                 tools=[SLACK_GET_MESSAGE_TOOL],
@@ -1607,7 +1607,7 @@ class TestCreateResponse:
 
             stream = await service.create_response(
                 messages=[{"role": "user", "content": "hi"}],
-                model="anthropic/claude-sonnet-4-20250514",
+                model="anthropic/claude-sonnet-4-6",
                 temperature=0.7,
                 stream=True,
                 tools=[SLACK_GET_MESSAGE_TOOL],
@@ -1652,7 +1652,7 @@ class TestCreateResponse:
 
             stream = await service.create_response(
                 messages=[{"role": "user", "content": "hi"}],
-                model="anthropic/claude-sonnet-4-20250514",
+                model="anthropic/claude-sonnet-4-6",
                 temperature=0.7,
                 stream=True,
                 tools=[SLACK_GET_MESSAGE_TOOL],
@@ -1700,7 +1700,7 @@ class TestCreateResponse:
 
             stream = await service.create_response(
                 messages=[{"role": "user", "content": "hi"}],
-                model="anthropic/claude-sonnet-4-20250514",
+                model="anthropic/claude-sonnet-4-6",
                 temperature=0.7,
                 stream=True,
                 tools=[SLACK_GET_MESSAGE_TOOL],
@@ -1751,7 +1751,7 @@ class TestCreateResponse:
                         "thinking_blocks": [thinking_block],
                         # Every message carrying signed blocks names the model
                         # that signed them; the dispatch fence drops the rest.
-                        "reasoning_provenance": {"model": "anthropic/claude-sonnet-4-20250514"},
+                        "reasoning_provenance": {"model": "anthropic/claude-sonnet-4-6"},
                         "tool_calls": [
                             {
                                 "id": "call_salesforce_1",
@@ -1764,7 +1764,7 @@ class TestCreateResponse:
                         ],
                     }
                 ],
-                model="anthropic/claude-sonnet-4-20250514",
+                model="anthropic/claude-sonnet-4-6",
                 temperature=0.7,
                 stream=True,
                 tools=[
@@ -2171,7 +2171,7 @@ class TestCreateResponse:
                     {"role": "assistant", "content": "first answer"},
                     {"role": "user", "content": "follow-up"},
                 ],
-                model="anthropic/claude-sonnet-4-20250514",
+                model="anthropic/claude-sonnet-4-6",
                 temperature=0.7,
                 stream=True,
                 response_metadata={"previous_response_id": "resp_prev"},
@@ -2584,7 +2584,7 @@ class TestCreateResponse:
                         },
                         {"role": "tool", "tool_call_id": "call_email_1", "content": "{}"},
                     ],
-                    model="anthropic/claude-sonnet-4-20250514",
+                    model="anthropic/claude-sonnet-4-6",
                     temperature=0.7,
                     stream=True,
                     tools=[],

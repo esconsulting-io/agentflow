@@ -936,7 +936,7 @@ def test_every_curated_agent_model_declares_tool_support() -> None:
 
 def test_text_verbosity_maps_only_for_supported_models() -> None:
     assert map_text_verbosity_for_model("low", "openai/gpt-5.4-mini") == "low"
-    assert map_text_verbosity_for_model("high", "anthropic/claude-sonnet-4-20250514") is None
+    assert map_text_verbosity_for_model("high", "anthropic/claude-sonnet-4-6") is None
 
     with pytest.raises(ValueError, match="verbosity='LOW' is invalid"):
         map_text_verbosity_for_model("LOW", "openai/gpt-5.4-mini")
@@ -1101,9 +1101,6 @@ def test_display_model_ids_sort_anthropic_newest_first() -> None:
         "anthropic/claude-opus-4-5-20251101",
         "anthropic/claude-haiku-4-5-20251001",
         "anthropic/claude-sonnet-4-5-20250929",
-        "anthropic/claude-opus-4-1-20250805",
-        "anthropic/claude-opus-4-20250522",
-        "anthropic/claude-sonnet-4-20250514",
     ]
 
 

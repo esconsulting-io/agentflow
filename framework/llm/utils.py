@@ -11,7 +11,7 @@ RESPONSE_CHAINING_PROVIDERS: frozenset[str] = frozenset({"openai", "xai"})
 def extract_provider(model: str, *, default: str | None = "openai") -> str | None:
     """Extract the provider prefix from a litellm model identifier.
 
-    LiteLLM uses ``provider/model-name`` format (e.g., ``anthropic/claude-sonnet-4-20250514``).
+    LiteLLM uses ``provider/model-name`` format (e.g., ``anthropic/claude-sonnet-4-6``).
     Models without a prefix are assumed to be from the *default* provider.
 
     Args:

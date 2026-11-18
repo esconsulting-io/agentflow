@@ -44,7 +44,7 @@ class TestExtractProvider:
 
     def test_with_provider_prefix(self):
         assert extract_provider("openai/gpt-4o") == "openai"
-        assert extract_provider("anthropic/claude-sonnet-4-20250514") == "anthropic"
+        assert extract_provider("anthropic/claude-sonnet-4-6") == "anthropic"
         assert extract_provider("gemini/gemini-pro") == "gemini"
         assert extract_provider("xai/grok-2") == "xai"
 
@@ -133,7 +133,7 @@ class TestResolveApiKey:
         service._tenant_uses_custom_keys = AsyncMock(return_value=True)
         service._get_tenant_key = AsyncMock(return_value="sk-tenant-decrypted")
 
-        result = await service.resolve_api_key("tenant-byok", "anthropic/claude-sonnet-4-20250514")
+        result = await service.resolve_api_key("tenant-byok", "anthropic/claude-sonnet-4-6")
         assert result == "sk-tenant-decrypted"
         service._get_tenant_key.assert_awaited_once_with("tenant-byok", "anthropic")
 
@@ -1000,10 +1000,10 @@ class TestResolveTenantApiKeyModuleLevel:
         mock_service.resolve_api_key = AsyncMock(return_value="sk-resolved")
 
         with patch("framework.services.tenant_llm_service.get_tenant_llm_service", return_value=mock_service):
-            result = await resolve_tenant_api_key("tenant-123", "anthropic/claude-sonnet-4-20250514")
+            result = await resolve_tenant_api_key("tenant-123", "anthropic/claude-sonnet-4-6")
 
         assert result == "sk-resolved"
-        mock_service.resolve_api_key.assert_awaited_once_with("tenant-123", "anthropic/claude-sonnet-4-20250514")
+        mock_service.resolve_api_key.assert_awaited_once_with("tenant-123", "anthropic/claude-sonnet-4-6")
 
     async def test_litellm_credentials_forwards_explicit_credential_mode(self):
         from framework.services.tenant_llm_service import resolve_tenant_litellm_credentials

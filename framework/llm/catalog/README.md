@@ -71,6 +71,13 @@ all three and requires the Responses API only for tool calling, so none is
 marked Responses-only. Claude Fable 5.2 cache reads cost $0.20 per million
 tokens (2.5% of input), and its adaptive thinking cannot be disabled.
 
+As of November 17, 2026 the catalog carries no direct-Anthropic Claude Opus 4,
+Opus 4.1 or Sonnet 4 route: Anthropic retired them on the Claude API (Opus 4
+and Sonnet 4 on June 15, 2026, Opus 4.1 on August 5, 2026). Bedrock's Sonnet 4
+route remains. Migration `0350_retire_claude_4_direct_models` moves saved
+choices of those ids to Anthropic's recommended replacements, Claude Opus 4.8
+and Claude Sonnet 5.5.
+
 ## Response-format capabilities
 
 `supports_json_object_response_format` and `supports_json_schema_response_format`

@@ -117,6 +117,7 @@ async def adopt_evaluation_configuration(
     await require_tenant_admin_principal(current_user, detail="Tenant admin permission required to create an agent.")
     _, attempt, configuration = await _selected_configuration(run_id, candidate_position, current_user)
     overrides = attempt.request_overrides if attempt.request_overrides is not None else {}
+    evals.require_recorded_model_in_catalog(attempt.model_id)
     runtime = lab._evaluated_agent_runtime(
         attempt.model_id, ReasoningConfig.model_validate(attempt.reasoning), overrides
     )

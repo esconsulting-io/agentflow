@@ -91,6 +91,9 @@ def _execution_config(source: EvaluationLabSource, response: Any) -> tuple[str, 
         **reasoning_effort_as_reasoning(effective.runtime_overrides),
     }
     baseline = reasoning_effort_as_reasoning(source.runtime_overrides)
+    model = {**baseline, **changes}.get("model")
+    if isinstance(model, str):
+        evals.require_recorded_model_in_catalog(model)
     runtime = AgentRuntimeOverrides.model_validate({**baseline, **changes})
     values = runtime.model_dump(mode="json", exclude_none=True)
     reasoning = configured_llm_reasoning(values)
@@ -183,6 +186,7 @@ async def improve_evaluation_in_lab(
         "model": attempt.model_id,
         "reasoning": attempt.reasoning,
     }
+    evals.require_recorded_model_in_catalog(attempt.model_id)
     runtime_overrides = AgentRuntimeOverrides.model_validate(runtime)
     runtime_payload = runtime_overrides.model_dump(mode="json", exclude_unset=True)
     judge_parameters = await _snapshot_parameters(judge.conversation_id)
@@ -526,4 +530,5 @@ async def require_evaluated_lab_winner(
     )
     if not explicit_selection and (selected_model, selected_reasoning) != (model, reasoning):
         raise HTTPException(409, "Select the evaluated model configuration explicitly")
+    evals.require_recorded_model_in_catalog(selected_model)
     return lab._evaluated_agent_runtime(selected_model, selected_reasoning, selected_overrides)

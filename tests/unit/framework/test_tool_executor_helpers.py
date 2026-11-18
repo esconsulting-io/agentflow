@@ -2303,7 +2303,7 @@ async def test_tool_request_persists_signed_reasoning_with_exact_provenance(monk
         verbose=True,
     )
     blocks = [{"type": "thinking", "thinking": "step", "signature": "sig"}]
-    provenance = {"model": "anthropic/claude-sonnet-4-20250514"}
+    provenance = {"model": "anthropic/claude-sonnet-4-6"}
 
     async for _ in executor.execute(
         tool_calls=[_tool_call("lookup", call_id="tool_1")],

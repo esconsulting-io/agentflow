@@ -115,7 +115,7 @@ def test_service_tier_for_model_uses_provider_capability():
     assert service_tier_for_model("flex", "gemini/gemini-2.5-flash") == "flex"
     assert service_tier_for_model("priority", "xai/grok-4") == "priority"
     assert service_tier_for_model("flex", "xai/grok-4") is None
-    assert service_tier_for_model("priority", "anthropic/claude-sonnet-4-20250514") is None
+    assert service_tier_for_model("priority", "anthropic/claude-sonnet-4-6") is None
 
 
 def test_openai_prompt_cache_key_is_bounded_and_hashed():
@@ -143,7 +143,7 @@ def test_openai_prompt_cache_key_is_bounded_and_hashed():
 def test_openai_prompt_cache_key_omits_non_openai_models():
     assert (
         _openai_prompt_cache_key(
-            model="anthropic/claude-sonnet-4-20250514",
+            model="anthropic/claude-sonnet-4-6",
             tenant_id="tenant-a",
             agent_name="MainAgent",
         )
@@ -1076,7 +1076,7 @@ async def test_create_chat_completion_omits_service_tier_for_unsupported_provide
     with _patched_chat_completion(captured_kwargs):
         await svc.create_chat_completion(
             messages=[{"role": "user", "content": "hi"}],
-            model="anthropic/claude-sonnet-4-20250514",
+            model="anthropic/claude-sonnet-4-6",
             temperature=0.7,
             stream=False,
             service_tier="priority",

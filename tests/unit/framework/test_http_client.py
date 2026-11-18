@@ -558,7 +558,7 @@ def test_generic_chat_path_warns_when_handler_falls_back_to_litellm(monkeypatch)
 
     request_client = litellm_service._install_shared_http_client_for_request(
         path="chat_completion",
-        model="anthropic/claude-sonnet-4-20250514",
+        model="anthropic/claude-sonnet-4-6",
     )
 
     assert request_client is None
@@ -577,7 +577,7 @@ def test_metadata_only_provider_chunk_is_not_first_token():
 @pytest.mark.parametrize(
     ("model", "expects_handler"),
     [
-        ("anthropic/claude-sonnet-4-20250514", True),
+        ("anthropic/claude-sonnet-4-6", True),
         ("gemini/gemini-2.5-pro", True),
         ("vertex_ai/gemini-2.5-pro", True),
         ("openai/gpt-5.4", False),

@@ -1092,7 +1092,7 @@ async def test_text_turn_signed_reasoning_persists_exact_provenance(monkeypatch)
         root_call_id="call_1",
         conversation_id="conv_1",
     )
-    context.active_model = "anthropic/claude-sonnet-4-20250514"
+    context.active_model = "anthropic/claude-sonnet-4-6"
     blocks = [{"type": "thinking", "thinking": "answer", "signature": "sig"}]
     record_text = AsyncMock()
     monkeypatch.setattr("framework.agents.agent.ExecutionService.record_agent_text_segment", record_text)
@@ -1113,7 +1113,7 @@ async def test_text_turn_signed_reasoning_persists_exact_provenance(monkeypatch)
 
     assert record_text.await_args.kwargs["extra_metadata"] == {
         "thinking_blocks": blocks,
-        "reasoning_provenance": {"model": "anthropic/claude-sonnet-4-20250514"},
+        "reasoning_provenance": {"model": "anthropic/claude-sonnet-4-6"},
     }
 
 

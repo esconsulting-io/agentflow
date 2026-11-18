@@ -94,7 +94,7 @@ async def main() -> None:
     if configured["ANTHROPIC_API_KEY"]:
         await _probe_text_provider(
             service,
-            model="anthropic/claude-sonnet-4-20250514",
+            model="anthropic/claude-sonnet-4-6",
             call_id="manual_responses_anthropic",
         )
     if configured["GEMINI_API_KEY"]:

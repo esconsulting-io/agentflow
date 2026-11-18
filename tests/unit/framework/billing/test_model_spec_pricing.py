@@ -187,7 +187,7 @@ def test_preflight_infers_tiers_only_from_mandatory_meters() -> None:
 
 def test_anthropic_schedule_distinguishes_five_minute_and_one_hour_cache_writes() -> None:
     """Fails when either published Anthropic cache-write TTL gets the wrong rate."""
-    model = "anthropic/claude-sonnet-4-20250514"
+    model = "anthropic/claude-sonnet-4-6"
     entries = model_spec_rate_card_entries(model=model, spec=_spec(model))
     cache_rates = {
         entry.dimensions["cache_ttl"]: entry.unit_price
@@ -225,7 +225,7 @@ def test_bedrock_schedule_keeps_published_cache_write_without_dispatch_marker() 
 
 def test_bedrock_schedule_emits_only_supported_cache_ttl_markers() -> None:
     """Fails when pricing claims a Bedrock TTL marker the model cannot dispatch."""
-    base = _spec("anthropic/claude-sonnet-4-20250514")
+    base = _spec("anthropic/claude-sonnet-4-6")
     spec = replace(
         base,
         provider="bedrock",
@@ -255,9 +255,9 @@ def test_model_spec_schedule_uses_supplied_spec_and_resolves_registered_aliases(
         if entry.meter == "input_tokens" and entry.dimensions["service_tier"] == "batch"
     )
     alias_entries = model_spec_rate_card_entries(
-        model="claude-sonnet-4-20250514",
-        spec=_spec("claude-sonnet-4-20250514"),
+        model="claude-sonnet-4-6",
+        spec=_spec("claude-sonnet-4-6"),
     )
 
     assert batch_input.unit_price == Decimal("0.002")
-    assert {entry.model for entry in alias_entries} == {"anthropic/claude-sonnet-4-20250514"}
+    assert {entry.model for entry in alias_entries} == {"anthropic/claude-sonnet-4-6"}

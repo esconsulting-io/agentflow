@@ -619,7 +619,7 @@ def test_catalog_snapshot_builds_exact_provider_global_rate_cards_for_direct_pro
     model_ids = (
         "openai/gpt-5.6-sol",
         "openai/gpt-5.5-pro",
-        "anthropic/claude-sonnet-4-20250514",
+        "anthropic/claude-sonnet-4-6",
         "gemini/gemini-2.5-pro",
         "bedrock/anthropic.claude-sonnet-4-20250514-v1:0",
         "xai/grok-3",

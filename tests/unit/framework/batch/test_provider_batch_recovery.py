@@ -181,10 +181,10 @@ async def test_recovery_rejects_anthropic_until_results_prove_job_identity(
         await verify_provider_batch_attachment(
             tenant_id="tenant-a",
             job_id="job-1",
-            request=_request("anthropic/claude-sonnet-4-20250514"),
+            request=_request("anthropic/claude-sonnet-4-6"),
             submission={
                 "provider": "anthropic",
-                "model": "anthropic/claude-sonnet-4-20250514",
+                "model": "anthropic/claude-sonnet-4-6",
                 "item_count": 1,
             },
             provider_batch_id="msgbatch_1",

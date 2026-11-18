@@ -40,7 +40,7 @@ from framework.services.tenant_llm_service import (
 )
 
 _MODEL = "openai/gpt-5.4-mini"
-_ANTHROPIC_MODEL = "anthropic/claude-sonnet-4-20250514"
+_ANTHROPIC_MODEL = "anthropic/claude-sonnet-4-6"
 _BEDROCK_PROFILE = "bedrock/us.anthropic.claude-sonnet-4-6"
 
 
@@ -338,7 +338,7 @@ async def test_cold_platform_dispatch_denies_model_omitted_by_authoritative_cata
             new=resolve_credentials,
         ),
         patch.object(TenantLLMService, "_resolve_policy_model", new=AsyncMock(return_value=resolved)),
-        pytest.raises(TenantModelPolicyError, match="claude-sonnet-4-20250514"),
+        pytest.raises(TenantModelPolicyError, match="claude-sonnet-4-6"),
     ):
         await service.resolve_model("tenant-a", _ANTHROPIC_MODEL, allow_fallback=False)
 

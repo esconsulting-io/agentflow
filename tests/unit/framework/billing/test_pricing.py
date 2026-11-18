@@ -618,7 +618,7 @@ def test_openai_unknown_service_tier_fails_closed():
 @pytest.mark.parametrize(
     ("model_name", "service_tier"),
     [
-        ("anthropic/claude-sonnet-4-20250514", "priority"),
+        ("anthropic/claude-sonnet-4-6", "priority"),
         ("xai/grok-3", "batch"),
         ("openai/gpt-5.4-mini", "priority"),
         ("gemini/gemini-2.5-pro", "priority"),
@@ -697,7 +697,7 @@ def test_gpt_55_pro_batch_uses_discounted_published_long_context_rates():
 
 def test_anthropic_batch_rows_use_discounted_pricing_when_passed_to_pricer():
     result = compute_cost(
-        model_name="anthropic/claude-sonnet-4-20250514",
+        model_name="anthropic/claude-sonnet-4-6",
         input_tokens=1000,
         output_tokens=1000,
         service_tier="batch",

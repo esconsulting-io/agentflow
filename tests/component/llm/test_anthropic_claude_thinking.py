@@ -40,9 +40,6 @@ pytestmark = [
 ]
 
 ANTHROPIC_THINKING_MODELS = [
-    "anthropic/claude-sonnet-4-20250514",
-    "anthropic/claude-opus-4-20250522",
-    "anthropic/claude-opus-4-1-20250805",
     "anthropic/claude-opus-4-5-20251101",
     "anthropic/claude-sonnet-4-5-20250929",
     "anthropic/claude-haiku-4-5-20251001",
@@ -254,7 +251,7 @@ async def test_show_reasoning_sets_adaptive_thinking_display(service, show_reaso
 async def test_show_reasoning_sends_budget_thinking_natively_with_display(service, show_reasoning):
     params = await _complete_and_capture_params(
         service,
-        model="anthropic/claude-sonnet-4-20250514",
+        model="anthropic/claude-sonnet-4-5-20250929",
         temperature=0.7,
         max_tokens=8192,
         reasoning_effort="high",
@@ -268,7 +265,7 @@ async def test_show_reasoning_sends_budget_thinking_natively_with_display(servic
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("model", ["anthropic/claude-sonnet-4-20250514", "anthropic/claude-opus-4-8"])
+@pytest.mark.parametrize("model", ["anthropic/claude-sonnet-4-6", "anthropic/claude-opus-4-8"])
 async def test_show_reasoning_does_not_enable_disabled_anthropic_thinking(service, model):
     params = await _complete_and_capture_params(
         service,

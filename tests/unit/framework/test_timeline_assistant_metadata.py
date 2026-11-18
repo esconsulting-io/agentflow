@@ -140,7 +140,7 @@ def test_build_assistant_metadata_suppresses_legacy_estimated_costs_and_derives_
         total_cost=0.012,
         duration_ms=900,
         custom_metrics={
-            "primary_model": "anthropic/claude-sonnet-4-20250514",
+            "primary_model": "anthropic/claude-sonnet-4-6",
             "primary_total_tokens": 900,
             "primary_input_cost_usd": 0.003,
             "primary_output_cost_usd": 0.009,

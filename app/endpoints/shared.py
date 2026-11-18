@@ -79,6 +79,7 @@ from framework.llm.model_registry import (
     ReasoningConfig,
     ReasoningEffortValue,
     SupportedModelId,
+    is_provider_qualified_catalog_model_id,
     log_legacy_reasoning_effort,
     validate_model_response_format,
 )
@@ -896,12 +897,25 @@ ChatConfigurationChangeRequest = Annotated[
 ]
 
 
-class AgentRuntimeOverrides(BaseModel):
-    """Per-run agent behavior that any chat surface may override."""
+def _validate_recorded_model_id(model: str) -> str:
+    if not is_provider_qualified_catalog_model_id(model):
+        raise ValueError(f"Recorded model {model!r} must be a provider-qualified model id")
+    return model
+
+
+RecordedModelId = Annotated[str, AfterValidator(_validate_recorded_model_id)]
+
+
+class RecordedAgentRuntimeOverrides(BaseModel):
+    """Per-run agent behavior as a finished run recorded it.
+
+    ``model`` is the provider-qualified id the run used, whether or not the
+    current catalog still carries it, so recorded runs stay readable.
+    """
 
     model_config = ConfigDict(protected_namespaces=(), extra="forbid")
 
-    model: SupportedModelId | None = None
+    model: RecordedModelId | None = None
     temperature: float | None = Field(default=None, ge=0, le=2)
     max_tokens: int | None = Field(default=None, ge=1)
     top_p: float | None = Field(default=None, ge=0, le=1)
@@ -928,12 +942,22 @@ class AgentRuntimeOverrides(BaseModel):
         return validate_response_format(value)
 
     @model_validator(mode="after")
-    def validate_model_capabilities(self) -> Self:
+    def convert_legacy_reasoning(self) -> Self:
         if self.reasoning is not None and self.reasoning_effort is not None:
             raise ValueError("reasoning and legacy reasoning_effort cannot both be supplied")
         if self.reasoning_effort is not None:
             self.reasoning = ReasoningConfig.from_legacy(self.reasoning_effort)
             self.reasoning_effort = None
+        return self
+
+
+class AgentRuntimeOverrides(RecordedAgentRuntimeOverrides):
+    """Per-run agent behavior that any chat surface may override."""
+
+    model: SupportedModelId | None = None
+
+    @model_validator(mode="after")
+    def validate_model_capabilities(self) -> Self:
         if self.model is not None:
             validate_model_response_format(self.model, self.response_format)
         return self

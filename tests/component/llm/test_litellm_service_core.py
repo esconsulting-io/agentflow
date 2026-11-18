@@ -290,13 +290,13 @@ async def test_create_chat_completion_handles_disabled_llmobs_payloads(service):
 @pytest.mark.parametrize(
     ("provenance", "expect_blocks", "expected_suppressed"),
     [
-        ({"model": "anthropic/claude-sonnet-4-20250514"}, True, 0),
+        ({"model": "anthropic/claude-sonnet-4-6"}, True, 0),
         ({"model": "anthropic/claude-3-7-sonnet-20250219"}, False, 1),
         # Rows written before the dict was trimmed still carry provider/transport.
         (
             {
                 "provider": "anthropic",
-                "model": "anthropic/claude-sonnet-4-20250514",
+                "model": "anthropic/claude-sonnet-4-6",
                 "transport": "chat",
             },
             True,
@@ -355,12 +355,12 @@ async def test_chat_boundary_fences_persisted_anthropic_thinking_blocks(
         mock_litellm.acompletion = AsyncMock(return_value=fake_response)
         await service.create_chat_completion(
             messages=[{"role": "user", "content": "Continue"}, assistant_message],
-            model="anthropic/claude-sonnet-4-20250514",
+            model="anthropic/claude-sonnet-4-6",
             temperature=0.7,
             stream=False,
             context=context,
             _resolved_model=ResolvedTenantModel(
-                model="anthropic/claude-sonnet-4-20250514",
+                model="anthropic/claude-sonnet-4-6",
                 policy=TenantModelPolicy("platform", SUPPORTED_PROVIDER_IDS, frozenset()),
             ),
             _model_pricing_checked=True,
@@ -2701,7 +2701,7 @@ async def test_non_stream_completion_cost_uses_effective_service_tier_for_unsupp
         ),
         patch(
             "framework.llm.litellm_service.resolve_tenant_model",
-            new=AsyncMock(return_value=SimpleNamespace(model="anthropic/claude-sonnet-4-20250514")),
+            new=AsyncMock(return_value=SimpleNamespace(model="anthropic/claude-sonnet-4-6")),
         ),
         patch(
             "framework.llm.litellm_service.admit_llm_request",
@@ -2721,7 +2721,7 @@ async def test_non_stream_completion_cost_uses_effective_service_tier_for_unsupp
         mock_litellm.acompletion = AsyncMock(return_value=fake_response)
         await service.create_chat_completion(
             messages=[{"role": "user", "content": "hello"}],
-            model="anthropic/claude-sonnet-4-20250514",
+            model="anthropic/claude-sonnet-4-6",
             temperature=0.7,
             stream=False,
             tenant_id="tenant-123",
@@ -2739,7 +2739,7 @@ def test_rate_card_pricing_preserves_mixed_anthropic_cache_write_ttls():
     from framework.llm import litellm_service
     from framework.llm.litellm_service import ProviderChargePlan
 
-    model = "anthropic/claude-sonnet-4-20250514"
+    model = "anthropic/claude-sonnet-4-6"
     effective_at = datetime(2026, 8, 22, tzinfo=timezone.utc)
     dimensions = {"long_context_tier": "standard", "service_tier": "default"}
     rate_card = ProviderRateCard(

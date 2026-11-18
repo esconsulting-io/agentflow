@@ -640,7 +640,7 @@ async def test_models_catalog_scope_returns_full_agentflow_catalog(client_with_s
 
 @pytest.mark.asyncio
 async def test_models_catalog_scope_keeps_static_candidates_when_dynamic_source_omits_them(client_with_stub_registry):
-    model_id = "anthropic/claude-sonnet-4-20250514"
+    model_id = "anthropic/claude-sonnet-4-6"
     set_catalog_model_specs(
         overrides={},
         discovered={},

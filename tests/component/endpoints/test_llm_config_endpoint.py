@@ -607,7 +607,7 @@ def test_get_llm_configuration_keeps_static_helpers_and_hides_unknown_models(mon
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _machine_principal
     client = TestClient(app)
-    static_model = "anthropic/claude-sonnet-4-20250514"
+    static_model = "anthropic/claude-sonnet-4-6"
     current_model = "openai/gpt-5.4-mini"
     image_model = "openai/gpt-image-1.5"
     removed_model = "openai/model-removed-from-catalog"
@@ -681,7 +681,7 @@ def test_configuration_response_does_not_claim_missing_tenant_key():
 
 def test_configuration_response_preserves_models_missing_from_live_catalog():
     current_model = "openai/gpt-5.4-mini"
-    sunset_model = "anthropic/claude-sonnet-4-20250514"
+    sunset_model = "anthropic/claude-sonnet-4-6"
     config = SimpleNamespace(
         uuid="cfg-live-filter",
         provider="openai",
@@ -1596,7 +1596,7 @@ def test_model_options_exactly_expose_complete_eligible_catalog_with_cost_metada
             supports_tools=True,
         ),
     }
-    available_model_ids = set(get_supported_model_ids()) - {"anthropic/claude-sonnet-4-20250514"} | {
+    available_model_ids = set(get_supported_model_ids()) - {"anthropic/claude-sonnet-4-6"} | {
         "openai/text-embedding-3-small",
         *laguna_specs,
         *discovered_specs,
@@ -1700,7 +1700,7 @@ def test_model_options_exactly_expose_complete_eligible_catalog_with_cost_metada
     assert no_tools_model["cost_per_1k_tokens_exact"]["cache_write"] is None
     assert zero_write_model["cost_per_1k_tokens"]["cache_write"] == 0.0
     assert zero_write_model["cost_per_1k_tokens_exact"]["cache_write"] == "0"
-    assert any(model["id"] == "anthropic/claude-sonnet-4-20250514" for model in body["agentflow_catalog_models"])
+    assert any(model["id"] == "anthropic/claude-sonnet-4-6" for model in body["agentflow_catalog_models"])
     assert not any(model["id"] == "openrouter/example/no-tools" for model in body["byo_credential_models"])
     bedrock_model = next(
         model
