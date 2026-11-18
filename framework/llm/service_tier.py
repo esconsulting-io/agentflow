@@ -19,7 +19,6 @@ _VALID_SERVICE_TIERS: frozenset[ServiceTier] = frozenset({"auto", "default", "fl
 # (server-side Responses state) — the identical membership is coincidental.
 _SERVICE_TIER_PROVIDERS = frozenset({"google", "openai", "xai"})
 _XAI_SERVICE_TIERS = frozenset({"auto", "default", "priority"})
-_LOGGED_INVALID_SERVICE_TIERS: set[str] = set()
 _LOGGED_UNSUPPORTED_SERVICE_TIER_PROVIDERS: set[str] = set()
 _tenant_service_tier: ContextVar[ServiceTier | None] = ContextVar("tenant_service_tier", default=None)
 
@@ -48,15 +47,17 @@ def _resolve_service_tier(env_var: str) -> ServiceTier | None:
     raw = os.environ.get(env_var)
     if raw is None or raw == "":
         return None
-    if raw in _VALID_SERVICE_TIERS:
-        return cast(ServiceTier, raw)
-    if env_var not in _LOGGED_INVALID_SERVICE_TIERS:
-        logger.warning(
-            f"{env_var}={raw!r} is not a supported service_tier "
-            f"(valid: {sorted(_VALID_SERVICE_TIERS)}); leaving provider default"
+    if raw not in _VALID_SERVICE_TIERS:
+        raise ValueError(
+            f"{env_var}={raw!r} is not a supported service_tier; valid values: {sorted(_VALID_SERVICE_TIERS)}"
         )
-        _LOGGED_INVALID_SERVICE_TIERS.add(env_var)
-    return None
+    return cast(ServiceTier, raw)
+
+
+def validate_service_tier_environment() -> None:
+    """Reject an unsupported chat or background service tier in the deployment environment."""
+    _resolve_service_tier("AGENTFLOW_CHAT_SERVICE_TIER")
+    _resolve_service_tier("AGENTFLOW_BACKGROUND_SERVICE_TIER")
 
 
 def get_chat_service_tier() -> ServiceTier | None:

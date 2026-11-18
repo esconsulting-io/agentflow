@@ -129,8 +129,9 @@ class TestPreviousResponseIdSupport:
     def test_gemini_does_not_support(self):
         assert LiteLLMService._supports_previous_response_id("gemini/gemini-3.5-flash-lite") is False
 
-    def test_bare_model_defaults_to_openai(self):
-        assert LiteLLMService._supports_previous_response_id("gpt-5.4") is True
+    def test_bare_model_id_is_rejected(self):
+        with pytest.raises(ValueError, match="'gpt-5.4': it has no provider prefix"):
+            LiteLLMService._supports_previous_response_id("gpt-5.4")
 
 
 # ---------------------------------------------------------------------------

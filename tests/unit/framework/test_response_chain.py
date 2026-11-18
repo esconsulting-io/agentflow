@@ -51,13 +51,15 @@ def _make_sub_agent_context(conversation_id: str = "conv_1") -> ExecutionContext
         # bookkeeping entirely for those models.
         ("anthropic/claude-3-5-sonnet-20241022", None),
         ("bedrock/anthropic.claude-3-5-sonnet-20241022-v2:0", None),
-        # Bare ``gpt-*`` names resolve to "openai" via the default inference
-        # in ``extract_provider`` — response chaining works for those too.
-        ("gpt-5.1-mini", "openai"),
     ],
 )
 def test_resolve_provider_known_models(model, expected):
     assert _resolve_provider(model) == expected
+
+
+def test_resolve_provider_rejects_bare_model_ids():
+    with pytest.raises(ValueError, match="no provider prefix"):
+        _resolve_provider("gpt-5.1-mini")
 
 
 def test_resolve_provider_returns_none_for_non_strings():

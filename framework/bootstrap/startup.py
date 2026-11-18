@@ -37,6 +37,7 @@ from framework.extensions.loader import load_configured_extensions
 from framework.knowledge.vectordb.pgvector_db import close_shared_pools
 from framework.llm.batch_service import BatchLLMService
 from framework.llm.litellm_service import LiteLLMService
+from framework.llm.service_tier import validate_service_tier_environment
 from framework.logging.enhanced_logger import get_logger
 from framework.mentions.defaults import load_mention_definitions
 from framework.prompts.blocks import discover_extension_prompts
@@ -329,6 +330,7 @@ class Application:
 
     def _create_litellm_service(self) -> None:
         """Create and register LiteLLM service and BatchLLMService."""
+        validate_service_tier_environment()
         self.llm_service = LiteLLMService(request_timeout=LITELLM_TIMEOUT)
 
         ServiceRegistry.register("llm_service", self.llm_service)

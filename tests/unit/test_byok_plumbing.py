@@ -48,8 +48,9 @@ class TestExtractProvider:
         assert extract_provider("gemini/gemini-pro") == "gemini"
         assert extract_provider("xai/grok-2") == "xai"
 
-    def test_without_prefix_returns_default(self):
-        assert extract_provider("gpt-4o") == "openai"
+    def test_without_prefix_requires_named_default(self):
+        with pytest.raises(ValueError, match="no provider prefix"):
+            extract_provider("gpt-4o")
 
     def test_custom_default(self):
         assert extract_provider("gpt-4o", default="unknown") == "unknown"
@@ -60,7 +61,8 @@ class TestExtractProvider:
         assert extract_provider("azure/deployment/model-name") == "azure"
 
     def test_empty_string(self):
-        assert extract_provider("") == "openai"
+        with pytest.raises(ValueError, match="no provider prefix"):
+            extract_provider("")
 
     def test_slash_only(self):
         # "/"  -> split("/", 1)[0] == ""
@@ -161,13 +163,13 @@ class TestResolveApiKey:
         await service.resolve_api_key("t1", "gemini/gemini-3.5-flash-lite")
         service._get_tenant_key.assert_awaited_with("t1", "google")
 
-    async def test_provider_defaults_to_openai_without_slash(self, service):
-        """Model without provider prefix defaults to 'openai'."""
+    async def test_unknown_model_without_provider_prefix_is_rejected(self, service):
         service._tenant_uses_custom_keys = AsyncMock(return_value=True)
         service._get_tenant_key = AsyncMock(return_value="sk-key")
 
-        await service.resolve_api_key("t1", "gpt-4o")
-        service._get_tenant_key.assert_awaited_with("t1", "openai")
+        with pytest.raises(ValueError, match="'gpt-4o': it has no provider prefix"):
+            await service.resolve_api_key("t1", "gpt-4o")
+        service._get_tenant_key.assert_not_awaited()
 
 
 class TestResolveLiteLLMCredentials:

@@ -266,7 +266,7 @@ async def test_create_chat_completion_blocks_unpriced_models_before_provider_cal
     from framework.llm.litellm_service import LiteLLMService, ModelPricingMissingError
 
     svc = LiteLLMService.__new__(LiteLLMService)
-    svc.default_model = "unpriced-model"
+    svc.default_model = "openai/unpriced-model"
     svc.request_timeout = 60
     svc.enable_cost_tracking = True
 
@@ -285,7 +285,7 @@ async def test_create_chat_completion_blocks_unpriced_models_before_provider_cal
     ):
         await svc.create_chat_completion(
             messages=[{"role": "user", "content": "hello"}],
-            model="unpriced-model",
+            model="openai/unpriced-model",
             temperature=0.7,
             stream=False,
             tenant_id="tenant-a",

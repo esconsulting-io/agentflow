@@ -3697,7 +3697,7 @@ async def record_llm_usage_event(
     canonical_served_model = (
         get_canonical_model_id(served_model_name) or served_model_name if served_model_name else None
     )
-    recorded_provider = billing_provider or get_model_provider(canonical_model)
+    recorded_provider = billing_provider or get_model_provider(canonical_model, default="openai")
     if type(recorded_provider) is not str or not recorded_provider:
         raise LLMUsageAccountingError(f"Cannot identify billing provider for model {canonical_model!r}")
     if metadata is not None and type(metadata) is not dict:

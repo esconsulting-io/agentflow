@@ -14,7 +14,7 @@ from pydantic import AfterValidator, BeforeValidator, Field
 
 from framework.llm.operation_catalog import OPERATION_PRICES
 from framework.llm.provider_ids import OPENROUTER_PROVIDER_ID
-from framework.llm.utils import extract_provider
+from framework.llm.utils import PROVIDER_REQUIRED, RequiredProvider, extract_provider
 
 if TYPE_CHECKING:
     from framework.extensions.model_pricing import ExtensionModelPricingProvenance
@@ -318,6 +318,12 @@ class ModelSpec:
     catalog_discovered_at: str | None = None
 
     def __post_init__(self) -> None:
+        try:
+            release_date = date.fromisoformat(self.released_at) if isinstance(self.released_at, str) else None
+        except ValueError:
+            release_date = None
+        if release_date is None or release_date.isoformat() != self.released_at:
+            raise ValueError(f"Model {self.name!r} field 'released_at' must be an ISO date, got {self.released_at!r}")
         if isinstance(self.image_generation, dict):
             self.image_generation = ImageGenerationCapabilities(**self.image_generation)
         if self.image_generation is not None and (
@@ -575,14 +581,6 @@ def _validate_static_spec_payload(model_id: str, spec_payload: Mapping[str, Any]
                 f"Static model catalog entry {model_id!r} field {field_name!r} "
                 "must be a non-empty trimmed string or null"
             )
-    released_at = spec_payload["released_at"]
-    try:
-        release_date = date.fromisoformat(released_at) if isinstance(released_at, str) else None
-    except ValueError:
-        release_date = None
-    if release_date is None or release_date.isoformat() != released_at:
-        raise RuntimeError(f"Static model catalog entry {model_id!r} field 'released_at' must be an ISO date")
-
     for field_name in _STATIC_RATE_TABLE_FIELDS:
         _validate_static_rate_table(
             model_id,
@@ -882,12 +880,14 @@ def get_code_model_spec(canonical_id: str) -> ModelSpec:
     return _code_model_specs()[canonical_id]
 
 
-def get_model_provider(model: str, *, default: str | None = "openai") -> str | None:
+def get_model_provider(model: str, *, default: str | None | RequiredProvider = PROVIDER_REQUIRED) -> str | None:
     """Return the application/provider-key owner for a model.
 
     For most models this matches the LiteLLM prefix. Gemini is the exception:
     LiteLLM routes through ``gemini/...`` while tenant keys and provider config
-    are stored as ``google``.
+    are stored as ``google``. A model with no registry entry and no provider
+    prefix returns *default* when the caller names one, and raises
+    ``ValueError`` otherwise.
     """
     spec = get_model_spec(model)
     if spec:
@@ -990,12 +990,9 @@ def get_default_enabled_model_ids() -> tuple[str, ...]:
 
 
 def _release_date_sort_rank(released_at: str | None) -> int:
-    if not released_at:
+    if released_at is None:
         return 0
-    try:
-        return int(released_at.replace("-", ""))
-    except ValueError:
-        return 0
+    return date.fromisoformat(released_at).toordinal()
 
 
 def model_display_sort_key(model: str) -> tuple[int, int, int, str, str]:

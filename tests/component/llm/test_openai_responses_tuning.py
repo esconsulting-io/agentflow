@@ -50,10 +50,8 @@ pytestmark = pytest.mark.unit
 
 @pytest.fixture(autouse=True)
 def _reset_warn_once():
-    service_tier_module._LOGGED_INVALID_SERVICE_TIERS.clear()
     service_tier_module._LOGGED_UNSUPPORTED_SERVICE_TIER_PROVIDERS.clear()
     yield
-    service_tier_module._LOGGED_INVALID_SERVICE_TIERS.clear()
     service_tier_module._LOGGED_UNSUPPORTED_SERVICE_TIER_PROVIDERS.clear()
 
 
@@ -78,20 +76,18 @@ def test_resolve_service_tier_accepts_valid_values(monkeypatch, value):
 @pytest.mark.parametrize("value", ["AUTO", "Priority", " flex "])
 def test_resolve_service_tier_rejects_non_canonical_values(monkeypatch, value):
     monkeypatch.setenv("TEST_TIER", value)
-    assert _resolve_service_tier("TEST_TIER") is None
+    with pytest.raises(ValueError, match="TEST_TIER"):
+        _resolve_service_tier("TEST_TIER")
 
 
 def test_resolve_service_tier_unset_returns_none(_clear_tier_env):
     assert _resolve_service_tier("TEST_TIER_MISSING") is None
 
 
-def test_resolve_service_tier_invalid_value_returns_none_and_warns_once(monkeypatch):
+def test_resolve_service_tier_invalid_value_raises(monkeypatch):
     monkeypatch.setenv("TEST_TIER", "turbo")
-    assert _resolve_service_tier("TEST_TIER") is None
-    assert "TEST_TIER" in service_tier_module._LOGGED_INVALID_SERVICE_TIERS
-
-    # Subsequent reads still return None but do not re-warn.
-    assert _resolve_service_tier("TEST_TIER") is None
+    with pytest.raises(ValueError, match="TEST_TIER='turbo' is not a supported service_tier"):
+        _resolve_service_tier("TEST_TIER")
 
 
 def test_get_chat_service_tier_reads_chat_env(monkeypatch):
@@ -130,14 +126,12 @@ def test_openai_prompt_cache_key_is_bounded_and_hashed():
     assert key.startswith("af:")
     assert "tenant-with-a-long-identifier" not in key
     assert key.endswith(":main-agent")
-    assert (
+    with pytest.raises(ValueError, match="no provider prefix"):
         _openai_prompt_cache_key(
             model="gpt-5.4",
             tenant_id="tenant-with-a-long-identifier",
             agent_name="Main Agent",
         )
-        is not None
-    )
 
 
 def test_openai_prompt_cache_key_omits_non_openai_models():

@@ -2606,7 +2606,7 @@ async def test_non_stream_paid_call_without_an_exact_price_records_a_card_ceilin
 @pytest.mark.asyncio
 @pytest.mark.parametrize("response_model", ["gpt-5.4-mini-2026-03-17", None])
 async def test_non_stream_completion_prices_openai_snapshot_alias_and_records_canonical_model(service, response_model):
-    """Provider-style dated OpenAI model IDs should pass pricing preflight and group usage canonically."""
+    """A provider-reported dated OpenAI model id records usage under the canonical model."""
     from framework.utils.async_tasks import drain_background_tasks
 
     fake_response = SimpleNamespace(
@@ -2615,7 +2615,7 @@ async def test_non_stream_completion_prices_openai_snapshot_alias_and_records_ca
         choices=[SimpleNamespace(message=SimpleNamespace(content="hi", tool_calls=None))],
         usage=SimpleNamespace(prompt_tokens=1000, completion_tokens=1000),
     )
-    snapshot_model = "gpt-5.4-mini-2026-03-17"
+    dispatched_model = "openai/gpt-5.4-mini"
     scoped_tenants: list[str] = []
 
     @contextlib.asynccontextmanager
@@ -2628,7 +2628,7 @@ async def test_non_stream_completion_prices_openai_snapshot_alias_and_records_ca
         patch("framework.database.connection.tenant_context", fake_tenant_context),
         patch(
             "framework.llm.litellm_service.resolve_tenant_model",
-            new=AsyncMock(return_value=SimpleNamespace(model=snapshot_model)),
+            new=AsyncMock(return_value=SimpleNamespace(model=dispatched_model)),
         ),
         patch(
             "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
@@ -2652,7 +2652,7 @@ async def test_non_stream_completion_prices_openai_snapshot_alias_and_records_ca
         mock_litellm.acompletion = AsyncMock(return_value=fake_response)
         result = await service.create_chat_completion(
             messages=[{"role": "user", "content": "hello"}],
-            model=snapshot_model,
+            model=dispatched_model,
             temperature=0.7,
             stream=False,
             tenant_id="tenant-123",
