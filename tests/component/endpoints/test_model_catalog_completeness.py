@@ -89,7 +89,11 @@ def test_code_owned_catalog_matches_both_model_apis_without_control_database(mon
         "openai/gpt-6-astra",
         "openai/gpt-6.1-sol",
         "openai/gpt-6-luna",
+        "openai/gpt-6.2-astra",
+        "openai/gpt-6.2-sol",
+        "openai/gpt-6.1-terra",
         "anthropic/claude-fable-5-1",
+        "anthropic/claude-fable-5-2",
         "anthropic/claude-opus-5-5",
         "anthropic/claude-sonnet-5-5",
         "anthropic/claude-haiku-5-5",
@@ -104,7 +108,7 @@ def test_code_owned_catalog_matches_both_model_apis_without_control_database(mon
         capabilities = models_by_id[model_id]["capabilities"]
         assert capabilities["supportsJsonObjectResponseFormat"] is model_id.startswith("openai/")
         assert capabilities["supportsJsonSchemaResponseFormat"] is True
-    for model_id in current_release_ids - {"openai/gpt-6-luna", "anthropic/claude-haiku-5-5"}:
+    for model_id in current_release_ids - {"openai/gpt-6-luna", "openai/gpt-6.1-terra", "anthropic/claude-haiku-5-5"}:
         assert models_by_id[model_id]["capabilities"]["reasoning"]["supports_disabled"] is False
         assert "none" not in models_by_id[model_id]["supportedReasoningEfforts"]
     assert models_by_id["openai/gpt-6.1-sol"]["costPer1kTokensExact"] == {

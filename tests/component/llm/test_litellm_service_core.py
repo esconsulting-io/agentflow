@@ -1548,7 +1548,18 @@ async def _chat_completion_request(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("model", ["openai/gpt-6-astra", "openai/gpt-6.1-sol", "openai/gpt-6-luna", "openai/gpt-5.4"])
+@pytest.mark.parametrize(
+    "model",
+    [
+        "openai/gpt-6-astra",
+        "openai/gpt-6.1-sol",
+        "openai/gpt-6-luna",
+        "openai/gpt-6.2-astra",
+        "openai/gpt-6.2-sol",
+        "openai/gpt-6.1-terra",
+        "openai/gpt-5.4",
+    ],
+)
 async def test_openai_reasoning_completion_preserves_native_limits_and_effort(service, model):
     """Helpers must send native reasoning controls even before LiteLLM recognizes a release."""
     request, _ = await _chat_completion_request(
@@ -2125,6 +2136,7 @@ async def test_unknown_anthropic_model_rejects_explicit_reasoning_effort_before_
     [
         ("anthropic/claude-opus-4-8", "medium", {"type": "adaptive"}),
         ("anthropic/claude-fable-5-1", "max", {"type": "adaptive"}),
+        ("anthropic/claude-fable-5-2", "max", {"type": "adaptive"}),
         ("anthropic/claude-opus-5-5", "medium", {"type": "adaptive"}),
         ("anthropic/claude-sonnet-5-5", "xhigh", {"type": "adaptive"}),
         ("anthropic/claude-haiku-5-5", "low", {"type": "adaptive"}),

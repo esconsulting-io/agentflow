@@ -50,6 +50,7 @@ ANTHROPIC_THINKING_MODELS = [
 
 ANTHROPIC_CURRENT_ADAPTIVE_MODELS = [
     "anthropic/claude-fable-5-1",
+    "anthropic/claude-fable-5-2",
     "anthropic/claude-opus-5-5",
     "anthropic/claude-sonnet-5-5",
     "anthropic/claude-haiku-5-5",

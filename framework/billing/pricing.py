@@ -69,7 +69,7 @@ from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
 
-PRICING_VERSION = "2026-10-27-1"
+PRICING_VERSION = "2026-11-17-1"
 
 _OPENAI_DISCOUNTED_SERVICE_TIERS = frozenset({"flex", "batch"})
 _OPENAI_KNOWN_SERVICE_TIERS = frozenset({"default", "auto", "standard", "flex", "batch", "priority"})
@@ -82,6 +82,9 @@ _OPENAI_LONG_CONTEXT_SERVICE_TIERS: dict[str, frozenset[str]] = {
     "openai/gpt-6-astra": frozenset({"default", "auto", "standard", "flex", "batch"}),
     "openai/gpt-6.1-sol": frozenset({"default", "auto", "standard", "flex", "batch"}),
     "openai/gpt-6-luna": frozenset({"default", "auto", "standard", "flex", "batch"}),
+    "openai/gpt-6.2-astra": frozenset({"default", "auto", "standard", "batch"}),
+    "openai/gpt-6.2-sol": frozenset({"default", "auto", "standard", "batch"}),
+    "openai/gpt-6.1-terra": frozenset({"default", "auto", "standard", "flex", "batch"}),
     "openai/gpt-5.6-sol": frozenset({"default", "auto", "standard", "batch"}),
     "openai/gpt-5.6-terra": frozenset({"default", "auto", "standard", "batch"}),
     "openai/gpt-5.6-luna": frozenset({"default", "auto", "standard", "batch"}),

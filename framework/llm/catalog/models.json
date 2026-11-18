@@ -1,7 +1,7 @@
 {
-  "captured_at": "2026-10-27",
-  "catalog_id": "agentflow-core-2026-10-27",
-  "content_sha256": "7d0c1177f49d45d78b34554b3b8c66faa53de9a72599958b1536f2ead0642cfc",
+  "captured_at": "2026-11-17",
+  "catalog_id": "agentflow-core-2026-11-17",
+  "content_sha256": "4c888d5f8e753badf4d7b3d83721116c47191a6149e3854d00f835026a01b207",
   "models": {
     "anthropic/claude-fable-5": {
       "spec": {
@@ -125,6 +125,73 @@
           "https://platform.claude.com/docs/en/models/fable-5-1/overview",
           "https://platform.claude.com/docs/en/about-claude/pricing",
           "https://platform.claude.com/docs/en/build-with-claude/thinking"
+        ]
+      }
+    },
+    "anthropic/claude-fable-5-2": {
+      "spec": {
+        "catalog_discovered_at": null,
+        "catalog_source": null,
+        "context_window": 1000000,
+        "cost_per_1k_tokens": {
+          "cache_write": "0.01",
+          "cached": "0.0002",
+          "input": "0.008",
+          "output": "0.04"
+        },
+        "default_temperature": 1.0,
+        "description": "Anthropic's current Claude Fable 5.2 model with adaptive thinking",
+        "image_generation": null,
+        "long_context_cost_per_1k_tokens": null,
+        "long_context_service_tier_cost_per_1k_tokens": null,
+        "long_context_token_threshold": null,
+        "max_temperature": 1.0,
+        "max_tokens": 128000,
+        "min_temperature": 1.0,
+        "name": "Claude Fable 5.2",
+        "provider": "anthropic",
+        "reasoning": {
+          "default_effort": "low",
+          "effort_support": "allowlist",
+          "provider_default_effort": "high",
+          "state": "mandatory",
+          "supported_efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "supports_disabled": false,
+          "supports_enabled": true,
+          "supports_max_tokens": false
+        },
+        "released_at": "2026-11-09",
+        "requires_responses_api": false,
+        "service_tier_cost_per_1k_tokens": null,
+        "supported_prompt_cache_ttls": [
+          "5m",
+          "1h"
+        ],
+        "supported_sampling_params": [],
+        "supported_text_verbosity": null,
+        "supports_json_object_response_format": false,
+        "supports_json_schema_response_format": true,
+        "supports_prompt_caching": true,
+        "supports_tools": true,
+        "supports_vision": true,
+        "thinking_mechanism": "adaptive",
+        "top_p_max": null,
+        "top_p_max_inclusive": true,
+        "top_p_min": null
+      },
+      "upstream": {
+        "kind": "first_party",
+        "reviewed_at": "2026-11-17",
+        "source_urls": [
+          "https://platform.claude.com/docs/en/models/fable-5-2/overview",
+          "https://platform.claude.com/docs/en/about-claude/pricing",
+          "https://platform.claude.com/docs/en/models/overview"
         ]
       }
     },
@@ -2970,6 +3037,246 @@
         ]
       }
     },
+    "openai/gpt-6.1-terra": {
+      "spec": {
+        "catalog_discovered_at": null,
+        "catalog_source": null,
+        "context_window": 1050000,
+        "cost_per_1k_tokens": {
+          "cache_write": "0.00125",
+          "cached": "0.00005",
+          "input": "0.001",
+          "output": "0.005"
+        },
+        "default_temperature": 1.0,
+        "description": "OpenAI's current GPT-6.1 Terra model for visual reasoning, computer use and writing",
+        "image_generation": null,
+        "long_context_cost_per_1k_tokens": {
+          "cache_write": "0.0025",
+          "cached": "0.0001",
+          "input": "0.002",
+          "output": "0.0075"
+        },
+        "long_context_service_tier_cost_per_1k_tokens": {
+          "flex": {
+            "cache_write": "0.00125",
+            "cached": "0.00005",
+            "input": "0.001",
+            "output": "0.00375"
+          }
+        },
+        "long_context_token_threshold": 272000,
+        "max_temperature": 1.0,
+        "max_tokens": 128000,
+        "min_temperature": 1.0,
+        "name": "GPT-6.1 Terra",
+        "provider": "openai",
+        "reasoning": {
+          "default_effort": "low",
+          "effort_support": "allowlist",
+          "provider_default_effort": "medium",
+          "state": "supported",
+          "supported_efforts": [
+            "none",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "supports_disabled": true,
+          "supports_enabled": true,
+          "supports_max_tokens": false
+        },
+        "released_at": "2026-10-26",
+        "requires_responses_api": false,
+        "service_tier_cost_per_1k_tokens": {
+          "flex": {
+            "cache_write": "0.000625",
+            "cached": "0.000025",
+            "input": "0.0005",
+            "output": "0.0025"
+          }
+        },
+        "supported_prompt_cache_ttls": [],
+        "supported_sampling_params": [],
+        "supported_text_verbosity": [
+          "low",
+          "medium",
+          "high"
+        ],
+        "supports_json_object_response_format": true,
+        "supports_json_schema_response_format": true,
+        "supports_prompt_caching": true,
+        "supports_tools": true,
+        "supports_vision": true,
+        "thinking_mechanism": null,
+        "top_p_max": null,
+        "top_p_max_inclusive": true,
+        "top_p_min": null
+      },
+      "upstream": {
+        "kind": "first_party",
+        "reviewed_at": "2026-11-17",
+        "source_urls": [
+          "https://developers.openai.com/api/docs/models/gpt-6.1-terra",
+          "https://developers.openai.com/api/docs/pricing",
+          "https://developers.openai.com/api/docs/changelog",
+          "https://developers.openai.com/api/docs/guides/latest-model",
+          "https://developers.openai.com/api/reference/resources/responses"
+        ]
+      }
+    },
+    "openai/gpt-6.2-astra": {
+      "spec": {
+        "catalog_discovered_at": null,
+        "catalog_source": null,
+        "context_window": 1050000,
+        "cost_per_1k_tokens": {
+          "cache_write": "0.01",
+          "cached": "0.0004",
+          "input": "0.008",
+          "output": "0.04"
+        },
+        "default_temperature": 1.0,
+        "description": "OpenAI's current GPT-6.2 Astra model for demanding reasoning, coding and agentic work",
+        "image_generation": null,
+        "long_context_cost_per_1k_tokens": {
+          "cache_write": "0.02",
+          "cached": "0.0008",
+          "input": "0.016",
+          "output": "0.06"
+        },
+        "long_context_service_tier_cost_per_1k_tokens": null,
+        "long_context_token_threshold": 272000,
+        "max_temperature": 1.0,
+        "max_tokens": 128000,
+        "min_temperature": 1.0,
+        "name": "GPT-6.2 Astra",
+        "provider": "openai",
+        "reasoning": {
+          "default_effort": "low",
+          "effort_support": "allowlist",
+          "provider_default_effort": null,
+          "state": "mandatory",
+          "supported_efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "supports_disabled": false,
+          "supports_enabled": true,
+          "supports_max_tokens": false
+        },
+        "released_at": "2026-11-17",
+        "requires_responses_api": false,
+        "service_tier_cost_per_1k_tokens": null,
+        "supported_prompt_cache_ttls": [],
+        "supported_sampling_params": [],
+        "supported_text_verbosity": [
+          "low",
+          "medium",
+          "high"
+        ],
+        "supports_json_object_response_format": true,
+        "supports_json_schema_response_format": true,
+        "supports_prompt_caching": true,
+        "supports_tools": true,
+        "supports_vision": true,
+        "thinking_mechanism": null,
+        "top_p_max": null,
+        "top_p_max_inclusive": true,
+        "top_p_min": null
+      },
+      "upstream": {
+        "kind": "first_party",
+        "reviewed_at": "2026-11-17",
+        "source_urls": [
+          "https://developers.openai.com/api/docs/models/gpt-6.2-astra",
+          "https://developers.openai.com/api/docs/pricing",
+          "https://developers.openai.com/api/docs/changelog",
+          "https://developers.openai.com/api/docs/guides/latest-model",
+          "https://developers.openai.com/api/reference/resources/responses"
+        ]
+      }
+    },
+    "openai/gpt-6.2-sol": {
+      "spec": {
+        "catalog_discovered_at": null,
+        "catalog_source": null,
+        "context_window": 1050000,
+        "cost_per_1k_tokens": {
+          "cache_write": "0.0025",
+          "cached": "0.0001",
+          "input": "0.002",
+          "output": "0.01"
+        },
+        "default_temperature": 1.0,
+        "description": "OpenAI's current GPT-6.2 Sol model for everyday coding and agent workflows",
+        "image_generation": null,
+        "long_context_cost_per_1k_tokens": {
+          "cache_write": "0.005",
+          "cached": "0.0002",
+          "input": "0.004",
+          "output": "0.015"
+        },
+        "long_context_service_tier_cost_per_1k_tokens": null,
+        "long_context_token_threshold": 272000,
+        "max_temperature": 1.0,
+        "max_tokens": 128000,
+        "min_temperature": 1.0,
+        "name": "GPT-6.2 Sol",
+        "provider": "openai",
+        "reasoning": {
+          "default_effort": "low",
+          "effort_support": "allowlist",
+          "provider_default_effort": null,
+          "state": "mandatory",
+          "supported_efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "supports_disabled": false,
+          "supports_enabled": true,
+          "supports_max_tokens": false
+        },
+        "released_at": "2026-11-17",
+        "requires_responses_api": false,
+        "service_tier_cost_per_1k_tokens": null,
+        "supported_prompt_cache_ttls": [],
+        "supported_sampling_params": [],
+        "supported_text_verbosity": [
+          "low",
+          "medium",
+          "high"
+        ],
+        "supports_json_object_response_format": true,
+        "supports_json_schema_response_format": true,
+        "supports_prompt_caching": true,
+        "supports_tools": true,
+        "supports_vision": true,
+        "thinking_mechanism": null,
+        "top_p_max": null,
+        "top_p_max_inclusive": true,
+        "top_p_min": null
+      },
+      "upstream": {
+        "kind": "first_party",
+        "reviewed_at": "2026-11-17",
+        "source_urls": [
+          "https://developers.openai.com/api/docs/models/gpt-6.2-sol",
+          "https://developers.openai.com/api/docs/pricing",
+          "https://developers.openai.com/api/docs/changelog",
+          "https://developers.openai.com/api/docs/guides/latest-model",
+          "https://developers.openai.com/api/reference/resources/responses"
+        ]
+      }
+    },
     "openai/gpt-image-1.5": {
       "spec": {
         "name": "GPT Image 1.5",
@@ -5418,7 +5725,8 @@
     "Current direct-provider releases were reviewed against first-party specifications and prices on 2026-10-07.",
     "Sampling controls are omitted for GPT-6 routes because the current ModelSpec contract cannot express reasoning-dependent sampling support.",
     "Gemini 3.8 Flash introductory pricing expires on 2026-12-31; refresh its reviewed rates before 2027-01-01.",
-    "JSON-object and JSON-schema capabilities were reconciled with the independent native-format contract on 2026-10-09."
+    "JSON-object and JSON-schema capabilities were reconciled with the independent native-format contract on 2026-10-09.",
+    "GPT-6.2 Astra, GPT-6.2 Sol, GPT-6.1 Terra and Claude Fable 5.2 were reviewed against first-party specifications and prices on 2026-11-17."
   ],
   "schema_version": 1,
   "source": {

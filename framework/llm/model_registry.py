@@ -930,7 +930,11 @@ DEFAULT_ENABLED_MODEL_IDS: tuple[str, ...] = (
     "openai/gpt-6-astra",
     "openai/gpt-6.1-sol",
     "openai/gpt-6-luna",
+    "openai/gpt-6.2-astra",
+    "openai/gpt-6.2-sol",
+    "openai/gpt-6.1-terra",
     "anthropic/claude-fable-5-1",
+    "anthropic/claude-fable-5-2",
     "anthropic/claude-opus-5-5",
     "anthropic/claude-sonnet-5-5",
     "anthropic/claude-haiku-5-5",
@@ -1582,6 +1586,9 @@ _OPENAI_COMPLETE_BATCH_RATE_MODELS = frozenset(
         "openai/gpt-6-astra",
         "openai/gpt-6.1-sol",
         "openai/gpt-6-luna",
+        "openai/gpt-6.2-astra",
+        "openai/gpt-6.2-sol",
+        "openai/gpt-6.1-terra",
     }
 )
 _GOOGLE_STANDARD_CACHE_BATCH_MODELS = frozenset(

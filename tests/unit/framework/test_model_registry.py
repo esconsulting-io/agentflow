@@ -264,7 +264,11 @@ def test_code_owned_models_have_an_explicit_sampling_capability_state() -> None:
         "openai/gpt-6-astra",
         "openai/gpt-6.1-sol",
         "openai/gpt-6-luna",
+        "openai/gpt-6.2-astra",
+        "openai/gpt-6.2-sol",
+        "openai/gpt-6.1-terra",
         "anthropic/claude-fable-5-1",
+        "anthropic/claude-fable-5-2",
         "anthropic/claude-opus-5-5",
         "anthropic/claude-sonnet-5-5",
         "anthropic/claude-haiku-5-5",
@@ -1081,6 +1085,7 @@ def test_display_model_ids_sort_anthropic_newest_first() -> None:
     ]
 
     assert anthropic_models == [
+        "anthropic/claude-fable-5-2",
         "anthropic/claude-haiku-5-5",
         "anthropic/claude-sonnet-5-5",
         "anthropic/claude-opus-5-5",

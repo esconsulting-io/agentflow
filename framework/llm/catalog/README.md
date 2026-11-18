@@ -60,6 +60,17 @@ overrides only for that model so strict agent hydration remains valid.
 Grok 4.7 records its published 20% Batch discount in both context tiers; the
 higher tier begins at exactly 200,000 prompt tokens.
 
+The November 17, 2026 review covers GPT-6.2 Astra, GPT-6.2 Sol, GPT-6.1 Terra,
+and Claude Fable 5.2 from the first-party sources recorded on each entry. New
+tenants start with them enabled; existing tenant selections do not change.
+OpenAI publishes no default reasoning effort for GPT-6.2 Astra or Sol, so their
+provider default is unrecorded. Neither GPT-6.2 model has a published Flex
+table, so billing rejects Flex usage for them; GPT-6.1 Terra records its
+published Flex rates. OpenAI lists Chat Completions as a supported endpoint for
+all three and requires the Responses API only for tool calling, so none is
+marked Responses-only. Claude Fable 5.2 cache reads cost $0.20 per million
+tokens (2.5% of input), and its adaptive thinking cannot be disabled.
+
 ## Response-format capabilities
 
 `supports_json_object_response_format` and `supports_json_schema_response_format`
