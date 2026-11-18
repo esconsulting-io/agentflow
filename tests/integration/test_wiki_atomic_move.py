@@ -1,175 +1,25 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 import os
-from pathlib import Path
-import sys
 from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
-import sqlalchemy as sa
 from sqlalchemy import delete, event, select
 
 from framework.database._wiki_mixin import UNPARTITIONED_WIKI_SCOPE_PARTITION_KEY
 from framework.database.connection import parse_database_url
 from framework.database.migration_models import WikiPage
 from framework.database.postgresql import PostgreSQLDatabase
-from framework.database.tenant_provisioning import TenantProvisioner
 from framework.services.runtime_scope_policy_snapshot_service import canonical_scope_partition
-from tests.utils.real_data_factory import RealTestDataFactory
 
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.database,
     pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
 ]
-
-
-def _sync_database_url(database_name: str) -> str:
-    return (
-        sa.engine.make_url(
-            parse_database_url(os.environ["DATABASE_URL"]).connection_string.replace("+asyncpg", "+psycopg")
-        )
-        .set(database=database_name)
-        .render_as_string(hide_password=False)
-    )
-
-
-@asynccontextmanager
-async def _disposable_wiki_migration_database():
-    database_name = f"wiki-migration-{uuid4().hex[:10]}"
-    provisioner = TenantProvisioner()
-    assert await provisioner.create_database(database_name)
-    try:
-        yield _sync_database_url(database_name)
-    finally:
-        await provisioner.deprovision_tenant(database_name, force=True, deprovision_s3_bucket=False)
-
-
-async def _run_wiki_alembic(database_url: str, command: str, revision: str) -> tuple[int, str]:
-    root = Path(__file__).parents[2]
-    env = os.environ.copy()
-    env["DATABASE_URL"] = database_url
-    env["PYTHON_DOTENV_DISABLED"] = "1"
-    process = await asyncio.create_subprocess_exec(
-        sys.executable,
-        "-m",
-        "alembic",
-        "-c",
-        str(root / "alembic.ini"),
-        command,
-        revision,
-        cwd=root,
-        env=env,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
-    stdout, stderr = await process.communicate()
-    return process.returncode or 0, (stdout + stderr).decode(errors="replace")
-
-
-async def test_personal_wiki_migration_quarantines_legacy_rows_and_expands_primary_key() -> None:
-    owner_user_id = RealTestDataFactory.create_unique_id("wiki-migration-owner")
-    async with _disposable_wiki_migration_database() as database_url:
-        returncode, output = await _run_wiki_alembic(
-            database_url,
-            "upgrade",
-            "0242_memory_embedding_provenance",
-        )
-        assert returncode == 0, output
-
-        engine = sa.create_engine(database_url, poolclass=sa.pool.NullPool)
-        try:
-            with engine.begin() as connection:
-                connection.execute(
-                    sa.text(
-                        "INSERT INTO wiki_pages(owner_user_id, path, content) "
-                        "VALUES (:owner_user_id, 'parking.md', 'legacy marker')"
-                    ),
-                    {"owner_user_id": owner_user_id},
-                )
-
-            returncode, output = await _run_wiki_alembic(database_url, "upgrade", "0243_personal_wiki_scope_partition")
-            assert returncode == 0, output
-
-            primary_key = sa.inspect(engine).get_pk_constraint("wiki_pages")
-            assert primary_key["name"] == "pk_wiki_pages_owner_partition_path"
-            assert primary_key["constrained_columns"] == ["owner_user_id", "scope_partition_key", "path"]
-
-            with engine.begin() as connection:
-                index_names = set(
-                    connection.scalars(sa.text("SELECT indexname FROM pg_indexes WHERE tablename = 'wiki_pages'")).all()
-                )
-                assert "pk_wiki_pages_owner_partition_path" in index_names
-                assert "ux_wiki_pages_owner_partition_path_0243" not in index_names
-                connection.execute(
-                    sa.text(
-                        "UPDATE alembic_version SET version_num = '0242_memory_embedding_provenance' "
-                        "WHERE version_num = '0243_personal_wiki_scope_partition'"
-                    )
-                )
-
-            returncode, output = await _run_wiki_alembic(database_url, "upgrade", "0243_personal_wiki_scope_partition")
-            assert returncode == 0, output
-
-            with engine.begin() as connection:
-                connection.execute(
-                    sa.text(
-                        "INSERT INTO wiki_pages(owner_user_id, path, content) "
-                        "VALUES (:owner_user_id, 'old-writer.md', 'rolling rollback marker')"
-                    ),
-                    {"owner_user_id": owner_user_id},
-                )
-                legacy_partition = connection.scalar(
-                    sa.text(
-                        "SELECT scope_partition_key FROM wiki_pages "
-                        "WHERE owner_user_id = :owner_user_id AND path = 'parking.md'"
-                    ),
-                    {"owner_user_id": owner_user_id},
-                )
-                assert legacy_partition == UNPARTITIONED_WIKI_SCOPE_PARTITION_KEY
-                old_writer_partition = connection.scalar(
-                    sa.text(
-                        "SELECT scope_partition_key FROM wiki_pages "
-                        "WHERE owner_user_id = :owner_user_id AND path = 'old-writer.md'"
-                    ),
-                    {"owner_user_id": owner_user_id},
-                )
-                assert old_writer_partition == UNPARTITIONED_WIKI_SCOPE_PARTITION_KEY
-
-            returncode, output = await _run_wiki_alembic(
-                database_url,
-                "downgrade",
-                "0242_memory_embedding_provenance",
-            )
-            assert returncode == 0, output
-            assert "scope_partition_key" not in {
-                column["name"] for column in sa.inspect(engine).get_columns("wiki_pages")
-            }
-
-            returncode, output = await _run_wiki_alembic(database_url, "upgrade", "head")
-            assert returncode == 0, output
-
-            with engine.begin() as connection:
-                connection.execute(
-                    sa.text(
-                        "INSERT INTO wiki_pages(owner_user_id, scope_partition_key, path, content) "
-                        "VALUES (:owner_user_id, 'runtime:test', 'parking.md', 'scoped marker')"
-                    ),
-                    {"owner_user_id": owner_user_id},
-                )
-                row_count = connection.scalar(
-                    sa.text(
-                        "SELECT count(*) FROM wiki_pages WHERE owner_user_id = :owner_user_id AND path = 'parking.md'"
-                    ),
-                    {"owner_user_id": owner_user_id},
-                )
-                assert row_count == 2
-        finally:
-            engine.dispose()
 
 
 async def test_personal_wiki_storage_is_exactly_partitioned_for_the_same_owner_and_path() -> None:

@@ -327,19 +327,19 @@ async def test_background_job_for_a_delegated_user_still_requests_approval(tenan
     assert (await tenant.stored_settings())["personalization"]["role"] != "Background"
 
 
-@pytest.mark.parametrize("background", _REMOTE_BACKGROUNDS)
-async def test_remote_background_is_rejected_before_approval(tenant: Tenant, background: str) -> None:
+async def test_remote_background_is_rejected_before_approval(tenant: Tenant) -> None:
     """Fails when edit_settings accepts a chat background that would load remote content."""
-    conversation_id = await tenant.create_conversation()
+    for background in _REMOTE_BACKGROUNDS:
+        conversation_id = await tenant.create_conversation()
 
-    events = await tenant.run(
-        {"scope": "user", "changes": [{"path": "appearance.chatBackgroundCss", "value": background}]},
-        tenant.runtime(conversation_id),
-    )
+        events = await tenant.run(
+            {"scope": "user", "changes": [{"path": "appearance.chatBackgroundCss", "value": background}]},
+            tenant.runtime(conversation_id),
+        )
 
-    assert _approval_events(events) == []
-    assert "chatBackgroundCss must be a CSS colour" in _error(events)["error_message"]
-    assert (await tenant.stored_settings())["appearance"]["chatBackgroundCss"] == ""
+        assert _approval_events(events) == [], background
+        assert "chatBackgroundCss must be a CSS colour" in _error(events)["error_message"], background
+        assert (await tenant.stored_settings())["appearance"]["chatBackgroundCss"] == "", background
 
 
 async def test_gradient_background_is_applied_after_approval(tenant: Tenant) -> None:

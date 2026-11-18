@@ -11,12 +11,7 @@ from pathlib import PurePath
 import pytest
 
 PARALLEL_TEST_ROOTS = frozenset({("tests", "component"), ("tests", "unit")})
-SERIAL_MARKERS = frozenset({"api", "database", "e2e", "integration", "security", "smoke"})
-SERIAL_MODULES = frozenset(
-    {
-        PurePath("tests/unit/endpoints/test_llm_endpoint_agent_attribution.py"),
-    }
-)
+SERIAL_MARKERS = frozenset({"api", "database", "e2e", "integration"})
 VALID_SHARD_MODES = frozenset({"all", "serial", "unit"})
 _TRUE_VALUES = frozenset({"1", "true", "yes"})
 
@@ -124,16 +119,12 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         return
 
     item_paths = {item: _item_path(item, config.rootpath) for item in items}
-    collected_paths = set(item_paths.values())
-    serial_paths = set(SERIAL_MODULES.intersection(collected_paths))
-    serial_paths.update(
-        {
-            item_paths[item]
-            for item in items
-            if is_parallel_test_path(item_paths[item])
-            and SERIAL_MARKERS.intersection(marker.name for marker in item.iter_markers())
-        }
-    )
+    serial_paths = {
+        item_paths[item]
+        for item in items
+        if is_parallel_test_path(item_paths[item])
+        and SERIAL_MARKERS.intersection(marker.name for marker in item.iter_markers())
+    }
 
     target_partition = "serial" if shard_config.mode == "serial" else f"unit-{shard_config.unit_shard_index}"
     selected: list[pytest.Item] = []

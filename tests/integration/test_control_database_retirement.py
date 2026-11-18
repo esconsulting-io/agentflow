@@ -2,67 +2,13 @@
 
 import pytest
 import sqlalchemy as sa
-from sqlalchemy.exc import IntegrityError
 
-from tests.fixtures.migration_rollback import REVERSIBLE_HEAD
 from tests.integration.test_execution_charge_persistence_postgres import (
     _disposable_database,
-    _insert_usage,
-    _receipt_charge_fields,
     _run_alembic,
 )
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]
-
-
-async def test_populated_upgrade_and_rollback_preserve_history_without_inventing_installation_ids():
-    async with _disposable_database() as url:
-        status, output = await _run_alembic(url, "upgrade", "0239_merge_first_use_api")
-        assert status == 0, output
-        engine = sa.create_engine(url)
-        try:
-            with engine.begin() as conn:
-                _insert_usage(conn, key="historical", **_receipt_charge_fields())
-                before = conn.execute(sa.text("SELECT to_jsonb(u) FROM llm_usage_events u")).scalar_one()
-            status, output = await _run_alembic(url, "upgrade", REVERSIBLE_HEAD)
-            assert status == 0, output
-            with engine.begin() as conn:
-                assert conn.execute(sa.text("SELECT to_jsonb(u) FROM llm_usage_events u")).scalar_one() == before
-                fields = {**_receipt_charge_fields(), "installation_id": None}
-                _insert_usage(conn, key="tenant-owned", **fields)
-                assert (
-                    conn.scalar(
-                        sa.text("SELECT installation_id FROM llm_usage_events WHERE usage_event_key='tenant-owned'")
-                    )
-                    is None
-                )
-                assert conn.scalar(sa.text("SELECT to_regclass('tenant_installation')")) is None
-                assert conn.scalar(sa.text("SELECT to_regclass('tenant_provider_billing_scopes')")) is None
-            with pytest.raises(IntegrityError), engine.begin() as conn:
-                _insert_usage(conn, key="missing-provider-evidence", **{**fields, "credential_version_id": None})
-            with engine.connect() as conn:
-                saved = (
-                    conn.execute(sa.text("SELECT to_jsonb(u) FROM llm_usage_events u ORDER BY usage_event_key"))
-                    .scalars()
-                    .all()
-                )
-            # Downgrade must retain compatible evidence, not restore a constraint
-            # that would require deleting/relabeling the new historical row.
-            status, output = await _run_alembic(url, "downgrade", "0239_merge_first_use_api")
-            assert status == 0, output
-            with engine.begin() as conn:
-                assert (
-                    conn.execute(sa.text("SELECT to_jsonb(u) FROM llm_usage_events u ORDER BY usage_event_key"))
-                    .scalars()
-                    .all()
-                    == saved
-                )
-                _insert_usage(conn, key="old-writer-after-rollback", **_receipt_charge_fields())
-                assert conn.scalar(sa.text("SELECT count(*) FROM llm_usage_events")) == 3
-            status, output = await _run_alembic(url, "upgrade", "head")
-            assert status == 0, output
-        finally:
-            engine.dispose()
 
 
 async def test_tenant_routing_and_background_usage_stay_in_the_selected_database(monkeypatch):

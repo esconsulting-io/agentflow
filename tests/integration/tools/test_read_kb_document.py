@@ -275,35 +275,36 @@ def _numbered(lines: list[str], *, start_line: int, total: int) -> str:
     return "\n".join(f"{start_line + index:>{width}}\t{line}" for index, line in enumerate(lines))
 
 
-@pytest.mark.parametrize("long_source_id", [False, True])
-async def test_a_short_document_is_one_page_named_by_its_file(world: World, long_source_id: bool) -> None:
+async def test_a_short_document_is_one_page_named_by_its_file(world: World) -> None:
     """Fails when the page header changes shape, shows the server ingestion path, or the text is altered."""
-    if long_source_id:
-        old_id = world.documents["A/kestrel_restart.md"]
-        document_id = "源" * 255
-        async with tenant_context(world.tenant):
-            db = await get_database()
-            async with db.async_session_factory() as session:
-                await session.execute(
-                    sa.text("UPDATE kb_documents SET document_id = :new WHERE kb_id = :kb AND document_id = :old"),
-                    {"new": document_id, "kb": world.kb_a.id, "old": old_id},
-                )
-                await session.commit()
-        world.documents["A/kestrel_restart.md"] = document_id
-    page = tool_result(await _read(world, _source(world, world.kb_a, "A/kestrel_restart.md")))
+    # The long-id case renames the document, so it runs last.
+    for long_source_id in (False, True):
+        if long_source_id:
+            old_id = world.documents["A/kestrel_restart.md"]
+            document_id = "源" * 255
+            async with tenant_context(world.tenant):
+                db = await get_database()
+                async with db.async_session_factory() as session:
+                    await session.execute(
+                        sa.text("UPDATE kb_documents SET document_id = :new WHERE kb_id = :kb AND document_id = :old"),
+                        {"new": document_id, "kb": world.kb_a.id, "old": old_id},
+                    )
+                    await session.commit()
+            world.documents["A/kestrel_restart.md"] = document_id
+        page = tool_result(await _read(world, _source(world, world.kb_a, "A/kestrel_restart.md")))
 
-    assert page == "\n".join(
-        [
-            "**Knowledge Base Document:** kestrel_restart.md",
-            f"**KB ID:** {world.kb_a.id}",
-            f"**Document ID:** {world.documents['A/kestrel_restart.md']}",
-            f"**Lines:** 1-{len(_HANDBOOK_LINES)} of {len(_HANDBOOK_LINES)}",
-            "",
-            "**Content:**",
-            _numbered(_HANDBOOK_LINES, start_line=1, total=len(_HANDBOOK_LINES)),
-        ]
-    )
-    assert str(world.source_dir) not in page
+        assert page == "\n".join(
+            [
+                "**Knowledge Base Document:** kestrel_restart.md",
+                f"**KB ID:** {world.kb_a.id}",
+                f"**Document ID:** {world.documents['A/kestrel_restart.md']}",
+                f"**Lines:** 1-{len(_HANDBOOK_LINES)} of {len(_HANDBOOK_LINES)}",
+                "",
+                "**Content:**",
+                _numbered(_HANDBOOK_LINES, start_line=1, total=len(_HANDBOOK_LINES)),
+            ]
+        ), f"long_source_id={long_source_id}"
+        assert str(world.source_dir) not in page, f"long_source_id={long_source_id}"
 
 
 async def test_a_long_document_pages_to_its_end_from_the_next_start_line_in_each_header(world: World) -> None:
@@ -357,15 +358,15 @@ async def test_a_start_line_past_the_end_names_the_document_range(world: World) 
     )
 
 
-@pytest.mark.parametrize("source", ["notes.md", "kb://not-a-uuid/doc-1"])
-async def test_a_source_that_is_not_a_kb_uri_is_rejected_before_any_lookup(world: World, source: str) -> None:
+async def test_a_source_that_is_not_a_kb_uri_is_rejected_before_any_lookup(world: World) -> None:
     """Fails when a workspace path or a non-UUID KB id reaches the database or storage."""
-    reads_before = world.s3.reads()
+    for source in ("notes.md", "kb://not-a-uuid/doc-1"):
+        reads_before = world.s3.reads()
 
-    error = tool_error(await _read(world, source))
+        error = tool_error(await _read(world, source))
 
-    assert (error["error_type"], error["retryable"]) == ("VALIDATION_ERROR", False)
-    assert world.s3.reads() == reads_before
+        assert (error["error_type"], error["retryable"]) == ("VALIDATION_ERROR", False), source
+        assert world.s3.reads() == reads_before, source
 
 
 async def test_missing_unreadable_and_unassigned_documents_are_the_same_not_found(world: World) -> None:

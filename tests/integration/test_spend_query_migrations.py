@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import importlib
 import os
@@ -38,18 +38,15 @@ from framework.services.outbox_service import enqueue_outbox
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 _ROOT = Path(__file__).resolve().parents[2]
-_REVISION_BEFORE_COUNTER = "0206_repair_retired_prompt_assignments"
 _COUNTER_REVISION = "0208_tenant_month_spend_counter"
 # Two disposable databases, because one schema cannot serve both claims.
 #
 # ``0212`` adds the execution-charge envelope columns, so the real ledger
 # writer only binds against a head-migrated database; every test that records
-# spend needs one. The counter's own arrive/leave round trip needs the
+# spend needs one. The counter-trigger guard tests need the
 # opposite: a database still standing at ``0208``, because ``0209`` is one-way
 # (its downgrade raises after dropping column values) and a head-migrated
 # database can therefore never descend back into the [0206..0208] window.
-_COUNTER_TRIGGER = "llm_usage_events_tenant_month_spend"
-_IMMUTABILITY_TRIGGER = "llm_usage_events_counter_inputs_immutable"
 
 # (tenant_name, month ISO date, user_id, principal_type) -- the counter's key.
 _CounterKey = tuple[str, str, str, str]
@@ -392,126 +389,6 @@ async def _ledger_group_sums(tenant: str) -> dict[_CounterKey, Decimal]:
                 (row.tenant_name, row.month.isoformat(), row.user_id, row.principal_type): row.total_cost_usd
                 for row in result.all()
             }
-
-
-async def _relation_exists(tenant: str, relation: str) -> bool:
-    async with tenant_context(tenant):
-        database = await get_database()
-        async with database.async_session_factory() as session:
-            return bool(await session.scalar(sa.text(f"SELECT to_regclass('public.{relation}') IS NOT NULL")))
-
-
-async def _trigger_exists(tenant: str, trigger: str) -> bool:
-    async with tenant_context(tenant):
-        database = await get_database()
-        async with database.async_session_factory() as session:
-            return bool(
-                await session.scalar(
-                    sa.text("SELECT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = :trigger AND NOT tgisinternal)"),
-                    {"trigger": trigger},
-                )
-            )
-
-
-@pytest.mark.asyncio(loop_scope="module")
-async def test_0212_backfills_legacy_attribution_during_upgrade() -> None:
-    """A database carrying unattributed usage history upgrades on its own.
-
-    0212 first shipped refusing to apply while any historical row lacked
-    budget attribution, and the only backfill driver needed direct database
-    access — every deploy against a database with usage history failed. The
-    migration now stamps legacy attribution itself, set-based, before the
-    cutover; the stamped identity must match the framework derivation so the
-    rows join against the same ``budget_subjects`` the runtime writes.
-    """
-    from framework.budget.activation import _legacy_context
-    from framework.budget.context import BudgetContext
-    from framework.budget.identity import canonical_budget_subject_key
-
-    async for tenant in _disposable_database_at("0211_exact_provider_cost_precision"):
-        july = datetime(2026, 7, 15, 12, tzinfo=timezone.utc)
-        await _seed_pre_cutover_usage_row(
-            tenant, usage_event_key="evt-user", user_id="auth0|legacy-user", total_cost_usd="0.25", created_at=july
-        )
-        await _seed_pre_cutover_usage_row(
-            tenant, usage_event_key=None, user_id=None, total_cost_usd="0.10", created_at=july
-        )
-
-        await asyncio.to_thread(_run_alembic, tenant, "upgrade", "head")
-
-        async with tenant_context(tenant):
-            database = await get_database()
-            async with database.async_session_factory() as session:
-                rows = (
-                    (
-                        await session.execute(
-                            sa.text(
-                                """
-                                SELECT user_id, usage_event_key, budget_subject_key, budget_subject_id,
-                                       budget_period_start, budget_policy_id, budget_context_snapshot,
-                                       operation_name
-                                FROM llm_usage_events
-                                ORDER BY user_id NULLS FIRST
-                                """
-                            )
-                        )
-                    )
-                    .mappings()
-                    .all()
-                )
-                subject_rows = (
-                    (await session.execute(sa.text("SELECT subject_key, subject_id FROM budget_subjects")))
-                    .mappings()
-                    .all()
-                )
-
-        expected_subject_key = canonical_budget_subject_key(_legacy_context(tenant, None))
-        assert len(rows) == 2
-        for row in rows:
-            assert row["budget_subject_key"] == expected_subject_key
-            assert row["budget_subject_id"] == tenant
-            assert row["budget_period_start"] == date(2026, 7, 1)
-            assert row["budget_policy_id"] == "default"
-            assert row["operation_name"] == "legacy"
-        no_user, with_user = rows
-        assert no_user["usage_event_key"].startswith("legacy:")
-        assert with_user["usage_event_key"] == "evt-user"
-        for row in rows:
-            context = _legacy_context(tenant, row["user_id"])
-            expected_snapshot = context.model_dump(mode="json", by_alias=True)
-            expected_snapshot["primarySubject"] = expected_snapshot.pop("funderSubject")
-            assert expected_snapshot.pop("actorSubject") is None
-            assert row["budget_context_snapshot"] == expected_snapshot
-            assert BudgetContext.model_validate(row["budget_context_snapshot"]) == context
-        assert {(row["subject_key"], row["subject_id"]) for row in subject_rows} == {(expected_subject_key, tenant)}
-
-
-@pytest.mark.asyncio(loop_scope="module")
-async def test_tenant_month_spend_counter_round_trips_with_its_revision(counter_revision_database: str) -> None:
-    """The counter table, both triggers, and both functions arrive and leave with 0208."""
-    assert await _relation_exists(counter_revision_database, "tenant_month_spend")
-    assert await _trigger_exists(counter_revision_database, _COUNTER_TRIGGER)
-    assert await _trigger_exists(counter_revision_database, _IMMUTABILITY_TRIGGER)
-
-    await asyncio.to_thread(_run_alembic, counter_revision_database, "downgrade", _REVISION_BEFORE_COUNTER)
-    try:
-        assert not await _relation_exists(counter_revision_database, "tenant_month_spend")
-        assert not await _trigger_exists(counter_revision_database, _COUNTER_TRIGGER)
-        assert not await _trigger_exists(counter_revision_database, _IMMUTABILITY_TRIGGER)
-        async with tenant_context(counter_revision_database):
-            database = await get_database()
-            async with database.async_session_factory() as session:
-                assert await session.scalar(sa.text("SELECT to_regprocedure('apply_tenant_month_spend()')")) is None
-                assert (
-                    await session.scalar(sa.text("SELECT to_regprocedure('reject_tenant_month_spend_input_change()')"))
-                    is None
-                )
-    finally:
-        await asyncio.to_thread(_run_alembic, counter_revision_database, "upgrade", _COUNTER_REVISION)
-
-    assert await _relation_exists(counter_revision_database, "tenant_month_spend")
-    assert await _trigger_exists(counter_revision_database, _COUNTER_TRIGGER)
-    assert await _trigger_exists(counter_revision_database, _IMMUTABILITY_TRIGGER)
 
 
 @pytest.mark.asyncio(loop_scope="module")

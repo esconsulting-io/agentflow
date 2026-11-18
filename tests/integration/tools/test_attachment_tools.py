@@ -370,48 +370,40 @@ async def test_search_pagination_never_advertises_an_offset_outside_its_schema(w
         )
 
 
-@pytest.mark.parametrize(
-    ("arguments", "error_type"),
-    [
+async def test_search_attachments_rejects_malformed_filters(world: World) -> None:
+    """Fails when a malformed filter returns a success-shaped empty listing instead of a validation error."""
+    for arguments, error_type in (
         ({"file_type": "pdf"}, "ToolValidationError"),
         ({"query": "6284c29c-9221-470a-bf68-ac27364acff8"}, "VALIDATION_ERROR"),
         ({"file_id": "6284c29c-9221-470a-bf68-ac27364acff8", "offset": 10}, "VALIDATION_ERROR"),
-    ],
-)
-async def test_search_attachments_rejects_malformed_filters(
-    world: World, arguments: dict[str, object], error_type: str
-) -> None:
-    """Fails when a malformed filter returns a success-shaped empty listing instead of a validation error."""
-    error = tool_error(await run_tool(search_attachments, arguments, tenant=world.tenant, user_id=_U1))
+    ):
+        error = tool_error(await run_tool(search_attachments, arguments, tenant=world.tenant, user_id=_U1))
 
-    assert (error["error_type"], error["retryable"]) == (error_type, False)
+        assert (error["error_type"], error["retryable"]) == (error_type, False), arguments
 
 
-@pytest.mark.parametrize(
-    ("filename", "content"),
-    [
+async def test_written_text_files_read_back_line_for_line(world: World) -> None:
+    """Fails when a file the agent wrote does not read back line for line (the .xml/.yaml/.yml parser gap)."""
+    for filename, content in (
         ("pipeline.yaml", "plant: tacoma\nrollout: 2026-10-14\nstages:\n  - calibrate\n  - ship\n"),
         ("feed.xml", '<?xml version="1.0"?>\n<feed><entry id="1">Tacoma</entry></feed>\n'),
         ("report.yml", "status: green\n"),
         ("page.html", "<html><body><h1>Tacoma</h1><p>live 2026-10-14</p></body></html>\n"),
-    ],
-)
-async def test_written_text_files_read_back_line_for_line(world: World, filename: str, content: str) -> None:
-    """Fails when a file the agent wrote does not read back line for line (the .xml/.yaml/.yml parser gap)."""
-    conversation_id = await _conversation(world.tenant, _U1, f"write {filename}")
-    written = tool_result(
-        await run_tool(
-            write_file,
-            {"filename": filename, "content": content},
-            tenant=world.tenant,
-            user_id=_U1,
-            conversation_id=conversation_id,
+    ):
+        conversation_id = await _conversation(world.tenant, _U1, f"write {filename}")
+        written = tool_result(
+            await run_tool(
+                write_file,
+                {"filename": filename, "content": content},
+                tenant=world.tenant,
+                user_id=_U1,
+                conversation_id=conversation_id,
+            )
         )
-    )
 
-    assert set(written) == {"file_id", "name", "size", "content_type"}
-    assert (written["name"], written["size"]) == (filename, len(content.encode()))
-    assert _text_lines(tool_result(await _read(world, written["file_id"]))) == content.splitlines()
+        assert set(written) == {"file_id", "name", "size", "content_type"}, filename
+        assert (written["name"], written["size"]) == (filename, len(content.encode())), filename
+        assert _text_lines(tool_result(await _read(world, written["file_id"]))) == content.splitlines(), filename
 
 
 async def test_an_uploaded_web_page_reads_as_its_text_without_markup_or_scripts(world: World, tmp_path: Path) -> None:
@@ -532,9 +524,9 @@ async def test_edit_file_stores_the_copy_in_the_editing_conversation(world: Worl
     assert metadata_conversation_id(source) == source_conversation
 
 
-@pytest.mark.parametrize(
-    ("old_text", "replace_all", "message"),
-    [
+async def test_edit_file_requires_exactly_one_match(world: World) -> None:
+    """Fails when edit_file replaces a repeated passage silently or reports a missing one as success."""
+    for old_text, replace_all, message in (
         (
             "Tacoma",
             False,
@@ -553,33 +545,40 @@ async def test_edit_file_stores_the_copy_in_the_editing_conversation(world: Worl
             "old_text was not found in the file; nothing was changed. Copy old_text exactly, including whitespace and "
             "line breaks.",
         ),
-    ],
-)
-async def test_edit_file_requires_exactly_one_match(
-    world: World, old_text: str, replace_all: bool, message: str
-) -> None:
-    """Fails when edit_file replaces a repeated passage silently or reports a missing one as success."""
-    conversation_id = await _conversation(world.tenant, _U1, f"edit {old_text} {replace_all}")
-    written = tool_result(
-        await run_tool(
-            write_file,
-            {"filename": "sites.md", "content": "Tacoma\nTacoma annex\n"},
-            tenant=world.tenant,
-            user_id=_U1,
-            conversation_id=conversation_id,
+    ):
+        conversation_id = await _conversation(world.tenant, _U1, f"edit {old_text} {replace_all}")
+        written = tool_result(
+            await run_tool(
+                write_file,
+                {"filename": "sites.md", "content": "Tacoma\nTacoma annex\n"},
+                tenant=world.tenant,
+                user_id=_U1,
+                conversation_id=conversation_id,
+            )
         )
-    )
 
-    error = tool_error(
-        await run_tool(
-            edit_file,
-            {"file_id": written["file_id"], "old_text": old_text, "new_text": "Seattle", "replace_all": replace_all},
-            tenant=world.tenant,
-            user_id=_U1,
+        error = tool_error(
+            await run_tool(
+                edit_file,
+                {
+                    "file_id": written["file_id"],
+                    "old_text": old_text,
+                    "new_text": "Seattle",
+                    "replace_all": replace_all,
+                },
+                tenant=world.tenant,
+                user_id=_U1,
+            )
         )
-    )
 
-    assert (error["error_type"], error["retryable"], error["error_message"]) == ("VALIDATION_ERROR", False, message)
+        assert (error["error_type"], error["retryable"], error["error_message"]) == (
+            "VALIDATION_ERROR",
+            False,
+            message,
+        ), (
+            old_text,
+            replace_all,
+        )
 
 
 async def test_edit_file_replace_all_replaces_every_occurrence_in_a_new_copy(world: World) -> None:
@@ -697,51 +696,52 @@ async def test_stored_calls_to_retired_and_deleted_tools_execute_nothing(world: 
     assert tool_registry.is_evictable("read_file") is True
 
 
-@pytest.mark.parametrize("operation", ["read", "edit", "lookup", "search"])
 async def test_attachment_metadata_outage_is_typed_and_never_reaches_storage(
-    world: World, operation: str, caplog: pytest.LogCaptureFixture
+    world: World, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Metadata/access lookup failures must not expose SQL or read an unauthorized object's bytes."""
-    tool, arguments = {
-        "read": (read_attachment, {"file_id": world.notes_id}),
-        "edit": (edit_file, {"file_id": world.notes_id, "old_text": "Heronfield", "new_text": "Changed"}),
-        "lookup": (search_attachments, {"file_id": world.notes_id}),
-        "search": (search_attachments, {"query": "private-planning-notes"}),
-    }[operation]
-    reads = world.s3.reads()
-    async with tenant_context(world.tenant):
-        db = await get_database()
-        async with db.async_session_factory() as session:
-            await session.execute(sa.text("ALTER TABLE attachments RENAME TO unavailable_attachments"))
-            await session.commit()
-        try:
-            events = await run_tool(tool, arguments, tenant=world.tenant, user_id=_U1)
-        finally:
+    for operation in ("read", "edit", "lookup", "search"):
+        caplog.clear()
+        tool, arguments = {
+            "read": (read_attachment, {"file_id": world.notes_id}),
+            "edit": (edit_file, {"file_id": world.notes_id, "old_text": "Heronfield", "new_text": "Changed"}),
+            "lookup": (search_attachments, {"file_id": world.notes_id}),
+            "search": (search_attachments, {"query": "private-planning-notes"}),
+        }[operation]
+        reads = world.s3.reads()
+        async with tenant_context(world.tenant):
+            db = await get_database()
             async with db.async_session_factory() as session:
-                await session.execute(sa.text("ALTER TABLE unavailable_attachments RENAME TO attachments"))
+                await session.execute(sa.text("ALTER TABLE attachments RENAME TO unavailable_attachments"))
                 await session.commit()
-    error = tool_error(events)
-    expected = (
-        (
-            "EXECUTION_ERROR",
-            True,
-            "Attachment search is temporarily unavailable. Retry once; if it fails again, tell the user.",
+            try:
+                events = await run_tool(tool, arguments, tenant=world.tenant, user_id=_U1)
+            finally:
+                async with db.async_session_factory() as session:
+                    await session.execute(sa.text("ALTER TABLE unavailable_attachments RENAME TO attachments"))
+                    await session.commit()
+        error = tool_error(events)
+        expected = (
+            (
+                "EXECUTION_ERROR",
+                True,
+                "Attachment search is temporarily unavailable. Retry once; if it fails again, tell the user.",
+            )
+            if operation == "search"
+            else ("STORAGE_UNAVAILABLE", True, "Attachment metadata is temporarily unavailable. Retry shortly.")
         )
-        if operation == "search"
-        else ("STORAGE_UNAVAILABLE", True, "Attachment metadata is temporarily unavailable. Retry shortly.")
-    )
-    assert (error["error_type"], error["retryable"], error["error_message"]) == expected
-    assert "SELECT" not in str(error) and world.s3.reads() == reads
-    if operation == "search":
-        failures = [
-            record
-            for record in caplog.records
-            if getattr(record, "event", None) in {"tool.search_attachments.failed", "attachments.search.failed"}
-            or record.getMessage().startswith("Failed to search attachments:")
-        ]
-        assert len(failures) == 2
-        assert all(not record.exc_info for record in failures)
-        assert all("private-planning-notes" not in str(record.__dict__) for record in failures)
+        assert (error["error_type"], error["retryable"], error["error_message"]) == expected, operation
+        assert "SELECT" not in str(error) and world.s3.reads() == reads, operation
+        if operation == "search":
+            failures = [
+                record
+                for record in caplog.records
+                if getattr(record, "event", None) in {"tool.search_attachments.failed", "attachments.search.failed"}
+                or record.getMessage().startswith("Failed to search attachments:")
+            ]
+            assert len(failures) == 2
+            assert all(not record.exc_info for record in failures)
+            assert all("private-planning-notes" not in str(record.__dict__) for record in failures)
 
 
 async def _search_text(world: World, arguments: dict[str, object], *, conversation_id: str | None = None) -> list:

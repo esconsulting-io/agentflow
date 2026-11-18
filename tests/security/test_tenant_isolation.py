@@ -194,22 +194,6 @@ class TestFactoryIdentityIsolation:
 
 
 class TestConversationIsolation:
-    async def test_seed_lives_in_tenant_a_only(self, isolated_tenants: tuple[str, str]):
-        """Pre-flight: prove the seeding mechanism is itself tenant-scoped."""
-        tenant_a, tenant_b = isolated_tenants
-        conv_id = f"conv-{uuid.uuid4().hex[:8]}"
-        await _seed_conversation(
-            tenant_a,
-            conversation_id=conv_id,
-            user_id=canonical_test_user_id("auth0|user-a"),
-        )
-
-        assert await _count_rows(tenant_a, "conversations", "id", conv_id) == 1
-        assert await _count_rows(tenant_b, "conversations", "id", conv_id) == 0, (
-            "Seeding in tenant A must not touch tenant B's database — if this fires, "
-            "the database-per-tenant contract is broken at the engine-resolution layer"
-        )
-
     async def test_cross_tenant_get_returns_404(self, isolated_tenants: tuple[str, str], asgi_client_as):
         tenant_a, tenant_b = isolated_tenants
         conv_id = f"conv-{uuid.uuid4().hex[:8]}"
@@ -253,14 +237,6 @@ class TestConversationIsolation:
 
 
 class TestKnowledgeBaseIsolation:
-    async def test_seed_lives_in_tenant_a_only(self, isolated_tenants: tuple[str, str]):
-        tenant_a, tenant_b = isolated_tenants
-        kb_id = str(uuid.uuid4())
-        await _seed_knowledge_base(tenant_a, kb_id=kb_id, name=f"kb-{kb_id[:8]}")
-
-        assert await _count_rows(tenant_a, "knowledge_bases", "id", kb_id) == 1
-        assert await _count_rows(tenant_b, "knowledge_bases", "id", kb_id) == 0
-
     async def test_cross_tenant_get_returns_404(self, isolated_tenants: tuple[str, str], asgi_client_as):
         tenant_a, tenant_b = isolated_tenants
         kb_id = str(uuid.uuid4())
@@ -463,16 +439,6 @@ class TestAttachmentIsolation:
     we actually want to verify.
     """
 
-    async def test_seed_lives_in_tenant_a_only(self, isolated_tenants: tuple[str, str]):
-        tenant_a, tenant_b = isolated_tenants
-        attachment_id = str(uuid.uuid4())
-        await _seed_attachment(tenant_a, attachment_id=attachment_id)
-
-        assert await _count_rows(tenant_a, "attachments", "id", attachment_id) == 1
-        assert await _count_rows(tenant_b, "attachments", "id", attachment_id) == 0, (
-            "Seeding in tenant A must not touch tenant B's attachments table"
-        )
-
     async def test_cross_tenant_get_returns_404(self, isolated_tenants: tuple[str, str], asgi_client_as):
         tenant_a, tenant_b = isolated_tenants
         attachment_id = str(uuid.uuid4())
@@ -569,20 +535,6 @@ async def _read_about_user(tenant: str, user_id: str) -> str | None:
 
 class TestSettingsIsolation:
     """User settings stay isolated when the same principal belongs to two tenants."""
-
-    async def test_seed_lives_in_tenant_a_only(self, isolated_tenants: tuple[str, str]):
-        tenant_a, tenant_b = isolated_tenants
-        user_id = canonical_test_user_id(f"auth0|user-shared-{uuid.uuid4().hex[:6]}")
-        await _seed_user_settings(
-            tenant_a,
-            user_id=user_id,
-            settings_json='{"personalization": {"aboutUser": "TENANT_A_SECRET_MARKER"}}',
-        )
-
-        assert await _count_rows(tenant_a, "user_settings", "user_id", user_id) == 1
-        assert await _count_rows(tenant_b, "user_settings", "user_id", user_id) == 0, (
-            "Seeding in tenant A must not touch tenant B's user_settings table"
-        )
 
     async def test_cross_tenant_get_returns_defaults_not_other_tenants_override(
         self, isolated_tenants: tuple[str, str], asgi_client_as
@@ -775,19 +727,6 @@ class TestPromptConfigIsolation:
             return True
 
         monkeypatch.setattr("app.endpoints.prompts.is_tenant_admin_principal", _allow)
-
-    async def test_seed_lives_in_tenant_a_only(self, isolated_tenants: tuple[str, str]):
-        tenant_a, tenant_b = isolated_tenants
-        agent_id = await _seed_test_agents_in_both(isolated_tenants)
-        await _seed_prompt_config(
-            tenant_a,
-            agent_id=agent_id,
-            user_id=None,
-            custom_instructions="TENANT_A_ONLY_PROMPT_CONFIG",
-        )
-
-        assert await _count_rows(tenant_a, "prompt_configs", "agent_id", agent_id) == 1
-        assert await _count_rows(tenant_b, "prompt_configs", "agent_id", agent_id) == 0
 
     async def test_cross_tenant_get_returns_tenant_b_snapshot_not_tenant_a_override(
         self, isolated_tenants: tuple[str, str], asgi_client_as

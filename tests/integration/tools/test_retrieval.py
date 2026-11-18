@@ -613,25 +613,23 @@ async def test_retrieval_returns_the_matching_passage_with_stored_chunk_citation
     }
 
 
-@pytest.mark.parametrize("kb_under_test", ["unknown", "readable_unassigned", "assigned_unreadable"])
-async def test_a_requested_kb_that_is_not_available_is_reported_without_revealing_why(
-    seeded: Seeded, kb_under_test: str
-) -> None:
+async def test_a_requested_kb_that_is_not_available_is_reported_without_revealing_why(seeded: Seeded) -> None:
     """Fails when a KB outside the agent's assignments or the user's read policy is searched, or when the error
     distinguishes a nonexistent KB from one the caller may not read."""
-    kb_id = {
-        "unknown": str(uuid.uuid4()),
-        "readable_unassigned": seeded.kb_b.id,
-        "assigned_unreadable": seeded.kb_c.id,
-    }[kb_under_test]
+    for kb_under_test, kb_id in (
+        ("unknown", str(uuid.uuid4())),
+        ("readable_unassigned", seeded.kb_b.id),
+        ("assigned_unreadable", seeded.kb_c.id),
+    ):
+        error = _error(
+            await _run(seeded, {"query": _WARRANTY_QUERY, "knowledge_bases": [kb_id]}, agent_id=seeded.agent_x)
+        )
 
-    error = _error(await _run(seeded, {"query": _WARRANTY_QUERY, "knowledge_bases": [kb_id]}, agent_id=seeded.agent_x))
-
-    assert (error["error_type"], error["retryable"], error["error_message"]) == (
-        "KNOWLEDGE_BASE_NOT_AVAILABLE",
-        False,
-        KNOWLEDGE_BASE_NOT_AVAILABLE_MESSAGE,
-    )
+        assert (error["error_type"], error["retryable"], error["error_message"]) == (
+            "KNOWLEDGE_BASE_NOT_AVAILABLE",
+            False,
+            KNOWLEDGE_BASE_NOT_AVAILABLE_MESSAGE,
+        ), kb_under_test
 
 
 async def test_a_context_less_caller_cannot_read_another_users_private_kb(seeded: Seeded) -> None:
@@ -785,24 +783,23 @@ async def test_a_partial_search_failure_reaches_the_model_without_provider_diagn
     assert model_view["errors"] == [{"kb_name": seeded.kb_e.name, "error": "SearchError"}]
 
 
-@pytest.mark.parametrize(
-    ("arguments", "field"),
-    [
-        ({"query": "w" * 1001}, "query"),
-        ({"query": " warranty"}, "query"),
-        ({"query": _WARRANTY_QUERY, "knowledge_bases": ["Heronfield Handbook"]}, "knowledge_bases"),
-        ({"query": _WARRANTY_QUERY, "knowledge_bases": []}, "knowledge_bases"),
-        ({"query": _WARRANTY_QUERY, "knowledge_bases": [str(uuid.uuid4()) for _ in range(21)]}, "knowledge_bases"),
-    ],
-)
-async def test_malformed_arguments_are_rejected_before_any_search(
-    seeded: Seeded, arguments: dict[str, Any], field: str
-) -> None:
+async def test_malformed_arguments_are_rejected_before_any_search(seeded: Seeded) -> None:
     """Fails when an over-long or padded query, a KB name, or an empty or oversized KB list is accepted."""
-    error = _error(await _run(seeded, arguments, agent_id=seeded.agent_x))
+    for case, arguments, field in (
+        ("long-query", {"query": "w" * 1001}, "query"),
+        ("padded-query", {"query": " warranty"}, "query"),
+        ("kb-name", {"query": _WARRANTY_QUERY, "knowledge_bases": ["Heronfield Handbook"]}, "knowledge_bases"),
+        ("empty-kbs", {"query": _WARRANTY_QUERY, "knowledge_bases": []}, "knowledge_bases"),
+        (
+            "too-many-kbs",
+            {"query": _WARRANTY_QUERY, "knowledge_bases": [str(uuid.uuid4()) for _ in range(21)]},
+            "knowledge_bases",
+        ),
+    ):
+        error = _error(await _run(seeded, arguments, agent_id=seeded.agent_x))
 
-    assert (error["error_type"], error["retryable"]) == ("ToolValidationError", False)
-    assert field in error["error_message"]
+        assert (error["error_type"], error["retryable"]) == ("ToolValidationError", False), case
+        assert field in error["error_message"], case
 
 
 async def test_web_sourced_passages_are_marked_as_untrusted_reference_content(seeded: Seeded) -> None:
@@ -842,30 +839,40 @@ async def test_neighbour_chunks_of_every_kb_are_fetched_in_one_statement(
         assert len(neighbour_statements) == 1
 
 
-@pytest.mark.parametrize(
-    ("agent", "arguments", "searched_query"),
-    [
-        ("agent_x", {"query": "Heronfield Handbook: warranty period", "knowledge_bases": ["kb_a"]}, "warranty period"),
-        ("agent_x", {"query": "Heronfield Handbook", "knowledge_bases": ["kb_a"]}, "Heronfield Handbook"),
-        ("agent_z", {"query": "Handbook warranty period", "knowledge_bases": ["kb_single_word"]}, None),
-        ("agent_z", {"query": "Heronfield Handbook warranty period"}, None),
-    ],
-    ids=["selected-title-stripped", "title-only-kept", "single-word-title-kept", "unscoped-multi-kb-kept"],
-)
-async def test_the_searched_query_leaves_out_only_the_title_of_a_selected_kb(
-    seeded: Seeded, agent: str, arguments: dict[str, Any], searched_query: str | None
-) -> None:
+async def test_the_searched_query_leaves_out_only_the_title_of_a_selected_kb(seeded: Seeded) -> None:
     """Fails when a selected KB's multi-word title is kept in the searched text, or when stripping removes the only
     search terms, a one-word title, or titles that help choose among several unselected KBs."""
-    if "knowledge_bases" in arguments:
-        arguments = {
-            **arguments,
-            "knowledge_bases": [getattr(seeded, name).id for name in arguments["knowledge_bases"]],
-        }
+    cases: tuple[tuple[str, str, dict[str, Any], str | None], ...] = (
+        (
+            "selected-title-stripped",
+            "agent_x",
+            {"query": "Heronfield Handbook: warranty period", "knowledge_bases": ["kb_a"]},
+            "warranty period",
+        ),
+        (
+            "title-only-kept",
+            "agent_x",
+            {"query": "Heronfield Handbook", "knowledge_bases": ["kb_a"]},
+            "Heronfield Handbook",
+        ),
+        (
+            "single-word-title-kept",
+            "agent_z",
+            {"query": "Handbook warranty period", "knowledge_bases": ["kb_single_word"]},
+            None,
+        ),
+        ("unscoped-multi-kb-kept", "agent_z", {"query": "Heronfield Handbook warranty period"}, None),
+    )
+    for case, agent, arguments, searched_query in cases:
+        if "knowledge_bases" in arguments:
+            arguments = {
+                **arguments,
+                "knowledge_bases": [getattr(seeded, name).id for name in arguments["knowledge_bases"]],
+            }
 
-    result = _result(await _run(seeded, arguments, agent_id=getattr(seeded, agent)))
+        result = _result(await _run(seeded, arguments, agent_id=getattr(seeded, agent)))
 
-    assert result["search_metadata"]["query"] == (searched_query or arguments["query"])
+        assert result["search_metadata"]["query"] == (searched_query or arguments["query"]), case
 
 
 def _within_the_tool_event_cap(result: dict[str, Any]) -> None:
@@ -922,10 +929,13 @@ async def test_a_search_over_the_output_cap_drops_neighbours_of_the_lowest_ranke
     _within_the_tool_event_cap(result)
 
 
-async def test_kb_resolution_that_outlasts_the_budget_is_a_retrieval_timeout(seeded: Seeded) -> None:
+async def test_kb_resolution_that_outlasts_the_budget_is_a_retrieval_timeout(
+    seeded: Seeded, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Fails when resolving KBs (here blocked on a real table lock held by another session) is not bounded by the
     retrieval budget, or when running out of budget is not reported as a retryable RETRIEVAL_TIMEOUT."""
-    budget = TimeoutConfig().get_timeout(1)
+    budget = 1.0
+    monkeypatch.setattr("tools.internal.retrieval._TIMEOUT_CONFIG", TimeoutConfig(search_timeout=budget))
     blocker = await asyncpg.connect(_build_tenant_database_url(seeded.tenant).replace("+asyncpg", "", 1))
     transaction = blocker.transaction()
     await transaction.start()

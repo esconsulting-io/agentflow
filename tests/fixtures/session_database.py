@@ -157,9 +157,9 @@ async def clone_migrated_tenant(tenant: str) -> None:
                 psycopg_sql.Identifier(tenant), psycopg_sql.Identifier(template)
             )
         )
+        record_provisioned_database(tenant)
     finally:
         await connection.close()
-    record_provisioned_database(tenant)
 
 
 async def _drop_database(database: str) -> None:

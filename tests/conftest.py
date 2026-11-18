@@ -621,14 +621,13 @@ def create_unique_tool_copy(tool_function):
 def pytest_collection_modifyitems(config, items):  # noqa: ARG001
     """Modify test collection to add markers automatically."""
     for item in items:
-        item_path = str(item.fspath)
+        path_parts = Path(str(item.fspath)).parts
 
-        # Auto-mark integration tests
-        if "integration" in item_path:
+        # Auto-mark every test under a tests/integration/ directory.
+        if ("tests", "integration") in zip(path_parts, path_parts[1:], strict=False):
             item.add_marker(pytest.mark.integration)
 
         # Auto-mark component tests based on directory so marker filtering is reliable.
-        path_parts = Path(item_path).parts
         if "tests" in path_parts and "component" in path_parts:
             item.add_marker(pytest.mark.component)
 

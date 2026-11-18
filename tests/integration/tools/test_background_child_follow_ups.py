@@ -19,7 +19,7 @@ from typing import Any
 import pytest
 import pytest_asyncio
 
-from framework.batch import wake_throttle
+from framework.batch import internal_wake_jobs, wake_throttle
 from framework.batch.background_follow_up import background_follow_up_seed_part_id
 from framework.cancellation import wait_for_call_inactive
 from framework.services.child_message_wake_jobs import CHILD_MESSAGE_WAKE_OPERATION
@@ -84,9 +84,12 @@ async def _outbox_rows(harness: BackgroundChildren, handler: str) -> list[dict[s
     return [dict(row) for row in result.mappings()]
 
 
-async def test_a_failed_parent_wake_is_requeued_and_its_retry_delivers_it(children) -> None:
+async def test_a_failed_parent_wake_is_requeued_and_its_retry_delivers_it(
+    children, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Fails when a wake whose parent turn failed is dropped or marked done instead of requeued with its error,
     or when its message never reaches a later root turn."""
+    monkeypatch.setattr(internal_wake_jobs, "INTERNAL_WAKE_RETRY_BACKOFF_SECONDS", 1)
     retry_gate = asyncio.Event()
 
     async def script(call: ProviderCall) -> Any:
