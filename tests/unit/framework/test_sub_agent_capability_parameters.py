@@ -145,9 +145,9 @@ class TestSubAgentCapabilityParameters:
     def test_sub_agent_default_schema_hides_expensive_control_fields_from_llm(self):
         sub = CapabilitySubAgentForTest()
 
-        assert "model" in sub.args_schema.model_fields
-        assert "reasoning" in sub.args_schema.model_fields
-        assert "include_reasoning" in sub.args_schema.model_fields
+        assert "model" not in sub.args_schema.model_fields
+        assert "reasoning" not in sub.args_schema.model_fields
+        assert "include_reasoning" not in sub.args_schema.model_fields
         assert "reasoning_effort" not in sub.args_schema.model_fields
         assert "model" not in sub.input_schema_openai["properties"]
         assert "reasoning" not in sub.input_schema_openai["properties"]
@@ -248,7 +248,7 @@ class TestSubAgentCapabilityParameters:
         assert issubclass(sub.args_schema, TypedHandoffInput)
         schema = sub.input_schema_openai
         assert schema["required"] == ["account_id", "action"]
-        assert "model" in sub.args_schema.model_fields
+        assert "model" not in sub.args_schema.model_fields
         assert set(schema["properties"]) == {
             "account_id",
             "action",

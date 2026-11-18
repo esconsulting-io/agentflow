@@ -3340,29 +3340,31 @@ def _validate_sub_agent_approval_arguments(
         ) from exc
 
 
+def _stored_sub_agent_arguments(sub_agent: Any, *, tool_name: str, raw_args: str) -> dict[str, Any]:
+    """The arguments a queued sub-agent job was dispatched with, as the sub-agent's tool schema accepts them.
+
+    A job or a continued attempt stored before ``model``, ``reasoning`` and ``include_reasoning`` were caller-only
+    can carry them in its arguments. They are left out here: the run takes its model and reasoning from the job's
+    saved configuration. Arguments an approver edits are validated as supplied.
+    """
+    caller_only_field_names = sub_agent.control_field_names - sub_agent.args_schema.model_fields.keys()
+    tool_args = parse_tool_input_to_args(tool_name=tool_name, raw_input=raw_args)
+    return {name: value for name, value in tool_args.items() if name not in caller_only_field_names}
+
+
 def _apply_sub_agent_controls(
     *,
     sub_agent: Any,
     tool_args: dict[str, Any],
     runner_kwargs: dict[str, Any],
 ) -> None:
-    """Apply explicit handoff controls over queued execution options."""
+    """Apply explicit tool-call controls over queued execution options."""
 
     active_fields = getattr(sub_agent, "control_field_names", frozenset())
     overrides = resolve_sub_agent_tool_overrides(tool_args, active_fields)
     supplied = overrides.supplied_fields
-    if "model" in supplied:
-        runner_kwargs["model"] = (
-            normalize_supported_model_id(overrides.model, field_name="background sub-agent model override")
-            if overrides.model is not None
-            else None
-        )
     if "temperature" in supplied:
         runner_kwargs["temperature"] = overrides.temperature
-    if "reasoning" in supplied:
-        runner_kwargs["reasoning"] = overrides.reasoning
-    if "include_reasoning" in supplied:
-        runner_kwargs["include_reasoning"] = overrides.include_reasoning
     if "completion_mode" in supplied:
         expected = runner_kwargs.get("completion_mode", "automatic")
         if overrides.completion_mode != expected:
@@ -3393,7 +3395,7 @@ async def _approved_sub_agent_runner(
     expected_relationship_fingerprints: dict[str, str] | None = None,
     unattended: bool,
 ) -> AsyncIterator[Event]:
-    tool_args = parse_tool_input_to_args(tool_name=tool_name, raw_input=raw_args)
+    tool_args = _stored_sub_agent_arguments(sub_agent, tool_name=tool_name, raw_args=raw_args)
     tool_args = _validate_sub_agent_approval_arguments(sub_agent, tool_name=tool_name, arguments=tool_args)
     approval_context = ExecutionContext(
         call_id=tool_call_id,

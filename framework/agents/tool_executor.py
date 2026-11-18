@@ -3127,17 +3127,12 @@ class ToolExecutor:
             delegated_query_started_at=delegated_query_started_at,
         )
 
-        # A parent's explicit run overrides remain available to delegated agents.
-        # An explicit child tool value wins when the control is active. The
-        # parent reasoning selector is never inherited implicitly.
+        # A parent's explicit run overrides remain available to delegated agents:
+        # the child inherits the parent run's model, and its temperature unless
+        # the tool call supplies one. The parent reasoning selector is never
+        # inherited; the child runs with its own configured reasoning.
         tool_overrides = resolve_sub_agent_tool_overrides(tool_args, sub_agent_control_field_names)
-        sa_model_override = (
-            normalize_supported_model_id(tool_overrides.model, field_name="sub-agent model override")
-            if tool_overrides.model is not None
-            else batch.params.model
-        )
-        sa_reasoning = tool_overrides.reasoning
-        sa_include_reasoning = tool_overrides.include_reasoning
+        sa_model_override = batch.params.model
         sa_temperature = tool_overrides.temperature
         sa_temperature_override = sa_temperature if sa_temperature is not None else batch.params.temperature
         sa_voice_override = tool_overrides.voice
@@ -3146,8 +3141,7 @@ class ToolExecutor:
 
         logger.debug(
             f"Sub-agent '{tool_name}' resolved: model={sa_model_override}, "
-            f"reasoning={sa_reasoning}, temperature={sa_temperature_override} "
-            f"(call_id={tool_call_id})"
+            f"temperature={sa_temperature_override} (call_id={tool_call_id})"
         )
 
         blocking_dispatch_kwargs = {
@@ -3168,8 +3162,6 @@ class ToolExecutor:
             "top_p": batch.params.top_p,
             "frequency_penalty": batch.params.frequency_penalty,
             "presence_penalty": batch.params.presence_penalty,
-            "reasoning": sa_reasoning,
-            "include_reasoning": sa_include_reasoning,
             "show_reasoning": batch.params.show_reasoning,
             "voice": sa_voice_override,
             "style": sa_style_override,
@@ -3207,8 +3199,6 @@ class ToolExecutor:
             "top_p": batch.params.top_p,
             "frequency_penalty": batch.params.frequency_penalty,
             "presence_penalty": batch.params.presence_penalty,
-            "reasoning": sa_reasoning.model_dump() if sa_reasoning else None,
-            "include_reasoning": sa_include_reasoning,
             "show_reasoning": batch.params.show_reasoning,
             "voice": sa_voice_override,
             "style": sa_style_override,

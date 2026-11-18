@@ -313,7 +313,7 @@ class LLMCallOverrides:
 
 @dataclasses.dataclass(frozen=True)
 class SubAgentToolOverrides:
-    """Validated controls explicitly supplied in one sub-agent tool payload.
+    """Validated tool-call controls explicitly supplied in one sub-agent tool payload.
 
     ``supplied_fields`` preserves the distinction between an omitted control
     and an explicit null. Approval may change a control to null and must be
@@ -322,12 +322,7 @@ class SubAgentToolOverrides:
     """
 
     supplied_fields: frozenset[str]
-    model: str | None = None
     temperature: float | None = None
-    reasoning: ReasoningConfig | None = None
-    # OpenRouter-only: controls OpenRouter's ``reasoning.exclude`` response-visibility
-    # flag. Supplying it for any other provider's model is rejected at dispatch.
-    include_reasoning: bool | None = None
     blocking: bool | None = None
     completion_mode: CompletionMode = "automatic"
     voice: str | None = None
@@ -342,9 +337,6 @@ def resolve_sub_agent_tool_overrides(
     """Resolve one sub-agent payload's active controls exactly once."""
 
     supplied_fields = frozenset(tool_args).intersection(active_control_fields)
-    reasoning = tool_args.get("reasoning") if "reasoning" in supplied_fields else None
-    if reasoning is not None and not isinstance(reasoning, ReasoningConfig):
-        reasoning = ReasoningConfig.model_validate(reasoning)
     completion_mode = (
         tool_args.get("completion_mode", "automatic") if "completion_mode" in active_control_fields else "automatic"
     )
@@ -353,10 +345,7 @@ def resolve_sub_agent_tool_overrides(
 
     return SubAgentToolOverrides(
         supplied_fields=supplied_fields,
-        model=tool_args.get("model") if "model" in supplied_fields else None,
         temperature=tool_args.get("temperature") if "temperature" in supplied_fields else None,
-        reasoning=reasoning,
-        include_reasoning=tool_args.get("include_reasoning") if "include_reasoning" in supplied_fields else None,
         blocking=tool_args.get("blocking") if "blocking" in supplied_fields else None,
         completion_mode=completion_mode,
         voice=tool_args.get("voice") if "voice" in supplied_fields else None,

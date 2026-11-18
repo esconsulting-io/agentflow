@@ -308,6 +308,129 @@ async def test_competing_continuations_keep_one_successor_and_own_history(
         clear_context()
 
 
+class _RecordingChild(SubAgent):
+    """A default-schema child whose turns are recorded instead of sent to a provider."""
+
+    def __init__(self, name: str):
+        super().__init__(name=name, description="Records the delegations that reach it")
+        self.runs: list[dict] = []
+
+    async def run(self, input: str, **kwargs):  # type: ignore[override]
+        self.runs.append({"input": input, **kwargs})
+        yield Event.end(call_id=str(kwargs["call_id"]), result=f"ack: {input}")
+
+
+@pytest.mark.asyncio
+async def test_approval_gated_continuation_of_an_attempt_stored_with_a_model_argument_runs(
+    owned_agent_runtime, monkeypatch
+):
+    """Fails when continuing a finished attempt whose stored arguments carry ``model`` or ``reasoning`` is refused
+    at approval instead of running on the model its job configuration saved, with those arguments left out."""
+    tenant = get_current_tenant()
+    user_id = owned_agent_runtime.identity.user_id
+    parent_agent_id = owned_agent_runtime.identity.agent_id
+    set_full_context_fixture(bearer_token=None, tenant_id=tenant, user_id=user_id, agent_id=parent_agent_id)
+    set_tool_approval_policies("always")
+    conv = await ConversationService.create_conversation(
+        title="Stored model argument continuation", owner_user_id=user_id, agent_id=parent_agent_id
+    )
+    db = await get_database()
+    call_id = f"child_{uuid4().hex}"
+    job_id = sub_agent_async_job_id(conv.id, call_id)
+    successor_call_id = f"continue_{sha256(job_id.encode()).hexdigest()[:32]}"
+    successor_id = sub_agent_async_job_id(conv.id, successor_call_id)
+    stored_arguments = {
+        "message": "Count to six",
+        "model": "openai/gpt-5.4-mini",
+        "reasoning": {"mode": "effort", "effort": "high"},
+        "blocking": False,
+        "completion_mode": "automatic",
+    }
+    runtime = ToolRuntimeContext(
+        execution=ToolExecutionContext(call_id="message", parent_call_id="parent_next", root_call_id="parent_next"),
+        conversation=ToolConversationContext(conversation_id=conv.id),
+        identity=ToolPrincipalContext(tenant_id=tenant, user_id=user_id, agent_id=parent_agent_id),
+    )
+    try:
+        await create_job(
+            job_id,
+            user_id,
+            [],
+            JobMetadata(
+                operation="sub_agent_async",
+                config={
+                    "agent_id": parent_agent_id,
+                    "parent_call_id": "parent",
+                    "root_call_id": "parent",
+                    "conversation_id": conv.id,
+                    "tool_call_id": call_id,
+                    "tool_name": "Counter",
+                    "raw_args": json.dumps(stored_arguments),
+                    "model": "openai/gpt-5.4-mini",
+                    "scoped_history": [],
+                    "request_context": RuntimeContext(background_task_id=job_id).to_payload(),
+                },
+                tenant_id=tenant,
+                model_policy_overlay=None,
+                runtime_scope_snapshot=None,
+            ),
+        )
+        seq = await db.reserve_conversation_part_seq_block(conv.id, 1)
+        async with _parent_turn(conv.id, "parent"):
+            await ExecutionService.start_execution_part(
+                call_id=call_id,
+                conversation_id=conv.id,
+                tool_name="Counter",
+                part_type="sub_agent_request",
+                input_data=stored_arguments,
+                parent_call_id="parent",
+                root_call_id="parent",
+                seq=seq,
+            )
+            await ExecutionService.complete_execution_part(
+                build_execution_part_id(conv.id, call_id), output_data={"result": "Reached 5 of 6"}, status="completed"
+            )
+            ownership = await mark_processing(job_id)
+            assert ownership is not None
+            await mark_completed(ownership)
+
+        child = _RecordingChild("Counter")
+        monkeypatch.setattr(executable_approval, "approval_can_reach_approver", lambda **_: True)
+        async with _parent_turn(conv.id, "parent_next"):
+            accepted = await message_sub_agent(job_id, "Finish round 6", continue_after_reply=False, runtime=runtime)
+            assert accepted["task_id"] == successor_id
+            resumed = (await get_status(successor_id))["metadata"]["config"]
+            async for event in _approved_sub_agent_runner(
+                sub_agent=child,
+                approval_config=ApprovalConfig(timeout_seconds=30),
+                raw_args=resumed["raw_args"],
+                tool_call_id=successor_call_id,
+                tool_name="Counter",
+                conversation_id=conv.id,
+                message_id=None,
+                parent_call_id="parent_next",
+                root_call_id="parent_next",
+                cancellation_token=asyncio.Event(),
+                runner_kwargs={"model": resumed["model"]},
+                unattended=False,
+            ):
+                if event.type == EventType.APPROVAL_REQUIRED:
+                    assert set(event.content["arguments"]) == {"message", "blocking", "completion_mode"}
+                    await get_approval_manager().respond_to_approval(
+                        event.content["id"], ApprovalStatus.APPROVED, user_id
+                    )
+
+        (run,) = child.runs
+        assert (run["input"], run["model"], run["reasoning"]) == ("Count to six", "openai/gpt-5.4-mini", None)
+        persisted = await db.get_conversation_part(build_execution_part_id(conv.id, successor_call_id))
+        assert persisted.input_data == {"message": "Count to six", "blocking": False, "completion_mode": "automatic"}
+    finally:
+        await _delete_owned_job_after_drain(successor_id)
+        await _delete_owned_job_after_drain(job_id)
+        await ConversationService.delete_conversation(conv.id)
+        clear_context()
+
+
 @pytest.mark.asyncio
 async def test_continuation_rolls_back_job_and_request_when_query_persistence_fails(owned_agent_runtime, monkeypatch):
     user_id = owned_agent_runtime.identity.user_id

@@ -579,7 +579,7 @@ class TestInitialSeqPropagation:
         assert payload["top_p"] == 0.42
         assert payload["frequency_penalty"] == 0.1
         assert payload["presence_penalty"] == -0.4
-        assert payload["reasoning"] is None
+        assert "reasoning" not in payload
         assert "reasoning_effort" not in payload
         assert payload["persist_trace_phases"] is True
         assert payload["voice"] == "friendly"

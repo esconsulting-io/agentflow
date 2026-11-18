@@ -8,7 +8,7 @@ interface. Set ``blocking=False`` at the call site to run in the background
 
 Inherits Agent's ``run()`` / ``_do()`` loop; differs by:
 - ``role = ExecutionType.SUB_AGENT`` (dispatch discriminator)
-- tool-call ``args_schema`` (handoff payload plus temperature/reasoning/blocking controls)
+- tool-call ``args_schema`` (handoff payload plus temperature/blocking/response-shaping controls)
 - ``execute_as_tool()`` adapter that unpacks those fields and calls ``run()``
 - ``parent_agent_id`` for multi-agent attribution
 """
@@ -22,10 +22,11 @@ from datetime import datetime
 from enum import Enum
 from functools import cached_property, lru_cache
 import json
-from typing import Any, ClassVar, Literal, Optional, cast
+from typing import Any, ClassVar, Literal, cast
 import uuid
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, create_model
+from pydantic import BaseModel, ConfigDict, Field, create_model, model_validator
+from pydantic_core import PydanticCustomError
 
 from framework.agents._models import CompletionMode, validate_sub_agent_completion_mode
 from framework.agents.agent import Agent
@@ -54,20 +55,9 @@ from framework.utils.serialization import safe_json_loads
 
 logger = get_logger()
 
-_SUB_AGENT_CONTROL_FIELD_NAMES = frozenset(
-    {
-        "model",
-        "temperature",
-        "reasoning",
-        "include_reasoning",
-        "blocking",
-        "completion_mode",
-        "voice",
-        "style",
-        "verbosity",
-    }
-)
-_LLM_HIDDEN_CONTROL_FIELD_NAMES = frozenset({"model", "reasoning", "include_reasoning"})
+# Controls only calling code sets, as ``execute_as_tool`` keyword arguments. They are not tool-call arguments:
+# the tool schema does not declare them and refuses a call or an approval edit that supplies one.
+_CALLER_ONLY_CONTROL_FIELD_NAMES = frozenset({"model", "reasoning", "include_reasoning"})
 
 
 def _string_option_enum(name: str, options: dict[str, tuple[str, str]]) -> Any:
@@ -80,14 +70,8 @@ _VERBOSITY_OPTION_TYPE = _string_option_enum("SubAgentVerbosityOption", VERBOSIT
 
 
 def _sub_agent_control_fields() -> dict[str, tuple[Any, Any]]:
+    """The controls a sub-agent tool call accepts as arguments."""
     return {
-        "model": (
-            str | None,
-            Field(
-                default=None,
-                description="Model override.",
-            ),
-        ),
         "temperature": (
             float | None,
             Field(
@@ -95,25 +79,6 @@ def _sub_agent_control_fields() -> dict[str, tuple[Any, Any]]:
                 ge=0.0,
                 le=2.0,
                 description="Temperature override.",
-            ),
-        ),
-        "reasoning": (
-            ReasoningConfig | None,
-            Field(
-                default=None,
-                description="Canonical reasoning control override.",
-            ),
-        ),
-        "include_reasoning": (
-            # StrictBool is an Annotated alias, so it cannot take part in a
-            # ``X | None`` union expression; Optional[...] is the same type.
-            Optional[StrictBool],  # noqa: UP045
-            Field(
-                default=None,
-                description=(
-                    "OpenRouter-only: whether provider reasoning should be returned in the response. "
-                    "Supplying it for any other provider's model is rejected at dispatch."
-                ),
             ),
         ),
         "voice": (
@@ -157,6 +122,32 @@ def _sub_agent_control_fields() -> dict[str, tuple[Any, Any]]:
     }
 
 
+_SUB_AGENT_CONTROL_FIELD_NAMES = _CALLER_ONLY_CONTROL_FIELD_NAMES | frozenset(_sub_agent_control_fields())
+
+
+def _refuse_caller_only_arguments(caller_only_field_names: frozenset[str]) -> Any:
+    """A before-validator that refuses tool-call arguments naming a caller-only control."""
+
+    def refuse(_cls: type[BaseModel], arguments: Any) -> Any:
+        if not isinstance(arguments, dict):
+            return arguments
+        supplied = sorted(caller_only_field_names.intersection(arguments))
+        if supplied:
+            raise PydanticCustomError(
+                "sub_agent_caller_only_argument",
+                "This sub-agent does not accept {names}: {subject} set by the run that calls it, not by "
+                "tool-call arguments. Call it again without {pronoun}.",
+                {
+                    "names": ", ".join(f"'{name}'" for name in supplied),
+                    "subject": "it is" if len(supplied) == 1 else "they are",
+                    "pronoun": "it" if len(supplied) == 1 else "them",
+                },
+            )
+        return arguments
+
+    return model_validator(mode="before")(classmethod(refuse))
+
+
 def _control_field_names(implementation: type["SubAgent"]) -> frozenset[str]:
     custom_input_model = implementation._sub_agent_definition.input_model
     if custom_input_model is None:
@@ -176,13 +167,15 @@ def _args_schema(implementation: type["SubAgent"], name: str) -> type[BaseModel]
             for field_name, field in _sub_agent_control_fields().items()
             if field_name in control_field_names
         }
-        if not control_fields:
+        caller_only_field_names = _CALLER_ONLY_CONTROL_FIELD_NAMES & control_field_names
+        if not control_fields and not caller_only_field_names:
             return custom_input_model
         return cast(
             type[BaseModel],
             model_factory(
                 f"{custom_input_model.__name__}WithSubAgentControls",
                 __base__=custom_input_model,
+                __validators__={"refuse_caller_only_arguments": _refuse_caller_only_arguments(caller_only_field_names)},
                 **control_fields,
             ),
         )
@@ -203,23 +196,19 @@ def _args_schema(implementation: type["SubAgent"], name: str) -> type[BaseModel]
     }
     return cast(
         type[BaseModel],
-        model_factory(schema_model_name, __config__=ConfigDict(extra="forbid"), **fields),
+        model_factory(
+            schema_model_name,
+            __config__=ConfigDict(extra="forbid"),
+            __validators__={
+                "refuse_caller_only_arguments": _refuse_caller_only_arguments(_CALLER_ONLY_CONTROL_FIELD_NAMES)
+            },
+            **fields,
+        ),
     )
 
 
 def _input_schema_openai(implementation: type["SubAgent"], name: str) -> dict[str, Any]:
-    schema = get_parameter_schema_clean(_args_schema(implementation, name))
-    hidden_fields = _LLM_HIDDEN_CONTROL_FIELD_NAMES & _control_field_names(implementation)
-    properties = schema.get("properties")
-    if isinstance(properties, dict):
-        for field_name in hidden_fields:
-            properties.pop(field_name, None)
-
-    required = schema.get("required")
-    if isinstance(required, list):
-        schema["required"] = [field_name for field_name in required if field_name not in hidden_fields]
-
-    return compact_tool_schema(schema)
+    return compact_tool_schema(get_parameter_schema_clean(_args_schema(implementation, name)))
 
 
 def _tool_definition(name: str, description: str | None, parameters: dict[str, Any]) -> dict[str, Any]:
@@ -318,7 +307,7 @@ class SubAgent(Agent):
 
     @cached_property
     def control_field_names(self) -> frozenset[str]:
-        """Control fields for this sub-agent's tool schema.
+        """Control fields of this sub-agent: its tool-call controls plus the caller-only ones.
 
         Custom handoff models own any colliding field names, so a payload field
         named ``voice``, ``style``, or ``verbosity`` should remain structured
@@ -328,7 +317,10 @@ class SubAgent(Agent):
 
     @cached_property
     def args_schema(self) -> type[BaseModel]:
-        """Pydantic schema for tool calling — rejects unknown fields.
+        """Pydantic schema for tool calling — rejects unknown fields and caller-only controls.
+
+        The parent model's schema is generated from it, and tool-call arguments and
+        approval edits are validated against it.
 
         Exposed as ``args_schema`` so ``SubAgent`` satisfies the same
         tool-protocol surface as ``Tool`` and can be stored directly in

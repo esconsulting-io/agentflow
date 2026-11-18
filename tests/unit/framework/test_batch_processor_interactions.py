@@ -873,11 +873,11 @@ async def test_background_sub_agent_job_uses_saved_controls_without_approval(mon
         message: str
         blocking: bool = True
         temperature: float
-        include_reasoning: bool
+        voice: str
 
     class FakeSubAgent:
         args_schema = HandoffInput
-        control_field_names = frozenset({"blocking", "temperature", "include_reasoning"})
+        control_field_names = frozenset({"blocking", "temperature", "voice"})
 
         def __init__(self) -> None:
             self.controls = {}
@@ -904,7 +904,7 @@ async def test_background_sub_agent_job_uses_saved_controls_without_approval(mon
     await processor.process_sub_agent_job(
         job_id="job-bg",
         sub_agent=sub_agent,
-        raw_args='{"message":"go","blocking":false,"temperature":0.2,"include_reasoning":false}',
+        raw_args='{"message":"go","blocking":false,"temperature":0.2,"voice":"friendly"}',
         tool_call_id="call-bg",
         tool_name="FakeSubAgent",
         conversation_id=None,
@@ -914,10 +914,10 @@ async def test_background_sub_agent_job_uses_saved_controls_without_approval(mon
         scoped_history=[],
         depth=1,
         temperature=0.9,
-        include_reasoning=True,
+        voice="candid",
     )
 
-    assert sub_agent.controls == {"blocking": False, "temperature": 0.2, "include_reasoning": False}
+    assert sub_agent.controls == {"blocking": False, "temperature": 0.2, "voice": "friendly"}
 
 
 async def test_background_execution_timeout_pauses_while_waiting_for_user() -> None:

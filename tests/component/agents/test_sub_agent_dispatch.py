@@ -486,7 +486,7 @@ async def test_dispatch_skips_known_empty_scoped_history_and_emits_quiet_progres
 
 
 @pytest.mark.asyncio
-async def test_dispatch_prefers_sub_agent_tool_reasoning_over_defaults():
+async def test_dispatch_applies_sub_agent_tool_response_preferences():
     master = Agent(name="ReasoningOverrideMaster", description="t", llm_config={"model": "openai/gpt-5.4"})
     sub = _CaptureRunKwargsSubAgent(name="ReasoningOverrideSub")
     master.register_sub_agent(sub)
@@ -500,8 +500,6 @@ async def test_dispatch_prefers_sub_agent_tool_reasoning_over_defaults():
                 "arguments": json.dumps(
                     {
                         "message": "go",
-                        "reasoning": {"mode": "effort", "effort": "high"},
-                        "include_reasoning": False,
                         "voice": "friendly",
                         "style": "balanced",
                         "verbosity": "low",
@@ -534,8 +532,8 @@ async def test_dispatch_prefers_sub_agent_tool_reasoning_over_defaults():
     ]
 
     assert any(event.type == EventType.END and event.call_id == "tc_reasoning_override_1" for event in events)
-    assert sub.run_kwargs["reasoning"] == ReasoningConfig(mode="effort", effort="high")
-    assert sub.run_kwargs["include_reasoning"] is False
+    assert sub.run_kwargs["reasoning"] is None
+    assert sub.run_kwargs["include_reasoning"] is None
     assert "reasoning_effort" not in sub.run_kwargs
     assert sub.run_kwargs["show_reasoning"] is False
     assert sub.run_kwargs["verbosity"] == "low"
@@ -787,7 +785,6 @@ async def test_dispatch_validates_sub_agent_schema_before_calling_sub_agent():
 
 async def _execute_model_override_capture(
     *,
-    tool_args: dict[str, object] | None = None,
     model: str | None = None,
     request_context: RuntimeContext | None = None,
 ) -> tuple[list[Event], _CaptureRunKwargsSubAgent]:
@@ -801,7 +798,7 @@ async def _execute_model_override_capture(
             "type": "function",
             "function": {
                 "name": "ModelOverrideDispatchSub",
-                "arguments": json.dumps({"message": "go", **(tool_args or {})}),
+                "arguments": json.dumps({"message": "go"}),
             },
         }
     ]
@@ -831,15 +828,11 @@ async def _execute_model_override_capture(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("llm_supplied_model", ["openai/gpt-5.5"])
-async def test_dispatch_honors_explicit_sub_agent_model_override(llm_supplied_model: str):
-    events, sub = await _execute_model_override_capture(
-        tool_args={"model": llm_supplied_model},
-        model="openai/gpt-5.4",
-    )
+async def test_dispatch_runs_sub_agent_on_the_parent_run_model():
+    events, sub = await _execute_model_override_capture(model="openai/gpt-5.4")
 
     assert any(event.type == EventType.END and event.call_id == "tc_model_override_1" for event in events)
-    assert sub.run_kwargs["model"] == llm_supplied_model
+    assert sub.run_kwargs["model"] == "openai/gpt-5.4"
 
 
 @pytest.mark.asyncio
