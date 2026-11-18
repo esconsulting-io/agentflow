@@ -98,9 +98,11 @@ meters exactly its `supported_prompt_cache_ttls`.
 Each table records the provider's published per-token prices:
 
 - OpenAI: the Batch and Flex rows of the pricing page, short and long context
-  (cache writes are the 30-minute write column). GPT-5.5 Pro publishes no
-  long-context Batch price and no cached-input Batch price; GPT-5.4 Batch cache
-  hits are $0.13 per million tokens as published.
+  (cache writes are the 30-minute write column). GPT-6.2 Astra, GPT-6.2 Sol and
+  GPT Image 1.5 have no Flex row. GPT-5.4 Mini and Nano publish no long-context
+  prices. GPT-5.5 Pro publishes no long-context Batch or Flex price and no
+  cached-input price for either; GPT-5.4 Batch and Flex cache hits are $0.13
+  per million tokens as published.
 - Anthropic: Batch input and output as published; cache hits and 5-minute
   cache writes apply the model's cache multipliers to the Batch input price,
   which Anthropic documents as stacking. Claude Haiku 5.5 carries both context
@@ -122,6 +124,15 @@ Pi entry informed it), including a service-tier table for every tier the
 provider publishes for that model. The catalog digest (`code:<sha256>`, the
 pricing version stamped on usage rows and model-spec rate cards) is computed at
 load from the normalized `models` object, so it changes with every entry edit.
+
+`spec.replays_reasoning_on_tool_turns` marks a model whose provider requires an
+assistant tool-call turn's `reasoning_content` to be sent back on the next
+request (OpenRouter DeepSeek V4 Pro and Flash).
+
+`aliases` (required list on every entry, possibly empty) holds the provider
+ids that resolve to the entry for lookup only: OpenAI dated snapshot ids, with
+and without the `openai/` prefix, and the undated friendly id of a dated
+canonical id. Aliases are unique across the catalog and never a canonical id.
 
 `default_enabled` (required boolean on every entry) puts the model in the
 initial selection for new tenants. Existing tenants keep their saved selection,

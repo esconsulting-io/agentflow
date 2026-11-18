@@ -26,6 +26,8 @@ pytestmark = [pytest.mark.unit, pytest.mark.fast]
         ("openai/gpt-6.2-astra", "batch", "0.004", "0.0002", "0.02"),
         ("openai/gpt-6.2-sol", "default", "0.002", "0.0001", "0.01"),
         ("openai/gpt-5.4", "batch", "0.00125", "0.00013", "0.0075"),
+        ("openai/gpt-5.4", "flex", "0.00125", "0.00013", "0.0075"),
+        ("openai/gpt-5.4-nano", "flex", "0.0001", "0.00001", "0.000625"),
         ("openai/gpt-6.1-terra", "default", "0.001", "0.00005", "0.005"),
         ("openai/gpt-6.1-terra", "flex", "0.0005", "0.000025", "0.0025"),
         ("anthropic/claude-fable-5-2", "default", "0.008", "0.0002", "0.04"),
@@ -77,6 +79,7 @@ def test_current_model_usage_charges_match_published_prices(model, tier, input_c
         ("anthropic/claude-haiku-5-5", 100001, 0, "default", "0.0525005"),
         ("anthropic/claude-haiku-5-5", 100001, 1000, "batch", "0.02627525"),
         ("openai/gpt-5.4", 272001, 1000, "batch", "0.6915025"),
+        ("openai/gpt-5.5", 272001, 1000, "flex", "1.383005"),
         ("xai/grok-4.7", 199999, 0, "default", "0.405998"),
         ("xai/grok-4.7", 200000, 0, "default", "0.812"),
         ("xai/grok-4.7", 199999, 0, "batch", "0.3247984"),
@@ -635,7 +638,7 @@ def test_unpublished_non_default_provider_service_tier_fails_closed(model_name: 
 def test_openai_flex_requires_catalog_pricing():
     with pytest.raises(KeyError, match="No published"):
         compute_cost(
-            model_name="openai/gpt-5.4-mini",
+            model_name="openai/gpt-6.2-astra",
             input_tokens=1_000_000,
             output_tokens=1_000_000,
             service_tier="flex",

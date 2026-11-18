@@ -173,7 +173,6 @@ from framework.llm.http_client import (
 )
 from framework.llm.message_content import prepare_message_content
 from framework.llm.model_registry import (
-    DEEPSEEK_V4_REASONING_MODELS,
     SAMPLING_PARAMETER_NAMES,
     ReasoningBudgetTooLargeError,
     ReasoningConfig,
@@ -4909,9 +4908,11 @@ _REASONING_REPLAY_SUPPRESSED_METRIC = "reasoning_blocks_replay_suppressed"
 
 
 def _preserve_reasoning_content_for_dispatch(message: dict[str, Any], model: str) -> bool:
-    """Keep DeepSeek V4 CoT on assistant tool-call turns for the next request."""
+    """Keep chain-of-thought on assistant tool-call turns for models whose provider requires its replay."""
+    spec = get_model_spec(model)
     return (
-        model in DEEPSEEK_V4_REASONING_MODELS
+        spec is not None
+        and spec.replays_reasoning_on_tool_turns
         and message.get("role") == MessageRole.ASSISTANT
         and bool(message.get("tool_calls"))
         and isinstance(message.get("reasoning_content"), str)

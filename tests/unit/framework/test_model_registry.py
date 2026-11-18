@@ -835,6 +835,29 @@ def test_static_catalog_requires_boolean_default_enabled(tmp_path: Path, default
         model_registry._load_static_code_catalog(invalid_path)
 
 
+@pytest.mark.parametrize(
+    ("aliases", "error"),
+    [
+        (None, "requires an aliases list"),
+        (["gpt-5.4 "], "requires an aliases list"),
+        (["openai/gpt-5.5"], "alias 'openai/gpt-5.5' is not unique"),
+        (["openai/gpt-5.5-2026-04-23"], "alias 'openai/gpt-5.5-2026-04-23' is not unique"),
+    ],
+)
+def test_static_catalog_requires_unique_explicit_aliases(tmp_path: Path, aliases, error: str) -> None:
+    payload = json.loads(model_registry._CODE_CATALOG_PATH.read_text(encoding="utf-8"))
+    entry = payload["models"]["openai/gpt-5.4"]
+    if aliases is None:
+        del entry["aliases"]
+    else:
+        entry["aliases"] = aliases
+    invalid_path = tmp_path / "models.json"
+    invalid_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(RuntimeError, match=error):
+        model_registry._load_static_code_catalog(invalid_path)
+
+
 def test_static_catalog_digest_changes_with_a_financial_fact(tmp_path: Path) -> None:
     payload = json.loads(model_registry._CODE_CATALOG_PATH.read_text(encoding="utf-8"))
     payload["models"]["openai/gpt-5.4"]["spec"]["cost_per_1k_tokens"]["input"] = "999"

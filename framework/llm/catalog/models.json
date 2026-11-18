@@ -4,6 +4,7 @@
   "models": {
     "anthropic/claude-fable-5": {
       "default_enabled": false,
+      "aliases": [],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -50,6 +51,7 @@
             "output": "0.025"
           }
         },
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [
           "5m",
           "1h"
@@ -73,6 +75,7 @@
     },
     "anthropic/claude-fable-5-1": {
       "default_enabled": true,
+      "aliases": [],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -119,6 +122,7 @@
             "output": "0.025"
           }
         },
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [
           "5m",
           "1h"
@@ -148,6 +152,7 @@
     },
     "anthropic/claude-fable-5-2": {
       "default_enabled": true,
+      "aliases": [],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -195,6 +200,7 @@
             "output": "0.02"
           }
         },
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [
           "5m",
           "1h"
@@ -223,6 +229,9 @@
     },
     "anthropic/claude-haiku-4-5-20251001": {
       "default_enabled": true,
+      "aliases": [
+        "anthropic/claude-haiku-4-5"
+      ],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -270,6 +279,7 @@
             "output": "0.0025"
           }
         },
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [
           "5m",
           "1h"
@@ -301,6 +311,7 @@
     },
     "anthropic/claude-haiku-5-5": {
       "default_enabled": true,
+      "aliases": [],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -359,6 +370,7 @@
             "output": "0.00025"
           }
         },
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [
           "5m",
           "1h"
@@ -388,6 +400,7 @@
     },
     "anthropic/claude-mythos-5": {
       "default_enabled": false,
+      "aliases": [],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -434,6 +447,7 @@
             "output": "0.025"
           }
         },
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [
           "5m",
           "1h"
@@ -457,6 +471,9 @@
     },
     "anthropic/claude-opus-4-5-20251101": {
       "default_enabled": true,
+      "aliases": [
+        "anthropic/claude-opus-4-5"
+      ],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -504,6 +521,7 @@
             "output": "0.0125"
           }
         },
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [
           "5m",
           "1h"
@@ -535,6 +553,7 @@
     },
     "anthropic/claude-opus-4-6": {
       "default_enabled": true,
+      "aliases": [],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -581,6 +600,7 @@
             "output": "0.0125"
           }
         },
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [
           "5m",
           "1h"
@@ -612,6 +632,7 @@
     },
     "anthropic/claude-opus-4-7": {
       "default_enabled": true,
+      "aliases": [],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -659,6 +680,7 @@
             "output": "0.0125"
           }
         },
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [
           "5m",
           "1h"
@@ -685,6 +707,7 @@
     },
     "anthropic/claude-opus-4-8": {
       "default_enabled": true,
+      "aliases": [],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -732,6 +755,7 @@
             "output": "0.0125"
           }
         },
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [
           "5m",
           "1h"
@@ -755,6 +779,7 @@
     },
     "anthropic/claude-opus-5": {
       "default_enabled": false,
+      "aliases": [],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -801,6 +826,7 @@
             "output": "0.0125"
           }
         },
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [
           "5m",
           "1h"
@@ -824,6 +850,7 @@
     },
     "anthropic/claude-opus-5-5": {
       "default_enabled": true,
+      "aliases": [],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -870,6 +897,7 @@
             "output": "0.01"
           }
         },
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [
           "5m",
           "1h"
@@ -899,6 +927,9 @@
     },
     "anthropic/claude-sonnet-4-5-20250929": {
       "default_enabled": true,
+      "aliases": [
+        "anthropic/claude-sonnet-4-5"
+      ],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -946,6 +977,7 @@
             "output": "0.0075"
           }
         },
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [
           "5m",
           "1h"
@@ -977,6 +1009,7 @@
     },
     "anthropic/claude-sonnet-4-6": {
       "default_enabled": true,
+      "aliases": [],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -1023,6 +1056,7 @@
             "output": "0.0075"
           }
         },
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [
           "5m",
           "1h"
@@ -1054,6 +1088,7 @@
     },
     "anthropic/claude-sonnet-5": {
       "default_enabled": false,
+      "aliases": [],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -1099,6 +1134,7 @@
             "output": "0.005"
           }
         },
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [
           "5m",
           "1h"
@@ -1122,6 +1158,7 @@
     },
     "anthropic/claude-sonnet-5-5": {
       "default_enabled": true,
+      "aliases": [],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -1168,6 +1205,7 @@
             "output": "0.005"
           }
         },
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [
           "5m",
           "1h"
@@ -1197,6 +1235,7 @@
     },
     "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0": {
       "default_enabled": true,
+      "aliases": [],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -1230,6 +1269,7 @@
         "released_at": "2024-10-22",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [
           "5m"
         ],
@@ -1260,6 +1300,7 @@
     },
     "bedrock/anthropic.claude-3-5-sonnet-20241022-v2:0": {
       "default_enabled": true,
+      "aliases": [],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -1293,6 +1334,7 @@
         "released_at": "2024-10-22",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -1321,6 +1363,7 @@
     },
     "bedrock/anthropic.claude-3-7-sonnet-20250219-v1:0": {
       "default_enabled": true,
+      "aliases": [],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -1359,6 +1402,7 @@
         "released_at": "2025-02-24",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [
           "5m"
         ],
@@ -1389,6 +1433,7 @@
     },
     "bedrock/anthropic.claude-sonnet-4-20250514-v1:0": {
       "default_enabled": true,
+      "aliases": [],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -1429,6 +1474,7 @@
         "released_at": "2025-05-22",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [
           "5m"
         ],
@@ -1459,6 +1505,7 @@
     },
     "gemini/gemini-2.5-flash-lite": {
       "default_enabled": true,
+      "aliases": [],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -1504,6 +1551,7 @@
             "output": "0.0002"
           }
         },
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -1536,6 +1584,7 @@
     },
     "gemini/gemini-3-flash-preview": {
       "default_enabled": true,
+      "aliases": [],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -1581,6 +1630,7 @@
             "output": "0.0015"
           }
         },
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -1613,6 +1663,7 @@
     },
     "gemini/gemini-3.1-flash-image": {
       "default_enabled": false,
+      "aliases": [],
       "spec": {
         "name": "Gemini 3.1 Flash Image",
         "context_window": null,
@@ -1676,6 +1727,7 @@
         "supports_json_schema_response_format": false,
         "supported_text_verbosity": null,
         "supports_prompt_caching": false,
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "thinking_mechanism": null,
         "supported_sampling_params": [],
@@ -1694,6 +1746,7 @@
     },
     "gemini/gemini-3.1-flash-lite": {
       "default_enabled": true,
+      "aliases": [],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -1739,6 +1792,7 @@
             "output": "0.00075"
           }
         },
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -1768,6 +1822,7 @@
     },
     "gemini/gemini-3.1-pro-preview": {
       "default_enabled": true,
+      "aliases": [],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -1825,6 +1880,7 @@
             "output": "0.006"
           }
         },
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -1857,6 +1913,7 @@
     },
     "gemini/gemini-3.5-flash": {
       "default_enabled": true,
+      "aliases": [],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -1895,6 +1952,7 @@
         "released_at": "2026-05-19",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -1920,6 +1978,7 @@
     },
     "gemini/gemini-3.5-flash-lite": {
       "default_enabled": true,
+      "aliases": [],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -1977,6 +2036,7 @@
             "output": "0.0045"
           }
         },
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [],
         "supported_text_verbosity": null,
@@ -2006,6 +2066,7 @@
     },
     "gemini/gemini-3.8-flash": {
       "default_enabled": true,
+      "aliases": [],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -2062,6 +2123,7 @@
             "output": "0.006750"
           }
         },
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [],
         "supported_text_verbosity": null,
@@ -2099,6 +2161,10 @@
     },
     "openai/gpt-5.4": {
       "default_enabled": true,
+      "aliases": [
+        "gpt-5.4-2026-03-05",
+        "openai/gpt-5.4-2026-03-05"
+      ],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -2119,6 +2185,12 @@
         },
         "long_context_service_tier_cost_per_1k_tokens": {
           "batch": {
+            "cache_write": null,
+            "cached": "0.00025",
+            "input": "0.0025",
+            "output": "0.01125"
+          },
+          "flex": {
             "cache_write": null,
             "cached": "0.00025",
             "input": "0.0025",
@@ -2155,8 +2227,15 @@
             "cached": "0.00013",
             "input": "0.00125",
             "output": "0.0075"
+          },
+          "flex": {
+            "cache_write": null,
+            "cached": "0.00013",
+            "input": "0.00125",
+            "output": "0.0075"
           }
         },
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -2188,6 +2267,10 @@
     },
     "openai/gpt-5.4-mini": {
       "default_enabled": true,
+      "aliases": [
+        "gpt-5.4-mini-2026-03-17",
+        "openai/gpt-5.4-mini-2026-03-17"
+      ],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -2232,8 +2315,15 @@
             "cached": "0.0000375",
             "input": "0.000375",
             "output": "0.00225"
+          },
+          "flex": {
+            "cache_write": null,
+            "cached": "0.0000375",
+            "input": "0.000375",
+            "output": "0.00225"
           }
         },
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -2265,6 +2355,10 @@
     },
     "openai/gpt-5.4-nano": {
       "default_enabled": true,
+      "aliases": [
+        "gpt-5.4-nano-2026-03-17",
+        "openai/gpt-5.4-nano-2026-03-17"
+      ],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -2309,8 +2403,15 @@
             "cached": "0.00001",
             "input": "0.0001",
             "output": "0.000625"
+          },
+          "flex": {
+            "cache_write": null,
+            "cached": "0.00001",
+            "input": "0.0001",
+            "output": "0.000625"
           }
         },
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -2343,6 +2444,10 @@
     },
     "openai/gpt-5.5": {
       "default_enabled": true,
+      "aliases": [
+        "gpt-5.5-2026-04-23",
+        "openai/gpt-5.5-2026-04-23"
+      ],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -2363,6 +2468,12 @@
         },
         "long_context_service_tier_cost_per_1k_tokens": {
           "batch": {
+            "cache_write": null,
+            "cached": "0.0005",
+            "input": "0.005",
+            "output": "0.0225"
+          },
+          "flex": {
             "cache_write": null,
             "cached": "0.0005",
             "input": "0.005",
@@ -2399,8 +2510,15 @@
             "cached": "0.00025",
             "input": "0.0025",
             "output": "0.015"
+          },
+          "flex": {
+            "cache_write": null,
+            "cached": "0.00025",
+            "input": "0.0025",
+            "output": "0.015"
           }
         },
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -2432,6 +2550,10 @@
     },
     "openai/gpt-5.5-pro": {
       "default_enabled": false,
+      "aliases": [
+        "gpt-5.5-pro-2026-04-23",
+        "openai/gpt-5.5-pro-2026-04-23"
+      ],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -2479,8 +2601,15 @@
             "cached": null,
             "input": "0.015",
             "output": "0.09"
+          },
+          "flex": {
+            "cache_write": null,
+            "cached": null,
+            "input": "0.015",
+            "output": "0.09"
           }
         },
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -2512,6 +2641,10 @@
     },
     "openai/gpt-5.6-luna": {
       "default_enabled": false,
+      "aliases": [
+        "gpt-5.6-luna-2026-07-09",
+        "openai/gpt-5.6-luna-2026-07-09"
+      ],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -2532,6 +2665,12 @@
         },
         "long_context_service_tier_cost_per_1k_tokens": {
           "batch": {
+            "cache_write": null,
+            "cached": "0.00002",
+            "input": "0.0002",
+            "output": "0.0009"
+          },
+          "flex": {
             "cache_write": null,
             "cached": "0.00002",
             "input": "0.0002",
@@ -2569,8 +2708,15 @@
             "cached": "0.00001",
             "input": "0.0001",
             "output": "0.0006"
+          },
+          "flex": {
+            "cache_write": null,
+            "cached": "0.00001",
+            "input": "0.0001",
+            "output": "0.0006"
           }
         },
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -2599,6 +2745,10 @@
     },
     "openai/gpt-5.6-sol": {
       "default_enabled": false,
+      "aliases": [
+        "gpt-5.6-sol-2026-07-09",
+        "openai/gpt-5.6-sol-2026-07-09"
+      ],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -2619,6 +2769,12 @@
         },
         "long_context_service_tier_cost_per_1k_tokens": {
           "batch": {
+            "cache_write": null,
+            "cached": "0.0004",
+            "input": "0.004",
+            "output": "0.015"
+          },
+          "flex": {
             "cache_write": null,
             "cached": "0.0004",
             "input": "0.004",
@@ -2656,8 +2812,15 @@
             "cached": "0.0002",
             "input": "0.002",
             "output": "0.01"
+          },
+          "flex": {
+            "cache_write": null,
+            "cached": "0.0002",
+            "input": "0.002",
+            "output": "0.01"
           }
         },
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -2686,6 +2849,10 @@
     },
     "openai/gpt-5.6-terra": {
       "default_enabled": false,
+      "aliases": [
+        "gpt-5.6-terra-2026-07-09",
+        "openai/gpt-5.6-terra-2026-07-09"
+      ],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -2706,6 +2873,12 @@
         },
         "long_context_service_tier_cost_per_1k_tokens": {
           "batch": {
+            "cache_write": null,
+            "cached": "0.0002",
+            "input": "0.002",
+            "output": "0.009"
+          },
+          "flex": {
             "cache_write": null,
             "cached": "0.0002",
             "input": "0.002",
@@ -2743,8 +2916,15 @@
             "cached": "0.0001",
             "input": "0.001",
             "output": "0.006"
+          },
+          "flex": {
+            "cache_write": null,
+            "cached": "0.0001",
+            "input": "0.001",
+            "output": "0.006"
           }
         },
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -2773,6 +2953,10 @@
     },
     "openai/gpt-6-astra": {
       "default_enabled": true,
+      "aliases": [
+        "gpt-6-astra-2026-09-03",
+        "openai/gpt-6-astra-2026-09-03"
+      ],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -2843,6 +3027,7 @@
             "output": "0.025"
           }
         },
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [],
         "supported_text_verbosity": [
@@ -2873,6 +3058,10 @@
     },
     "openai/gpt-6-luna": {
       "default_enabled": true,
+      "aliases": [
+        "gpt-6-luna-2026-09-22",
+        "openai/gpt-6-luna-2026-09-22"
+      ],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -2944,6 +3133,7 @@
             "output": "0.00025"
           }
         },
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [],
         "supported_text_verbosity": [
@@ -2974,6 +3164,10 @@
     },
     "openai/gpt-6.1-sol": {
       "default_enabled": true,
+      "aliases": [
+        "gpt-6.1-sol-2026-09-29",
+        "openai/gpt-6.1-sol-2026-09-29"
+      ],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -3044,6 +3238,7 @@
             "output": "0.005"
           }
         },
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [],
         "supported_text_verbosity": [
@@ -3074,6 +3269,10 @@
     },
     "openai/gpt-6.1-terra": {
       "default_enabled": true,
+      "aliases": [
+        "gpt-6.1-terra-2026-10-26",
+        "openai/gpt-6.1-terra-2026-10-26"
+      ],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -3146,6 +3345,7 @@
             "output": "0.0025"
           }
         },
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [],
         "supported_text_verbosity": [
@@ -3177,6 +3377,10 @@
     },
     "openai/gpt-6.2-astra": {
       "default_enabled": true,
+      "aliases": [
+        "gpt-6.2-astra-2026-11-17",
+        "openai/gpt-6.2-astra-2026-11-17"
+      ],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -3236,6 +3440,7 @@
             "output": "0.02"
           }
         },
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [],
         "supported_text_verbosity": [
@@ -3267,6 +3472,10 @@
     },
     "openai/gpt-6.2-sol": {
       "default_enabled": true,
+      "aliases": [
+        "gpt-6.2-sol-2026-11-17",
+        "openai/gpt-6.2-sol-2026-11-17"
+      ],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -3326,6 +3535,7 @@
             "output": "0.005"
           }
         },
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [],
         "supported_text_verbosity": [
@@ -3357,6 +3567,10 @@
     },
     "openai/gpt-image-1.5": {
       "default_enabled": false,
+      "aliases": [
+        "gpt-image-1.5-2025-12-16",
+        "openai/gpt-image-1.5-2025-12-16"
+      ],
       "spec": {
         "name": "GPT Image 1.5",
         "context_window": null,
@@ -3426,6 +3640,7 @@
         "supports_json_schema_response_format": false,
         "supported_text_verbosity": null,
         "supports_prompt_caching": false,
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "thinking_mechanism": null,
         "supported_sampling_params": [],
@@ -3444,6 +3659,7 @@
     },
     "openrouter/anthropic/claude-haiku-4.5": {
       "default_enabled": false,
+      "aliases": [],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -3477,6 +3693,7 @@
         "released_at": "2025-10-15",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -3505,6 +3722,7 @@
     },
     "openrouter/anthropic/claude-opus-4.8": {
       "default_enabled": false,
+      "aliases": [],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -3544,6 +3762,7 @@
         "released_at": "2026-05-28",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [],
         "supported_text_verbosity": null,
@@ -3564,6 +3783,7 @@
     },
     "openrouter/anthropic/claude-sonnet-4.6": {
       "default_enabled": false,
+      "aliases": [],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -3602,6 +3822,7 @@
         "released_at": "2026-02-17",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -3630,6 +3851,7 @@
     },
     "openrouter/cohere/north-mini-code:free": {
       "default_enabled": true,
+      "aliases": [],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -3663,6 +3885,7 @@
         "released_at": "2026-06-17",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -3688,6 +3911,7 @@
     },
     "openrouter/deepseek/deepseek-v4-flash": {
       "default_enabled": true,
+      "aliases": [],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -3724,6 +3948,7 @@
         "released_at": "2026-04-24",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
+        "replays_reasoning_on_tool_turns": true,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -3752,6 +3977,7 @@
     },
     "openrouter/deepseek/deepseek-v4-pro": {
       "default_enabled": true,
+      "aliases": [],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -3788,6 +4014,7 @@
         "released_at": "2026-04-24",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
+        "replays_reasoning_on_tool_turns": true,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -3816,6 +4043,7 @@
     },
     "openrouter/google/gemini-3.1-pro-preview": {
       "default_enabled": false,
+      "aliases": [],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -3858,6 +4086,7 @@
         "released_at": "2026-02-19",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -3886,6 +4115,7 @@
     },
     "openrouter/google/gemini-3.5-flash": {
       "default_enabled": false,
+      "aliases": [],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -3924,6 +4154,7 @@
         "released_at": "2026-05-19",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -3949,6 +4180,7 @@
     },
     "openrouter/google/gemma-3-27b-it": {
       "default_enabled": true,
+      "aliases": [],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -3982,6 +4214,7 @@
         "released_at": "2025-03-12",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -4010,6 +4243,7 @@
     },
     "openrouter/meta-llama/llama-3.3-70b-instruct": {
       "default_enabled": true,
+      "aliases": [],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -4043,6 +4277,7 @@
         "released_at": "2024-12-06",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -4071,6 +4306,7 @@
     },
     "openrouter/meta/muse-spark-1.1": {
       "default_enabled": true,
+      "aliases": [],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -4110,6 +4346,7 @@
         "released_at": "2026-07-16",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -4135,6 +4372,7 @@
     },
     "openrouter/minimax/minimax-m3": {
       "default_enabled": true,
+      "aliases": [],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -4168,6 +4406,7 @@
         "released_at": "2026-05-31",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -4193,6 +4432,7 @@
     },
     "openrouter/mistralai/codestral-2508": {
       "default_enabled": true,
+      "aliases": [],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -4226,6 +4466,7 @@
         "released_at": "2025-08-01",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -4254,6 +4495,7 @@
     },
     "openrouter/mistralai/mistral-large-2512": {
       "default_enabled": true,
+      "aliases": [],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -4287,6 +4529,7 @@
         "released_at": "2025-12-01",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -4315,6 +4558,7 @@
     },
     "openrouter/moonshotai/kimi-k3": {
       "default_enabled": true,
+      "aliases": [],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -4352,6 +4596,7 @@
         "released_at": "2026-07-16",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -4377,6 +4622,7 @@
     },
     "openrouter/openai/gpt-5.4": {
       "default_enabled": false,
+      "aliases": [],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -4421,6 +4667,7 @@
         "released_at": "2026-03-05",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -4449,6 +4696,7 @@
     },
     "openrouter/openai/gpt-5.4-mini": {
       "default_enabled": false,
+      "aliases": [],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -4488,6 +4736,7 @@
         "released_at": "2026-03-17",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -4516,6 +4765,7 @@
     },
     "openrouter/openai/gpt-5.4-nano": {
       "default_enabled": false,
+      "aliases": [],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -4555,6 +4805,7 @@
         "released_at": "2026-03-17",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -4583,6 +4834,7 @@
     },
     "openrouter/openai/gpt-oss-safeguard-20b": {
       "default_enabled": true,
+      "aliases": [],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -4616,6 +4868,7 @@
         "released_at": "2025-10-29",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -4644,6 +4897,7 @@
     },
     "openrouter/poolside/laguna-s-2.1": {
       "default_enabled": true,
+      "aliases": [],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -4677,6 +4931,7 @@
         "released_at": "2026-07-21",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -4702,6 +4957,7 @@
     },
     "openrouter/qwen/qwen3-235b-a22b-thinking-2507": {
       "default_enabled": true,
+      "aliases": [],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -4735,6 +4991,7 @@
         "released_at": "2025-07-25",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -4763,6 +5020,7 @@
     },
     "openrouter/qwen/qwen3.7-max": {
       "default_enabled": true,
+      "aliases": [],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -4796,6 +5054,7 @@
         "released_at": "2026-05-21",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -4821,6 +5080,7 @@
     },
     "openrouter/thinkingmachines/inkling": {
       "default_enabled": true,
+      "aliases": [],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -4861,6 +5121,7 @@
         "released_at": "2026-07-17",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -4886,6 +5147,7 @@
     },
     "openrouter/x-ai/grok-4.3": {
       "default_enabled": false,
+      "aliases": [],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -4929,6 +5191,7 @@
         "released_at": "2026-05-15",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -4957,6 +5220,7 @@
     },
     "openrouter/z-ai/glm-5.2": {
       "default_enabled": true,
+      "aliases": [],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -4993,6 +5257,7 @@
         "released_at": "2026-06-16",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -5018,6 +5283,7 @@
     },
     "xai/grok-3": {
       "default_enabled": true,
+      "aliases": [],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -5051,6 +5317,7 @@
         "released_at": "2025-04-03",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -5079,6 +5346,7 @@
     },
     "xai/grok-3-mini": {
       "default_enabled": true,
+      "aliases": [],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -5115,6 +5383,7 @@
         "released_at": "2025-04-03",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -5143,6 +5412,7 @@
     },
     "xai/grok-4": {
       "default_enabled": true,
+      "aliases": [],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -5176,6 +5446,7 @@
         "released_at": "2025-07-09",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -5204,6 +5475,7 @@
     },
     "xai/grok-4-1-fast-non-reasoning": {
       "default_enabled": true,
+      "aliases": [],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -5237,6 +5509,7 @@
         "released_at": "2025-11-19",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -5265,6 +5538,7 @@
     },
     "xai/grok-4-1-fast-reasoning": {
       "default_enabled": true,
+      "aliases": [],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -5298,6 +5572,7 @@
         "released_at": "2025-11-19",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -5323,6 +5598,7 @@
     },
     "xai/grok-4.20": {
       "default_enabled": true,
+      "aliases": [],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -5356,6 +5632,7 @@
         "released_at": "2026-03-10",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -5381,6 +5658,7 @@
     },
     "xai/grok-4.20-0309-non-reasoning": {
       "default_enabled": true,
+      "aliases": [],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -5414,6 +5692,7 @@
         "released_at": "2026-03-09",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -5442,6 +5721,7 @@
     },
     "xai/grok-4.20-0309-reasoning": {
       "default_enabled": true,
+      "aliases": [],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -5475,6 +5755,7 @@
         "released_at": "2026-03-09",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -5503,6 +5784,7 @@
     },
     "xai/grok-4.20-multi-agent": {
       "default_enabled": true,
+      "aliases": [],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -5541,6 +5823,7 @@
         "released_at": "2026-03-10",
         "requires_responses_api": true,
         "service_tier_cost_per_1k_tokens": null,
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -5566,6 +5849,7 @@
     },
     "xai/grok-4.20-multi-agent-0309": {
       "default_enabled": true,
+      "aliases": [],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -5604,6 +5888,7 @@
         "released_at": "2026-03-09",
         "requires_responses_api": true,
         "service_tier_cost_per_1k_tokens": null,
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -5629,6 +5914,7 @@
     },
     "xai/grok-4.20-non-reasoning": {
       "default_enabled": true,
+      "aliases": [],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -5662,6 +5948,7 @@
         "released_at": "2026-03-10",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -5687,6 +5974,7 @@
     },
     "xai/grok-4.3": {
       "default_enabled": true,
+      "aliases": [],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -5725,6 +6013,7 @@
         "released_at": "2026-05-15",
         "requires_responses_api": false,
         "service_tier_cost_per_1k_tokens": null,
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -5753,6 +6042,7 @@
     },
     "xai/grok-4.7": {
       "default_enabled": true,
+      "aliases": [],
       "spec": {
         "catalog_discovered_at": null,
         "catalog_source": null,
@@ -5810,6 +6100,7 @@
             "output": "0.0048"
           }
         },
+        "replays_reasoning_on_tool_turns": false,
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "temperature",

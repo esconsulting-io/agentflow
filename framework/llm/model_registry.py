@@ -312,6 +312,9 @@ class ModelSpec:
     # blocks; unsupported models reject them). Direct Anthropic models all
     # honour ``cache_control``; this flag is not consulted for them.
     supports_prompt_caching: bool = False
+    # The provider requires an assistant tool-call turn's ``reasoning_content``
+    # to be sent back on the next request (DeepSeek V4 thinking mode).
+    replays_reasoning_on_tool_turns: bool = False
     # Exact provider-published TTLs. Bedrock models must declare these per
     # model; an empty set means AgentFlow must not emit a TTL-specific marker.
     supported_prompt_cache_ttls: frozenset[str] = field(default_factory=frozenset)
@@ -884,14 +887,6 @@ TENANT_OWNED_SYSTEM_AGENT_LLM_CONFIG_KEYS: frozenset[str] = frozenset(
 )
 
 
-DEEPSEEK_V4_REASONING_MODELS: frozenset[str] = frozenset(
-    {
-        "openrouter/deepseek/deepseek-v4-pro",
-        "openrouter/deepseek/deepseek-v4-flash",
-    }
-)
-
-
 # LiteLLM route prefixes that map to a different application provider key.
 PROVIDER_ALIASES = {"gemini": "google"}
 
@@ -908,6 +903,7 @@ _STATIC_BOOLEAN_FIELDS = frozenset(
         "supports_prompt_caching",
         "top_p_max_inclusive",
         "requires_responses_api",
+        "replays_reasoning_on_tool_turns",
     }
 )
 _STATIC_NUMBER_FIELDS = frozenset({"default_temperature", "min_temperature", "max_temperature"})
@@ -1123,6 +1119,7 @@ def _load_static_code_catalog(path: Path = _CODE_CATALOG_PATH) -> tuple[dict[str
         raise RuntimeError("Static model catalog captured_at is required")
 
     specs: dict[str, ModelSpec] = {}
+    alias_owners: dict[str, str] = {}
     for model_id, entry in raw_models.items():
         if not _is_static_catalog_model_id(model_id):
             raise RuntimeError(f"Static model catalog contains invalid model id {model_id!r}")
@@ -1130,6 +1127,15 @@ def _load_static_code_catalog(path: Path = _CODE_CATALOG_PATH) -> tuple[dict[str
             raise RuntimeError(f"Static model catalog entry {model_id!r} has no upstream provenance")
         if not isinstance(entry.get("default_enabled"), bool):
             raise RuntimeError(f"Static model catalog entry {model_id!r} requires a boolean default_enabled")
+        aliases = entry.get("aliases")
+        if not isinstance(aliases, list) or not all(
+            isinstance(alias, str) and alias and alias == alias.strip() for alias in aliases
+        ):
+            raise RuntimeError(f"Static model catalog entry {model_id!r} requires an aliases list of trimmed ids")
+        for alias in aliases:
+            if alias in raw_models or alias in alias_owners:
+                raise RuntimeError(f"Static model catalog alias {alias!r} is not unique")
+            alias_owners[alias] = model_id
         spec_payload = entry.get("spec")
         if not isinstance(spec_payload, dict):
             raise RuntimeError(f"Static model catalog entry {model_id!r} has no spec object")
@@ -1251,25 +1257,6 @@ def validate_model_specs(specs: Mapping[str, ModelSpec], *, source: str) -> None
 _validate_default_reasoning_effort_contract(_CANONICAL_REGISTRY, source="Code registry")
 
 
-def _openai_release_snapshot_aliases(model_id: str, spec: ModelSpec) -> tuple[str, ...]:
-    """Return provider response aliases for OpenAI dated snapshot names."""
-    provider, bare_model_id = model_id.split("/", 1)
-    if provider != "openai" or not bare_model_id.startswith("gpt-") or not spec.released_at:
-        return ()
-    snapshot_id = f"{bare_model_id}-{spec.released_at}"
-    return (snapshot_id, f"{provider}/{snapshot_id}")
-
-
-def _dated_release_alias(model_id: str) -> str | None:
-    """Return a provider-qualified alias for a dated canonical snapshot ID."""
-    provider, bare_model_id = model_id.split("/", 1)
-    base_model_id, separator, date_suffix = bare_model_id.rpartition("-")
-    alias = f"{provider}/{base_model_id}"
-    if separator and len(date_suffix) == 8 and date_suffix.isdigit() and alias not in _CANONICAL_REGISTRY:
-        return alias
-    return None
-
-
 # Build the lookup registry: both canonical "provider/model" and bare "model"
 # keys point to the same ModelSpec.
 MODEL_REGISTRY: dict[str, ModelSpec] = {}
@@ -1280,18 +1267,10 @@ for _key, _spec in _CANONICAL_REGISTRY.items():
     if "/" not in _bare and _bare not in MODEL_REGISTRY:
         MODEL_REGISTRY[_bare] = _spec
         _MODEL_ID_ALIASES[_bare] = _key
-
-    # Some OpenAI paths surface concrete snapshot IDs (for example,
-    # "gpt-5.4-mini-2026-03-17") around runtime calls and usage metadata.
-    # Keep those aliases lookup-only so public supported-model lists remain
-    # canonical.
-    for _alias in _openai_release_snapshot_aliases(_key, _spec):
-        _MODEL_ID_ALIASES.setdefault(_alias, _key)
-    if _alias := _dated_release_alias(_key):
-        # LiteLLM commonly publishes both a friendly provider alias and its
-        # dated snapshot. Keep the dated code-owned identity canonical without
-        # adding another supported-model entry.
-        _MODEL_ID_ALIASES.setdefault(_alias, _key)
+    # Provider snapshot and friendly ids recorded on the catalog entry resolve
+    # to the canonical id for lookup only; supported-model lists stay canonical.
+    for _alias in _CODE_CATALOG_METADATA["models"][_key]["aliases"]:
+        _MODEL_ID_ALIASES[_alias] = _key
 
 
 def _extension_model_specs() -> dict[str, ModelSpec]:
