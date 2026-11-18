@@ -9,7 +9,7 @@ from sqlalchemy import select
 
 from framework.database.base import ApprovalArtifactPersistenceProjection, ConversationPartData
 from framework.database.connection import get_database
-from framework.database.migration_models import ArtifactInstance, Conversation, ConversationMarker
+from framework.database.migration_models import ArtifactInstance, Conversation, ConversationMarker, ConversationRun
 from framework.models.approval_models import ApprovalStatus
 from framework.services.artifact_service import ArtifactService
 from framework.services.timeline_service import TimelineBuilder
@@ -35,6 +35,7 @@ async def test_terminal_approval_clears_attention_and_hydrates_outcome_and_wait_
     db = await get_database()
     conversation_id, request_id, marker_id, owner = (str(uuid4()) for _ in range(4))
     now = datetime.now(timezone.utc)
+    run_id = str(uuid4()) if status == ApprovalStatus.ORPHANED and not repair_existing else None
     approval_content = {
         "tool_id": "search",
         "tool_name": "search",
@@ -54,6 +55,17 @@ async def test_terminal_approval_clears_attention_and_hydrates_outcome_and_wait_
             )
         )
         await session.flush()
+        if run_id is not None:
+            session.add(
+                ConversationRun(
+                    id=run_id,
+                    conversation_id=conversation_id,
+                    root_call_id="root",
+                    user_id=owner,
+                    status="waiting_for_user",
+                )
+            )
+            await session.flush()
         session.add_all(
             [
                 ArtifactInstance(
@@ -80,7 +92,7 @@ async def test_terminal_approval_clears_attention_and_hydrates_outcome_and_wait_
                     state="active",
                     source_type="approval_request",
                     source_id=request_id,
-                    value={"run_id": None, "call_id": "tool"},
+                    value={"run_id": run_id, "call_id": "tool"},
                 ),
             ]
         )
@@ -195,7 +207,13 @@ async def test_terminal_approval_clears_attention_and_hydrates_outcome_and_wait_
             "primary_context_usage_percentage": 0.0,
         },
     )
-    messages = TimelineBuilder(parts, [metric], approval_states=states).build()
+    runs = await db.list_conversation_runs(conversation_id)
+    if run_id is not None:
+        assert len(runs) == 1
+        assert runs[0].status == "failed"
+        assert runs[0].completed_at is not None
+        assert runs[0].error_info["error_type"] == "APPROVAL_ORPHANED"
+    messages = TimelineBuilder(parts, [metric], approval_states=states, runs=runs).build()
     approval_events = [
         event
         for message in messages

@@ -142,6 +142,7 @@ async def test_timeline_recovers_durable_approval_outcomes_when_the_stream_never
         (ApprovalStatus.ORPHANED, 21600, None, -5, None, "failed_partial"),
         (ApprovalStatus.ORPHANED, 21600, None, 120, None, "completed"),
         (ApprovalStatus.ORPHANED, 21600, None, 120, 120000, "run_failed"),
+        (ApprovalStatus.ORPHANED, 21600, None, 120, None, "run_recovered"),
     ],
 )
 async def test_approval_duration_uses_actual_end_not_cleanup_or_run_duration(
@@ -177,7 +178,7 @@ async def test_approval_duration_uses_actual_end_not_cleanup_or_run_duration(
             1,
             content="Checking",
             call_id="root",
-            status=root_status if root_end is not None and root_status != "run_failed" else "running",
+            status=root_status if root_end is not None and not root_status.startswith("run_") else "running",
             completed_at=ended(root_end),
             started_at=ended(-600),
         ),
@@ -213,12 +214,13 @@ async def test_approval_duration_uses_actual_end_not_cleanup_or_run_duration(
                 conversation_id="conv_test",
                 root_call_id="root",
                 status="failed",
+                metadata={"orphan_recovered": True} if root_status == "run_recovered" else {},
                 started_at=requested_at - timedelta(minutes=10),
                 updated_at=requested_at + timedelta(seconds=120),
                 completed_at=requested_at + timedelta(seconds=120),
             )
         ]
-        if root_status == "run_failed"
+        if root_status.startswith("run_")
         else []
     )
     messages = _build_timeline_from_parts(parts=parts, metrics=[_metric("root")], approval_states=states, runs=runs)

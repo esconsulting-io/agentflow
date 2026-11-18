@@ -490,7 +490,11 @@ class TimelineBuilder:
         self._execution_stops: dict[str, datetime] = {
             call_id: self._timeline_datetime(run.completed_at)
             for call_id, run in self._runs_by_root_call_id.items()
-            if run.status in {"failed", "cancelled"} and run.completed_at is not None
+            if run.status in {"failed", "cancelled"}
+            and run.completed_at is not None
+            # Recovery settles durable state at discovery, not at the execution's actual end.
+            and run.metadata.get("orphan_recovered") is not True
+            and (run.error_info is None or run.error_info.get("error_type") != "APPROVAL_ORPHANED")
         }
         self._compare_group_root_counts: dict[str, int] = {}
         self._system_generated: bool = False
