@@ -280,6 +280,7 @@ def test_reflection_model_and_criteria_are_optional_tool_inputs() -> None:
         "x" * (MAX_REFLECTION_QUERY_CHARS + 1),
         [{"type": "text", "text": "x"}] * (MAX_REFLECTION_QUERY_PARTS + 1),
     ],
+    ids=["blank", "no-parts", "too-many-chars", "too-many-parts"],
 )
 async def test_invalid_original_query_is_rejected_before_loading_judge(query: Any) -> None:
     with (

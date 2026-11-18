@@ -45,6 +45,7 @@ def test_build_attachment_excerpt_normalizes_and_bounds_preview_text():
         ("alpha" + " \n\t" * 50_000 + "omega", ("alpha omega", False)),
         (None, ("", False)),
     ],
+    ids=["at-bound", "one-past-bound", "word-longer-than-bound", "large-whitespace-run", "none"],
 )
 def test_build_attachment_excerpt_is_exact_at_the_boundaries(text, expected):
     assert ingestion_module.build_attachment_excerpt(text) == expected

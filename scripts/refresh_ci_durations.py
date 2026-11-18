@@ -1,14 +1,19 @@
-"""Rebuild ``scripts/ci_serial_durations.json`` from serial-shard JUnit reports.
+"""Rebuild a CI partition's recorded durations from its shards' JUnit reports.
 
-Download every ``ci-test-reports-serial-*`` artifact of one CI run, then pass
-their ``pytest-junit.xml`` files::
+Download every ``ci-test-reports-<partition>-*`` artifact of one CI run, then
+pass their ``pytest-junit.xml`` files::
 
     gh run download <run-id> -R esconsulting-io/agentflow -p 'ci-test-reports-serial-*' -D /tmp/serial-reports
-    uv run python -m scripts.refresh_ci_serial_durations /tmp/serial-reports/*/pytest-junit.xml
+    uv run python -m scripts.refresh_ci_durations serial /tmp/serial-reports/*/pytest-junit.xml
 
-Tests at or above ``RECORDED_THRESHOLD_SECONDS`` are recorded by node id; every
+    gh run download <run-id> -R esconsulting-io/agentflow -p 'ci-test-reports-unit-*' -D /tmp/unit-reports
+    uv run python -m scripts.refresh_ci_durations unit /tmp/unit-reports/*/pytest-junit.xml
+
+Tests at or above the partition's threshold are recorded by node id; every
 other test, including tests added after the refresh, is weighted with the mean
-duration of the unrecorded tests. Node ids longer than ``MAX_RECORDED_NODEID_LENGTH``
+duration of the unrecorded tests. Unit modules are balanced by their summed
+test durations, so the unit threshold is low enough to capture modules made of
+many sub-second tests. Node ids longer than ``MAX_RECORDED_NODEID_LENGTH``
 (parametrized with whole documents) are weighted the same way to keep the file
 reviewable. Reports from modules that no longer exist
 are left out because those tests can no longer be collected.
@@ -22,10 +27,13 @@ from pathlib import Path
 import sys
 import xml.etree.ElementTree as ET
 
-from scripts.ci_test_sharding import SERIAL_DURATIONS_PATH
+from scripts.ci_test_sharding import SERIAL_DURATIONS_PATH, UNIT_DURATIONS_PATH
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
-RECORDED_THRESHOLD_SECONDS = 1.0
+PARTITIONS = {
+    "serial": (SERIAL_DURATIONS_PATH, 1.0),
+    "unit": (UNIT_DURATIONS_PATH, 0.1),
+}
 MAX_RECORDED_NODEID_LENGTH = 500
 
 
@@ -43,7 +51,7 @@ def junit_nodeid(*, classname: str, name: str, root_dir: Path) -> str | None:
     return None
 
 
-def serial_durations(*, junit_paths: list[Path], root_dir: Path) -> dict[str, object]:
+def recorded_durations(*, junit_paths: list[Path], root_dir: Path, threshold_seconds: float) -> dict[str, object]:
     seconds: dict[str, float] = {}
     removed_modules: set[str] = set()
     for junit_path in junit_paths:
@@ -55,24 +63,27 @@ def serial_durations(*, junit_paths: list[Path], root_dir: Path) -> dict[str, ob
             seconds[nodeid] = float(case.attrib["time"])
     if removed_modules:
         print(f"Left out tests from {len(removed_modules)} removed test classes or modules", file=sys.stderr)
-    unrecorded = [value for value in seconds.values() if value < RECORDED_THRESHOLD_SECONDS]
+    unrecorded = [value for value in seconds.values() if value < threshold_seconds]
     return {
-        "default_seconds": round(sum(unrecorded) / len(unrecorded), 2) if unrecorded else RECORDED_THRESHOLD_SECONDS,
+        "default_seconds": round(sum(unrecorded) / len(unrecorded), 3) if unrecorded else threshold_seconds,
         "seconds": {
             nodeid: round(value, 1)
             for nodeid, value in sorted(seconds.items())
-            if value >= RECORDED_THRESHOLD_SECONDS and len(nodeid) <= MAX_RECORDED_NODEID_LENGTH
+            if value >= threshold_seconds and len(nodeid) <= MAX_RECORDED_NODEID_LENGTH
         },
     }
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("partition", choices=sorted(PARTITIONS))
     parser.add_argument("junit_paths", nargs="+", type=Path)
-    parser.add_argument("--output", type=Path, default=SERIAL_DURATIONS_PATH)
     arguments = parser.parse_args()
-    payload = serial_durations(junit_paths=arguments.junit_paths, root_dir=ROOT_DIR)
-    arguments.output.write_text(json.dumps(payload, indent=1) + "\n", encoding="utf-8")
+    output_path, threshold_seconds = PARTITIONS[arguments.partition]
+    payload = recorded_durations(
+        junit_paths=arguments.junit_paths, root_dir=ROOT_DIR, threshold_seconds=threshold_seconds
+    )
+    output_path.write_text(json.dumps(payload, indent=1) + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":

@@ -8,13 +8,16 @@ import xml.etree.ElementTree as ET
 import pytest
 
 from scripts.ci_test_sharding import (
+    SERIAL_DURATIONS_PATH,
+    UNIT_DURATIONS_PATH,
     CIShardConfig,
-    SerialDurations,
+    RecordedDurations,
+    balanced_shard_assignments,
     fail_selected_skip,
-    serial_shard_assignments,
+    unit_module_assignments,
 )
 from scripts.merge_ci_junit import merge_junit_reports
-from scripts.refresh_ci_serial_durations import serial_durations
+from scripts.refresh_ci_durations import recorded_durations
 
 ROOT_DIR = Path(__file__).resolve().parents[3]
 
@@ -145,6 +148,38 @@ def test_serial_mode_never_enters_parallel_roots_and_collects_new_directories(tm
     ]
 
 
+def test_unit_mode_never_enters_serial_directories(tmp_path: Path) -> None:
+    unreachable = "raise RuntimeError('unit collection entered a serial directory')\n"
+    result = _collect_with_plugin(
+        tmp_path,
+        {
+            "tests/conftest.py": "",
+            "tests/unit/test_unit.py": "def test_unit():\n    pass\n",
+            "tests/component/test_component.py": "def test_component():\n    pass\n",
+            "tests/integration/conftest.py": unreachable,
+            "tests/new_suite/conftest.py": unreachable,
+        },
+        mode="unit",
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert sorted(line for line in result.stdout.splitlines() if "::" in line) == [
+        "tests/component/test_component.py::test_component",
+        "tests/unit/test_unit.py::test_unit",
+    ]
+
+
+def test_unit_shards_keep_modules_whole_and_balance_their_summed_durations() -> None:
+    nodeids = [f"tests/unit/test_module_{module}.py::test_case_{case}" for module in range(12) for case in range(10)]
+    durations = RecordedDurations(default_seconds=0.01, seconds={"tests/unit/test_module_0.py::test_case_0": 30.0})
+
+    assignments = unit_module_assignments(nodeids=nodeids, durations=durations, shard_total=3)
+
+    assert set(assignments) == {nodeid.split("::")[0] for nodeid in nodeids}
+    heavy_shard = assignments["tests/unit/test_module_0.py"]
+    assert [module for module, shard in assignments.items() if shard == heavy_shard] == ["tests/unit/test_module_0.py"]
+
+
 def test_unit_mode_fails_on_a_serial_marker_under_a_parallel_root(tmp_path: Path) -> None:
     result = _collect_with_plugin(
         tmp_path,
@@ -168,7 +203,7 @@ def test_unit_mode_fails_on_a_serial_marker_under_a_parallel_root(tmp_path: Path
 _NODEIDS = [
     f"tests/integration/test_module_{module}.py::test_case_{case}" for module in range(30) for case in range(20)
 ]
-_DURATIONS = SerialDurations(
+_DURATIONS = RecordedDurations(
     default_seconds=0.2,
     seconds={nodeid: float(index % 37) for index, nodeid in enumerate(_NODEIDS) if index % 3 == 0},
 )
@@ -176,7 +211,7 @@ _DURATIONS = SerialDurations(
 
 @pytest.mark.parametrize("shard_total", [1, 6, 16])
 def test_every_serial_test_lands_in_exactly_one_shard(shard_total: int) -> None:
-    assignments = serial_shard_assignments(nodeids=_NODEIDS, durations=_DURATIONS, shard_total=shard_total)
+    assignments = balanced_shard_assignments(nodeids=_NODEIDS, durations=_DURATIONS, shard_total=shard_total)
 
     assert set(assignments) == set(_NODEIDS)
     shards = [{nodeid for nodeid, shard in assignments.items() if shard == index} for index in range(shard_total)]
@@ -185,7 +220,7 @@ def test_every_serial_test_lands_in_exactly_one_shard(shard_total: int) -> None:
 
 
 def test_serial_shards_balance_recorded_durations() -> None:
-    assignments = serial_shard_assignments(nodeids=_NODEIDS, durations=_DURATIONS, shard_total=16)
+    assignments = balanced_shard_assignments(nodeids=_NODEIDS, durations=_DURATIONS, shard_total=16)
 
     loads = [0.0] * 16
     for nodeid, shard in assignments.items():
@@ -196,11 +231,11 @@ def test_serial_shards_balance_recorded_durations() -> None:
 def test_serial_shard_assignment_is_identical_in_separate_processes() -> None:
     program = (
         "import json, random, sys\n"
-        "from scripts.ci_test_sharding import SerialDurations, serial_shard_assignments\n"
+        "from scripts.ci_test_sharding import RecordedDurations, balanced_shard_assignments\n"
         "nodeids, seconds = json.load(sys.stdin)\n"
         "random.shuffle(nodeids)\n"
-        "durations = SerialDurations(default_seconds=0.2, seconds=seconds)\n"
-        "print(json.dumps(serial_shard_assignments(nodeids=nodeids, durations=durations, shard_total=16)))\n"
+        "durations = RecordedDurations(default_seconds=0.2, seconds=seconds)\n"
+        "print(json.dumps(balanced_shard_assignments(nodeids=nodeids, durations=durations, shard_total=16)))\n"
     )
     payload = json.dumps([_NODEIDS, dict(_DURATIONS.seconds)])
 
@@ -218,11 +253,12 @@ def test_serial_shard_assignment_is_identical_in_separate_processes() -> None:
     ]
 
     assert json.loads(runs[0]) == json.loads(runs[1])
-    assert json.loads(runs[0]) == serial_shard_assignments(nodeids=_NODEIDS, durations=_DURATIONS, shard_total=16)
+    assert json.loads(runs[0]) == balanced_shard_assignments(nodeids=_NODEIDS, durations=_DURATIONS, shard_total=16)
 
 
-def test_checked_in_serial_durations_load() -> None:
-    durations = SerialDurations.load()
+@pytest.mark.parametrize("path", [SERIAL_DURATIONS_PATH, UNIT_DURATIONS_PATH], ids=["serial", "unit"])
+def test_checked_in_durations_load(path: Path) -> None:
+    durations = RecordedDurations.load(path)
 
     assert durations.default_seconds > 0
     assert all(nodeid.startswith("tests/") and "::" in nodeid for nodeid in durations.seconds)
@@ -246,7 +282,7 @@ def test_serial_durations_record_slow_tests_by_node_id(tmp_path: Path) -> None:
     ET.ElementTree(root).write(junit_path, encoding="utf-8", xml_declaration=True)
     (tmp_path / "tests" / "integration" / "test_fast.py").write_text("", encoding="utf-8")
 
-    assert serial_durations(junit_paths=[junit_path], root_dir=tmp_path) == {
+    assert recorded_durations(junit_paths=[junit_path], root_dir=tmp_path, threshold_seconds=1.0) == {
         "default_seconds": 0.3,
         "seconds": {
             "tests/integration/test_slow.py::TestGrouped::test_in_class[case]": 3.0,

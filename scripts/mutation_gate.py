@@ -14,6 +14,7 @@ Usage:
     uv run python scripts/mutation_gate.py                 # run every mutation
     uv run python scripts/mutation_gate.py --id M4 M8      # run a subset
     uv run python scripts/mutation_gate.py --list          # show the catalog
+    uv run python scripts/mutation_gate.py --shard 2/3     # run every third mutation, starting at the second
 
 Exit code is the number of *unaccounted* survivors, so CI can gate on it.
 An entry that no longer applies is reported as a survivor, because a stale
@@ -45,15 +46,17 @@ _DESELECT = (
     "test_extension_platform_model_policy_replaces_platform_ids_without_removing_byo_support"
 )
 
+# The gate runs inside the project environment, so each suite reuses its
+# interpreter instead of re-resolving the environment through ``uv run``.
 _SUITE_PREFIX = (
-    "uv",
-    "run",
-    "python",
+    sys.executable,
     "-m",
     "pytest",
     "-q",
     "--no-cov",
     "-x",
+    "-p",
+    "no:cacheprovider",
     "-p",
     "scripts.ci_test_sharding",
     "-p",
@@ -842,10 +845,25 @@ def _baseline(mutations: list[Mutation]) -> None:
     print(f"baseline green | {summary}\n")
 
 
+def _shard(value: str) -> tuple[int, int]:
+    """Parse ``INDEX/TOTAL`` with a 1-based index."""
+
+    match = re.fullmatch(r"([1-9]\d*)/([1-9]\d*)", value)
+    if match is None or int(match.group(1)) > int(match.group(2)):
+        raise argparse.ArgumentTypeError(f"expected INDEX/TOTAL with 1 <= INDEX <= TOTAL, got {value!r}")
+    return int(match.group(1)), int(match.group(2))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--id", nargs="+", help="Only run these mutation ids")
     parser.add_argument("--list", action="store_true", help="Print the catalog and exit")
+    parser.add_argument(
+        "--shard",
+        type=_shard,
+        default=(1, 1),
+        help="Run only shard INDEX of TOTAL (1-based); every selected mutation lands in exactly one shard",
+    )
     args = parser.parse_args()
 
     selected = [m for m in MUTATIONS if not args.id or m.id in set(args.id)]
@@ -854,6 +872,8 @@ def main() -> None:
         selected = [m for m in selected if not m.requires_database]
         for mutation in deferred:
             print(f"{mutation.id}: SKIPPED — needs DATABASE_URL (a real-database contract)")
+    shard_index, shard_total = args.shard
+    selected = selected[shard_index - 1 :: shard_total]
 
     if args.list:
         for mutation in selected:

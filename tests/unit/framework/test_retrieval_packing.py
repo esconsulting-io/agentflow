@@ -51,6 +51,7 @@ def _mention(entity_id: str, content: str, *, name: str = "") -> ResolvedMention
         "A" * 400_000,
         '<p data-source="résumé">Résumé 😀 &amp; details</p>\n' * 30_000,
     ],
+    ids=["single-run-of-one-character", "repeated-multibyte-html"],
 )
 def test_pack_document_serialized_tag_stays_within_per_file_token_cap(source_text: str):
     file_id = str(uuid.uuid4())

@@ -394,11 +394,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - shard_number: 1
-            shard_index: 0
-          - shard_number: 2
-            shard_index: 1
+        # The unit shard count is the length of this list; the run step and
+        # the report merge read it back through strategy.job-total.
+        shard_number: [1, 2, 3]
     env:
       OPENAI_API_KEY: dummy-openai-key-for-testing
       PYTHONPATH: ${{ github.workspace }}
@@ -458,10 +456,13 @@ jobs:
       - name: Run isolated unit shard
         env:
           CI_TEST_SHARD: unit
-          CI_UNIT_SHARD_INDEX: ${{ matrix.shard_index }}
-          CI_UNIT_SHARD_TOTAL: 2
+          CI_UNIT_SHARD_INDEX: ${{ strategy.job-index }}
+          CI_UNIT_SHARD_TOTAL: ${{ strategy.job-total }}
           CI_REPORT_DIR: test-reports/unit-${{ matrix.shard_number }}
-        run: uv run bash scripts/run_ci_tests.sh
+        run: |
+          mkdir -p "$CI_REPORT_DIR"
+          echo "$CI_UNIT_SHARD_TOTAL" > "$CI_REPORT_DIR/unit-shard-total"
+          uv run bash scripts/run_ci_tests.sh
 
       - name: Upload unit shard reports
         if: always()
@@ -578,7 +579,6 @@ jobs:
           # gates this same flag — see app/endpoints/principal_guards.py.
           DEV_AUTH_BYPASS: "true"
           CI_TEST_SHARD: serial
-          CI_UNIT_SHARD_TOTAL: 2
           CI_SERIAL_SHARD_INDEX: ${{ strategy.job-index }}
           CI_SERIAL_SHARD_TOTAL: ${{ strategy.job-total }}
           CI_REPORT_DIR: test-reports/serial-${{ matrix.shard_number }}
@@ -599,9 +599,15 @@ jobs:
 
   mutation-gate:
     needs: lockfiles
-    name: test / mutation gate
+    name: test / mutation gate ${{ matrix.shard_number }}
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # The mutation shard count is the length of this list; the run step
+        # reads it back through strategy.job-total.
+        shard_number: [1, 2, 3]
     permissions:
       contents: read
     env:
@@ -648,7 +654,7 @@ jobs:
           echo "AGENTFLOW_PYODIDE_DIR=$HOME/.cache/agentflow-pyodide/assets" >> "$GITHUB_ENV"
 
       - name: Run mutation gate
-        run: uv run python scripts/mutation_gate.py
+        run: uv run python scripts/mutation_gate.py --shard "${{ matrix.shard_number }}/${{ strategy.job-total }}"
 
   test:
     needs: [test-unit, test-serial, mutation-gate]
@@ -690,15 +696,20 @@ jobs:
         run: |
           set -euo pipefail
 
+          mapfile -t unit_totals < <(cat test-reports/shards/ci-test-reports-unit-*/unit-shard-total | sort -u)
+          if (( ${#unit_totals[@]} != 1 )); then
+            echo "::error::Unit shards disagree on or never recorded their shard count: ${unit_totals[*]:-none}."
+            exit 1
+          fi
           mapfile -t serial_totals < <(cat test-reports/shards/ci-test-reports-serial-*/serial-shard-total | sort -u)
           if (( ${#serial_totals[@]} != 1 )); then
             echo "::error::Database/security shards disagree on or never recorded their shard count: ${serial_totals[*]:-none}."
             exit 1
           fi
-          expected_reports=$(( 2 + serial_totals[0] ))
+          expected_reports=$(( unit_totals[0] + serial_totals[0] ))
           mapfile -t junit_reports < <(find test-reports/shards -name pytest-junit.xml -type f | sort)
           if (( ${#junit_reports[@]} != expected_reports )); then
-            echo "::error::Expected ${expected_reports} JUnit reports (2 unit, ${serial_totals[0]} database/security), found ${#junit_reports[@]}."
+            echo "::error::Expected ${expected_reports} JUnit reports (${unit_totals[0]} unit, ${serial_totals[0]} database/security), found ${#junit_reports[@]}."
             exit 1
           fi
 

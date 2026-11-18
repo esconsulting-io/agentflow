@@ -119,6 +119,7 @@ def test_tool_draft_content_requires_matching_export_name() -> None:
 @pytest.mark.parametrize(
     ("field", "value"),
     [("description", "x" * 4001), ("function_code", "x" * 50001)],
+    ids=["description", "function_code"],
 )
 def test_tool_draft_content_matches_tool_registration_limits(field: str, value: str) -> None:
     with pytest.raises(ValidationError):

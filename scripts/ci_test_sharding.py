@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-import hashlib
 import json
 import os
 from pathlib import Path, PurePath
@@ -16,6 +15,7 @@ SERIAL_MARKERS = frozenset({"api", "database", "e2e", "integration"})
 VALID_SHARD_MODES = frozenset({"all", "serial", "unit"})
 _TRUE_VALUES = frozenset({"1", "true", "yes"})
 SERIAL_DURATIONS_PATH = Path(__file__).with_name("ci_serial_durations.json")
+UNIT_DURATIONS_PATH = Path(__file__).with_name("ci_unit_durations.json")
 
 
 @dataclass(frozen=True)
@@ -84,32 +84,23 @@ def is_parallel_test_path(test_path: PurePath) -> bool:
     return len(test_path.parts) >= 2 and test_path.parts[:2] in PARALLEL_TEST_ROOTS
 
 
-def unit_partition(test_path: PurePath, unit_shard_total: int) -> int:
-    digest = hashlib.sha256(test_path.as_posix().encode()).digest()
-    return int.from_bytes(digest[:8], byteorder="big") % unit_shard_total
-
-
-def assigned_partition(*, test_path: PurePath, unit_shard_total: int) -> str:
-    if not is_parallel_test_path(test_path):
-        return "serial"
-    return f"unit-{unit_partition(test_path, unit_shard_total)}"
-
-
 @dataclass(frozen=True)
-class SerialDurations:
-    """Recorded serial test durations; tests absent from ``seconds`` cost ``default_seconds``."""
+class RecordedDurations:
+    """Recorded test durations; tests absent from ``seconds`` cost ``default_seconds``."""
 
     default_seconds: float
     seconds: Mapping[str, float]
 
     @classmethod
-    def load(cls, path: Path = SERIAL_DURATIONS_PATH) -> SerialDurations:
+    def load(cls, path: Path) -> RecordedDurations:
         payload = json.loads(path.read_text(encoding="utf-8"))
         return cls(default_seconds=float(payload["default_seconds"]), seconds=payload["seconds"])
 
 
-def serial_shard_assignments(*, nodeids: Iterable[str], durations: SerialDurations, shard_total: int) -> dict[str, int]:
-    """Place each test on the least-loaded shard, longest recorded duration first.
+def balanced_shard_assignments(
+    *, nodeids: Iterable[str], durations: RecordedDurations, shard_total: int
+) -> dict[str, int]:
+    """Place each node on the least-loaded shard, longest recorded duration first.
 
     The order depends only on (duration, node id), so every shard process
     computes the same assignment from the same collected tests.
@@ -128,6 +119,28 @@ def serial_shard_assignments(*, nodeids: Iterable[str], durations: SerialDuratio
     return assignments
 
 
+def unit_module_assignments(
+    *, nodeids: Iterable[str], durations: RecordedDurations, shard_total: int
+) -> dict[str, int]:
+    """Balance whole test modules across unit shards by their summed recorded test durations.
+
+    Modules stay whole so module-scoped fixtures and in-module ordering behave
+    exactly as in a single run.
+    """
+
+    module_seconds: dict[str, float] = {}
+    for nodeid in nodeids:
+        module = nodeid.split("::", 1)[0]
+        module_seconds[module] = module_seconds.get(module, 0.0) + durations.seconds.get(
+            nodeid, durations.default_seconds
+        )
+    return balanced_shard_assignments(
+        nodeids=module_seconds,
+        durations=RecordedDurations(default_seconds=0.0, seconds=module_seconds),
+        shard_total=shard_total,
+    )
+
+
 def _item_path(item: pytest.Item, root_path: PurePath) -> PurePath:
     try:
         return PurePath(item.path.relative_to(root_path))
@@ -143,15 +156,27 @@ def pytest_configure(config: pytest.Config) -> None:  # noqa: ARG001 - pytest ho
 
 
 def pytest_ignore_collect(collection_path: Path, config: pytest.Config) -> bool | None:
-    """Keep serial jobs out of the parallel roots; every other directory, including new ones, is serial."""
+    """Keep serial jobs out of the parallel roots and unit jobs out of every other test directory.
 
-    if CIShardConfig.from_environment().mode != "serial":
+    Every directory under ``tests/`` other than the parallel roots, including new ones, is serial.
+    """
+
+    mode = CIShardConfig.from_environment().mode
+    if mode == "all":
         return None
     try:
         test_path = PurePath(collection_path.relative_to(config.rootpath))
     except ValueError:
         return None
-    return True if is_parallel_test_path(test_path) else None
+    if mode == "serial":
+        return True if is_parallel_test_path(test_path) else None
+    is_serial_directory = (
+        len(test_path.parts) == 2
+        and test_path.parts[0] == "tests"
+        and collection_path.is_dir()
+        and not is_parallel_test_path(test_path)
+    )
+    return True if is_serial_directory else None
 
 
 @pytest.hookimpl(trylast=True)
@@ -177,27 +202,28 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
             "(or drop a marker the test does not need):\n  " + "\n  ".join(misplaced)
         )
 
-    target_partition = "serial" if shard_config.mode == "serial" else f"unit-{shard_config.unit_shard_index}"
-    partitions = {
-        item: assigned_partition(test_path=item_paths[item], unit_shard_total=shard_config.unit_shard_total)
-        for item in items
-    }
     # Split serial tests across isolated jobs, never concurrent workers sharing
     # a database. The default still runs the entire serial suite.
-    serial_shards: dict[str, int] = {}
-    if shard_config.mode == "serial" and shard_config.serial_shard_total > 1:
-        serial_shards = serial_shard_assignments(
-            nodeids=(item.nodeid for item in items if partitions[item] == "serial"),
-            durations=SerialDurations.load(),
+    if shard_config.mode == "serial":
+        candidates = [item for item in items if not is_parallel_test_path(item_paths[item])]
+        shards = balanced_shard_assignments(
+            nodeids=(item.nodeid for item in candidates),
+            durations=RecordedDurations.load(SERIAL_DURATIONS_PATH),
             shard_total=shard_config.serial_shard_total,
         )
-    selected: list[pytest.Item] = []
-    deselected: list[pytest.Item] = []
-    for item in items:
-        if serial_shards and serial_shards.get(item.nodeid) != shard_config.serial_shard_index:
-            deselected.append(item)
-            continue
-        (selected if partitions[item] == target_partition else deselected).append(item)
+        selected = [item for item in candidates if shards[item.nodeid] == shard_config.serial_shard_index]
+    else:
+        candidates = [item for item in items if is_parallel_test_path(item_paths[item])]
+        module_shards = unit_module_assignments(
+            nodeids=(item.nodeid for item in candidates),
+            durations=RecordedDurations.load(UNIT_DURATIONS_PATH),
+            shard_total=shard_config.unit_shard_total,
+        )
+        selected = [
+            item for item in candidates if module_shards[item.nodeid.split("::", 1)[0]] == shard_config.unit_shard_index
+        ]
+    selected_ids = {id(item) for item in selected}
+    deselected = [item for item in items if id(item) not in selected_ids]
 
     items[:] = selected
     config.hook.pytest_deselected(items=deselected)
