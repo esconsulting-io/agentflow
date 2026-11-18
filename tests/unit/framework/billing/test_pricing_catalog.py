@@ -119,95 +119,30 @@ def test_openai_flex_catalog_table_drives_pricing(monkeypatch):
     assert result["pricing_basis"]["service_tier_pricing"] == "catalog_service_tier"
 
 
-def test_openai_flex_long_context_derives_the_published_short_context_discount(monkeypatch):
-    """A published short-context Flex discount carries to the long-context tier.
-
-    LiteLLM routinely publishes only the short-context Flex/Batch keys. Deriving
-    the missing long-context tier per bucket from the discount shape the source
-    did publish beats both alternatives: refusing the call, and applying some
-    global multiplier the source never stated. Flex here is half of standard, so
-    each long-context bucket is half of its long-context standard rate.
-    """
+@pytest.mark.parametrize("service_tier", ["flex", "priority", "batch"])
+def test_short_context_only_service_tier_table_fails_closed_above_the_threshold(monkeypatch, service_tier):
+    """A tier table priced only for short context has no published long-context price to charge."""
     code_spec = get_code_model_spec("openai/gpt-5.5")
     overlaid = replace(
         code_spec,
         service_tier_cost_per_1k_tokens={
-            "flex": {
+            service_tier: {
                 "input": Decimal("0.0025"),
                 "output": Decimal("0.015"),
                 "cached": Decimal("0.00025"),
                 "cache_write": None,
             }
         },
+        long_context_service_tier_cost_per_1k_tokens=None,
     )
     override_pricing_spec(monkeypatch, "openai/gpt-5.5", overlaid)
 
-    result = compute_cost(
-        model_name="openai/gpt-5.5",
-        input_tokens=273_000,
-        output_tokens=1_000,
-        service_tier="flex",
-    )
-
-    assert result["pricing_basis"]["service_tier_pricing"] == "catalog_discount_derived_long_context"
-    # Long-context standard input is 0.01/1k; the published Flex discount is 0.5x.
-    assert result["input_cost_usd"] == Decimal("273000") * Decimal("0.005") / Decimal(1000)
-    assert result["output_cost_usd"] == Decimal("1000") * Decimal("0.0225") / Decimal(1000)
-
-
-def test_derived_long_context_tier_leaves_an_unpublished_bucket_unpublished(monkeypatch):
-    """A discount on a rate the provider never published is not a rate."""
-    code_spec = get_code_model_spec("openai/gpt-5.5")
-    overlaid = replace(
-        code_spec,
-        service_tier_cost_per_1k_tokens={
-            "flex": {
-                "input": Decimal("0.0025"),
-                "output": Decimal("0.015"),
-                "cached": Decimal("0.00025"),
-                "cache_write": None,
-            }
-        },
-    )
-    override_pricing_spec(monkeypatch, "openai/gpt-5.5", overlaid)
-
-    result = compute_cost(
-        model_name="openai/gpt-5.5",
-        input_tokens=273_000,
-        output_tokens=1_000,
-        service_tier="flex",
-    )
-
-    assert result["pricing_basis"]["rate_card_per_1k_usd"]["cache_write"] is None
-
-
-def test_undiscounted_service_tier_without_a_long_context_table_still_fails_closed(monkeypatch):
-    """Only flex/batch have a published discount shape to derive from.
-
-    ``priority`` is a premium tier with no such shape, so an unpriced
-    long-context priority call has nothing honest to charge and must raise
-    rather than bill the standard rate.
-    """
-    code_spec = get_code_model_spec("openai/gpt-5.5")
-    overlaid = replace(
-        code_spec,
-        service_tier_cost_per_1k_tokens={
-            "priority": {
-                "input": Decimal("0.01"),
-                "output": Decimal("0.06"),
-                "cached": Decimal("0.001"),
-                "cache_write": None,
-            }
-        },
-    )
-    override_pricing_spec(monkeypatch, "openai/gpt-5.5", overlaid)
-
-    with pytest.raises(KeyError, match="No published OpenAI 'priority' long-context pricing"):
+    with pytest.raises(KeyError, match=f"No published 'openai' '{service_tier}' long-context pricing"):
         compute_cost(
             model_name="openai/gpt-5.5",
             input_tokens=273_000,
             output_tokens=1_000,
-            service_tier="priority",
+            service_tier=service_tier,
         )
 
 

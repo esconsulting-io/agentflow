@@ -246,6 +246,9 @@ def test_model_spec_schedule_uses_supplied_spec_and_resolves_registered_aliases(
     spec = replace(
         base,
         cost_per_1k_tokens={"input": "0.004", "output": "0.012", "cached": "0.001", "cache_write": None},
+        service_tier_cost_per_1k_tokens={
+            "batch": {"input": "0.002", "output": "0.006", "cached": "0.0005", "cache_write": None}
+        },
     )
 
     custom_entries = model_spec_rate_card_entries(model="openai/gpt-5.6-luna", spec=spec)

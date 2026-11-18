@@ -48,10 +48,8 @@ refresh; runtime does not apply a date-based price change automatically.
 
 The October 27 review rechecks the ten current direct-provider releases against
 their first-party sources, including GPT-6 Astra and Claude Fable 5.1. Sonnet
-5.5 cache reads cost $0.10 per million tokens, and Gemini 3.5 Flash-Lite has
-explicit Batch, Flex, and Priority tables: its published discounted cache price
-is rounded to $0.02 per million tokens rather than half the Standard price.
-The model entries record the review date and supporting URLs. Regression
+5.5 cache reads cost $0.10 per million tokens. The model entries record the
+review date and supporting URLs. Regression
 coverage checks the resulting usage charges, not just the catalog fields.
 Gemini 3.5 Flash-Lite also disables sampling controls in AgentFlow because
 Google documents `temperature`, `top_p`, and `top_k` as ignored on that model.
@@ -59,10 +57,6 @@ Migration `0284_gemini_flash_lite_sampling` removes previously saved Top P
 overrides only for that model so strict agent hydration remains valid.
 Grok 4.7 records its published 20% Batch discount in both context tiers; the
 higher tier begins at exactly 200,000 prompt tokens.
-Every Gemini chat model with a Batch table on Google's pricing page records it,
-in each context tier it publishes: input and output are half of Standard, and
-cache hits use the published Batch context-caching price, which equals Standard
-for Gemini 2.5 Flash-Lite, 3 Flash Preview and 3.1 Pro Preview.
 
 The November 17, 2026 review covers GPT-6.2 Astra, GPT-6.2 Sol, GPT-6.1 Terra,
 and Claude Fable 5.2 from the first-party sources recorded on each entry. New
@@ -88,6 +82,50 @@ API requests for them to Gemini 3.8 Flash and Gemini 3.5 Flash-Lite
 respectively, billed at those models' rates. Gemini 2.5 Flash-Lite is not
 deprecated and remains. Migration `0351_retire_gemini_2_5_models` moves saved
 choices of the two ids to those routing targets.
+
+## Service-tier pricing
+
+`cost_per_1k_tokens` and `long_context_cost_per_1k_tokens` are the Standard
+tables; `long_context_token_threshold` selects between them. Every other
+service tier (`batch`, `flex`, `priority`) is priced only from the entry's
+`service_tier_cost_per_1k_tokens` and, above the threshold,
+`long_context_service_tier_cost_per_1k_tokens`. There is no provider-wide batch
+multiplier and no derived long-context tier: a request on a tier the entry has
+no table for, in the selected context tier, fails closed. The provider-batch
+rate card enumerates exactly the tiers each entry carries, and cache-write
+meters exactly its `supported_prompt_cache_ttls`.
+
+Each table records the provider's published per-token prices:
+
+- OpenAI: the Batch and Flex rows of the pricing page, short and long context
+  (cache writes are the 30-minute write column). GPT-5.5 Pro publishes no
+  long-context Batch price and no cached-input Batch price; GPT-5.4 Batch cache
+  hits are $0.13 per million tokens as published.
+- Anthropic: Batch input and output as published; cache hits and 5-minute
+  cache writes apply the model's cache multipliers to the Batch input price,
+  which Anthropic documents as stacking. Claude Haiku 5.5 carries both context
+  tiers. Every direct Anthropic model accepts 5-minute and 1-hour cache writes.
+- Google: the Batch, Flex and Priority tables as published, including the Batch
+  context-caching price (equal to Standard for Gemini 2.5 Flash-Lite, 3 Flash
+  Preview and 3.1 Pro Preview; $0.015 per million tokens for 3.5 Flash-Lite
+  Batch and $0.02 for its Flex). Google publishes no Batch table for Gemini 3.1
+  Flash Image, and its pricing page no longer lists Gemini 3.5 Flash, so
+  neither carries one.
+- xAI and OpenRouter calls settle from provider-reported cost; Grok 4.7's
+  table records its published 20% Batch discount. Bedrock entries carry no
+  Batch table.
+
+## Adding a model
+
+Add one entry under `models` with its complete `spec` (and `upstream` when a
+Pi entry informed it), including a service-tier table for every tier the
+provider publishes for that model. The catalog digest (`code:<sha256>`, the
+pricing version stamped on usage rows and model-spec rate cards) is computed at
+load from the normalized `models` object, so it changes with every entry edit.
+
+`default_enabled` (required boolean on every entry) puts the model in the
+initial selection for new tenants. Existing tenants keep their saved selection,
+so adding an entry never grants access to them automatically.
 
 ## Response-format capabilities
 

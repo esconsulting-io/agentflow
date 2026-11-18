@@ -5,9 +5,9 @@ Rates live in :mod:`framework.llm.model_registry` as ``ModelSpec.cost_per_1k_tok
 only computes per-call cost; it does not maintain a second rate table.
 
 :func:`compute_cost` stamps each row's ``pricing_version`` with the code
-``PRICING_VERSION``, the code rate snapshot id; update it any time a code rate
-in ``model_registry`` changes so rows in ``llm_usage_events`` remain auditable
-against a known rate snapshot.
+``PRICING_VERSION``, the code rate snapshot id: ``code:`` plus the digest of the
+static model catalog, the same identity model-spec rate cards carry, so rows in
+``llm_usage_events`` stay auditable against the exact catalog that priced them.
 
 The lookup in :func:`compute_cost` raises ``KeyError`` on unknown models by
 design — silently defaulting to zero would under-bill customers and hide
@@ -33,21 +33,17 @@ Cached-rate convention (documented on ``ModelSpec.cost_per_1k_tokens``):
 - OpenRouter routes use their source-specific cache rates.
 
 Service tiers:
-- ``default`` / ``auto`` use the selected standard/long-context table.
-- ``flex`` / ``priority`` require explicit catalog-provided per-model tables.
-- ``batch`` is reserved for provider batch accounting and uses catalog tables
-  when available, otherwise the provider's published batch multiplier.
-Gemini models that Google lists with a Batch table carry that table in the
-catalog, because Google halves batch input and output but publishes the batch
-cache price per model. Anthropic provider-batch calls, and Google models without
-a catalog batch table, use a 50% batch discount over the selected context-window
-table. xAI batch calls carry exact provider-reported cost ticks when available, because xAI publishes model-specific
-batch discounts rather than a single rate table.
+- ``default`` / ``auto`` / ``standard`` use the selected standard/long-context table.
+- ``flex``, ``priority`` and ``batch`` use the catalog entry's table for that tier
+  in the selected context tier (``service_tier_cost_per_1k_tokens`` or
+  ``long_context_service_tier_cost_per_1k_tokens``). A tier with no table for the
+  selected context tier has no published price and fails closed.
+xAI batch calls carry exact provider-reported cost ticks when available, because
+xAI publishes model-specific batch discounts rather than a single rate table.
 """
 
 from collections.abc import Mapping
-from decimal import ROUND_UP, Decimal
-from fractions import Fraction
+from decimal import Decimal
 from typing import Literal, TypedDict
 
 from framework.billing.execution_charges import BillableLineItem, ExecutionCharge, as_estimated_ceiling
@@ -57,6 +53,7 @@ from framework.llm.model_registry import (
     ServiceTierRateTables,
     canonical_rate_string,
     get_canonical_model_id,
+    get_code_catalog_digest,
     get_model_spec,
     serialize_rate_table,
 )
@@ -64,29 +61,9 @@ from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
 
-PRICING_VERSION = "2026-11-17-2"
+PRICING_VERSION = f"code:{get_code_catalog_digest()}"
 
-_OPENAI_DISCOUNTED_SERVICE_TIERS = frozenset({"flex", "batch"})
 _OPENAI_KNOWN_SERVICE_TIERS = frozenset({"default", "auto", "standard", "flex", "batch", "priority"})
-_PROVIDER_BATCH_DISCOUNT_MULTIPLIERS: dict[str, Decimal] = {
-    "anthropic": Decimal("0.5"),
-    "google": Decimal("0.5"),
-    "openai": Decimal("0.5"),
-}
-_OPENAI_LONG_CONTEXT_SERVICE_TIERS: dict[str, frozenset[str]] = {
-    "openai/gpt-6-astra": frozenset({"default", "auto", "standard", "flex", "batch"}),
-    "openai/gpt-6.1-sol": frozenset({"default", "auto", "standard", "flex", "batch"}),
-    "openai/gpt-6-luna": frozenset({"default", "auto", "standard", "flex", "batch"}),
-    "openai/gpt-6.2-astra": frozenset({"default", "auto", "standard", "batch"}),
-    "openai/gpt-6.2-sol": frozenset({"default", "auto", "standard", "batch"}),
-    "openai/gpt-6.1-terra": frozenset({"default", "auto", "standard", "flex", "batch"}),
-    "openai/gpt-5.6-sol": frozenset({"default", "auto", "standard", "batch"}),
-    "openai/gpt-5.6-terra": frozenset({"default", "auto", "standard", "batch"}),
-    "openai/gpt-5.6-luna": frozenset({"default", "auto", "standard", "batch"}),
-    "openai/gpt-5.5": frozenset({"default", "auto", "standard", "flex", "batch"}),
-    "openai/gpt-5.4": frozenset({"default", "auto", "standard", "flex", "batch"}),
-    "openai/gpt-5.5-pro": frozenset({"default", "auto", "standard", "batch"}),
-}
 _ANTHROPIC_CACHE_WRITE_PROVIDERS = frozenset({"anthropic", "bedrock"})
 CacheBucket = Literal["cached", "cache_write"]
 # Anthropic's published 1-hour cache-write rate, as a multiple of input. One
@@ -114,50 +91,6 @@ def conservative_cache_rate(bucket: CacheBucket, *, input_rate: Decimal) -> Deci
     number and both must flag the result as an estimate rather than a price.
     """
     return input_rate * _CONSERVATIVE_CACHE_RATE_MULTIPLIERS[bucket]
-
-
-def _catalog_service_tier_rates(
-    *,
-    selected_rates: RateTable,
-    standard_rates: RateTable,
-    rate_tier: str,
-    service_tier: str,
-    service_tier_rates: ServiceTierRateTables | None,
-    long_context_service_tier_rates: ServiceTierRateTables | None,
-) -> tuple[RateTable, str] | None:
-    """Return explicit catalog service-tier rates, or a safe derived long-context discount."""
-    if rate_tier == "long_context":
-        long_rates = long_context_service_tier_rates or {}
-        if service_tier in long_rates:
-            return long_rates[service_tier], "catalog_service_tier_long_context"
-
-        # LiteLLM frequently publishes only short-context Flex/Batch keys.
-        # Derive the missing long-context tier per rate bucket from the
-        # published short-context discount shape instead of applying a stale
-        # global multiplier.
-        short_rates = (service_tier_rates or {}).get(service_tier)
-        if service_tier in _OPENAI_DISCOUNTED_SERVICE_TIERS and short_rates is not None:
-            return (
-                _derive_long_context_service_rates(
-                    selected_rates=selected_rates,
-                    standard_rates=standard_rates,
-                    short_service_rates=short_rates,
-                ),
-                "catalog_discount_derived_long_context",
-            )
-        return None
-
-    short_rates = (service_tier_rates or {}).get(service_tier)
-    if short_rates is not None:
-        return short_rates, "catalog_service_tier"
-    return None
-
-
-def _has_catalog_long_context_service_tier(
-    service_tier: str,
-    long_context_service_tier_rates: ServiceTierRateTables | None,
-) -> bool:
-    return service_tier in (long_context_service_tier_rates or {})
 
 
 def get_pricing_version() -> str:
@@ -275,61 +208,6 @@ def apply_provider_reported_total_cost(
     return breakdown
 
 
-def _scale_rates(rates: RateTable, multiplier: Decimal) -> RateTable:
-    """Scale every published rate, leaving unpublished buckets unpublished.
-
-    A discount on a rate the provider never published is not a rate; it stays
-    ``None`` so the cache-ceiling path still flags it as an estimate.
-    """
-    return {key: None if value is None else value * multiplier for key, value in rates.items()}
-
-
-# Derived service-tier rates are the one place a rate is computed by division
-# rather than read from a published table, so a ratio like 2/3 has no exact
-# decimal form. Rounding up at this scale keeps the derivation conservative --
-# it can only overstate the discounted rate, never understate the charge -- and
-# gives every downstream amount a terminating decimal to multiply.
-_DERIVED_RATE_DECIMAL_PLACES = 12
-_DERIVED_RATE_QUANTUM = Decimal(1).scaleb(-_DERIVED_RATE_DECIMAL_PLACES)
-
-
-def _exact_ratio_rate(*, selected: Decimal, short_service: Decimal, standard: Decimal) -> Decimal:
-    """Return ``selected * short_service / standard`` as a terminating decimal."""
-    if standard == 0:
-        # No discount shape to read off a zero standard rate; the selected rate
-        # is already the published number for this bucket.
-        return selected
-    ratio = Fraction(selected) * Fraction(short_service) / Fraction(standard)
-    denominator = ratio.denominator
-    for factor in (2, 5):
-        while denominator % factor == 0:
-            denominator //= factor
-    if denominator == 1:
-        return Decimal(ratio.numerator) / Decimal(ratio.denominator)
-    return (Decimal(ratio.numerator) / Decimal(ratio.denominator)).quantize(_DERIVED_RATE_QUANTUM, rounding=ROUND_UP)
-
-
-def _derive_long_context_service_rates(
-    *,
-    selected_rates: RateTable,
-    standard_rates: RateTable,
-    short_service_rates: RateTable,
-) -> RateTable:
-    derived: RateTable = {}
-    for key, selected_value in selected_rates.items():
-        standard_value = standard_rates.get(key)
-        short_service_value = short_service_rates.get(key)
-        if standard_value is not None and short_service_value is not None and selected_value is not None:
-            derived[key] = _exact_ratio_rate(
-                selected=selected_value,
-                short_service=short_service_value,
-                standard=standard_value,
-            )
-        else:
-            derived[key] = selected_value
-    return derived
-
-
 def select_model_spec_context_rates(
     *,
     spec: ModelSpec,
@@ -351,56 +229,34 @@ def select_service_tier_rates(
     *,
     spec_provider: str,
     canonical_model_name: str,
-    standard_rates: RateTable,
     selected_rates: RateTable,
-    rate_tier: str,
+    rate_tier: Literal["standard", "long_context"],
     service_tier: str | None,
     service_tier_rates: ServiceTierRateTables | None,
     long_context_service_tier_rates: ServiceTierRateTables | None,
 ) -> tuple[RateTable, str]:
-    """Return rates adjusted for provider service-tier pricing.
+    """Return the published rate table for one service tier in the selected context tier.
 
-    ``selected_rates`` has already accounted for token-count tiers such as
-    OpenAI long-context pricing. Catalog-provided service-tier rates win. Provider
-    batch accounting can use published batch multipliers; interactive non-default
-    service tiers without catalog rates fail closed instead of guessing.
+    ``selected_rates`` is the standard or long-context table already chosen by
+    token count. Every other service tier is read from the catalog entry's
+    table for that tier and context tier; a tier the entry has no table for
+    fails closed.
     """
     normalized_tier = (service_tier or "default").lower()
     if spec_provider == "openai" and normalized_tier not in _OPENAI_KNOWN_SERVICE_TIERS:
         raise KeyError(f"No published OpenAI service-tier pricing for tier: {normalized_tier!r}")
-
-    if (
-        spec_provider == "openai"
-        and rate_tier == "long_context"
-        and not _has_catalog_long_context_service_tier(normalized_tier, long_context_service_tier_rates)
-        and normalized_tier not in _OPENAI_LONG_CONTEXT_SERVICE_TIERS.get(canonical_model_name, frozenset())
-    ):
-        raise KeyError(
-            f"No published OpenAI {normalized_tier!r} long-context pricing for model: {canonical_model_name!r}"
-        )
-
     if normalized_tier in {"default", "auto", "standard"}:
         return selected_rates, "standard"
 
-    catalog_rates = _catalog_service_tier_rates(
-        selected_rates=selected_rates,
-        standard_rates=standard_rates,
-        rate_tier=rate_tier,
-        service_tier=normalized_tier,
-        service_tier_rates=service_tier_rates,
-        long_context_service_tier_rates=long_context_service_tier_rates,
-    )
-    if catalog_rates is not None:
-        return catalog_rates
-
-    if normalized_tier == "batch":
-        multiplier = _PROVIDER_BATCH_DISCOUNT_MULTIPLIERS.get(spec_provider)
-        if multiplier is not None:
-            return _scale_rates(selected_rates, multiplier), "provider_batch_discount"
-
-    raise KeyError(
-        f"No published {spec_provider!r} {normalized_tier!r} service-tier pricing for model: {canonical_model_name!r}"
-    )
+    tier_tables = long_context_service_tier_rates if rate_tier == "long_context" else service_tier_rates
+    if tier_tables is None or normalized_tier not in tier_tables:
+        pricing = "long-context pricing" if rate_tier == "long_context" else "service-tier pricing"
+        raise KeyError(
+            f"No published {spec_provider!r} {normalized_tier!r} {pricing} for model: {canonical_model_name!r}"
+        )
+    if rate_tier == "long_context":
+        return tier_tables[normalized_tier], "catalog_service_tier_long_context"
+    return tier_tables[normalized_tier], "catalog_service_tier"
 
 
 def _require_rate(rates: RateTable, bucket: str, *, model_name: str) -> Decimal:
@@ -512,7 +368,6 @@ def compute_cost(
     spec = get_model_spec(model_name)
     if spec is None or spec.cost_per_1k_tokens is None:
         raise KeyError(f"No pricing for model: {model_name!r}")
-    standard_rates = spec.cost_per_1k_tokens
     billable_input_tokens = input_tokens + cached_tokens + cache_write_tokens
     rates, rate_tier = select_model_spec_context_rates(
         spec=spec,
@@ -524,7 +379,6 @@ def compute_cost(
     rates, service_tier_pricing = select_service_tier_rates(
         spec_provider=spec.provider,
         canonical_model_name=canonical_model_name,
-        standard_rates=standard_rates,
         selected_rates=rates,
         rate_tier=rate_tier,
         service_tier=service_tier,

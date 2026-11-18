@@ -25,6 +25,7 @@ pytestmark = [pytest.mark.unit, pytest.mark.fast]
         ("openai/gpt-6.2-astra", "default", "0.008", "0.0004", "0.04"),
         ("openai/gpt-6.2-astra", "batch", "0.004", "0.0002", "0.02"),
         ("openai/gpt-6.2-sol", "default", "0.002", "0.0001", "0.01"),
+        ("openai/gpt-5.4", "batch", "0.00125", "0.00013", "0.0075"),
         ("openai/gpt-6.1-terra", "default", "0.001", "0.00005", "0.005"),
         ("openai/gpt-6.1-terra", "flex", "0.0005", "0.000025", "0.0025"),
         ("anthropic/claude-fable-5-2", "default", "0.008", "0.0002", "0.04"),
@@ -32,13 +33,14 @@ pytestmark = [pytest.mark.unit, pytest.mark.fast]
         ("anthropic/claude-opus-5-5", "default", "0.004", "0.0002", "0.02"),
         ("anthropic/claude-sonnet-5-5", "default", "0.002", "0.0001", "0.01"),
         ("anthropic/claude-sonnet-5-5", "batch", "0.001", "0.00005", "0.005"),
+        ("anthropic/claude-opus-4-8", "batch", "0.0025", "0.00025", "0.0125"),
         ("anthropic/claude-haiku-5-5", "default", "0.0001", "0.00001", "0.0005"),
         ("gemini/gemini-3.8-flash", "default", "0.00075", "0.000075", "0.00375"),
         ("gemini/gemini-3.8-flash", "batch", "0.000375", "0.0000375", "0.001875"),
         ("gemini/gemini-3.8-flash", "flex", "0.000375", "0.0000375", "0.001875"),
         ("gemini/gemini-3.8-flash", "priority", "0.00135", "0.000135", "0.00675"),
         ("gemini/gemini-3.5-flash-lite", "default", "0.0003", "0.00003", "0.0025"),
-        ("gemini/gemini-3.5-flash-lite", "batch", "0.00015", "0.00002", "0.00125"),
+        ("gemini/gemini-3.5-flash-lite", "batch", "0.00015", "0.000015", "0.00125"),
         ("gemini/gemini-3.5-flash-lite", "flex", "0.00015", "0.00002", "0.00125"),
         ("gemini/gemini-3.5-flash-lite", "priority", "0.00054", "0.00005", "0.0045"),
         ("gemini/gemini-3.1-pro-preview", "batch", "0.001", "0.0002", "0.006"),
@@ -73,6 +75,8 @@ def test_current_model_usage_charges_match_published_prices(model, tier, input_c
         ("openai/gpt-6.1-terra", 272001, 0, "flex", "0.275751"),
         ("anthropic/claude-haiku-5-5", 100000, 0, "default", "0.0105"),
         ("anthropic/claude-haiku-5-5", 100001, 0, "default", "0.0525005"),
+        ("anthropic/claude-haiku-5-5", 100001, 1000, "batch", "0.02627525"),
+        ("openai/gpt-5.4", 272001, 1000, "batch", "0.6915025"),
         ("xai/grok-4.7", 199999, 0, "default", "0.405998"),
         ("xai/grok-4.7", 200000, 0, "default", "0.812"),
         ("xai/grok-4.7", 199999, 0, "batch", "0.3247984"),
@@ -610,6 +614,9 @@ def test_openai_unknown_service_tier_fails_closed():
     [
         ("anthropic/claude-sonnet-4-6", "priority"),
         ("xai/grok-3", "batch"),
+        ("gemini/gemini-3.5-flash", "batch"),
+        ("gemini/gemini-3.1-flash-image", "batch"),
+        ("bedrock/anthropic.claude-sonnet-4-20250514-v1:0", "batch"),
         ("openai/gpt-5.4-mini", "priority"),
         ("gemini/gemini-3.1-pro-preview", "priority"),
         ("xai/grok-4.3", "priority"),
@@ -641,6 +648,7 @@ def test_openai_flex_requires_catalog_pricing():
         ("openai/gpt-5.5-pro", "flex"),
         ("openai/gpt-5.5", "priority"),
         ("openai/gpt-5.4", "priority"),
+        ("openai/gpt-5.5-pro", "batch"),
     ],
 )
 def test_openai_unpublished_long_context_service_tier_pricing_fails_closed(
@@ -667,22 +675,7 @@ def test_openai_batch_rows_use_discounted_pricing_when_passed_to_pricer():
     assert result["output_cost_usd"] == Decimal("2.25")
     assert result["total_cost_usd"] == Decimal("2.625")
     assert result["pricing_basis"]["service_tier"] == "batch"
-    assert result["pricing_basis"]["service_tier_pricing"] == "provider_batch_discount"
-
-
-def test_gpt_55_pro_batch_uses_discounted_published_long_context_rates():
-    result = compute_cost(
-        model_name="openai/gpt-5.5-pro",
-        input_tokens=273_000,
-        output_tokens=1_000,
-        service_tier="batch",
-    )
-
-    assert result["input_cost_usd"] == Decimal("8.19")
-    assert result["output_cost_usd"] == Decimal("0.135")
-    assert result["total_cost_usd"] == Decimal("8.325")
-    assert result["pricing_basis"]["rate_tier"] == "long_context"
-    assert result["pricing_basis"]["service_tier_pricing"] == "provider_batch_discount"
+    assert result["pricing_basis"]["service_tier_pricing"] == "catalog_service_tier"
 
 
 def test_anthropic_batch_rows_use_discounted_pricing_when_passed_to_pricer():
@@ -697,7 +690,7 @@ def test_anthropic_batch_rows_use_discounted_pricing_when_passed_to_pricer():
     assert result["output_cost_usd"] == Decimal("0.0075")
     assert result["total_cost_usd"] == Decimal("0.009")
     assert result["pricing_basis"]["service_tier"] == "batch"
-    assert result["pricing_basis"]["service_tier_pricing"] == "provider_batch_discount"
+    assert result["pricing_basis"]["service_tier_pricing"] == "catalog_service_tier"
 
 
 def test_compute_cost_returns_factual_rate_card_lines() -> None:

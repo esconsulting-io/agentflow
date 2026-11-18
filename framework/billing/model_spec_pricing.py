@@ -43,21 +43,12 @@ class _ModelSpecRateTable:
     rates: RateTable
 
 
-def _model_spec_cache_write_ttls(spec: ModelSpec) -> frozenset[str]:
-    if spec.provider == "anthropic":
-        return frozenset({"5m", "1h"})
-    if spec.provider == "bedrock" and spec.supports_prompt_caching:
-        return spec.supported_prompt_cache_ttls
-    return frozenset()
-
-
 def _model_spec_rate_tables(*, model: str, spec: ModelSpec) -> tuple[_ModelSpecRateTable, ...]:
     """Enumerate every request-selectable rate table represented by a ModelSpec."""
     if spec.cost_per_1k_tokens is None:
         raise ProviderRateCardMissingEntryError(f"ModelSpec {model!r} has no pricing")
     service_tiers = {
         "default",
-        "batch",
         *(spec.service_tier_cost_per_1k_tokens or {}),
         *(spec.long_context_service_tier_cost_per_1k_tokens or {}),
     }
@@ -80,7 +71,6 @@ def _model_spec_rate_tables(*, model: str, spec: ModelSpec) -> tuple[_ModelSpecR
                 rates, _pricing_kind = select_service_tier_rates(
                     spec_provider=spec.provider,
                     canonical_model_name=model,
-                    standard_rates=spec.cost_per_1k_tokens,
                     selected_rates=selected_rates,
                     rate_tier=rate_tier,
                     service_tier=service_tier,
@@ -121,7 +111,7 @@ def model_spec_rate_card_entries(
                 "service_tier": service_tier,
                 "long_context_tier": long_context_tier,
             }
-            cache_ttls = _model_spec_cache_write_ttls(spec)
+            cache_ttls = spec.supported_prompt_cache_ttls
             if meter == "cache_write_input_tokens" and spec.provider in _MODEL_SPEC_CACHE_PROVIDERS and cache_ttls:
                 for cache_ttl in sorted(cache_ttls):
                     ttl_rate = rates.get("input") if cache_ttl == "1h" else rate

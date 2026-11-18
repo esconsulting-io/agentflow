@@ -884,74 +884,6 @@ TENANT_OWNED_SYSTEM_AGENT_LLM_CONFIG_KEYS: frozenset[str] = frozenset(
 )
 
 
-# Curated initial selection for new tenants. Existing tenants keep their saved
-# selection; adding a catalog entry does not grant access automatically.
-DEFAULT_ENABLED_MODEL_IDS: tuple[str, ...] = (
-    "openai/gpt-5.5",
-    "openai/gpt-5.4",
-    "openai/gpt-5.4-mini",
-    "openai/gpt-5.4-nano",
-    "anthropic/claude-opus-4-5-20251101",
-    "anthropic/claude-opus-4-6",
-    "anthropic/claude-sonnet-4-6",
-    "anthropic/claude-opus-4-7",
-    "anthropic/claude-opus-4-8",
-    "anthropic/claude-sonnet-4-5-20250929",
-    "anthropic/claude-haiku-4-5-20251001",
-    "bedrock/anthropic.claude-sonnet-4-20250514-v1:0",
-    "bedrock/anthropic.claude-3-7-sonnet-20250219-v1:0",
-    "bedrock/anthropic.claude-3-5-sonnet-20241022-v2:0",
-    "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0",
-    "xai/grok-3",
-    "xai/grok-3-mini",
-    "xai/grok-4",
-    "xai/grok-4.3",
-    "xai/grok-4.20",
-    "xai/grok-4.20-0309-reasoning",
-    "xai/grok-4.20-non-reasoning",
-    "xai/grok-4.20-0309-non-reasoning",
-    "xai/grok-4.20-multi-agent",
-    "xai/grok-4.20-multi-agent-0309",
-    "xai/grok-4-1-fast-reasoning",
-    "xai/grok-4-1-fast-non-reasoning",
-    "gemini/gemini-3.1-pro-preview",
-    "gemini/gemini-3-flash-preview",
-    "gemini/gemini-3.5-flash",
-    "gemini/gemini-3.1-flash-lite",
-    "gemini/gemini-2.5-flash-lite",
-    # Current direct-provider releases; GPT-5.5 Pro remains opt-in.
-    "openai/gpt-6-astra",
-    "openai/gpt-6.1-sol",
-    "openai/gpt-6-luna",
-    "openai/gpt-6.2-astra",
-    "openai/gpt-6.2-sol",
-    "openai/gpt-6.1-terra",
-    "anthropic/claude-fable-5-1",
-    "anthropic/claude-fable-5-2",
-    "anthropic/claude-opus-5-5",
-    "anthropic/claude-sonnet-5-5",
-    "anthropic/claude-haiku-5-5",
-    "xai/grok-4.7",
-    "gemini/gemini-3.8-flash",
-    "gemini/gemini-3.5-flash-lite",
-    "openrouter/cohere/north-mini-code:free",
-    "openrouter/deepseek/deepseek-v4-flash",
-    "openrouter/deepseek/deepseek-v4-pro",
-    "openrouter/google/gemma-3-27b-it",
-    "openrouter/meta-llama/llama-3.3-70b-instruct",
-    "openrouter/meta/muse-spark-1.1",
-    "openrouter/minimax/minimax-m3",
-    "openrouter/mistralai/codestral-2508",
-    "openrouter/mistralai/mistral-large-2512",
-    "openrouter/moonshotai/kimi-k3",
-    "openrouter/openai/gpt-oss-safeguard-20b",
-    "openrouter/poolside/laguna-s-2.1",
-    "openrouter/qwen/qwen3-235b-a22b-thinking-2507",
-    "openrouter/qwen/qwen3.7-max",
-    "openrouter/thinkingmachines/inkling",
-    "openrouter/z-ai/glm-5.2",
-)
-
 DEEPSEEK_V4_REASONING_MODELS: frozenset[str] = frozenset(
     {
         "openrouter/deepseek/deepseek-v4-pro",
@@ -1171,10 +1103,6 @@ def _load_static_code_catalog(path: Path = _CODE_CATALOG_PATH) -> tuple[dict[str
     raw_models = payload.get("models")
     if not isinstance(raw_models, dict) or not raw_models:
         raise RuntimeError("Static model catalog must contain a non-empty models object")
-    expected_digest = payload.get("content_sha256")
-    actual_digest = sha256(_canonical_json_bytes(raw_models)).hexdigest()
-    if expected_digest != actual_digest:
-        raise RuntimeError("Static model catalog content_sha256 does not match its normalized model content")
 
     source = payload.get("source")
     required_source_fields = {
@@ -1200,6 +1128,8 @@ def _load_static_code_catalog(path: Path = _CODE_CATALOG_PATH) -> tuple[dict[str
             raise RuntimeError(f"Static model catalog contains invalid model id {model_id!r}")
         if not isinstance(entry, dict) or not isinstance(entry.get("upstream"), dict):
             raise RuntimeError(f"Static model catalog entry {model_id!r} has no upstream provenance")
+        if not isinstance(entry.get("default_enabled"), bool):
+            raise RuntimeError(f"Static model catalog entry {model_id!r} requires a boolean default_enabled")
         spec_payload = entry.get("spec")
         if not isinstance(spec_payload, dict):
             raise RuntimeError(f"Static model catalog entry {model_id!r} has no spec object")
@@ -1211,10 +1141,15 @@ def _load_static_code_catalog(path: Path = _CODE_CATALOG_PATH) -> tuple[dict[str
             specs[model_id] = ModelSpec(**normalized)
         except (TypeError, ValueError) as exc:
             raise RuntimeError(f"Static model catalog entry {model_id!r} is invalid: {exc}") from exc
-    return specs, payload, actual_digest
+    return specs, payload, sha256(_canonical_json_bytes(raw_models)).hexdigest()
 
 
 _CANONICAL_REGISTRY, _CODE_CATALOG_METADATA, _CODE_CATALOG_DIGEST = _load_static_code_catalog()
+# Initial selection for new tenants. Existing tenants keep their saved
+# selection; adding a catalog entry does not grant access automatically.
+_DEFAULT_ENABLED_MODEL_IDS: tuple[str, ...] = tuple(
+    model_id for model_id, entry in _CODE_CATALOG_METADATA["models"].items() if entry["default_enabled"]
+)
 
 _EMBEDDING_MODEL_SPECS: dict[str, ModelSpec] = {
     "openai/text-embedding-3-small": ModelSpec(
@@ -1419,62 +1354,6 @@ def get_code_model_spec(canonical_id: str) -> ModelSpec:
     return _code_model_specs()[canonical_id]
 
 
-_OPENAI_COMPLETE_BATCH_RATE_MODELS = frozenset(
-    {
-        "openai/gpt-5.6-sol",
-        "openai/gpt-5.6-terra",
-        "openai/gpt-5.6-luna",
-        "openai/gpt-6-astra",
-        "openai/gpt-6.1-sol",
-        "openai/gpt-6-luna",
-        "openai/gpt-6.2-astra",
-        "openai/gpt-6.2-sol",
-        "openai/gpt-6.1-terra",
-    }
-)
-_GOOGLE_STANDARD_CACHE_BATCH_MODELS = frozenset(
-    {
-        "gemini/gemini-3.1-pro-preview",
-        "gemini/gemini-3-flash-preview",
-        "gemini/gemini-2.5-flash-lite",
-    }
-)
-
-
-def get_published_batch_rates(model_id: str) -> tuple[RateTable | None, RateTable | None]:
-    """Return only complete batch tables justified by first-party pricing sources."""
-    spec = get_code_model_spec(model_id)
-    standard = spec.cost_per_1k_tokens
-    long_context = spec.long_context_cost_per_1k_tokens
-    if standard is None:
-        return None, None
-
-    if spec.provider == "openai" and model_id not in _OPENAI_COMPLETE_BATCH_RATE_MODELS:
-        return None, None
-    if spec.provider in {"openai", "anthropic"}:
-        # Anthropic explicitly states that cache multipliers stack with Batch's 50% discount.
-        def transform(rates: RateTable) -> RateTable:
-            # A discount on an unpublished bucket is still unpublished.
-            return {bucket: None if rate is None else rate / 2 for bucket, rate in rates.items()}
-
-    elif spec.provider == "google" and model_id in _GOOGLE_STANDARD_CACHE_BATCH_MODELS:
-        # Google's Batch tables discount input/output while cache hits remain at Standard rates.
-        def transform(rates: RateTable) -> RateTable:
-            input_rate = rates["input"]
-            output_rate = rates["output"]
-            return {
-                "input": None if input_rate is None else input_rate / 2,
-                "output": None if output_rate is None else output_rate / 2,
-                "cached": rates["cached"],
-                "cache_write": rates["cache_write"],
-            }
-
-    else:
-        return None, None
-
-    return transform(standard), transform(long_context) if long_context is not None else None
-
-
 def get_model_provider(model: str, *, default: str | None = "openai") -> str | None:
     """Return the application/provider-key owner for a model.
 
@@ -1593,7 +1472,7 @@ def get_model_access_catalog_ids() -> list[str]:
 
 def get_default_enabled_model_ids() -> tuple[str, ...]:
     """Return the curated initial selection used for new-tenant provisioning."""
-    return tuple(sort_model_ids_for_display(_apply_platform_model_replacements(DEFAULT_ENABLED_MODEL_IDS)))
+    return tuple(sort_model_ids_for_display(_apply_platform_model_replacements(_DEFAULT_ENABLED_MODEL_IDS)))
 
 
 def _release_date_sort_rank(released_at: str | None) -> int:

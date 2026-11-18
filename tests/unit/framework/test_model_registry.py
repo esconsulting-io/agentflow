@@ -32,7 +32,6 @@ from framework.llm.model_registry import (
     get_default_reasoning_effort,
     get_model_provider,
     get_model_spec,
-    get_published_batch_rates,
     get_supported_embedding_model_ids,
     get_supported_model_ids,
     get_supported_model_ids_for_display,
@@ -64,25 +63,6 @@ def _legacy_effort(spec: ModelSpec | None, effort: str) -> str | None:
     why these assertions expect ``None`` rather than the literal string.
     """
     return resolve_reasoning(ReasoningConfig.from_legacy(effort), spec).effective_effort
-
-
-def test_published_batch_rates_preserve_provider_specific_source_contracts() -> None:
-    openai_short, openai_long = get_published_batch_rates("openai/gpt-5.6-sol")
-    assert openai_short == _rates(input="0.002", output="0.01", cached="0.0002", cache_write=None)
-    assert openai_long == _rates(input="0.004", output="0.015", cached="0.0004", cache_write=None)
-
-    anthropic_short, anthropic_long = get_published_batch_rates("anthropic/claude-sonnet-5")
-    assert anthropic_short == _rates(input="0.001", output="0.005", cached="0.0001", cache_write="0.00125")
-    assert anthropic_long is None
-
-    # Google's Batch tables discount input/output while cache reads stay at the
-    # Standard rate. AgentFlow never creates Gemini cached-content resources, so
-    # there is no cache-creation operation to price at any tier.
-    google_short, google_long = get_published_batch_rates("gemini/gemini-3.1-pro-preview")
-    assert google_short == _rates(input="0.001", output="0.006", cached="0.0002", cache_write=None)
-    assert google_long == _rates(input="0.002", output="0.009", cached="0.0004", cache_write=None)
-
-    assert get_published_batch_rates("gemini/gemini-3.5-flash") == (None, None)
 
 
 def test_default_reasoning_effort_stays_latency_conservative() -> None:
@@ -388,7 +368,7 @@ def test_current_claude_5_models_are_registered_but_not_silently_tenant_enabled(
         assert spec.cost_per_1k_tokens == rates
         assert spec.context_window == 1_000_000
         assert spec.max_tokens == 128_000
-        assert model_id not in model_registry.DEFAULT_ENABLED_MODEL_IDS
+        assert model_id not in model_registry.get_default_enabled_model_ids()
 
 
 def test_current_gpt_56_models_use_live_first_party_rates_without_silent_tenant_enablement() -> None:
@@ -413,7 +393,7 @@ def test_current_gpt_56_models_use_live_first_party_rates_without_silent_tenant_
         assert spec.cost_per_1k_tokens == standard
         assert spec.long_context_token_threshold == 272_000
         assert spec.long_context_cost_per_1k_tokens == long_context
-        assert model_id not in model_registry.DEFAULT_ENABLED_MODEL_IDS
+        assert model_id not in model_registry.get_default_enabled_model_ids()
 
     pro = get_model_spec("openai/gpt-5.5-pro")
     assert pro is not None
@@ -548,8 +528,8 @@ def test_static_catalog_digest_and_pi_provenance_are_verifiable() -> None:
     payload = json.loads(catalog_path.read_text(encoding="utf-8"))
     normalized_models = json.dumps(payload["models"], sort_keys=True, separators=(",", ":")).encode()
 
-    assert sha256(normalized_models).hexdigest() == payload["content_sha256"]
-    assert model_registry.get_code_catalog_digest() == payload["content_sha256"]
+    assert "content_sha256" not in payload
+    assert model_registry.get_code_catalog_digest() == sha256(normalized_models).hexdigest()
     assert payload["source"]["git_revision"] == "781152fc24841dc54b22284514604048ebe5e2c9"
     assert payload["source"]["package_sha256"] == "511a16f004f6431d79ea4c153fa0ea5d1b56e852c2b52f0fb5dbcb9a53aab7bc"
     assert payload["source"]["license"] == "MIT"
@@ -833,9 +813,6 @@ def test_static_catalog_fails_closed_for_missing_or_malformed_execution_metadata
     payload = json.loads(model_registry._CODE_CATALOG_PATH.read_text(encoding="utf-8"))
     spec = payload["models"]["openai/gpt-5.4"]["spec"]
     mutation(spec)
-    payload["content_sha256"] = sha256(
-        json.dumps(payload["models"], sort_keys=True, separators=(",", ":")).encode()
-    ).hexdigest()
     invalid_path = tmp_path / "models.json"
     invalid_path.write_text(json.dumps(payload), encoding="utf-8")
 
@@ -843,12 +820,24 @@ def test_static_catalog_fails_closed_for_missing_or_malformed_execution_metadata
         model_registry._load_static_code_catalog(invalid_path)
 
 
+@pytest.mark.parametrize("default_enabled", [None, "true", 1])
+def test_static_catalog_requires_boolean_default_enabled(tmp_path: Path, default_enabled) -> None:
+    payload = json.loads(model_registry._CODE_CATALOG_PATH.read_text(encoding="utf-8"))
+    entry = payload["models"]["openai/gpt-5.4"]
+    if default_enabled is None:
+        del entry["default_enabled"]
+    else:
+        entry["default_enabled"] = default_enabled
+    invalid_path = tmp_path / "models.json"
+    invalid_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(RuntimeError, match="requires a boolean default_enabled"):
+        model_registry._load_static_code_catalog(invalid_path)
+
+
 def test_static_catalog_digest_changes_with_a_financial_fact(tmp_path: Path) -> None:
     payload = json.loads(model_registry._CODE_CATALOG_PATH.read_text(encoding="utf-8"))
     payload["models"]["openai/gpt-5.4"]["spec"]["cost_per_1k_tokens"]["input"] = "999"
-    payload["content_sha256"] = sha256(
-        json.dumps(payload["models"], sort_keys=True, separators=(",", ":")).encode()
-    ).hexdigest()
     changed_path = tmp_path / "models.json"
     changed_path.write_text(json.dumps(payload), encoding="utf-8")
 
@@ -860,9 +849,6 @@ def test_static_catalog_digest_changes_with_a_financial_fact(tmp_path: Path) -> 
 def test_static_catalog_rejects_incomplete_required_pricing(tmp_path: Path) -> None:
     payload = json.loads(model_registry._CODE_CATALOG_PATH.read_text(encoding="utf-8"))
     del payload["models"]["openai/gpt-5.4"]["spec"]["cost_per_1k_tokens"]["input"]
-    payload["content_sha256"] = sha256(
-        json.dumps(payload["models"], sort_keys=True, separators=(",", ":")).encode()
-    ).hexdigest()
     invalid_path = tmp_path / "models.json"
     invalid_path.write_text(json.dumps(payload), encoding="utf-8")
 
