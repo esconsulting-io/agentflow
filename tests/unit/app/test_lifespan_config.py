@@ -4,7 +4,6 @@ from fastapi import FastAPI
 import pytest
 
 from app import lifespan as lifespan_module
-from framework.llm.model_registry import set_model_catalog_ready
 from framework.slack import http_dispatcher
 
 
@@ -155,7 +154,6 @@ def _configure_lifespan_test(monkeypatch, *, worker_mode: str) -> tuple[FastAPI,
     monkeypatch.setattr(lifespan_module, "_cleanup_services", no_async_work)
     monkeypatch.setattr(lifespan_module, "_close_shared_http_client", no_async_work)
     monkeypatch.setattr("framework.extensions.shutdown.run_extension_shutdown_hooks", no_async_work)
-    monkeypatch.setattr("config.settings.MODEL_CATALOG_AUTO_REFRESH", False)
     monkeypatch.setattr("config.settings.MCP_TOKEN_REFRESH_WORKER_ENABLED", True)
     monkeypatch.setattr("framework.bootstrap.startup.get_application", get_application)
     monkeypatch.setattr("framework.extensions.loader.load_configured_extensions", lambda: None)
@@ -181,12 +179,9 @@ async def test_worker_lifespan_initializes_tenant_discovery_before_serving(monke
         assert isinstance(handler, SlackAgentTurnHandler)
 
     initialize_worker_tenants.side_effect = initialize_tenants
-    try:
-        async with lifespan_module.lifespan(app):
-            assert app.state.worker_mode == "worker"
-            initialize_worker_tenants.assert_awaited_once_with()
-    finally:
-        set_model_catalog_ready(True)
+    async with lifespan_module.lifespan(app):
+        assert app.state.worker_mode == "worker"
+        initialize_worker_tenants.assert_awaited_once_with()
 
 
 @pytest.mark.asyncio

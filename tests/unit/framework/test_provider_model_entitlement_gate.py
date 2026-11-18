@@ -20,7 +20,6 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from framework.llm.model_catalog import CatalogSnapshot, get_model_catalog_service
 from framework.llm.provider_model_access import (
     ProviderModelAccess,
     _provider_model_access_cache,
@@ -282,18 +281,6 @@ async def test_a_cold_probe_cache_costs_the_dispatch_path_no_io(monkeypatch: pyt
     a key already exists, so that check comes first.
     """
     service = TenantLLMService()
-    monkeypatch.setattr(
-        get_model_catalog_service(),
-        "_active",
-        CatalogSnapshot(
-            snapshot_id="catalog:inventory-unknown",
-            fetched_at="2026-09-03T00:00:00+00:00",
-            facts={},
-            provenance={},
-            source_versions={"openai_inventory": "unavailable"},
-            available_model_ids=frozenset(),
-        ),
-    )
     resolve_credentials = AsyncMock(return_value=_credentials())
     with patch(
         "framework.llm.provider_model_access.resolve_tenant_litellm_credentials",
@@ -304,42 +291,5 @@ async def test_a_cold_probe_cache_costs_the_dispatch_path_no_io(monkeypatch: pyt
             _MODEL,
             credential_mode="platform",
         )
-
-    resolve_credentials.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_cold_platform_dispatch_denies_model_omitted_by_authoritative_catalog_inventory(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A cold direct request must not bypass an already-materialized platform inventory."""
-    service = TenantLLMService()
-    resolved = ResolvedTenantModel(
-        model=_ANTHROPIC_MODEL,
-        policy=TenantModelPolicy("platform", frozenset({_ANTHROPIC_MODEL}), frozenset()),
-    )
-    catalog_service = get_model_catalog_service()
-    monkeypatch.setattr(
-        catalog_service,
-        "_active",
-        CatalogSnapshot(
-            snapshot_id="catalog:platform-inventory",
-            fetched_at="2026-09-03T00:00:00+00:00",
-            facts={},
-            provenance={},
-            source_versions={"anthropic_inventory": "inventory-v1"},
-            available_model_ids=frozenset({_MODEL}),
-        ),
-    )
-    resolve_credentials = AsyncMock(return_value=_credentials())
-    with (
-        patch(
-            "framework.llm.provider_model_access.resolve_tenant_litellm_credentials",
-            new=resolve_credentials,
-        ),
-        patch.object(TenantLLMService, "_resolve_policy_model", new=AsyncMock(return_value=resolved)),
-        pytest.raises(TenantModelPolicyError, match="claude-sonnet-4-6"),
-    ):
-        await service.resolve_model("tenant-a", _ANTHROPIC_MODEL, allow_fallback=False)
 
     resolve_credentials.assert_not_awaited()

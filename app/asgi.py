@@ -46,7 +46,6 @@ from app.endpoints import (
     memory_router,
     mention_types_router,
     meta_router,
-    model_catalog_router,
     prompt_blocks_router,
     prompts_router,
     runtime_auth_router,
@@ -783,7 +782,6 @@ _V1_ROUTERS = (
     memory_router,
     mention_types_router,
     meta_router,
-    model_catalog_router,
     prompt_blocks_router,
     prompts_router,
     questions_router,
@@ -913,11 +911,6 @@ async def readiness_check():
     migrations_ok = await check_migrations_current()
     if not migrations_ok:
         return _unready({"ready": False, "reason": "pending migrations"})
-
-    from framework.llm.model_registry import is_model_catalog_ready
-
-    if not is_model_catalog_ready():
-        return _unready({"ready": False, "reason": "model catalog unavailable"})
 
     from framework.tools.sandbox.probe import customer_sandbox_required
 

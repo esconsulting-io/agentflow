@@ -34,15 +34,6 @@ def _positive_int_env(name: str, default: str) -> int:
     return value
 
 
-def _model_catalog_snapshot_write_schema_version_env() -> int:
-    """Select the reviewed persisted-catalog writer without implicit coercion."""
-    name = "MODEL_CATALOG_SNAPSHOT_WRITE_SCHEMA_VERSION"
-    raw = os.getenv(name, "7")
-    if raw not in {"7", "8"}:
-        raise ValueError(f"{name} must be exactly 7 or 8")
-    return int(raw)
-
-
 def _bounded_positive_int_env(name: str, default: str, *, maximum: int) -> int:
     """Read a positive integer capped by a code-owned operational safety limit."""
     value = _positive_int_env(name, default)
@@ -57,29 +48,6 @@ def _unit_fraction_env(name: str, default: str) -> float:
     if not 0.0 <= value <= 1.0:
         raise ValueError(f"{name} must be a float in [0.0, 1.0]")
     return value
-
-
-_PLATFORM_CATALOG_CREDENTIAL_PROVIDER_IDS = frozenset({"anthropic", "google", "openai", "openrouter", "xai"})
-
-
-def _platform_catalog_credential_providers() -> frozenset[str]:
-    """Read providers whose platform credentials may enrich the global model catalog."""
-    name = "AGENTFLOW_PLATFORM_CATALOG_CREDENTIAL_PROVIDERS"
-    raw = os.getenv(name)
-    if raw is None or raw == "":
-        return frozenset()
-    providers = raw.split(",")
-    if any(not provider or provider != provider.strip() or provider != provider.lower() for provider in providers):
-        raise ValueError(f"{name} must be a comma-separated list of exact lowercase provider IDs")
-    if len(set(providers)) != len(providers):
-        raise ValueError(f"{name} cannot contain duplicate provider IDs")
-    unsupported = sorted(set(providers) - _PLATFORM_CATALOG_CREDENTIAL_PROVIDER_IDS)
-    if unsupported:
-        raise ValueError(
-            f"{name} supports only authenticated catalog providers "
-            f"{sorted(_PLATFORM_CATALOG_CREDENTIAL_PROVIDER_IDS)}; got {unsupported}"
-        )
-    return frozenset(providers)
 
 
 def _positive_finite_float_env(name: str, default: str) -> float:
@@ -391,41 +359,19 @@ AGENTFLOW_PROVIDER_BATCH_HOLD_MARGIN_HOURS = _positive_int_env(
     "48",
 )
 
-# ============ LEGACY CATALOG MAINTENANCE ============
-# Retained for offline verification and historical snapshot maintenance.
-# Runtime startup does not refresh, project, restore, or poll database prices.
-MODEL_CATALOG_AUTO_REFRESH = os.getenv("MODEL_CATALOG_AUTO_REFRESH", "true").strip().lower() in {
-    "1",
-    "true",
-    "yes",
-    "on",
-}
-MODEL_CATALOG_REFRESH_INTERVAL_SECONDS = _positive_int_env("MODEL_CATALOG_REFRESH_INTERVAL_SECONDS", "21600")
-# Expand/contract activation boundary. Keep every deployment on schema 7 until
-# all serving replicas report schema-8 reader support; setting this to 8 is a
-# separately authorized rollout action.
-MODEL_CATALOG_SNAPSHOT_WRITE_SCHEMA_VERSION = _model_catalog_snapshot_write_schema_version_env()
-# Offline snapshot projection only; paid runtime paths use code schedules.
-MODEL_CATALOG_LITELLM_PROJECTION_ENABLED = os.getenv(
-    "MODEL_CATALOG_LITELLM_PROJECTION_ENABLED", "true"
-).strip().lower() in {"1", "true", "yes", "on"}
 # The retired URL is accepted only to exclude its database from tenant discovery.
 AGENTFLOW_CONTROL_DATABASE_URL = os.getenv("AGENTFLOW_CONTROL_DATABASE_URL", "").strip()
-AGENTFLOW_PLATFORM_CATALOG_CREDENTIAL_PROVIDERS = _platform_catalog_credential_providers()
 # Deployment default web search provider (an integration id declaring web_search) for tenants with no selection and
 # no web search key of their own; validated when search_web resolves a provider.
 WEB_SEARCH_PROVIDER = os.getenv("WEB_SEARCH_PROVIDER", "").strip() or None
 # Web app origin for conversation deep links (``<origin>/agent/c/<id>``); None when links are not configured.
 WEB_BASE_URL = _web_base_url_env()
 AGENTFLOW_RUNTIME_DIR = os.getenv("AGENTFLOW_RUNTIME_DIR", "/tmp/agentflow").strip() or "/tmp/agentflow"
-MODEL_CATALOG_SNAPSHOT_PATH = os.getenv(
-    "MODEL_CATALOG_SNAPSHOT_PATH", os.path.join(AGENTFLOW_RUNTIME_DIR, "model_catalog_snapshot.json")
-).strip() or os.path.join(AGENTFLOW_RUNTIME_DIR, "model_catalog_snapshot.json")
 
 # Background MCP OAuth token refresh worker. Proactively refreshes active,
 # refreshable oauth credentials before they expire so the request path rarely
-# pays the refresh round trip. Enabled by default, like the model-catalog
-# refresh; set to false to disable on replicas that should not run it.
+# pays the refresh round trip. Enabled by default; set to false to disable on
+# replicas that should not run it.
 MCP_TOKEN_REFRESH_WORKER_ENABLED = os.getenv("MCP_TOKEN_REFRESH_WORKER_ENABLED", "true").strip().lower() in {
     "1",
     "true",
@@ -1041,10 +987,6 @@ __all__ = [
     "AGENTFLOW_EXTENSION_MODULES",
     "AGENTFLOW_RUNTIME_DIR",
     "AGENTFLOW_CONTROL_DATABASE_URL",
-    "AGENTFLOW_PLATFORM_CATALOG_CREDENTIAL_PROVIDERS",
-    "MODEL_CATALOG_SNAPSHOT_PATH",
-    "MODEL_CATALOG_SNAPSHOT_WRITE_SCHEMA_VERSION",
-    "MODEL_CATALOG_LITELLM_PROJECTION_ENABLED",
     "AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED",
     "AGENTFLOW_ALLOW_NO_DATABASE",
     "AGENTFLOW_BUNDLED_CONTENT_PACKS_ENABLED",

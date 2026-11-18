@@ -12,7 +12,6 @@ from framework.extensions.contributions import (
     ExtensionContributionRegistry,
     extension_contribution_registry,
 )
-from framework.llm.model_registry import set_model_catalog_ready
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -240,7 +239,6 @@ async def test_application_lifespan_mounts_routes_registered_during_application_
     monkeypatch.setattr(lifespan_module, "_cleanup_services", no_async_cleanup)
     monkeypatch.setattr(lifespan_module, "_close_shared_http_client", no_async_cleanup)
     monkeypatch.setattr("framework.extensions.shutdown.run_extension_shutdown_hooks", no_async_cleanup)
-    monkeypatch.setattr("config.settings.MODEL_CATALOG_AUTO_REFRESH", False)
     monkeypatch.setattr("framework.bootstrap.startup.get_application", get_application)
     monkeypatch.setattr("framework.tools.tool_pool.init_tool_pools", lambda: None)
     monkeypatch.setattr("framework.tools.tool_pool.shutdown_tool_pools", no_async_cleanup)
@@ -253,9 +251,5 @@ async def test_application_lifespan_mounts_routes_registered_during_application_
             assert "/api/v1/customer/ready" in app.openapi()["paths"]
     finally:
         extension_contribution_registry.restore(snapshot)
-        # The real lifespan gates the model catalog (set_model_catalog_ready(False))
-        # and nothing in a unit-test process ever re-applies a snapshot; restore the
-        # import-time default so later tests see a ready catalog.
-        set_model_catalog_ready(True)
 
     assert events == ["extension_registered", "serving"]

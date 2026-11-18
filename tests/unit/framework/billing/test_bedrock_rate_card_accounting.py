@@ -6,7 +6,6 @@ from unittest.mock import MagicMock
 import pytest
 
 import config.settings as config_settings
-from framework.billing.bedrock_price_list import AWS_BEDROCK_RATE_CARD_SOURCE
 from framework.billing.provider_rate_cards import (
     ProviderRateCard,
     ProviderRateCardMissingEntryError,
@@ -15,6 +14,10 @@ from framework.billing.provider_rate_cards import (
 )
 
 _MODEL = "bedrock/anthropic.claude-sonnet-4-20250514-v1:0"
+_AWS_BEDROCK_RATE_CARD_SOURCE = (
+    "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/index.json"
+    " + https://aws.amazon.com/bedrock/pricing/"
+)
 _SOURCE_VERSION = (
     "AmazonBedrockFoundationModels@2026-08-22T00:00:00Z;"
     "pricing-page-extended-access@2025-12-01;sha256:0123456789abcdef01234567"
@@ -53,7 +56,7 @@ def _card(*entries: ProviderRateEntry) -> ProviderRateCard:
         rate_card_id=f"provider-rate-card:test:bedrock:{len(entries)}",
         billing_scope_id=None,
         provider="bedrock",
-        source=AWS_BEDROCK_RATE_CARD_SOURCE,
+        source=_AWS_BEDROCK_RATE_CARD_SOURCE,
         source_version=_SOURCE_VERSION,
         currency="USD",
         effective_from=datetime(2026, 8, 22, tzinfo=timezone.utc),

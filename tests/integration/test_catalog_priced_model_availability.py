@@ -24,7 +24,7 @@ from framework.billing.code_pricing import code_catalog_rate_card
 from framework.database.connection import get_database
 from framework.llm import litellm_service as litellm_service_module
 from framework.llm.litellm_service import LiteLLMService, close_llm_counter_redis
-from framework.llm.model_registry import ModelSpec, set_catalog_model_specs
+from framework.llm.model_registry import ModelSpec
 from framework.services.tenant_llm_service import get_tenant_llm_service
 from framework.utils.async_tasks import drain_background_tasks
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -41,9 +41,8 @@ _WEATHER_TOOL = {
         "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]},
     },
 }
-# Catalog-discovered models with no code-owned spec, shaped as the live catalog
-# snapshot carries them: Google's is discovered from LiteLLM metadata without a
-# price; OpenRouter's carries OpenRouter's own published per-token price.
+# Models outside the checked-in JSON catalog: Google's carries no price;
+# OpenRouter's carries OpenRouter's own published per-token price.
 _UNPRICED_GEMINI = "gemini/gemini-3.6-flash"
 _CATALOG_PRICED_OPENROUTER = "openrouter/meta-llama/llama-4-maverick"
 
@@ -54,10 +53,9 @@ async def _close_runtime_redis_after_test():
     await close_llm_counter_redis()
 
 
-def _install_live_catalog_discoveries() -> None:
-    set_catalog_model_specs(
-        overrides={},
-        discovered={
+def _install_catalog_only_models(register) -> None:
+    register(
+        {
             _UNPRICED_GEMINI: ModelSpec(
                 "Gemini 3.6 Flash", 1_048_576, "google", supports_tools=True, released_at="2026-09-26"
             ),
@@ -74,8 +72,7 @@ def _install_live_catalog_discoveries() -> None:
                 supports_tools=True,
                 released_at="2025-04-05",
             ),
-        },
-        snapshot_id="catalog-snapshot-availability-test",
+        }
     )
 
 
@@ -169,6 +166,7 @@ async def test_catalog_only_models_are_offered_enabled_and_dispatched_by_one_pri
     processing_tenant: str,
     funded_processing_tenant,
     monkeypatch: pytest.MonkeyPatch,
+    register_model_specs,
 ) -> None:
     """Catches the model picker, the enable API and dispatch each applying a different pricing rule.
 
@@ -177,7 +175,7 @@ async def test_catalog_only_models_are_offered_enabled_and_dispatched_by_one_pri
     available, and a catalog-priced OpenRouter model was offered, then refused
     before dispatch with "This model has no active price list".
     """
-    _install_live_catalog_discoveries()
+    _install_catalog_only_models(register_model_specs)
 
     gemini_option = _model_option_from_id(_UNPRICED_GEMINI)
     with pytest.raises(ValueError, match="Unavailable enabled model id"):

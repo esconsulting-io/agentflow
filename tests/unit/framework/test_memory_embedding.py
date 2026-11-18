@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from dataclasses import replace
 from math import sqrt
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -70,20 +69,15 @@ async def test_existing_openai_vectors_remain_unchanged(monkeypatch):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("embedding_priced", [True, False])
 async def test_memory_preflight_uses_materialized_embedding_card_without_paid_dispatch(monkeypatch, embedding_priced):
-    from framework.llm import litellm_service, model_catalog
+    from framework.billing.code_pricing import code_catalog_rate_card
+    from framework.llm import litellm_service
 
-    snapshot = model_catalog.CatalogSnapshot(
-        snapshot_id="memory-pricing-test",
-        fetched_at="2026-09-07T00:00:00+00:00",
-        facts={},
-        provenance={},
-        available_model_ids=frozenset({"openai/gpt-5.4-mini"}),
+    card = (
+        code_catalog_rate_card(model=DEFAULT_EMBEDDING_MODEL, provider="openai", operation="embedding")
+        if embedding_priced
+        # A chat-only card: the memory embedding model has no price on it.
+        else code_catalog_rate_card(model="openai/gpt-5.4-mini", provider="openai")
     )
-    cards = model_catalog._provider_rate_cards_for_snapshot(snapshot, overrides={})
-    card = next(card for card in cards if card.provider == "openai")
-    if not embedding_priced:
-        # Reproduce the deployed card: chat priced, memory embedding absent.
-        card = replace(card, entries=tuple(entry for entry in card.entries if entry.operation != "embedding"))
     credentials = SimpleNamespace(params={}, billing_scope_id="memory-scope", credential_version_id="memory-key")
     resolve = AsyncMock(return_value=credentials)
     lookup = MagicMock(return_value=card)

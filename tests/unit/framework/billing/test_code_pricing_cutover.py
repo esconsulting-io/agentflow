@@ -80,16 +80,6 @@ async def test_listing_pricing_has_zero_database_or_credential_io(monkeypatch, c
     blocked.assert_not_called()
 
 
-async def test_catalog_startup_never_loads_or_refreshes_persisted_prices(monkeypatch):
-    from app import lifespan
-    from framework.llm import model_catalog
-
-    blocked = AsyncMock(side_effect=AssertionError("Catalog startup performed pricing I/O"))
-    monkeypatch.setattr(model_catalog, "get_model_catalog_service", blocked)
-    await lifespan._initialize_model_catalog_readiness()
-    blocked.assert_not_called()
-
-
 @pytest.mark.parametrize(
     "model,operation",
     [

@@ -13,15 +13,11 @@ from config import settings as config_settings
 from framework.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
 from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef
 from framework.llm.helper_models import AgentFlowLLMHelper
-from framework.llm.model_catalog import CatalogSnapshot, get_model_catalog_service
 from framework.llm.model_registry import (
     ModelSpec,
-    clear_spec_overrides,
     get_default_enabled_model_ids,
     get_model_provider,
-    get_supported_model_ids,
     is_agentflow_model_catalog_id,
-    set_catalog_model_specs,
 )
 from framework.services import tenant_llm_service as tenant_llm_service_module
 from framework.services.tenant_llm_service import (
@@ -93,10 +89,11 @@ def _runtime_model_principal(allowed_models: list[str]) -> AuthenticatedPrincipa
     )
 
 
-def _install_catalog_discovered_model(*, supports_tools: bool = False, supports_json_schema: bool = False) -> str:
-    set_catalog_model_specs(
-        overrides={},
-        discovered={
+def _install_catalog_discovered_model(
+    register, *, supports_tools: bool = False, supports_json_schema: bool = False
+) -> str:
+    register(
+        {
             _CATALOG_DISCOVERED_MODEL_ID: ModelSpec(
                 "Example New Model",
                 131072,
@@ -108,17 +105,15 @@ def _install_catalog_discovered_model(*, supports_tools: bool = False, supports_
                 released_at="2026-07-04",
                 catalog_source="openrouter",
             )
-        },
-        snapshot_id="test:discovered",
+        }
     )
     return _CATALOG_DISCOVERED_MODEL_ID
 
 
-def _install_unpriced_catalog_model(provider: str) -> str:
+def _install_unpriced_catalog_model(register, provider: str) -> str:
     model_id = f"{provider}/receipt-priced-model"
-    set_catalog_model_specs(
-        overrides={},
-        discovered={
+    register(
+        {
             model_id: ModelSpec(
                 "Receipt-priced Model",
                 131072,
@@ -128,17 +123,15 @@ def _install_unpriced_catalog_model(provider: str) -> str:
                 released_at="2026-08-21",
                 catalog_source=provider,
             )
-        },
-        snapshot_id=f"test:{provider}:unpriced",
+        }
     )
     return model_id
 
 
-def _install_non_json_openai_model() -> str:
+def _install_non_json_openai_model(register) -> str:
     model_id = "openai/example/non-json-model"
-    set_catalog_model_specs(
-        overrides={},
-        discovered={
+    register(
+        {
             model_id: ModelSpec(
                 "Example Non-JSON Model",
                 131072,
@@ -148,8 +141,7 @@ def _install_non_json_openai_model() -> str:
                 released_at="2026-07-05",
                 catalog_source="openai",
             )
-        },
-        snapshot_id="test:non-json-discovered",
+        }
     )
     return model_id
 
@@ -231,58 +223,49 @@ def test_default_openrouter_selection_matches_the_curated_seed() -> None:
     assert default_openrouter_models == _DEFAULT_OPENROUTER_MODEL_IDS
 
 
-def test_guardrail_model_ids_use_enabled_strict_schema_chat_models() -> None:
-    try:
-        non_json_model = _install_non_json_openai_model()
-        policy = TenantModelPolicy(
-            mode="platform",
-            configured_providers=frozenset({"openai"}),
-            allowed_models=frozenset(),
-            enabled_models=frozenset({non_json_model, "openai/gpt-5.4-mini"}),
-        )
+def test_guardrail_model_ids_use_enabled_strict_schema_chat_models(register_model_specs) -> None:
+    non_json_model = _install_non_json_openai_model(register_model_specs)
+    policy = TenantModelPolicy(
+        mode="platform",
+        configured_providers=frozenset({"openai"}),
+        allowed_models=frozenset(),
+        enabled_models=frozenset({non_json_model, "openai/gpt-5.4-mini"}),
+    )
 
-        assert get_available_guardrail_model_ids(policy) == {"openai/gpt-5.4-mini"}
-    finally:
-        clear_spec_overrides()
+    assert get_available_guardrail_model_ids(policy) == {"openai/gpt-5.4-mini"}
 
 
-def test_guardrail_model_ids_include_enabled_models_without_tools() -> None:
-    try:
-        discovered_id = _install_catalog_discovered_model(supports_json_schema=True)
-        platform_policy = TenantModelPolicy(
-            mode="platform",
-            configured_providers=SUPPORTED_PROVIDER_IDS,
-            allowed_models=frozenset(),
-            enabled_models=frozenset({discovered_id}),
-        )
-        assert get_available_guardrail_model_ids(platform_policy) == {discovered_id}
+def test_guardrail_model_ids_include_enabled_models_without_tools(register_model_specs) -> None:
+    discovered_id = _install_catalog_discovered_model(register_model_specs, supports_json_schema=True)
+    platform_policy = TenantModelPolicy(
+        mode="platform",
+        configured_providers=SUPPORTED_PROVIDER_IDS,
+        allowed_models=frozenset(),
+        enabled_models=frozenset({discovered_id}),
+    )
+    assert get_available_guardrail_model_ids(platform_policy) == {discovered_id}
 
-        byo_policy = _byo_policy(allowed={discovered_id})
-        assert get_available_guardrail_model_ids(byo_policy) == {discovered_id}
+    byo_policy = _byo_policy(allowed={discovered_id})
+    assert get_available_guardrail_model_ids(byo_policy) == {discovered_id}
 
-        disabled_policy = _byo_policy(allowed={discovered_id}, disabled_models={discovered_id})
-        assert get_available_guardrail_model_ids(disabled_policy) == set()
-    finally:
-        clear_spec_overrides()
+    disabled_policy = _byo_policy(allowed={discovered_id}, disabled_models={discovered_id})
+    assert get_available_guardrail_model_ids(disabled_policy) == set()
 
 
 @pytest.mark.asyncio
-async def test_resolve_model_keeps_tool_requirement_for_normal_json_schema_requests() -> None:
-    try:
-        discovered_id = _install_catalog_discovered_model(supports_json_schema=True)
-        policy = _byo_policy(allowed={discovered_id})
-        service = TenantLLMService()
+async def test_resolve_model_keeps_tool_requirement_for_normal_json_schema_requests(register_model_specs) -> None:
+    discovered_id = _install_catalog_discovered_model(register_model_specs, supports_json_schema=True)
+    policy = _byo_policy(allowed={discovered_id})
+    service = TenantLLMService()
 
-        with pytest.raises(TenantModelPolicyError, match="disabled"):
-            await service.resolve_model(
-                "tenant-a",
-                discovered_id,
-                allow_fallback=False,
-                require_json_schema=True,
-                effective_policy=policy,
-            )
-    finally:
-        clear_spec_overrides()
+    with pytest.raises(TenantModelPolicyError, match="disabled"):
+        await service.resolve_model(
+            "tenant-a",
+            discovered_id,
+            allow_fallback=False,
+            require_json_schema=True,
+            effective_policy=policy,
+        )
 
 
 @pytest.mark.asyncio
@@ -399,21 +382,8 @@ async def test_resolve_model_rejects_unqualified_platform_model_alias() -> None:
 
 
 @pytest.mark.asyncio
-async def test_resolve_model_runs_admin_enabled_discovered_platform_model(monkeypatch) -> None:
-    model_id = _install_catalog_discovered_model(supports_tools=True)
-    # The synthetic model needs a matching provider inventory, independent of earlier catalog tests.
-    monkeypatch.setattr(
-        get_model_catalog_service(),
-        "_active",
-        CatalogSnapshot(
-            snapshot_id="test:discovered",
-            fetched_at="2026-07-04T00:00:00+00:00",
-            facts={},
-            provenance={},
-            source_versions={"openrouter": "test:discovered"},
-            available_model_ids=frozenset({model_id}),
-        ),
-    )
+async def test_resolve_model_runs_admin_enabled_discovered_platform_model(monkeypatch, register_model_specs) -> None:
+    model_id = _install_catalog_discovered_model(register_model_specs, supports_tools=True)
     service = TenantLLMService()
     service.get_model_policy = AsyncMock(
         return_value=TenantModelPolicy(
@@ -437,8 +407,10 @@ async def test_resolve_model_runs_admin_enabled_discovered_platform_model(monkey
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["platform", "byo"])
-async def test_resolve_model_rejects_tool_incompatible_chat_model_even_when_selected(mode: str) -> None:
-    model_id = _install_catalog_discovered_model(supports_tools=False)
+async def test_resolve_model_rejects_tool_incompatible_chat_model_even_when_selected(
+    mode: str, register_model_specs
+) -> None:
+    model_id = _install_catalog_discovered_model(register_model_specs, supports_tools=False)
     service = TenantLLMService()
     policy = TenantModelPolicy(
         mode=mode,
@@ -530,8 +502,8 @@ async def test_resolve_model_uses_request_scoped_effective_policy() -> None:
 
 
 @pytest.mark.asyncio
-async def test_resolve_model_fallback_requires_tool_capability() -> None:
-    non_tool_model = _install_catalog_discovered_model()
+async def test_resolve_model_fallback_requires_tool_capability(register_model_specs) -> None:
+    non_tool_model = _install_catalog_discovered_model(register_model_specs)
     service = TenantLLMService()
     service.get_model_policy = AsyncMock(return_value=_byo_policy(allowed={non_tool_model, "openai/gpt-5.4"}))
 
@@ -542,8 +514,8 @@ async def test_resolve_model_fallback_requires_tool_capability() -> None:
 
 
 @pytest.mark.asyncio
-async def test_resolve_model_rejects_policy_without_tool_capable_fallback() -> None:
-    non_tool_model = _install_catalog_discovered_model()
+async def test_resolve_model_rejects_policy_without_tool_capable_fallback(register_model_specs) -> None:
+    non_tool_model = _install_catalog_discovered_model(register_model_specs)
     service = TenantLLMService()
     service.get_model_policy = AsyncMock(return_value=_byo_policy(allowed={non_tool_model}))
 
@@ -552,8 +524,8 @@ async def test_resolve_model_rejects_policy_without_tool_capable_fallback() -> N
 
 
 @pytest.mark.asyncio
-async def test_resolve_model_fallback_requires_json_schema_capability() -> None:
-    non_json_model = _install_non_json_openai_model()
+async def test_resolve_model_fallback_requires_json_schema_capability(register_model_specs) -> None:
+    non_json_model = _install_non_json_openai_model(register_model_specs)
     bedrock_model = "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"
     service = TenantLLMService()
     service.get_model_policy = AsyncMock(return_value=_byo_policy(allowed={non_json_model, bedrock_model}))
@@ -569,8 +541,8 @@ async def test_resolve_model_fallback_requires_json_schema_capability() -> None:
 
 
 @pytest.mark.asyncio
-async def test_resolve_model_rejects_policy_without_json_schema_fallback() -> None:
-    non_json_model = _install_non_json_openai_model()
+async def test_resolve_model_rejects_policy_without_json_schema_fallback(register_model_specs) -> None:
+    non_json_model = _install_non_json_openai_model(register_model_specs)
     service = TenantLLMService()
     service.get_model_policy = AsyncMock(return_value=_byo_policy(allowed={non_json_model}))
 
@@ -583,8 +555,8 @@ async def test_resolve_model_rejects_policy_without_json_schema_fallback() -> No
 
 
 @pytest.mark.asyncio
-async def test_resolve_model_enforces_json_schema_capability_without_tenant() -> None:
-    non_json_model = _install_non_json_openai_model()
+async def test_resolve_model_enforces_json_schema_capability_without_tenant(register_model_specs) -> None:
+    non_json_model = _install_non_json_openai_model(register_model_specs)
 
     with pytest.raises(TenantModelPolicyError, match="strict JSON-schema responses"):
         await TenantLLMService().resolve_model(
@@ -734,11 +706,12 @@ async def test_build_model_policy_rejects_retired_model_under_wrong_provider() -
 
 
 @pytest.mark.asyncio
-async def test_catalog_priced_openrouter_model_survives_save_reload_and_runtime_resolution() -> None:
+async def test_catalog_priced_openrouter_model_survives_save_reload_and_runtime_resolution(
+    register_model_specs,
+) -> None:
     model_id = "openrouter/example/receipt-priced-model"
-    set_catalog_model_specs(
-        overrides={},
-        discovered={
+    register_model_specs(
+        {
             model_id: ModelSpec(
                 "Receipt-priced Model",
                 131072,
@@ -753,8 +726,7 @@ async def test_catalog_priced_openrouter_model_survives_save_reload_and_runtime_
                 released_at="2026-08-21",
                 catalog_source="openrouter",
             )
-        },
-        snapshot_id="test:openrouter:catalog-priced",
+        }
     )
     service = TenantLLMService()
     stored_configs: list[object] = []
@@ -822,8 +794,8 @@ async def test_catalog_priced_openrouter_model_survives_save_reload_and_runtime_
     assert resolved.policy.allowed_models == frozenset({model_id})
 
 
-def test_unpriced_direct_provider_model_passes_static_byo_validation_for_scope_pricing() -> None:
-    model_id = _install_unpriced_catalog_model("openai")
+def test_unpriced_direct_provider_model_passes_static_byo_validation_for_scope_pricing(register_model_specs) -> None:
+    model_id = _install_unpriced_catalog_model(register_model_specs, "openai")
 
     assert TenantLLMService._validate_model_list([model_id], "openai") == [model_id]
 
@@ -1329,8 +1301,8 @@ def test_validate_model_availability_preserves_previously_enabled_unavailable_mo
     assert enabled_models == ["openai/gpt-5.4", retired_model]
 
 
-def test_validate_model_availability_defers_new_model_pricing_to_billing_scope() -> None:
-    unavailable_model = _install_unpriced_catalog_model("openai")
+def test_validate_model_availability_defers_new_model_pricing_to_billing_scope(register_model_specs) -> None:
+    unavailable_model = _install_unpriced_catalog_model(register_model_specs, "openai")
 
     assert TenantLLMService._validate_model_availability(
         disabled_providers=[],
@@ -1473,17 +1445,8 @@ def test_openrouter_byo_model_options_include_curated_chat_models() -> None:
     assert "openai/text-embedding-3-small" not in models
 
 
-def test_openrouter_byo_model_options_include_catalog_discovered_models() -> None:
-    discovered_id = _install_catalog_discovered_model(supports_tools=True)
-
-    models = get_supported_byo_model_ids("openrouter")
-
-    assert discovered_id in models
-    assert discovered_id not in get_supported_model_ids()
-
-
-async def test_byo_policy_reads_tool_incompatible_models_but_keeps_them_disabled() -> None:
-    discovered_id = _install_catalog_discovered_model(supports_tools=False)
+async def test_byo_policy_reads_tool_incompatible_models_but_keeps_them_disabled(register_model_specs) -> None:
+    discovered_id = _install_catalog_discovered_model(register_model_specs, supports_tools=False)
 
     policy = await TenantLLMService()._build_model_policy_from_configs(
         "byo",
@@ -1503,8 +1466,8 @@ async def test_byo_policy_reads_tool_incompatible_models_but_keeps_them_disabled
 
 
 @pytest.mark.asyncio
-async def test_catalog_discovered_model_requires_byo_policy() -> None:
-    discovered_id = _install_catalog_discovered_model(supports_tools=True)
+async def test_catalog_discovered_model_requires_byo_policy(register_model_specs) -> None:
+    discovered_id = _install_catalog_discovered_model(register_model_specs, supports_tools=True)
     service = TenantLLMService()
     service.get_model_policy = AsyncMock(
         return_value=TenantModelPolicy("platform", SUPPORTED_PROVIDER_IDS, frozenset())

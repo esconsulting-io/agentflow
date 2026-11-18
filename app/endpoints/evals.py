@@ -111,7 +111,6 @@ from framework.llm.model_registry import (
     SupportedModelId,
     configured_llm_reasoning,
     get_model_spec,
-    is_catalog_model,
     is_supported_model,
     reasoning_config_label,
     resolve_reasoning,
@@ -1236,7 +1235,7 @@ async def _require_runnable_evaluation_models(
 
 def require_recorded_model_in_catalog(model_id: str) -> None:
     """Reject reusing a recorded evaluation model that the current catalog no longer carries."""
-    if is_supported_model(model_id) or is_catalog_model(model_id):
+    if is_supported_model(model_id):
         return
     reason = f"Model '{model_id}' is no longer in the model catalog."
     raise HTTPException(

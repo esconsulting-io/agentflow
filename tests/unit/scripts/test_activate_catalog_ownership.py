@@ -63,7 +63,6 @@ def test_operator_cli_help_cold_starts_without_database():
         AGENTFLOW_EXTENSION_MODULES="",
         LITELLM_LOCAL_MODEL_COST_MAP="true",
         DD_TRACE_ENABLED="false",
-        MODEL_CATALOG_AUTO_REFRESH="false",
     )
     result = subprocess.run(
         [sys.executable, "-m", "scripts.activate_catalog_ownership", "--help"],

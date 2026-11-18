@@ -48,7 +48,6 @@ jobs:
           CUSTOMER_TOOLKITS_ENABLED: 'false'
           DD_TRACE_ENABLED: 'false'
           ENVIRONMENT: development
-          MODEL_CATALOG_AUTO_REFRESH: 'false'
           LITELLM_LOCAL_MODEL_COST_MAP: 'true'
         run: '"$RUNNER_TEMP/alpha-env/bin/python" -I "$GITHUB_WORKSPACE/tests/package_runtime.py"'
       - uses: actions/upload-artifact@v7

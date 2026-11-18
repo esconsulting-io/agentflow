@@ -22,7 +22,6 @@ from framework.extensions.contributions import (
 from framework.llm.model_registry import (
     ModelSpec,
     get_supported_model_ids,
-    set_catalog_model_specs,
 )
 from framework.services.tenant_llm_service import (
     SUPPORTED_PROVIDER_IDS,
@@ -202,13 +201,13 @@ async def test_models_annotates_provider_access_without_removing_models(
 async def test_models_requires_exact_bedrock_profile_inventory_even_when_generic_access_is_positive(
     client_with_stub_registry,
     monkeypatch,
+    register_model_specs,
 ):
     from framework.llm.provider_model_access import ProviderModelAccess
 
     profile_id = "bedrock/us.anthropic.claude-sonnet-4-6"
-    set_catalog_model_specs(
-        overrides={},
-        discovered={
+    register_model_specs(
+        {
             profile_id: ModelSpec(
                 "Bedrock Claude Sonnet 4.6",
                 1_000_000,
@@ -217,9 +216,7 @@ async def test_models_requires_exact_bedrock_profile_inventory_even_when_generic
                 released_at="2026-02-17",
                 catalog_source="bedrock_inventory",
             )
-        },
-        available_model_ids={profile_id},
-        snapshot_id="catalog:bedrock-profile",
+        }
     )
     monkeypatch.setattr(
         _StubTenantLLMService,
@@ -257,13 +254,13 @@ async def test_models_requires_exact_bedrock_profile_inventory_even_when_generic
 async def test_bedrock_probe_timeout_returns_retryable_error_then_recovers(
     client_with_stub_registry,
     monkeypatch,
+    register_model_specs,
 ):
     from framework.services.bedrock_llm import BedrockModelDiscoveryError
 
     profile_id = "bedrock/us.anthropic.claude-sonnet-4-6"
-    set_catalog_model_specs(
-        overrides={},
-        discovered={
+    register_model_specs(
+        {
             profile_id: ModelSpec(
                 "Bedrock Claude Sonnet 4.6",
                 1_000_000,
@@ -272,9 +269,7 @@ async def test_bedrock_probe_timeout_returns_retryable_error_then_recovers(
                 released_at="2026-02-17",
                 catalog_source="bedrock_inventory",
             )
-        },
-        available_model_ids={profile_id},
-        snapshot_id="catalog:bedrock-retry",
+        }
     )
     monkeypatch.setattr(
         _StubTenantLLMService,
@@ -494,11 +489,11 @@ async def test_models_intersects_tenant_approval_with_byo_allowance(client_with_
 async def test_models_keeps_new_catalog_models_off_until_tenant_enables_them(
     client_with_stub_registry,
     monkeypatch,
+    register_model_specs,
 ):
     model_id = "openrouter/example/future-model"
-    set_catalog_model_specs(
-        overrides={},
-        discovered={
+    register_model_specs(
+        {
             model_id: ModelSpec(
                 "Future Model",
                 128000,
@@ -508,8 +503,7 @@ async def test_models_keeps_new_catalog_models_off_until_tenant_enables_them(
                 released_at="2026-07-04",
                 catalog_source="openrouter",
             )
-        },
-        snapshot_id="catalog:test",
+        }
     )
     monkeypatch.setattr(
         _StubTenantLLMService,
@@ -636,22 +630,6 @@ async def test_models_catalog_scope_returns_full_agentflow_catalog(client_with_s
     assert "openai/gpt-5.4-mini" in catalog_ids
     assert "openrouter/meta-llama/llama-3.3-70b-instruct" in catalog_ids
     assert len(catalog_ids) > len(tenant_response.json())
-
-
-@pytest.mark.asyncio
-async def test_models_catalog_scope_keeps_static_candidates_when_dynamic_source_omits_them(client_with_stub_registry):
-    model_id = "anthropic/claude-sonnet-4-6"
-    set_catalog_model_specs(
-        overrides={},
-        discovered={},
-        available_model_ids=set(get_supported_model_ids()) - {model_id},
-        snapshot_id="catalog:test",
-    )
-    async with client_with_stub_registry as client:
-        response = await client.get("/api/v1/models", params={"scope": "catalog"})
-
-    assert response.status_code == 200
-    assert any(model["id"] == model_id for model in response.json())
 
 
 @pytest.mark.asyncio

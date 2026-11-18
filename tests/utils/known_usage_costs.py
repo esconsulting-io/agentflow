@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from framework.llm.model_registry import get_code_model_spec, set_spec_overrides
+import pytest
+
+from framework.billing import pricing
+from framework.llm.model_registry import ModelSpec, get_canonical_model_id, get_code_model_spec
 
 KNOWN_PRICE_MODEL = "openai/gpt-5.4-mini"
-KNOWN_PRICE_SNAPSHOT_ID = "usage-summary-known-prices:v1"
 KNOWN_PRICE_RATES = {
     "input": 0.01,
     "output": 0.02,
@@ -47,15 +49,20 @@ KNOWN_TOTAL_TOKENS = 8_000
 KNOWN_TOTAL_COST_USD = 0.125
 
 
-def install_known_price_model() -> None:
-    """Overlay one OpenAI model with tiny obvious rates for exact math tests."""
-    code_spec = get_code_model_spec(KNOWN_PRICE_MODEL)
-    set_spec_overrides(
-        {
-            KNOWN_PRICE_MODEL: replace(
-                code_spec,
-                cost_per_1k_tokens=KNOWN_PRICE_RATES,
-            )
-        },
-        snapshot_id=KNOWN_PRICE_SNAPSHOT_ID,
+def override_pricing_spec(monkeypatch: pytest.MonkeyPatch, model_id: str, spec: ModelSpec) -> None:
+    """Serve ``spec`` to :mod:`framework.billing.pricing` for ``model_id`` and its aliases."""
+    code_lookup = pricing.get_model_spec
+    monkeypatch.setattr(
+        pricing,
+        "get_model_spec",
+        lambda model: spec if get_canonical_model_id(model) == model_id else code_lookup(model),
+    )
+
+
+def install_known_price_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Price one OpenAI model with tiny obvious rates for exact math tests."""
+    override_pricing_spec(
+        monkeypatch,
+        KNOWN_PRICE_MODEL,
+        replace(get_code_model_spec(KNOWN_PRICE_MODEL), cost_per_1k_tokens=KNOWN_PRICE_RATES),
     )

@@ -614,9 +614,9 @@ async def _cleanup_usage_sources():
 
 
 @pytest.fixture
-def known_price_model():
+def known_price_model(monkeypatch):
     """Install a deterministic test-only price sheet for summary math tests."""
-    install_known_price_model()
+    install_known_price_model(monkeypatch)
     yield KNOWN_PRICE_MODEL
 
 

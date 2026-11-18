@@ -11,7 +11,7 @@ from framework.llm.litellm_service import (
     _tool_catalog_diagnostics,
     _validate_tool_support,
 )
-from framework.llm.model_registry import ModelSpec, set_catalog_model_specs
+from framework.llm.model_registry import ModelSpec
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -82,11 +82,10 @@ async def test_tool_schema_validation_precedes_capacity_reservation(method_name:
     assert require_tools_values == [True]
 
 
-def test_runtime_rejects_tool_catalog_for_non_tool_model() -> None:
+def test_runtime_rejects_tool_catalog_for_non_tool_model(register_model_specs) -> None:
     model_id = "openrouter/example/no-tools"
-    set_catalog_model_specs(
-        overrides={},
-        discovered={
+    register_model_specs(
+        {
             model_id: ModelSpec(
                 provider="openrouter",
                 name="No tools",
@@ -96,8 +95,7 @@ def test_runtime_rejects_tool_catalog_for_non_tool_model() -> None:
                 released_at="2026-07-13",
                 catalog_source="openrouter",
             )
-        },
-        snapshot_id="catalog:no-tools",
+        }
     )
 
     with pytest.raises(ValueError, match="does not support tool calling"):

@@ -61,7 +61,6 @@ tenant database is reachable and fully migrated, and every pre-warmed tenant is
 ready. Otherwise it returns `503` with a `reason`. Prices come from the reviewed
 code-owned catalog: no catalog refresh, snapshot poll, or pricing-table lookup is
 needed to serve them, and a price change is a code release.
-`GET /api/v1/llm/catalog` is readable by tenant admins.
 
 ### Code-owned standard pricing
 

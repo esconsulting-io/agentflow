@@ -39,7 +39,6 @@ class ProviderReportedCase:
 
 @dataclass(frozen=True)
 class PricingFixture:
-    snapshot_id: str
     model_id: str
     rates_per_1k: dict[str, Decimal]
     long_context_token_threshold: int
@@ -137,7 +136,6 @@ def load_pricing_fixture(path: Path) -> PricingFixture:
     if len(all_case_ids) != len(set(all_case_ids)):
         raise ValueError("Provider pricing fixture case ids must be unique")
     return PricingFixture(
-        snapshot_id=payload["snapshot_id"],
         model_id=model["model_id"],
         rates_per_1k=_rate_table(model["rates_per_1k"], field_name="rates_per_1k"),
         long_context_token_threshold=model["long_context_token_threshold"],

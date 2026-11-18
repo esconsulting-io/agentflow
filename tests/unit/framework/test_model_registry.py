@@ -1,10 +1,9 @@
 from __future__ import annotations
 
-from dataclasses import asdict, fields, is_dataclass
+from dataclasses import asdict, fields, is_dataclass, replace
 from datetime import date
 from decimal import Decimal
 from hashlib import sha256
-import importlib.util
 import json
 from pathlib import Path
 from typing import Any
@@ -12,10 +11,11 @@ from typing import Any
 from pydantic import BaseModel, ValidationError
 import pytest
 
-from framework.llm import model_catalog
 import framework.llm.model_registry as model_registry
 from framework.llm.model_registry import (
     NO_REASONING_CONTROLS,
+    REASONING_EFFORT_ORDER,
+    REASONING_EFFORT_VALUES,
     LLMGenerationConfig,
     ModelSpec,
     RateTable,
@@ -25,7 +25,6 @@ from framework.llm.model_registry import (
     SupportedModelId,
     apply_llm_config_update,
     build_llm_config,
-    clear_spec_overrides,
     encode_openrouter_reasoning,
     encode_openrouter_reasoning_visibility,
     get_agentflow_model_catalog_ids,
@@ -42,12 +41,11 @@ from framework.llm.model_registry import (
     normalize_supported_model_id,
     resolve_reasoning,
     sampling_constraints_payload,
-    set_catalog_model_specs,
-    set_model_catalog_ready,
     supports_json_schema_response_format,
     supports_tools,
     supports_top_p,
     validate_llm_config_update,
+    validate_model_specs,
 )
 from framework.llm.response_formats import strict_json_schema
 
@@ -236,14 +234,9 @@ def test_openrouter_reasoning_capabilities_do_not_require_a_gateway_default_effo
         released_at="2026-08-23",
     )
 
-    try:
-        set_catalog_model_specs(overrides={model_id: spec}, discovered={}, snapshot_id="test:openrouter-no-default")
-        effective = get_model_spec(model_id)
-        assert effective is not None
-        assert effective.reasoning is not None
-        assert effective.reasoning.default_effort is None
-    finally:
-        clear_spec_overrides()
+    validate_model_specs({model_id: spec}, source="OpenRouter route")
+    assert spec.reasoning is not None
+    assert spec.reasoning.default_effort is None
 
 
 def test_reasoning_config_rejects_ambiguous_and_legacy_shapes() -> None:
@@ -478,33 +471,19 @@ def test_llm_config_mutations_reject_unsupported_top_p_in_existing_and_new_confi
     ) == {"model": "openai/gpt-5.5"}
 
 
-def test_top_p_value_obeys_effective_model_range() -> None:
-    model_id = "openrouter/test/restricted-top-p"
-    set_catalog_model_specs(
-        overrides={},
-        discovered={
-            model_id: ModelSpec(
-                name="Restricted Top P",
-                context_window=128000,
-                provider="openrouter",
-                supported_sampling_params=frozenset({"top_p"}),
-                top_p_min=0.99,
-                top_p_max=1.0,
-                top_p_max_inclusive=False,
-                released_at="2026-09-01",
-                catalog_source="openrouter",
-            )
-        },
-        snapshot_id="test:restricted-top-p",
+def test_top_p_value_obeys_effective_model_range(monkeypatch) -> None:
+    model_id = "openai/gpt-5.4-nano"
+    restricted = replace(get_model_spec(model_id), top_p_min=0.99, top_p_max=1.0, top_p_max_inclusive=False)
+    code_lookup = model_registry.get_model_spec
+    monkeypatch.setattr(
+        model_registry, "get_model_spec", lambda model: restricted if model == model_id else code_lookup(model)
     )
-    try:
-        assert build_llm_config({"model": model_id, "top_p": 0.99})["top_p"] == 0.99
-        with pytest.raises(ValueError, match="outside the supported range"):
-            build_llm_config({"model": model_id, "top_p": 0.8})
-        with pytest.raises(ValueError, match="outside the supported range"):
-            LLMGenerationConfig(model=model_id, top_p=1.0)
-    finally:
-        clear_spec_overrides()
+
+    assert build_llm_config({"model": model_id, "top_p": 0.99})["top_p"] == 0.99
+    with pytest.raises(ValueError, match="outside the supported range"):
+        build_llm_config({"model": model_id, "top_p": 0.8})
+    with pytest.raises(ValueError, match="outside the supported range"):
+        LLMGenerationConfig(model=model_id, top_p=1.0)
 
 
 def test_patching_reasoning_drops_a_stored_legacy_reasoning_effort() -> None:
@@ -556,40 +535,6 @@ def test_default_agent_model_is_supported() -> None:
     assert is_supported_model("openai/gpt-5.4")
 
 
-def test_static_catalog_remains_ready_without_dynamic_overlay() -> None:
-    set_model_catalog_ready(False)
-    try:
-        assert get_agentflow_model_catalog_ids()
-        assert model_registry.is_model_catalog_candidate("openai/gpt-5.4") is True
-    finally:
-        clear_spec_overrides()
-
-
-def test_static_catalog_defaults_ready_in_a_fresh_process() -> None:
-    """A cold process serves validated code candidates without a catalog refresh."""
-    module_spec = importlib.util.spec_from_file_location(
-        "model_registry_fresh_default",
-        Path(model_registry.__file__),
-    )
-    assert module_spec is not None and module_spec.loader is not None
-    fresh = importlib.util.module_from_spec(module_spec)
-    module_spec.loader.exec_module(fresh)
-
-    assert fresh._CATALOG_READY is False
-    assert fresh.is_model_catalog_ready() is True
-    assert fresh.get_agentflow_model_catalog_ids()
-    assert fresh.get_model_access_catalog_ids()
-    assert fresh.is_model_catalog_candidate("openai/gpt-5.4") is True
-    assert fresh.is_catalog_model("openai/gpt-5.4") is False
-
-    # Clearing dynamic enrichment cannot erase the code-owned catalog.
-    fresh.set_model_catalog_ready(True)
-    fresh.clear_spec_overrides()
-    assert fresh._CATALOG_READY is False
-    assert fresh.is_model_catalog_ready() is True
-    assert fresh.get_agentflow_model_catalog_ids()
-
-
 def test_static_catalog_is_the_runtime_candidate_registry() -> None:
     assert get_supported_model_ids() == [
         model for model in model_registry._CANONICAL_REGISTRY if model_registry.get_model_category(model) == "chat"
@@ -626,6 +571,61 @@ _OPENROUTER_PRICE_KEYS = {
 }
 
 
+def _published_openrouter_reasoning(entry: dict[str, Any]) -> ReasoningCapabilities:
+    """Parse one OpenRouter model's published reasoning metadata as an independent oracle."""
+    if "reasoning" not in entry:
+        return ReasoningCapabilities(state="unknown")
+
+    raw_reasoning = entry["reasoning"]
+    if raw_reasoning is None:
+        return ReasoningCapabilities(state="unsupported")
+    if not isinstance(raw_reasoning, dict):
+        raise ValueError("OpenRouter reasoning metadata must be an object or null")
+
+    mandatory = raw_reasoning.get("mandatory", False)
+    if not isinstance(mandatory, bool):
+        raise ValueError("OpenRouter reasoning.mandatory must be a boolean")
+
+    if "supported_efforts" not in raw_reasoning:
+        effort_support = "none"
+        supported_efforts: tuple[str, ...] = ()
+    elif raw_reasoning["supported_efforts"] is None:
+        effort_support = "all"
+        supported_efforts = ()
+    else:
+        raw_efforts = raw_reasoning["supported_efforts"]
+        if not isinstance(raw_efforts, list):
+            raise ValueError("OpenRouter reasoning.supported_efforts must be a non-empty known-value list or null")
+        if (
+            not raw_efforts
+            or any(not isinstance(effort, str) or effort not in REASONING_EFFORT_VALUES for effort in raw_efforts)
+            or len(set(raw_efforts)) != len(raw_efforts)
+        ):
+            raise ValueError("OpenRouter reasoning.supported_efforts must be a non-empty known-value list or null")
+        effort_support = "allowlist"
+        # OpenRouter lists efforts strongest-first; pickers render them in rank order.
+        supported_efforts = tuple(effort for effort in REASONING_EFFORT_ORDER if effort in raw_efforts)
+
+    supports_max_tokens = raw_reasoning.get("supports_max_tokens")
+    if supports_max_tokens is not None and not isinstance(supports_max_tokens, bool):
+        raise ValueError("OpenRouter reasoning.supports_max_tokens must be a boolean or null")
+    default_effort = raw_reasoning.get("default_effort")
+    if default_effort is not None and (
+        not isinstance(default_effort, str) or default_effort not in REASONING_EFFORT_VALUES
+    ):
+        raise ValueError("OpenRouter reasoning.default_effort must be a known effort or null")
+
+    return ReasoningCapabilities(
+        state="mandatory" if mandatory else "supported",
+        effort_support=effort_support,
+        supported_efforts=supported_efforts,
+        supports_max_tokens=supports_max_tokens,
+        default_effort=default_effort,
+        supports_enabled=True,
+        supports_disabled=not mandatory,
+    )
+
+
 def test_curated_openrouter_reasoning_matches_openrouter_published_metadata() -> None:
     """Catches a curated OpenRouter route whose reasoning contract drifts from what OpenRouter publishes.
 
@@ -640,7 +640,7 @@ def test_curated_openrouter_reasoning_matches_openrouter_published_metadata() ->
         entry = published.get(model_id.removeprefix("openrouter/"))
         if entry is None or "reasoning" not in entry["supported_parameters"]:
             return NO_REASONING_CONTROLS
-        return model_catalog._openrouter_reasoning_capabilities(entry)
+        return _published_openrouter_reasoning(entry)
 
     assert {model_id: model_registry.get_code_model_spec(model_id).reasoning for model_id in curated} == {
         model_id: published_reasoning(model_id) for model_id in curated
@@ -870,16 +870,10 @@ def test_static_catalog_rejects_incomplete_required_pricing(tmp_path: Path) -> N
         model_registry._load_static_code_catalog(invalid_path)
 
 
-def test_static_replacement_targets_do_not_depend_on_live_catalog_membership(monkeypatch) -> None:
+def test_static_replacement_targets_appear_in_the_agentflow_catalog(monkeypatch) -> None:
     source_id = "openai/gpt-5.5"
     replacement_id = "openai/gpt-5.5-pro"
     monkeypatch.setattr(model_registry, "_platform_model_replacements", lambda: {source_id: replacement_id})
-    set_catalog_model_specs(
-        overrides={},
-        discovered={},
-        available_model_ids={source_id},
-        snapshot_id="catalog:test",
-    )
     assert replacement_id in get_agentflow_model_catalog_ids()
 
 
@@ -1136,26 +1130,6 @@ def test_normalize_supported_model_id_rejects_stringified_null() -> None:
         normalize_supported_model_id("null", field_name="model override")
 
 
-def test_discovered_catalog_models_reject_internal_whitespace() -> None:
-    with pytest.raises(ValueError, match="exact provider-qualified ids"):
-        set_catalog_model_specs(
-            overrides={},
-            discovered={
-                "openrouter/not curated/model": ModelSpec(
-                    provider="openrouter",
-                    name="Bad catalog model",
-                    context_window=128000,
-                    max_tokens=4096,
-                    cost_per_1k_tokens={"input": 0.001, "output": 0.001},
-                    supported_sampling_params=frozenset(),
-                    released_at="2026-07-04",
-                    catalog_source="openrouter",
-                )
-            },
-            snapshot_id="catalog:test",
-        )
-
-
 def test_build_llm_config_validates_model_ids() -> None:
     assert build_llm_config({"model": "openai/gpt-5.4-mini", "temperature": 0.7, "max_tokens": None}) == {
         "model": "openai/gpt-5.4-mini",
@@ -1343,25 +1317,6 @@ def test_supported_model_id_type_alias_validates_and_advertises_enum() -> None:
 
     with pytest.raises(ValidationError, match="leading or trailing whitespace"):
         Request(model=" openai/gpt-5.4 ")
-
-
-def test_catalog_model_specs_reject_malformed_provider_prefix() -> None:
-    with pytest.raises(ValueError, match="provider-qualified ids"):
-        set_catalog_model_specs(
-            overrides={},
-            discovered={
-                "/model": ModelSpec(
-                    "Bad Model",
-                    1024,
-                    "openrouter",
-                    cost_per_1k_tokens={"input": 0.001, "output": 0.001, "cached": 0.001, "cache_write": 0.001},
-                    supported_sampling_params=frozenset(),
-                    released_at="2026-07-04",
-                    catalog_source="test",
-                )
-            },
-            snapshot_id="test:bad",
-        )
 
 
 @pytest.mark.parametrize("model", ["openai/gpt-image-1.5", "gemini/gemini-3.1-flash-image"])

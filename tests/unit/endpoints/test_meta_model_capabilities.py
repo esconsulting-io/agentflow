@@ -10,8 +10,6 @@ from app.endpoints import meta
 from framework.llm import provider_model_access
 from framework.llm.model_registry import (
     ModelSpec,
-    set_catalog_model_specs,
-    set_model_catalog_ready,
 )
 from framework.llm.provider_model_access import ProviderModelAccess
 from framework.services.tenant_llm_service import (
@@ -48,7 +46,6 @@ async def test_unknown_provider_access_is_retryable_not_an_empty_catalog(monkeyp
     async def unavailable(**_kwargs):
         return {model: ProviderModelAccess(accessible=None, reason="Provider timed out")}
 
-    set_model_catalog_ready(True)
     monkeypatch.setattr(meta, "get_tenant_llm_service", lambda: TenantService())
     monkeypatch.setattr(provider_model_access, "resolve_provider_model_access", unavailable)
     with pytest.raises(HTTPException) as exc:
@@ -58,13 +55,12 @@ async def test_unknown_provider_access_is_retryable_not_an_empty_catalog(monkeyp
     assert "temporarily unavailable" in exc.value.detail
 
 
-async def test_agent_model_selector_filters_models_without_tool_support(monkeypatch) -> None:
+async def test_agent_model_selector_filters_models_without_tool_support(monkeypatch, register_model_specs) -> None:
     unsupported_model = "openrouter/example/no-tools"
     supported_model = "openai/gpt-5.4-mini"
     schema_only_model = "anthropic/claude-sonnet-4-6"
-    set_catalog_model_specs(
-        overrides={},
-        discovered={
+    register_model_specs(
+        {
             unsupported_model: ModelSpec(
                 provider="openrouter",
                 name="No tools",
@@ -74,8 +70,7 @@ async def test_agent_model_selector_filters_models_without_tool_support(monkeypa
                 released_at="2026-07-13",
                 catalog_source="openrouter",
             )
-        },
-        snapshot_id="catalog:no-tools",
+        }
     )
     policy = TenantModelPolicy(
         mode="byo",
@@ -133,11 +128,10 @@ async def test_agent_model_selector_filters_models_without_tool_support(monkeypa
     assert "supportsTopP" not in capabilities
 
 
-async def test_model_payload_publishes_exclusive_top_p_constraint() -> None:
+async def test_model_payload_publishes_exclusive_top_p_constraint(register_model_specs) -> None:
     model_id = "test/restricted-top-p"
-    set_catalog_model_specs(
-        overrides={},
-        discovered={
+    register_model_specs(
+        {
             model_id: ModelSpec(
                 name="Restricted Top P",
                 context_window=128000,
@@ -149,8 +143,7 @@ async def test_model_payload_publishes_exclusive_top_p_constraint() -> None:
                 top_p_max_inclusive=False,
                 released_at="2026-09-01",
             )
-        },
-        snapshot_id="catalog:restricted-top-p",
+        }
     )
     payload = meta._model_info_dict(model_id)
 
@@ -175,9 +168,6 @@ async def test_tenant_model_selector_does_not_resolve_billing_prices(monkeypatch
         allowed_models=frozenset({priced_model, unpriced_model}),
         enabled_models=frozenset({priced_model, unpriced_model}),
     )
-    # The catalog gate is fail-closed by default; this test exercises tenant
-    # access independent of pricing, so it opts into a ready catalog explicitly.
-    set_model_catalog_ready(True)
 
     class _TenantService:
         async def get_model_configuration_snapshot(
@@ -213,7 +203,7 @@ async def test_tenant_model_selector_does_not_resolve_billing_prices(monkeypatch
     assert by_id[unpriced_model]["availabilityReason"] is None
 
 
-async def test_model_payload_sends_unpublished_rates_as_null() -> None:
+async def test_model_payload_sends_unpublished_rates_as_null(register_model_specs) -> None:
     """An unpublished bucket is a fact about the model, not a missing field.
 
     Billing fails closed on a ``None`` rate, so the payload states it rather
@@ -221,9 +211,8 @@ async def test_model_payload_sends_unpublished_rates_as_null() -> None:
     reading an older response shape.
     """
     model_id = "openrouter/example/partial-pricing"
-    set_catalog_model_specs(
-        overrides={},
-        discovered={
+    register_model_specs(
+        {
             model_id: ModelSpec(
                 provider="openrouter",
                 name="Partial pricing",
@@ -237,8 +226,7 @@ async def test_model_payload_sends_unpublished_rates_as_null() -> None:
                 released_at="2026-08-22",
                 catalog_source="openrouter",
             )
-        },
-        snapshot_id="catalog:partial-pricing",
+        }
     )
 
     payload = meta._model_info_dict(model_id)

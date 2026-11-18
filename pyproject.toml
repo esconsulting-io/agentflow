@@ -160,7 +160,6 @@ include = [
     "app*",
     "artifacts*",
     "config*",
-    "catalog_migrations*",
     "content_packs*",
     "eval_datasets*",
     "eval_environments*",

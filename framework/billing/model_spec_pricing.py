@@ -20,7 +20,6 @@ from framework.billing.provider_rate_cards import (
 from framework.llm.model_registry import (
     ModelSpec,
     RateTable,
-    get_active_catalog_snapshot_id,
     get_canonical_model_id,
     get_code_catalog_digest,
     get_model_spec,
@@ -162,12 +161,10 @@ def model_spec_rate_card_entries(
 
 
 def published_catalog_rate_card(*, model: str, provider: str, effective_at: datetime) -> ProviderRateCard:
-    """Return the active catalog's published per-token prices for ``model``.
+    """Return the code catalog's published per-token prices for ``model``.
 
     Receipt-settled providers (OpenRouter) are charged from the provider's
-    receipt; these prices only size the admission hold. The active catalog
-    carries the router's own published per-model prices, including models it
-    discovered that the code catalog has never seen.
+    receipt; these prices only size the admission hold.
 
     Raises:
         ProviderRateCardMissingEntryError: The catalog publishes no price for ``model``.
@@ -177,8 +174,7 @@ def published_catalog_rate_card(*, model: str, provider: str, effective_at: date
     if spec is None:
         raise ProviderRateCardMissingEntryError(f"Model catalog has no entry for {canonical_model!r}")
     entries = model_spec_rate_card_entries(model=canonical_model, spec=spec)
-    snapshot_id = get_active_catalog_snapshot_id()
-    source_version = snapshot_id if snapshot_id is not None else f"code:{get_code_catalog_digest()}"
+    source_version = f"code:{get_code_catalog_digest()}"
     return ProviderRateCard(
         rate_card_id=f"model-catalog:{source_version}:{canonical_model}:chat_completion",
         billing_scope_id=None,

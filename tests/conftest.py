@@ -358,47 +358,26 @@ def _clear_tenant_litellm_credential_cache():
     _credential_cache.clear()
 
 
-@pytest.fixture(scope="function", autouse=True)
-def _model_catalog_gate_open_for_tests():
-    """Open the catalog readiness gate around every test, explicitly.
+@pytest.fixture
+def register_model_specs():
+    """Register extension-owned model specs for one test, restoring the registry afterwards."""
+    from framework.extensions import register_platform_model_policy
+    from framework.extensions.contributions import extension_contribution_registry
 
-    ``framework.llm.model_registry._CATALOG_READY`` fails closed in production:
-    a process that never ran the ASGI lifespan serves no catalog list. Tests
-    exercise the code registry directly, so they opt in here rather than the
-    production module carrying a permissive default. A test that means to
-    exercise the closed gate calls ``set_model_catalog_ready(False)`` itself,
-    and this restores the shared state afterwards so the choice cannot leak
-    into whichever test runs next in the same worker.
-    """
-    from framework.llm.model_registry import set_model_catalog_ready
+    snapshot = extension_contribution_registry.snapshot()
+    registered = 0
 
-    set_model_catalog_ready(True)
-    yield
-    set_model_catalog_ready(True)
+    def register(specs):
+        nonlocal registered
+        registered += 1
+        register_platform_model_policy(
+            f"test-model-specs-{registered}",
+            model_specs=specs,
+            platform_model_replacements={},
+        )
 
-
-@pytest.fixture(scope="function", autouse=True)
-def _clear_model_catalog_spec_overrides():
-    """Remove catalog specs and the shared catalog snapshot around every test.
-
-    ``set_spec_overrides`` / ``set_catalog_model_specs`` write process-global
-    state (``_SPEC_OVERRIDES``, ``_CATALOG_REGISTRY``, ``_OVERRIDE_SNAPSHOT_ID``,
-    ``_CATALOG_READY``), so a test that overlays a rate or a context window would
-    otherwise serve it to the next test that reads the code registry — and rate
-    overlays in particular make a *billing* assertion fail only for some
-    collection orders. Fifteen test files were each clearing this by hand;
-    clearing it here is what makes those hand-rolled teardowns unnecessary.
-    Lifespan tests also populate the catalog singleton's credential inventory;
-    retaining it would apply stale entitlements to later tests' model specs.
-    """
-    from framework.llm.model_catalog import get_model_catalog_service
-    from framework.llm.model_registry import clear_spec_overrides
-
-    get_model_catalog_service.cache_clear()
-    clear_spec_overrides()
-    yield
-    clear_spec_overrides()
-    get_model_catalog_service.cache_clear()
+    yield register
+    extension_contribution_registry.restore(snapshot)
 
 
 @pytest.fixture(scope="function", autouse=True)

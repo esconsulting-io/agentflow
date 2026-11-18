@@ -42,8 +42,6 @@ def build_extension_model_spec_rate_card(
         return None
     try:
         # Production authorization names the extension's checked-in schedule.
-        # Runtime catalog overlays are discovery/UI inputs and must never be
-        # able to replace the authorized billing evidence.
         spec = get_code_model_spec(model_id)
     except KeyError:
         return None

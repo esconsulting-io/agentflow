@@ -18,11 +18,8 @@ from framework.identity.principal import PrincipalRef
 from framework.llm.model_registry import (
     ModelSpec,
     ReasoningCapabilities,
-    clear_spec_overrides,
     get_model_category,
     get_supported_model_ids,
-    set_catalog_model_specs,
-    set_model_catalog_ready,
     sort_model_ids_for_display,
 )
 from framework.llm.provider_model_access import is_provider_model_access_probe_supported
@@ -209,10 +206,9 @@ def test_validate_generation_configs_accepts_model_and_reasoning_changes_without
         ),
     ],
 )
-def test_validate_generation_configs_rejects_invalid_canonical_reasoning(config, message):
-    set_catalog_model_specs(
-        overrides={},
-        discovered={
+def test_validate_generation_configs_rejects_invalid_canonical_reasoning(config, message, register_model_specs):
+    register_model_specs(
+        {
             "openrouter/test/unknown-reasoning": ModelSpec(
                 "Unknown reasoning metadata",
                 128_000,
@@ -220,8 +216,7 @@ def test_validate_generation_configs_rejects_invalid_canonical_reasoning(config,
                 reasoning=ReasoningCapabilities(),
                 released_at="2026-11-04",
             )
-        },
-        snapshot_id="unknown-reasoning-validation",
+        }
     )
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _machine_generation_config_principal
@@ -422,10 +417,6 @@ def test_save_llm_configuration_allows_machine_principal(monkeypatch):
 
 
 def test_get_llm_configuration_allows_machine_principal(monkeypatch):
-    clear_spec_overrides()
-    # Clearing the overlay closes the catalog gate; this test asserts on the
-    # code registry's catalog, so it opts back in explicitly.
-    set_model_catalog_ready(True)
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _machine_principal
     client = TestClient(app)
@@ -496,8 +487,6 @@ def test_get_llm_configuration_allows_machine_principal(monkeypatch):
 
 
 def test_get_llm_configuration_excludes_provider_denied_model_from_executable_set(monkeypatch):
-    clear_spec_overrides()
-    set_model_catalog_ready(True)
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _machine_principal
     client = TestClient(app)
@@ -644,12 +633,6 @@ def test_get_llm_configuration_keeps_static_helpers_and_hides_unknown_models(mon
             }
         ),
     )
-    set_catalog_model_specs(
-        overrides={},
-        discovered={},
-        available_model_ids={current_model},
-        snapshot_id="catalog:test",
-    )
     response = client.get("/llm/config")
 
     assert response.status_code == 200
@@ -677,31 +660,6 @@ def test_configuration_response_does_not_claim_missing_tenant_key():
     )
 
     assert llm._configuration_response(config, tenant_id="tenant-a").has_custom_key is False
-
-
-def test_configuration_response_preserves_models_missing_from_live_catalog():
-    current_model = "openai/gpt-5.4-mini"
-    sunset_model = "anthropic/claude-sonnet-4-6"
-    config = SimpleNamespace(
-        uuid="cfg-live-filter",
-        provider="openai",
-        key_source="tenant",
-        encrypted_api_key="encrypted-openai",
-        model_preferences={},
-        allowed_models=[current_model, sunset_model],
-        key_last_four="test",
-        pricing_authorization="standard_list",
-        is_active=True,
-    )
-    set_catalog_model_specs(
-        overrides={},
-        discovered={},
-        available_model_ids={current_model},
-        snapshot_id="catalog:test",
-    )
-    response = llm._configuration_response(config, tenant_id="tenant-a")
-
-    assert response.allowed_models == [current_model, sunset_model]
 
 
 def test_configuration_response_preserves_bedrock_models_missing_from_discovery():
@@ -1508,7 +1466,7 @@ def registered_embedding_model():
 
 
 def test_model_options_exactly_expose_complete_eligible_catalog_with_cost_metadata(
-    monkeypatch, registered_embedding_model
+    monkeypatch, registered_embedding_model, register_model_specs
 ):
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
@@ -1606,14 +1564,7 @@ def test_model_options_exactly_expose_complete_eligible_catalog_with_cost_metada
         for model_id in set(get_supported_model_ids()) | available_model_ids
         if get_model_category(model_id) == "chat"
     }
-    set_catalog_model_specs(
-        overrides={
-            "openrouter/poolside/laguna-s-2.1": laguna_specs["openrouter/poolside/laguna-s-2.1"],
-        },
-        discovered=discovered_specs,
-        available_model_ids=available_model_ids,
-        snapshot_id="catalog:test",
-    )
+    register_model_specs(discovered_specs)
     expected_model_access_order = sort_model_ids_for_display(expected_model_access_ids)
 
     response = client.get("/llm/config/model-options")
@@ -1722,7 +1673,7 @@ def test_model_options_exactly_expose_complete_eligible_catalog_with_cost_metada
     tenant_service.discover_tenant_bedrock_models.assert_not_called()
 
 
-def test_model_options_keeps_unpriced_models_visible_with_provider_verdict(monkeypatch):
+def test_model_options_keeps_unpriced_models_visible_with_provider_verdict(monkeypatch, register_model_specs):
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1754,12 +1705,7 @@ def test_model_options_keeps_unpriced_models_visible_with_provider_verdict(monke
             supports_tools=True,
         ),
     }
-    set_catalog_model_specs(
-        overrides={},
-        discovered=specs,
-        available_model_ids=set(specs),
-        snapshot_id="catalog:test",
-    )
+    register_model_specs(specs)
     response = client.get("/llm/config/model-options")
 
     assert response.status_code == 200
@@ -1781,7 +1727,9 @@ def test_model_options_keeps_unpriced_models_visible_with_provider_verdict(monke
 
 @pytest.mark.parametrize("model_count", [1, 10])
 @pytest.mark.parametrize("titan_access", [True, False, None])
-def test_model_options_check_access_per_scope_without_billing_reads(monkeypatch, model_count, titan_access):
+def test_model_options_check_access_per_scope_without_billing_reads(
+    monkeypatch, model_count, titan_access, register_model_specs
+):
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _user_principal
     client = TestClient(app)
@@ -1815,9 +1763,8 @@ def test_model_options_check_access_per_scope_without_billing_reads(monkeypatch,
     monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
     monkeypatch.setattr(llm, "get_model_access_catalog_ids", lambda: model_ids)
     monkeypatch.setattr(llm, "get_supported_byo_model_ids", lambda: (*model_ids, titan))
-    set_catalog_model_specs(
-        overrides={},
-        discovered={
+    register_model_specs(
+        {
             model_id: ModelSpec(
                 provider="openai",
                 name="Access model",
@@ -1829,9 +1776,7 @@ def test_model_options_check_access_per_scope_without_billing_reads(monkeypatch,
                 supports_tools=True,
             )
             for model_id in model_ids
-        },
-        available_model_ids=set(model_ids),
-        snapshot_id="catalog:access",
+        }
     )
     response = client.get("/llm/config/model-options")
 
@@ -1932,14 +1877,6 @@ def test_model_options_uses_saved_bedrock_catalog_without_refresh(monkeypatch):
     )
     tenant_service.get_tenant_bedrock_discovered_model_ids.assert_awaited_once_with("tenant-a", provider_snapshot=ANY)
     tenant_service.discover_tenant_bedrock_models.assert_not_called()
-
-
-def test_model_option_prefers_active_snapshot_provenance(monkeypatch):
-    monkeypatch.setattr(llm, "get_model_catalog_provenance", lambda _model_id: "openai_inventory:live")
-
-    option = llm._model_option_from_id("openai/gpt-5.4-mini")
-
-    assert option.catalog_source == "openai_inventory:live"
 
 
 def test_model_options_refreshes_saved_bedrock_catalog(monkeypatch):

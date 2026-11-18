@@ -155,23 +155,6 @@ def test_runtime_scope_partitioning_activation_requires_confirmed_drain(monkeypa
     assert config_settings._runtime_scope_partitioning_activation() == (True, True)
 
 
-def test_platform_catalog_credential_providers_require_explicit_exact_provider_ids(monkeypatch):
-    from config import settings as config_settings
-
-    monkeypatch.delenv("AGENTFLOW_PLATFORM_CATALOG_CREDENTIAL_PROVIDERS", raising=False)
-    assert config_settings._platform_catalog_credential_providers() == frozenset()
-
-    monkeypatch.setenv("AGENTFLOW_PLATFORM_CATALOG_CREDENTIAL_PROVIDERS", "anthropic,openai,openrouter,xai")
-    assert config_settings._platform_catalog_credential_providers() == frozenset(
-        {"anthropic", "openai", "openrouter", "xai"}
-    )
-
-    for invalid in ("openai, openrouter", "OpenAI", "bedrock", "openai,openai", ",openai"):
-        monkeypatch.setenv("AGENTFLOW_PLATFORM_CATALOG_CREDENTIAL_PROVIDERS", invalid)
-        with pytest.raises(ValueError, match="AGENTFLOW_PLATFORM_CATALOG_CREDENTIAL_PROVIDERS"):
-            config_settings._platform_catalog_credential_providers()
-
-
 def test_bounded_positive_int_env_rejects_cleanup_limits_above_hard_cap(monkeypatch):
     from config import settings as config_settings
 

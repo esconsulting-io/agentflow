@@ -84,14 +84,6 @@ def _enable_llmobs() -> None:
         )
 
 
-async def _initialize_model_catalog_readiness() -> None:
-    """Validate code-owned candidates without a pricing store or network refresh."""
-    from framework.llm.model_registry import is_model_catalog_ready
-
-    if not is_model_catalog_ready():
-        raise RuntimeError("Code-owned model catalog is unavailable")
-
-
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Application startup and shutdown events."""
@@ -110,12 +102,11 @@ async def lifespan(app: FastAPI):
     _report_budget_enforcement_unconfigured()
     _enable_llmobs()
 
-    # Load extension-contributed code prices before validating the catalog;
+    # Load extension-contributed code prices before serving;
     # Application.startup repeats this idempotently for non-ASGI callers.
     from framework.extensions.loader import load_configured_extensions
 
     load_configured_extensions()
-    await _initialize_model_catalog_readiness()
 
     # Dedicated, app-owned threadpools for blocking sync / sandboxed tools.
     # Created before any request or background worker can dispatch a tool so

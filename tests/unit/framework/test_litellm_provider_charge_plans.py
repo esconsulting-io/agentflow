@@ -425,7 +425,6 @@ def test_bedrock_request_dimensions_defer_long_context_tier_until_usage_is_known
 
 
 async def test_bedrock_profile_charge_plan_uses_dispatch_model_capabilities(monkeypatch):
-    from framework.billing.bedrock_price_list import AWS_BEDROCK_RATE_CARD_SOURCE
     from framework.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry
     from framework.llm import litellm_service
 
@@ -441,7 +440,10 @@ async def test_bedrock_profile_charge_plan_uses_dispatch_model_capabilities(monk
         rate_card_id="provider-rate-card:test:bedrock:profile",
         billing_scope_id="billing-scope-test",
         provider="bedrock",
-        source=AWS_BEDROCK_RATE_CARD_SOURCE,
+        source=(
+            "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/index.json"
+            " + https://aws.amazon.com/bedrock/pricing/"
+        ),
         source_version=(
             "AmazonBedrockFoundationModels@2026-08-22T00:00:00Z;"
             "pricing-page-extended-access@2025-12-01;sha256:0123456789abcdef01234567"

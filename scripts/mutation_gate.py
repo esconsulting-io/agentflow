@@ -528,17 +528,6 @@ MUTATIONS: tuple[Mutation, ...] = (
         ),
     ),
     Mutation(
-        "M33-materialized-embedding-price",
-        "framework/llm/model_catalog.py",
-        "sorted({*snapshot.available_model_ids, *get_supported_embedding_model_ids()})",
-        "sorted(snapshot.available_model_ids)",
-        "A chat-only catalog snapshot omits the memory embedding price from the effective provider card.",
-        (
-            "tests/unit/framework/test_memory_embedding.py::"
-            "test_memory_preflight_uses_materialized_embedding_card_without_paid_dispatch[True]",
-        ),
-    ),
-    Mutation(
         "M34-durable-claim-single-owner",
         "framework/memory/maintenance_progress.py",
         '    "AND p.claim_token IS NULL "\n',

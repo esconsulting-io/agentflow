@@ -4,14 +4,10 @@ Rates live in :mod:`framework.llm.model_registry` as ``ModelSpec.cost_per_1k_tok
 — the same source that feeds the ``/api/v1/models`` UI endpoint. This module
 only computes per-call cost; it does not maintain a second rate table.
 
-When the model-catalog overlay (:mod:`framework.llm.model_catalog`) is active,
-``get_model_spec`` serves catalog-refreshed rates. :func:`compute_cost` derives
-each row's ``pricing_version`` per model from the rates that priced it: the
-active catalog snapshot id for a model the overlay overrode, else the code
-``PRICING_VERSION`` for a code-priced model — so a code-priced row never claims
-a snapshot repricing it never received. ``PRICING_VERSION`` is the code rate
-snapshot id; update it any time a code rate in ``model_registry`` changes so
-rows in ``llm_usage_events`` remain auditable against a known rate snapshot.
+:func:`compute_cost` stamps each row's ``pricing_version`` with the code
+``PRICING_VERSION``, the code rate snapshot id; update it any time a code rate
+in ``model_registry`` changes so rows in ``llm_usage_events`` remain auditable
+against a known rate snapshot.
 
 The lookup in :func:`compute_cost` raises ``KeyError`` on unknown models by
 design — silently defaulting to zero would under-bill customers and hide
@@ -60,11 +56,8 @@ from framework.llm.model_registry import (
     RateTable,
     ServiceTierRateTables,
     canonical_rate_string,
-    get_active_catalog_snapshot_id,
     get_canonical_model_id,
-    get_code_model_spec,
     get_model_spec,
-    is_catalog_model,
     serialize_rate_table,
 )
 from framework.logging.enhanced_logger import get_logger
@@ -168,17 +161,12 @@ def _has_catalog_long_context_service_tier(
 
 
 def get_pricing_version() -> str:
-    """Return the global rate snapshot id for rows with no per-model basis.
+    """Return the code rate snapshot id for rows with no per-model basis.
 
-    Used as the fallback stamp for usage rows that :func:`compute_cost` never
-    produced a breakdown for — failure paths and zero-token calls. Returns the
-    active catalog snapshot id when the model-catalog overlay is applied, else
-    the code ``PRICING_VERSION`` constant. Priced rows instead carry the
-    per-model ``pricing_version`` that :func:`compute_cost` derives from the
-    rates that billed them.
+    Used as the stamp for usage rows that :func:`compute_cost` never produced a
+    breakdown for — failure paths and zero-token calls.
     """
-    snapshot_id = get_active_catalog_snapshot_id()
-    return snapshot_id if snapshot_id is not None else PRICING_VERSION
+    return PRICING_VERSION
 
 
 def has_model_pricing(model_name: str) -> bool:
@@ -193,9 +181,8 @@ class CostBreakdown(TypedDict):
     provider receipts use the same lossless path. ``execution_charge`` is the
     authoritative factual charge; the fixed numeric component fields remain
     compatibility projections for existing reporting. ``pricing_version`` stamps which
-    rate snapshot produced the numbers. ``pricing_basis.pricing_source``
-    records whether this model's rates came from the catalog overlay
-    (``"catalog"``) or the code registry (``"code"``). ``cost_source`` is
+    rate snapshot produced the numbers. ``pricing_basis.pricing_source`` is
+    ``"code"``: rates come from the code registry. ``cost_source`` is
     the normalized accounting label used by downstream reporting: calculated
     rows use ``"published_rate"`` and provider receipts
     use ``"provider_reported_total"``.
@@ -582,31 +569,6 @@ def compute_cost(
     total_cost = input_cost + output_cost + cached_cost + cache_write_cost
     priced_at_ceiling = cached_estimated or cache_write_estimated
 
-    # Per-model basis: a spec object differing from the code-owned spec can only
-    # be a catalog override, so it bills the active snapshot's rates and carries
-    # that snapshot id. Models the catalog didn't cover bill code rates and carry
-    # the code PRICING_VERSION even while a snapshot covers other models —
-    # stamping the snapshot id on a code-priced row would claim a repricing that
-    # never touched it.
-    snapshot_id = get_active_catalog_snapshot_id()
-    if canonical_id is not None and snapshot_id is not None:
-        if is_catalog_model(canonical_id):
-            # Discovered ids cannot duplicate code-owned ids; set_catalog_model_specs
-            # rejects that at install time, so there is no code spec to stamp.
-            pricing_source = "catalog"
-            pricing_version = snapshot_id
-        else:
-            code_spec = get_code_model_spec(canonical_id)
-            if spec is not code_spec:
-                pricing_source = "catalog"
-                pricing_version = snapshot_id
-            else:
-                pricing_source = "code"
-                pricing_version = PRICING_VERSION
-    else:
-        pricing_source = "code"
-        pricing_version = PRICING_VERSION
-
     pricing_basis: dict[str, object] = {
         "model_name": canonical_model_name,
         "provider": spec.provider,
@@ -622,8 +584,8 @@ def compute_cost(
         "rate_card_per_1k_usd": serialize_rate_table(rates),
         "billable_input_tokens": billable_input_tokens,
         "long_context_token_threshold": spec.long_context_token_threshold,
-        "pricing_version": pricing_version,
-        "pricing_source": pricing_source,
+        "pricing_version": PRICING_VERSION,
+        "pricing_source": "code",
         "cost_source": "estimated_ceiling" if priced_at_ceiling else "published_rate",
     }
     common_dimensions = {
@@ -634,7 +596,7 @@ def compute_cost(
     }
     execution_charge = ExecutionCharge(
         source="rate_card",
-        source_reference=pricing_version,
+        source_reference=PRICING_VERSION,
         currency="USD",
         lines=(
             BillableLineItem(
@@ -688,7 +650,7 @@ def compute_cost(
         "cached_cost_usd": cached_cost,
         "cache_write_cost_usd": cache_write_cost,
         "total_cost_usd": total_cost,
-        "pricing_version": pricing_version,
+        "pricing_version": PRICING_VERSION,
         "pricing_basis": pricing_basis,
         "execution_charge": execution_charge,
     }

@@ -12,7 +12,6 @@ import pytest
 
 from framework.llm.model_registry import (
     ModelSpec,
-    set_catalog_model_specs,
 )
 from framework.services.tenant_llm_service import (
     TenantLLMService,
@@ -24,7 +23,7 @@ from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant
 pytestmark = pytest.mark.unit
 
 # Fully-controlled catalog models so the "cheapest schema-capable" assertion is
-# independent of live catalog pricing drift.
+# independent of checked-in catalog price changes.
 _CHEAP_JSON = "openai/example/cheap-json"
 _PRICEY_JSON = "openai/example/pricey-json"
 _CHEAPEST_NO_JSON = "openai/example/cheapest-no-json"
@@ -45,16 +44,14 @@ def _spec(*, input_cost: float, json_schema: bool) -> ModelSpec:
 
 
 @pytest.fixture
-def controlled_models():
-    set_catalog_model_specs(
-        overrides={},
-        discovered={
+def controlled_models(register_model_specs):
+    register_model_specs(
+        {
             _CHEAP_JSON: _spec(input_cost=0.00005, json_schema=True),
             _PRICEY_JSON: _spec(input_cost=0.005, json_schema=True),
             # Cheaper than either JSON model, but not schema-capable — must never win.
             _CHEAPEST_NO_JSON: _spec(input_cost=0.00001, json_schema=False),
-        },
-        snapshot_id="test:reflection-resolution",
+        }
     )
     yield
 

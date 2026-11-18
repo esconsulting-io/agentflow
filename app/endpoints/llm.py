@@ -49,7 +49,6 @@ from framework.billing.provider_billing_identity import byo_billing_scope_id
 from framework.database._sqlstate import PG_UNDEFINED_TABLE, sqlstate
 from framework.llm import provider_model_access
 from framework.llm.helper_models import AgentFlowLLMHelper
-from framework.llm.model_catalog import get_model_catalog_provenance
 from framework.llm.model_registry import (
     MODEL_CAPABILITIES_CONTRACT_VERSION,
     ImageGenerationCapabilities,
@@ -66,7 +65,6 @@ from framework.llm.model_registry import (
     get_model_category,
     get_model_provider,
     get_model_spec,
-    is_catalog_model,
     is_model_catalog_candidate,
     log_legacy_reasoning_effort,
     public_rate_table,
@@ -1289,7 +1287,7 @@ def _configuration_response(config: Any, *, tenant_id: str) -> LLMConfigResponse
         model_preferences=model_preferences,
         # Persisted selections remain visible even after a provider removes a
         # model. The client renders them as unavailable and preserves them on
-        # subsequent saves; invocation validation still uses the live catalog.
+        # subsequent saves; invocation validation still uses the model catalog.
         allowed_models=list(config.allowed_models),
         key_last_four=getattr(config, "key_last_four", None),
         billing_scope_id=byo_billing_scope_id(
@@ -1431,7 +1429,7 @@ def _model_option_from_id(
         provider=provider,
         name=name,
         category=get_model_category(model_id),
-        catalog_source=get_model_catalog_provenance(model_id) or (spec.catalog_source if spec else None),
+        catalog_source=spec.catalog_source if spec else None,
         supports_vision=supports_vision(model_id),
         image_generation=spec.image_generation if spec else None,
         supports_tools=supports_tools(model_id),
@@ -1571,7 +1569,6 @@ async def _model_options_for_tenant(
             or model_id in SUPPORTED_RERANK_MODEL_IDS
             or model_id in get_image_generation_model_ids()
             or is_model_catalog_candidate(model_id)
-            or is_catalog_model(model_id)
             or model_id in discovered_model_ids
         )
         and (get_model_category(model_id) != "embedding" or model_id in supported_embedding_model_ids)

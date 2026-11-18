@@ -56,7 +56,6 @@ from framework.llm.model_registry import (
     get_supported_embedding_model_ids,
     get_supported_model_ids,
     is_agentflow_model_catalog_id,
-    is_catalog_model,
     is_model_catalog_candidate,
     normalize_supported_model_id,
     normalize_temperature_for_model,
@@ -517,7 +516,6 @@ def get_supported_byo_model_ids(provider: str | None = None) -> list[str]:
         or model in SUPPORTED_RERANK_MODEL_IDS
         or model in get_image_generation_model_ids()
         or is_model_catalog_candidate(model)
-        or is_catalog_model(model)
     }
     return sort_model_ids_for_display(model_ids)
 
@@ -877,7 +875,7 @@ class TenantLLMService:
         Each entry is an explicit model id or ``null`` (helper off); a helper
         without an entry runs on the model waterfall. Catalog availability is
         enforced at write time and again at helper resolution. Re-checking the
-        live catalog here would turn upstream availability drift into a failed
+        model catalog here would turn catalog changes into a failed
         tenant read.
         """
         if not isinstance(value, dict):
@@ -2079,11 +2077,9 @@ class TenantLLMService:
 
         Without this the provider answers the same question with a raw 404
         *after* the request goes out, which reads as an AgentFlow bug rather
-        than a provider entitlement the tenant can fix. Tenant-specific probes
-        are read from cache only. Platform mode may also use the active catalog's
-        already-materialized credential inventory, so dispatch performs no new
-        provider or database I/O and only fails open when no authoritative
-        inventory is available.
+        than a provider entitlement the tenant can fix. Probes are read from
+        cache only, so dispatch performs no new provider or database I/O and
+        proceeds when no cached verdict exists.
         """
         from framework.llm.provider_model_access import resolve_provider_model_access
 
@@ -2096,13 +2092,6 @@ class TenantLLMService:
         entry = access.get(model_id)
         if entry is not None and entry.accessible is False:
             raise TenantModelPolicyError(entry.reason or provider_entitlement_reason(model_id))
-        if entry is not None and entry.accessible is True:
-            return
-        if credential_mode == "platform":
-            from framework.llm.model_catalog import get_platform_model_inventory_access
-
-            if get_platform_model_inventory_access(model_id) is False:
-                raise TenantModelPolicyError(provider_entitlement_reason(model_id))
 
     async def _resolve_policy_model(
         self,

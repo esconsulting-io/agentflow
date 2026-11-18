@@ -52,9 +52,7 @@ jobs:
           base_sha="$(git rev-parse "refs/remotes/origin/${BASE_REF}")"
           merge_base="$(git merge-base "$base_sha" "$HEAD_SHA")"
 
-          # Each Alembic lineage is independent: a catalog migration landing on
-          # the base branch cannot collide with a tenant migration here.
-          lineages=('migrations/versions' 'catalog_migrations/versions')
+          lineages=('migrations/versions')
 
           touched_any=0
           conflicting_lineages=()

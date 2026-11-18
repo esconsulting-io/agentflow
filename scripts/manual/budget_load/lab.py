@@ -725,7 +725,6 @@ def owned_environment(tenants: tuple[str, ...], *, qa: bool) -> dict[str, str]:
         "AWS_SHARED_CREDENTIALS_FILE": "/dev/null",
         "DD_TRACE_ENABLED": "false",
         "NO_PROXY": "*",
-        "MODEL_CATALOG_AUTO_REFRESH": "false",
         "MCP_TOKEN_REFRESH_WORKER_ENABLED": "false",
         "MCP_TOOL_PROJECTION_REFRESH_WORKER_ENABLED": "false",
         "ENCRYPTION_KEY": _ENCRYPTION_KEY,

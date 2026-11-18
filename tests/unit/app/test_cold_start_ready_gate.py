@@ -932,7 +932,6 @@ async def test_health_docs_only_mode_without_database_is_not_ready(monkeypatch):
 async def test_ready_uses_tenant_and_code_catalog_health_without_control_database(monkeypatch, retired_url):
     from app.asgi import app, readiness_check
     from config import settings
-    from framework.llm.model_registry import set_model_catalog_ready
 
     async def healthy():
         return True
@@ -941,7 +940,6 @@ async def test_ready_uses_tenant_and_code_catalog_health_without_control_databas
     monkeypatch.setattr("framework.database.connection.health_check_database", healthy)
     monkeypatch.setattr("framework.database.connection.check_migrations_current", healthy)
     monkeypatch.setattr(app.state, "application", _App(initialized=True), raising=False)
-    set_model_catalog_ready(True)
     response = await readiness_check()
     assert response.status_code == 200
     assert json.loads(response.body) == {"ready": True}

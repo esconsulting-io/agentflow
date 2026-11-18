@@ -6,7 +6,7 @@ import json
 import pytest
 
 from app.endpoints import llm as llm_endpoint, meta
-from framework.llm.model_registry import ModelSpec, ReasoningCapabilities, set_catalog_model_specs
+from framework.llm.model_registry import ModelSpec, ReasoningCapabilities
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast, pytest.mark.mock_only]
@@ -43,13 +43,14 @@ def test_curated_open_weight_reasoning_route_publishes_its_effort_picker() -> No
         (False, ["minimal", "low", "medium", "high", "xhigh", "max"]),
     ],
 )
-def test_effort_support_all_publishes_a_non_empty_picker(supports_disabled: bool, expected: list[str]) -> None:
+def test_effort_support_all_publishes_a_non_empty_picker(
+    supports_disabled: bool, expected: list[str], register_model_specs
+) -> None:
     """effort_support="all" used to publish null — an empty picker on exactly the
     OpenRouter reasoning models this control exists for."""
     model_id = "openrouter/example/all-efforts"
-    set_catalog_model_specs(
-        overrides={},
-        discovered={
+    register_model_specs(
+        {
             model_id: ModelSpec(
                 provider="openrouter",
                 name="All Efforts",
@@ -66,8 +67,7 @@ def test_effort_support_all_publishes_a_non_empty_picker(supports_disabled: bool
                 released_at="2026-08-22",
                 catalog_source="openrouter",
             )
-        },
-        snapshot_id="catalog:all-efforts",
+        }
     )
 
     option = llm_endpoint._model_option_from_id(model_id)
@@ -82,11 +82,10 @@ def test_effort_support_all_publishes_a_non_empty_picker(supports_disabled: bool
     assert option.reasoning["effort_support"] == "all"
 
 
-def test_allowlist_effort_support_publishes_exactly_what_the_model_declared() -> None:
+def test_allowlist_effort_support_publishes_exactly_what_the_model_declared(register_model_specs) -> None:
     model_id = "openrouter/example/allowlist-efforts"
-    set_catalog_model_specs(
-        overrides={},
-        discovered={
+    register_model_specs(
+        {
             model_id: ModelSpec(
                 provider="openrouter",
                 name="Allowlist Efforts",
@@ -105,8 +104,7 @@ def test_allowlist_effort_support_publishes_exactly_what_the_model_declared() ->
                 released_at="2026-08-22",
                 catalog_source="openrouter",
             )
-        },
-        snapshot_id="catalog:allowlist-efforts",
+        }
     )
 
     option = llm_endpoint._model_option_from_id(model_id)
@@ -118,12 +116,11 @@ def test_allowlist_effort_support_publishes_exactly_what_the_model_declared() ->
     assert available_model["defaultReasoningEffort"] == "low"
 
 
-def test_models_without_an_effort_selector_still_publish_null() -> None:
+def test_models_without_an_effort_selector_still_publish_null(register_model_specs) -> None:
     """effort_support="none"/"unknown" has no picker to render; null stays null."""
     model_id = "openrouter/example/no-selector"
-    set_catalog_model_specs(
-        overrides={},
-        discovered={
+    register_model_specs(
+        {
             model_id: ModelSpec(
                 provider="openrouter",
                 name="No Selector",
@@ -140,8 +137,7 @@ def test_models_without_an_effort_selector_still_publish_null() -> None:
                 released_at="2026-08-22",
                 catalog_source="openrouter",
             )
-        },
-        snapshot_id="catalog:no-selector",
+        }
     )
 
     assert llm_endpoint._model_option_from_id(model_id).supported_reasoning_efforts is None
@@ -157,12 +153,11 @@ def test_llm_model_option_openapi_contract_includes_tool_capability() -> None:
     assert "supports_tools" in schema["required"]
 
 
-def test_model_catalog_apis_add_exact_rates_without_changing_legacy_numbers() -> None:
+def test_model_catalog_apis_add_exact_rates_without_changing_legacy_numbers(register_model_specs) -> None:
     model_id = "openrouter/example/exact-rate"
     exact_rate = Decimal("0.1234567891234567890123456789")
-    set_catalog_model_specs(
-        overrides={},
-        discovered={
+    register_model_specs(
+        {
             model_id: ModelSpec(
                 provider="openrouter",
                 name="Exact Rate",
@@ -173,8 +168,7 @@ def test_model_catalog_apis_add_exact_rates_without_changing_legacy_numbers() ->
                 released_at="2026-08-22",
                 catalog_source="openrouter",
             )
-        },
-        snapshot_id="catalog:exact-rate",
+        }
     )
     model_option = llm_endpoint._model_option_from_id(model_id).model_dump(mode="json")
     available_model = meta._model_info_dict(model_id)
@@ -189,12 +183,6 @@ def test_model_catalog_apis_add_exact_rates_without_changing_legacy_numbers() ->
 
 
 def test_openrouter_key_probe_defaults_to_current_openrouter_chat_model() -> None:
-    set_catalog_model_specs(
-        overrides={},
-        discovered={},
-        available_model_ids={"openrouter/openai/gpt-5.4-nano"},
-        snapshot_id="catalog:test",
-    )
     assert llm_endpoint._models_to_test(None, "openrouter") == ["openrouter/openai/gpt-5.4-nano"]
 
 

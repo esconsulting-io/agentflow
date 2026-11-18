@@ -9,8 +9,9 @@ from typing import Any, Callable
 
 import pytest
 
-from framework.billing.pricing import CostBreakdown, apply_provider_reported_total_cost, compute_cost
-from framework.llm.model_registry import get_code_model_spec, set_catalog_model_specs
+from framework.billing.pricing import PRICING_VERSION, CostBreakdown, apply_provider_reported_total_cost, compute_cost
+from framework.llm.model_registry import get_code_model_spec
+from tests.utils.known_usage_costs import override_pricing_spec
 from tests.utils.provider_pricing_oracle import (
     PricingCase,
     PricingFixture,
@@ -32,29 +33,26 @@ def pricing_fixture() -> PricingFixture:
 
 
 @pytest.fixture(autouse=True)
-def _install_oracle_catalog_override(pricing_fixture: PricingFixture):
+def _install_oracle_spec(monkeypatch: pytest.MonkeyPatch, pricing_fixture: PricingFixture):
     model_id = pricing_fixture.model_id
     code_spec = get_code_model_spec(model_id)
-    set_catalog_model_specs(
-        overrides={
-            model_id: replace(
-                code_spec,
-                cost_per_1k_tokens={key: float(value) for key, value in pricing_fixture.rates_per_1k.items()},
-                long_context_token_threshold=pricing_fixture.long_context_token_threshold,
-                long_context_cost_per_1k_tokens={
-                    key: float(value) for key, value in pricing_fixture.long_context_rates_per_1k.items()
-                },
-                service_tier_cost_per_1k_tokens={
-                    tier: {key: float(value) for key, value in rates.items()}
-                    for tier, rates in pricing_fixture.service_tier_rates_per_1k.items()
-                },
-                long_context_service_tier_cost_per_1k_tokens=None,
-            )
-        },
-        discovered={},
-        snapshot_id=pricing_fixture.snapshot_id,
+    override_pricing_spec(
+        monkeypatch,
+        model_id,
+        replace(
+            code_spec,
+            cost_per_1k_tokens={key: float(value) for key, value in pricing_fixture.rates_per_1k.items()},
+            long_context_token_threshold=pricing_fixture.long_context_token_threshold,
+            long_context_cost_per_1k_tokens={
+                key: float(value) for key, value in pricing_fixture.long_context_rates_per_1k.items()
+            },
+            service_tier_cost_per_1k_tokens={
+                tier: {key: float(value) for key, value in rates.items()}
+                for tier, rates in pricing_fixture.service_tier_rates_per_1k.items()
+            },
+            long_context_service_tier_cost_per_1k_tokens=None,
+        ),
     )
-    yield
 
 
 def _production_cost(model_id: str, case: PricingCase) -> CostBreakdown:
@@ -80,7 +78,7 @@ def test_production_pricing_matches_independent_decimal_oracle(
     assert_cost_matches_oracle(actual, expected)
     assert expected.rate_tier == case.expected_rate_tier
     assert expected.service_tier_pricing == case.expected_service_tier_pricing
-    assert actual["pricing_version"] == pricing_fixture.snapshot_id
+    assert actual["pricing_version"] == PRICING_VERSION
     assert actual["pricing_basis"]["rate_tier"] == case.expected_rate_tier
     assert actual["pricing_basis"]["service_tier_pricing"] == case.expected_service_tier_pricing
     assert actual["pricing_basis"]["billable_input_tokens"] == case.billable_input_tokens

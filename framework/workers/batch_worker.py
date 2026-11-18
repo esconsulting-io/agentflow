@@ -38,7 +38,6 @@ from framework.batch.processor import (
 from framework.batch.provider_batches import ProviderBatchError, is_provider_batch_request
 from framework.context.tool_context import build_internal_proxy_principal, current_auth_principal
 from framework.execution.runtime_scope_snapshot import require_runtime_scope_snapshot
-from framework.llm.model_registry import is_initial_catalog_refresh_complete, is_model_catalog_ready
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import MetricsClient
 from framework.security.redaction import redact_text
@@ -473,13 +472,6 @@ class BatchJobWorker:
 
             return lambda: process_slide_deck_job(job_id=job_id, request_payload=request_payload, tenant_id=self.tenant)
         if operation == "agent_lab_recommendation":
-            if not is_model_catalog_ready() and not is_initial_catalog_refresh_complete():
-                logger.debug(
-                    "Deferring Agent Lab recommendation until the model catalog is ready",
-                    event="agent_lab_recommendation_job_deferred",
-                    data={"job_id": job_id, "tenant": self.tenant},
-                )
-                return None
             from framework.services.agent_lab_recommendation_jobs import process_agent_lab_recommendation_job
 
             return lambda: process_agent_lab_recommendation_job(

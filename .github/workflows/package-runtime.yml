@@ -40,7 +40,6 @@ jobs:
           CUSTOMER_TOOLKITS_ENABLED: "false"
           DD_TRACE_ENABLED: "false"
           ENVIRONMENT: development
-          MODEL_CATALOG_AUTO_REFRESH: "false"
           LITELLM_LOCAL_MODEL_COST_MAP: "true"
         run: |
           "$RUNNER_TEMP/package-env/bin/python" -I "$GITHUB_WORKSPACE/tests/package_runtime.py"
@@ -52,7 +51,6 @@ jobs:
           CUSTOMER_TOOLKITS_ENABLED: "false"
           DD_TRACE_ENABLED: "false"
           ENVIRONMENT: development
-          MODEL_CATALOG_AUTO_REFRESH: "false"
           LITELLM_LOCAL_MODEL_COST_MAP: "true"
         run: |
           "$RUNNER_TEMP/package-env/bin/python" tests/package_runtime.py --source
