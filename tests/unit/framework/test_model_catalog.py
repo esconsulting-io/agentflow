@@ -273,11 +273,10 @@ def test_litellm_service_tier_rates_are_ignored_for_direct_provider():
 
 
 def test_litellm_long_context_service_tier_rates_are_ignored_for_direct_provider():
-    facts = model_catalog._litellm_facts(
-        "gemini/gemini-2.5-pro", get_code_model_spec("gemini/gemini-2.5-pro"), _LITELLM_MAP
-    )
+    spec = get_code_model_spec("gemini/gemini-2.5-pro")
+    facts = model_catalog._litellm_facts("gemini/gemini-2.5-pro", spec, _LITELLM_MAP)
     assert facts is not None
-    assert facts.long_context_service_tier_cost_per_1k_tokens is None
+    assert facts.long_context_service_tier_cost_per_1k_tokens == spec.long_context_service_tier_cost_per_1k_tokens
 
 
 def test_tier_regex_parses_gemini_200k_threshold():
@@ -869,19 +868,16 @@ def test_gemini_catalog_ignores_explicit_cache_write_rates():
         }
     )
 
-    facts = model_catalog._litellm_facts(
-        "gemini/gemini-2.5-pro",
-        get_code_model_spec("gemini/gemini-2.5-pro"),
-        raw_map,
-    )
+    spec = get_code_model_spec("gemini/gemini-2.5-pro")
+    facts = model_catalog._litellm_facts("gemini/gemini-2.5-pro", spec, raw_map)
 
     assert facts is not None
     assert facts.cost_per_1k_tokens["cache_write"] is None
     assert facts.long_context_cost_per_1k_tokens["cache_write"] is None
     # Google is a direct provider, so LiteLLM never supplies its service-tier
-    # tables either -- there is no upstream cache-write price to ignore.
-    assert facts.service_tier_cost_per_1k_tokens is None
-    assert facts.long_context_service_tier_cost_per_1k_tokens is None
+    # tables either -- they stay the reviewed code-catalog tables.
+    assert facts.service_tier_cost_per_1k_tokens == spec.service_tier_cost_per_1k_tokens
+    assert facts.long_context_service_tier_cost_per_1k_tokens == spec.long_context_service_tier_cost_per_1k_tokens
 
 
 def test_missing_dynamic_rate_may_correct_an_active_overlay():

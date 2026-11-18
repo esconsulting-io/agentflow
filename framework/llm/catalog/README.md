@@ -59,6 +59,10 @@ Migration `0284_gemini_flash_lite_sampling` removes previously saved Top P
 overrides only for that model so strict agent hydration remains valid.
 Grok 4.7 records its published 20% Batch discount in both context tiers; the
 higher tier begins at exactly 200,000 prompt tokens.
+Every Gemini chat model with a Batch table on Google's pricing page records it,
+in each context tier it publishes: input and output are half of Standard, and
+cache hits use the published Batch context-caching price, which equals Standard
+for Gemini 2.5 Pro, 2.5 Flash, 2.5 Flash-Lite, 3 Flash Preview and 3.1 Pro Preview.
 
 The November 17, 2026 review covers GPT-6.2 Astra, GPT-6.2 Sol, GPT-6.1 Terra,
 and Claude Fable 5.2 from the first-party sources recorded on each entry. New

@@ -11,7 +11,7 @@ from decimal import Decimal
 
 OPENAI_MODEL_PRICING_URL = "https://developers.openai.com/api/docs/pricing.md"
 ANTHROPIC_PRICING_URL = "https://platform.claude.com/docs/en/about-claude/pricing"
-GOOGLE_PRICING_URL = "https://ai.google.dev/gemini-api/docs/pricing"
+GOOGLE_PRICING_URL = "https://aistudio.google.com/docs/pricing"
 XAI_TTS_PRICING_URL = "https://docs.x.ai/developers/models/text-to-speech"
 XAI_TTS_UNIT_PRICE = Decimal("15")
 

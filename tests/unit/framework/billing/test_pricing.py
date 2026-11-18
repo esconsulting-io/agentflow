@@ -41,6 +41,12 @@ pytestmark = [pytest.mark.unit, pytest.mark.fast]
         ("gemini/gemini-3.5-flash-lite", "batch", "0.00015", "0.00002", "0.00125"),
         ("gemini/gemini-3.5-flash-lite", "flex", "0.00015", "0.00002", "0.00125"),
         ("gemini/gemini-3.5-flash-lite", "priority", "0.00054", "0.00005", "0.0045"),
+        ("gemini/gemini-3.1-pro-preview", "batch", "0.001", "0.0002", "0.006"),
+        ("gemini/gemini-3.1-flash-lite", "batch", "0.000125", "0.0000125", "0.00075"),
+        ("gemini/gemini-3-flash-preview", "batch", "0.00025", "0.00005", "0.0015"),
+        ("gemini/gemini-2.5-pro", "batch", "0.000625", "0.000125", "0.005"),
+        ("gemini/gemini-2.5-flash", "batch", "0.00015", "0.00003", "0.00125"),
+        ("gemini/gemini-2.5-flash-lite", "batch", "0.00005", "0.00001", "0.0002"),
         ("xai/grok-4.7", "default", "0.002", "0.0005", "0.006"),
         ("xai/grok-4.7", "batch", "0.0016", "0.0004", "0.0048"),
     ],
@@ -57,27 +63,39 @@ def test_current_model_usage_charges_match_published_prices(model, tier, input_c
 
 
 @pytest.mark.parametrize(
-    ("model", "input_tokens", "tier", "expected_total"),
+    ("model", "input_tokens", "cached_tokens", "tier", "expected_total"),
     [
-        ("openai/gpt-6.1-sol", 272000, "default", "0.554"),
-        ("openai/gpt-6.1-sol", 272001, "default", "1.103004"),
-        ("openai/gpt-6.1-sol", 272001, "flex", "0.551502"),
-        ("openai/gpt-6.1-sol", 272001, "batch", "0.551502"),
-        ("openai/gpt-6.2-astra", 272000, "default", "2.216"),
-        ("openai/gpt-6.2-astra", 272001, "default", "4.412016"),
-        ("openai/gpt-6.2-astra", 272001, "batch", "2.206008"),
-        ("openai/gpt-6.1-terra", 272001, "flex", "0.275751"),
-        ("anthropic/claude-haiku-5-5", 100000, "default", "0.0105"),
-        ("anthropic/claude-haiku-5-5", 100001, "default", "0.0525005"),
-        ("xai/grok-4.7", 199999, "default", "0.405998"),
-        ("xai/grok-4.7", 200000, "default", "0.812"),
-        ("xai/grok-4.7", 199999, "batch", "0.3247984"),
-        ("xai/grok-4.7", 200000, "batch", "0.6496"),
+        ("openai/gpt-6.1-sol", 272000, 0, "default", "0.554"),
+        ("openai/gpt-6.1-sol", 272001, 0, "default", "1.103004"),
+        ("openai/gpt-6.1-sol", 272001, 0, "flex", "0.551502"),
+        ("openai/gpt-6.1-sol", 272001, 0, "batch", "0.551502"),
+        ("openai/gpt-6.2-astra", 272000, 0, "default", "2.216"),
+        ("openai/gpt-6.2-astra", 272001, 0, "default", "4.412016"),
+        ("openai/gpt-6.2-astra", 272001, 0, "batch", "2.206008"),
+        ("openai/gpt-6.1-terra", 272001, 0, "flex", "0.275751"),
+        ("anthropic/claude-haiku-5-5", 100000, 0, "default", "0.0105"),
+        ("anthropic/claude-haiku-5-5", 100001, 0, "default", "0.0525005"),
+        ("xai/grok-4.7", 199999, 0, "default", "0.405998"),
+        ("xai/grok-4.7", 200000, 0, "default", "0.812"),
+        ("xai/grok-4.7", 199999, 0, "batch", "0.3247984"),
+        ("xai/grok-4.7", 200000, 0, "batch", "0.6496"),
+        ("gemini/gemini-3.1-pro-preview", 199000, 1000, "batch", "0.2052"),
+        ("gemini/gemini-3.1-pro-preview", 199001, 1000, "batch", "0.407402"),
+        ("gemini/gemini-2.5-pro", 199000, 1000, "batch", "0.1295"),
+        ("gemini/gemini-2.5-pro", 199001, 1000, "batch", "0.25650125"),
     ],
 )
-def test_current_model_request_prices_honor_context_boundaries(model, input_tokens, tier, expected_total):
+def test_current_model_request_prices_honor_context_boundaries(
+    model, input_tokens, cached_tokens, tier, expected_total
+):
     """New releases must charge the full request at the published context/tier rates."""
-    result = compute_cost(model_name=model, input_tokens=input_tokens, output_tokens=1000, service_tier=tier)
+    result = compute_cost(
+        model_name=model,
+        input_tokens=input_tokens,
+        cached_tokens=cached_tokens,
+        output_tokens=1000,
+        service_tier=tier,
+    )
     assert result["total_cost_usd"] == Decimal(expected_total)
 
 
@@ -708,26 +726,6 @@ def test_anthropic_batch_rows_use_discounted_pricing_when_passed_to_pricer():
     assert result["total_cost_usd"] == Decimal("0.009")
     assert result["pricing_basis"]["service_tier"] == "batch"
     assert result["pricing_basis"]["service_tier_pricing"] == "provider_batch_discount"
-
-
-def test_gemini_batch_rows_use_discounted_pricing_when_passed_to_pricer():
-    standard = compute_cost(
-        model_name="gemini/gemini-2.5-flash",
-        input_tokens=1000,
-        output_tokens=1000,
-    )
-    batch = compute_cost(
-        model_name="gemini/gemini-2.5-flash",
-        input_tokens=1000,
-        output_tokens=1000,
-        service_tier="batch",
-    )
-
-    assert batch["input_cost_usd"] == standard["input_cost_usd"] * Decimal("0.5")
-    assert batch["output_cost_usd"] == standard["output_cost_usd"] * Decimal("0.5")
-    assert batch["total_cost_usd"] == standard["total_cost_usd"] * Decimal("0.5")
-    assert batch["pricing_basis"]["service_tier"] == "batch"
-    assert batch["pricing_basis"]["service_tier_pricing"] == "provider_batch_discount"
 
 
 def test_compute_cost_returns_factual_rate_card_lines() -> None:

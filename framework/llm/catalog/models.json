@@ -1,7 +1,7 @@
 {
   "captured_at": "2026-11-17",
   "catalog_id": "agentflow-core-2026-11-17",
-  "content_sha256": "ab4897c6fe148a5d35c757ed77920fa7cbb475f57d4c3d5b1b3fb5320c3f0ce6",
+  "content_sha256": "7c9ab27f0afa4aaf0579601a14af52a581d733931144dc032e2c0d70675a91b8",
   "models": {
     "anthropic/claude-fable-5": {
       "spec": {
@@ -1324,7 +1324,14 @@
         },
         "released_at": "2025-06-17",
         "requires_responses_api": false,
-        "service_tier_cost_per_1k_tokens": null,
+        "service_tier_cost_per_1k_tokens": {
+          "batch": {
+            "cache_write": null,
+            "cached": "0.00003",
+            "input": "0.00015",
+            "output": "0.00125"
+          }
+        },
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -1348,7 +1355,11 @@
         "entry_sha256": "581fbd86bee98d7326cc0877f932f9dadd251870542568fe3434c32c7aa58e74",
         "kind": "pi",
         "model_id": "gemini-2.5-flash",
-        "provider": "google"
+        "provider": "google",
+        "reviewed_at": "2026-11-17",
+        "source_urls": [
+          "https://aistudio.google.com/docs/pricing"
+        ]
       }
     },
     "gemini/gemini-2.5-flash-lite": {
@@ -1389,7 +1400,14 @@
         },
         "released_at": "2025-07-22",
         "requires_responses_api": false,
-        "service_tier_cost_per_1k_tokens": null,
+        "service_tier_cost_per_1k_tokens": {
+          "batch": {
+            "cache_write": null,
+            "cached": "0.00001",
+            "input": "0.00005",
+            "output": "0.0002"
+          }
+        },
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -1413,7 +1431,11 @@
         "entry_sha256": "4102a52dc36359d5df9a3f4faa292c0b9e1ddcb378dd2b81f1996ecfa59334da",
         "kind": "pi",
         "model_id": "gemini-2.5-flash-lite",
-        "provider": "google"
+        "provider": "google",
+        "reviewed_at": "2026-11-17",
+        "source_urls": [
+          "https://aistudio.google.com/docs/pricing"
+        ]
       }
     },
     "gemini/gemini-2.5-pro": {
@@ -1435,7 +1457,14 @@
           "input": "0.0025",
           "output": "0.015"
         },
-        "long_context_service_tier_cost_per_1k_tokens": null,
+        "long_context_service_tier_cost_per_1k_tokens": {
+          "batch": {
+            "cache_write": null,
+            "cached": "0.00025",
+            "input": "0.00125",
+            "output": "0.0075"
+          }
+        },
         "long_context_token_threshold": 200000,
         "max_temperature": 2.0,
         "max_tokens": 65535,
@@ -1459,7 +1488,14 @@
         },
         "released_at": "2025-06-17",
         "requires_responses_api": false,
-        "service_tier_cost_per_1k_tokens": null,
+        "service_tier_cost_per_1k_tokens": {
+          "batch": {
+            "cache_write": null,
+            "cached": "0.000125",
+            "input": "0.000625",
+            "output": "0.005"
+          }
+        },
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -1483,7 +1519,11 @@
         "entry_sha256": "af04968f0652d6898164e37cc50f35e337798242a5292766f3ce6e50ad8497a9",
         "kind": "pi",
         "model_id": "gemini-2.5-pro",
-        "provider": "google"
+        "provider": "google",
+        "reviewed_at": "2026-11-17",
+        "source_urls": [
+          "https://aistudio.google.com/docs/pricing"
+        ]
       }
     },
     "gemini/gemini-3-flash-preview": {
@@ -1524,7 +1564,14 @@
         },
         "released_at": "2025-12-17",
         "requires_responses_api": false,
-        "service_tier_cost_per_1k_tokens": null,
+        "service_tier_cost_per_1k_tokens": {
+          "batch": {
+            "cache_write": null,
+            "cached": "0.00005",
+            "input": "0.00025",
+            "output": "0.0015"
+          }
+        },
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -1548,7 +1595,11 @@
         "entry_sha256": "9c8336f434291fb47fbc92ff80c938176e0dd5de41bbc5fc6efd9453d34a6ac9",
         "kind": "pi",
         "model_id": "gemini-3-flash-preview",
-        "provider": "google"
+        "provider": "google",
+        "reviewed_at": "2026-11-17",
+        "source_urls": [
+          "https://aistudio.google.com/docs/pricing"
+        ]
       }
     },
     "gemini/gemini-3.1-flash-image": {
@@ -1669,7 +1720,14 @@
         },
         "released_at": "2026-03-03",
         "requires_responses_api": false,
-        "service_tier_cost_per_1k_tokens": null,
+        "service_tier_cost_per_1k_tokens": {
+          "batch": {
+            "cache_write": null,
+            "cached": "0.0000125",
+            "input": "0.000125",
+            "output": "0.00075"
+          }
+        },
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -1690,7 +1748,11 @@
         "image_generation": null
       },
       "upstream": {
-        "kind": "agentflow"
+        "kind": "agentflow",
+        "reviewed_at": "2026-11-17",
+        "source_urls": [
+          "https://aistudio.google.com/docs/pricing"
+        ]
       }
     },
     "gemini/gemini-3.1-pro-preview": {
@@ -1712,7 +1774,14 @@
           "input": "0.004",
           "output": "0.018"
         },
-        "long_context_service_tier_cost_per_1k_tokens": null,
+        "long_context_service_tier_cost_per_1k_tokens": {
+          "batch": {
+            "cache_write": null,
+            "cached": "0.0004",
+            "input": "0.002",
+            "output": "0.009"
+          }
+        },
         "long_context_token_threshold": 200000,
         "max_temperature": 2.0,
         "max_tokens": 65536,
@@ -1736,7 +1805,14 @@
         },
         "released_at": "2026-02-19",
         "requires_responses_api": false,
-        "service_tier_cost_per_1k_tokens": null,
+        "service_tier_cost_per_1k_tokens": {
+          "batch": {
+            "cache_write": null,
+            "cached": "0.0002",
+            "input": "0.001",
+            "output": "0.006"
+          }
+        },
         "supported_prompt_cache_ttls": [],
         "supported_sampling_params": [
           "frequency_penalty",
@@ -1760,7 +1836,11 @@
         "entry_sha256": "d632a418ae7b3c6ed8a9bf5b4c9b73d7b7ea42712ed15d65d99649322030352f",
         "kind": "pi",
         "model_id": "gemini-3.1-pro-preview",
-        "provider": "google"
+        "provider": "google",
+        "reviewed_at": "2026-11-17",
+        "source_urls": [
+          "https://aistudio.google.com/docs/pricing"
+        ]
       }
     },
     "gemini/gemini-3.5-flash": {

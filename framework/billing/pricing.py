@@ -41,9 +41,11 @@ Service tiers:
 - ``flex`` / ``priority`` require explicit catalog-provided per-model tables.
 - ``batch`` is reserved for provider batch accounting and uses catalog tables
   when available, otherwise the provider's published batch multiplier.
-Anthropic and Google Gemini provider-batch calls use a published 50% batch
-discount over the selected context-window table. xAI batch calls carry exact
-provider-reported cost ticks when available, because xAI publishes model-specific
+Gemini models that Google lists with a Batch table carry that table in the
+catalog, because Google halves batch input and output but publishes the batch
+cache price per model. Anthropic provider-batch calls, and Google models without
+a catalog batch table, use a 50% batch discount over the selected context-window
+table. xAI batch calls carry exact provider-reported cost ticks when available, because xAI publishes model-specific
 batch discounts rather than a single rate table.
 """
 
@@ -69,7 +71,7 @@ from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
 
-PRICING_VERSION = "2026-11-17-1"
+PRICING_VERSION = "2026-11-17-2"
 
 _OPENAI_DISCOUNTED_SERVICE_TIERS = frozenset({"flex", "batch"})
 _OPENAI_KNOWN_SERVICE_TIERS = frozenset({"default", "auto", "standard", "flex", "batch", "priority"})
