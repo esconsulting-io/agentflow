@@ -1,13 +1,10 @@
 # Provider pricing verification
 
-## Published pricing and consumer contracts
+## Catalog pricing and consumer contracts
 
-The scheduled `Provider Catalog Contract` workflow runs
-`scripts/verify_published_provider_pricing.py` against first-party pricing sources.
-A source-fetch error or a mismatch with reviewed code-catalog rates fails the job,
-retains its verifier output, and opens or updates the drift issue. Operators must
-review the source before submitting a code-catalog update; the workflow never
-changes runtime rates or provider availability.
+Reviewed code-catalog rates are updated only through a reviewed code change
+checked against each provider's first-party pricing source. Nothing in
+AgentFlow changes runtime rates or provider availability from those pages.
 
 The runtime reads the code-defined model registry. It does not refresh a shared
 control database, restore a catalog snapshot after restart, or poll vendor pricing
@@ -24,33 +21,9 @@ provider-transport fixtures prove that contract; they do not prove live provider
 entitlement, inference or deployment. Release and deployment verification remain
 separate.
 
-## Paid receipt canary
+## Offline request verifier
 
-The `Provider Catalog Contract` workflow has a manual
-`run_paid_receipt_canary` input. It makes one one-token OpenRouter request and
-one one-token xAI request only when explicitly enabled. The test derives the
-expected charge from each provider's live model-price API and native token
-counts, then requires exact equality with OpenRouter `usage.cost` or xAI
-`usage.cost_in_usd_ticks`.
-
-The live provider boundary and persistence boundary are intentionally separate
-tests. For complete source-to-database proof, run the paid canary together with
-the disposable-PostgreSQL exact persistence suite:
-
-```bash
-RUN_PAID_PROVIDER_RECEIPT_CANARY=true \
-OPENROUTER_API_KEY=... XAI_API_KEY=... \
-uv run pytest tests/system/test_live_provider_receipt_canary.py --no-cov -vv
-
-DATABASE_URL=postgresql+asyncpg://... \
-REDIS_URL=redis://localhost:6379/14 \
-uv run pytest tests/integration/test_provider_cost_persistence.py --no-cov -vv
-```
-
-The paid canary is not scheduled and is not run on pull requests, so routine CI
-cannot silently create provider spend.
-
-`scripts/verify_provider_pricing.py` is an opt-in, offline canary for one provider request. It compares three independent
+`scripts/verify_provider_pricing.py` is an opt-in, offline verifier for one provider request. It compares three independent
 facts without importing AgentFlow runtime services, resolving credentials, sending prompts, or making network calls:
 
 1. the expected total calculated from a reviewed rate source and provider-native token usage;
@@ -218,9 +191,8 @@ updates come from their first-party model APIs; xAI keeps its reviewed code
 rate card when the authenticated catalog is unavailable. Bedrock rates come
 from AWS Price List data and retain source region, routing mode, service tier,
 meter, and cache TTL dimensions. Direct OpenAI, Anthropic, and Google rates are
-reviewed code-owned copies that are re-verified against first-party pages on
-every refresh; LiteLLM may enrich routing and capability metadata but cannot
-replace provider prices. Static rate-card identity is content-derived and does
+reviewed code-owned copies of first-party pricing pages; LiteLLM may enrich
+routing and capability metadata but cannot replace provider prices. Static rate-card identity is content-derived and does
 not change merely because model inventory refreshed.
 Discovered models with incomplete pricing remain visible with a null rate
 table, but are not invocable until the resolved credential billing scope has

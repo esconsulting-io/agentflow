@@ -1,9 +1,8 @@
 """First-party pricing pages the reviewed provider rate cards were priced from.
 
 These are documentation anchors recorded on the rate cards AgentFlow publishes,
-not a runtime data source: nothing in the request path fetches them. The nightly
-``scripts/verify_published_provider_pricing.py`` drift check is the only reader
-that visits the URLs.
+not a runtime data source: nothing in AgentFlow fetches them. Rates change only
+through a reviewed code-catalog update checked against these pages.
 """
 
 from __future__ import annotations
