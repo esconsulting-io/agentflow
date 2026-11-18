@@ -229,7 +229,11 @@ from framework.observability.llmobs import (
     start_llm_span,
 )
 from framework.observability.tracing import start_span
-from framework.observability.usage_context import get_usage_principal_id, get_usage_principal_type
+from framework.observability.usage_context import (
+    get_usage_principal_id,
+    get_usage_principal_type,
+    llm_metrics_context,
+)
 from framework.security.redaction import is_sensitive_key, redact_text, redact_value
 from framework.services.bedrock_llm import BEDROCK_PROVIDER_ID
 from framework.services.conversation_root_turn_service import check_current_root_turn
@@ -5936,9 +5940,10 @@ class LiteLLMService:
                     served_model_name=accounting_model,
                 )
 
-            if completed and context is not None and hasattr(context, "add_llm_metrics"):
+            metrics_context = llm_metrics_context(context)
+            if completed and metrics_context is not None:
                 self._record_context_metrics(
-                    context,
+                    metrics_context,
                     model=model,
                     requested_model=requested_model or model,
                     resolved_model=model,
@@ -7998,9 +8003,10 @@ class LiteLLMService:
                         )
                         _LAST_EXECUTION_COST_USD.set(_decimal_cost(cost))
 
-                    if context and hasattr(context, "add_llm_metrics"):
+                    metrics_context = llm_metrics_context(context)
+                    if metrics_context is not None:
                         self._record_context_metrics(
-                            context,
+                            metrics_context,
                             model=target_model,
                             requested_model=model,
                             resolved_model=target_model,
@@ -9886,9 +9892,10 @@ class LiteLLMService:
                             )
                         )
 
-                    if context is not None and hasattr(context, "add_llm_metrics"):
+                    metrics_context = llm_metrics_context(context)
+                    if metrics_context is not None:
                         self._record_context_metrics(
-                            context,
+                            metrics_context,
                             model=target_model,
                             requested_model=model,
                             resolved_model=target_model,

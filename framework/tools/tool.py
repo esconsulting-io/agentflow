@@ -57,6 +57,7 @@ from framework.models.executable import (
     ExecutionContext,
     progress_delta_event,
 )
+from framework.observability.usage_context import tool_call_metrics_scope
 from framework.security.redaction import redact_text, redact_value
 from framework.services.artifact_service import ArtifactService
 from framework.services.executable_approval import (
@@ -64,6 +65,7 @@ from framework.services.executable_approval import (
     handle_executable_approval_workflow,
 )
 from framework.skills.validation import validate_required_skill_names
+from framework.tools.argument_locks import apply_locked_arguments
 from framework.tools.auth import ToolAuth, validate_tool_execution_policy
 from framework.tools.clean_validation import (
     compact_tool_schema,
@@ -657,7 +659,13 @@ class Tool(Executable):
 
     def _invalidate_openai_schema_cache(self) -> None:
         cache = cast(dict[str, Any], self.__dict__)
-        for attr in ("_openai_parameters_schema", "_tool_definition", "input_schema_openai", "parameter_type_hints"):
+        for attr in (
+            "_openai_parameters_schema",
+            "_locked_parameter_schemas",
+            "_tool_definition",
+            "input_schema_openai",
+            "parameter_type_hints",
+        ):
             cache.pop(attr, None)
 
     def configure_execution_policy(self, *, auth: str | None, supports_async: bool) -> None:
@@ -907,6 +915,29 @@ class Tool(Executable):
         if isinstance(required, list):
             base_schema["required"] = [r for r in required if r != "blocking"]
         return compact_tool_schema(base_schema)
+
+    @cached_property
+    def _locked_parameter_schemas(self) -> dict[frozenset[str], dict[str, Any]]:
+        return {}
+
+    def parameters_schema_without(self, argument_names: frozenset[str]) -> dict[str, Any]:
+        """The OpenAI parameter schema with ``argument_names`` left out, built once per name set.
+
+        The shared cached schema is never mutated; a variant rebuilds only ``properties`` and ``required``.
+        """
+        variant = self._locked_parameter_schemas.get(argument_names)
+        if variant is None:
+            schema = self._openai_parameters_schema
+            variant = {
+                **schema,
+                "properties": {
+                    name: definition for name, definition in schema["properties"].items() if name not in argument_names
+                },
+            }
+            if isinstance(schema.get("required"), list):
+                variant["required"] = [name for name in schema["required"] if name not in argument_names]
+            self._locked_parameter_schemas[argument_names] = variant
+        return variant
 
     @cached_property
     def _tool_definition(self) -> dict[str, Any]:
@@ -1548,8 +1579,10 @@ class Tool(Executable):
     def _parse_and_validate_input(
         self,
         input: str | dict[str, Any],
+        *,
+        locked_arguments: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Parse input and validate against schema."""
+        """Parse input, fill in the workspace's locked arguments, and validate against schema."""
         args = dict(
             parse_tool_input_to_args(
                 tool_name=self.name,
@@ -1558,6 +1591,8 @@ class Tool(Executable):
         )
         for param_name in self._reserved_param_names:
             args.pop(param_name, None)
+        if locked_arguments:
+            args = apply_locked_arguments(self.name, args, locked_arguments)
 
         if self.args_schema is not None:
             validated_args = self.validate_parameters(args)
@@ -1596,6 +1631,7 @@ class Tool(Executable):
         approval_preview: dict[str, Any] | None = None,
         approval_required: bool = False,
         approval_server_evidence: dict[str, Any] | None = None,
+        locked_arguments: Mapping[str, Any] | None = None,
     ) -> AsyncIterator[Event]:
         """Handle approval request/response cycle if configured.
 
@@ -1612,6 +1648,8 @@ class Tool(Executable):
             approval_preview: JSON object from ``pre_approval_check`` for the approval card.
             approval_required: ``pre_approval_check`` returned ``RequiredApproval``: this call waits for the
                 user even when the tool, a request policy or an agent override has approval off.
+            locked_arguments: The workspace's locked arguments. ``validated_args`` already carries them; an
+                approver's edit states only the unlocked arguments and is refused when it names a locked one.
         """
         # Resolve policy under a short same-Context bind (request-cache policies).
         with tool_runtime_scope(runtime):
@@ -1644,7 +1682,7 @@ class Tool(Executable):
 
             # Approver edits are user-authored, not model-admitted evidence.
             expand_citation_arguments(modified_arguments, None)
-            return self._parse_and_validate_input(modified_arguments)
+            return self._parse_and_validate_input(modified_arguments, locked_arguments=locked_arguments)
 
         async for event in handle_executable_approval_workflow(
             tool_id=self.id,
@@ -1924,6 +1962,7 @@ class Tool(Executable):
         # 1. Parse and validate input
         approval_override = kwargs.pop("approval_config_override", _UNSET)
         execution_timeout_override = kwargs.pop("execution_timeout_override", _UNSET)
+        locked_arguments = kwargs.pop("locked_arguments", None)
         on_approved = kwargs.pop("on_approved", None)
         execution_guard = cast(contextlib.AbstractAsyncContextManager[Any] | None, kwargs.pop("execution_guard", None))
         runtime = kwargs.pop("runtime", None)
@@ -1976,7 +2015,7 @@ class Tool(Executable):
                 )
                 yield prepare_phase.start_event()
 
-            validated_args = self._parse_and_validate_input(input)
+            validated_args = self._parse_and_validate_input(input, locked_arguments=locked_arguments)
 
             if runtime.client.automated and not self.automated_runs:
                 raise ToolError(
@@ -2030,6 +2069,7 @@ class Tool(Executable):
                     approval_preview=approval_preview,
                     approval_required=approval_required,
                     approval_server_evidence=approval_server_evidence,
+                    locked_arguments=locked_arguments,
                 ):
                     yield event
                     if event.type == EventType.APPROVAL_REQUIRED:
@@ -2273,7 +2313,7 @@ class Tool(Executable):
         async def _worker() -> None:
             execute_task: asyncio.Task[Any] | None = None
             try:
-                with live_scope, tool_runtime_scope(runtime):
+                with live_scope, tool_runtime_scope(runtime), tool_call_metrics_scope(context):
                     execute_task = asyncio.create_task(
                         self._execute_with_retry(
                             validated_args,

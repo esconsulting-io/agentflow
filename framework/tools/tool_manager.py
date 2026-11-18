@@ -1,4 +1,5 @@
-"""Per-agent registry of tools and sub-agents, their approval/timeout overrides and LLM-facing definitions."""
+"""Per-agent registry of tools and sub-agents, their approval/timeout overrides, workspace argument locks and
+LLM-facing definitions."""
 
 from __future__ import annotations
 
@@ -10,6 +11,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import validate_approval_timeout_seconds
 from framework.models.enums import ExecutionType
 from framework.models.executable import Executable
+from framework.tools.argument_locks import configured_locked_arguments
 
 if TYPE_CHECKING:
     from framework.models.approval_models import ApprovalConfig
@@ -52,6 +54,8 @@ class ToolManager:
         self._approval_overrides: dict[str, ApprovalConfig | None] = {}
         # Per-agent sandbox execution timeout overrides from agent_tools.config.
         self._execution_timeout_overrides: dict[str, float] = {}
+        # Workspace argument locks from tools.configuration, keyed by tool name; only tools with a lock appear.
+        self._locked_arguments: dict[str, dict[str, Any]] = {}
 
     def fork(self) -> ToolManager:
         """Copy registry and policy maps without copying executable objects."""
@@ -60,6 +64,7 @@ class ToolManager:
         manager._tools_by_name = dict(self._tools_by_name)
         manager._approval_overrides = dict(self._approval_overrides)
         manager._execution_timeout_overrides = dict(self._execution_timeout_overrides)
+        manager._locked_arguments = dict(self._locked_arguments)
         manager._tools_cache = None
         manager._llm_tool_name_map = None
         manager._llm_tool_name_aliases = None
@@ -88,6 +93,7 @@ class ToolManager:
                 if not isinstance(cfg, dict):
                     raise ValueError("tool catalog configuration must be an object")
                 self._apply_approval_setting(tool_name, cfg)
+                self.set_locked_arguments(tool_name, configured_locked_arguments(self._tools_by_name[tool_name], cfg))
             except Exception as e:  # noqa: BLE001 — invalid policy data must fail closed per tool.
                 self.remove_tool(tool_name)
                 self.logger.error(
@@ -142,6 +148,18 @@ class ToolManager:
         if entry is None:
             return None
         return getattr(entry, "approval_config", None)
+
+    def set_locked_arguments(self, tool_name: str, locked_arguments: dict[str, Any]) -> None:
+        """Set the workspace's validated argument locks for a tool; an empty map clears them."""
+        if locked_arguments:
+            self._locked_arguments[tool_name] = locked_arguments
+        else:
+            self._locked_arguments.pop(tool_name, None)
+        self._tools_cache = None
+
+    def get_locked_arguments(self, tool_name: str) -> dict[str, Any]:
+        """The workspace's locked argument values for a tool; empty when it has none."""
+        return self._locked_arguments.get(tool_name, {})
 
     def set_execution_timeout_override(self, tool_name: str, timeout_seconds: float) -> None:
         """Set a per-agent secure-execution timeout override for a tool."""
@@ -235,6 +253,7 @@ class ToolManager:
         approval_override = self._approval_overrides.get(existing.name)
         timeout_override_present = existing.name in self._execution_timeout_overrides
         timeout_override = self._execution_timeout_overrides.get(existing.name)
+        locked_arguments = self._locked_arguments.get(existing.name)
         self.remove_tool(existing.name)
         try:
             self.register_tool(tool_instance)
@@ -245,6 +264,8 @@ class ToolManager:
                 self._approval_overrides[existing.name] = approval_override
             if timeout_override_present:
                 self._execution_timeout_overrides[existing.name] = timeout_override
+            if locked_arguments is not None:
+                self._locked_arguments[existing.name] = locked_arguments
             self._tools_cache = None
             self._llm_tool_name_map = None
             self._llm_tool_name_aliases = None
@@ -253,6 +274,8 @@ class ToolManager:
             self._approval_overrides[tool_instance.name] = approval_override
         if timeout_override_present:
             self._execution_timeout_overrides[tool_instance.name] = timeout_override
+        if locked_arguments is not None:
+            self._locked_arguments[tool_instance.name] = locked_arguments
 
     def list_tools(self, format: str = "openai") -> list[Any]:
         """List available tools in the specified format.
@@ -322,7 +345,8 @@ class ToolManager:
         definition is never mutated. No deepcopy: the parameter schema is
         by-construction immutable and treated read-only by every downstream
         consumer (the LLM request path and the identity-keyed caches in
-        ``litellm_service``).
+        ``litellm_service``). A tool with workspace argument locks carries the
+        tool's cached schema variant that leaves the locked arguments out.
         """
         definition = getattr(tool, "_tool_definition", None)
         if not isinstance(definition, dict):
@@ -336,10 +360,11 @@ class ToolManager:
         function = definition.get("function")
         if not isinstance(function, dict):
             return dict(definition)
-        return {
-            **definition,
-            "function": {**function, "name": self._llm_tool_alias_for_tool(tool)},
-        }
+        function = {**function, "name": self._llm_tool_alias_for_tool(tool)}
+        locked_arguments = self._locked_arguments.get(tool.name)
+        if locked_arguments:
+            function["parameters"] = tool.parameters_schema_without(frozenset(locked_arguments))
+        return {**definition, "function": function}
 
     def _build_llm_tool_name_map(self) -> dict[str, str]:
         """Build model-facing alias -> runtime tool-name mapping."""
@@ -492,6 +517,7 @@ class ToolManager:
         if removed_id:
             self._tools_by_id.pop(removed_id, None)
         self._approval_overrides.pop(tool_name, None)
+        self._locked_arguments.pop(tool_name, None)
         self._tools_cache = None
         self._llm_tool_name_map = None
         self._llm_tool_name_aliases = None

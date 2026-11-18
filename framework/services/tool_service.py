@@ -17,6 +17,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import validate_approval_timeout_seconds
 from framework.services.agent_tool_requirements import RequiredToolError, get_agent_tool_requirements
 from framework.services.execution_guard import acquire_locks, tool_lock_key
+from framework.tools.argument_locks import LOCKED_ARGUMENTS_KEY
 from framework.tools.auth import validate_tool_execution_policy
 from framework.tools.catalog import (
     CUSTOM_TOOL_SOURCE,
@@ -1041,7 +1042,7 @@ class ToolService:
                            ELSE value END), '{}'::jsonb)
                         FROM jsonb_each(configuration::jsonb)
                         WHERE key IN ('display_name', 'group', 'tags', 'icon', 'icon_color', 'icon_variant',
-                                      'require_approval', 'approval_timeout', 'mcp'))
+                                      'require_approval', 'approval_timeout', 'locked_arguments', 'mcp'))
                        ELSE COALESCE(configuration::jsonb, '{}'::jsonb) END AS configuration
             FROM tools
             WHERE archived_at IS NULL
@@ -1193,6 +1194,47 @@ class ToolService:
             updated = await execute(db_session)
             await db_session.commit()
             return updated
+
+    @staticmethod
+    async def set_tool_locked_arguments(
+        tool_id: str,
+        locked_arguments: dict[str, Any],
+        *,
+        session: AsyncSession,
+    ) -> ToolData | None:
+        """Replace the workspace argument locks of an unarchived tool; ``None`` when no such tool exists.
+
+        ``locked_arguments`` is the whole validated map; an empty map removes every lock. The caller owns the
+        transaction.
+        """
+        tool = await ToolService._get_tool_in_session(session, tool_id)
+        if tool is None:
+            return None
+        await acquire_locks(session, [tool_lock_key(tool.name)])
+        tool = await ToolService._get_tool_in_session(session, tool_id)
+        if tool is None or tool.archived_at is not None:
+            return None
+        if not isinstance(tool.configuration, dict):
+            raise ValueError("tools.configuration must be a JSON object")
+        updated_configuration = {key: value for key, value in tool.configuration.items() if key != LOCKED_ARGUMENTS_KEY}
+        if locked_arguments:
+            updated_configuration[LOCKED_ARGUMENTS_KEY] = locked_arguments
+        result = await session.execute(
+            sa.text("""
+                UPDATE tools
+                SET configuration = CAST(:configuration AS jsonb),
+                    updated_at = :updated_at
+                WHERE id = :tool_id AND archived_at IS NULL
+                RETURNING *
+            """),
+            {
+                "tool_id": tool_id,
+                "configuration": json.dumps(updated_configuration),
+                "updated_at": utc_now_naive(),
+            },
+        )
+        row = result.fetchone()
+        return ToolService._row_to_tool_data(row) if row else None
 
     @staticmethod
     async def update_tool(

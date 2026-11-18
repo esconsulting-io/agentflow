@@ -5,6 +5,8 @@ import pytest
 
 from framework.artifacts.html_safety import HTML_SANDBOX_CONTRACT
 from framework.exceptions import ToolError
+from framework.llm.reasoning import ReasoningConfig
+from framework.services.tenant_llm_service import ResolvedTenantModel
 from framework.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 from tools.internal import html_canvas as html_canvas_module
@@ -13,6 +15,11 @@ from tools.internal import html_canvas as html_canvas_module
 @pytest.fixture(autouse=True)
 def _tenant_model_policy(monkeypatch: pytest.MonkeyPatch) -> None:
     use_tenant_model_policy(monkeypatch, platform_model_policy(enabled={"openai/gpt-5.4-mini"}), tenant_id="tenant-a")
+
+
+def _generation() -> tuple[ResolvedTenantModel, ReasoningConfig]:
+    model = "openai/gpt-5.4-mini"
+    return ResolvedTenantModel(model=model, policy=platform_model_policy(enabled={model})), ReasoningConfig()
 
 
 def _runtime(*, message_id: str | None = "msg_1"):
@@ -89,6 +96,8 @@ async def test_canvas_artifact_tool_streams_artifact_progress(
                 style_hint=None,
                 title=None,
                 html=None,
+                model=None,
+                reasoning_effort=None,
                 duration_seconds=9 if artifact_type == "motion_html_canvas" else None,
                 aspect_ratio="16:9" if artifact_type == "motion_html_canvas" else None,
                 progress_updates=progress_updates,
@@ -187,6 +196,8 @@ async def test_canvas_llm_generation_uses_long_tool_request_timeout() -> None:
             prompt="Create a canvas",
             response_format=html_canvas_module._HTML_CANVAS_SCHEMA,
             tool_name="create_html_canvas",
+            generation=_generation(),
+            runtime=_runtime(),
         )
 
     assert result["title"] == "Canvas"
@@ -208,6 +219,8 @@ async def test_canvas_llm_generation_requires_json_object() -> None:
             prompt="Create a canvas",
             response_format=html_canvas_module._HTML_CANVAS_SCHEMA,
             tool_name="create_html_canvas",
+            generation=_generation(),
+            runtime=_runtime(),
         )
 
     message = exc_info.value.message
@@ -240,8 +253,10 @@ async def test_canvas_repaired_html_validation_failure_is_actionable_tool_error(
             style_hint=None,
             title=None,
             supplied=None,
+            generation=_generation(),
             duration_seconds=None,
             aspect_ratio=None,
+            runtime=_runtime(),
         )
 
     message = exc_info.value.message
@@ -266,6 +281,8 @@ async def test_canvas_creation_requires_conversation_context_as_tool_error() -> 
                 style_hint=None,
                 title=None,
                 html=None,
+                model=None,
+                reasoning_effort=None,
                 duration_seconds=None,
                 aspect_ratio=None,
                 progress_updates=html_canvas_module._HTML_CANVAS_PROGRESS_UPDATES,
@@ -300,6 +317,8 @@ async def test_canvas_generator_close_marks_artifact_cancelled() -> None:
             style_hint=None,
             title=None,
             html=None,
+            model=None,
+            reasoning_effort=None,
             duration_seconds=None,
             aspect_ratio=None,
             progress_updates=html_canvas_module._HTML_CANVAS_PROGRESS_UPDATES,
@@ -339,6 +358,8 @@ async def test_canvas_generation_failure_marks_artifact_errored() -> None:
                 style_hint=None,
                 title=None,
                 html=None,
+                model=None,
+                reasoning_effort=None,
                 duration_seconds=None,
                 aspect_ratio=None,
                 progress_updates=html_canvas_module._HTML_CANVAS_PROGRESS_UPDATES,

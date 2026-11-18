@@ -19,10 +19,19 @@ from sqlalchemy import text
 from app.asgi import app
 from app.middleware.auth0_middleware import get_current_user
 from framework.database.connection import close_database, get_database, set_current_tenant
+from framework.llm.reasoning import background_reasoning_for_model
 from framework.models.agent_models import AgentConfig
+from framework.registry import TenantToolState
 from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
 from framework.services.tenant_external_api_key_service import TenantExternalApiKeyService
+from framework.services.tenant_llm_service import (
+    TenantLLMService,
+    chat_model_waterfall,
+    get_tenant_llm_service,
+    resolve_tenant_model,
+)
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+from tests.fixtures.tenant_model_policy import use_platform_provider_keys
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
@@ -58,6 +67,8 @@ _SUMMARY_FIELDS = {
     "available_during",
     "integration_dependencies",
     "integration_availability",
+    "locked_arguments",
+    "lockable_arguments",
 }
 _DETAIL_FIELDS = _SUMMARY_FIELDS | {
     "parameters",
@@ -340,6 +351,138 @@ async def test_system_tool_accepts_only_availability_and_approval(client: AsyncC
         assert (
             await client.patch(path, json={"available": True, "approval_required": system_tool["approval_required"]})
         ).status_code == 200
+
+
+async def _system_tool(client: AsyncClient, name: str) -> dict:
+    listed = await client.get("/api/v1/tools", params={"name": name, "include_unavailable": "true"})
+    assert listed.status_code == 200, listed.text
+    [tool] = listed.json()
+    return tool
+
+
+@pytest.mark.asyncio
+async def test_argument_locks_are_validated_replaced_and_reported_with_resolved_defaults(
+    client: AsyncClient, agent: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an invalid lock is saved, a save does not replace the whole map, a system-tool sync drops a lock,
+    a lockable argument reports a default other than the value a run would use, or a reader who is not a tool admin
+    receives the locked values."""
+    use_platform_provider_keys(monkeypatch, "OPENAI_API_KEY", "ANTHROPIC_API_KEY")
+    tenant = os.environ["TENANT"]
+    default_model = (
+        await resolve_tenant_model(tenant, None, task="HTML canvas generation", require_json_schema=True)
+    ).model
+    policy = await get_tenant_llm_service().get_model_policy(tenant)
+    other_model = chat_model_waterfall(policy, (), require_json_schema=True)[-1]
+    assert other_model != default_model
+    efforts = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+
+    def effort_default(model: str) -> str | None:
+        reasoning = background_reasoning_for_model(model)
+        return reasoning.effort if reasoning.mode == "effort" else "none" if reasoning.mode == "disabled" else None
+
+    canvas = await _system_tool(client, "create_html_canvas")
+    assert canvas["locked_arguments"] == {}
+    assert canvas["lockable_arguments"] == [
+        {"name": "model", "kind": "chat_model", "options": None, "nullable": True, "resolved_default": default_model},
+        {
+            "name": "reasoning_effort",
+            "kind": "enum",
+            "options": efforts,
+            "nullable": True,
+            "resolved_default": effort_default(default_model),
+        },
+    ]
+    motion = await _system_tool(client, "create_motion_html_canvas")
+    assert motion["lockable_arguments"][0] == {
+        "name": "aspect_ratio",
+        "kind": "enum",
+        "options": ["16:9", "1:1", "9:16"],
+        "nullable": False,
+        "resolved_default": "16:9",
+    }
+    assert (await _system_tool(client, "calculator"))["lockable_arguments"] == []
+    path = f"/api/v1/tools/{canvas['id']}"
+    custom = await _create(client)
+
+    for target, locked_arguments, reason in [
+        (path, {"palette": "dark"}, "Tool 'create_html_canvas' has no argument 'palette'"),
+        (path, {"blocking": False}, "Argument 'blocking' of tool 'create_html_canvas' is reserved"),
+        (path, {"runtime": {}}, "Argument 'runtime' of tool 'create_html_canvas' is reserved"),
+        (path, {"model": "not-a-model"}, "Locked value for argument 'model' of tool 'create_html_canvas' is invalid"),
+        (path, {"reasoning_effort": "huge"}, "Locked value for argument 'reasoning_effort'"),
+        (
+            f"/api/v1/tools/{motion['id']}",
+            {"aspect_ratio": None},
+            "Locked value for argument 'aspect_ratio' of tool 'create_motion_html_canvas' is invalid",
+        ),
+        (f"/api/v1/tools/{custom['id']}", {"value": "fixed"}, f"Tool '{custom['name']}' is not a code-defined tool"),
+    ]:
+        refused = await client.patch(target, json={"locked_arguments": locked_arguments})
+        assert refused.status_code == 422, refused.text
+        assert refused.json()["code"] == "tool_invalid"
+        assert refused.json()["message"].startswith(reason)
+    assert (await client.patch(path, json={"locked_arguments": None})).status_code == 422
+    assert (await _system_tool(client, "create_html_canvas"))["locked_arguments"] == {}
+
+    try:
+        locked = await client.patch(path, json={"locked_arguments": {"model": other_model, "reasoning_effort": "high"}})
+        assert locked.status_code == 200, locked.text
+        assert locked.json()["locked_arguments"] == {"model": other_model, "reasoning_effort": "high"}
+        # The effort default follows the model that will run, which is now the locked one.
+        assert [entry["resolved_default"] for entry in locked.json()["lockable_arguments"]] == [
+            default_model,
+            effort_default(other_model),
+        ]
+        await TenantToolState().sync_system_tools_to_db(await get_database())
+        assert (await _system_tool(client, "create_html_canvas"))["locked_arguments"] == {
+            "model": other_model,
+            "reasoning_effort": "high",
+        }
+
+        assigned = await client.put(f"/api/v1/agents/{agent}/tools/{canvas['id']}")
+        assert assigned.status_code == 200, assigned.text
+        assert assigned.json()["locked_arguments"] == {"model": other_model, "reasoning_effort": "high"}
+        _act_as(_member())
+        as_member = await client.get(f"/api/v1/agents/{agent}/tools")
+        _act_as(_admin())
+        assert as_member.status_code == 200, as_member.text
+        [member_view] = [tool for tool in as_member.json() if tool["id"] == canvas["id"]]
+        assert (member_view["locked_arguments"], member_view["lockable_arguments"]) == ({}, [])
+
+        replaced = await client.patch(path, json={"locked_arguments": {"model": None}})
+        assert replaced.status_code == 200, replaced.text
+        assert replaced.json()["locked_arguments"] == {"model": None}
+        assert (await client.get(path)).json()["locked_arguments"] == {"model": None}
+    finally:
+        cleared = await client.patch(path, json={"locked_arguments": {}})
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["locked_arguments"] == {}
+
+    _act_as(_member())
+    assert (await client.patch(path, json={"locked_arguments": {"model": None}})).status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_catalog_resolves_lockable_defaults_from_one_model_policy_read(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when listing the catalog reads the tenant model policy once per tool instead of once per request."""
+    policy_reads = 0
+    read_policy = TenantLLMService.get_model_policy
+
+    async def counted_read_policy(self: TenantLLMService, tenant_id: str, **kwargs):
+        nonlocal policy_reads
+        policy_reads += 1
+        return await read_policy(self, tenant_id, **kwargs)
+
+    monkeypatch.setattr(TenantLLMService, "get_model_policy", counted_read_policy)
+
+    listed = await client.get("/api/v1/tools", params={"include_unavailable": True})
+
+    assert listed.status_code == 200, listed.text
+    assert sum(1 for tool in listed.json() if tool["lockable_arguments"]) >= 2
+    assert policy_reads == 1
 
 
 @pytest.mark.asyncio

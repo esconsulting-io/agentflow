@@ -86,6 +86,9 @@ class _ScriptedToolManager:
     def has_approval_override(self, _name: str) -> bool:
         return False
 
+    def get_locked_arguments(self, _name: str) -> dict:
+        return {}
+
     def has_execution_timeout_override(self, _name: str) -> bool:
         return False
 

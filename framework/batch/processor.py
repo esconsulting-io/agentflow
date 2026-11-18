@@ -2344,6 +2344,7 @@ async def process_async_job(
                         parent_agent.tool_manager.get_approval_override(tool_name) if has_approval_override else None
                     ),
                     has_approval_config_override=has_approval_override,
+                    locked_arguments=parent_agent.tool_manager.get_locked_arguments(tool_name),
                     timeout_seconds=timeout_seconds,
                     **tool_guard_kwargs,
                 )
@@ -4280,6 +4281,7 @@ async def process_tool_job(
     runtime_snapshot: ToolRuntimeSnapshot,
     approval_config_override: Any = None,
     has_approval_config_override: bool = False,
+    locked_arguments: Mapping[str, Any] | None = None,
     persist_trace_phases: bool = False,
     timeout_seconds: float = BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS,
     tool_assignment_agent_id: str | None = None,
@@ -4319,6 +4321,8 @@ async def process_tool_job(
             run_kwargs["initial_seq"], run_kwargs["seq_block_end"] = await reserve_owned_seq_block(conversation_id)
         if has_approval_config_override:
             run_kwargs["approval_config_override"] = approval_config_override
+        if locked_arguments:
+            run_kwargs["locked_arguments"] = locked_arguments
         if tool_assignment_agent_id is not None:
             run_kwargs["execution_guard"] = execution_guard(
                 agent_id=tool_assignment_agent_id,

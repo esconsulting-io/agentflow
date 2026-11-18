@@ -79,6 +79,9 @@ class _FakeToolManager:
     def get_approval_override(self, tool_name):
         return None
 
+    def get_locked_arguments(self, tool_name):
+        return {}
+
     def has_execution_timeout_override(self, tool_name):
         return False
 

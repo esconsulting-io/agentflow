@@ -1418,6 +1418,9 @@ class _StubToolManager:
     def resolve_tool_name(self, name: str) -> str:
         return name
 
+    def get_locked_arguments(self, _name: str) -> dict:
+        return {}
+
     def has_execution_timeout_override(self, _name: str) -> bool:
         return False
 

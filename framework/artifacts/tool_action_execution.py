@@ -22,6 +22,7 @@ from framework.registry import tool_registry
 from framework.security.redaction import redact_text
 from framework.services.artifact_service import ArtifactService
 from framework.services.tool_service import ToolService
+from framework.tools.argument_locks import apply_locked_arguments, configured_locked_arguments
 from framework.tools.auth import require_tool_runtime_policy
 from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
 from framework.tools.tool import Tool
@@ -470,7 +471,10 @@ async def execute_artifact_tool(
             f"timeout by more than {_MIN_LEASE_TIMEOUT_MARGIN_SECONDS} seconds."
         )
     try:
-        validated_arguments = tool.validate_parameters(arguments)
+        locked_arguments = configured_locked_arguments(tool, persisted_tool.configuration)
+        validated_arguments = tool.validate_parameters(apply_locked_arguments(tool.name, arguments, locked_arguments))
+    except ValueError as exc:
+        raise ArtifactToolPreparationError(redact_text(str(exc), max_chars=500)) from exc
     except ToolError as exc:
         raise ArtifactToolInputValidationError(
             redact_text(str(exc), max_chars=500),

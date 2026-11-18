@@ -6,11 +6,17 @@ import pytest
 
 from framework.artifacts import Artifact
 from framework.artifacts.html_safety import validate_html_canvas_document
+from framework.llm.reasoning import ReasoningConfig
 from framework.services import brand_profile_service
+from framework.services.tenant_llm_service import ResolvedTenantModel
+from framework.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
+from tests.fixtures.tenant_model_policy import platform_model_policy
 from tools.internal import html_canvas, load_artifact_spec
 
 pytestmark = [pytest.mark.component, pytest.mark.asyncio]
+
+_MODEL = "openai/gpt-5.4-mini"
 
 
 @pytest.fixture
@@ -54,8 +60,13 @@ async def test_generator_receives_brand_reference_and_saves_only_its_authored_co
         style_hint=None,
         title=None,
         supplied=None,
+        generation=(
+            ResolvedTenantModel(model=_MODEL, policy=platform_model_policy(enabled={_MODEL})),
+            ReasoningConfig(),
+        ),
         duration_seconds=5 if artifact_type == "motion_html_canvas" else None,
         aspect_ratio="16:9" if artifact_type == "motion_html_canvas" else None,
+        runtime=build_tool_runtime_context(call_id="call_brand_canvas"),
     )
 
     # Brand facts at the model boundary are an input contract, not an assertion about prompt wording.
@@ -85,8 +96,10 @@ async def test_supplied_html_neither_reads_brand_nor_regenerates(monkeypatch):
         style_hint=None,
         title="Existing",
         supplied=validate_html_canvas_document(document),
+        generation=None,
         duration_seconds=None,
         aspect_ratio=None,
+        runtime=build_tool_runtime_context(call_id="call_brand_canvas"),
     )
     assert result["html"] == validate_html_canvas_document(document).html
 

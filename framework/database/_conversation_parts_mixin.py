@@ -143,6 +143,9 @@ class _ConversationPartsMixin:
             "completed_at_source",
             "terminal_outcome",
             "cancelled",
+            # The models and reasoning effort a tool call's own LLM requests ran with.
+            "models_used",
+            "primary_reasoning_effort",
         }
     )
     _CANONICAL_REPLAY_COLUMNS = frozenset(

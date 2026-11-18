@@ -629,6 +629,9 @@ async def run_tool_directly(
             }
             if tool_owner.tool_manager.has_approval_override(tool.name):
                 run_kwargs["approval_config_override"] = tool_owner.tool_manager.get_approval_override(tool.name)
+            locked_arguments = tool_owner.tool_manager.get_locked_arguments(tool.name)
+            if locked_arguments:
+                run_kwargs["locked_arguments"] = locked_arguments
             run_kwargs["on_approved"] = _revalidate_tool_assignment
             run_kwargs["execution_guard"] = execution_guard(
                 agent_id=tool_assignment_agent_id,

@@ -649,6 +649,9 @@ class AgentFactory:
                     tool.name,
                     parent_agent.tool_manager.get_execution_timeout_override(tool.name),
                 )
+            sub_agent.tool_manager.set_locked_arguments(
+                tool.name, parent_agent.tool_manager.get_locked_arguments(tool.name)
+            )
 
     @classmethod
     def list_implementations(cls) -> dict[str, type[Agent]]:

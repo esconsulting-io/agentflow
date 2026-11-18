@@ -2,7 +2,8 @@
 Tools API Endpoints.
 
 Exposes the tool catalog (``tools`` table): list, detail, custom-tool create, partial update (workspace
-availability, the approval default, and a custom tool's definition), custom-tool delete, and approval statistics.
+availability, the approval default, argument locks, and a custom tool's definition), custom-tool delete, and
+approval statistics.
 Agent assignment (``/agents/{agent_id}/tools``) is built by ``agent_assignment_router``; its optional body sets the
 agent's approval and execution-timeout overrides. Errors are ``ApiError`` bodies.
 """
@@ -57,6 +58,7 @@ from framework.agents.display_name import resolve_tool_display_name
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
 from framework.database.connection import get_database
 from framework.database.errors import AgentsNotFoundError
+from framework.execution.scoped_runtime import merge_runtime_effective_model_policy
 from framework.extensions.catalog_exposure import is_tool_exposed_in_catalog
 from framework.integrations.availability import (
     ToolIntegrationAvailabilitySnapshot,
@@ -78,7 +80,14 @@ from framework.services.agent_tool_requirements import RequiredToolError, read_s
 from framework.services.approval_manager import get_approval_manager
 from framework.services.catalog_agent_associations import AgentRef, visible_agent_associations
 from framework.services.resource_dependencies import ResourceGraph, required_resource_names, tool_companions
+from framework.services.tenant_llm_service import chat_model_waterfall, get_tenant_llm_service
 from framework.services.tool_service import ToolCatalogRow, ToolData, ToolService, tool_runtime_from_data
+from framework.tools.argument_locks import (
+    LOCKED_ARGUMENTS_KEY,
+    LockableArgument,
+    lockable_arguments,
+    validate_locked_arguments,
+)
 from framework.tools.catalog import (
     CUSTOM_TOOL_SOURCE,
     MCP_SERVER_TOOL_SOURCE,
@@ -184,6 +193,18 @@ class _ToolFields(CatalogResourceBase):
     integration_dependencies: list[dict[str, JsonValue]]
     integration_availability: ToolIntegrationAvailabilityInfo | None = Field(
         description="Non-secret readiness of the tool's integration dependencies; null when it has none."
+    )
+    locked_arguments: dict[str, JsonValue] = Field(
+        description=(
+            "Arguments the workspace fixes to a value: hidden from the agent and filled in on every run. "
+            "Empty for a reader who is not a tool admin."
+        )
+    )
+    lockable_arguments: list[LockableArgument] = Field(
+        description=(
+            "Optional model and choice arguments, each with the value used when the agent omits it. "
+            "Empty for a reader who is not a tool admin."
+        )
     )
 
 
@@ -343,11 +364,16 @@ _DENO_RUNTIME_FIELDS = (
 
 
 class ToolUpdateRequest(_ToolDefinitionValidators):
-    """Partial update. Only custom tools accept definition fields; every tool accepts ``available`` and approval."""
+    """Partial update. Only custom tools accept definition fields; every tool accepts ``available`` and approval;
+    code-defined tools accept ``locked_arguments``."""
 
     model_config = ConfigDict(extra="forbid")
 
     available: StrictBool | None = None
+    locked_arguments: dict[str, Any] | None = Field(
+        default=None,
+        description="Replaces the whole map of arguments fixed to a value; {} removes every lock.",
+    )
     approval_required: StrictBool | None = Field(
         default=None,
         description="Sets the workspace approval default together with approval_timeout (omitted means no timeout).",
@@ -393,6 +419,8 @@ class ToolUpdateRequest(_ToolDefinitionValidators):
             raise ValueError("approval_timeout requires approval_required=true")
         if "approval_required" in self.model_fields_set and self.approval_required is None:
             raise ValueError("approval_required must be a boolean")
+        if "locked_arguments" in self.model_fields_set and self.locked_arguments is None:
+            raise ValueError("locked_arguments must be an object; {} removes every lock")
         return self
 
     @property
@@ -402,6 +430,10 @@ class ToolUpdateRequest(_ToolDefinitionValidators):
     @property
     def changes_approval(self) -> bool:
         return bool(self.model_fields_set & {"approval_required", "approval_timeout"})
+
+    @property
+    def changes_locked_arguments(self) -> bool:
+        return "locked_arguments" in self.model_fields_set
 
 
 class ToolValidationIssue(BaseModel):
@@ -561,10 +593,17 @@ def _tool_fields(
     editable: bool,
     dependencies: _CatalogToolDependencies,
     integrations: ToolIntegrationAvailabilitySnapshot,
+    default_model: str | None,
+    shows_locks: bool,
 ) -> dict[str, Any]:
-    """The ``_ToolFields`` of one catalog row, read from the registered runtime tool when there is one."""
+    """The ``_ToolFields`` of one catalog row, read from the registered runtime tool when there is one.
+
+    ``shows_locks`` is whether the reader is a tool admin: locked values are workspace settings the agent's runs
+    never show their users, so any other reader receives no lock fields.
+    """
     runtime = tool_registry.get_tool(row.name)
     config = row.configuration
+    locked_arguments = config.get(LOCKED_ARGUMENTS_KEY, {}) if shows_locks else {}
     if row.is_custom_api:
         from framework.integrations.custom_api_runtime import CustomApiTool
 
@@ -618,7 +657,21 @@ def _tool_fields(
         "available_during": list(RUN_RESOURCE_TOOL_LABELS.get(row.name, ())),
         "integration_dependencies": dependencies.payload,
         "integration_availability": _integration_availability(dependencies, integrations),
+        "locked_arguments": locked_arguments,
+        "lockable_arguments": (
+            lockable_arguments(runtime, locked_arguments, default_model) if runtime is not None and shows_locks else []
+        ),
     }
+
+
+async def _default_json_schema_model(current_user: AuthenticatedPrincipal, *, session: AsyncSession) -> str | None:
+    """The chat model a tool's omitted model argument resolves to: the first of the caller's model waterfall that
+    produces strict JSON Schema, or ``None`` when no enabled model does."""
+    policy = merge_runtime_effective_model_policy(
+        await get_tenant_llm_service().get_model_policy(current_user.tenant_name, session=session), current_user
+    )
+    candidates = chat_model_waterfall(policy, (), require_json_schema=True)
+    return candidates[0] if candidates else None
 
 
 async def _can_edit_custom_tools(current_user: AuthenticatedPrincipal, rows: Sequence[ToolCatalogRow]) -> bool:
@@ -652,6 +705,8 @@ async def _load_summaries(
             await db.get_agent_refs_by_tool([row.id for row in rows], session=scoped), principal=current_user
         )
         graph = await read_skill_dependency_graph(scoped)
+        shows_locks = await _is_tool_admin(current_user)
+        default_model = await _default_json_schema_model(current_user, session=scoped) if shows_locks else None
         server_names = await _mcp_server_names(rows, session=scoped)
     editable = await _can_edit_custom_tools(current_user, rows)
     dependencies = [_catalog_tool_dependencies(row) for row in rows]
@@ -666,6 +721,8 @@ async def _load_summaries(
                 editable=editable,
                 dependencies=tool_dependencies,
                 integrations=integrations,
+                default_model=default_model,
+                shows_locks=shows_locks,
             )
         )
         for row, tool_dependencies in zip(rows, dependencies, strict=True)
@@ -772,6 +829,7 @@ async def _tool_detail(tool: ToolData, current_user: AuthenticatedPrincipal) -> 
             await db.get_agent_refs_by_tool([row.id], session=session), principal=current_user
         )
         graph = await read_skill_dependency_graph(session)
+        default_model = await _default_json_schema_model(current_user, session=session)
         server_names = await _mcp_server_names(rows, session=session)
     runtime = _runtime_tool(tool)
     examples = runtime.get_examples() if callable(getattr(runtime, "get_examples", None)) else []
@@ -786,6 +844,8 @@ async def _tool_detail(tool: ToolData, current_user: AuthenticatedPrincipal) -> 
             editable=await _can_edit_custom_tools(current_user, rows),
             dependencies=dependencies,
             integrations=await _integration_snapshot([dependencies]),
+            default_model=default_model,
+            shows_locks=True,
         ),
         # The runtime caches its OpenAI schema; copy it so a response mutation cannot reach the cache.
         parameters=copy.deepcopy(getattr(runtime, "input_schema_openai", None) or {}),
@@ -1150,8 +1210,9 @@ async def _missing_agent_ids(session: AsyncSession, agent_ids: list[str]) -> lis
     responses=api_error_responses(403, 404, 409, 422, 503),
 )
 async def update_tool(request: ToolUpdateRequest, tool_id: ToolIdPath, current_user: CurrentUser) -> ToolDetail:
-    """Atomically update a tool's workspace availability, approval default, and (custom tools) definition."""
-    if request.changes_definition or request.available is not None:
+    """Atomically update a tool's workspace availability, approval default, argument locks, and (custom tools)
+    definition."""
+    if request.changes_definition or request.available is not None or request.changes_locked_arguments:
         await _require_tool_write(current_user)
     if request.changes_approval:
         await _require_tool_approval_write(current_user)
@@ -1169,6 +1230,12 @@ async def update_tool(request: ToolUpdateRequest, tool_id: ToolIdPath, current_u
     description, function_code, configuration_patch = (
         await asyncio.to_thread(_definition_patch, tool, request) if request.changes_definition else (None, None, {})
     )
+    locked_arguments: dict[str, Any] = {}
+    if request.changes_locked_arguments:
+        try:
+            locked_arguments = validate_locked_arguments(_runtime_tool(tool), request.locked_arguments)
+        except ValueError as exc:
+            raise _tool_invalid(str(exc)) from exc
     db = await get_database()
     async with db.async_session_factory() as session:
         try:
@@ -1196,6 +1263,11 @@ async def update_tool(request: ToolUpdateRequest, tool_id: ToolIdPath, current_u
                     is None
                 ):
                     raise _tool_not_found(tool_id)
+            if (
+                request.changes_locked_arguments
+                and await ToolService.set_tool_locked_arguments(tool.id, locked_arguments, session=session) is None
+            ):
+                raise _tool_not_found(tool_id)
             if (
                 request.available is not None
                 and await ToolService.set_tool_available(tool.id, request.available, session=session) is None

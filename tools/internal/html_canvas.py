@@ -35,17 +35,32 @@ from framework.artifacts.progress import (
     truncate_artifact_text,
     validate_artifact_text_limit,
 )
-from framework.context.tool_context import get_tenant_id
+from framework.context.tool_context import get_auth_principal, get_tenant_id
 from framework.exceptions import ToolError
+from framework.execution.scoped_runtime import merge_runtime_effective_model_policy
 from framework.llm.litellm_service import LiteLLMService
-from framework.llm.reasoning import background_reasoning_for_model
+from framework.llm.model_registry import JsonSchemaModelArgument, ReasoningEffortValue, get_model_spec
+from framework.llm.reasoning import (
+    ReasoningConfig,
+    ReasoningNotSupportedError,
+    background_reasoning_for_model,
+    resolve_reasoning,
+)
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
+from framework.observability.usage_context import LLMUsageContext
 from framework.security.redaction import redact_text
 from framework.services.artifact_service import ArtifactService
 from framework.services.brand_profile_service import get_artifact_brand_guidance
 from framework.services.service_registry import ServiceRegistry
-from framework.services.tenant_llm_service import resolve_task_model
+from framework.services.tenant_llm_service import (
+    ResolvedTenantModel,
+    TenantModelPolicyError,
+    chat_model_waterfall,
+    get_tenant_llm_service,
+    resolve_task_model,
+    resolve_tenant_model,
+)
 from framework.utils.serialization import safe_json_loads
 
 logger = get_logger()
@@ -153,24 +168,75 @@ def _validate_supplied_html(html: str, *, require_motion: bool, tool_name: str) 
         raise _html_contract_tool_error(str(error), tool_name=tool_name) from None
 
 
+# The model and reasoning intent one canvas generation runs with.
+_CanvasGeneration = tuple[ResolvedTenantModel, ReasoningConfig]
+
+
+def _generation_argument_error(message: str, *, tool_name: str) -> ToolError:
+    return ToolError(message, tool_name=tool_name, is_retryable=False, error_type="VALIDATION_ERROR")
+
+
+async def _resolve_canvas_generation(
+    model: str | None, reasoning_effort: ReasoningEffortValue | None, *, tool_name: str
+) -> _CanvasGeneration:
+    """Resolve the generation model and reasoning: the caller's exact choices, else the tenant waterfall model
+    with background reasoning. An unavailable model or an effort the model cannot run is refused, never replaced."""
+    tenant_id = get_tenant_id()
+    if model is None:
+        resolved = await resolve_task_model("HTML canvas generation", require_json_schema=True)
+    else:
+        try:
+            resolved = await resolve_tenant_model(tenant_id, model, allow_fallback=False, require_json_schema=True)
+        except TenantModelPolicyError as error:
+            policy = merge_runtime_effective_model_policy(
+                await get_tenant_llm_service().get_model_policy(tenant_id), get_auth_principal()
+            )
+            available = chat_model_waterfall(policy, (), require_json_schema=True)
+            raise _generation_argument_error(
+                f"model '{model}' cannot generate this canvas: {error} "
+                f"Omit model to use the workspace default, or choose one of: {', '.join(available) or '(none)'}.",
+                tool_name=tool_name,
+            ) from error
+    if reasoning_effort is None:
+        # Background reasoning is pinned explicitly: generation must never inherit a chat-path reasoning
+        # default, whose change would silently move its cost and latency budget.
+        return resolved, background_reasoning_for_model(resolved.model)
+    reasoning = ReasoningConfig.from_legacy(reasoning_effort)
+    try:
+        resolve_reasoning(reasoning, get_model_spec(resolved.model))
+    except ReasoningNotSupportedError as error:
+        raise _generation_argument_error(
+            f"reasoning_effort '{reasoning_effort}' cannot be used with model '{resolved.model}': {error}. "
+            "Omit reasoning_effort to use the model's default for canvas generation.",
+            tool_name=tool_name,
+        ) from error
+    return resolved, reasoning
+
+
 async def _llm_json(
     *,
     prompt: str,
     response_format: dict[str, Any],
     tool_name: str,
+    generation: _CanvasGeneration,
+    runtime: ToolRuntimeContext,
 ) -> dict[str, Any]:
     llm_service = ServiceRegistry.get("llm_service", LiteLLMService)
-    resolved = await resolve_task_model("HTML canvas generation", require_json_schema=True)
+    resolved, reasoning = generation
     completion = await llm_service.create_chat_completion(
         messages=[{"role": "user", "content": prompt}],
         model=resolved.model,
         max_tokens=HTML_CANVAS_MAX_TOKENS,
         response_format=response_format,
         stream=False,
-        # Pin background reasoning explicitly: this helper must never inherit a
-        # chat-path reasoning default, whose change would silently move its
-        # cost and latency budget.
-        reasoning=background_reasoning_for_model(resolved.model),
+        reasoning=reasoning,
+        context=LLMUsageContext(
+            agent_id=runtime.identity.agent_id,
+            conversation_id=runtime.conversation.conversation_id,
+            call_id=runtime.execution.call_id,
+            parent_call_id=runtime.execution.parent_call_id,
+            root_call_id=runtime.execution.root_call_id,
+        ),
         tenant_id=get_tenant_id(),
         request_timeout=LLM_LONG_TOOL_REQUEST_TIMEOUT,
         _resolved_model=resolved,
@@ -306,8 +372,10 @@ async def _materialize_html(
     style_hint: str | None,
     title: str | None,
     supplied: HtmlValidationResult | None,
+    generation: _CanvasGeneration | None,
     duration_seconds: int | None,
     aspect_ratio: str | None,
+    runtime: ToolRuntimeContext,
 ) -> dict[str, Any]:
     require_motion = artifact_type == _MOTION_HTML_CANVAS_TYPE
     cleaned_source = truncate_artifact_text(source_context, _SOURCE_CONTEXT_LIMIT)
@@ -334,8 +402,16 @@ async def _materialize_html(
             "source_summary": cleaned_source[:240],
         }
     else:
+        if generation is None:
+            raise RuntimeError("HTML canvas generation requires a resolved model when no html is supplied")
         prompt += await get_artifact_brand_guidance()
-        candidate = await _llm_json(prompt=prompt, response_format=response_format, tool_name=tool_name)
+        candidate = await _llm_json(
+            prompt=prompt,
+            response_format=response_format,
+            tool_name=tool_name,
+            generation=generation,
+            runtime=runtime,
+        )
         candidate_html = str(candidate.get("html") or "")
         try:
             validation = validate_html_canvas_document(candidate_html, require_motion=require_motion)
@@ -344,6 +420,8 @@ async def _materialize_html(
                 prompt=_repair_prompt(original_prompt=prompt, invalid_html=candidate_html, error=str(first_error)),
                 response_format=response_format,
                 tool_name=tool_name,
+                generation=generation,
+                runtime=runtime,
             )
             try:
                 validation = validate_html_canvas_document(
@@ -378,6 +456,8 @@ async def _create_canvas_artifact(
     style_hint: str | None,
     title: str | None,
     html: str | None,
+    model: str | None,
+    reasoning_effort: ReasoningEffortValue | None,
     duration_seconds: int | None,
     aspect_ratio: str | None,
     progress_updates: tuple[ProgressPhrase, ...],
@@ -400,6 +480,11 @@ async def _create_canvas_artifact(
         _validate_supplied_html(html, require_motion=is_motion, tool_name=tool_name)
         if isinstance(html, str) and html.strip()
         else None
+    )
+    # The generation model is resolved before the artifact row exists for the same reason: a refused model or
+    # reasoning effort leaves nothing behind. Supplied HTML is saved without a model call.
+    generation = (
+        await _resolve_canvas_generation(model, reasoning_effort, tool_name=tool_name) if supplied is None else None
     )
     initial_content: dict[str, Any] = {
         "title": title or ("Motion Canvas" if is_motion else "HTML Canvas"),
@@ -462,8 +547,10 @@ async def _create_canvas_artifact(
             style_hint=style_hint,
             title=title,
             supplied=supplied,
+            generation=generation,
             duration_seconds=duration_seconds,
             aspect_ratio=aspect_ratio,
+            runtime=runtime,
         )
         yield await advance_artifact_progress(
             artifact_id,
@@ -555,6 +642,8 @@ async def create_html_canvas(
     style_hint: str | None = None,
     title: str | None = None,
     html: SuppliedCanvasHtml = None,
+    model: JsonSchemaModelArgument | None = None,
+    reasoning_effort: ReasoningEffortValue | None = None,
     *,
     runtime: ToolRuntimeContext,
 ) -> AsyncGenerator[Any, None]:
@@ -569,6 +658,8 @@ async def create_html_canvas(
         source_context: Optional compact data/notes to design from.
         style_hint: Optional visual direction.
         title: Optional artifact title.
+        model: Model id enabled in the workspace. Omit unless the user asked for a specific model. Unused with html.
+        reasoning_effort: Generation effort. Omit unless the user asked for a specific effort. Ignored with html.
     """
     brief = _require_brief(brief, tool_name="create_html_canvas")
     async for item in _create_canvas_artifact(
@@ -579,6 +670,8 @@ async def create_html_canvas(
         style_hint=style_hint,
         title=title,
         html=html,
+        model=model,
+        reasoning_effort=reasoning_effort,
         duration_seconds=None,
         aspect_ratio=None,
         progress_updates=_HTML_CANVAS_PROGRESS_UPDATES,
@@ -609,6 +702,8 @@ async def create_motion_html_canvas(
     style_hint: str | None = None,
     title: str | None = None,
     html: SuppliedMotionCanvasHtml = None,
+    model: JsonSchemaModelArgument | None = None,
+    reasoning_effort: ReasoningEffortValue | None = None,
     *,
     runtime: ToolRuntimeContext,
 ) -> AsyncGenerator[Any, None]:
@@ -621,6 +716,8 @@ async def create_motion_html_canvas(
         source_context: Optional compact data/notes to design from.
         style_hint: Optional visual direction.
         title: Optional artifact title.
+        model: Model id enabled in the workspace. Omit unless the user asked for a specific model. Unused with html.
+        reasoning_effort: Generation effort. Omit unless the user asked for a specific effort. Ignored with html.
     """
     brief = _require_brief(brief, tool_name="create_motion_html_canvas")
     target_aspect_ratio = _require_aspect_ratio(aspect_ratio, tool_name="create_motion_html_canvas")
@@ -632,6 +729,8 @@ async def create_motion_html_canvas(
         style_hint=style_hint,
         title=title,
         html=html,
+        model=model,
+        reasoning_effort=reasoning_effort,
         duration_seconds=duration_seconds,
         aspect_ratio=target_aspect_ratio,
         progress_updates=_MOTION_HTML_CANVAS_PROGRESS_UPDATES,

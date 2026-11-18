@@ -35,8 +35,9 @@ Usage rows record the canonical ``PrincipalKind`` (``"human"`` | ``"service"`` |
 from __future__ import annotations
 
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Iterator
+from typing import Any, Iterator
 
 from config.settings import MAIN_AGENT_NAME
 from framework.budget.context import BudgetContext, get_current_budget_context
@@ -96,6 +97,34 @@ class LLMUsageContext:
     parent_call_id: str | None = None
     root_call_id: str | None = None
     budget_context: BudgetContext | None = field(default_factory=_trusted_runtime_budget_context)
+
+
+_tool_call_metrics: ContextVar[Any | None] = ContextVar("tool_call_metrics", default=None)
+
+
+@contextmanager
+def tool_call_metrics_scope(execution_context: Any) -> Iterator[None]:
+    """Bind a running tool call's execution context as the metrics target for the LLM calls it makes."""
+    token = _tool_call_metrics.set(execution_context)
+    try:
+        yield
+    finally:
+        _tool_call_metrics.reset(token)
+
+
+def llm_metrics_context(context: Any) -> Any | None:
+    """The execution context one LLM call's token, cost and model metrics accumulate into.
+
+    An execution context accumulates its own calls. A usage context that carries the call id of the tool call
+    bound by :func:`tool_call_metrics_scope` accumulates into that tool call, so the call's END event reports
+    the models it ran. Any other context accumulates nowhere.
+    """
+    if hasattr(context, "add_llm_metrics"):
+        return context
+    tool_call = _tool_call_metrics.get()
+    if tool_call is not None and context is not None and getattr(context, "call_id", None) == tool_call.call_id:
+        return tool_call
+    return None
 
 
 def get_usage_principal_id(*, budget_context: BudgetContext | None = None) -> str | None:

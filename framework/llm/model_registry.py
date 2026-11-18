@@ -10,7 +10,7 @@ from math import isfinite
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal, Mapping, TypeAlias, get_args
 
-from pydantic import AfterValidator, BeforeValidator, Field
+from pydantic import AfterValidator, BeforeValidator, Field, WithJsonSchema
 
 from framework.llm.operation_catalog import OPERATION_PRICES
 from framework.llm.provider_ids import OPENROUTER_PROVIDER_ID
@@ -1141,6 +1141,10 @@ def validate_json_schema_model_id(model: str) -> str:
 
 
 JsonSchemaModelId: TypeAlias = Annotated[SupportedModelId, AfterValidator(validate_json_schema_model_id)]
+# A ``JsonSchemaModelId`` whose JSON schema is a plain string. Tool arguments use it: validation is identical, and
+# the schema an agent's model reads on every turn does not enumerate the catalog, which would also list models the
+# tenant has not enabled.
+JsonSchemaModelArgument: TypeAlias = Annotated[JsonSchemaModelId, WithJsonSchema({"type": "string"})]
 
 
 def validate_image_generation_model_id(model: str) -> str:

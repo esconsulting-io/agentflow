@@ -633,6 +633,9 @@ class _RunnerConsumptionResult:
     terminal_error_seen: bool = False
     terminal_outcome: str | None = None
     terminal_error_forwarded: bool = False
+    # The models the call's own LLM requests ran on, and the reasoning effort its last request carried.
+    models_used: list[str] = dataclasses.field(default_factory=list)
+    reasoning_effort: str | None = None
 
 
 _TerminalToolDispatchKind = Literal["completed", "failed", "cancelled", "background_pending"]
@@ -1060,6 +1063,10 @@ async def _consume_runner_events(
                 # outcome/status pair before the terminal is trusted.
                 result.terminal_outcome, _ = terminal_outcome_from_metadata(
                     event_with_seq.metadata.additional_data if event_with_seq.metadata is not None else None
+                )
+                result.models_used = list(event_with_seq.content.get("models_used") or [])
+                result.reasoning_effort = (event_with_seq.content.get("custom_metrics") or {}).get(
+                    "primary_reasoning_effort"
                 )
                 break
             elif event_with_seq.type == EventType.ERROR and event_with_seq.call_id == tool_call_id:
@@ -3283,6 +3290,9 @@ class ToolExecutor:
             run_kwargs["approval_config_override"] = self.tool_manager.get_approval_override(tool_name)
         if self.tool_manager.has_execution_timeout_override(tool_name):
             run_kwargs["execution_timeout_override"] = self.tool_manager.get_execution_timeout_override(tool_name)
+        locked_arguments = self.tool_manager.get_locked_arguments(tool_name)
+        if locked_arguments:
+            run_kwargs["locked_arguments"] = locked_arguments
         on_approved = self._build_tool_execution_recheck(tool_name)
         if on_approved is not None:
             run_kwargs["on_approved"] = on_approved
@@ -3596,6 +3606,10 @@ class ToolExecutor:
                                 cached_meta[ARTIFACT_PRIVATE_RESULT_METADATA_KEY] = True
                             if dispatch_outcome.terminal_outcome is not None:
                                 cached_meta["terminal_outcome"] = dispatch_outcome.terminal_outcome
+                            if runner_consumption_result is not None and runner_consumption_result.models_used:
+                                cached_meta["models_used"] = runner_consumption_result.models_used
+                                if runner_consumption_result.reasoning_effort is not None:
+                                    cached_meta["primary_reasoning_effort"] = runner_consumption_result.reasoning_effort
                             if cached_summary is not None:
                                 cached_meta[CACHED_TOOL_RESULT_KEY] = cached_summary
                             # Outbox the write so it survives a process kill between

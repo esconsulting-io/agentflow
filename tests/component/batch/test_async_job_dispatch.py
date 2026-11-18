@@ -63,6 +63,9 @@ class _FakeToolManager:
     def get_approval_override(self, name: str):
         return self._approval_overrides.get(name)
 
+    def get_locked_arguments(self, name: str) -> dict:
+        return {}
+
 
 class _FakeAgent:
     def __init__(
@@ -727,6 +730,7 @@ async def test_process_async_job_dispatches_tool_run_from_persisted_payload():
         ),
         approval_config_override=None,
         has_approval_config_override=False,
+        locked_arguments={},
         timeout_seconds=BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS,
     )
     clear_context_mock.assert_called_once()
