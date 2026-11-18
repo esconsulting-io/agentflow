@@ -22,6 +22,8 @@ from framework.knowledge.base import Document
 from framework.knowledge.exceptions import IndexingError, VectorDBError
 from framework.knowledge.vectordb.pgvector_db import PGVectorDB
 
+pytestmark = pytest.mark.usefixtures("requires_database")
+
 
 @pytest.fixture
 async def local_kb_storage(monkeypatch, cleanup_created_knowledge_bases):

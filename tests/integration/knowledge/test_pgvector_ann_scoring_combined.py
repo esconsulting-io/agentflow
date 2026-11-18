@@ -20,7 +20,7 @@ import pytest
 from framework.knowledge.base import Document
 from framework.knowledge.vectordb.pgvector_db import PGVectorDB
 
-pytestmark = [pytest.mark.core]
+pytestmark = [pytest.mark.core, pytest.mark.usefixtures("requires_database")]
 
 _DIM = 1536
 

@@ -30,7 +30,7 @@ import os
 
 import pytest
 
-pytestmark = [pytest.mark.component, pytest.mark.fast]
+pytestmark = [pytest.mark.fast, pytest.mark.usefixtures("requires_database")]
 
 
 # ---------------------------------------------------------------------------

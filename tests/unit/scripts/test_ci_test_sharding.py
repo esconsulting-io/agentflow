@@ -103,6 +103,68 @@ def test_serial_shard_count_and_index_come_from_the_environment() -> None:
     assert config.partition_name == "serial-16-of-16"
 
 
+def _collect_with_plugin(tmp_path: Path, files: dict[str, str], *, mode: str) -> subprocess.CompletedProcess[str]:
+    (tmp_path / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    for relative_path, source in files.items():
+        module = tmp_path / relative_path
+        module.parent.mkdir(parents=True, exist_ok=True)
+        module.write_text(source, encoding="utf-8")
+    return subprocess.run(
+        [sys.executable, "-m", "pytest", "tests", "-p", "scripts.ci_test_sharding", "-p", "no:cacheprovider"]
+        + ["--collect-only", "-q"],
+        capture_output=True,
+        text=True,
+        cwd=tmp_path,
+        env={
+            "PYTHONPATH": str(ROOT_DIR),
+            "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
+            "CI_TEST_SHARD": mode,
+            "CI_UNIT_SHARD_TOTAL": "1",
+        },
+    )
+
+
+def test_serial_mode_never_enters_parallel_roots_and_collects_new_directories(tmp_path: Path) -> None:
+    unreachable = "raise RuntimeError('serial collection entered a parallel root')\n"
+    result = _collect_with_plugin(
+        tmp_path,
+        {
+            "tests/unit/conftest.py": unreachable,
+            "tests/unit/test_unit.py": "def test_unit():\n    pass\n",
+            "tests/component/conftest.py": unreachable,
+            "tests/integration/test_database.py": "def test_database():\n    pass\n",
+            "tests/new_suite/test_new.py": "def test_new():\n    pass\n",
+        },
+        mode="serial",
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert [line for line in result.stdout.splitlines() if "::" in line] == [
+        "tests/integration/test_database.py::test_database",
+        "tests/new_suite/test_new.py::test_new",
+    ]
+
+
+def test_unit_mode_fails_on_a_serial_marker_under_a_parallel_root(tmp_path: Path) -> None:
+    result = _collect_with_plugin(
+        tmp_path,
+        {
+            "tests/unit/test_mixed.py": (
+                "import pytest\n\n"
+                "def test_pure():\n    pass\n\n"
+                "@pytest.mark.database\n"
+                "def test_needs_postgres():\n    pass\n"
+            ),
+        },
+        mode="unit",
+    )
+
+    assert result.returncode == pytest.ExitCode.USAGE_ERROR, result.stdout + result.stderr
+    assert "1 tests under the parallel roots (tests/component, tests/unit) carry a serial marker" in result.stderr
+    assert "tests/unit/test_mixed.py::test_needs_postgres" in result.stderr
+    assert "test_pure" not in result.stderr
+
+
 _NODEIDS = [
     f"tests/integration/test_module_{module}.py::test_case_{case}" for module in range(30) for case in range(20)
 ]

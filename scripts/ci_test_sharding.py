@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 import hashlib
 import json
@@ -89,13 +89,8 @@ def unit_partition(test_path: PurePath, unit_shard_total: int) -> int:
     return int.from_bytes(digest[:8], byteorder="big") % unit_shard_total
 
 
-def assigned_partition(
-    *,
-    test_path: PurePath,
-    serial_paths: Collection[PurePath],
-    unit_shard_total: int,
-) -> str:
-    if not is_parallel_test_path(test_path) or test_path in serial_paths:
+def assigned_partition(*, test_path: PurePath, unit_shard_total: int) -> str:
+    if not is_parallel_test_path(test_path):
         return "serial"
     return f"unit-{unit_partition(test_path, unit_shard_total)}"
 
@@ -147,6 +142,18 @@ def pytest_configure(config: pytest.Config) -> None:  # noqa: ARG001 - pytest ho
         raise pytest.UsageError(str(exc)) from exc
 
 
+def pytest_ignore_collect(collection_path: Path, config: pytest.Config) -> bool | None:
+    """Keep serial jobs out of the parallel roots; every other directory, including new ones, is serial."""
+
+    if CIShardConfig.from_environment().mode != "serial":
+        return None
+    try:
+        test_path = PurePath(collection_path.relative_to(config.rootpath))
+    except ValueError:
+        return None
+    return True if is_parallel_test_path(test_path) else None
+
+
 @pytest.hookimpl(trylast=True)
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     shard_config = CIShardConfig.from_environment()
@@ -154,20 +161,25 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         return
 
     item_paths = {item: _item_path(item, config.rootpath) for item in items}
-    serial_paths = {
-        item_paths[item]
+    # Serial-marked tests under a parallel root would run in neither partition.
+    misplaced = sorted(
+        item.nodeid
         for item in items
         if is_parallel_test_path(item_paths[item])
         and SERIAL_MARKERS.intersection(marker.name for marker in item.iter_markers())
-    }
+    )
+    if misplaced:
+        roots = ", ".join(sorted("/".join(root) for root in PARALLEL_TEST_ROOTS))
+        raise pytest.UsageError(
+            f"{len(misplaced)} tests under the parallel roots ({roots}) carry a serial marker "
+            f"({', '.join(sorted(SERIAL_MARKERS))}). The unit shards have no PostgreSQL or Redis and the serial "
+            "jobs never collect those roots, so move each module under tests/integration/ "
+            "(or drop a marker the test does not need):\n  " + "\n  ".join(misplaced)
+        )
 
     target_partition = "serial" if shard_config.mode == "serial" else f"unit-{shard_config.unit_shard_index}"
     partitions = {
-        item: assigned_partition(
-            test_path=item_paths[item],
-            serial_paths=serial_paths,
-            unit_shard_total=shard_config.unit_shard_total,
-        )
+        item: assigned_partition(test_path=item_paths[item], unit_shard_total=shard_config.unit_shard_total)
         for item in items
     }
     # Split serial tests across isolated jobs, never concurrent workers sharing
@@ -193,8 +205,7 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     if terminal_reporter is not None:
         total_tests = len(selected) + len(deselected)
         terminal_reporter.write_line(
-            f"CI partition {shard_config.partition_name}: selected {len(selected)} of {total_tests} "
-            f"tests; {len(serial_paths)} modules reserved for the serial shard"
+            f"CI partition {shard_config.partition_name}: selected {len(selected)} of {total_tests} tests"
         )
 
 

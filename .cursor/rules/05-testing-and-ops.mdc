@@ -56,9 +56,11 @@ Postgres (`postgres` DB, `agentflow` user) plus Redis, runs `alembic upgrade hea
 delegates to `scripts/run_ci_tests.sh` with `DEV_AUTH_BYPASS=true` and a dummy OpenAI key.
 
 `scripts/run_ci_tests.sh` is the blocking CI pytest selector. It excludes only external-provider, live, flaky, slow,
-and on-demand performance probes. The workflow partitions deterministic unit and component modules across two
-stable hash shards, reserves API/integration/database/security/E2E modules for the serial PGVector/Redis shard, and
-fails if any selected test becomes a runtime skip. All three JUnit reports are merged under `test-reports/`; the
+and on-demand performance probes. The workflow partitions `tests/unit` and `tests/component` modules across two
+stable hash shards; the serial PGVector/Redis jobs never collect those two roots and run every other test directory,
+including new ones. A test under `tests/unit` or `tests/component` marked `api`, `database`, `e2e`, or `integration`
+fails unit-shard collection: put it under `tests/integration/`. The run also fails if any selected test becomes a
+runtime skip. All three JUnit reports are merged under `test-reports/`; the
 workflow uploads the combined report and summary as `ci-test-reports` and, for same-repo PRs, updates a PR comment
 marked `<!-- ci-test-report -->`.
 

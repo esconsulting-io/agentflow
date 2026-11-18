@@ -124,6 +124,7 @@ async def _managed_kb(*, name: str, source_paths: list[str], **kb_kwargs):
 pytestmark = [
     pytest.mark.core,
     pytest.mark.streaming,
+    pytest.mark.usefixtures("requires_database"),
 ]
 
 TEST_USER = authenticated_principal_fixture(
