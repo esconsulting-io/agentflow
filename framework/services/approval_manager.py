@@ -23,6 +23,7 @@ from framework.models.approval_models import (
     ApprovalResponse,
     ApprovalStats,
     ApprovalStatus,
+    ApprovalTimelineState,
     ApprovalTimeoutError,
 )
 from framework.services.approval_redis_coordination import ApprovalRedisCoordinator
@@ -52,16 +53,6 @@ def _increment_status_count(stats: ApprovalStats, status: ApprovalStatus) -> Non
         stats.cancelled_count += 1
     elif status == ApprovalStatus.ORPHANED:
         stats.orphaned_count += 1
-
-
-def _response_time_seconds_from_state(state: Any) -> float | None:
-    if not isinstance(state, dict):
-        return None
-    value = state.get("response_time_seconds")
-    if isinstance(value, bool) or not isinstance(value, int | float):
-        return None
-    response_time = float(value)
-    return response_time if response_time >= 0 else None
 
 
 class ApprovalManager:
@@ -160,8 +151,6 @@ class ApprovalManager:
 
         try:
             response = await future
-            response_time = time.monotonic() - start_time
-            response.response_time_seconds = response_time
 
             if response.status == ApprovalStatus.DENIED:
                 raise ApprovalDeniedError(request.id, response.approver, response.reason)
@@ -450,13 +439,16 @@ class ApprovalManager:
         response_time_counts: dict[str, int] = {}
         try:
             persisted_requests = [
-                (ArtifactService.approval_request_from_artifact(artifact), artifact.state)
+                (
+                    ArtifactService.approval_request_from_artifact(artifact),
+                    ArtifactService.approval_timeline_state_from_artifact(artifact).response_time_seconds,
+                )
                 for artifact in approval_artifacts
             ]
         except (KeyError, TypeError, ValueError):
             logger.warning("Failed to derive approval statistics from malformed approval artifacts", exc_info=True)
             return self.approval_stats.copy()
-        for request, state in persisted_requests:
+        for request, response_time in persisted_requests:
             stats = stats_by_tool.get(request.tool_id)
             if stats is None:
                 stats = ApprovalStats(
@@ -471,7 +463,6 @@ class ApprovalManager:
             if stats.last_request is None or request.timestamp > stats.last_request:
                 stats.last_request = request.timestamp
             _increment_status_count(stats, request.status)
-            response_time = _response_time_seconds_from_state(state)
             if response_time is not None:
                 response_time_sums[request.tool_id] = response_time_sums.get(request.tool_id, 0.0) + response_time
                 response_time_counts[request.tool_id] = response_time_counts.get(request.tool_id, 0) + 1
@@ -820,6 +811,9 @@ class ApprovalManager:
         request_already_persisted: bool = False,
     ) -> bool:
         """Persist the latest approval lifecycle state when the request is durable."""
+        response.response_time_seconds = ApprovalTimelineState.from_request(
+            request, response.status, response.timestamp
+        ).response_time_seconds
         if not request.conversation_id:
             return True
         if not request_already_persisted:
@@ -875,9 +869,6 @@ class ApprovalManager:
                     approver="system",
                     reason="Original tool execution is no longer running; approval decision cannot be applied.",
                 )
-            if response.response_time_seconds is None:
-                response_time = (response.timestamp - request.timestamp).total_seconds()
-                response.response_time_seconds = max(response_time, 0.0)
             persisted = await self._persist_response_state(request, response)
             if persisted:
                 await self._update_statistics(request, response, response.response_time_seconds or 0.0)

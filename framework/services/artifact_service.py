@@ -1535,14 +1535,14 @@ class ArtifactService:
     @staticmethod
     async def list_approval_timeline_states(conversation_id: str) -> list[ApprovalTimelineState]:
         artifacts = await ArtifactService.get_artifacts_by_type(APPROVAL_ARTIFACT_TYPE, conversation_id=conversation_id)
-        return [
-            ApprovalTimelineState(
-                request_id=artifact.id,
-                status=ApprovalStatus(artifact.state["status"]),
-                response_time_seconds=artifact.state.get("response_time_seconds"),
-            )
-            for artifact in artifacts
-        ]
+        return [ArtifactService.approval_timeline_state_from_artifact(artifact) for artifact in artifacts]
+
+    @staticmethod
+    def approval_timeline_state_from_artifact(artifact: ArtifactData) -> ApprovalTimelineState:
+        request = ArtifactService.approval_request_from_artifact(artifact)
+        return ApprovalTimelineState.from_request(
+            request, request.status, parse_approval_datetime(artifact.state.get("responded_at"))
+        )
 
     @staticmethod
     async def resolve_terminal_approval_markers() -> int:
@@ -1598,7 +1598,7 @@ class ArtifactService:
         status = ApprovalStatus(raw_status)
         if status == ApprovalStatus.PENDING:
             return None
-        return ApprovalResponse.model_validate(
+        response = ApprovalResponse.model_validate(
             {
                 "request_id": approval_id,
                 "status": status,
@@ -1611,6 +1611,11 @@ class ArtifactService:
             },
             strict=True,
         )
+
+        response.response_time_seconds = ArtifactService.approval_timeline_state_from_artifact(
+            artifact
+        ).response_time_seconds
+        return response
 
     @staticmethod
     async def update_artifact_content_for_user(

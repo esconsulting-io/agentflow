@@ -35,6 +35,18 @@ async def test_terminal_approval_clears_attention_and_hydrates_outcome_and_wait_
     db = await get_database()
     conversation_id, request_id, marker_id, owner = (str(uuid4()) for _ in range(4))
     now = datetime.now(timezone.utc)
+    approval_content = {
+        "tool_id": "search",
+        "tool_name": "search",
+        "arguments": {},
+        "description": None,
+        "user_id": owner,
+        "agent_name": None,
+        "call_id": "tool",
+        "timestamp": now.isoformat(),
+        "timeout_seconds": 30,
+        "expires_at": (now + timedelta(seconds=30)).isoformat(),
+    }
     async with db.async_session_factory() as session:
         session.add(
             Conversation(
@@ -48,10 +60,16 @@ async def test_terminal_approval_clears_attention_and_hydrates_outcome_and_wait_
                     id=request_id,
                     conversation_id=conversation_id,
                     artifact_type="approval_request",
-                    content={},
-                    state={"status": status.value, "reason": "QA resolution", "response_time_seconds": 1.25}
+                    content=approval_content,
+                    state={
+                        "status": status.value,
+                        "escalated": False,
+                        "reason": "QA resolution",
+                        "response_time_seconds": 21600.0,
+                        "responded_at": (now + timedelta(seconds=1.25)).isoformat(),
+                    }
                     if repair_existing
-                    else {"status": "pending"},
+                    else {"status": "pending", "escalated": False},
                     created_by_part_id="tool",
                 ),
                 ConversationMarker(
@@ -76,8 +94,8 @@ async def test_terminal_approval_clears_attention_and_hydrates_outcome_and_wait_
                     id=pending_id,
                     conversation_id=conversation_id,
                     artifact_type="approval_request",
-                    content={},
-                    state={"status": "pending"},
+                    content=approval_content,
+                    state={"status": "pending", "escalated": False},
                 ),
                 ConversationMarker(
                     id=pending_marker_id,
@@ -100,7 +118,13 @@ async def test_terminal_approval_clears_attention_and_hydrates_outcome_and_wait_
     else:
         _, _, matched = await db.update_artifact_state_if_matches(
             request_id,
-            {"status": status.value, "reason": "QA resolution", "response_time_seconds": 0},
+            {
+                "status": status.value,
+                "escalated": False,
+                "reason": "QA resolution",
+                "response_time_seconds": 21600.0,
+                "responded_at": now.isoformat(),
+            },
             {"status": "pending"},
             review_marker_projection=ApprovalArtifactPersistenceProjection(artifact_type="approval_request"),
         )
@@ -180,4 +204,8 @@ async def test_terminal_approval_clears_attention_and_hydrates_outcome_and_wait_
     ]
     assert len(approval_events) == 1
     assert approval_events[0]["metadata"]["approval_status"] == status.value
-    assert approval_events[0]["metadata"]["approval_wait_ms"] == (1250 if repair_existing else 0)
+    if status == ApprovalStatus.ORPHANED:
+        assert "approval_wait_ms" not in approval_events[0]["metadata"]
+    else:
+        expected = 30000 if status == ApprovalStatus.TIMEOUT else 1250 if repair_existing else 0
+        assert approval_events[0]["metadata"]["approval_wait_ms"] == expected

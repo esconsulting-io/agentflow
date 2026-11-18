@@ -252,11 +252,39 @@ class ApprovalResponse(BaseModel):
 
 
 class ApprovalTimelineState(BaseModel):
-    """Durable approval outcome and recorded wait time for timeline hydration."""
+    """Approval timing ends at a decision, deadline, or known execution end, never orphan discovery."""
 
     request_id: str
     status: ApprovalStatus
-    response_time_seconds: Annotated[float, Field(strict=True, ge=0)] | None = None
+    requested_at: datetime
+    ended_at: datetime | None = None
+
+    @classmethod
+    def from_request(
+        cls, request: ApprovalRequest, status: ApprovalStatus, responded_at: datetime | None
+    ) -> "ApprovalTimelineState":
+        ended_at = responded_at
+        if status in {ApprovalStatus.PENDING, ApprovalStatus.ORPHANED}:
+            ended_at = None
+        elif status == ApprovalStatus.TIMEOUT:
+            ended_at = request.expires_at
+        elif ended_at is not None and request.expires_at is not None:
+            ended_at = min(ended_at, request.expires_at)
+        return cls(request_id=request.id, status=status, requested_at=request.timestamp, ended_at=ended_at)
+
+    @property
+    def response_time_seconds(self) -> float | None:
+        if self.ended_at is None:
+            return None
+        seconds = (self.ended_at - self.requested_at).total_seconds()
+        if seconds < 0:
+            logger.warning(
+                "Approval end precedes its request; omitting duration",
+                event="approval.invalid_timing",
+                data={"request_id": self.request_id},
+            )
+            return None
+        return seconds
 
     @property
     def wait_duration_ms(self) -> int | None:

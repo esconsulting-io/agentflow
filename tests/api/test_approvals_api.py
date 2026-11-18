@@ -232,6 +232,7 @@ async def test_conflicting_decision_returns_the_durable_approval_outcome(api_cli
         arguments={},
         conversation_id="conv_test",
         user_id=auth_user.user_id,
+        timeout_seconds=30,
     )
     await ArtifactService.create_approval_artifact(request)
     await ArtifactService.update_approval_artifact_state(
@@ -250,7 +251,8 @@ async def test_conflicting_decision_returns_the_durable_approval_outcome(api_cli
     assert response.status_code == 409
     assert response.json()["detail"]["code"] == "approval_resolved"
     assert response.json()["detail"]["approval_status"] == status.value
-    assert response.json()["detail"]["approval_wait_ms"] == 0
+    expected_ms = 0 if status in {ApprovalStatus.APPROVED, ApprovalStatus.DENIED} else None
+    assert response.json()["detail"]["approval_wait_ms"] == expected_ms
 
 
 @pytest.mark.asyncio

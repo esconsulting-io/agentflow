@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import os
 import time
 import types
@@ -61,11 +61,18 @@ async def test_timeline_recovers_durable_approval_outcomes_when_the_stream_never
             call_id=call_id,
             user_id="user_1",
             status=statuses[index % len(statuses)],
+            timeout_seconds=30,
         )
         approvals.append(request)
         await ArtifactService.create_approval_artifact(request)
         if request.status != ApprovalStatus.PENDING:
-            await ArtifactService.update_approval_artifact_state(request.id, {"response_time_seconds": 1.25})
+            await ArtifactService.update_approval_artifact_state(
+                request.id,
+                {
+                    "response_time_seconds": 9999,
+                    "responded_at": (request.timestamp + timedelta(seconds=1.25)).isoformat(),
+                },
+            )
         parts.extend(
             [
                 _part(
@@ -106,10 +113,126 @@ async def test_timeline_recovers_durable_approval_outcomes_when_the_stream_never
     }
     assert all(
         event["metadata"].get("approval_wait_ms")
-        == (None if event["metadata"]["approval_status"] == "pending" else 1250)
+        == (
+            None
+            if event["metadata"]["approval_status"] in {"pending", "orphaned"}
+            else 30000
+            if event["metadata"]["approval_status"] == "timeout"
+            else 1250
+        )
         for event in projected
     )
     load.assert_awaited_once_with("approval_request", conversation_id="conv_test")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "decision_seconds", "tool_end", "root_end", "expected_ms", "root_status"),
+    [
+        (ApprovalStatus.ORPHANED, 21600, 90, 120, 90000, "cancelled"),
+        (ApprovalStatus.CANCELLED, 21600, None, 120, 120000, "cancelled"),
+        (ApprovalStatus.TIMEOUT, 21600, None, None, 30000, "cancelled"),
+        (ApprovalStatus.APPROVED, 12, 90, 120, 12000, "cancelled"),
+        (ApprovalStatus.DENIED, 12, None, None, 12000, "cancelled"),
+        (ApprovalStatus.APPROVED, 0, None, None, 0, "cancelled"),
+        (ApprovalStatus.APPROVED, -1, None, None, None, "cancelled"),
+        (ApprovalStatus.ORPHANED, 21600, -1, None, None, "cancelled"),
+        (ApprovalStatus.ORPHANED, 21600, None, None, None, "cancelled"),
+        (ApprovalStatus.CANCELLED, None, None, None, None, "cancelled"),
+        (ApprovalStatus.ORPHANED, 21600, None, -5, None, "failed_partial"),
+        (ApprovalStatus.ORPHANED, 21600, None, 120, None, "completed"),
+        (ApprovalStatus.ORPHANED, 21600, None, 120, 120000, "run_failed"),
+    ],
+)
+async def test_approval_duration_uses_actual_end_not_cleanup_or_run_duration(
+    monkeypatch, status, decision_seconds, tool_end, root_end, expected_ms, root_status
+):
+    install_approval_artifact_store(monkeypatch)
+    requested_at = datetime(2026, 11, 16, tzinfo=timezone.utc)
+    request = ApprovalRequest(
+        id="timed-approval",
+        tool_id="search",
+        tool_name="search",
+        arguments={},
+        conversation_id="conv_test",
+        call_id="tool",
+        user_id="user_1",
+        timestamp=requested_at,
+        timeout_seconds=30 if status == ApprovalStatus.TIMEOUT else None,
+    )
+    await ArtifactService.create_approval_artifact(request)
+    state = {"status": status.value, "response_time_seconds": 21600.0}
+    if decision_seconds is not None:
+        state["responded_at"] = (requested_at + timedelta(seconds=decision_seconds)).isoformat()
+    await ArtifactService.update_approval_artifact_state(request.id, state)
+
+    # PostgreSQL execution timestamps are naive UTC; approval timestamps are aware UTC.
+    def ended(seconds):
+        return None if seconds is None else (requested_at + timedelta(seconds=seconds)).replace(tzinfo=None)
+
+    parts = [
+        _part("user", 0, content="Search"),
+        _part(
+            "agent_text",
+            1,
+            content="Checking",
+            call_id="root",
+            status=root_status if root_end is not None and root_status != "run_failed" else "running",
+            completed_at=ended(root_end),
+            started_at=ended(-600),
+        ),
+        _part(
+            "tool_request",
+            3,
+            call_id="tool",
+            parent_call_id="root",
+            root_call_id="root",
+            tool_name="search",
+            status="cancelled" if tool_end is not None else "running",
+            completed_at=ended(tool_end),
+            started_at=ended(-10),
+        ),
+        _part(
+            "agent_text",
+            4,
+            call_id="tool",
+            parent_call_id="tool",
+            root_call_id="root",
+            started_at=ended(0),
+            extra_metadata={
+                "interaction_event_type": "approval_required",
+                "interaction_payload": {"id": request.id, "tool_name": "search"},
+            },
+        ),
+    ]
+    states = await _timeline_approval_states("conv_test", parts)
+    runs = (
+        [
+            ConversationRunData(
+                id="run",
+                conversation_id="conv_test",
+                root_call_id="root",
+                status="failed",
+                started_at=requested_at - timedelta(minutes=10),
+                updated_at=requested_at + timedelta(seconds=120),
+                completed_at=requested_at + timedelta(seconds=120),
+            )
+        ]
+        if root_status == "run_failed"
+        else []
+    )
+    messages = _build_timeline_from_parts(parts=parts, metrics=[_metric("root")], approval_states=states, runs=runs)
+    event = next(
+        event
+        for message in messages
+        for event in message.get("unifiedEvents", [])
+        if event["type"] == "approval_required"
+    )
+    assert event["metadata"]["approval_status"] == status.value
+    if expected_ms is None:
+        assert "approval_wait_ms" not in event["metadata"]
+    else:
+        assert event["metadata"]["approval_wait_ms"] == expected_ms
 
 
 @pytest.mark.core

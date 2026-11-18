@@ -513,6 +513,9 @@ async def test_get_approval_response_decodes_exact_terminal_state(
     )
     monkeypatch.setattr(ArtifactService, "get_artifact", AsyncMock(return_value=artifact))
 
+    artifact.content = _approval_artifact(
+        artifact.id, {"timestamp": (responded_at - timedelta(seconds=12.5)).isoformat()}
+    ).content
     response = await ArtifactService.get_approval_response(artifact.id)
 
     assert response is not None
@@ -521,6 +524,7 @@ async def test_get_approval_response_decodes_exact_terminal_state(
     assert response.timestamp == responded_at
     assert response.modified_arguments == {"subject": "Approved"}
     assert response.escalated is False
+    assert response.response_time_seconds == 12.5
 
 
 async def test_get_approval_response_returns_none_for_explicit_pending_state(

@@ -37,7 +37,7 @@ from framework.guardrails.review import (
 from framework.knowledge.retrieval_mode import RETRIEVAL_MODES
 from framework.llm.model_registry import get_model_provider
 from framework.logging.enhanced_logger import get_logger
-from framework.models.approval_models import ApprovalTimelineState
+from framework.models.approval_models import ApprovalStatus, ApprovalTimelineState
 from framework.models.enums import CACHED_TOOL_RESULT_KEY
 from framework.models.executable import Event, is_nonblocking_question_content
 from framework.observability.request_debug import DEBUG_CAPTURE_METRIC_KEY
@@ -486,6 +486,12 @@ class TimelineBuilder:
         self._chat_configuration_user_seqs_by_event_id: dict[str, int] = {}
         self._children_by_parent: dict[str, list[ConversationPartData]] = {}
         self._response_parts_by_call_id: dict[str, ConversationPartData] = {}
+        self._execution_ends: dict[str, datetime] = {}
+        self._execution_stops: dict[str, datetime] = {
+            call_id: self._timeline_datetime(run.completed_at)
+            for call_id, run in self._runs_by_root_call_id.items()
+            if run.status in {"failed", "cancelled"} and run.completed_at is not None
+        }
         self._compare_group_root_counts: dict[str, int] = {}
         self._system_generated: bool = False
         self._first_user_part_id: str | None = None
@@ -581,6 +587,22 @@ class TimelineBuilder:
         # Partition parts into root vs nested
         compare_group_roots: dict[str, set[str]] = {}
         for p in self._parts:
+            if (
+                p.call_id
+                and p.completed_at is not None
+                and p.status in {"completed", "failed", "cancelled", "cancelled_partial"}
+                and (
+                    is_execution_request_part_type(p.part_type)
+                    or is_execution_response_part_type(p.part_type)
+                    or p.status in {"cancelled", "cancelled_partial"}
+                )
+            ):
+                ended_at = self._timeline_datetime(p.completed_at)
+                previous = self._execution_ends.get(p.call_id)
+                self._execution_ends[p.call_id] = min(previous, ended_at) if previous else ended_at
+                if p.status != "completed":
+                    previous_stop = self._execution_stops.get(p.call_id)
+                    self._execution_stops[p.call_id] = min(previous_stop, ended_at) if previous_stop else ended_at
             if p.parent_call_id is None:
                 self._root_parts.append(p)
                 if (
@@ -1625,8 +1647,26 @@ class TimelineBuilder:
             approval = self._approval_states.get(approval_id)
             if approval is not None:
                 metadata["approval_status"] = approval.status.value
-                if approval.wait_duration_ms is not None:
-                    metadata["approval_wait_ms"] = approval.wait_duration_ms
+                if approval.status != ApprovalStatus.PENDING:
+                    end_times = [
+                        end
+                        for end in (
+                            approval.ended_at,
+                            self._execution_ends.get(call_id),
+                            self._execution_stops.get(parent_call_id),
+                            self._execution_stops.get(root_call_id),
+                        )
+                        if end is not None
+                    ]
+                    if end_times:
+                        timing = ApprovalTimelineState(
+                            request_id=approval.request_id,
+                            status=approval.status,
+                            requested_at=approval.requested_at,
+                            ended_at=min(end_times),
+                        )
+                        if timing.wait_duration_ms is not None:
+                            metadata["approval_wait_ms"] = timing.wait_duration_ms
         if show_prompt_to_user:
             metadata = {"show_prompt_to_user": True, "display_name": call_name or "Assistant", **metadata}
         if metadata:

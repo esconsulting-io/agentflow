@@ -239,7 +239,9 @@ async def respond_to_approval(
                 "message": "The approval request has already resolved.",
                 "approval_status": resolved.status.value,
                 "approval_wait_ms": None
-                if resolved.response_time_seconds is None
+                # Execution-stop bounds are available in timeline hydration, not this decision conflict.
+                if resolved.status in {ApprovalStatus.CANCELLED, ApprovalStatus.ORPHANED, ApprovalStatus.TIMEOUT}
+                or resolved.response_time_seconds is None
                 else round(resolved.response_time_seconds * 1000),
             },
         )

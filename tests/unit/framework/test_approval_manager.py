@@ -269,18 +269,22 @@ async def test_update_statistics_tracks_orphaned_terminal_state():
 @pytest.mark.asyncio
 async def test_durable_statistics_include_response_time_average(monkeypatch):
     manager = ApprovalManager()
-    install_approval_artifact_store(monkeypatch)
+    store = install_approval_artifact_store(monkeypatch)
     first_request = _approval_request()
     second_request = _approval_request().model_copy(update={"id": "approval_2"})
 
     await manager._ensure_persisted_request(first_request)
     first_response = _approval_response()
-    first_response.response_time_seconds = 3.0
+    first_response.timestamp = first_request.timestamp + timedelta(seconds=3)
     await manager._persist_response_state(first_request, first_response)
 
     await manager._ensure_persisted_request(second_request)
     second_response = _approval_response().model_copy(update={"request_id": "approval_2", "response_time_seconds": 1.0})
+    second_response.timestamp = second_request.timestamp + timedelta(seconds=1)
     await manager._persist_response_state(second_request, second_response)
+
+    for artifact in store.values():
+        artifact.state["response_time_seconds"] = 21600.0
 
     stats = await manager.get_approval_statistics(first_request.tool_id)
 
@@ -1674,3 +1678,22 @@ async def test_orphan_cleanup_does_not_overwrite_completed_decision(monkeypatch)
 
     assert orphaned == 0
     assert store[request.id].state["status"] == ApprovalStatus.APPROVED.value
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "status,expected",
+    [(ApprovalStatus.ORPHANED, None), (ApprovalStatus.TIMEOUT, 30.0), (ApprovalStatus.CANCELLED, 30.0)],
+)
+async def test_delayed_cleanup_does_not_persist_discovery_time_as_approval_wait(monkeypatch, status, expected):
+    store = install_approval_artifact_store(monkeypatch)
+    manager = ApprovalManager()
+    request = _approval_request(timeout_seconds=30)
+    request.timestamp = datetime(2026, 11, 16, tzinfo=timezone.utc)
+    request.expires_at = request.timestamp + timedelta(seconds=30)
+    response = ApprovalResponse(
+        request_id=request.id, status=status, approver="system", timestamp=request.timestamp + timedelta(hours=6)
+    )
+    await manager._resolve_request(request, response)
+    assert store[request.id].state["response_time_seconds"] == expected
+    assert (await ArtifactService.get_approval_response(request.id)).response_time_seconds == expected
