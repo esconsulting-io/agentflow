@@ -21,10 +21,10 @@ from framework.execution.runtime_context import RuntimeContext
 from framework.llm import litellm_service
 from framework.llm.model_registry import (
     REASONING_EFFORT_VALUES,
-    ReasoningConfig,
     get_model_spec,
     get_supported_model_ids,
 )
+from framework.llm.reasoning import ReasoningConfig
 from framework.mcp.runtime_tool import McpTool
 from framework.mcp.service import McpService
 from framework.models.enums import ExecutionType

@@ -8,9 +8,7 @@ import pytest
 
 from app.endpoints import meta
 from framework.llm import provider_model_access
-from framework.llm.model_registry import (
-    ModelSpec,
-)
+from framework.llm.model_registry import ModelSpec
 from framework.llm.provider_model_access import ProviderModelAccess
 from framework.services.tenant_llm_service import (
     ResolvedModelPricing,

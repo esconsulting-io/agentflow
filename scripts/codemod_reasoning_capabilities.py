@@ -56,9 +56,10 @@ def _derived_capabilities() -> dict[str, dict[str, object]]:
 
 def snapshot(path: Path) -> None:
     from framework.llm import model_registry
+    from framework.llm.reasoning import reasoning_capability_payload
 
     payloads = {
-        model_id: model_registry.reasoning_capability_payload(spec.reasoning)
+        model_id: reasoning_capability_payload(spec.reasoning)
         for model_id, spec in model_registry._code_model_specs().items()
     }
     path.write_text(json.dumps(payloads, indent=2, sort_keys=True) + "\n")

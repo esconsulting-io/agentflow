@@ -33,7 +33,8 @@ from framework.artifacts.defaults import ProgressPhrase
 from framework.context.tool_context import get_personalization, set_personalization
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.guardrails.execution import GuardrailExecutionPlan
-from framework.llm.model_registry import ReasoningConfig, normalize_supported_model_id
+from framework.llm.model_registry import normalize_supported_model_id
+from framework.llm.reasoning import ReasoningConfig
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalConfig
 from framework.models.enums import ExecutionType

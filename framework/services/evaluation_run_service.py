@@ -61,7 +61,7 @@ from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
 from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
 from framework.extensions.eval_environments import eval_environment_registry
 from framework.identity.principal import AuthenticatedPrincipal
-from framework.llm.model_registry import ReasoningConfig
+from framework.llm.reasoning import ReasoningConfig
 from framework.models.enums import ExecutionType
 from framework.models.evaluation_configuration import EvaluationAgentConfiguration
 from framework.models.evaluation_lab import EvaluationLabRunReference

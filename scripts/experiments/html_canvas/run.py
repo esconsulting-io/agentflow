@@ -23,7 +23,7 @@ from framework.context.tool_context import service_principal_context
 from framework.database.connection import close_database, tenant_context
 from framework.llm.http_client import close_shared_http_client
 from framework.llm.litellm_service import LiteLLMService, close_llm_counter_redis
-from framework.llm.model_registry import background_reasoning_for_model
+from framework.llm.reasoning import background_reasoning_for_model
 from framework.models.core_models import LLMParams
 from framework.security.redaction import redact_text
 from framework.utils.redis_pool import close_shared_redis

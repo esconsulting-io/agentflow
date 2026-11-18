@@ -18,11 +18,11 @@ from pathlib import Path
 
 import pytest
 
-from framework.llm.model_registry import (
+from framework.llm.model_registry import get_code_model_spec
+from framework.llm.reasoning import (
     ReasoningConfig,
     ReasoningNotSupportedError,
     background_reasoning_for_model,
-    get_code_model_spec,
     resolve_reasoning,
 )
 
@@ -163,7 +163,7 @@ def test_public_capability_payload_carries_no_inert_fields() -> None:
     ``default_enabled`` / ``source_presence`` had zero readers. Trimmed before
     any client bound to them.
     """
-    from framework.llm.model_registry import reasoning_capability_payload
+    from framework.llm.reasoning import reasoning_capability_payload
 
     payload = reasoning_capability_payload(get_code_model_spec("anthropic/claude-opus-5").reasoning)
 

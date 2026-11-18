@@ -49,33 +49,28 @@ from framework.billing.provider_billing_identity import byo_billing_scope_id
 from framework.database._sqlstate import PG_UNDEFINED_TABLE, sqlstate
 from framework.llm import provider_model_access
 from framework.llm.helper_models import AgentFlowLLMHelper
+from framework.llm.llm_config import (
+    LLMGenerationConfig,
+    validate_top_p_value,
+)
 from framework.llm.model_registry import (
     MODEL_CAPABILITIES_CONTRACT_VERSION,
     ImageGenerationCapabilities,
     ImageGenerationModelId,
-    LLMGenerationConfig,
-    ReasoningConfig,
     ReasoningEffortValue,
-    ReasoningNotSupportedError,
     ResponsesAPIRequiredError,
-    background_reasoning_for_model,
-    get_agentflow_model_catalog_ids,
     get_image_generation_model_ids,
-    get_model_access_catalog_ids,
+    get_model_catalog_ids,
     get_model_category,
     get_model_provider,
     get_model_spec,
     is_model_catalog_candidate,
-    log_legacy_reasoning_effort,
     public_rate_table,
-    reasoning_capability_payload,
     sampling_constraints_payload,
     serialize_rate_table,
     sort_model_ids_for_display,
-    supported_reasoning_efforts_payload,
     supports_tools,
     supports_vision,
-    validate_top_p_value,
 )
 from framework.llm.operation_catalog import DEFAULT_RERANKER_MODEL, RERANK_MODEL_NAMES, SUPPORTED_RERANK_MODEL_IDS
 from framework.llm.provider_ids import OPENROUTER_PROVIDER_ID
@@ -85,6 +80,14 @@ from framework.llm.provider_model_access import (
     ProviderModelAccess,
     resolve_scope_provider_access,
     validate_candidate_provider_credentials,
+)
+from framework.llm.reasoning import (
+    ReasoningConfig,
+    ReasoningNotSupportedError,
+    background_reasoning_for_model,
+    log_legacy_reasoning_effort,
+    reasoning_capability_payload,
+    supported_reasoning_efforts_payload,
 )
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
@@ -1308,7 +1311,7 @@ async def _configuration_list_response(tenant_id: str) -> LLMConfigListResponse:
     # ``tenant_integrations``. Keep only LLM-provider rows so stale external
     # rows left in ``llm_configurations`` never surface here.
     llm_configs = [config for config in configs if is_supported_provider_id(config.provider)]
-    catalog_model_ids = set(get_agentflow_model_catalog_ids())
+    catalog_model_ids = set(get_model_catalog_ids(agent_invocable=True))
     persisted_enabled_model_ids = set(policy.enabled_models)
     persisted_enabled_selectable_model_ids = {
         model_id
@@ -1578,7 +1581,7 @@ async def _model_options_for_tenant(
         _model_option_from_id(model_id)
         for model_id in dict.fromkeys(
             [
-                *get_model_access_catalog_ids(),
+                *get_model_catalog_ids(agent_invocable=False),
                 *supported_embedding_model_ids,
                 *sorted(SUPPORTED_RERANK_MODEL_IDS),
                 *get_image_generation_model_ids(),

@@ -636,7 +636,7 @@ async def run_soak(
     from framework.agents.history_rebuilder import invalidate_history_caches
     from framework.context.tool_context import service_principal_context
     from framework.database.connection import tenant_context
-    from framework.llm.model_registry import ReasoningConfig
+    from framework.llm.reasoning import ReasoningConfig
     from framework.prompts.system_context import conversation_summary_event
     from framework.services.conversation_service import ConversationService
     from tests.utils.cache_attribution import cache_control_positions, digest_body

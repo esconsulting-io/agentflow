@@ -15,9 +15,9 @@ from app.endpoints.shared import (
 )
 from framework.agents.display_name import resolve_agent_display_name
 from framework.database.base import ConversationPartData
-from framework.llm.model_registry import (
+from framework.llm.model_registry import get_model_spec
+from framework.llm.reasoning import (
     ReasoningConfig,
-    get_model_spec,
     reasoning_config_label,
     resolve_reasoning,
 )

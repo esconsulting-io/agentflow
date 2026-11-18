@@ -56,7 +56,10 @@ from framework.database.base import (
     ConversationPartData,
 )
 from framework.database.migration_models import Conversation
-from framework.llm.model_registry import ReasoningConfig, ReasoningNotSupportedError
+from framework.llm.reasoning import (
+    ReasoningConfig,
+    ReasoningNotSupportedError,
+)
 from framework.models.agent_lab_recommendations import AgentLabEffectiveConfig, AgentLabProposal
 from framework.models.agent_models import AgentConfig
 from framework.services.agent_lab_conversations import (

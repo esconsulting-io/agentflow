@@ -42,7 +42,8 @@ from framework.cancellation import OperationCancelled
 from framework.context.tool_context import get_knowledge_base_scope, get_knowledge_bases
 from framework.exceptions import ToolError
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.llm.model_registry import background_reasoning_for_model, get_model_provider
+from framework.llm.model_registry import get_model_provider
+from framework.llm.reasoning import background_reasoning_for_model
 from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import EventType
 from framework.security.redaction import redact_text

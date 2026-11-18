@@ -18,7 +18,7 @@ from framework.evals.question_sets import find_packaged_question_set
 from framework.extensions import AgentFlowExtension, EvaluationQuestionSetContribution
 from framework.extensions.eval_environments import EvalEnvironmentError, eval_environment_registry
 from framework.extensions.registry import LoadedExtension, extension_registry
-from framework.llm.model_registry import ReasoningConfig
+from framework.llm.reasoning import ReasoningConfig
 from framework.services.evaluation_run_service import (
     EvaluationModelConfig,
     EvaluationQuestionInput,

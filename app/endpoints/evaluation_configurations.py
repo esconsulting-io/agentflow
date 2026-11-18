@@ -13,7 +13,7 @@ from app.endpoints.execution_principal import get_execution_principal
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from framework.extensions.eval_environments import EvalEnvironmentError
-from framework.llm.model_registry import ReasoningConfig
+from framework.llm.reasoning import ReasoningConfig
 from framework.models.agent_lab_recommendations import AgentLabEffectiveConfig
 from framework.services.evaluation_config_integrity import (
     EvaluationConfigurationConflict,

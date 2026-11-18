@@ -161,7 +161,7 @@ async def seed_evaluation_reads(agent_id: str) -> dict[str, str]:
     from framework.database.connection import get_async_session
     from framework.database.migration_models import EvaluationQuestionSet
     from framework.evals.datasets import EvaluationQuestionInput, QuestionTurn
-    from framework.llm.model_registry import ReasoningConfig
+    from framework.llm.reasoning import ReasoningConfig
     from framework.services.evaluation_run_service import (
         EvaluationModelConfig,
         EvaluationQuestionSetInput,

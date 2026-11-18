@@ -20,18 +20,20 @@ from framework.goals.feature_policy import is_goal_feature_enabled
 from framework.llm.helper_models import AgentFlowLLMHelper
 from framework.llm.model_registry import (
     MODEL_CAPABILITIES_CONTRACT_VERSION,
-    get_agentflow_model_catalog_ids,
+    get_model_catalog_ids,
     get_model_provider,
     get_model_spec,
     public_rate_table,
-    reasoning_capability_payload,
     sampling_constraints_payload,
     serialize_rate_table,
     sort_model_ids_for_display,
-    supported_reasoning_efforts_payload,
     supports_vision,
 )
 from framework.llm.provider_model_access import ProviderModelAccess, resolve_scope_provider_access
+from framework.llm.reasoning import (
+    reasoning_capability_payload,
+    supported_reasoning_efforts_payload,
+)
 from framework.logging.enhanced_logger import get_logger
 from framework.services.tenant_llm_service import (
     TenantLLMService,
@@ -128,7 +130,7 @@ def _model_info_dict(
 def catalog_model_payloads() -> list[dict]:
     """Return the full AgentFlow chat catalog without tenant filtering or access probes."""
     available_models: list[dict] = []
-    for model_str in sort_model_ids_for_display(get_agentflow_model_catalog_ids()):
+    for model_str in sort_model_ids_for_display(get_model_catalog_ids(agent_invocable=True)):
         model_info = _model_info_dict(model_str)
         if model_info is not None:
             available_models.append(model_info)

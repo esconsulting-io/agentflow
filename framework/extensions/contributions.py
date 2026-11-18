@@ -430,7 +430,11 @@ class ExtensionContributionRegistry:
 
     def validate_platform_model_policies(self) -> None:
         """Validate cross-extension model ownership against the completed union."""
-        from framework.llm.model_registry import get_code_model_spec, get_model_category, get_supported_model_ids
+        from framework.llm.model_registry import (
+            get_code_model_spec,
+            get_model_category,
+            get_supported_model_ids,
+        )
 
         with self._lock:
             policies = tuple(

@@ -30,7 +30,7 @@ from framework.batch.processor import process_sub_agent_job
 from framework.context.tool_context import clear_context
 from framework.database.base import ConversationPartData
 from framework.execution.runtime_context import RuntimeContext
-from framework.llm.model_registry import ReasoningConfig
+from framework.llm.reasoning import ReasoningConfig
 from framework.models.executable import Event, EventType, ExecutionContext
 from framework.services import ServiceRegistry
 from framework.services.conversation_service import ConversationService

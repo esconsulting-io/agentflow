@@ -10,9 +10,7 @@ from __future__ import annotations
 
 import pytest
 
-from framework.llm.model_registry import (
-    ModelSpec,
-)
+from framework.llm.model_registry import ModelSpec
 from framework.services.tenant_llm_service import (
     TenantLLMService,
     TenantModelPolicyError,

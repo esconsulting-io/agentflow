@@ -23,12 +23,12 @@ from framework.context.tool_context import get_auth_principal, get_is_tenant_adm
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
 from framework.extensions.registry import extension_registry
-from framework.llm.model_registry import (
-    JsonSchemaModelId,
+from framework.llm.llm_config import (
     apply_llm_config_update,
-    log_legacy_reasoning_effort,
     validate_llm_config_update,
 )
+from framework.llm.model_registry import JsonSchemaModelId
+from framework.llm.reasoning import log_legacy_reasoning_effort
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig
 from framework.models.memory_policy import MemoryPolicy

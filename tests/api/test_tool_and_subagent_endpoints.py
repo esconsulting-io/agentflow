@@ -29,7 +29,7 @@ from framework.execution import request_lock as request_dedup_module, request_pr
 from framework.execution.request_lock import RequestLockUnavailable
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.guardrails.execution import GuardrailExecutionPlan
-from framework.llm.model_registry import ReasoningConfig
+from framework.llm.reasoning import ReasoningConfig
 from framework.memory.recall import ArchivalRecallMatch
 from framework.models.executable import Event, ExecutionContext, ExecutionMetrics
 from framework.services.prompt_config_service import PromptConfigReadTimeout

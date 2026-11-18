@@ -23,7 +23,11 @@ from framework.citations.egress import expand_owned_citation_messages
 from framework.context.tool_context import get_tenant_id
 from framework.exceptions import ToolError
 from framework.llm.litellm_service import LiteLLMService
-from framework.llm.model_registry import JsonSchemaModelId, background_reasoning_for_model, supports_vision
+from framework.llm.model_registry import (
+    JsonSchemaModelId,
+    supports_vision,
+)
+from framework.llm.reasoning import background_reasoning_for_model
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import ReflectionCriteria, ReflectionResult

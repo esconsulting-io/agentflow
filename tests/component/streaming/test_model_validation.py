@@ -9,7 +9,10 @@ from pydantic import ValidationError
 import pytest
 
 from app.endpoints.shared import BaseAgentRequest
-from framework.llm.model_registry import get_supported_model_ids, is_supported_model
+from framework.llm.model_registry import (
+    get_supported_model_ids,
+    is_supported_model,
+)
 
 pytestmark = [
     pytest.mark.core,

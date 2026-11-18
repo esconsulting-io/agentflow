@@ -178,11 +178,11 @@ from framework.execution.scoped_runtime import (
 from framework.guardrails.prompt_guardrails import prepare_prompt_guardrails
 from framework.identity.display import authenticated_profile_observation, record_profiles
 from framework.knowledge.retrieval_mode import resolve_retrieval_mode
-from framework.llm.model_registry import (
+from framework.llm.model_registry import get_model_spec
+from framework.llm.reasoning import (
     ReasoningNotSupportedError,
     agent_turn_reasoning,
     cheapest_supported_reasoning,
-    get_model_spec,
 )
 from framework.llm.utils import extract_provider
 from framework.memory.sleep_time import schedule_memory_creation

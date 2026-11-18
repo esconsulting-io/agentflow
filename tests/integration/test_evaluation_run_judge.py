@@ -21,7 +21,7 @@ from framework.budget.providers import tenant_budget_context
 from framework.database.connection import get_database, set_current_tenant
 from framework.database.migration_models import Conversation
 from framework.evals.judge_input import JUDGE_INSTRUCTIONS
-from framework.llm.model_registry import ReasoningConfig
+from framework.llm.reasoning import ReasoningConfig
 from framework.services import ServiceRegistry
 from framework.services.evaluation_run_service import EvaluationRunService
 from framework.workers.batch_worker import _request_payload_from_job

@@ -5,7 +5,7 @@ import pytest
 from framework.batch.models import CompletionRequest, JobResultsResponse, JobStatusResponse, OperationJobResponse
 from framework.batch.upload_parser import parse_upload_file
 from framework.knowledge.enrichment.models import CategoryMode, EnrichmentField, EnrichmentType
-from framework.llm.model_registry import ReasoningConfig
+from framework.llm.reasoning import ReasoningConfig
 
 FIXTURE_DIR = Path(__file__).resolve().parents[2] / "fixtures" / "batch_upload_files"
 

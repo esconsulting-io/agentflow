@@ -15,7 +15,7 @@ from fastapi import HTTPException
 import pytest
 
 from app.endpoints import chat_configuration_events, execution as execution_module
-from framework.llm.model_registry import ReasoningConfig
+from framework.llm.reasoning import ReasoningConfig
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 

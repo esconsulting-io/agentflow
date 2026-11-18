@@ -16,7 +16,7 @@ from framework.agents._models import (
 )
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
-from framework.llm.model_registry import ReasoningConfig
+from framework.llm.reasoning import ReasoningConfig
 from framework.llm.response_formats import strict_json_schema
 from framework.models.executable import ExecutionContext
 from framework.services.tenant_llm_service import SUPPORTED_PROVIDER_IDS, ResolvedTenantModel, TenantModelPolicy

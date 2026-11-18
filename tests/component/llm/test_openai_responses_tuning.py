@@ -34,7 +34,7 @@ from framework.llm._prompt_cache import (
     _xai_prompt_cache_key,
 )
 from framework.llm.litellm_service import LiteLLMService
-from framework.llm.model_registry import ReasoningConfig
+from framework.llm.reasoning import ReasoningConfig
 from framework.llm.response_formats import strict_json_schema
 from framework.llm.service_tier import (
     _resolve_service_tier,

@@ -37,7 +37,10 @@ from framework.agent_request_options import (
     AGENT_REQUEST_SELECTED_TOOLS_MAX_ITEMS,
     SELECTED_TOOLS_FIELD_DESCRIPTION,
 )
-from framework.llm.model_registry import get_supported_model_ids, is_supported_model
+from framework.llm.model_registry import (
+    get_supported_model_ids,
+    is_supported_model,
+)
 from framework.memory.auto_recall import (
     auto_recall_archival_memory,
     auto_recall_conversations,

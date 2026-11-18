@@ -12,7 +12,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from config.settings import DEFAULT_MAX_REFLECTION_ATTEMPTS, DEFAULT_MAX_TURNS
 from framework.database._postgresql_helpers import _validate_agent_name
 from framework.database.migration_models import Agent
-from framework.llm.model_registry import TENANT_OWNED_SYSTEM_AGENT_LLM_CONFIG_KEYS, apply_llm_config_update
+from framework.llm.llm_config import (
+    TENANT_OWNED_SYSTEM_AGENT_LLM_CONFIG_KEYS,
+    apply_llm_config_update,
+)
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import (
     SYSTEM_AGENT_OVERRIDDEN_FIELDS,

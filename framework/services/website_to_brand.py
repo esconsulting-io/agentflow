@@ -47,7 +47,7 @@ from framework.knowledge.sources.url_safety import (
     fetch_text_with_safe_redirects,
 )
 from framework.llm.litellm_service import LiteLLMService, get_tenant_id
-from framework.llm.model_registry import background_reasoning_for_model
+from framework.llm.reasoning import background_reasoning_for_model
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext

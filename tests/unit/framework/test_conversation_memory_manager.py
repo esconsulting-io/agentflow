@@ -17,7 +17,10 @@ from framework.agents.conversation_memory import (
 )
 from framework.agents.message_seq import SEQ_KEY
 from framework.agents.trace_phases import TracePhaseRecorder
-from framework.llm.model_registry import ReasoningConfig, background_reasoning_for_model
+from framework.llm.reasoning import (
+    ReasoningConfig,
+    background_reasoning_for_model,
+)
 from framework.models.executable import ExecutionContext
 from framework.prompts.system_context import conversation_summary_event
 from framework.services.conversation_service import ConversationService

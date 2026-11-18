@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from framework.llm.batch_service import BatchLLMService
-from framework.llm.model_registry import ReasoningConfig
+from framework.llm.reasoning import ReasoningConfig
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.labeling_templates import LABELING_TEMPLATES
 from framework.services import ServiceRegistry

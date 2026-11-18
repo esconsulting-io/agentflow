@@ -171,10 +171,10 @@ def test_pre_dispatch_pricing_refusals_and_post_dispatch_unknown_charges_stay_di
 
 def test_every_reasoning_rejection_a_user_can_hit_is_model_policy_with_its_message() -> None:
     """Enumerated from the resolver's own rejections, so a new one that raises bare ValueError fails here."""
-    from framework.llm.model_registry import (
+    from framework.llm.model_registry import get_code_model_spec
+    from framework.llm.reasoning import (
         ReasoningConfig,
         ReasoningNotSupportedError,
-        get_code_model_spec,
         resolve_reasoning,
     )
 

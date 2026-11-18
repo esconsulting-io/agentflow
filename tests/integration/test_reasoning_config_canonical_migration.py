@@ -32,7 +32,8 @@ from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.database.connection import get_async_session, get_database
 from framework.database.migration_models import Agent
 from framework.database.tenant_provisioning import TenantProvisioner
-from framework.llm.model_registry import REASONING_EFFORT_VALUES, ReasoningConfig
+from framework.llm.model_registry import REASONING_EFFORT_VALUES
+from framework.llm.reasoning import ReasoningConfig
 from framework.models.agent_lab_recommendations import (
     AgentLabEffectiveConfig,
     AgentLabEvidenceSnapshot,

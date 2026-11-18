@@ -14,7 +14,8 @@ import pytest
 import sqlalchemy as sa
 
 from app.endpoints.shared import AgentRuntimeOverrides
-from framework.llm.model_registry import LLMGenerationConfig, get_model_spec
+from framework.llm.llm_config import LLMGenerationConfig
+from framework.llm.model_registry import get_model_spec
 from framework.models.agent_models import AgentConfig
 from framework.services.tenant_llm_service import TenantLLMService
 from tests.fixtures.session_database import record_provisioned_database

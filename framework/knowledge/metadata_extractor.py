@@ -18,7 +18,7 @@ from bs4 import BeautifulSoup
 
 from framework.context.tool_context import get_tenant_id
 from framework.knowledge.utils import get_document_type_from_extension
-from framework.llm.model_registry import background_reasoning_for_model
+from framework.llm.reasoning import background_reasoning_for_model
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext

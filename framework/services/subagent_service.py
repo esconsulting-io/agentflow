@@ -22,12 +22,12 @@ from framework.database.migration_models import (
 from framework.extensions.catalog_exposure import is_artifact_exposed_in_catalog, is_tool_exposed_in_catalog
 from framework.guardrails.seeding import seed_default_guardrails_for_agent
 from framework.knowledge.retrieval_mode import RetrievalMode
+from framework.llm.llm_config import build_llm_config
 from framework.llm.model_registry import (
-    build_llm_config,
     normalize_supported_model_id,
-    reasoning_effort_as_reasoning,
     validate_json_schema_model_id,
 )
+from framework.llm.reasoning import reasoning_effort_as_reasoning
 from framework.logging.enhanced_logger import get_logger
 from framework.mentions.assignments import AGENT_MENTION_TYPE_KEYS_METADATA_KEY
 from framework.models.agent_models import (

@@ -445,7 +445,7 @@ class _FakeDB:
         if agent is None:
             return None
         if admin_settings_update and "llm_config" in updates:
-            from framework.llm.model_registry import apply_llm_config_update
+            from framework.llm.llm_config import apply_llm_config_update
 
             updates = {**updates, "llm_config": apply_llm_config_update(agent.llm_config, updates["llm_config"])}
         if metadata_patch:

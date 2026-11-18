@@ -10,7 +10,7 @@ import pytest
 
 from app.endpoints import agent_lab_evaluations as improvements
 from app.endpoints.shared import AgentRuntimeOverrides
-from framework.llm.model_registry import ReasoningConfig
+from framework.llm.reasoning import ReasoningConfig
 from framework.models.agent_lab_recommendations import AgentLabEffectiveConfig
 from framework.models.evaluation_lab import EvaluationLabRunReference, EvaluationLabSource
 from framework.services.conversation_title_store import TITLE_STATE_KEY, validate_title_metadata

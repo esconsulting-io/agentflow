@@ -6,7 +6,10 @@ import json
 import pytest
 
 from app.endpoints import llm as llm_endpoint, meta
-from framework.llm.model_registry import ModelSpec, ReasoningCapabilities
+from framework.llm.model_registry import (
+    ModelSpec,
+    ReasoningCapabilities,
+)
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast, pytest.mark.mock_only]

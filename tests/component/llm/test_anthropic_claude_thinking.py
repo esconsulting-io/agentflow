@@ -32,7 +32,10 @@ from litellm.llms.anthropic.chat.transformation import AnthropicConfig
 from litellm.utils import get_optional_params
 import pytest
 
-from framework.llm.model_registry import get_model_spec, get_supported_model_ids
+from framework.llm.model_registry import (
+    get_model_spec,
+    get_supported_model_ids,
+)
 
 pytestmark = [
     pytest.mark.core,

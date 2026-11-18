@@ -24,7 +24,8 @@ import app.endpoints.llm as llm_endpoint
 from app.middleware.auth0_middleware import get_current_principal, get_current_user
 from framework.context.tool_context import clear_context
 from framework.llm.litellm_service import _resolve_usage_agent_id
-from framework.llm.model_registry import ReasoningNotSupportedError, ResponsesAPIRequiredError
+from framework.llm.model_registry import ResponsesAPIRequiredError
+from framework.llm.reasoning import ReasoningNotSupportedError
 from framework.services.service_registry import ServiceRegistry
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 

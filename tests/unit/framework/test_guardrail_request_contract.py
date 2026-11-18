@@ -12,7 +12,14 @@ from config.settings import DEFAULT_GUARDRAIL_REQUEST_TIMEOUT
 from framework.guardrails import prompt_guardrails
 from framework.guardrails.types import GuardrailRuntimeSettings
 from framework.llm import model_registry
-from framework.llm.model_registry import ModelSpec, ReasoningCapabilities, ReasoningConfig, resolve_reasoning
+from framework.llm.model_registry import (
+    ModelSpec,
+    ReasoningCapabilities,
+)
+from framework.llm.reasoning import (
+    ReasoningConfig,
+    resolve_reasoning,
+)
 
 pytestmark = pytest.mark.unit
 

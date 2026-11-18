@@ -76,12 +76,14 @@ from framework.execution.runtime_context import AgentInvocationMode
 from framework.extensions.eval_environments import eval_environment_registry
 from framework.knowledge.retrieval_mode import RetrievalMode
 from framework.llm.model_registry import (
-    ReasoningConfig,
     ReasoningEffortValue,
     SupportedModelId,
     is_provider_qualified_catalog_model_id,
-    log_legacy_reasoning_effort,
     validate_model_response_format,
+)
+from framework.llm.reasoning import (
+    ReasoningConfig,
+    log_legacy_reasoning_effort,
 )
 from framework.llm.response_formats import ResponseFormat, validate_response_format
 from framework.logging.enhanced_logger import get_logger

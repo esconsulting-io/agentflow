@@ -21,7 +21,11 @@ from framework.agents._prompt_mixin import PromptMixin
 from framework.budget.providers import tenant_budget_context
 from framework.context.tool_context import set_tenant_context
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
-from framework.llm.model_registry import ReasoningConfig, get_model_spec, resolve_reasoning
+from framework.llm.model_registry import get_model_spec
+from framework.llm.reasoning import (
+    ReasoningConfig,
+    resolve_reasoning,
+)
 from framework.models.enums import ExecutionType
 from tests.fixtures.prompt_blocks import prompt_block_row
 

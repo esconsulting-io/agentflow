@@ -137,10 +137,12 @@ from framework.llm.litellm_service import (
     split_gemini_thought_signature,
 )
 from framework.llm.model_registry import (
-    ReasoningConfig,
     ReasoningEffortValue,
-    agent_turn_reasoning,
     normalize_supported_model_id,
+)
+from framework.llm.reasoning import (
+    ReasoningConfig,
+    agent_turn_reasoning,
 )
 from framework.llm.response_formats import (
     ResponseFormatValidationError,

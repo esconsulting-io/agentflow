@@ -35,12 +35,14 @@ from framework.extensions.loader import load_configured_extensions
 from framework.guardrails.constants import GUARDRAIL_POLICY_NATIVE_MODELS
 from framework.guardrails.definitions import GuardrailDefinition, load_guardrail_definitions
 from framework.knowledge.system_kbs import load_tenant_system_kb_specs, sync_system_kb_catalog
-from framework.llm.model_registry import (
+from framework.llm.llm_config import (
     TENANT_OWNED_SYSTEM_AGENT_LLM_CONFIG_KEYS,
-    ReasoningNotSupportedError,
     build_llm_config,
+)
+from framework.llm.model_registry import get_model_spec
+from framework.llm.reasoning import (
+    ReasoningNotSupportedError,
     configured_llm_reasoning,
-    get_model_spec,
     reasoning_effort_as_reasoning,
     resolve_reasoning,
 )

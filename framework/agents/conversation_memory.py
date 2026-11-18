@@ -32,7 +32,8 @@ from framework.agents.message_seq import message_seq
 from framework.artifacts.json_contract import canonical_json_hash
 from framework.citations.egress import expand_citation_arguments, expand_owned_citation_messages
 from framework.llm.litellm_service import _litellm_token_counter, _preserve_reasoning_content_for_dispatch
-from framework.llm.model_registry import background_reasoning_for_model, get_model_context_window
+from framework.llm.model_registry import get_model_context_window
+from framework.llm.reasoning import background_reasoning_for_model
 from framework.llm.utils import extract_provider
 from framework.logging.enhanced_logger import get_logger
 from framework.models.child_notice import CHILD_NOTICE_RESULT_KEY, render_child_notice_message

@@ -22,7 +22,7 @@ from framework.database.migration_models import (
 )
 from framework.evals.datasets import EvaluationQuestionInput, QuestionTurn
 from framework.evals.tool_behavior import EvaluationToolMock
-from framework.llm.model_registry import ReasoningConfig
+from framework.llm.reasoning import ReasoningConfig
 from framework.services.evaluation_run_service import (
     EvaluationModelConfig,
     EvaluationQuestionSetInput,

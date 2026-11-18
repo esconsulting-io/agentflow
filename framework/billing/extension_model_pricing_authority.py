@@ -14,7 +14,11 @@ from framework.extensions.model_pricing import (
     ExtensionModelPricingSource,
     build_extension_model_pricing_provenance,
 )
-from framework.llm.model_registry import get_code_model_spec, get_extension_model_pricing_provenance, get_model_provider
+from framework.llm.model_registry import (
+    get_code_model_spec,
+    get_extension_model_pricing_provenance,
+    get_model_provider,
+)
 
 
 class ExtensionModelPricingNotEffectiveError(ValueError):

@@ -19,7 +19,7 @@ from framework.knowledge.source_files import (
     fail_source_processing,
     verify_local_source_file,
 )
-from framework.llm.model_registry import background_reasoning_for_model
+from framework.llm.reasoning import background_reasoning_for_model
 from framework.logging.enhanced_logger import get_logger
 from framework.services import ServiceRegistry
 

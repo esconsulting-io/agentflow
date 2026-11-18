@@ -45,11 +45,10 @@ from framework.database.migration_models import Agent, LLMConfigurationModel, Te
 from framework.identity.principal import AuthenticatedPrincipal
 from framework.llm.helper_models import AgentFlowLLMHelper
 from framework.llm.model_registry import (
-    agent_turn_reasoning,
-    get_agentflow_model_catalog_ids,
     get_default_enabled_model_ids,
     get_image_generation_model_ids,
     get_known_model_ids,
+    get_model_catalog_ids,
     get_model_category,
     get_model_provider,
     get_model_spec,
@@ -69,6 +68,7 @@ from framework.llm.model_registry import (
 )
 from framework.llm.operation_catalog import SUPPORTED_RERANK_MODEL_IDS
 from framework.llm.provider_ids import OPENROUTER_PROVIDER_ID
+from framework.llm.reasoning import agent_turn_reasoning
 from framework.logging.enhanced_logger import get_logger
 from framework.security.fingerprints import credential_fingerprint
 from framework.services.bedrock_llm import (
@@ -480,7 +480,7 @@ class TenantModelAccessSettings:
 
 def get_available_chat_model_ids(policy: TenantModelPolicy) -> set[str]:
     """Return catalog chat models currently allowed by a tenant policy."""
-    return {model_id for model_id in get_agentflow_model_catalog_ids() if policy.is_model_enabled(model_id)}
+    return {model_id for model_id in get_model_catalog_ids(agent_invocable=True) if policy.is_model_enabled(model_id)}
 
 
 def get_available_guardrail_model_ids(policy: TenantModelPolicy) -> set[str]:
@@ -822,7 +822,7 @@ class TenantLLMService:
             models,
             field_name="enabled_models",
             item_label="enabled model",
-            supported_ids=set(get_agentflow_model_catalog_ids())
+            supported_ids=set(get_model_catalog_ids(agent_invocable=True))
             | set(get_image_generation_model_ids())
             | set(retained_model_ids),
         )
@@ -3480,7 +3480,7 @@ def chat_model_waterfall(
         model is not None and get_model_provider(model, default=None) == OPENROUTER_PROVIDER_ID
         for model in (*explicit_models, policy.default_model)
     )
-    pool = policy.allowed_models if policy.uses_byo else frozenset(get_agentflow_model_catalog_ids())
+    pool = policy.allowed_models if policy.uses_byo else frozenset(get_model_catalog_ids(agent_invocable=True))
     ordered.extend(
         sorted(
             (

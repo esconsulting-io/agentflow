@@ -24,7 +24,11 @@ from framework.evals.judge_input import JUDGE_SECTION_HEADINGS, JudgeTurn, build
 from framework.extensions import EvalEnvironmentAttemptResources, EvalEnvironmentContribution
 from framework.extensions.eval_environments import eval_environment_registry
 from framework.identity.principal import PrincipalRef
-from framework.llm.model_registry import ReasoningConfig, get_default_enabled_model_ids, get_model_spec
+from framework.llm.model_registry import (
+    get_default_enabled_model_ids,
+    get_model_spec,
+)
+from framework.llm.reasoning import ReasoningConfig
 from framework.services import conversation_trace_service
 from framework.services.evaluation_run_service import (
     EvaluationAttemptMetrics,

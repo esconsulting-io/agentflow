@@ -41,7 +41,11 @@ from framework.guardrails.parsing import (
 )
 from framework.guardrails.review import build_guardrail_evaluation_record
 from framework.guardrails.types import GuardrailRuntimeSettings
-from framework.llm.model_registry import background_reasoning_for_model, cheapest_supported_reasoning, get_model_spec
+from framework.llm.model_registry import get_model_spec
+from framework.llm.reasoning import (
+    background_reasoning_for_model,
+    cheapest_supported_reasoning,
+)
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext

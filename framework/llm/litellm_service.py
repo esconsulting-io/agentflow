@@ -171,27 +171,29 @@ from framework.llm.http_client import (
     install_shared_http_client,
     install_shared_responses_client,
 )
+from framework.llm.llm_config import validate_top_p_value
 from framework.llm.message_content import prepare_message_content
 from framework.llm.model_registry import (
     SAMPLING_PARAMETER_NAMES,
-    ReasoningBudgetTooLargeError,
-    ReasoningConfig,
-    ReasoningNotSupportedError,
     ResponsesAPIRequiredError,
-    encode_openrouter_reasoning,
-    encode_openrouter_reasoning_visibility,
     get_canonical_model_id,
     get_model_context_window,
     get_model_provider,
     get_model_spec,
     map_text_verbosity_for_model,
     normalize_temperature_for_model,
-    resolve_reasoning,
     supports_top_p,
     validate_model_response_format,
-    validate_top_p_value,
 )
 from framework.llm.provider_ids import OPENROUTER_PROVIDER_ID
+from framework.llm.reasoning import (
+    ReasoningBudgetTooLargeError,
+    ReasoningConfig,
+    ReasoningNotSupportedError,
+    encode_openrouter_reasoning,
+    encode_openrouter_reasoning_visibility,
+    resolve_reasoning,
+)
 from framework.llm.response_formats import to_responses_text_format
 from framework.llm.retry_manager import RetryManager
 from framework.llm.service_tier import service_tier_for_model

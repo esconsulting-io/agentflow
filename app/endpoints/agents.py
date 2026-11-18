@@ -53,12 +53,14 @@ from framework.execution.scoped_runtime import (
     runtime_resource_decisions,
 )
 from framework.knowledge.retrieval_mode import RetrievalMode
-from framework.llm.model_registry import (
-    JsonSchemaModelId,
-    ReasoningNotSupportedError,
+from framework.llm.llm_config import (
     build_llm_config,
-    log_legacy_reasoning_effort,
     validate_llm_config_update,
+)
+from framework.llm.model_registry import JsonSchemaModelId
+from framework.llm.reasoning import (
+    ReasoningNotSupportedError,
+    log_legacy_reasoning_effort,
 )
 from framework.mentions.catalog import list_mention_types
 from framework.models.agent_models import ReflectionAttemptCount, ReflectionCriteria

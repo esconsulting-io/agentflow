@@ -11,7 +11,10 @@ import pytest
 from framework.billing.model_spec_pricing import model_spec_rate_card_entries
 from framework.billing.provider_rate_cards import ProviderRateCard, ProviderRateEntry, price_provider_rate_card
 from framework.llm.litellm_service import _code_catalog_rate_card, _preflight_provider_rate_card
-from framework.llm.model_registry import ModelSpec, get_model_spec
+from framework.llm.model_registry import (
+    ModelSpec,
+    get_model_spec,
+)
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 

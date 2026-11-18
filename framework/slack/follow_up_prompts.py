@@ -8,7 +8,7 @@ from typing import Any, Literal, TypedDict
 from framework.citations.egress import expand_visible_citation_parts
 from framework.database.base import AGENT_TEXT_PART_TYPE
 from framework.llm.helper_models import AgentFlowLLMHelper
-from framework.llm.model_registry import background_reasoning_for_model
+from framework.llm.reasoning import background_reasoning_for_model
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.usage_context import LLMUsageContext
 from framework.services import ServiceRegistry

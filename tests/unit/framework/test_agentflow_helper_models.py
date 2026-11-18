@@ -12,6 +12,8 @@ from framework.llm.helper_models import AgentFlowLLMHelper
 from framework.llm.model_registry import (
     ModelSpec,
     ReasoningCapabilities,
+)
+from framework.llm.reasoning import (
     ReasoningConfig,
     ReasoningNotSupportedError,
     resolve_reasoning,
@@ -334,6 +336,10 @@ async def test_title_sends_no_reasoning_control_to_a_helper_without_reasoning(
         "framework.llm.model_registry.get_model_spec",
         lambda model: _BEDROCK_HAIKU_SPEC if model == _BEDROCK_HAIKU else None,
     )
+    monkeypatch.setattr(
+        "framework.llm.reasoning.get_model_spec",
+        lambda model: _BEDROCK_HAIKU_SPEC if model == _BEDROCK_HAIKU else None,
+    )
 
     title, reasoning = await _generate_title_with_helper(monkeypatch, _BEDROCK_HAIKU)
 
@@ -370,6 +376,10 @@ _BEDROCK_HAIKU_BUDGET_THINKING_SPEC = ModelSpec(
 async def test_title_turns_thinking_off_for_a_budget_thinking_helper(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         "framework.llm.model_registry.get_model_spec",
+        lambda model: _BEDROCK_HAIKU_BUDGET_THINKING_SPEC if model == _BEDROCK_HAIKU else None,
+    )
+    monkeypatch.setattr(
+        "framework.llm.reasoning.get_model_spec",
         lambda model: _BEDROCK_HAIKU_BUDGET_THINKING_SPEC if model == _BEDROCK_HAIKU else None,
     )
 

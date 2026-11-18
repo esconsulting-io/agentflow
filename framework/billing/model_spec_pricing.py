@@ -9,6 +9,7 @@ from typing import Literal
 
 from framework.billing.execution_charges import require_exact_string
 from framework.billing.pricing import (
+    ANTHROPIC_CACHE_WRITE_PROVIDERS,
     conservative_cache_rate,
     select_service_tier_rates,
 )
@@ -31,7 +32,6 @@ _MODEL_SPEC_CHAT_METERS = {
     "cached_input_tokens": "cached",
     "cache_write_input_tokens": "cache_write",
 }
-_MODEL_SPEC_CACHE_PROVIDERS = frozenset({"anthropic", "bedrock"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -112,7 +112,7 @@ def model_spec_rate_card_entries(
                 "long_context_tier": long_context_tier,
             }
             cache_ttls = spec.supported_prompt_cache_ttls
-            if meter == "cache_write_input_tokens" and spec.provider in _MODEL_SPEC_CACHE_PROVIDERS and cache_ttls:
+            if meter == "cache_write_input_tokens" and spec.provider in ANTHROPIC_CACHE_WRITE_PROVIDERS and cache_ttls:
                 for cache_ttl in sorted(cache_ttls):
                     ttl_rate = rates.get("input") if cache_ttl == "1h" else rate
                     if ttl_rate is None:

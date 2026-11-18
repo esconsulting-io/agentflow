@@ -10,7 +10,7 @@ from framework.context.tool_context import get_auth_principal, get_tenant_id
 from framework.database.connection import get_current_tenant
 from framework.llm.helper_models import AgentFlowLLMHelper
 from framework.llm.litellm_service import LiteLLMService
-from framework.llm.model_registry import background_reasoning_for_model
+from framework.llm.reasoning import background_reasoning_for_model
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.usage_context import LLMUsageContext
 from framework.services import conversation_title_store

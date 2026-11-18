@@ -11,40 +11,44 @@ from typing import Any
 from pydantic import BaseModel, ValidationError
 import pytest
 
+from framework.llm.llm_config import (
+    LLMGenerationConfig,
+    apply_llm_config_update,
+    build_llm_config,
+    validate_llm_config_update,
+)
 import framework.llm.model_registry as model_registry
 from framework.llm.model_registry import (
     NO_REASONING_CONTROLS,
     REASONING_EFFORT_ORDER,
     REASONING_EFFORT_VALUES,
-    LLMGenerationConfig,
     ModelSpec,
     RateTable,
     ReasoningCapabilities,
-    ReasoningConfig,
-    ReasoningNotSupportedError,
     SupportedModelId,
-    apply_llm_config_update,
-    build_llm_config,
-    encode_openrouter_reasoning,
-    encode_openrouter_reasoning_visibility,
-    get_agentflow_model_catalog_ids,
     get_canonical_model_id,
-    get_default_reasoning_effort,
+    get_model_catalog_ids,
     get_model_provider,
     get_model_spec,
     get_supported_embedding_model_ids,
     get_supported_model_ids,
-    get_supported_model_ids_for_display,
     is_supported_model,
     map_text_verbosity_for_model,
     normalize_supported_model_id,
-    resolve_reasoning,
     sampling_constraints_payload,
+    sort_model_ids_for_display,
     supports_json_schema_response_format,
     supports_tools,
     supports_top_p,
-    validate_llm_config_update,
     validate_model_specs,
+)
+from framework.llm.reasoning import (
+    ReasoningConfig,
+    ReasoningNotSupportedError,
+    encode_openrouter_reasoning,
+    encode_openrouter_reasoning_visibility,
+    request_reasoning_efforts,
+    resolve_reasoning,
 )
 from framework.llm.response_formats import strict_json_schema
 
@@ -275,13 +279,13 @@ def test_code_owned_models_have_an_explicit_sampling_capability_state() -> None:
     actual_without_top_p = {
         model_id
         for model_id, spec in model_registry._CANONICAL_REGISTRY.items()
-        if spec.supported_sampling_params == model_registry.SAMPLING_PARAMS_WITHOUT_TOP_P
+        if spec.supported_sampling_params == frozenset({"temperature", "frequency_penalty", "presence_penalty"})
     }
 
     assert actual_without_top_p == expected_without_top_p
     nano = get_model_spec("openai/gpt-5.4-nano")
     assert nano is not None
-    assert nano.supported_sampling_params == model_registry.ALL_SAMPLING_PARAMS
+    assert nano.supported_sampling_params == frozenset(model_registry.SAMPLING_PARAMETER_NAMES)
 
 
 def test_model_spec_rejects_unknown_sampling_parameters() -> None:
@@ -455,9 +459,10 @@ def test_top_p_value_obeys_effective_model_range(monkeypatch) -> None:
     model_id = "openai/gpt-5.4-nano"
     restricted = replace(get_model_spec(model_id), top_p_min=0.99, top_p_max=1.0, top_p_max_inclusive=False)
     code_lookup = model_registry.get_model_spec
-    monkeypatch.setattr(
-        model_registry, "get_model_spec", lambda model: restricted if model == model_id else code_lookup(model)
-    )
+    for module in ("framework.llm.model_registry", "framework.llm.llm_config"):
+        monkeypatch.setattr(
+            f"{module}.get_model_spec", lambda model: restricted if model == model_id else code_lookup(model)
+        )
 
     assert build_llm_config({"model": model_id, "top_p": 0.99})["top_p"] == 0.99
     with pytest.raises(ValueError, match="outside the supported range"):
@@ -883,7 +888,7 @@ def test_static_replacement_targets_appear_in_the_agentflow_catalog(monkeypatch)
     source_id = "openai/gpt-5.5"
     replacement_id = "openai/gpt-5.5-pro"
     monkeypatch.setattr(model_registry, "_platform_model_replacements", lambda: {source_id: replacement_id})
-    assert replacement_id in get_agentflow_model_catalog_ids()
+    assert replacement_id in get_model_catalog_ids(agent_invocable=True)
 
 
 def test_reasoning_capable_models_support_the_declared_default_effort() -> None:
@@ -891,16 +896,14 @@ def test_reasoning_capable_models_support_the_declared_default_effort() -> None:
         spec = get_model_spec(model_id)
         assert spec is not None
         if spec.reasoning is not None and spec.reasoning.state in {"supported", "mandatory"}:
-            default_effort = get_default_reasoning_effort(model_id)
+            default_effort = spec.reasoning.default_effort
             if spec.reasoning.effort_support == "allowlist":
                 assert default_effort in spec.reasoning.supported_efforts, model_id
-        else:
-            assert get_default_reasoning_effort(model_id) is None
 
 
 def test_gpt_55_pro_rejects_unsupported_lower_reasoning_effort() -> None:
-    assert get_default_reasoning_effort("openai/gpt-5.5-pro") == "medium"
     spec = get_model_spec("openai/gpt-5.5-pro")
+    assert spec is not None and spec.reasoning.default_effort == "medium"
     with pytest.raises(ReasoningNotSupportedError, match="reasoning effort 'low' is not supported"):
         resolve_reasoning(ReasoningConfig.from_legacy("low"), spec)
     with pytest.raises(ReasoningNotSupportedError, match="cannot be disabled"):
@@ -1023,7 +1026,7 @@ def test_current_grok_models_are_registered_with_pricing_and_reasoning() -> None
     for built_in_reasoning in ("xai/grok-4.20", "xai/grok-4.20-0309-reasoning"):
         spec = get_model_spec(built_in_reasoning)
         assert spec is not None
-        assert model_registry.request_reasoning_efforts(spec.reasoning) is None
+        assert request_reasoning_efforts(spec.reasoning) is None
         with pytest.raises(ReasoningNotSupportedError, match="does not expose an effort selector"):
             resolve_reasoning(ReasoningConfig.from_legacy("low"), spec)
 
@@ -1084,7 +1087,9 @@ def test_openrouter_curated_models_are_owned_by_openrouter() -> None:
 
 def test_display_model_ids_sort_anthropic_newest_first() -> None:
     anthropic_models = [
-        model_id for model_id in get_supported_model_ids_for_display() if get_model_provider(model_id) == "anthropic"
+        model_id
+        for model_id in sort_model_ids_for_display(get_supported_model_ids())
+        if get_model_provider(model_id) == "anthropic"
     ]
 
     assert anthropic_models == [
@@ -1109,7 +1114,9 @@ def test_display_model_ids_sort_anthropic_newest_first() -> None:
 
 def test_display_model_ids_sort_grok_families_newest_first() -> None:
     xai_models = [
-        model_id for model_id in get_supported_model_ids_for_display() if get_model_provider(model_id) == "xai"
+        model_id
+        for model_id in sort_model_ids_for_display(get_supported_model_ids())
+        if get_model_provider(model_id) == "xai"
     ]
 
     assert xai_models.index("xai/grok-4.3") < xai_models.index("xai/grok-4.20")
@@ -1331,4 +1338,4 @@ def test_supported_model_id_type_alias_validates_and_advertises_enum() -> None:
 @pytest.mark.parametrize("model", ["openai/gpt-image-1.5", "gemini/gemini-3.1-flash-image"])
 def test_image_models_are_not_accepted_as_agent_chat_models(model):
     with pytest.raises(ValueError, match="must be a chat model"):
-        model_registry.build_llm_config({"model": model})
+        build_llm_config({"model": model})

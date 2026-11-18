@@ -242,7 +242,7 @@ async def transcribe_document_image(image: bytes, *, config: ImageTextConfig, te
         LLMRateLimitExceeded,
         RunBudgetReached,
     )
-    from framework.llm.model_registry import background_reasoning_for_model
+    from framework.llm.reasoning import background_reasoning_for_model
     from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
     from framework.services import ServiceRegistry
     from framework.vision.message_formatter import create_image_content

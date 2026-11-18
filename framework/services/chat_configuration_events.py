@@ -9,7 +9,11 @@ from __future__ import annotations
 
 from typing import Literal
 
-from framework.llm.model_registry import _REASONING_BUDGET_LABEL_PREFIX, ReasoningConfig, reasoning_config_label
+from framework.llm.reasoning import (
+    REASONING_BUDGET_LABEL_PREFIX,
+    ReasoningConfig,
+    reasoning_config_label,
+)
 from framework.services.system_events import SystemEventKind, write_system_event
 
 # Keyed by ``reasoning_config_label``: every reasoning intent a chat turn can
@@ -34,8 +38,8 @@ def chat_configuration_event_part_id(message_id: str, kind: Literal["model", "ro
 
 
 def _reasoning_effort_display_name(value: str) -> str:
-    if value.startswith(_REASONING_BUDGET_LABEL_PREFIX):
-        return f"{int(value.removeprefix(_REASONING_BUDGET_LABEL_PREFIX)):,} Thinking Tokens"
+    if value.startswith(REASONING_BUDGET_LABEL_PREFIX):
+        return f"{int(value.removeprefix(REASONING_BUDGET_LABEL_PREFIX)):,} Thinking Tokens"
     return _REASONING_EFFORT_DISPLAY_NAMES[value]
 
 

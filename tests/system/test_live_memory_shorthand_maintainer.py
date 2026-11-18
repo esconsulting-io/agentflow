@@ -23,7 +23,7 @@ from litellm.types.utils import ModelResponse
 import pytest
 
 from framework.database.base import MemoryData
-from framework.llm.model_registry import background_reasoning_for_model
+from framework.llm.reasoning import background_reasoning_for_model
 from framework.memory.memory_service import MAX_MEMORY_OPERATIONS, MemoryOperation
 from framework.memory.sleep_time import (
     _CONTRADICTION_POLICY,

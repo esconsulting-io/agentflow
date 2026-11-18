@@ -572,7 +572,7 @@ def render_report(results: list[dict[str, Any]], checks: dict[str, Any], stamp_c
     add("")
     add(
         "The 1h column is not a registry field: `compute_cost` prices an Anthropic 1h cache write at "
-        "`input_rate * 2` (`framework/billing/pricing.py`, `_ANTHROPIC_CACHE_WRITE_PROVIDERS` branch). "
+        "`input_rate * 2` (`framework/billing/pricing.py`, `ANTHROPIC_CACHE_WRITE_PROVIDERS` branch). "
         "The registry `cache_write` rate is the 5m rate and is exactly 1.25x input for both models; "
         "`cached` is exactly 0.1x input for both."
     )

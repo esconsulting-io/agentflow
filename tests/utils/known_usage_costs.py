@@ -7,7 +7,11 @@ from dataclasses import replace
 import pytest
 
 from framework.billing import pricing
-from framework.llm.model_registry import ModelSpec, get_canonical_model_id, get_code_model_spec
+from framework.llm.model_registry import (
+    ModelSpec,
+    get_canonical_model_id,
+    get_code_model_spec,
+)
 
 KNOWN_PRICE_MODEL = "openai/gpt-5.4-mini"
 KNOWN_PRICE_RATES = {

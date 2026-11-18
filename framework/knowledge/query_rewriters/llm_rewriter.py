@@ -6,7 +6,7 @@ Verified: Works with LiteLLM multi-provider interface
 from typing import Any
 
 from framework.context.tool_context import get_tenant_id
-from framework.llm.model_registry import background_reasoning_for_model
+from framework.llm.reasoning import background_reasoning_for_model
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()

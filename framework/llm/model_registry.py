@@ -1,8 +1,6 @@
-"""
-Centralized registry of model specifications including context lengths and reasoning capabilities.
-"""
+"""Model specifications: the ``ModelSpec`` type, the checked-in catalog loader, model lookup and capability queries."""
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable
 from dataclasses import dataclass, field, fields
 from datetime import date
 from decimal import Decimal, InvalidOperation
@@ -10,20 +8,16 @@ from hashlib import sha256
 import json
 from math import isfinite
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Any, Literal, Mapping, Self, TypeAlias, get_args
+from typing import TYPE_CHECKING, Annotated, Any, Literal, Mapping, TypeAlias, get_args
 
-from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, model_validator
+from pydantic import AfterValidator, BeforeValidator, Field
 
 from framework.llm.operation_catalog import OPERATION_PRICES
 from framework.llm.provider_ids import OPENROUTER_PROVIDER_ID
-from framework.llm.response_formats import validate_response_format
 from framework.llm.utils import extract_provider
-from framework.logging.enhanced_logger import get_logger
 
 if TYPE_CHECKING:
     from framework.extensions.model_pricing import ExtensionModelPricingProvenance
-
-logger = get_logger()
 
 SamplingParameter: TypeAlias = Literal["temperature", "top_p", "frequency_penalty", "presence_penalty"]
 SAMPLING_PARAMETER_NAMES: tuple[SamplingParameter, ...] = (
@@ -32,11 +26,6 @@ SAMPLING_PARAMETER_NAMES: tuple[SamplingParameter, ...] = (
     "frequency_penalty",
     "presence_penalty",
 )
-ALL_SAMPLING_PARAMS: frozenset[SamplingParameter] = frozenset(SAMPLING_PARAMETER_NAMES)
-SAMPLING_PARAMS_WITHOUT_TOP_P: frozenset[SamplingParameter] = frozenset(
-    {"temperature", "frequency_penalty", "presence_penalty"}
-)
-NO_SAMPLING_PARAMS: frozenset[SamplingParameter] = frozenset()
 
 # A published rate table. ``None`` for a bucket means the provider or route
 # publishes no rate for that operation — a fact, not a missing value, and the
@@ -89,20 +78,6 @@ def normalize_service_tier_rate_tables(
     return {tier: normalize_rate_table(rates) for tier, rates in value.items()}
 
 
-class ReasoningNotSupportedError(ValueError):
-    """A reasoning control the effective model cannot honour.
-
-    Every reasoning rejection — capability resolution and the dispatch-time
-    clamp alike — raises this so the chat error classifier can present it as an
-    actionable model-policy problem instead of an opaque ``internal_error``.
-    The message is user-facing: name the model and the supported alternative.
-    """
-
-
-class ReasoningBudgetTooLargeError(ReasoningNotSupportedError):
-    """The requested reasoning budget leaves no room for answer tokens."""
-
-
 class ResponsesAPIRequiredError(ValueError):
     """A model that cannot be sent through the Chat Completions API."""
 
@@ -112,14 +87,13 @@ class ResponsesAPIRequiredError(ValueError):
 
 
 ReasoningEffortValue: TypeAlias = Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"]
-ReasoningMode: TypeAlias = Literal["omitted", "enabled", "disabled", "effort", "budget"]
 ReasoningCapabilityState: TypeAlias = Literal["unsupported", "unknown", "supported", "mandatory"]
 ReasoningEffortSupport: TypeAlias = Literal["unknown", "none", "allowlist", "all"]
 ModelCategory: TypeAlias = Literal["chat", "embedding", "rerank", "image_generation"]
 REASONING_EFFORT_VALUES: frozenset[str] = frozenset(get_args(ReasoningEffortValue))
 DEFAULT_REASONING_EFFORT = "low"
 REASONING_EFFORT_ORDER: tuple[ReasoningEffortValue, ...] = get_args(ReasoningEffortValue)
-_REASONING_EFFORT_RANK: dict[str, int] = {
+REASONING_EFFORT_RANK: dict[str, int] = {
     "none": 0,
     "minimal": 1,
     "low": 2,
@@ -128,8 +102,6 @@ _REASONING_EFFORT_RANK: dict[str, int] = {
     "xhigh": 5,
     "max": 6,
 }
-_REASONING_BUDGET_TOKENS = {"minimal": 1024, "low": 1024, "medium": 2048, "high": 4096, "xhigh": 8192, "max": 16384}
-GEMINI_REASONING_EFFORTS: list[str] = ["none", "low", "medium", "high"]
 
 
 @dataclass(frozen=True)
@@ -202,7 +174,7 @@ class ReasoningCapabilities:
         default_effort = (
             DEFAULT_REASONING_EFFORT
             if DEFAULT_REASONING_EFFORT in efforts
-            else min(efforts, key=lambda candidate: _REASONING_EFFORT_RANK[candidate])
+            else min(efforts, key=lambda candidate: REASONING_EFFORT_RANK[candidate])
         )
         return cls(
             state="supported",
@@ -480,413 +452,6 @@ def sampling_constraints_payload(spec: ModelSpec) -> dict[str, dict[str, str | b
     return constraints
 
 
-def reasoning_capability_payload(capabilities: ReasoningCapabilities | None) -> dict[str, Any] | None:
-    """Return the one JSON-safe capability projection used by API surfaces."""
-    if capabilities is None:
-        return None
-    return {
-        "state": capabilities.state,
-        "effort_support": capabilities.effort_support,
-        "supported_efforts": list(capabilities.supported_efforts),
-        "supports_max_tokens": capabilities.supports_max_tokens,
-        "default_effort": capabilities.default_effort,
-        "provider_default_effort": capabilities.provider_default_effort,
-        "supports_enabled": capabilities.supports_enabled,
-        "supports_disabled": capabilities.supports_disabled,
-    }
-
-
-class ReasoningConfig(BaseModel):
-    """One validated reasoning intent shared by API, agents, and transports."""
-
-    model_config = ConfigDict(extra="forbid", strict=True)
-
-    mode: ReasoningMode = "omitted"
-    effort: ReasoningEffortValue | None = None
-    reasoning_budget_tokens: int | None = Field(default=None, ge=1)
-
-    @model_validator(mode="after")
-    def validate_mode(self) -> Self:
-        if self.mode in {"omitted", "enabled", "disabled"} and (
-            self.effort is not None or self.reasoning_budget_tokens is not None
-        ):
-            raise ValueError(f"reasoning mode '{self.mode}' cannot include effort or reasoning budget")
-        if self.mode == "effort":
-            if self.effort is None or self.effort == "none":
-                raise ValueError("reasoning effort mode requires an effort other than 'none'")
-            if self.reasoning_budget_tokens is not None:
-                raise ValueError("reasoning effort and reasoning budget are mutually exclusive")
-        if self.mode == "budget" and self.reasoning_budget_tokens is None:
-            raise ValueError("reasoning budget mode requires reasoning_budget_tokens")
-        return self
-
-    @classmethod
-    def from_legacy(cls, reasoning_effort: str | None) -> "ReasoningConfig":
-        if reasoning_effort is None:
-            return cls()
-        if reasoning_effort not in REASONING_EFFORT_VALUES:
-            supported = ", ".join(sorted(REASONING_EFFORT_VALUES))
-            raise ValueError(f"reasoning_effort must be one of: {supported}")
-        if reasoning_effort == "none":
-            return cls(mode="disabled")
-        return cls(mode="effort", effort=reasoning_effort)
-
-
-def configured_llm_reasoning(llm_config: Mapping[str, Any]) -> ReasoningConfig | None:
-    """The reasoning intent an agent's ``llm_config`` selects, or ``None`` for the model default.
-
-    ``llm_config`` may carry ``reasoning`` (a :class:`ReasoningConfig` or its
-    payload) or the legacy ``reasoning_effort`` key, never both.
-    """
-    configured = llm_config.get("reasoning")
-    legacy_effort = llm_config.get("reasoning_effort")
-    if configured is not None and legacy_effort is not None:
-        raise ValueError("llm_config.reasoning and legacy reasoning_effort cannot both be supplied")
-    if configured is not None:
-        return configured if isinstance(configured, ReasoningConfig) else ReasoningConfig.model_validate(configured)
-    if legacy_effort is not None:
-        return ReasoningConfig.from_legacy(legacy_effort)
-    return None
-
-
-def reasoning_effort_as_reasoning(values: Mapping[str, Any]) -> dict[str, Any]:
-    """``values`` (an ``llm_config``, a patch of one, or runtime overrides) without ``reasoning_effort``.
-
-    A ``reasoning_effort`` value becomes the equivalent ``reasoning`` payload; a null one is dropped.
-    Values for both keys are rejected.
-    """
-    effort = values.get("reasoning_effort")
-    canonical = {key: value for key, value in values.items() if key != "reasoning_effort"}
-    if effort is None:
-        return canonical
-    if values.get("reasoning") is not None:
-        raise ValueError("reasoning and legacy reasoning_effort cannot both be supplied")
-    if not isinstance(effort, str):
-        raise ValueError("reasoning_effort must be a string")
-    canonical["reasoning"] = ReasoningConfig.from_legacy(effort).model_dump(mode="json", exclude_none=True)
-    return canonical
-
-
-def log_legacy_reasoning_effort(entry_point: str, *, principal_kind: str | None, fields: Sequence[str]) -> None:
-    """Record one request or stored-config write that carried the legacy ``reasoning_effort`` input."""
-    logger.warning(
-        f"Legacy reasoning_effort received at {entry_point}; converted to reasoning",
-        event="legacy_reasoning_effort",
-        data={"entry_point": entry_point, "principal_kind": principal_kind, "fields": sorted(fields)},
-    )
-
-
-def agent_turn_reasoning(llm_config: Mapping[str, Any], model: str) -> ReasoningConfig:
-    """The reasoning intent an agent turn sends when its request carries none.
-
-    The agent's configured intent wins. Without one, the turn uses the effective
-    model's catalog ``default_effort`` -- the same value every client renders as
-    the agent's default -- through ``mode="enabled"``, so a model inherited from a
-    parent run override resolves its own default. Models that publish no default
-    effort keep ``omitted`` (provider default). An explicitly stored
-    ``mode="omitted"`` still means provider default.
-
-    A default is never allowed to produce a request the provider rejects: on a
-    budget-thinking model whose ``max_tokens`` cannot exceed the default
-    effort's thinking budget, the turn sends no reasoning and logs why.
-    ``max_tokens`` is never raised to make room.
-    """
-    configured = configured_llm_reasoning(llm_config)
-    if configured is not None:
-        return configured
-    spec = get_model_spec(model)
-    capabilities = getattr(spec, "reasoning", None) if spec is not None else None
-    if (
-        spec is None
-        or capabilities is None
-        or capabilities.state not in {"supported", "mandatory"}
-        or not capabilities.supports_enabled
-        or capabilities.default_effort is None
-    ):
-        return ReasoningConfig()
-    max_tokens = llm_config.get("max_tokens")
-    thinking_budget = _REASONING_BUDGET_TOKENS.get(capabilities.default_effort)
-    if (
-        spec.thinking_mechanism == "budget"
-        and isinstance(max_tokens, int)
-        and thinking_budget is not None
-        and max_tokens <= thinking_budget
-    ):
-        logger.warning(
-            f"Agent turn on '{model}' sends no reasoning: max_tokens={max_tokens} cannot exceed the "
-            f"{thinking_budget}-token thinking budget of the default effort '{capabilities.default_effort}'",
-            event="llm.default_reasoning_skipped",
-            data={
-                "model": model,
-                "reason": "max_tokens_below_thinking_budget",
-                "max_tokens": max_tokens,
-                "default_effort": capabilities.default_effort,
-                "thinking_budget_tokens": thinking_budget,
-            },
-        )
-        return ReasoningConfig()
-    return ReasoningConfig(mode="enabled")
-
-
-@dataclass(frozen=True)
-class ReasoningDecision:
-    """Runtime-only semantic result; provider IDs and wire evidence stay elsewhere."""
-
-    config: ReasoningConfig
-    reason: str
-    effective_effort: str | None = None
-
-
-def _reasoning_is_explicit(config: ReasoningConfig) -> bool:
-    return config.mode != "omitted"
-
-
-def resolve_reasoning(config: ReasoningConfig, spec: ModelSpec | None) -> ReasoningDecision:
-    """Validate one intent against the effective model without rewriting it."""
-    capabilities = getattr(spec, "reasoning", None) if spec is not None else None
-    if spec is None or capabilities is None:
-        if config.mode == "disabled":
-            return ReasoningDecision(config=config, reason="disabled_unknown_model")
-        if _reasoning_is_explicit(config):
-            raise ReasoningNotSupportedError("Explicit reasoning controls require a known effective model capability")
-        return ReasoningDecision(config=config, reason="omitted_unknown_model")
-
-    if config.mode == "omitted":
-        return ReasoningDecision(config=config, reason="omitted")
-    if config.mode == "disabled":
-        if capabilities.state == "mandatory":
-            raise ReasoningNotSupportedError(f"Model '{spec.name}' requires reasoning and cannot be disabled")
-        if capabilities.state in {"unsupported", "unknown"}:
-            return ReasoningDecision(config=config, reason="disabled_unsupported")
-        if not capabilities.supports_disabled:
-            raise ReasoningNotSupportedError(f"Model '{spec.name}' requires reasoning and cannot be disabled")
-        return ReasoningDecision(config=config, reason="disabled")
-    if capabilities.state in {"unsupported", "unknown"}:
-        raise ReasoningNotSupportedError(f"Model '{spec.name}' cannot prove support for explicit reasoning controls")
-    if config.mode == "enabled":
-        if not capabilities.supports_enabled:
-            raise ReasoningNotSupportedError(f"Model '{spec.name}' does not expose an explicit enable control")
-        if spec.provider != OPENROUTER_PROVIDER_ID and capabilities.default_effort is None:
-            raise ReasoningNotSupportedError(
-                f"Model '{spec.name}' does not expose a default effort for explicit enable"
-            )
-        return ReasoningDecision(
-            config=config,
-            reason="enabled",
-            effective_effort=capabilities.default_effort,
-        )
-    if config.mode == "effort":
-        assert config.effort is not None
-        if capabilities.effort_support == "none":
-            raise ReasoningNotSupportedError(f"Model '{spec.name}' does not expose an effort selector")
-        if capabilities.effort_support == "unknown":
-            raise ReasoningNotSupportedError(f"Model '{spec.name}' has unknown reasoning effort capabilities")
-        if capabilities.effort_support == "allowlist" and config.effort not in capabilities.supported_efforts:
-            raise ReasoningNotSupportedError(
-                f"reasoning effort '{config.effort}' is not supported by model '{spec.name}'; "
-                f"supported values: {list(capabilities.supported_efforts)}"
-            )
-        return ReasoningDecision(config=config, reason="effort", effective_effort=config.effort)
-    if config.mode == "budget":
-        if capabilities.supports_max_tokens is not True:
-            raise ReasoningNotSupportedError(f"Model '{spec.name}' does not support an explicit reasoning token budget")
-        return ReasoningDecision(config=config, reason="budget")
-    raise ReasoningNotSupportedError(f"Unsupported reasoning mode {config.mode!r}")
-
-
-def request_reasoning_efforts(capabilities: ReasoningCapabilities | None) -> list[ReasoningEffortValue] | None:
-    """The exact effort values a request may carry for these capabilities.
-
-    ``"none"`` is a capability fact (the model can be told not to think), never
-    a request value: :class:`ReasoningConfig` rejects ``mode="effort"`` with
-    ``effort="none"`` and expresses that intent as ``mode="disabled"``. Both the
-    ``allowlist`` and ``all`` effort-support shapes go through here so the
-    picker a client renders is exactly the set ``resolve_reasoning`` accepts.
-    """
-    if capabilities is None or capabilities.effort_support in {"none", "unknown"}:
-        return None
-    if capabilities.effort_support == "all":
-        return [effort for effort in REASONING_EFFORT_ORDER if effort != "none"]
-    return [effort for effort in capabilities.supported_efforts if effort != "none"]
-
-
-_REASONING_BUDGET_LABEL_PREFIX = "budget:"
-
-
-def reasoning_config_label(config: ReasoningConfig) -> str:
-    """One canonical short token for a reasoning intent.
-
-    Surfaces that record a reasoning *transition* rather than dispatch one — the
-    chat-configuration timeline in particular — need a single comparable,
-    persistable string for each side. Every ``ReasoningConfig`` mode maps to
-    exactly one token, so a budget change and an enable change are as
-    representable as an effort change.
-    """
-    if config.mode == "effort":
-        assert config.effort is not None
-        return config.effort
-    if config.mode == "budget":
-        assert config.reasoning_budget_tokens is not None
-        return f"{_REASONING_BUDGET_LABEL_PREFIX}{config.reasoning_budget_tokens}"
-    if config.mode == "disabled":
-        return "none"
-    if config.mode == "enabled":
-        return "enabled"
-    return "default"
-
-
-def supported_reasoning_efforts_payload(capabilities: ReasoningCapabilities | None) -> list[str] | None:
-    """The effort picker one client should render for these capabilities.
-
-    ``allowlist`` models publish exactly what they declared, including ``"none"``
-    where they can be turned off — that is the shipped wire meaning of this
-    field, and clients map ``"none"`` to ``mode="disabled"``.
-
-    ``all`` models (OpenRouter routes whose upstream declares no restriction)
-    used to publish ``null``, which rendered as an empty picker on exactly the
-    models this control exists for. They now publish the full effort enum, with
-    ``"none"`` included on the same condition an allowlist model would carry it:
-    the model can actually stop reasoning.
-    """
-    if capabilities is None or capabilities.effort_support in {"none", "unknown"}:
-        return None
-    if capabilities.effort_support == "allowlist":
-        return list(capabilities.supported_efforts)
-    return [effort for effort in REASONING_EFFORT_ORDER if effort != "none" or capabilities.supports_disabled]
-
-
-BACKGROUND_REASONING_EFFORT: ReasoningEffortValue = "low"
-
-
-def background_reasoning_for_model(model: str) -> ReasoningConfig:
-    """The pinned reasoning intent for framework-owned background helper calls.
-
-    Summaries, titles, guardrails, KB enrichment, query rewriting, vision
-    captions and the rest are background work: they want the cheapest thinking
-    that still answers, and they must never inherit whatever the chat path
-    happens to default to — a default change would silently move their cost and
-    latency budget.
-
-    This reproduces exactly the contract the deleted global
-    ``DEFAULT_CHAT_REASONING_EFFORT = "low"`` carried through the equally
-    deleted ``map_reasoning_effort_for_model``: ``"low"``, raised to the
-    model's floor when its lowest selectable effort is above low, and omitted
-    entirely for models with no reasoning controls. Pinning a bare ``effort="low"`` instead
-    would turn every non-reasoning helper model into a hard rejection — 33 of
-    the 71 code-owned specs declare no reasoning controls at all.
-
-    The pin is computed against the model the caller names. If tenant model
-    policy later remaps the request to a model that cannot honour it, the
-    dispatch boundary rejects it loudly rather than quietly changing the intent.
-
-    Budget-thinking models are the exception to ``"low"``: there the effort is a
-    1024-token extended-thinking budget that must fit under ``max_tokens``, and
-    helper calls routinely cap output far below that (titles at 100, query
-    rewriting at 300). Pinning ``"low"`` rejects those calls at dispatch, so
-    background work turns thinking off on budget models that can stop reasoning.
-    """
-    spec = get_model_spec(model)
-    capabilities = getattr(spec, "reasoning", None)
-    if (
-        spec is not None
-        and spec.thinking_mechanism == "budget"
-        and capabilities is not None
-        and capabilities.state == "supported"
-        and capabilities.supports_disabled
-    ):
-        return ReasoningConfig(mode="disabled")
-    efforts = request_reasoning_efforts(capabilities)
-    if not efforts:
-        return ReasoningConfig()
-    if BACKGROUND_REASONING_EFFORT in efforts:
-        return ReasoningConfig(mode="effort", effort=BACKGROUND_REASONING_EFFORT)
-    floor = min(efforts, key=lambda effort: _REASONING_EFFORT_RANK[effort])
-    if _REASONING_EFFORT_RANK[BACKGROUND_REASONING_EFFORT] < _REASONING_EFFORT_RANK[floor]:
-        return ReasoningConfig(mode="effort", effort=floor)
-    raise ReasoningNotSupportedError(
-        f"Model '{model}' does not support background reasoning effort "
-        f"'{BACKGROUND_REASONING_EFFORT}'; supported values: {efforts}"
-    )
-
-
-def cheapest_supported_reasoning(spec: ModelSpec | None) -> ReasoningConfig:
-    """The cheapest reasoning intent ``spec`` actually accepts.
-
-    Callers that only want to warm a connection or a prompt cache want the
-    least thinking the model will agree to. ``mode="disabled"`` is cheapest but
-    is a hard error on models that cannot stop reasoning, so fall back to the
-    lowest supported effort, then to ``mode="omitted"`` (send no reasoning
-    control at all) for models that expose no selector.
-    """
-    capabilities = getattr(spec, "reasoning", None) if spec is not None else None
-    if capabilities is None or capabilities.state in {"unsupported", "unknown"}:
-        return ReasoningConfig(mode="disabled")
-    if capabilities.supports_disabled:
-        return ReasoningConfig(mode="disabled")
-    efforts = request_reasoning_efforts(capabilities)
-    if efforts:
-        return ReasoningConfig(mode="effort", effort=min(efforts, key=lambda e: _REASONING_EFFORT_RANK[e]))
-    return ReasoningConfig(mode="omitted")
-
-
-def encode_openrouter_reasoning(decision: ReasoningDecision, spec: ModelSpec) -> dict[str, Any]:
-    """Encode an already-validated decision for OpenRouter Chat Completions."""
-    if spec.provider != "openrouter":
-        raise ValueError(f"OpenRouter reasoning encoding received non-OpenRouter model '{spec.name}'")
-    if decision.config.mode == "omitted":
-        return {}
-    if decision.config.mode == "enabled":
-        return {"enabled": True}
-    if decision.config.mode == "disabled":
-        return {"enabled": False} if spec.reasoning and spec.reasoning.state in {"supported", "mandatory"} else {}
-    if decision.config.mode == "effort":
-        assert decision.config.effort is not None
-        return {"effort": decision.config.effort}
-    if decision.config.mode == "budget":
-        assert decision.config.reasoning_budget_tokens is not None
-        return {"max_tokens": decision.config.reasoning_budget_tokens}
-    raise ValueError(f"Unsupported OpenRouter reasoning mode: {decision.config.mode!r}")
-
-
-def encode_openrouter_reasoning_visibility(
-    include_reasoning: bool | None,
-    spec: ModelSpec,
-) -> dict[str, Any]:
-    """Encode response visibility without changing the reasoning decision.
-
-    OpenRouter's ``exclude`` flag controls whether reasoning is returned to the
-    caller; it does not enable, disable, or select the model's reasoning mode.
-    Keep this carrier separate from :class:`ReasoningConfig` so the runtime
-    cannot accidentally treat a display preference as a reasoning request.
-    """
-    if include_reasoning is None:
-        return {}
-    if spec.provider != OPENROUTER_PROVIDER_ID:
-        raise ValueError(f"OpenRouter reasoning visibility received non-OpenRouter model '{spec.name}'")
-    return {"exclude": not include_reasoning}
-
-
-LLM_CONFIG_KEYS: frozenset[str] = frozenset(
-    {
-        "model",
-        "temperature",
-        "max_tokens",
-        "reasoning",
-        "reasoning_effort",
-        "include_reasoning",
-        "top_p",
-        "frequency_penalty",
-        "presence_penalty",
-        "response_format",
-    }
-)
-# The ``llm_config`` keys a tenant owns on a system agent. Bootstrap converges
-# every other key from code on each start, so only these are editable there.
-TENANT_OWNED_SYSTEM_AGENT_LLM_CONFIG_KEYS: frozenset[str] = frozenset(
-    {"reasoning", "reasoning_effort", "include_reasoning"}
-)
-
-
 # LiteLLM route prefixes that map to a different application provider key.
 PROVIDER_ALIASES = {"gemini": "google"}
 
@@ -924,19 +489,15 @@ def _canonical_json_bytes(value: object) -> bytes:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 
 
-def _is_static_catalog_model_id(model_id: object) -> bool:
+def is_provider_qualified_catalog_model_id(model_id: object) -> bool:
     if not isinstance(model_id, str) or not model_id or model_id != model_id.strip():
         return False
     if any(char.isspace() for char in model_id):
         return False
     provider, separator, route_id = model_id.partition("/")
-    return bool(
-        separator == "/"
-        and provider
-        and route_id
-        and provider[0].isalpha()
-        and all(char.islower() or char.isdigit() or char in {"_", "-"} for char in provider)
-    )
+    if separator != "/" or not provider or not route_id:
+        return False
+    return provider[0].isalpha() and all(char.islower() or char.isdigit() or char in {"_", "-"} for char in provider)
 
 
 def _validate_static_rate_table(
@@ -1121,7 +682,7 @@ def _load_static_code_catalog(path: Path = _CODE_CATALOG_PATH) -> tuple[dict[str
     specs: dict[str, ModelSpec] = {}
     alias_owners: dict[str, str] = {}
     for model_id, entry in raw_models.items():
-        if not _is_static_catalog_model_id(model_id):
+        if not is_provider_qualified_catalog_model_id(model_id):
             raise RuntimeError(f"Static model catalog contains invalid model id {model_id!r}")
         if not isinstance(entry, dict) or not isinstance(entry.get("upstream"), dict):
             raise RuntimeError(f"Static model catalog entry {model_id!r} has no upstream provenance")
@@ -1257,15 +818,14 @@ def validate_model_specs(specs: Mapping[str, ModelSpec], *, source: str) -> None
 _validate_default_reasoning_effort_contract(_CANONICAL_REGISTRY, source="Code registry")
 
 
-# Build the lookup registry: both canonical "provider/model" and bare "model"
-# keys point to the same ModelSpec.
-MODEL_REGISTRY: dict[str, ModelSpec] = {}
+# Lookup aliases: the bare "model" id of a canonical "provider/model" id (the
+# first catalog entry claiming a bare id owns it), plus each entry's aliases.
 _MODEL_ID_ALIASES: dict[str, str] = {}
-for _key, _spec in _CANONICAL_REGISTRY.items():
-    MODEL_REGISTRY[_key] = _spec
+_bare_ids: set[str] = set()
+for _key in _CANONICAL_REGISTRY:
     _bare = _key.split("/", 1)[1]
-    if "/" not in _bare and _bare not in MODEL_REGISTRY:
-        MODEL_REGISTRY[_bare] = _spec
+    if "/" not in _bare and _bare not in _bare_ids:
+        _bare_ids.add(_bare)
         _MODEL_ID_ALIASES[_bare] = _key
     # Provider snapshot and friendly ids recorded on the catalog entry resolve
     # to the canonical id for lookup only; supported-model lists stay canonical.
@@ -1296,17 +856,6 @@ def get_extension_model_pricing_provenance(
 
 def _code_model_specs() -> dict[str, ModelSpec]:
     return {**_CANONICAL_REGISTRY, **_extension_model_specs()}
-
-
-def is_provider_qualified_catalog_model_id(model_id: object) -> bool:
-    if not isinstance(model_id, str) or not model_id or model_id != model_id.strip():
-        return False
-    if any(char.isspace() for char in model_id):
-        return False
-    provider, separator, route_id = model_id.partition("/")
-    if separator != "/" or not provider or not route_id:
-        return False
-    return provider[0].isalpha() and all(char.islower() or char.isdigit() or char in {"_", "-"} for char in provider)
 
 
 def get_code_catalog_digest() -> str:
@@ -1347,14 +896,6 @@ def get_model_provider(model: str, *, default: str | None = "openai") -> str | N
     return PROVIDER_ALIASES.get(provider, provider) if provider else provider
 
 
-def get_default_reasoning_effort(model: str) -> str | None:
-    """Return the catalog-owned default for a reasoning-capable model."""
-    spec = get_model_spec(model)
-    if spec is None or spec.reasoning is None or spec.reasoning.state not in {"supported", "mandatory"}:
-        return None
-    return spec.reasoning.default_effort
-
-
 def get_supported_model_ids() -> list[str]:
     """Return provider-qualified model IDs (e.g., 'openai/gpt-4o'); image models are listed separately."""
     return [
@@ -1393,19 +934,28 @@ def get_model_category(model: str) -> ModelCategory:
     return "chat"
 
 
-def get_agentflow_model_catalog_ids() -> list[str]:
-    """Return the exact chat models AgentFlow can run for interactive agents.
+def get_model_catalog_ids(*, agent_invocable: bool) -> list[str]:
+    """Return the catalog's chat models in display order, after platform replacements.
 
-    Provider catalogs may describe models that cannot satisfy AgentFlow's
-    runtime contract. Keep that eligibility decision here so admin clients and
-    the user-facing model picker consume the same catalog instead of
-    re-implementing capability filters. Static presence is only candidacy;
-    tenant configuration, pricing scope, provider access, and exact Bedrock
-    inventory remain independent dispatch gates.
+    With ``agent_invocable`` the list holds only models that satisfy AgentFlow's
+    interactive-agent contract (:func:`is_agentflow_model_catalog_id`), so admin
+    clients and the user-facing model picker consume one eligibility decision.
+    Without it the list holds every chat catalog candidate, including models not
+    yet proven invocable. The filter applies both before and after replacement:
+    a replacement target must itself be eligible. Static presence is only
+    candidacy; tenant configuration, pricing scope, provider access, and exact
+    Bedrock inventory remain independent dispatch gates.
     """
-    eligible_ids = (model_id for model_id in get_known_model_ids() if is_agentflow_model_catalog_id(model_id))
-    replaced_ids = _apply_platform_model_replacements(eligible_ids)
-    return sort_model_ids_for_display(model_id for model_id in replaced_ids if is_agentflow_model_catalog_id(model_id))
+
+    def eligible(model_id: str) -> bool:
+        if agent_invocable:
+            return is_agentflow_model_catalog_id(model_id)
+        return is_model_catalog_candidate(model_id) and get_model_category(model_id) == "chat"
+
+    replaced_ids = _apply_platform_model_replacements(
+        model_id for model_id in get_known_model_ids() if eligible(model_id)
+    )
+    return sort_model_ids_for_display(model_id for model_id in replaced_ids if eligible(model_id))
 
 
 def _apply_platform_model_replacements(model_ids: Iterable[str]) -> tuple[str, ...]:
@@ -1431,21 +981,6 @@ def is_agentflow_model_catalog_id(model_id: str) -> bool:
         and get_model_category(model_id) == "chat"
         and spec is not None
         and spec.supports_tools is True
-    )
-
-
-def get_model_access_catalog_ids() -> list[str]:
-    """Return visible chat models, including models not yet proven invocable."""
-    eligible_ids = (
-        model_id
-        for model_id in get_known_model_ids()
-        if is_model_catalog_candidate(model_id) and get_model_category(model_id) == "chat"
-    )
-    replaced_ids = _apply_platform_model_replacements(eligible_ids)
-    return sort_model_ids_for_display(
-        model_id
-        for model_id in replaced_ids
-        if is_model_catalog_candidate(model_id) and get_model_category(model_id) == "chat"
     )
 
 
@@ -1485,11 +1020,6 @@ def sort_model_ids_for_display(model_ids: Iterable[str]) -> list[str]:
     return sorted(model_ids, key=model_display_sort_key)
 
 
-def get_supported_model_ids_for_display() -> list[str]:
-    """Return supported model IDs in selector display order."""
-    return sort_model_ids_for_display(get_supported_model_ids())
-
-
 def is_supported_model(model: object) -> bool:
     """True iff model is a non-empty canonical provider-qualified string."""
     if not isinstance(model, str):
@@ -1514,11 +1044,6 @@ def get_canonical_model_id(model: str) -> str | None:
     if extension_contribution_registry.platform_model_spec(model) is not None:
         return model
     return _MODEL_ID_ALIASES.get(model)
-
-
-def get_model_id_aliases(canonical_model_id: str) -> tuple[str, ...]:
-    """Return registered lookup aliases that resolve to a canonical model ID."""
-    return tuple(alias for alias, target in _MODEL_ID_ALIASES.items() if target == canonical_model_id)
 
 
 def normalize_supported_model_id(
@@ -1571,141 +1096,6 @@ SupportedModelId: TypeAlias = Annotated[
     BeforeValidator(_validate_supported_model_id_for_schema),
     Field(json_schema_extra=_add_supported_model_id_json_schema),
 ]
-
-
-def _validate_llm_config_values(
-    config: Mapping[str, Any], field_name: str, *, check_response_format_model: bool = True
-) -> None:
-    if "model" in config:
-        normalize_supported_model_id(
-            config["model"],
-            field_name=f"{field_name}.model",
-            allow_none=False,
-        )
-        if get_model_category(config["model"]) != "chat":
-            raise ValueError(
-                f"{field_name}.model must be a chat model; configure the tenant image-generation model separately"
-            )
-    if "temperature" in config:
-        temperature = config["temperature"]
-        if isinstance(temperature, bool) or not isinstance(temperature, int | float):
-            raise ValueError(f"{field_name}.temperature must be a number")
-    if "max_tokens" in config:
-        max_tokens = config["max_tokens"]
-        if isinstance(max_tokens, bool) or not isinstance(max_tokens, int):
-            raise ValueError(f"{field_name}.max_tokens must be an integer")
-        if max_tokens < 1:
-            raise ValueError(f"{field_name}.max_tokens must be a positive integer")
-        model = config.get("model")
-        model_spec = get_model_spec(model) if isinstance(model, str) else None
-        if model_spec is not None and model_spec.max_tokens is not None and max_tokens > model_spec.max_tokens:
-            raise ValueError(f"{field_name}.max_tokens cannot exceed {model_spec.max_tokens} for model '{model}'")
-    if "reasoning_effort" in config:
-        effort = config["reasoning_effort"]
-        if not isinstance(effort, str) or effort not in REASONING_EFFORT_VALUES:
-            supported = ", ".join(sorted(REASONING_EFFORT_VALUES))
-            raise ValueError(f"{field_name}.reasoning_effort must be one of: {supported}")
-    if "include_reasoning" in config and not isinstance(config["include_reasoning"], bool):
-        raise ValueError(f"{field_name}.include_reasoning must be a boolean")
-    if "reasoning" in config:
-        reasoning = config["reasoning"]
-        try:
-            ReasoningConfig.model_validate(reasoning)
-        except ValueError as exc:
-            raise ValueError(f"{field_name}.reasoning is invalid") from exc
-        if "reasoning_effort" in config:
-            raise ValueError(f"{field_name}.reasoning and legacy reasoning_effort cannot both be supplied")
-    _validate_optional_float_range(config, "top_p", field_name, minimum=0.0, maximum=1.0)
-    _validate_optional_float_range(config, "frequency_penalty", field_name, minimum=-2.0, maximum=2.0)
-    _validate_optional_float_range(config, "presence_penalty", field_name, minimum=-2.0, maximum=2.0)
-    response_format = config.get("response_format")
-    if response_format is not None:
-        validate_response_format(response_format)
-        model = config.get("model")
-        if check_response_format_model and isinstance(model, str):
-            validate_model_response_format(model, response_format)
-
-
-def build_llm_config(
-    config: object,
-    *,
-    field_name: str = "llm_config",
-    defaults: Mapping[str, Any] | None = None,
-    check_response_format_model: bool = True,
-) -> dict[str, Any]:
-    """Build a newly authored LLM config; a null value (including ``model``) leaves that setting unset."""
-    if not isinstance(config, dict):
-        raise ValueError(f"{field_name} must be an object")
-
-    unknown_keys = sorted((set(defaults or {}) | set(config)) - LLM_CONFIG_KEYS)
-    if unknown_keys:
-        raise ValueError(f"{field_name} contains unsupported keys: {', '.join(unknown_keys)}")
-
-    merged = {**dict(defaults or {}), **{key: value for key, value in config.items() if value is not None}}
-    _validate_llm_config_values(merged, field_name, check_response_format_model=check_response_format_model)
-    if merged.get("top_p") is not None and isinstance(merged.get("model"), str):
-        validate_top_p_value(merged["model"], merged["top_p"], field_name=field_name)
-    return merged
-
-
-def validate_llm_config_update(
-    update: dict[str, Any],
-    *,
-    field_name: str = "llm_config",
-) -> dict[str, Any]:
-    """Validate a partial update without rewriting its patch semantics; null clears a setting (``model`` included)."""
-    unknown_keys = sorted(set(update) - LLM_CONFIG_KEYS)
-    if unknown_keys:
-        raise ValueError(f"{field_name} contains unsupported keys: {', '.join(unknown_keys)}")
-
-    _validate_llm_config_values(
-        {key: value for key, value in update.items() if value is not None},
-        field_name,
-    )
-    if update.get("top_p") is not None and update.get("model") is not None:
-        validate_top_p_value(update["model"], update["top_p"], field_name=field_name)
-    return update
-
-
-def apply_llm_config_update(
-    current: Mapping[str, Any],
-    update: Mapping[str, Any],
-    *,
-    defaults: Mapping[str, Any] | None = None,
-) -> dict[str, Any]:
-    """Apply a partial LLM-config update; null removes an optional setting.
-
-    The result carries the reasoning choice as ``reasoning``, whichever key the patch or stored config used.
-    """
-    patch = validate_llm_config_update(dict(update))
-    merged = dict(current)
-    # A patch that chooses reasoning replaces the stored choice under either key.
-    if patch.get("reasoning") is not None or patch.get("reasoning_effort") is not None:
-        merged.pop("reasoning", None)
-        merged.pop("reasoning_effort", None)
-    for key, value in patch.items():
-        if value is None:
-            merged.pop(key, None)
-        else:
-            merged[key] = value
-    return build_llm_config(reasoning_effort_as_reasoning(merged), defaults=defaults)
-
-
-def _validate_optional_float_range(
-    config: Mapping[str, Any],
-    key: str,
-    field_name: str,
-    *,
-    minimum: float,
-    maximum: float,
-) -> None:
-    if key not in config:
-        return
-    value = config[key]
-    if isinstance(value, bool) or not isinstance(value, int | float):
-        raise ValueError(f"{field_name}.{key} must be a number")
-    if not minimum <= float(value) <= maximum:
-        raise ValueError(f"{field_name}.{key} must be between {minimum:g} and {maximum:g}")
 
 
 def supports_vision(model: str) -> bool:
@@ -1775,21 +1165,6 @@ def supports_top_p(model: str) -> bool:
     return spec.supports_top_p if spec else False
 
 
-def validate_top_p_capability(model: str | None, *, field_name: str = "llm_config") -> None:
-    """Reject a newly authored Top P override without proven model support."""
-    if not isinstance(model, str) or not supports_top_p(model):
-        raise ValueError(f"{field_name}.model {model!r} does not support Top P overrides")
-
-
-def validate_top_p_value(model: str, value: float, *, field_name: str = "llm_config") -> None:
-    """Reject a Top P value outside the effective model's published range."""
-    validate_top_p_capability(model, field_name=field_name)
-    _validate_optional_float_range({"top_p": value}, "top_p", field_name, minimum=0.0, maximum=1.0)
-    spec = get_model_spec(model)
-    if spec is None or not spec.accepts_top_p(float(value)):
-        raise ValueError(f"{field_name}.top_p={value!r} is outside the supported range for model '{model}'")
-
-
 def get_model_context_window(model: str) -> int | None:
     """Get the context window size for a given model.
 
@@ -1800,7 +1175,7 @@ def get_model_context_window(model: str) -> int | None:
 
 
 def public_rate_table(rates: RateTable | None) -> dict[str, float | None] | None:
-    """Project a ``ModelSpec`` rate table onto the legacy numeric API payload.
+    """Project a ``ModelSpec`` rate table onto the numeric API payload.
 
     Every bucket a rate table declares is sent, including the ones whose rate is
     ``None``. Dropping those keys would collapse "this model or route publishes
@@ -1811,7 +1186,7 @@ def public_rate_table(rates: RateTable | None) -> dict[str, float | None] | None
     ``None`` in, ``None`` out: a model with no rate table at all is a different
     statement from a table whose buckets are unpublished.
 
-    Rates narrow to ``float`` here because this is the historical numeric field.
+    Rates narrow to ``float`` for this numeric field.
     Clients that need the published rate exactly read the sibling
     ``*_exact`` string field, which :func:`serialize_rate_table` produces
     without going through binary floating point.
@@ -1856,82 +1231,6 @@ def normalize_temperature_for_model(model: str, temperature: float) -> float:
     if spec is None:
         return temperature
     return max(spec.min_temperature, min(spec.max_temperature, temperature))
-
-
-class LLMGenerationConfig(BaseModel):
-    """Validated generation knobs for framework-owned LLM operations."""
-
-    model_config = ConfigDict(extra="forbid", strict=True)
-
-    model: SupportedModelId | None = None
-    temperature: float | None = None
-    max_tokens: int | None = None
-    reasoning: ReasoningConfig | None = None
-    # Legacy input: validation converts it to ``reasoning``, so a validated config never carries it.
-    reasoning_effort: ReasoningEffortValue | None = None
-    # OpenRouter-only: controls OpenRouter's ``reasoning.exclude`` response-visibility
-    # flag. Supplying it for any other provider's model is rejected at dispatch.
-    include_reasoning: bool | None = None
-    top_p: float | None = None
-    frequency_penalty: float | None = None
-    presence_penalty: float | None = None
-
-    @model_validator(mode="before")
-    @classmethod
-    def validate_generation_config(cls, value: Any) -> Any:
-        if isinstance(value, cls):
-            return value
-        if isinstance(value, dict) and "response_format" in value:
-            raise ValueError("llm_config.response_format is owned by the operation and cannot be overridden")
-        return reasoning_effort_as_reasoning(build_llm_config(value))
-
-    @model_validator(mode="after")
-    def validate_model_capabilities(self) -> Self:
-        if self.model is None:
-            return self
-
-        spec = get_model_spec(self.model)
-        if spec is None:
-            raise ValueError(f"llm_config.model '{self.model}' has no ModelSpec")
-        reasoning_config = self.reasoning or ReasoningConfig()
-        resolve_reasoning(reasoning_config, spec)
-        if self.max_tokens is not None and spec.max_tokens is not None and self.max_tokens > spec.max_tokens:
-            raise ValueError(f"llm_config.max_tokens exceeds {spec.max_tokens} for model '{self.model}'")
-        if self.temperature is not None and not spec.min_temperature <= self.temperature <= spec.max_temperature:
-            raise ValueError(
-                f"llm_config.temperature must be between {spec.min_temperature:g} and "
-                f"{spec.max_temperature:g} for model '{self.model}'"
-            )
-        sampling_values = {
-            "temperature": self.temperature,
-            "top_p": self.top_p,
-            "frequency_penalty": self.frequency_penalty,
-            "presence_penalty": self.presence_penalty,
-        }
-        unsupported_sampling = [
-            name
-            for name, value in sampling_values.items()
-            if value is not None and name not in spec.supported_sampling_params
-        ]
-        if unsupported_sampling:
-            if "top_p" in unsupported_sampling:
-                raise ValueError(f"llm_config.model '{self.model}' does not support Top P overrides")
-            raise ValueError(
-                f"llm_config.model '{self.model}' does not support sampling parameters: "
-                f"{', '.join(unsupported_sampling)}"
-            )
-        if self.top_p is not None:
-            validate_top_p_value(self.model, self.top_p)
-        effective_effort = reasoning_config.effort
-        thinking_enabled = effective_effort is not None and spec.thinking_mechanism is not None
-        if thinking_enabled and spec.thinking_mechanism == "budget" and self.max_tokens is not None:
-            assert effective_effort is not None
-            budget_tokens = _REASONING_BUDGET_TOKENS[effective_effort]
-            if self.max_tokens <= budget_tokens:
-                raise ValueError(
-                    f"llm_config.max_tokens must exceed reasoning budget {budget_tokens} for model '{self.model}'"
-                )
-        return self
 
 
 def map_text_verbosity_for_model(verbosity: str | None, model: str) -> str | None:

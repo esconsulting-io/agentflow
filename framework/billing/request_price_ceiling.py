@@ -107,7 +107,10 @@ def estimate_image_reservation(snapshot: AttemptPriceSnapshot, quantities: Mappi
 
 def image_request_estimate(request_params: Mapping[str, Any]) -> dict[str, int]:
     from framework.llm.image_generation import ImageGenerationOptions
-    from framework.llm.model_registry import get_model_spec, validate_image_generation_model_id
+    from framework.llm.model_registry import (
+        get_model_spec,
+        validate_image_generation_model_id,
+    )
 
     model = request_params.get("model")
     if not isinstance(model, str):

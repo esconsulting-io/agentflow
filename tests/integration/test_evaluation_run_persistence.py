@@ -82,7 +82,7 @@ from framework.evals.judge_input import JUDGE_INSTRUCTIONS
 from framework.evals.question_sets import packaged_question_set_page
 from framework.llm import litellm_service as llm
 from framework.llm.litellm_service import _budget_context_for_provider_attempt
-from framework.llm.model_registry import ReasoningConfig
+from framework.llm.reasoning import ReasoningConfig
 from framework.observability.usage_context import LLMUsageContext
 from framework.services import ServiceRegistry, evaluation_run_service, outbox_service
 from framework.services.evaluation_run_service import (

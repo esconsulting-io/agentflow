@@ -31,7 +31,10 @@ from framework.execution import request_lock as request_dedup_module
 from framework.execution.request_lock import RequestLockLease, RequestLockUnavailable
 from framework.execution.runtime_context import RuntimeContext
 from framework.guardrails.execution import GuardrailExecutionPlan
-from framework.llm.model_registry import ReasoningBudgetTooLargeError, ReasoningNotSupportedError
+from framework.llm.reasoning import (
+    ReasoningBudgetTooLargeError,
+    ReasoningNotSupportedError,
+)
 from framework.models.agent_models import AgentConfig
 from framework.models.enums import ExecutionType
 from framework.models.executable import Event

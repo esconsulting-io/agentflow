@@ -148,7 +148,8 @@ from framework.llm.litellm_service import (
     record_provider_attempt_failure,
     require_provider_execution_accounting,
 )
-from framework.llm.model_registry import ReasoningConfig, normalize_supported_model_id
+from framework.llm.model_registry import normalize_supported_model_id
+from framework.llm.reasoning import ReasoningConfig
 from framework.llm.task_executor import execute_operation
 from framework.llm.usage_helpers import usage_details, usage_field, usage_int
 from framework.logging.enhanced_logger import get_logger

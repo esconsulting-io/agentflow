@@ -1761,7 +1761,7 @@ def test_model_options_check_access_per_scope_without_billing_reads(
     access_probe = AsyncMock(side_effect=access)
     monkeypatch.setattr("framework.llm.provider_model_access.resolve_provider_model_access", access_probe)
     monkeypatch.setattr(llm, "get_tenant_llm_service", lambda: tenant_service)
-    monkeypatch.setattr(llm, "get_model_access_catalog_ids", lambda: model_ids)
+    monkeypatch.setattr(llm, "get_model_catalog_ids", lambda **_kwargs: model_ids)
     monkeypatch.setattr(llm, "get_supported_byo_model_ids", lambda: (*model_ids, titan))
     register_model_specs(
         {

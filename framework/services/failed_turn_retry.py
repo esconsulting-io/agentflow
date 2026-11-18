@@ -31,7 +31,10 @@ from framework.database.base import (
 )
 from framework.database.connection import get_async_session, get_database
 from framework.database.migration_models import ConversationPart, ConversationRun, PromptBlock, PromptConfig
-from framework.llm.model_registry import ReasoningConfig, reasoning_effort_as_reasoning
+from framework.llm.reasoning import (
+    ReasoningConfig,
+    reasoning_effort_as_reasoning,
+)
 from framework.prompts.block_registry import prompt_block_registry
 from framework.prompts.catalog import build_agent_prompt_block_catalog, default_prompt_block_ids
 from framework.services.agent_chat_runtime import ACCEPTED_REQUEST_METADATA_KEY, start_conversation_run

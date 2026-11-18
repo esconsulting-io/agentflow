@@ -45,7 +45,10 @@ import os
 import re
 from typing import Any, Mapping, Sequence
 
-from framework.llm.model_registry import get_model_provider, get_model_spec
+from framework.llm.model_registry import (
+    get_model_provider,
+    get_model_spec,
+)
 from framework.llm.utils import extract_provider
 from framework.models.enums import (
     ACTIVE_TURN_RUNTIME_CONTEXT_KEY,

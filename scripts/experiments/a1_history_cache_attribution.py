@@ -76,7 +76,7 @@ from litellm.llms.anthropic.chat.transformation import AnthropicConfig
 
 from framework.agents.history_rebuilder import stamp_user_message
 from framework.llm.litellm_service import LiteLLMService
-from framework.llm.model_registry import ReasoningConfig
+from framework.llm.reasoning import ReasoningConfig
 from framework.models.enums import ACTIVE_TURN_RUNTIME_CONTEXT_KEY, MessageRole
 
 MODEL = "anthropic/claude-haiku-4-5-20251001"

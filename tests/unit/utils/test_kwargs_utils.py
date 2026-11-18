@@ -8,7 +8,7 @@ including the LLM override projection.
 from pydantic import BaseModel
 import pytest
 
-from framework.llm.model_registry import ReasoningConfig
+from framework.llm.reasoning import ReasoningConfig
 from framework.utils.kwargs_utils import (
     build_execution_kwargs,
     extract_client_continuation_ids,

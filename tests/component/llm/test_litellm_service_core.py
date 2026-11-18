@@ -34,13 +34,15 @@ from framework.llm.litellm_service import (
 )
 from framework.llm.model_registry import (
     ModelSpec,
-    ReasoningBudgetTooLargeError,
     ReasoningCapabilities,
+    ResponsesAPIRequiredError,
+    get_model_spec,
+)
+from framework.llm.reasoning import (
+    ReasoningBudgetTooLargeError,
     ReasoningConfig,
     ReasoningNotSupportedError,
-    ResponsesAPIRequiredError,
     background_reasoning_for_model,
-    get_model_spec,
 )
 from framework.models.enums import CACHED_TOOL_RESULT_KEY, USER_TURN_STARTED_AT_KEY
 from framework.models.executable import ExecutionContext

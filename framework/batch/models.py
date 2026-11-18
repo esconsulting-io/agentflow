@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from framework.knowledge.enrichment.models import CategoryMode, EnrichmentSchema, EnrichmentType
 from framework.knowledge.sources.url_safety import UnsafeUrlError, is_public_ip, parse_http_url
-from framework.llm.model_registry import ReasoningConfig
+from framework.llm.reasoning import ReasoningConfig
 from framework.llm.response_formats import strict_json_schema
 from framework.llm.task_executor import OperationConfig, OperationItem
 

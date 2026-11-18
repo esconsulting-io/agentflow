@@ -12,13 +12,17 @@ from pydantic import TypeAdapter, ValidationError
 
 from framework.database.base import ConversationData
 from framework.llm.litellm_service import LiteLLMService
-from framework.llm.model_registry import (
+from framework.llm.llm_config import (
     LLM_CONFIG_KEYS,
-    SAMPLING_PARAMETER_NAMES,
     LLMGenerationConfig,
-    background_reasoning_for_model,
     build_llm_config,
+)
+from framework.llm.model_registry import (
+    SAMPLING_PARAMETER_NAMES,
     get_model_spec,
+)
+from framework.llm.reasoning import (
+    background_reasoning_for_model,
     reasoning_effort_as_reasoning,
     supported_reasoning_efforts_payload,
 )

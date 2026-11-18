@@ -13,7 +13,10 @@ from framework.llm.litellm_service import (
     RunBudgetReached,
     UserBudgetLimitReached,
 )
-from framework.llm.model_registry import ReasoningBudgetTooLargeError, ReasoningNotSupportedError
+from framework.llm.reasoning import (
+    ReasoningBudgetTooLargeError,
+    ReasoningNotSupportedError,
+)
 from framework.mcp.token_refresh import McpReauthRequiredError
 from framework.services.tenant_llm_service import TenantModelPolicyError
 

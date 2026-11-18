@@ -20,10 +20,8 @@ from config.settings import (
     REFLECTION_CRITERIA_MAX_CHARS,
 )
 from framework.knowledge.retrieval_mode import RetrievalMode
-from framework.llm.model_registry import (
-    JsonSchemaModelId,
-    build_llm_config,
-)
+from framework.llm.llm_config import build_llm_config
+from framework.llm.model_registry import JsonSchemaModelId
 from framework.models.core_models import BaseAgentInfo
 from framework.models.kb_retrieval_options import KBRetrievalOptions
 from framework.models.memory_policy import MemoryPolicy

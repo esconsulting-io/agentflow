@@ -16,7 +16,11 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_
 from framework.database.base import AGENT_TEXT_PART_TYPE, is_user_visible_part
 from framework.database.connection import get_database
 from framework.evals.datasets import EvaluationQuestionInput
-from framework.llm.model_registry import ReasoningConfig, configured_llm_reasoning, reasoning_effort_as_reasoning
+from framework.llm.reasoning import (
+    ReasoningConfig,
+    configured_llm_reasoning,
+    reasoning_effort_as_reasoning,
+)
 from framework.models.agent_lab_recommendations import AgentLabEffectiveConfig
 from framework.models.evaluation_configuration import EvaluationAgentConfiguration
 from framework.models.evaluation_lab import EvaluationLabRunLink, EvaluationLabSource

@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.endpoints import agents
-from framework.llm.model_registry import ReasoningNotSupportedError
+from framework.llm.reasoning import ReasoningNotSupportedError
 from framework.services import subagent_service
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]

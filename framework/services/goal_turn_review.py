@@ -30,7 +30,7 @@ from framework.goals.models import (
 )
 from framework.goals.prompt_json import json_for_goal_prompt
 from framework.llm.litellm_service import LiteLLMService
-from framework.llm.model_registry import background_reasoning_for_model
+from framework.llm.reasoning import background_reasoning_for_model
 from framework.llm.response_formats import strict_json_schema
 from framework.llm.service_tier import get_background_service_tier
 from framework.logging.enhanced_logger import get_logger

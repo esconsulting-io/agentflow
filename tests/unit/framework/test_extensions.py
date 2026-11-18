@@ -65,9 +65,9 @@ from framework.knowledge.sources.public_fetch_policy import (
 from framework.llm.model_registry import (
     ModelSpec,
     SupportedModelId,
-    get_agentflow_model_catalog_ids,
     get_default_enabled_model_ids,
     get_extension_model_pricing_provenance,
+    get_model_catalog_ids,
     get_model_category,
     get_model_spec,
     get_supported_model_ids,
@@ -883,8 +883,8 @@ def test_extension_platform_model_policy_replaces_platform_ids_without_removing_
     assert is_supported_model(direct_model_id)
     assert profile_model_id in get_supported_model_ids()
     assert get_model_spec(profile_model_id) == profile_spec
-    assert direct_model_id not in get_agentflow_model_catalog_ids()
-    assert profile_model_id in get_agentflow_model_catalog_ids()
+    assert direct_model_id not in get_model_catalog_ids(agent_invocable=True)
+    assert profile_model_id in get_model_catalog_ids(agent_invocable=True)
     assert direct_model_id not in get_default_enabled_model_ids()
     assert profile_model_id in get_default_enabled_model_ids()
 

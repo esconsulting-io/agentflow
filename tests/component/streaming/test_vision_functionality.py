@@ -4,7 +4,10 @@ from unittest.mock import patch
 
 import pytest
 
-from framework.llm.model_registry import get_supported_model_ids, supports_vision
+from framework.llm.model_registry import (
+    get_supported_model_ids,
+    supports_vision,
+)
 from framework.vision.image_utils import determine_detail_level, get_image_mime_type
 
 pytestmark = [

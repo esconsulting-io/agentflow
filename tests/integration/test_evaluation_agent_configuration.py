@@ -18,7 +18,7 @@ from framework.database.connection import parse_database_url
 from framework.database.migration_models import Agent, BatchJob, EvaluationRun
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.evals.datasets import EvaluationQuestionInput, QuestionTurn
-from framework.llm.model_registry import ReasoningConfig
+from framework.llm.reasoning import ReasoningConfig
 from framework.models.evaluation_configuration import EvaluationAgentConfiguration
 from framework.services import evaluation_config_integrity as integrity, evaluation_run_service
 from framework.services.evaluation_run_service import (

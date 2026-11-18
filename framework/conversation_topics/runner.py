@@ -14,13 +14,15 @@ from framework.conversation_topics.models import Classification, classification_
 from framework.llm.helper_models import AgentFlowLLMHelper
 from framework.llm.litellm_service import BudgetLimitReached, LiteLLMService, RunBudgetReached
 from framework.llm.model_registry import (
+    get_model_context_window,
+    get_model_spec,
+    supports_json_schema_response_format,
+)
+from framework.llm.reasoning import (
     ReasoningConfig,
     ReasoningNotSupportedError,
     background_reasoning_for_model,
-    get_model_context_window,
-    get_model_spec,
     resolve_reasoning,
-    supports_json_schema_response_format,
 )
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import MetricsClient

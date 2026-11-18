@@ -103,15 +103,17 @@ from framework.extensions.eval_environments import (
     EvalEnvironmentError,
     eval_environment_registry,
 )
+from framework.llm.llm_config import LLMGenerationConfig
 from framework.llm.model_registry import (
     JsonSchemaModelId,
-    LLMGenerationConfig,
-    ReasoningConfig,
-    ReasoningNotSupportedError,
     SupportedModelId,
-    configured_llm_reasoning,
     get_model_spec,
     is_supported_model,
+)
+from framework.llm.reasoning import (
+    ReasoningConfig,
+    ReasoningNotSupportedError,
+    configured_llm_reasoning,
     reasoning_config_label,
     resolve_reasoning,
 )

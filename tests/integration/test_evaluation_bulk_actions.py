@@ -20,7 +20,7 @@ from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.batch.job_store import get_status, parse_metadata_dict
 from framework.database.connection import get_current_tenant, get_database, tenant_context
 from framework.llm import litellm_service as llm
-from framework.llm.model_registry import ReasoningConfig
+from framework.llm.reasoning import ReasoningConfig
 from framework.services import ServiceRegistry
 from framework.services.evaluation_run_service import EvaluationRunService
 from framework.utils import redis_pool

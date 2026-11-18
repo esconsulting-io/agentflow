@@ -2,7 +2,10 @@
 
 from pydantic import BaseModel, ConfigDict
 
-from framework.llm.model_registry import get_model_spec, validate_image_generation_model_id
+from framework.llm.model_registry import (
+    get_model_spec,
+    validate_image_generation_model_id,
+)
 
 
 class ImageGenerationError(RuntimeError):

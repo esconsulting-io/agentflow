@@ -9,7 +9,7 @@ import json
 from typing import Any
 
 from framework.cancellation import OperationCancelled
-from framework.llm.model_registry import ReasoningConfig
+from framework.llm.reasoning import ReasoningConfig
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.serialization import cleanup_json_response
 

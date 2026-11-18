@@ -15,7 +15,7 @@ from framework import ToolRuntimeContext, tool
 from framework.artifacts.progress import ArtifactProgress
 from framework.cancellation import OperationCancelled
 from framework.exceptions import ToolError
-from framework.llm.model_registry import background_reasoning_for_model
+from framework.llm.reasoning import background_reasoning_for_model
 from framework.security.redaction import redact_text
 from framework.services.artifact_service import ArtifactService
 from framework.services.service_registry import ServiceRegistry

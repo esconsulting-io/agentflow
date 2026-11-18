@@ -17,7 +17,7 @@ import pytest
 from framework.agents._models import LLMCallOverrides
 from framework.agents.agent import Agent
 from framework.llm.litellm_service import LiteLLMService
-from framework.llm.model_registry import ReasoningConfig
+from framework.llm.reasoning import ReasoningConfig
 from framework.models.executable import ExecutionContext
 from framework.services.tenant_llm_service import (
     SUPPORTED_PROVIDER_IDS,

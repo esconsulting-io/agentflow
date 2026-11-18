@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 
 from framework.artifacts.generation_errors import ArtifactRepairMode
 from framework.guardrails.execution import GuardrailExecutionPlan
-from framework.llm.model_registry import ReasoningConfig
+from framework.llm.reasoning import ReasoningConfig
 
 if TYPE_CHECKING:
     from framework.agents.response_chain import ResponseChainManager

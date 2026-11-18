@@ -49,12 +49,14 @@ from framework.database.base import (
 )
 from framework.database.connection import get_database
 from framework.execution.scoped_runtime import capture_runtime_model_policy_overlay
-from framework.llm.model_registry import (
+from framework.llm.llm_config import (
     LLM_CONFIG_KEYS,
     LLMGenerationConfig,
-    ReasoningNotSupportedError,
     build_llm_config,
-    get_model_spec,
+)
+from framework.llm.model_registry import get_model_spec
+from framework.llm.reasoning import (
+    ReasoningNotSupportedError,
     reasoning_effort_as_reasoning,
     supported_reasoning_efforts_payload,
 )

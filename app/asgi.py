@@ -96,7 +96,10 @@ from framework.llm.litellm_service import (
     RunBudgetReached,
     UserBudgetLimitReached,
 )
-from framework.llm.model_registry import ReasoningBudgetTooLargeError, ReasoningNotSupportedError
+from framework.llm.reasoning import (
+    ReasoningBudgetTooLargeError,
+    ReasoningNotSupportedError,
+)
 from framework.logging.enhanced_logger import get_logger, request_id_var
 from framework.mcp.token_refresh import McpReauthRequiredError
 from framework.plugins.contracts import ScopeDirectoryLoadingError

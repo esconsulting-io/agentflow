@@ -2,7 +2,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.llm.model_registry import ReasoningConfig
+from framework.llm.reasoning import ReasoningConfig
 from framework.services import chat_configuration_events, system_events
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]

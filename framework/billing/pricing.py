@@ -1,8 +1,10 @@
 """LLM cost computation against the canonical model registry.
 
-Rates live in :mod:`framework.llm.model_registry` as ``ModelSpec.cost_per_1k_tokens``
-— the same source that feeds the ``/api/v1/models`` UI endpoint. This module
-only computes per-call cost; it does not maintain a second rate table.
+Rates are ``ModelSpec.cost_per_1k_tokens`` (and its service-tier and
+long-context tables), loaded by :mod:`framework.llm.model_registry` from the
+checked-in catalog ``framework/llm/catalog/models.json`` -- the same source that
+feeds the ``/api/v1/models`` UI endpoint. This module only computes per-call
+cost; it does not maintain a second rate table.
 
 :func:`compute_cost` stamps each row's ``pricing_version`` with the code
 ``PRICING_VERSION``, the code rate snapshot id: ``code:`` plus the digest of the
@@ -11,8 +13,8 @@ static model catalog, the same identity model-spec rate cards carry, so rows in
 
 The lookup in :func:`compute_cost` raises ``KeyError`` on unknown models by
 design — silently defaulting to zero would under-bill customers and hide
-misconfiguration. Callers should either add the model to ``model_registry``
-or explicitly handle the exception.
+misconfiguration. Callers should either add the model to the catalog or
+explicitly handle the exception.
 
 Cached-rate convention (documented on ``ModelSpec.cost_per_1k_tokens``):
 - Rates are per model or route; no provider-wide multiplier is assumed.
@@ -64,7 +66,7 @@ logger = get_logger()
 PRICING_VERSION = f"code:{get_code_catalog_digest()}"
 
 _OPENAI_KNOWN_SERVICE_TIERS = frozenset({"default", "auto", "standard", "flex", "batch", "priority"})
-_ANTHROPIC_CACHE_WRITE_PROVIDERS = frozenset({"anthropic", "bedrock"})
+ANTHROPIC_CACHE_WRITE_PROVIDERS = frozenset({"anthropic", "bedrock"})
 CacheBucket = Literal["cached", "cache_write"]
 # Anthropic's published 1-hour cache-write rate, as a multiple of input. One
 # owner: it is both the exact price of a 1h write on a model that publishes
@@ -405,7 +407,7 @@ def compute_cost(
     # conservative ceiling below — the same 2x number, but flagged estimated rather
     # than silently charged as published.
     if (
-        spec.provider in _ANTHROPIC_CACHE_WRITE_PROVIDERS
+        spec.provider in ANTHROPIC_CACHE_WRITE_PROVIDERS
         and cache_write_ttl == "1h"
         and rates.get("cache_write") is not None
     ):

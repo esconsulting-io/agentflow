@@ -14,7 +14,7 @@ from framework.knowledge.query_processors.base import (
     QueryProcessorResult,
 )
 from framework.knowledge.search_config import get_performance_constant
-from framework.llm.model_registry import background_reasoning_for_model
+from framework.llm.reasoning import background_reasoning_for_model
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
 

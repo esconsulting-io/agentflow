@@ -12,7 +12,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.database.base import PromptBlockDefinition
 from framework.database.connection import get_async_session
-from framework.llm.model_registry import ReasoningConfig, configured_llm_reasoning
+from framework.llm.reasoning import (
+    ReasoningConfig,
+    configured_llm_reasoning,
+)
 from framework.models.enums import ExecutionType
 from framework.models.evaluation_configuration import EvaluationAgentConfiguration, EvaluationConfigurationCounts
 from framework.prompts.block_registry import prompt_block_registry
