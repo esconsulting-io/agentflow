@@ -1,4 +1,7 @@
+import json
 from pathlib import Path
+import subprocess
+import sys
 from types import SimpleNamespace
 import xml.etree.ElementTree as ET
 
@@ -6,9 +9,14 @@ import pytest
 
 from scripts.ci_test_sharding import (
     CIShardConfig,
+    SerialDurations,
     fail_selected_skip,
+    serial_shard_assignments,
 )
 from scripts.merge_ci_junit import merge_junit_reports
+from scripts.refresh_ci_serial_durations import serial_durations
+
+ROOT_DIR = Path(__file__).resolve().parents[3]
 
 
 @pytest.mark.parametrize(
@@ -21,6 +29,11 @@ from scripts.merge_ci_junit import merge_junit_reports
             "CI_UNIT_SHARD_INDEX",
         ),
         ({"CI_FAIL_ON_SKIP": "sometimes"}, "CI_FAIL_ON_SKIP"),
+        ({"CI_TEST_SHARD": "serial", "CI_SERIAL_SHARD_TOTAL": "0"}, "CI_SERIAL_SHARD_TOTAL"),
+        (
+            {"CI_TEST_SHARD": "serial", "CI_SERIAL_SHARD_TOTAL": "16", "CI_SERIAL_SHARD_INDEX": "16"},
+            "CI_SERIAL_SHARD_INDEX",
+        ),
     ],
 )
 def test_ci_shard_configuration_rejects_invalid_values(environment: dict[str, str], message: str) -> None:
@@ -79,3 +92,102 @@ def test_merge_junit_reports_preserves_suites_and_aggregates_totals(tmp_path: Pa
         "time": "3.750000",
     }
     assert [suite.attrib["name"] for suite in root.findall("testsuite")] == ["unit-1/unit", "serial/serial"]
+
+
+def test_serial_shard_count_and_index_come_from_the_environment() -> None:
+    config = CIShardConfig.from_environment(
+        {"CI_TEST_SHARD": "serial", "CI_SERIAL_SHARD_TOTAL": "16", "CI_SERIAL_SHARD_INDEX": "15"}
+    )
+
+    assert (config.serial_shard_index, config.serial_shard_total) == (15, 16)
+    assert config.partition_name == "serial-16-of-16"
+
+
+_NODEIDS = [
+    f"tests/integration/test_module_{module}.py::test_case_{case}" for module in range(30) for case in range(20)
+]
+_DURATIONS = SerialDurations(
+    default_seconds=0.2,
+    seconds={nodeid: float(index % 37) for index, nodeid in enumerate(_NODEIDS) if index % 3 == 0},
+)
+
+
+@pytest.mark.parametrize("shard_total", [1, 6, 16])
+def test_every_serial_test_lands_in_exactly_one_shard(shard_total: int) -> None:
+    assignments = serial_shard_assignments(nodeids=_NODEIDS, durations=_DURATIONS, shard_total=shard_total)
+
+    assert set(assignments) == set(_NODEIDS)
+    shards = [{nodeid for nodeid, shard in assignments.items() if shard == index} for index in range(shard_total)]
+    assert sum(len(shard) for shard in shards) == len(_NODEIDS)
+    assert set().union(*shards) == set(_NODEIDS)
+
+
+def test_serial_shards_balance_recorded_durations() -> None:
+    assignments = serial_shard_assignments(nodeids=_NODEIDS, durations=_DURATIONS, shard_total=16)
+
+    loads = [0.0] * 16
+    for nodeid, shard in assignments.items():
+        loads[shard] += _DURATIONS.seconds.get(nodeid, _DURATIONS.default_seconds)
+    assert max(loads) - min(loads) <= max(_DURATIONS.seconds.values())
+
+
+def test_serial_shard_assignment_is_identical_in_separate_processes() -> None:
+    program = (
+        "import json, random, sys\n"
+        "from scripts.ci_test_sharding import SerialDurations, serial_shard_assignments\n"
+        "nodeids, seconds = json.load(sys.stdin)\n"
+        "random.shuffle(nodeids)\n"
+        "durations = SerialDurations(default_seconds=0.2, seconds=seconds)\n"
+        "print(json.dumps(serial_shard_assignments(nodeids=nodeids, durations=durations, shard_total=16)))\n"
+    )
+    payload = json.dumps([_NODEIDS, dict(_DURATIONS.seconds)])
+
+    runs = [
+        subprocess.run(
+            [sys.executable, "-c", program],
+            input=payload,
+            capture_output=True,
+            text=True,
+            check=True,
+            cwd=ROOT_DIR,
+            env={"PYTHONHASHSEED": seed, "PYTHONPATH": str(ROOT_DIR)},
+        ).stdout
+        for seed in ("1", "2")
+    ]
+
+    assert json.loads(runs[0]) == json.loads(runs[1])
+    assert json.loads(runs[0]) == serial_shard_assignments(nodeids=_NODEIDS, durations=_DURATIONS, shard_total=16)
+
+
+def test_checked_in_serial_durations_load() -> None:
+    durations = SerialDurations.load()
+
+    assert durations.default_seconds > 0
+    assert all(nodeid.startswith("tests/") and "::" in nodeid for nodeid in durations.seconds)
+
+
+def test_serial_durations_record_slow_tests_by_node_id(tmp_path: Path) -> None:
+    module = tmp_path / "tests" / "integration" / "test_slow.py"
+    module.parent.mkdir(parents=True)
+    module.write_text("", encoding="utf-8")
+    root = ET.Element("testsuites")
+    suite = ET.SubElement(root, "testsuite", name="pytest")
+    for classname, name, seconds in [
+        ("tests.integration.test_slow", "test_module_level", "12.34"),
+        ("tests.integration.test_slow.TestGrouped", "test_in_class[case]", "3.0"),
+        ("tests.integration.test_slow", "test_fast", "0.2"),
+        ("tests.integration.test_fast", "test_quick", "0.4"),
+        ("tests.integration.test_removed", "test_gone", "40.0"),
+    ]:
+        ET.SubElement(suite, "testcase", classname=classname, name=name, time=seconds)
+    junit_path = tmp_path / "pytest-junit.xml"
+    ET.ElementTree(root).write(junit_path, encoding="utf-8", xml_declaration=True)
+    (tmp_path / "tests" / "integration" / "test_fast.py").write_text("", encoding="utf-8")
+
+    assert serial_durations(junit_paths=[junit_path], root_dir=tmp_path) == {
+        "default_seconds": 0.3,
+        "seconds": {
+            "tests/integration/test_slow.py::TestGrouped::test_in_class[case]": 3.0,
+            "tests/integration/test_slow.py::test_module_level": 12.3,
+        },
+    }

@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 import hashlib
+import json
 import os
-from pathlib import PurePath
+from pathlib import Path, PurePath
 
 import pytest
 
@@ -14,6 +15,7 @@ PARALLEL_TEST_ROOTS = frozenset({("tests", "component"), ("tests", "unit")})
 SERIAL_MARKERS = frozenset({"api", "database", "e2e", "integration"})
 VALID_SHARD_MODES = frozenset({"all", "serial", "unit"})
 _TRUE_VALUES = frozenset({"1", "true", "yes"})
+SERIAL_DURATIONS_PATH = Path(__file__).with_name("ci_serial_durations.json")
 
 
 @dataclass(frozen=True)
@@ -98,6 +100,39 @@ def assigned_partition(
     return f"unit-{unit_partition(test_path, unit_shard_total)}"
 
 
+@dataclass(frozen=True)
+class SerialDurations:
+    """Recorded serial test durations; tests absent from ``seconds`` cost ``default_seconds``."""
+
+    default_seconds: float
+    seconds: Mapping[str, float]
+
+    @classmethod
+    def load(cls, path: Path = SERIAL_DURATIONS_PATH) -> SerialDurations:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        return cls(default_seconds=float(payload["default_seconds"]), seconds=payload["seconds"])
+
+
+def serial_shard_assignments(*, nodeids: Iterable[str], durations: SerialDurations, shard_total: int) -> dict[str, int]:
+    """Place each test on the least-loaded shard, longest recorded duration first.
+
+    The order depends only on (duration, node id), so every shard process
+    computes the same assignment from the same collected tests.
+    """
+
+    loads = [0.0] * shard_total
+    assignments: dict[str, int] = {}
+    weighted = sorted(
+        ((durations.seconds.get(nodeid, durations.default_seconds), nodeid) for nodeid in set(nodeids)),
+        key=lambda entry: (-entry[0], entry[1]),
+    )
+    for seconds, nodeid in weighted:
+        shard = min(range(shard_total), key=lambda index: (loads[index], index))
+        assignments[nodeid] = shard
+        loads[shard] += seconds
+    return assignments
+
+
 def _item_path(item: pytest.Item, root_path: PurePath) -> PurePath:
     try:
         return PurePath(item.path.relative_to(root_path))
@@ -127,24 +162,30 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     }
 
     target_partition = "serial" if shard_config.mode == "serial" else f"unit-{shard_config.unit_shard_index}"
-    selected: list[pytest.Item] = []
-    deselected: list[pytest.Item] = []
-    for item in items:
-        partition = assigned_partition(
+    partitions = {
+        item: assigned_partition(
             test_path=item_paths[item],
             serial_paths=serial_paths,
             unit_shard_total=shard_config.unit_shard_total,
         )
-        # Split whole modules across isolated jobs, never concurrent workers
-        # sharing a database. The default still runs the entire serial suite.
-        if (
-            partition == "serial"
-            and shard_config.mode == "serial"
-            and unit_partition(item_paths[item], shard_config.serial_shard_total) != shard_config.serial_shard_index
-        ):
+        for item in items
+    }
+    # Split serial tests across isolated jobs, never concurrent workers sharing
+    # a database. The default still runs the entire serial suite.
+    serial_shards: dict[str, int] = {}
+    if shard_config.mode == "serial" and shard_config.serial_shard_total > 1:
+        serial_shards = serial_shard_assignments(
+            nodeids=(item.nodeid for item in items if partitions[item] == "serial"),
+            durations=SerialDurations.load(),
+            shard_total=shard_config.serial_shard_total,
+        )
+    selected: list[pytest.Item] = []
+    deselected: list[pytest.Item] = []
+    for item in items:
+        if serial_shards and serial_shards.get(item.nodeid) != shard_config.serial_shard_index:
             deselected.append(item)
             continue
-        (selected if partition == target_partition else deselected).append(item)
+        (selected if partitions[item] == target_partition else deselected).append(item)
 
     items[:] = selected
     config.hook.pytest_deselected(items=deselected)

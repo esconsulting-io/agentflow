@@ -1,0 +1,79 @@
+"""Rebuild ``scripts/ci_serial_durations.json`` from serial-shard JUnit reports.
+
+Download every ``ci-test-reports-serial-*`` artifact of one CI run, then pass
+their ``pytest-junit.xml`` files::
+
+    gh run download <run-id> -R esconsulting-io/agentflow -p 'ci-test-reports-serial-*' -D /tmp/serial-reports
+    uv run python -m scripts.refresh_ci_serial_durations /tmp/serial-reports/*/pytest-junit.xml
+
+Tests at or above ``RECORDED_THRESHOLD_SECONDS`` are recorded by node id; every
+other test, including tests added after the refresh, is weighted with the mean
+duration of the unrecorded tests. Node ids longer than ``MAX_RECORDED_NODEID_LENGTH``
+(parametrized with whole documents) are weighted the same way to keep the file
+reviewable. Reports from modules that no longer exist
+are left out because those tests can no longer be collected.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+import sys
+import xml.etree.ElementTree as ET
+
+from scripts.ci_test_sharding import SERIAL_DURATIONS_PATH
+
+ROOT_DIR = Path(__file__).resolve().parents[1]
+RECORDED_THRESHOLD_SECONDS = 1.0
+MAX_RECORDED_NODEID_LENGTH = 500
+
+
+def junit_nodeid(*, classname: str, name: str, root_dir: Path) -> str | None:
+    """Rebuild the pytest node id from a JUnit ``classname`` such as ``tests.api.test_x.TestCase``.
+
+    Returns ``None`` when no module under ``root_dir`` matches the classname.
+    """
+
+    parts = classname.split(".")
+    for module_length in range(len(parts), 0, -1):
+        module_path = Path(*parts[:module_length]).with_suffix(".py")
+        if (root_dir / module_path).is_file():
+            return "::".join([module_path.as_posix(), *parts[module_length:], name])
+    return None
+
+
+def serial_durations(*, junit_paths: list[Path], root_dir: Path) -> dict[str, object]:
+    seconds: dict[str, float] = {}
+    removed_modules: set[str] = set()
+    for junit_path in junit_paths:
+        for case in ET.parse(junit_path).getroot().iter("testcase"):
+            nodeid = junit_nodeid(classname=case.attrib["classname"], name=case.attrib["name"], root_dir=root_dir)
+            if nodeid is None:
+                removed_modules.add(case.attrib["classname"])
+                continue
+            seconds[nodeid] = float(case.attrib["time"])
+    if removed_modules:
+        print(f"Left out tests from {len(removed_modules)} removed test classes or modules", file=sys.stderr)
+    unrecorded = [value for value in seconds.values() if value < RECORDED_THRESHOLD_SECONDS]
+    return {
+        "default_seconds": round(sum(unrecorded) / len(unrecorded), 2) if unrecorded else RECORDED_THRESHOLD_SECONDS,
+        "seconds": {
+            nodeid: round(value, 1)
+            for nodeid, value in sorted(seconds.items())
+            if value >= RECORDED_THRESHOLD_SECONDS and len(nodeid) <= MAX_RECORDED_NODEID_LENGTH
+        },
+    }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("junit_paths", nargs="+", type=Path)
+    parser.add_argument("--output", type=Path, default=SERIAL_DURATIONS_PATH)
+    arguments = parser.parse_args()
+    payload = serial_durations(junit_paths=arguments.junit_paths, root_dir=ROOT_DIR)
+    arguments.output.write_text(json.dumps(payload, indent=1) + "\n", encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()

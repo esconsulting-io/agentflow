@@ -477,16 +477,13 @@ jobs:
     needs: lockfiles
     name: test / database-security ${{ matrix.shard_number }}
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'ubicloud-standard-2' || 'ubuntu-latest' }}
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - shard_index: 0
-            shard_number: 1
-          - shard_index: 1
-            shard_number: 2
-          - shard_index: 2
-            shard_number: 3
+        # The serial shard count is the length of this list; the run step and
+        # the report merge read it back through strategy.job-total.
+        shard_number: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
     permissions:
       contents: read
     env:
@@ -555,19 +552,6 @@ jobs:
           python3 -I scripts/fetch_pyodide_assets.py "$HOME/.cache/agentflow-pyodide/assets"
           echo "AGENTFLOW_PYODIDE_DIR=$HOME/.cache/agentflow-pyodide/assets" >> "$GITHUB_ENV"
 
-      - name: Check application import
-        run: |
-          timeout 30s uv run python -c "
-          import sys
-          sys.path.insert(0, '.')
-          try:
-              from main import app
-              print('Application imports successfully')
-          except Exception as exc:
-              print(f'Application import failed: {exc}')
-              sys.exit(1)
-          "
-
       # Same reason as the unit shard: the semantic boundary model is loaded
       # with local_files_only=True and must be provisioned before pytest.
       - name: Cache semantic boundary model
@@ -595,10 +579,13 @@ jobs:
           DEV_AUTH_BYPASS: "true"
           CI_TEST_SHARD: serial
           CI_UNIT_SHARD_TOTAL: 2
-          CI_SERIAL_SHARD_INDEX: ${{ matrix.shard_index }}
-          CI_SERIAL_SHARD_TOTAL: 3
+          CI_SERIAL_SHARD_INDEX: ${{ strategy.job-index }}
+          CI_SERIAL_SHARD_TOTAL: ${{ strategy.job-total }}
           CI_REPORT_DIR: test-reports/serial-${{ matrix.shard_number }}
-        run: uv run bash scripts/run_ci_tests.sh
+        run: |
+          mkdir -p "$CI_REPORT_DIR"
+          echo "$CI_SERIAL_SHARD_TOTAL" > "$CI_REPORT_DIR/serial-shard-total"
+          uv run bash scripts/run_ci_tests.sh
 
       - name: Upload serial shard reports
         if: always()
@@ -703,9 +690,15 @@ jobs:
         run: |
           set -euo pipefail
 
+          mapfile -t serial_totals < <(cat test-reports/shards/ci-test-reports-serial-*/serial-shard-total | sort -u)
+          if (( ${#serial_totals[@]} != 1 )); then
+            echo "::error::Database/security shards disagree on or never recorded their shard count: ${serial_totals[*]:-none}."
+            exit 1
+          fi
+          expected_reports=$(( 2 + serial_totals[0] ))
           mapfile -t junit_reports < <(find test-reports/shards -name pytest-junit.xml -type f | sort)
-          if (( ${#junit_reports[@]} != 5 )); then
-            echo "::error::Expected 5 JUnit reports (2 unit, 3 database/security), found ${#junit_reports[@]}."
+          if (( ${#junit_reports[@]} != expected_reports )); then
+            echo "::error::Expected ${expected_reports} JUnit reports (2 unit, ${serial_totals[0]} database/security), found ${#junit_reports[@]}."
             exit 1
           fi
 
