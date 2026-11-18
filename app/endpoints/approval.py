@@ -24,6 +24,7 @@ from framework.models.approval_models import (
 )
 from framework.registry import tool_registry
 from framework.services.approval_manager import get_approval_manager
+from framework.services.artifact_service import ArtifactService
 from framework.services.tool_pre_authorization import approval_contract
 
 # Router with authentication required for all routes
@@ -218,16 +219,29 @@ async def respond_to_approval(
         raise HTTPException(status_code=403, detail="Not authorized to respond to this approval") from None
     except ApprovalInvalidStatusError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
-    except ApprovalOrphanedError as exc:
-        raise HTTPException(
-            status_code=409,
-            detail=str(exc),
-        ) from exc
+    except ApprovalOrphanedError:
+        outcome = ApprovalDecisionOutcome.REJECTED
 
     if outcome == ApprovalDecisionOutcome.REJECTED:
+        resolved = await ArtifactService.get_approval_response(approval_id)
+        if resolved is None:
+            raise HTTPException(
+                status_code=503,
+                detail={
+                    "code": "approval_resolution_pending",
+                    "message": "The approval decision could not be confirmed. Try again shortly.",
+                },
+            )
         raise HTTPException(
             status_code=409,
-            detail="Approval request is expired, unavailable, or already processed",
+            detail={
+                "code": "approval_resolved",
+                "message": "The approval request has already resolved.",
+                "approval_status": resolved.status.value,
+                "approval_wait_ms": None
+                if resolved.response_time_seconds is None
+                else round(resolved.response_time_seconds * 1000),
+            },
         )
 
     if outcome == ApprovalDecisionOutcome.ACCEPTED:

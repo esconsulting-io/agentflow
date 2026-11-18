@@ -71,6 +71,7 @@ from framework.models.approval_models import (
     ApprovalRequest,
     ApprovalResponse,
     ApprovalStatus,
+    ApprovalTimelineState,
     parse_approval_datetime,
     validate_approval_timeout_seconds,
 )
@@ -1530,6 +1531,23 @@ class ArtifactService:
             conversation_id=conversation_id,
         )
         return [ArtifactService.approval_request_from_artifact(artifact) for artifact in artifacts]
+
+    @staticmethod
+    async def list_approval_timeline_states(conversation_id: str) -> list[ApprovalTimelineState]:
+        artifacts = await ArtifactService.get_artifacts_by_type(APPROVAL_ARTIFACT_TYPE, conversation_id=conversation_id)
+        return [
+            ApprovalTimelineState(
+                request_id=artifact.id,
+                status=ApprovalStatus(artifact.state["status"]),
+                response_time_seconds=artifact.state.get("response_time_seconds"),
+            )
+            for artifact in artifacts
+        ]
+
+    @staticmethod
+    async def resolve_terminal_approval_markers() -> int:
+        db = await get_database()
+        return await db.resolve_terminal_approval_markers()
 
     @staticmethod
     async def update_approval_artifact_state(

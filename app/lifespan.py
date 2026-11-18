@@ -613,7 +613,7 @@ async def _run_stale_calls_cleanup() -> None:
 
 
 async def _run_approval_cleanup() -> None:
-    """Periodically terminalize expired approvals and safe single-worker orphans."""
+    """Resolve expired or orphaned approvals and repair terminal approval attention."""
     from framework.database.connection import tenant_context
     from framework.services.approval_manager import get_approval_manager
 
@@ -629,9 +629,11 @@ async def _run_approval_cleanup() -> None:
                         manager = get_approval_manager()
                         expired = await manager.cleanup_expired_requests()
                         orphaned = await manager.cleanup_orphaned_requests()
-                        if expired or orphaned:
+                        resolved_markers = await manager.cleanup_resolved_markers()
+                        if expired or orphaned or resolved_markers:
                             logger.info(
-                                f"Approval cleanup for tenant {tenant_name}: expired={expired}, orphaned={orphaned}"
+                                f"Approval cleanup for tenant {tenant_name}: expired={expired}, "
+                                f"orphaned={orphaned}, resolved_markers={resolved_markers}"
                             )
         except asyncio.CancelledError:
             raise

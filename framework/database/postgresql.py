@@ -3738,7 +3738,7 @@ class PostgreSQLDatabase(
         return True
 
     @staticmethod
-    async def _project_orphaned_approval_marker(
+    async def _project_terminal_approval_marker(
         session: AsyncSession,
         artifact: ArtifactData,
         projection: ArtifactPersistenceProjection,
@@ -3748,7 +3748,8 @@ class PostgreSQLDatabase(
         status = artifact.state["status"]
         if type(status) is not str:
             raise TypeError(f"Approval artifact {artifact.id} status must be a string")
-        if status != ApprovalStatus.ORPHANED.value:
+        status = ApprovalStatus(status)
+        if status == ApprovalStatus.PENDING:
             return False
         reason = artifact.state["reason"]
         if reason is not None and type(reason) is not str:
@@ -3785,12 +3786,12 @@ class PostgreSQLDatabase(
             if run_id is not None and (type(run_id) is not str or not run_id or run_id != run_id.strip()):
                 raise ValueError(f"Approval marker {marker.id} has an invalid run_id")
 
-        now = utc_now_naive()
+        now = func.timezone("UTC", func.clock_timestamp())
         marker.state = "resolved"
         marker.resolved_at = now
         marker.updated_at = now
 
-        if run_id is not None:
+        if run_id is not None and status == ApprovalStatus.ORPHANED:
             run_result = await session.execute(
                 select(ConversationRun)
                 .where(
@@ -3810,6 +3811,31 @@ class PostgreSQLDatabase(
                     "message": reason,
                 }
         return True
+
+    async def resolve_terminal_approval_markers(self) -> int:
+        """Repair attention left active by an already-resolved approval's lost stream."""
+        terminal_approval = exists().where(
+            ArtifactInstance.id == ConversationMarker.source_id,
+            ArtifactInstance.conversation_id == ConversationMarker.conversation_id,
+            ArtifactInstance.artifact_type == "approval_request",
+            ArtifactInstance.state["status"]
+            .as_string()
+            .in_([status.value for status in ApprovalStatus if status != ApprovalStatus.PENDING]),
+        )
+        now = func.timezone("UTC", func.clock_timestamp())
+        async with self.async_session_factory() as session, session.begin():
+            result = await session.execute(
+                update(ConversationMarker)
+                .where(
+                    ConversationMarker.kind == "needs_approval",
+                    ConversationMarker.source_type == "approval_request",
+                    ConversationMarker.state == "active",
+                    terminal_approval,
+                )
+                .values(state="resolved", resolved_at=now, updated_at=now)
+                .execution_options(synchronize_session=False)
+            )
+            return result.rowcount
 
     async def create_artifact(
         self,
@@ -4168,14 +4194,18 @@ class PostgreSQLDatabase(
                     updated_artifact,
                     review_marker_projector,
                 )
-                approval_marker_changed = await self._project_orphaned_approval_marker(
+                approval_marker_changed = await self._project_terminal_approval_marker(
                     session,
                     updated_artifact,
                     review_marker_projection,
                 )
 
                 await session.commit()
-                if marker_changed or approval_marker_changed:
+                if (
+                    marker_changed
+                    or approval_marker_changed
+                    or isinstance(review_marker_projection, ApprovalArtifactPersistenceProjection)
+                ):
                     await notify_conversation_stream_changed(updated_artifact.conversation_id)
                 return updated_artifact, previous_state, True
 

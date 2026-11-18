@@ -37,6 +37,7 @@ from framework.guardrails.review import (
 from framework.knowledge.retrieval_mode import RETRIEVAL_MODES
 from framework.llm.model_registry import get_model_provider
 from framework.logging.enhanced_logger import get_logger
+from framework.models.approval_models import ApprovalTimelineState
 from framework.models.enums import CACHED_TOOL_RESULT_KEY
 from framework.models.executable import Event, is_nonblocking_question_content
 from framework.observability.request_debug import DEBUG_CAPTURE_METRIC_KEY
@@ -464,6 +465,7 @@ class TimelineBuilder:
         runs: list[ConversationRunData] | None = None,
         memory_recall_viewer_user_id: str | None = None,
         budget_warnings_by_part_id: dict[str, dict[str, Any]] | None = None,
+        approval_states: list[ApprovalTimelineState] | None = None,
     ) -> None:
         self._parts = parts
         self._metrics = metrics
@@ -474,6 +476,7 @@ class TimelineBuilder:
         self._runs_by_root_call_id = {run.root_call_id: run for run in reversed(runs or []) if run.root_call_id}
         self._memory_recall_viewer_user_id = memory_recall_viewer_user_id
         self._budget_warnings_by_part_id = budget_warnings_by_part_id or {}
+        self._approval_states = {state.request_id: state for state in approval_states or []}
 
         # Lookup tables built during _prepare()
         self._attachments_by_id: dict[str, list[dict[str, Any]]] = {}
@@ -487,6 +490,13 @@ class TimelineBuilder:
         self._first_user_part_id: str | None = None
         self._nonblocking_question_answers: dict[str, dict[str, Any]] = {}
         self._prepared = False
+
+    @staticmethod
+    def has_approval_requests(parts: list[ConversationPartData]) -> bool:
+        return any(
+            _interaction_event_type(part.extra_metadata, part=part) in {"approval_required", "approval_pending"}
+            for part in parts
+        )
 
     # ------------------------------------------------------------------
     # Public entry point
@@ -1607,6 +1617,15 @@ class TimelineBuilder:
             "seq": seq,
         }
         metadata = _terminal_outcome_metadata(extra)
+        if event_type in {"approval_required", "approval_pending"}:
+            approval_id = interaction_payload.get("id")
+            if not isinstance(approval_id, str) or not approval_id:
+                raise ValueError("Approval timeline events require a non-empty request id")
+            approval = self._approval_states.get(approval_id)
+            if approval is not None:
+                metadata["approval_status"] = approval.status.value
+                if approval.wait_duration_ms is not None:
+                    metadata["approval_wait_ms"] = approval.wait_duration_ms
         if show_prompt_to_user:
             metadata = {"show_prompt_to_user": True, "display_name": call_name or "Assistant", **metadata}
         if metadata:

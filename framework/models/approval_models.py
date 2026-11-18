@@ -251,6 +251,18 @@ class ApprovalResponse(BaseModel):
         return parse_approval_datetime(value)
 
 
+class ApprovalTimelineState(BaseModel):
+    """Durable approval outcome and recorded wait time for timeline hydration."""
+
+    request_id: str
+    status: ApprovalStatus
+    response_time_seconds: Annotated[float, Field(strict=True, ge=0)] | None = None
+
+    @property
+    def wait_duration_ms(self) -> int | None:
+        return None if self.response_time_seconds is None else round(self.response_time_seconds * 1000)
+
+
 class ApprovalStats(BaseModel):
     """Enhanced statistics for approval tracking."""
 

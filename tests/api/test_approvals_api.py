@@ -14,6 +14,7 @@ from framework.models.approval_models import (
     ApprovalStatus,
 )
 from framework.services.approval_manager import ApprovalManager
+from framework.services.artifact_service import ArtifactService
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.utils.approval_artifacts import install_approval_artifact_store
 from tests.utils.real_data_factory import RealTestDataFactory
@@ -210,6 +211,68 @@ async def test_respond_to_approval_approves_request(
     assert result.request_id == request.id
     assert result.approver == canonical_test_user_id("auth0|test-user")
     assert request.id not in approval_manager.pending_requests
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "status",
+    [
+        ApprovalStatus.APPROVED,
+        ApprovalStatus.DENIED,
+        ApprovalStatus.TIMEOUT,
+        ApprovalStatus.CANCELLED,
+        ApprovalStatus.ORPHANED,
+    ],
+)
+async def test_conflicting_decision_returns_the_durable_approval_outcome(api_client, auth_user, status):
+    request = ApprovalRequest(
+        id=str(uuid.uuid4()),
+        tool_id="search",
+        tool_name="search",
+        arguments={},
+        conversation_id="conv_test",
+        user_id=auth_user.user_id,
+    )
+    await ArtifactService.create_approval_artifact(request)
+    await ArtifactService.update_approval_artifact_state(
+        request.id,
+        {
+            "status": status.value,
+            "reason": "settled",
+            "approver": auth_user.user_id,
+            "modified_arguments": None,
+            "responded_at": request.timestamp.isoformat(),
+            "response_time_seconds": 0.0,
+            "escalated": False,
+        },
+    )
+    response = await api_client.post(f"/api/v1/approvals/{request.id}/respond", json={"status": "approved"})
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "approval_resolved"
+    assert response.json()["detail"]["approval_status"] == status.value
+    assert response.json()["detail"]["approval_wait_ms"] == 0
+
+
+@pytest.mark.asyncio
+async def test_pending_coordination_failure_is_retryable_not_a_terminal_approval(
+    api_client, approval_manager, auth_user, monkeypatch
+):
+    request = ApprovalRequest(
+        id=str(uuid.uuid4()),
+        tool_id="search",
+        tool_name="search",
+        arguments={},
+        conversation_id="conv_test",
+        user_id=auth_user.user_id,
+    )
+    await ArtifactService.create_approval_artifact(request)
+    monkeypatch.setattr(
+        approval_manager, "respond_to_approval", AsyncMock(return_value=ApprovalDecisionOutcome.REJECTED)
+    )
+    response = await api_client.post(f"/api/v1/approvals/{request.id}/respond", json={"status": "approved"})
+    assert response.status_code == 503
+    assert response.json()["detail"]["code"] == "approval_resolution_pending"
+    assert (await ArtifactService.get_approval_request(request.id)).status == ApprovalStatus.PENDING
 
 
 @pytest.mark.asyncio

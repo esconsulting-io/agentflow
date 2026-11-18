@@ -1549,7 +1549,7 @@ async def test_postgres_orphan_transition_projects_marker_before_commit(
     database._async_session_factory = lambda: session
     project_orphan = AsyncMock(return_value=True)
     notify = AsyncMock()
-    monkeypatch.setattr(database, "_project_orphaned_approval_marker", project_orphan)
+    monkeypatch.setattr(database, "_project_terminal_approval_marker", project_orphan)
     monkeypatch.setattr(postgresql_module, "notify_conversation_stream_changed", notify)
     projection = ApprovalArtifactPersistenceProjection(artifact_type=APPROVAL_ARTIFACT_TYPE)
 
@@ -1572,7 +1572,17 @@ async def test_postgres_orphan_transition_projects_marker_before_commit(
     notify.assert_awaited_once_with("conv_1")
 
 
-async def test_orphan_projection_resolves_marker_and_fails_waiting_run() -> None:
+@pytest.mark.parametrize(
+    "status",
+    [
+        ApprovalStatus.APPROVED,
+        ApprovalStatus.DENIED,
+        ApprovalStatus.TIMEOUT,
+        ApprovalStatus.CANCELLED,
+        ApprovalStatus.ORPHANED,
+    ],
+)
+async def test_terminal_approval_resolves_marker_without_waiting_for_the_stream(status) -> None:
     now = datetime.now(timezone.utc)
     marker = SimpleNamespace(
         id="marker_1",
@@ -1598,13 +1608,13 @@ async def test_orphan_projection_resolves_marker_and_fails_waiting_run() -> None
 
     artifact = _artifact(
         {
-            "status": ApprovalStatus.ORPHANED.value,
+            "status": status.value,
             "reason": "owner exited",
         },
         artifact_type=APPROVAL_ARTIFACT_TYPE,
     )
 
-    changed = await PostgreSQLDatabase._project_orphaned_approval_marker(
+    changed = await PostgreSQLDatabase._project_terminal_approval_marker(
         _ProjectionSession(),  # type: ignore[arg-type]
         artifact,
         ApprovalArtifactPersistenceProjection(artifact_type=APPROVAL_ARTIFACT_TYPE),
@@ -1613,13 +1623,17 @@ async def test_orphan_projection_resolves_marker_and_fails_waiting_run() -> None
     assert changed is True
     assert marker.state == "resolved"
     assert marker.resolved_at is not None
-    assert run.status == "failed"
-    assert run.completed_at is not None
-    assert run.error_info == {
-        "error_type": "APPROVAL_ORPHANED",
-        "approval_request_id": "art_1",
-        "message": "owner exited",
-    }
+    if status == ApprovalStatus.ORPHANED:
+        assert run.status == "failed"
+        assert run.completed_at is not None
+        assert run.error_info == {
+            "error_type": "APPROVAL_ORPHANED",
+            "approval_request_id": "art_1",
+            "message": "owner exited",
+        }
+    else:
+        assert run.status == "waiting_for_user"
+        assert run.completed_at is None
 
 
 async def test_orphan_projection_resolves_background_marker_without_a_conversation_run() -> None:
@@ -1644,7 +1658,7 @@ async def test_orphan_projection_resolves_background_marker_without_a_conversati
         artifact_type=APPROVAL_ARTIFACT_TYPE,
     )
 
-    changed = await PostgreSQLDatabase._project_orphaned_approval_marker(
+    changed = await PostgreSQLDatabase._project_terminal_approval_marker(
         _ProjectionSession(),  # type: ignore[arg-type]
         artifact,
         ApprovalArtifactPersistenceProjection(artifact_type=APPROVAL_ARTIFACT_TYPE),
@@ -1687,7 +1701,7 @@ async def test_orphan_projection_rejects_malformed_background_marker_contract(
     )
 
     with pytest.raises(ValueError, match=message):
-        await PostgreSQLDatabase._project_orphaned_approval_marker(
+        await PostgreSQLDatabase._project_terminal_approval_marker(
             _ProjectionSession(),  # type: ignore[arg-type]
             artifact,
             ApprovalArtifactPersistenceProjection(artifact_type=APPROVAL_ARTIFACT_TYPE),

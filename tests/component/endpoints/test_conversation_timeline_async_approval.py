@@ -2,12 +2,16 @@ from datetime import datetime, timezone
 import os
 import time
 import types
+from unittest.mock import AsyncMock
 
 import pytest
 
-from app.endpoints.conversations import _build_timeline_from_parts
+from app.endpoints.conversations import _build_timeline_from_parts, _timeline_approval_states
 from framework.database.base import ConversationPartData, ConversationRunData
+from framework.models.approval_models import ApprovalRequest, ApprovalStatus
+from framework.services.artifact_service import ArtifactService
 from framework.utils.datetime_utils import utc_now_naive
+from tests.utils.approval_artifacts import install_approval_artifact_store
 
 
 def _part(part_type: str, seq: int, **kwargs) -> ConversationPartData:
@@ -37,6 +41,75 @@ def _metric(call_id: str):
             "primary_context_usage_percentage": 0.7,
         },
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("count", [1, 25])
+async def test_timeline_recovers_durable_approval_outcomes_when_the_stream_never_emitted_them(monkeypatch, count):
+    install_approval_artifact_store(monkeypatch)
+    parts = [_part("user", 0, content="Search"), _part("agent_text", 1, content="Checking", call_id="root")]
+    approvals = []
+    statuses = list(ApprovalStatus)
+    for index in range(count):
+        call_id = f"tool_{index}"
+        request = ApprovalRequest(
+            id=f"approval_{index}",
+            tool_id="search",
+            tool_name="search",
+            arguments={},
+            conversation_id="conv_test",
+            call_id=call_id,
+            user_id="user_1",
+            status=statuses[index % len(statuses)],
+        )
+        approvals.append(request)
+        await ArtifactService.create_approval_artifact(request)
+        if request.status != ApprovalStatus.PENDING:
+            await ArtifactService.update_approval_artifact_state(request.id, {"response_time_seconds": 1.25})
+        parts.extend(
+            [
+                _part(
+                    "tool_request",
+                    2 + index * 2,
+                    call_id=call_id,
+                    parent_call_id="root",
+                    root_call_id="root",
+                    tool_name="search",
+                    status="running",
+                ),
+                _part(
+                    "agent_text",
+                    3 + index * 2,
+                    content="",
+                    call_id=call_id,
+                    parent_call_id=call_id,
+                    root_call_id="root",
+                    extra_metadata={
+                        "interaction_event_type": "approval_required",
+                        "interaction_payload": {"id": request.id, "tool_name": "search"},
+                    },
+                ),
+            ]
+        )
+    load = AsyncMock(wraps=ArtifactService.get_artifacts_by_type)
+    monkeypatch.setattr(ArtifactService, "get_artifacts_by_type", load)
+    states = await _timeline_approval_states("conv_test", parts)
+    messages = _build_timeline_from_parts(parts=parts, metrics=[_metric("root")], approval_states=states)
+    projected = [
+        event
+        for message in messages
+        for event in message.get("unifiedEvents", [])
+        if event["type"] == "approval_required"
+    ]
+    assert {event["content"]["id"]: event["metadata"]["approval_status"] for event in projected} == {
+        request.id: request.status.value for request in approvals
+    }
+    assert all(
+        event["metadata"].get("approval_wait_ms")
+        == (None if event["metadata"]["approval_status"] == "pending" else 1250)
+        for event in projected
+    )
+    load.assert_awaited_once_with("approval_request", conversation_id="conv_test")
 
 
 @pytest.mark.core

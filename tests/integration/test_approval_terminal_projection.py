@@ -1,0 +1,183 @@
+"""Approval resolution remains visible when its original event stream is gone."""
+
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import select
+
+from framework.database.base import ApprovalArtifactPersistenceProjection, ConversationPartData
+from framework.database.connection import get_database
+from framework.database.migration_models import ArtifactInstance, Conversation, ConversationMarker
+from framework.models.approval_models import ApprovalStatus
+from framework.services.artifact_service import ArtifactService
+from framework.services.timeline_service import TimelineBuilder
+
+pytestmark = [pytest.mark.integration, pytest.mark.database]
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        ApprovalStatus.APPROVED,
+        ApprovalStatus.DENIED,
+        ApprovalStatus.TIMEOUT,
+        ApprovalStatus.CANCELLED,
+        ApprovalStatus.ORPHANED,
+    ],
+)
+@pytest.mark.asyncio
+@pytest.mark.parametrize("repair_existing", [False, True])
+async def test_terminal_approval_clears_attention_and_hydrates_outcome_and_wait_time(
+    processing_tenant, monkeypatch, status, repair_existing
+):
+    db = await get_database()
+    conversation_id, request_id, marker_id, owner = (str(uuid4()) for _ in range(4))
+    now = datetime.now(timezone.utc)
+    async with db.async_session_factory() as session:
+        session.add(
+            Conversation(
+                id=conversation_id, origin_type="user_chat", owner_user_id=owner, title="Approval projection QA"
+            )
+        )
+        await session.flush()
+        session.add_all(
+            [
+                ArtifactInstance(
+                    id=request_id,
+                    conversation_id=conversation_id,
+                    artifact_type="approval_request",
+                    content={},
+                    state={"status": status.value, "reason": "QA resolution", "response_time_seconds": 1.25}
+                    if repair_existing
+                    else {"status": "pending"},
+                    created_by_part_id="tool",
+                ),
+                ConversationMarker(
+                    id=marker_id,
+                    conversation_id=conversation_id,
+                    user_id=owner,
+                    kind="needs_approval",
+                    state="active",
+                    source_type="approval_request",
+                    source_id=request_id,
+                    value={"run_id": None, "call_id": "tool"},
+                ),
+            ]
+        )
+        await session.commit()
+
+    pending_id, pending_marker_id = str(uuid4()), str(uuid4())
+    async with db.async_session_factory() as session:
+        session.add_all(
+            [
+                ArtifactInstance(
+                    id=pending_id,
+                    conversation_id=conversation_id,
+                    artifact_type="approval_request",
+                    content={},
+                    state={"status": "pending"},
+                ),
+                ConversationMarker(
+                    id=pending_marker_id,
+                    conversation_id=conversation_id,
+                    user_id=owner,
+                    kind="needs_approval",
+                    state="active",
+                    source_type="approval_request",
+                    source_id=pending_id,
+                    value={"run_id": None, "call_id": "live-tool"},
+                ),
+            ]
+        )
+        await session.commit()
+    change_token_before = await db.get_conversation_stream_change_token(conversation_id)
+    # Marker polling must observe resolution even when the application clock lags PostgreSQL.
+    monkeypatch.setattr("framework.database.postgresql.utc_now_naive", lambda: now - timedelta(minutes=1))
+    if repair_existing:
+        assert await ArtifactService.resolve_terminal_approval_markers() == 1
+    else:
+        _, _, matched = await db.update_artifact_state_if_matches(
+            request_id,
+            {"status": status.value, "reason": "QA resolution", "response_time_seconds": 0},
+            {"status": "pending"},
+            review_marker_projection=ApprovalArtifactPersistenceProjection(artifact_type="approval_request"),
+        )
+        assert matched is True
+    change_token_after = await db.get_conversation_stream_change_token(conversation_id)
+    assert change_token_after != change_token_before
+    assert await ArtifactService.resolve_terminal_approval_markers() == 0
+    async with db.async_session_factory() as session:
+        marker = await session.scalar(select(ConversationMarker).where(ConversationMarker.id == marker_id))
+        assert marker.state == "resolved"
+        assert marker.resolved_at is not None
+        pending = await session.scalar(select(ConversationMarker).where(ConversationMarker.id == pending_marker_id))
+        assert pending.state == "active"
+
+    states = await ArtifactService.list_approval_timeline_states(conversation_id)
+    parts = [
+        ConversationPartData(
+            id="user", conversation_id=conversation_id, part_type="user", seq=0, content="Search", started_at=now
+        ),
+        ConversationPartData(
+            id="root",
+            conversation_id=conversation_id,
+            part_type="agent_text",
+            seq=1,
+            content="Checking",
+            call_id="root",
+            started_at=now,
+        ),
+        ConversationPartData(
+            id="tool",
+            conversation_id=conversation_id,
+            part_type="tool_request",
+            seq=2,
+            call_id="tool",
+            parent_call_id="root",
+            root_call_id="root",
+            tool_name="search",
+            status="running",
+            started_at=now,
+        ),
+        ConversationPartData(
+            id="approval",
+            conversation_id=conversation_id,
+            part_type="agent_text",
+            seq=3,
+            content="",
+            call_id="tool",
+            parent_call_id="tool",
+            root_call_id="root",
+            started_at=now,
+            extra_metadata={
+                "interaction_event_type": "approval_required",
+                "interaction_payload": {"id": request_id, "tool_name": "search"},
+            },
+        ),
+    ]
+    metric = SimpleNamespace(
+        id="metric",
+        call_id="root",
+        conversation_id=conversation_id,
+        total_cost=0.0,
+        duration_ms=1,
+        timestamp=now,
+        custom_metrics={
+            "primary_model": "openai/gpt-5.4",
+            "primary_total_tokens": 1,
+            "primary_context_window_size": 128000,
+            "primary_context_usage_percentage": 0.0,
+        },
+    )
+    messages = TimelineBuilder(parts, [metric], approval_states=states).build()
+    approval_events = [
+        event
+        for message in messages
+        for event in message.get("unifiedEvents", [])
+        if event["type"] == "approval_required"
+    ]
+    assert len(approval_events) == 1
+    assert approval_events[0]["metadata"]["approval_status"] == status.value
+    assert approval_events[0]["metadata"]["approval_wait_ms"] == (1250 if repair_existing else 0)

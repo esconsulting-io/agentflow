@@ -502,6 +502,9 @@ class ApprovalManager:
             logger.info(f"Cleaned up {cleaned_up} expired requests")
         return cleaned_up
 
+    async def cleanup_resolved_markers(self) -> int:
+        return await ArtifactService.resolve_terminal_approval_markers()
+
     async def cleanup_orphaned_requests(self) -> int:
         """Mark persisted pending approvals orphaned when no live waiter can own them.
 

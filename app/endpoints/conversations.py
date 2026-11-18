@@ -147,6 +147,7 @@ from framework.guardrails.review import (
 from framework.identity.display import PrincipalDisplay, load_principal_displays
 from framework.identity.principal import parse_canonical_principal_id
 from framework.logging.enhanced_logger import get_logger
+from framework.models.approval_models import ApprovalTimelineState
 from framework.observability.request_debug import DEBUG_CAPTURE_METRIC_KEY
 from framework.observability.tracing import tag_span
 from framework.security.redaction import redact_text, redact_value
@@ -1095,6 +1096,7 @@ def _build_timeline_from_parts(
     runs: list[ConversationRunData] | None = None,
     memory_recall_viewer_user_id: str | None = None,
     budget_warnings_by_part_id: dict[str, dict[str, Any]] | None = None,
+    approval_states: list[ApprovalTimelineState] | None = None,
 ) -> list[dict[str, Any]]:
     """Build UI-ready messages from conversation_parts rows.
 
@@ -1108,7 +1110,16 @@ def _build_timeline_from_parts(
         runs,
         memory_recall_viewer_user_id=memory_recall_viewer_user_id,
         budget_warnings_by_part_id=budget_warnings_by_part_id,
+        approval_states=approval_states,
     ).build()
+
+
+async def _timeline_approval_states(
+    conversation_id: str, parts: list[ConversationPartData]
+) -> list[ApprovalTimelineState]:
+    if not TimelineBuilder.has_approval_requests(parts):
+        return []
+    return await ArtifactService.list_approval_timeline_states(conversation_id)
 
 
 def _goal_summary(metadata: Mapping[str, Any]) -> dict[str, Any]:
@@ -1681,6 +1692,7 @@ async def _build_conversation_stream_snapshot(
         runs=_unwrap_gathered_result(timeline_runs_result),
         memory_recall_viewer_user_id=user_id,
         budget_warnings_by_part_id=budget_warnings,
+        approval_states=await _timeline_approval_states(conversation_id, parts),
     )
     streaming_parts = [part for part in parts if _is_streaming_conversation_part(part)]
     pending_execution_parts = [part for part in parts if _is_pending_execution_part(part)]
@@ -3458,6 +3470,7 @@ async def get_conversation_timeline(
         runs=timeline.runs,
         memory_recall_viewer_user_id=current_user.user_id,
         budget_warnings_by_part_id=budget_warnings,
+        approval_states=await _timeline_approval_states(conversation_id, timeline.parts),
     )
 
     conversation_payload = _conversation_metadata_payload(conversation)
