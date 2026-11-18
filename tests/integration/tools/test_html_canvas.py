@@ -45,6 +45,7 @@ from framework.utils.datetime_utils import utc_now_naive
 from tests.fixtures.html_canvas_security import _REJECTED, _motion, _probe
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.fixtures.session_database import clone_migrated_tenant
+from tests.fixtures.tenant_model_policy import use_platform_provider_keys
 from tests.utils.real_data_factory import RealTestDataFactory
 from tools.internal.html_canvas import (
     _html_canvas_prompt,
@@ -322,6 +323,23 @@ async def test_rich_canvas_is_stored_as_canonical_html(
     if tool_name == "create_motion_html_canvas":
         assert (artifact.content["frame_count"], artifact.content["duration_seconds"]) == (2, 9.5)
         assert (results[0]["frame_count"], results[0]["duration_seconds"]) == (2, 9.5)
+
+
+async def test_generation_without_any_enabled_model_names_the_missing_capability(
+    tenant: str, conversation: tuple[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a generation call in a workspace with no usable model stops being refused with the reason and
+    the fix, or leaves an artifact behind."""
+    use_platform_provider_keys(monkeypatch)
+    events = await _run(tenant, conversation, "create_html_canvas", {"brief": "Quarterly canvas"})
+
+    (error,) = [event.content for event in events if event.type == EventType.ERROR]
+    assert error["error_type"] == "TenantModelPolicyError"
+    assert error["error_message"] == (
+        f"No chat model can run HTML canvas generation for tenant '{tenant}': the tenant has no enabled chat model "
+        "with strict JSON-schema responses support. Enable one or set a Default model that has it."
+    )
+    assert await _artifacts(tenant, conversation[0]) == []
 
 
 async def test_header_without_head_is_stored_with_a_real_head_first(tenant: str, conversation: tuple[str, str]) -> None:

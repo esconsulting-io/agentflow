@@ -2345,6 +2345,7 @@ async def process_async_job(
                     ),
                     has_approval_config_override=has_approval_override,
                     locked_arguments=parent_agent.tool_manager.get_locked_arguments(tool_name),
+                    filled_arguments=request_payload.get("filled_arguments"),
                     timeout_seconds=timeout_seconds,
                     **tool_guard_kwargs,
                 )
@@ -4284,6 +4285,7 @@ async def process_tool_job(
     approval_config_override: Any = None,
     has_approval_config_override: bool = False,
     locked_arguments: Mapping[str, Any] | None = None,
+    filled_arguments: Mapping[str, Any] | None = None,
     persist_trace_phases: bool = False,
     timeout_seconds: float = BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS,
     tool_assignment_agent_id: str | None = None,
@@ -4325,6 +4327,9 @@ async def process_tool_job(
             run_kwargs["approval_config_override"] = approval_config_override
         if locked_arguments:
             run_kwargs["locked_arguments"] = locked_arguments
+        if filled_arguments is not None:
+            # The values the dispatching turn recorded for this call; a job queued without them resolves its own.
+            run_kwargs["filled_arguments"] = filled_arguments
         if tool_assignment_agent_id is not None:
             run_kwargs["execution_guard"] = execution_guard(
                 agent_id=tool_assignment_agent_id,

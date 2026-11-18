@@ -58,7 +58,6 @@ from framework.agents.display_name import resolve_tool_display_name
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
 from framework.database.connection import get_database
 from framework.database.errors import AgentsNotFoundError
-from framework.execution.scoped_runtime import merge_runtime_effective_model_policy
 from framework.extensions.catalog_exposure import is_tool_exposed_in_catalog
 from framework.integrations.availability import (
     ToolIntegrationAvailabilitySnapshot,
@@ -80,12 +79,13 @@ from framework.services.agent_tool_requirements import RequiredToolError, read_s
 from framework.services.approval_manager import get_approval_manager
 from framework.services.catalog_agent_associations import AgentRef, visible_agent_associations
 from framework.services.resource_dependencies import ResourceGraph, required_resource_names, tool_companions
-from framework.services.tenant_llm_service import chat_model_waterfall, get_tenant_llm_service
+from framework.services.tenant_llm_service import get_tenant_llm_service
 from framework.services.tool_service import ToolCatalogRow, ToolData, ToolService, tool_runtime_from_data
 from framework.tools.argument_locks import (
     LOCKED_ARGUMENTS_KEY,
     LockableArgument,
     lockable_arguments,
+    resolve_default_model,
     validate_locked_arguments,
 )
 from framework.tools.catalog import (
@@ -665,13 +665,10 @@ def _tool_fields(
 
 
 async def _default_json_schema_model(current_user: AuthenticatedPrincipal, *, session: AsyncSession) -> str | None:
-    """The chat model a tool's omitted model argument resolves to: the first of the caller's model waterfall that
-    produces strict JSON Schema, or ``None`` when no enabled model does."""
-    policy = merge_runtime_effective_model_policy(
-        await get_tenant_llm_service().get_model_policy(current_user.tenant_name, session=session), current_user
-    )
-    candidates = chat_model_waterfall(policy, (), require_json_schema=True)
-    return candidates[0] if candidates else None
+    """The chat model a run fills into a tool's unset model argument, from one read of the tenant model policy;
+    ``None`` when no model resolves."""
+    policy = await get_tenant_llm_service().get_model_policy(current_user.tenant_name, session=session)
+    return await resolve_default_model(current_user.tenant_name, principal=current_user, policy=policy)
 
 
 async def _can_edit_custom_tools(current_user: AuthenticatedPrincipal, rows: Sequence[ToolCatalogRow]) -> bool:

@@ -242,6 +242,17 @@ argument whose type accepts `None`.
 - **Execution:** every caller that runs an assigned tool passes `ToolManager.get_locked_arguments(name)` to
   `Tool.run(locked_arguments=...)`. `Tool` refuses a call (or an approver's edit) that names a locked argument, then
   fills the locked values in before validation, so the function receives them as ordinary arguments.
+- **Resolved defaults:** a `JsonSchemaModelArgument` the call and the locks leave unset (omitted, `null`, or locked
+  to `null`) is filled with the workspace default model before the tool runs, and an unset `ReasoningEffortValue`
+  argument with the background effort of the model that runs, so the tool receives concrete values.
+  `framework/tools/argument_locks.py` owns this: `resolve_default_model` (dispatch-accurate: policy, runtime scope,
+  provider entitlement) and `argument_defaults` feed both `framework_filled_arguments` at run time and
+  `resolved_default` in the catalog. Nothing is filled when no model resolves or the model has no reasoning control;
+  the tool then resolves an unset model itself, which raises the reason.
+- **Input shown to people:** the tool call's START event (`content.input`), live and in the reloaded timeline,
+  is the arguments the call ran with: what the model emitted plus the values the framework filled in (locks and
+  resolved defaults). They are saved on the `tool_request` row's `extra_metadata["filled_arguments"]` at dispatch;
+  `input_data` stays what the model emitted because it replays to the model.
 - **Catalog:** tool list and detail responses carry `locked_arguments` and `lockable_arguments` (optional
   `JsonSchemaModelArgument` / `JsonSchemaModelId` arguments as `chat_model`, optional string `Literal`/enum
   arguments as `enum`, each with

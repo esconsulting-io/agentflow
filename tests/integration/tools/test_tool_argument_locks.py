@@ -16,19 +16,28 @@ import httpx
 import pytest
 import sqlalchemy as sa
 
-from app.endpoints import execution as execution_endpoint, shared as shared_endpoint, tools as tools_endpoint
+from app.endpoints import (
+    direct_runs,  # noqa: F401 - registers the direct tool run route on the execution router
+    execution as execution_endpoint,
+    shared as shared_endpoint,
+    tools as tools_endpoint,
+)
 from app.middleware.auth0_middleware import get_current_user
 from framework.agents.database_registry import DatabaseBackedRegistry
+from framework.agents.history_rebuilder import rebuild as rebuild_history
 from framework.database.connection import get_database
+from framework.services.conversation_service import ConversationService
+from framework.services.timeline_service import TimelineBuilder
 from framework.services.tool_service import ToolService
 from framework.utils.async_tasks import drain_background_tasks
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
-from tests.integration.test_chat_turn_admission import _post
+from tests.integration.test_chat_turn_admission import _events
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 
 _SUPPLIED_LOCKED = {"number1": 6, "number2": 7, "operator": "+"}
 _WITHOUT_LOCKED = {"number1": 6, "number2": 7}
+_UNLOCKED_CALL = {"number1": 1, "number2": 2, "operator": "+"}
 
 
 def _scripted_provider(requests: list[dict], script: list[dict]):
@@ -81,7 +90,9 @@ async def test_lock_saved_through_the_api_reaches_a_cached_agent_and_is_enforced
 ):
     """Fails when a lock saved by ``PATCH /tools/{id}`` does not reach an agent cached before the save, when the
     model's request offers a locked argument, when a supplied locked argument runs, when a call without it does not
-    run with the workspace's value, or when clearing the lock does not restore the argument."""
+    run with the workspace's value, when clearing the lock does not restore the argument, when the input a person
+    reads (live or reloaded) omits the locked value the call ran with or changes after the lock does, or when the
+    history replayed to the model gains a locked value."""
     state = funded_agent_runtime
     db = await get_database()
     calculator = await ToolService.get_tool_by_name("calculator")
@@ -119,12 +130,35 @@ async def test_lock_saved_through_the_api_reaches_a_cached_agent_and_is_enforced
 
     monkeypatch.setattr(tools_endpoint, "invalidate_tenant_runtime_caches", no_local_invalidation)
 
+    live_events: list[dict] = []
+
     async def turn(client: httpx.AsyncClient) -> list[dict]:
         sent = len(requests)
-        response = await _post(client, state.agent_id, state.cid, f"up_{uuid.uuid4().hex[:12]}", stream=False)
+        # A verbose stream is what the chat UI opens: it carries each tool call's START and END events.
+        response = await client.post(
+            f"/api/v1/agents/{state.agent_id}/chat",
+            json={
+                "message": "Summarize the account.",
+                "conversation_id": state.cid,
+                "message_id": f"up_{uuid.uuid4().hex[:12]}",
+                "stream": True,
+                "verbose": True,
+            },
+        )
         assert response.status_code == 200, response.text
+        live_events.extend(_events(response))
         await drain_background_tasks(timeout=30)
         return requests[sent:]
+
+    async def reloaded_inputs() -> list[dict]:
+        """The input of each calculator call as the reloaded timeline shows it."""
+        parts = await ConversationService.get_conversation_parts(state.cid, limit=None)
+        return [
+            event["content"]["input"]
+            for message in TimelineBuilder(parts, []).build()
+            for event in message.get("unifiedEvents", [])
+            if event["type"] == "start" and event.get("call_name") == "calculator"
+        ]
 
     try:
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
@@ -136,9 +170,20 @@ async def test_lock_saved_through_the_api_reaches_a_cached_agent_and_is_enforced
             script.extend([_SUPPLIED_LOCKED, _WITHOUT_LOCKED])
             locked = await turn(client)
             assert await registry.get_agent_by_id(state.agent_id) is not built_before_save
+            inputs_while_locked = await reloaded_inputs()
+            direct = await client.post(
+                f"/api/v1/agents/{state.agent_id}/tools/{calculator.id}/run",
+                json={"arguments": {"number1": 2, "number2": 5}, "stream": True},
+            )
+            assert direct.status_code == 200, direct.text
+            await drain_background_tasks(timeout=30)
+            changed = await client.patch(f"/api/v1/tools/{calculator.id}", json={"locked_arguments": {"operator": "-"}})
+            assert changed.status_code == 200, changed.text
+            inputs_after_change = await reloaded_inputs()
             cleared = await client.patch(f"/api/v1/tools/{calculator.id}", json={"locked_arguments": {}})
             assert cleared.status_code == 200, cleared.text
-            (restored,) = await turn(client)
+            script.append(_UNLOCKED_CALL)
+            restored, _answer = await turn(client)
     finally:
         shared_endpoint.set_agent_registry(previous_registry)
 
@@ -151,6 +196,48 @@ async def test_lock_saved_through_the_api_reaches_a_cached_agent_and_is_enforced
     offered_model = _offered(unlocked, "create_html_canvas")["properties"]["model"]
     assert offered_model["type"] == ["string", "null"]
     assert "enum" not in json.dumps(offered_model)
+
+    # A person reads the arguments the call ran with: the locked value is in the input of the call it was filled
+    # into, live and after reload, and stays as recorded when the lock later changes or is cleared.
+    ran_with_lock = {**_WITHOUT_LOCKED, "operator": "*"}
+    live_inputs = [
+        json.loads(event["content"]["input"])
+        if isinstance(event["content"]["input"], str)
+        else event["content"]["input"]
+        for event in live_events
+        if event.get("type") == "start" and event.get("content", {}).get("name") == "calculator"
+    ]
+    assert live_inputs == [_SUPPLIED_LOCKED, ran_with_lock, _UNLOCKED_CALL]
+    assert inputs_while_locked == [_SUPPLIED_LOCKED, ran_with_lock]
+    assert inputs_after_change == inputs_while_locked
+    assert await reloaded_inputs() == [_SUPPLIED_LOCKED, ran_with_lock, _UNLOCKED_CALL]
+    # The model is replayed its own calls: the history rebuilt from the saved rows carries no locked value.
+    replayed = [
+        json.loads(call["function"]["arguments"])
+        for message in await rebuild_history(state.cid)
+        for call in message.get("tool_calls") or []
+    ]
+    assert replayed == [_SUPPLIED_LOCKED, _WITHOUT_LOCKED, _UNLOCKED_CALL]
+
+    # A direct run of the tool is filled and recorded the same way.
+    direct_events = _events(direct)
+    (direct_start,) = [event for event in direct_events if event.get("type") == "start"]
+    assert direct_start["content"]["input"] == {"number1": 2, "number2": 5, "operator": "*"}
+    (direct_end,) = [event for event in direct_events if event.get("type") == "end"]
+    assert direct_end["content"]["result"] == "Result: 10"
+    async with db.async_session_factory() as session:
+        direct_rows = (
+            await session.execute(
+                sa.text(
+                    "SELECT input_data, extra_metadata FROM conversation_parts WHERE conversation_id <> :cid "
+                    "AND tool_name = 'calculator' AND part_type = 'tool_request'"
+                ),
+                {"cid": state.cid},
+            )
+        ).all()
+    assert [(row.input_data, row.extra_metadata["filled_arguments"]) for row in direct_rows] == [
+        ({"number1": 2, "number2": 5}, {"operator": "*"})
+    ]
 
     async with db.async_session_factory() as session:
         rows = (
@@ -165,8 +252,8 @@ async def test_lock_saved_through_the_api_reaches_a_cached_agent_and_is_enforced
     requested = [row for row in rows if row.part_type == "tool_request"]
     answered = [row for row in rows if row.part_type == "tool_response"]
     # The request rows keep what the model emitted; the lock is applied at execution.
-    assert [row.input_data for row in requested] == [_SUPPLIED_LOCKED, _WITHOUT_LOCKED]
-    assert [row.status for row in answered] == ["failed", "completed"]
+    assert [row.input_data for row in requested] == [_SUPPLIED_LOCKED, _WITHOUT_LOCKED, _UNLOCKED_CALL]
+    assert [row.status for row in answered] == ["failed", "completed", "completed"]
     assert answered[0].output_data["error_type"] == "ToolValidationError"
     assert answered[0].error_info == {
         "error_message": (

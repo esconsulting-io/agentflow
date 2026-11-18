@@ -57,6 +57,7 @@ from framework.services.system_events import (
     project_system_event_timeline_metadata,
     system_event_timeline_position,
 )
+from framework.tools.argument_locks import FILLED_ARGUMENTS_KEY
 from framework.tools.progress import get_live_stream_content_type
 from framework.tools.result_serialization import tool_result_from_storage
 from framework.tools.tool import bounded_tool_result_to_jsonable
@@ -810,7 +811,7 @@ class TimelineBuilder:
                 "call_id": ep.call_id,
                 "parent_call_id": ep.parent_call_id,
                 "root_call_id": ep.root_call_id or ep.call_id,
-                "content": {"input": ep.input_data},
+                "content": {"input": self._input_as_run(ep)},
                 "display_config": {
                     "icon": dm.get("icon"),
                     "icon_color": dm.get("icon_color"),
@@ -1631,6 +1632,14 @@ class TimelineBuilder:
         if metadata:
             event["metadata"] = metadata
         return event
+
+    @staticmethod
+    def _input_as_run(ep: ConversationPartData) -> Any:
+        """The arguments a call ran with: what the model emitted plus the values the framework filled in for it."""
+        filled_arguments = ep.extra_metadata.get(FILLED_ARGUMENTS_KEY)
+        if not filled_arguments or not isinstance(ep.input_data, dict):
+            return ep.input_data
+        return {**ep.input_data, **filled_arguments}
 
     @staticmethod
     def _end_event(ep, terminal_part, dm, display_label, call_type, is_non_blocking, execution_status, seq):

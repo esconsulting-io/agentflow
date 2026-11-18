@@ -1,8 +1,10 @@
-"""Workspace argument locks: a tenant pins an argument of a code-defined tool to one fixed value.
+"""Arguments the framework fills into a code-defined tool call: workspace locks and resolved defaults.
 
 A lock lives in ``tools.configuration["locked_arguments"]`` as ``{argument name: value}``. A locked argument is
 absent from the schema the model sees, refused when a caller supplies it, and filled in before the call is
-validated, so the tool function receives it like any other argument.
+validated, so the tool function receives it like any other argument. A model or reasoning-effort argument that the
+call and the locks leave unset is filled the same way with the value it runs with, so the tool receives, and a
+person reading the call's input sees, the concrete model.
 """
 
 from __future__ import annotations
@@ -17,12 +19,15 @@ from pydantic.fields import FieldInfo
 
 from framework.exceptions import ToolValidationError
 from framework.llm.model_registry import ReasoningEffortValue, validate_json_schema_model_id
-from framework.llm.reasoning import background_reasoning_for_model
+from framework.llm.reasoning import ReasoningNotSupportedError, background_reasoning_for_model
 
 if TYPE_CHECKING:
     from framework.tools.tool import Tool
 
 LOCKED_ARGUMENTS_KEY = "locked_arguments"
+# ``extra_metadata`` key of a tool call's request row: the argument values the framework filled into that call
+# (applied locks and resolved model and reasoning-effort defaults), as they were when it ran.
+FILLED_ARGUMENTS_KEY = "filled_arguments"
 # Framework-owned call fields; a workspace never fixes them.
 UNLOCKABLE_ARGUMENT_NAMES: frozenset[str] = frozenset({"blocking", "runtime"})
 
@@ -146,13 +151,105 @@ def _string_options(bare: Any) -> list[str] | None:
 
 
 def _background_effort(model: str | None) -> str | None:
-    """The effort a background call on ``model`` runs with; ``None`` when the model carries no reasoning control."""
+    """The effort a background call on ``model`` runs with, as an argument value; ``None`` when the model carries
+    no reasoning control an argument could state."""
     if model is None:
         return None
-    reasoning = background_reasoning_for_model(model)
+    try:
+        reasoning = background_reasoning_for_model(model)
+    except ReasoningNotSupportedError:
+        return None
     if reasoning.mode == "effort":
         return reasoning.effort
     return "none" if reasoning.mode == "disabled" else None
+
+
+def _optional_arguments(tool: Tool) -> dict[str, tuple[Any, tuple[Any, ...], bool]]:
+    """The type of each optional argument of a code-defined tool that a workspace may lock."""
+    if not getattr(tool, "strict_runtime_contract", False) or tool.args_schema is None:
+        return {}
+    return {
+        name: _value_type(field)
+        for name, field in tool.args_schema.model_fields.items()
+        if not field.is_required() and name not in UNLOCKABLE_ARGUMENT_NAMES
+    }
+
+
+async def resolve_default_model(
+    tenant_id: str | None, *, principal: Any | None = None, policy: Any | None = None
+) -> str | None:
+    """The chat model an unset model argument runs on: the tenant's waterfall model that produces strict JSON
+    Schema, resolved as dispatch resolves it (policy, runtime scope and provider entitlement). ``None`` when no
+    model resolves. ``policy`` is the tenant model policy when the caller has already loaded it."""
+    from framework.services.tenant_llm_service import TenantModelPolicyError, resolve_tenant_model
+
+    try:
+        resolved = await resolve_tenant_model(
+            tenant_id,
+            None,
+            task="a tool's default model",
+            principal=principal,
+            require_json_schema=True,
+            effective_policy=policy,
+        )
+    except TenantModelPolicyError:
+        return None
+    return resolved.model
+
+
+def argument_defaults(tool: Tool, values: Mapping[str, Any], default_model: str | None) -> dict[str, str | None]:
+    """The value each model and reasoning-effort argument of ``tool`` runs with when it is unset.
+
+    ``values`` are the arguments already decided (supplied or locked) and ``default_model`` is
+    :func:`resolve_default_model` for the tenant. A model argument defaults to ``default_model``. A reasoning-effort
+    argument defaults to the background effort of the model that runs: the model argument's value when it has one,
+    else ``default_model``; it has no default when that model carries no reasoning control.
+    """
+    typed = _optional_arguments(tool)
+    running_model = default_model
+    for name, (bare, metadata, _nullable) in typed.items():
+        if _is_json_schema_model_id(bare, metadata) and isinstance(values.get(name), str):
+            running_model = values[name]
+    defaults: dict[str, str | None] = {}
+    for name, (bare, metadata, _nullable) in typed.items():
+        if _is_json_schema_model_id(bare, metadata):
+            defaults[name] = default_model
+        elif bare == ReasoningEffortValue:
+            defaults[name] = _background_effort(running_model)
+    return defaults
+
+
+async def framework_filled_arguments(
+    tool: Tool, arguments: Mapping[str, Any], locked_arguments: Mapping[str, Any]
+) -> dict[str, Any]:
+    """The argument values the framework fills into one call of ``tool``.
+
+    Every workspace lock, plus the resolved default of each model and reasoning-effort argument that the call and
+    the locks leave unset, so the tool receives the concrete model it runs on. Empty for a call that supplies a
+    locked argument, which is refused before it runs.
+    """
+    from framework.context.tool_context import get_tenant_id
+
+    if locked_arguments.keys() & arguments.keys():
+        return {}
+    filled = dict(locked_arguments)
+    decided = {**arguments, **locked_arguments}
+    typed = _optional_arguments(tool)
+    unset = [
+        name
+        for name, (bare, metadata, _nullable) in typed.items()
+        if decided.get(name) is None and (_is_json_schema_model_id(bare, metadata) or bare == ReasoningEffortValue)
+    ]
+    if not unset:
+        return filled
+    needs_default_model = any(
+        _is_json_schema_model_id(bare, metadata) and not isinstance(decided.get(name), str)
+        for name, (bare, metadata, _nullable) in typed.items()
+    )
+    default_model = await resolve_default_model(get_tenant_id()) if needs_default_model else None
+    defaults = argument_defaults(tool, decided, default_model)
+    filled.update({name: defaults[name] for name in unset if defaults[name] is not None})
+    return filled
 
 
 def lockable_arguments(
@@ -160,38 +257,27 @@ def lockable_arguments(
 ) -> list[LockableArgument]:
     """The optional chat-model and string-choice arguments of ``tool``, classified by their types.
 
-    ``default_model`` is the chat model an omitted model argument resolves to for this tenant. An omitted
-    reasoning-effort argument resolves to the background effort of the model that runs: the locked model when the
-    tool's model argument is locked to an id, else ``default_model``.
+    ``resolved_default`` is the value a run fills in for an unset argument (:func:`argument_defaults` with the
+    workspace's locks), or a choice argument's own declared default.
     """
-    if not getattr(tool, "strict_runtime_contract", False) or tool.args_schema is None:
-        return []
-    typed = {
-        name: _value_type(field)
-        for name, field in tool.args_schema.model_fields.items()
-        if not field.is_required() and name not in UNLOCKABLE_ARGUMENT_NAMES
-    }
-    running_model = default_model
-    for name, (bare, metadata, _nullable) in typed.items():
-        if _is_json_schema_model_id(bare, metadata) and isinstance(locked_arguments.get(name), str):
-            running_model = locked_arguments[name]
+    defaults = argument_defaults(tool, locked_arguments, default_model)
     described: list[LockableArgument] = []
-    for name, (bare, metadata, nullable) in typed.items():
+    for name, (bare, metadata, nullable) in _optional_arguments(tool).items():
         if _is_json_schema_model_id(bare, metadata):
             described.append(
                 LockableArgument(
-                    name=name, kind="chat_model", options=None, nullable=nullable, resolved_default=default_model
+                    name=name, kind="chat_model", options=None, nullable=nullable, resolved_default=defaults[name]
                 )
             )
             continue
         options = _string_options(bare)
         if options is None:
             continue
-        default = tool.args_schema.model_fields[name].default
+        default = tool.args_schema.model_fields[name].default if tool.args_schema is not None else None
         if isinstance(default, Enum):
             default = default.value
         if not isinstance(default, str):
-            default = _background_effort(running_model) if bare == ReasoningEffortValue else None
+            default = defaults.get(name)
         described.append(
             LockableArgument(name=name, kind="enum", options=options, nullable=nullable, resolved_default=default)
         )

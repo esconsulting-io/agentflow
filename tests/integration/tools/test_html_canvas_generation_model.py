@@ -213,23 +213,16 @@ def _rejects(model: str, effort: str) -> bool:
     return False
 
 
-async def test_locked_model_runs_an_agent_dispatch_and_is_saved_on_the_tool_call(canvas: _CanvasRuntime) -> None:
-    """Fails when the workspace's locked model does not generate an agent's canvas call, or when the saved tool
-    call and its reloaded END event do not name the model and effort that ran."""
+async def _dispatch(canvas: _CanvasRuntime, arguments: dict[str, Any]) -> tuple[dict[str, Any], list[Any]]:
+    """Run one ``create_html_canvas`` call through a real agent's tool executor on a verbose stream.
+
+    Returns the input on the call's live START event and the conversation's saved parts.
+    """
     from framework.agents.agent_factory import AgentFactory
     from framework.agents.tool_executor import ToolExecutor
     from framework.models.executable import ExecutionContext, reserve_owned_seq_block
-    from framework.services.timeline_service import TimelineBuilder
-    from framework.services.tool_service import ToolService
 
     db = await get_database()
-    locked_model = canvas.available[-1]
-    assert locked_model != canvas.available[0]
-    tool = await ToolService.get_tool_by_name("create_html_canvas")
-    assert tool is not None
-    async with db.async_session_factory() as session:
-        assert await ToolService.set_tool_locked_arguments(tool.id, {"model": locked_model}, session=session)
-        await session.commit()
     message_id = RealTestDataFactory.create_unique_id("msg")
     # A reloaded timeline groups an assistant turn under the user message that opened it.
     await db.create_conversation_part(
@@ -242,7 +235,8 @@ async def test_locked_model_runs_an_agent_dispatch_and_is_saved_on_the_tool_call
             started_at=utc_now_naive(),
         )
     )
-
+    call_id = RealTestDataFactory.create_unique_id("call")
+    live_inputs: list[Any] = []
     async with _canvas_writer(canvas.tenant, (canvas.conversation_id, message_id)) as (root_call_id, agent_id):
         agent = await AgentFactory.create_from_db(agent_id)
         initial_seq, seq_block_end = await reserve_owned_seq_block(canvas.conversation_id)
@@ -253,6 +247,7 @@ async def test_locked_model_runs_an_agent_dispatch_and_is_saved_on_the_tool_call
             message_id=message_id,
             user_id=_OWNER,
             stream=False,
+            verbose=True,
             initial_seq=initial_seq,
             seq_block_end=seq_block_end,
         )
@@ -264,12 +259,13 @@ async def test_locked_model_runs_an_agent_dispatch_and_is_saved_on_the_tool_call
             expected_tool_fingerprints=agent._active_tool_policy_fingerprints,
         )
         call = {
-            "id": RealTestDataFactory.create_unique_id("call"),
+            "id": call_id,
             "type": "function",
-            "function": {"name": "create_html_canvas", "arguments": json.dumps({"brief": "Quarterly canvas"})},
+            "function": {"name": "create_html_canvas", "arguments": json.dumps(arguments)},
         }
-        async for _event in executor.execute(tool_calls=[call], context=context):
-            pass
+        async for event in executor.execute(tool_calls=[call], context=context):
+            if event.type == EventType.START and event.call_id == call_id:
+                live_inputs.append(json.loads(event.content["input"]))
         await db.create_conversation_part(
             ConversationPartData(
                 id=RealTestDataFactory.create_unique_id("answer"),
@@ -286,17 +282,134 @@ async def test_locked_model_runs_an_agent_dispatch_and_is_saved_on_the_tool_call
     async with tenant_context(canvas.tenant):
         await drain_outbox()
         parts = await ConversationService.get_conversation_parts(canvas.conversation_id, limit=None)
+    (live_input,) = live_inputs
+    return live_input, parts
 
-    (request,) = canvas.provider_requests
-    assert request["model"] == locked_model
-    (response,) = [part for part in parts if part.part_type == "tool_response"]
-    assert response.extra_metadata["models_used"] == [locked_model]
-    assert response.extra_metadata["primary_reasoning_effort"] == request["reasoning_effort"]
-    (end,) = [
+
+def _timeline_events(parts: list[Any], event_type: str) -> list[dict[str, Any]]:
+    from framework.services.timeline_service import TimelineBuilder
+
+    return [
         event
         for message in TimelineBuilder(parts, []).build()
         for event in message.get("unifiedEvents", [])
-        if event["type"] == "end" and event.get("call_name") == "create_html_canvas"
+        if event["type"] == event_type and event.get("call_name") == "create_html_canvas"
     ]
+
+
+async def _lock(arguments: dict[str, Any]) -> None:
+    from framework.services.tool_service import ToolService
+
+    tool = await ToolService.get_tool_by_name("create_html_canvas")
+    assert tool is not None
+    async with (await get_database()).async_session_factory() as session:
+        assert await ToolService.set_tool_locked_arguments(tool.id, arguments, session=session)
+        await session.commit()
+
+
+@pytest.mark.parametrize("locked_to_default", [False, True])
+async def test_unchosen_model_is_shown_in_the_input_as_the_default_the_settings_report(
+    canvas: _CanvasRuntime, locked_to_default: bool
+) -> None:
+    """Fails when a call that chooses no model (argument omitted, or locked to the workspace default) runs on another
+    model than today's, shows a person an input without the model and effort it ran with, shows other values than
+    the settings report as defaults, or saves the filled values into the call the model is replayed."""
+    from fastapi import FastAPI
+    import httpx
+
+    from app.endpoints import tools as tools_endpoint
+    from app.middleware.auth0_middleware import get_current_user
+    from framework.agents.history_rebuilder import rebuild as rebuild_history
+    from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+
+    default_model = canvas.available[0]
+    if locked_to_default:
+        await _lock({"model": None})
+    app = FastAPI()
+    app.include_router(tools_endpoint.router, prefix="/api/v1")
+    app.dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
+        user_id=canonical_test_user_id("dev|local-dev-user"),
+        tenant_name=canvas.tenant,
+        principal_type="user",
+        token_scopes=[],
+    )
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
+        listed = await client.get("/api/v1/tools", params={"name": "create_html_canvas"})
+    assert listed.status_code == 200, listed.text
+    reported_defaults = {entry["name"]: entry["resolved_default"] for entry in listed.json()[0]["lockable_arguments"]}
+
+    live_input, parts = await _dispatch(canvas, {"brief": "Quarterly canvas"})
+
+    ran_with = {"brief": "Quarterly canvas", "model": default_model, "reasoning_effort": "low"}
+    (request,) = canvas.provider_requests
+    assert (request["model"], request["reasoning_effort"]) == (default_model, "low")
+    assert live_input == ran_with
+    (start,) = _timeline_events(parts, "start")
+    assert start["content"]["input"] == ran_with
+    assert reported_defaults == {"model": default_model, "reasoning_effort": "low"}
+    (requested,) = [part for part in parts if part.part_type == "tool_request"]
+    assert requested.input_data == {"brief": "Quarterly canvas"}
+    async with tenant_context(canvas.tenant):
+        history = await rebuild_history(canvas.conversation_id)
+    replayed = [
+        json.loads(call["function"]["arguments"]) for message in history for call in message.get("tool_calls") or []
+    ]
+    assert replayed == [{"brief": "Quarterly canvas"}]
+
+
+async def test_filled_defaults_send_the_provider_the_request_an_unfilled_call_sends(
+    canvas: _CanvasRuntime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when filling the default model and effort into a call changes anything in the provider request that
+    the tool's own resolution of an unset model and effort sends."""
+    from framework.tools import tool as tool_module
+
+    await canvas.run({"brief": "Quarterly canvas"})
+
+    async def nothing_filled(*_: object, **__: object) -> dict[str, Any]:
+        return {}
+
+    monkeypatch.setattr(tool_module, "framework_filled_arguments", nothing_filled)
+    await canvas.run({"brief": "Quarterly canvas"})
+
+    # Each provider request carries its own client request id; everything else must match.
+    filled, unfilled = ({**request, "extra_headers": None} for request in canvas.provider_requests)
+    assert filled == unfilled
+    assert filled["model"] == canvas.available[0]
+
+
+async def test_agent_chosen_and_workspace_locked_models_are_shown_and_saved_on_the_tool_call(
+    canvas: _CanvasRuntime,
+) -> None:
+    """Fails when a model the agent chose is not shown as chosen, when the workspace's locked model does not
+    generate the call or is missing from its input, when the saved call gains a value the agent did not send, or
+    when the saved tool call and its reloaded END event do not name the model and effort that ran."""
+    chosen_model, locked_model = canvas.available[1], canvas.available[-1]
+    assert len({canvas.available[0], chosen_model, locked_model}) == 3
+
+    chosen_input, _parts = await _dispatch(canvas, {"brief": "Quarterly canvas", "model": chosen_model})
+    (chosen_request,) = canvas.provider_requests
+    assert chosen_request["model"] == chosen_model
+    assert chosen_input == {
+        "brief": "Quarterly canvas",
+        "model": chosen_model,
+        "reasoning_effort": chosen_request["reasoning_effort"],
+    }
+
+    await _lock({"model": locked_model})
+    locked_input, parts = await _dispatch(canvas, {"brief": "Quarterly canvas"})
+
+    _chosen_request, request = canvas.provider_requests
+    assert request["model"] == locked_model
+    ran_with = {"brief": "Quarterly canvas", "model": locked_model, "reasoning_effort": request["reasoning_effort"]}
+    assert locked_input == ran_with
+    _chosen_start, start = _timeline_events(parts, "start")
+    assert start["content"]["input"] == ran_with
+    _chosen_requested, requested = [part for part in parts if part.part_type == "tool_request"]
+    assert requested.input_data == {"brief": "Quarterly canvas"}
+    _chosen_response, response = [part for part in parts if part.part_type == "tool_response"]
+    assert response.extra_metadata["models_used"] == [locked_model]
+    assert response.extra_metadata["primary_reasoning_effort"] == request["reasoning_effort"]
+    _chosen_end, end = _timeline_events(parts, "end")
     assert end["content"]["models_used"] == [locked_model]
     assert end["content"]["custom_metrics"] == {"primary_reasoning_effort": request["reasoning_effort"]}

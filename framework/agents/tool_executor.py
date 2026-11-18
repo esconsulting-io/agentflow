@@ -122,6 +122,7 @@ from framework.services.internal_service_credentials import get_internal_api_tok
 from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART
 from framework.services.outbox_latency import record_outbox_enqueue_duration_metric
 from framework.services.outbox_service import enqueue_outbox
+from framework.tools.argument_locks import FILLED_ARGUMENTS_KEY, framework_filled_arguments
 from framework.tools.auth import require_tool_runtime_policy
 from framework.tools.clean_validation import (
     parse_tool_input_to_args,
@@ -747,6 +748,8 @@ class _PreparedToolCall:
     tool_blocking: bool
     display_metadata: dict[str, Any] | None
     effective_approval: Any
+    # The workspace's argument locks for a plain tool as this call runs with them.
+    locked_arguments: dict[str, Any]
 
 
 # --- Pure helpers extracted from ToolExecutor.execute() for testability ---
@@ -1536,8 +1539,14 @@ def _tool_request_extra_metadata(
     tool_call: dict[str, Any],
     tool_call_id: str,
     saved_mock: EvaluationToolMock | None,
+    filled_arguments: dict[str, Any],
 ) -> dict[str, Any] | None:
-    """Persist the call's mock identity and provider reasoning/signature provenance together."""
+    """Persist the call's mock identity, provider reasoning/signature provenance and framework-filled arguments.
+
+    The request row's ``input_data`` stays what the model emitted, because it replays to the model as its own
+    call; ``filled_arguments`` records the locked and default values the call ran with for people reading its
+    input.
+    """
     # The turn's encrypted reasoning payload rides on the first
     # tool_request row so history rebuilds can re-attach it to
     # the reconstructed assistant tool turn.
@@ -1566,6 +1575,8 @@ def _tool_request_extra_metadata(
         if request_extra_metadata is None:
             request_extra_metadata = {}
         request_extra_metadata["thought_signature"] = thought_signature
+    if filled_arguments:
+        request_extra_metadata = {**(request_extra_metadata or {}), FILLED_ARGUMENTS_KEY: filled_arguments}
     return request_extra_metadata
 
 
@@ -2596,6 +2607,7 @@ class ToolExecutor:
         tool_call_id: str,
         tool_name: str,
         tool_args: dict[str, Any],
+        filled_arguments: dict[str, Any],
         raw_args: str,
         display_metadata: dict[str, Any] | None,
         extra_config: dict[str, Any] | None = None,
@@ -2707,7 +2719,7 @@ class ToolExecutor:
             role=role,
             tool_call_id=tool_call_id,
             tool_name=tool_name,
-            tool_args=tool_args,
+            tool_args={**tool_args, **filled_arguments},
             display_metadata=display_metadata,
             execution_status=status,
             extra_additional_data=extra_additional_data,
@@ -2725,6 +2737,7 @@ class ToolExecutor:
         tool_call_id: str,
         tool_name: str,
         tool_args: dict[str, Any],
+        filled_arguments: dict[str, Any],
         display_metadata: dict[str, Any] | None,
         extra_additional_data: dict[str, Any] | None = None,
     ) -> dict[str, str] | None:
@@ -2742,7 +2755,7 @@ class ToolExecutor:
             role=role,
             tool_call_id=tool_call_id,
             tool_name=tool_name,
-            tool_args=tool_args,
+            tool_args={**tool_args, **filled_arguments},
             display_metadata=display_metadata,
             execution_status=existing_status,
             extra_additional_data=extra_additional_data,
@@ -3022,7 +3035,11 @@ class ToolExecutor:
                     tool_blocking=tool_blocking,
                 )
 
+        locked_arguments = (
+            self.tool_manager.get_locked_arguments(tool_name) if tool_obj is not None and not is_sub_agent else {}
+        )
         return _PreparedToolCall(
+            locked_arguments=locked_arguments,
             tool_name=tool_name,
             tool_call_id=raw_tool_call_id,
             raw_args=raw_args,
@@ -3219,6 +3236,12 @@ class ToolExecutor:
 
         return make_runner, dispatch_extra_config, sub_agent_setup_task
 
+    async def _filled_arguments(self, prepared: _PreparedToolCall, tool_args: dict[str, Any]) -> dict[str, Any]:
+        """The locked and default values the framework fills into a plain tool call; none for a sub-agent."""
+        if prepared.tool_obj is None or prepared.is_sub_agent:
+            return {}
+        return await framework_filled_arguments(prepared.tool_obj, tool_args, prepared.locked_arguments)
+
     async def _build_tool_runner(
         self,
         batch: _ToolCallBatch,
@@ -3227,6 +3250,8 @@ class ToolExecutor:
         tool_name: str,
         tool_call_id: str,
         raw_args: str,
+        locked_arguments: dict[str, Any],
+        filled_arguments: dict[str, Any],
         execution_started_at: datetime | None = None,
     ) -> tuple[Callable[[], Any], dict[str, Any]]:
         """Resolve a plain-tool dispatch: in-process runner factory and the
@@ -3280,9 +3305,10 @@ class ToolExecutor:
             run_kwargs["approval_config_override"] = self.tool_manager.get_approval_override(tool_name)
         if self.tool_manager.has_execution_timeout_override(tool_name):
             run_kwargs["execution_timeout_override"] = self.tool_manager.get_execution_timeout_override(tool_name)
-        locked_arguments = self.tool_manager.get_locked_arguments(tool_name)
         if locked_arguments:
             run_kwargs["locked_arguments"] = locked_arguments
+        # The values recorded for this call at dispatch are the ones it runs with, in process or in a worker.
+        run_kwargs["filled_arguments"] = filled_arguments
         on_approved = self._build_tool_execution_recheck(tool_name)
         if on_approved is not None:
             run_kwargs["on_approved"] = on_approved
@@ -3292,6 +3318,7 @@ class ToolExecutor:
         dispatch_extra_config = {
             "tool_auth": tool_obj.auth,
             "tool_supports_async": tool_obj.supports_async,
+            "filled_arguments": filled_arguments,
         }
 
         def make_runner() -> Any:
@@ -3778,6 +3805,8 @@ class ToolExecutor:
             tool_obj = prepared.tool_obj
             tool_call_signature = prepared.tool_call_signature
             prior_result = prepared.prior_result
+            locked_arguments = prepared.locked_arguments
+            filled_arguments = await self._filled_arguments(prepared, tool_args)
             is_sub_agent = prepared.is_sub_agent
             sub_agent_control_field_names = prepared.sub_agent_control_field_names
             tool_blocking = prepared.tool_blocking
@@ -3860,6 +3889,7 @@ class ToolExecutor:
                     tool_call_id=tool_call_id,
                     tool_name=tool_name,
                     tool_args=tool_args,
+                    filled_arguments=filled_arguments,
                     display_metadata=display_metadata,
                     extra_additional_data=dispatch.extra_additional_data,
                 )
@@ -3873,7 +3903,9 @@ class ToolExecutor:
                     tool_request_seq = context.next_seq()
                     batch.tool_request_part_seqs[tool_call_id] = tool_request_seq
                     part_type = _request_part_type_for_dispatch(is_sub_agent)
-                    request_extra_metadata = _tool_request_extra_metadata(batch, tool_call, tool_call_id, saved_mock)
+                    request_extra_metadata = _tool_request_extra_metadata(
+                        batch, tool_call, tool_call_id, saved_mock, filled_arguments
+                    )
                     execution_started_at = utc_now_aware()
                     _start_part_coro = asyncio.create_task(
                         ExecutionService.start_execution_part(
@@ -4001,6 +4033,8 @@ class ToolExecutor:
                     tool_name=tool_name,
                     tool_call_id=tool_call_id,
                     raw_args=raw_args,
+                    locked_arguments=locked_arguments,
+                    filled_arguments=filled_arguments,
                     execution_started_at=execution_started_at,
                 )
             elif sub_agent_approval_terminal_event is None:
@@ -4025,6 +4059,7 @@ class ToolExecutor:
                     tool_call_id=tool_call_id,
                     tool_name=tool_name,
                     tool_args=tool_args,
+                    filled_arguments=filled_arguments,
                     raw_args=raw_args,
                     display_metadata=display_metadata,
                     extra_config=dispatch_extra_config,

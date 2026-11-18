@@ -125,6 +125,7 @@ from framework.services.outbox_service import enqueue_outbox
 from framework.services.prompt_config_service import PromptConfigReadTimeout
 from framework.streaming.artifact_parsers import prime_tenant_artifact_types_best_effort
 from framework.streaming.response import DEFAULT_SSE_CONNECTION_TIMEOUT
+from framework.tools.argument_locks import FILLED_ARGUMENTS_KEY, framework_filled_arguments
 from framework.tools.auth import require_tool_runtime_policy
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils.datetime_utils import utc_now_naive
@@ -588,6 +589,8 @@ async def run_tool_directly(
                     expected_fingerprints,
                 )
 
+            locked_arguments = tool_owner.tool_manager.get_locked_arguments(tool.name)
+            filled_arguments = await framework_filled_arguments(tool, request.arguments, locked_arguments)
             tool_seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=1)
             execution_part_started = False
             await ExecutionService.start_execution_part(
@@ -601,6 +604,7 @@ async def run_tool_directly(
                 display_metadata=tool.get_display_metadata() if hasattr(tool, "get_display_metadata") else None,
                 seq=tool_seq,
                 status="running",
+                extra_metadata={FILLED_ARGUMENTS_KEY: filled_arguments} if filled_arguments else None,
             )
             execution_part_started = True
 
@@ -629,9 +633,9 @@ async def run_tool_directly(
             }
             if tool_owner.tool_manager.has_approval_override(tool.name):
                 run_kwargs["approval_config_override"] = tool_owner.tool_manager.get_approval_override(tool.name)
-            locked_arguments = tool_owner.tool_manager.get_locked_arguments(tool.name)
             if locked_arguments:
                 run_kwargs["locked_arguments"] = locked_arguments
+            run_kwargs["filled_arguments"] = filled_arguments
             run_kwargs["on_approved"] = _revalidate_tool_assignment
             run_kwargs["execution_guard"] = execution_guard(
                 agent_id=tool_assignment_agent_id,

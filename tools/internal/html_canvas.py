@@ -179,10 +179,15 @@ def _generation_argument_error(message: str, *, tool_name: str) -> ToolError:
 async def _resolve_canvas_generation(
     model: str | None, reasoning_effort: ReasoningEffortValue | None, *, tool_name: str
 ) -> _CanvasGeneration:
-    """Resolve the generation model and reasoning: the caller's exact choices, else the tenant waterfall model
-    with background reasoning. An unavailable model or an effort the model cannot run is refused, never replaced."""
+    """Resolve the generation model and reasoning from the call's arguments. An unavailable model or an effort the
+    model cannot run is refused, never replaced.
+
+    The framework fills an unset ``model`` with the workspace default and an unset ``reasoning_effort`` with the
+    model's background effort before the tool runs, so both normally arrive concrete.
+    """
     tenant_id = get_tenant_id()
     if model is None:
+        # No default model resolved for this workspace; this resolution raises why.
         resolved = await resolve_task_model("HTML canvas generation", require_json_schema=True)
     else:
         try:
@@ -198,8 +203,8 @@ async def _resolve_canvas_generation(
                 tool_name=tool_name,
             ) from error
     if reasoning_effort is None:
-        # Background reasoning is pinned explicitly: generation must never inherit a chat-path reasoning
-        # default, whose change would silently move its cost and latency budget.
+        # The model carries no reasoning control an argument could state. Background reasoning is still pinned
+        # explicitly: generation must never inherit a chat-path reasoning default.
         return resolved, background_reasoning_for_model(resolved.model)
     reasoning = ReasoningConfig.from_legacy(reasoning_effort)
     try:

@@ -65,7 +65,7 @@ from framework.services.executable_approval import (
     handle_executable_approval_workflow,
 )
 from framework.skills.validation import validate_required_skill_names
-from framework.tools.argument_locks import apply_locked_arguments
+from framework.tools.argument_locks import apply_locked_arguments, framework_filled_arguments
 from framework.tools.auth import ToolAuth, validate_tool_execution_policy
 from framework.tools.clean_validation import (
     compact_tool_schema,
@@ -1078,6 +1078,10 @@ class Tool(Executable):
                     additional_data=additional,
                 )
 
+        if "filled_arguments" not in kwargs:
+            with tool_runtime_scope(runtime):
+                kwargs["filled_arguments"] = await self._resolve_filled_arguments(input, kwargs.get("locked_arguments"))
+        filled_input = self._input_with_filled_arguments(input, kwargs["filled_arguments"])
         async for event in super().run(
             input=cast(str, input),
             stream=stream,
@@ -1094,7 +1098,29 @@ class Tool(Executable):
         ):
             if event.call_id == call_id or event.call_id.startswith(f"{call_id}:phase:"):
                 event = replace(event, _withhold_artifact_snapshots=private_artifact_output)
+            if event.type == EventType.START and event.call_id == call_id and filled_input is not None:
+                event = replace(event, content={**cast(dict[str, Any], event.content), "input": filled_input})
             yield event
+
+    async def _resolve_filled_arguments(
+        self, input: str | dict[str, Any], locked_arguments: Mapping[str, Any] | None
+    ) -> dict[str, Any]:
+        """The values the framework fills into this call; none for input that does not parse, which is refused."""
+        try:
+            supplied = parse_tool_input_to_args(tool_name=self.name, raw_input=input)
+        except ToolValidationError:
+            return {}
+        return await framework_filled_arguments(self, supplied, locked_arguments or {})
+
+    def _input_with_filled_arguments(
+        self, input: str | dict[str, Any], filled_arguments: Mapping[str, Any]
+    ) -> str | dict[str, Any] | None:
+        """The call's input as a person reads it on the START event: the supplied arguments plus the values the
+        framework filled in, in the supplied input's own form. ``None`` when nothing was filled in."""
+        if not filled_arguments:
+            return None
+        shown = {**parse_tool_input_to_args(tool_name=self.name, raw_input=input), **filled_arguments}
+        return json.dumps(shown, ensure_ascii=False) if isinstance(input, str) else shown
 
     @property
     def id(self) -> str:
@@ -1581,8 +1607,12 @@ class Tool(Executable):
         input: str | dict[str, Any],
         *,
         locked_arguments: Mapping[str, Any] | None = None,
+        filled_arguments: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Parse input, fill in the workspace's locked arguments, and validate against schema."""
+        """Parse input, refuse a supplied locked argument, fill in the framework's values, and validate.
+
+        ``filled_arguments`` is :func:`framework_filled_arguments` for this call: the locks plus resolved defaults.
+        """
         args = dict(
             parse_tool_input_to_args(
                 tool_name=self.name,
@@ -1593,6 +1623,8 @@ class Tool(Executable):
             args.pop(param_name, None)
         if locked_arguments:
             args = apply_locked_arguments(self.name, args, locked_arguments)
+        if filled_arguments:
+            args = {**args, **filled_arguments}
 
         if self.args_schema is not None:
             validated_args = self.validate_parameters(args)
@@ -1963,6 +1995,7 @@ class Tool(Executable):
         approval_override = kwargs.pop("approval_config_override", _UNSET)
         execution_timeout_override = kwargs.pop("execution_timeout_override", _UNSET)
         locked_arguments = kwargs.pop("locked_arguments", None)
+        filled_arguments = kwargs.pop("filled_arguments", None)
         on_approved = kwargs.pop("on_approved", None)
         execution_guard = cast(contextlib.AbstractAsyncContextManager[Any] | None, kwargs.pop("execution_guard", None))
         runtime = kwargs.pop("runtime", None)
@@ -2015,7 +2048,9 @@ class Tool(Executable):
                 )
                 yield prepare_phase.start_event()
 
-            validated_args = self._parse_and_validate_input(input, locked_arguments=locked_arguments)
+            validated_args = self._parse_and_validate_input(
+                input, locked_arguments=locked_arguments, filled_arguments=filled_arguments
+            )
 
             if runtime.client.automated and not self.automated_runs:
                 raise ToolError(
