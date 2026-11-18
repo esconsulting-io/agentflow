@@ -27,6 +27,7 @@ from framework.services.evaluation_run_service import (
     EvaluationRunService,
 )
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+from tests.fixtures.session_database import clone_migrated_tenant
 
 _JUDGE = EvaluationModelConfig(model_id="openai/gpt-5.4-mini", reasoning=ReasoningConfig())
 
@@ -220,10 +221,8 @@ async def test_question_sets_are_tenant_shared_and_run_questions_are_snapshotted
 
         other_tenant = f"eval-isolation-{uuid4().hex[:12]}"
         provisioner = TenantProvisioner()
-        if not await provisioner.create_database(other_tenant):
-            raise RuntimeError(f"Disposable evaluation tenant already exists: {other_tenant}")
+        await clone_migrated_tenant(other_tenant)
         try:
-            await provisioner.run_migrations(other_tenant)
             assert await _listed_question_sets(other_tenant, owner_user_id) == [
                 (core_packaged_id, "packaged", 1),
                 (extension_packaged_id, "packaged", 0),

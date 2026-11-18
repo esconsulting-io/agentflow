@@ -38,6 +38,7 @@ from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runti
 from framework.tools.tool import Tool
 from framework.utils.serialization import safe_json_serialize
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
+from tests.fixtures.session_database import clone_migrated_tenant
 from tests.utils.real_data_factory import RealTestDataFactory
 from tools.goals.lifecycle import checkpoint_goal, complete_goal, start_goal, update_goal_criteria
 from tools.goals.primitives import wait_for_any
@@ -142,11 +143,9 @@ async def tenant(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Tenant]:
         pytest.fail("typed tool argument integration tests require DATABASE_URL for a disposable tenant database")
     provisioner = TenantProvisioner()
     name = f"{_TENANT_PREFIX}{uuid.uuid4().hex[:12]}"
-    if not await provisioner.create_database(name):
-        raise RuntimeError(f"Disposable tenant database already exists: {name}")
+    await clone_migrated_tenant(name)
     monkeypatch.setattr(feature_policy, "GOAL_FEATURE_TENANT_ALLOWLIST", frozenset({name}))
     try:
-        await provisioner.run_migrations(name)
         async with tenant_context(name):
             db = await get_database()
             await bootstrap_tenant(db)

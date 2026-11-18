@@ -35,6 +35,7 @@ from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils.datetime_utils import iso_or_none
 from framework.utils.serialization import safe_json_serialize
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
+from tests.fixtures.session_database import clone_migrated_tenant
 from tests.utils.real_data_factory import RealTestDataFactory
 from tools.mentions.mention_tools import get_mention_context
 
@@ -110,10 +111,8 @@ async def seeded() -> AsyncIterator[Seeded]:
     assert import_context_modules().failed_modules == {}
     provisioner = TenantProvisioner()
     tenant = f"{_TENANT_PREFIX}{uuid.uuid4().hex[:12]}"
-    if not await provisioner.create_database(tenant):
-        raise RuntimeError(f"Disposable tenant database already exists: {tenant}")
+    await clone_migrated_tenant(tenant)
     try:
-        await provisioner.run_migrations(tenant)
         async with tenant_context(tenant):
             db = await get_database()
             await bootstrap_tenant(db)

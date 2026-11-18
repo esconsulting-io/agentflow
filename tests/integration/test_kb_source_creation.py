@@ -56,6 +56,7 @@ from framework.knowledge.source_files import (
 )
 from framework.services.s3_service import S3Service, build_s3_key
 from tests.fixtures.principals import authenticated_principal_fixture
+from tests.fixtures.session_database import clone_migrated_tenant
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.asyncio]
 
@@ -65,9 +66,8 @@ async def disposable_processing_tenant():
     """Keep creation's canonical MainAgent independent from other modules' bootstraps."""
     tenant = f"source-creation-{uuid4().hex[:12]}"
     provisioner = TenantProvisioner()
-    assert await provisioner.create_database(tenant)
+    await clone_migrated_tenant(tenant)
     try:
-        await provisioner.run_migrations(tenant)
         yield tenant
     finally:
         entry = _tenant_database_registry.detach_for_testing(tenant)

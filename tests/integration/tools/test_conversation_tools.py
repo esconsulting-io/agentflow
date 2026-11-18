@@ -33,6 +33,7 @@ from framework.services.settings_service import SettingsPatch, SettingsService
 from framework.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.conversation_history import insert_historical_conversation_parts
 from tests.fixtures.principals import canonical_test_user_id
+from tests.fixtures.session_database import clone_migrated_tenant
 from tools.conversations._render import RECALL_RECORDS_PREFACE, format_conversation_recall
 from tools.conversations.read_conversation import read_conversation
 from tools.conversations.search_current_conversation import search_current_conversation
@@ -60,10 +61,8 @@ async def tenant() -> AsyncIterator[Tenant]:
         pytest.fail("conversation tool integration tests require DATABASE_URL for a disposable tenant database")
     provisioner = TenantProvisioner()
     name = f"{_TENANT_PREFIX}{uuid.uuid4().hex[:12]}"
-    if not await provisioner.create_database(name):
-        raise RuntimeError(f"Disposable tenant database already exists: {name}")
+    await clone_migrated_tenant(name)
     try:
-        await provisioner.run_migrations(name)
         async with tenant_context(name):
             db = await get_database()
             await bootstrap_tenant(db)

@@ -41,6 +41,7 @@ from tests.fixtures.principals import (
     canonical_test_user_id,
     set_full_context_fixture,
 )
+from tests.fixtures.session_database import clone_migrated_tenant
 from tests.utils.real_data_factory import RealTestDataFactory
 from tools.settings.edit_settings import edit_settings
 
@@ -174,10 +175,8 @@ async def tenant() -> AsyncIterator[Tenant]:
         pytest.fail("edit_settings integration tests require DATABASE_URL for a disposable tenant database")
     provisioner = TenantProvisioner()
     name = f"{_TENANT_PREFIX}{uuid.uuid4().hex[:12]}"
-    if not await provisioner.create_database(name):
-        raise RuntimeError(f"Disposable tenant database already exists: {name}")
+    await clone_migrated_tenant(name)
     try:
-        await provisioner.run_migrations(name)
         async with tenant_context(name):
             db = await get_database()
             await bootstrap_tenant(db)

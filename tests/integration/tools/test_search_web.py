@@ -46,6 +46,7 @@ from framework.services.tenant_external_api_key_service import get_tenant_extern
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils.encryption import get_encryption_service
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
+from tests.fixtures.session_database import clone_migrated_tenant
 from tests.utils.real_data_factory import RealTestDataFactory
 from tools.research import search_web as search_web_module
 from tools.research.search_web import search_web, search_web_text
@@ -118,10 +119,8 @@ async def tenants() -> AsyncIterator[tuple[str, str]]:
     try:
         for _ in range(2):
             tenant = f"{_TENANT_PREFIX}{uuid.uuid4().hex[:12]}"
-            if not await provisioner.create_database(tenant):
-                raise RuntimeError(f"Disposable tenant database already exists: {tenant}")
+            await clone_migrated_tenant(tenant)
             created.append(tenant)
-            await provisioner.run_migrations(tenant)
             async with tenant_context(tenant):
                 await bootstrap_tenant(await get_database())
         yield created[0], created[1]

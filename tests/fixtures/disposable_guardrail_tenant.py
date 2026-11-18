@@ -17,6 +17,7 @@ from framework.database.connection import (
 )
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.logging.enhanced_logger import get_logger
+from tests.fixtures.session_database import clone_migrated_tenant
 
 _TENANT_PREFIX = "guardrail-test-"
 logger = get_logger()
@@ -53,14 +54,9 @@ async def disposable_guardrail_tenant(label: str) -> AsyncIterator[tuple[str, ob
         data={"tenant": tenant, "database_host": provisioner.host},
     )
     try:
-        result = await provisioner.provision_tenant(
-            tenant,
-            run_migrations=True,
-            seed_data=True,
-            provision_s3_bucket=False,
-        )
-        if result["errors"]:
-            raise RuntimeError(f"Failed to provision guardrail test tenant {tenant!r}: {result['errors']}")
+        await clone_migrated_tenant(tenant)
+        await provisioner.initialize_model_defaults(tenant)
+        await provisioner.seed_default_data(tenant)
         async with tenant_context(tenant):
             db = await get_database()
             configured_database = _configured_database_name(db)

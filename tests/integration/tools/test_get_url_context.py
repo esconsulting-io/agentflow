@@ -37,6 +37,7 @@ from framework.models.executable import Event, EventType
 from framework.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.pdf_documents import Fill, Page, Text, build_pdf
 from tests.fixtures.principals import canonical_test_user_id
+from tests.fixtures.session_database import clone_migrated_tenant
 from tests.utils.real_data_factory import RealTestDataFactory
 from tools.research import url_context as url_context_module
 from tools.research.url_context import get_url_context
@@ -117,10 +118,8 @@ async def tenants() -> AsyncIterator[tuple[str, str]]:
     try:
         for _ in range(2):
             tenant = f"{_TENANT_PREFIX}{uuid.uuid4().hex[:12]}"
-            if not await provisioner.create_database(tenant):
-                raise RuntimeError(f"Disposable tenant database already exists: {tenant}")
+            await clone_migrated_tenant(tenant)
             created.append(tenant)
-            await provisioner.run_migrations(tenant)
             async with tenant_context(tenant):
                 await bootstrap_tenant(await get_database())
         yield created[0], created[1]

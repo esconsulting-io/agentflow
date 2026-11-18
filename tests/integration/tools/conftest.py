@@ -21,6 +21,7 @@ from framework.context.tool_context import clear_context
 from framework.database.connection import _tenant_database_registry, get_async_session, get_database, tenant_context
 from framework.database.tenant_provisioning import TenantProvisioner
 from tests.fixtures.principals import canonical_test_user_id
+from tests.fixtures.session_database import clone_migrated_tenant
 from tests.integration.tools.memory_wiki_harness import (
     PROVIDER_KEY,
     TENANT_PREFIX,
@@ -64,10 +65,8 @@ async def tenant(provider: DeterministicEmbeddingProvider, budget_runtime: None)
         pytest.fail("memory and wiki tool integration tests require DATABASE_URL for a disposable tenant database")
     provisioner = TenantProvisioner()
     name = f"{TENANT_PREFIX}{uuid.uuid4().hex[:12]}"
-    if not await provisioner.create_database(name):
-        raise RuntimeError(f"Disposable tenant database already exists: {name}")
+    await clone_migrated_tenant(name)
     try:
-        await provisioner.run_migrations(name)
         async with tenant_context(name):
             await bootstrap_tenant(await get_database())
             shard = TenantShardIdentity.from_tenant_database(

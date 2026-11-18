@@ -17,6 +17,7 @@ from sqlalchemy import text
 from framework.database.connection import _tenant_database_registry, get_database, tenant_context
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.knowledge.kb_templates import scan_kb_template_root
+from tests.fixtures.session_database import clone_migrated_tenant
 
 pytestmark = [
     pytest.mark.integration,
@@ -36,9 +37,8 @@ async def migrated_tenant():
     provisioner = TenantProvisioner()
     created = False
     try:
-        created = await provisioner.create_database(tenant)
-        assert created
-        await provisioner.run_migrations(tenant)
+        await clone_migrated_tenant(tenant)
+        created = True
         yield tenant
     finally:
         if created:

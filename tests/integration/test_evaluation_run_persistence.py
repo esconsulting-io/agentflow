@@ -100,6 +100,7 @@ from framework.workers.batch_worker import _request_payload_from_job
 from scripts.sync_system_catalog import register_runtime_catalog_modules
 from tests.component.llm.test_litellm_service_core import _local_charge_plan
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+from tests.fixtures.session_database import clone_migrated_tenant
 from tests.fixtures.tenant_model_policy import use_platform_provider_keys
 from tests.integration.test_durable_attempt_evidence import record
 from tests.unit.framework.billing.test_provider_dispatch_attempt import _price_snapshot
@@ -3142,8 +3143,7 @@ async def test_evaluations_are_shared_by_every_user_of_the_tenant(
     evaluation_owner = EVALUATION_SERVICE_IDENTITY.user_id
     other_tenant = f"eval-sharing-{uuid4().hex[:12]}"
     provisioner = TenantProvisioner()
-    if not await provisioner.create_database(other_tenant):
-        raise RuntimeError(f"Disposable evaluation tenant already exists: {other_tenant}")
+    await clone_migrated_tenant(other_tenant)
     run_id: str | None = None
 
     async def process_active_job(client: AsyncClient) -> dict:
@@ -3165,7 +3165,6 @@ async def test_evaluations_are_shared_by_every_user_of_the_tenant(
         return response.json() | {"job_created_by": job["created_by_user_id"]}
 
     try:
-        await provisioner.run_migrations(other_tenant)
         outsider = tenant_user("outsider", other_tenant)
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             control = await client.post("/api/v1/conversations", json={"title": "ready control"})

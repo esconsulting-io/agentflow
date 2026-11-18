@@ -61,6 +61,7 @@ from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runti
 from framework.utils.async_tasks import drain_background_tasks
 from framework.workers.batch_worker import BatchJobWorker, batch_worker_poll_interval_seconds
 from tests.fixtures.principals import set_full_context_fixture
+from tests.fixtures.session_database import clone_migrated_tenant
 
 MODEL = "anthropic/claude-haiku-4-5-20251001"
 SCRIPTED_AGENTS = ("MainAgent", "ResearchAgent", "DefaultSubAgent")
@@ -563,8 +564,7 @@ async def background_children(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[
     """
     tenant = f"processing-test-orch-{uuid.uuid4().hex[:12]}"
     provisioner = TenantProvisioner()
-    if not await provisioner.create_database(tenant):
-        raise RuntimeError(f"Disposable tenant database already exists: {tenant}")
+    await clone_migrated_tenant(tenant)
     runners: list[web.AppRunner] = []
     worker_tasks: list[asyncio.Task[None]] = []
     workers: list[BatchJobWorker] = []
@@ -576,9 +576,7 @@ async def background_children(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[
         with monkeypatch.context() as fixture_patch:
             async with FunderRedisAuthority.connect(admission_url) as admission_authority:
                 fixture_patch.setattr(funder_runtime, "_authority", admission_authority)
-                async with _background_children_tenant(
-                    fixture_patch, tenant, provisioner, runners, worker_tasks, workers
-                ) as start:
+                async with _background_children_tenant(fixture_patch, tenant, runners, worker_tasks, workers) as start:
                     yield start
     finally:
         entry = _tenant_database_registry.detach_for_testing(tenant)
@@ -593,13 +591,11 @@ async def background_children(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[
 async def _background_children_tenant(
     monkeypatch: pytest.MonkeyPatch,
     tenant: str,
-    provisioner: TenantProvisioner,
     runners: list[web.AppRunner],
     worker_tasks: list[asyncio.Task[None]],
     workers: list[BatchJobWorker],
 ) -> AsyncIterator[Callable[..., Any]]:
     try:
-        await provisioner.run_migrations(tenant)
         monkeypatch.setenv("TENANT", tenant)
         monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-orch-review")
         monkeypatch.setenv("BATCH_WORKER_POLL_INTERVAL_SECONDS", "0.2")

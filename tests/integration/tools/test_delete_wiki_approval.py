@@ -40,6 +40,7 @@ from framework.services.response_write_fences import bind_response_root, standal
 from framework.utils.async_tasks import drain_background_tasks
 from framework.wiki import delete_wiki_page, get_wiki_page, upsert_wiki_page
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
+from tests.fixtures.session_database import clone_migrated_tenant
 from tests.utils.real_data_factory import RealTestDataFactory
 
 pytestmark = [
@@ -76,11 +77,9 @@ async def tenant() -> AsyncIterator[Tenant]:
         pytest.fail("delete_wiki integration tests require DATABASE_URL for a disposable tenant database")
     provisioner = TenantProvisioner()
     name = f"{_TENANT_PREFIX}{uuid.uuid4().hex[:12]}"
-    if not await provisioner.create_database(name):
-        raise RuntimeError(f"Disposable tenant database already exists: {name}")
+    await clone_migrated_tenant(name)
     user_id = canonical_test_user_id(RealTestDataFactory.create_unique_id("delete-wiki-user"))
     try:
-        await provisioner.run_migrations(name)
         async with tenant_context(name):
             db = await get_database()
             await bootstrap_tenant(db)

@@ -24,6 +24,7 @@ import pytest
 import pytest_asyncio
 
 from tests.fixtures.principals import authenticated_principal_fixture
+from tests.fixtures.session_database import clone_migrated_tenant
 
 
 def _sync_postgres_env_from_database_url() -> None:
@@ -174,9 +175,8 @@ async def _drop_engine_cache_between_tests(isolated_tenants: tuple[str, str]) ->
 async def isolated_tenants() -> AsyncIterator[tuple[str, str]]:
     """Provision two disposable tenants and yield ``(tenant_a, tenant_b)``.
 
-    Each tenant gets its own Postgres database (via ``CREATE DATABASE``),
-    has every migration applied, and is seeded with the default resource
-    catalog. Both databases are dropped at session teardown.
+    Each tenant gets its own Postgres database, a copy of the process's
+    migrated template, seeded with the default resource catalog. Both databases are dropped at session teardown.
 
     A failed provision still triggers the teardown branch so a half-set-up
     tenant doesn't leak state between sessions.
@@ -191,26 +191,18 @@ async def isolated_tenants() -> AsyncIterator[tuple[str, str]]:
     provisioner = TenantProvisioner()
 
     # Track every name we *intended* to provision, not just the ones that
-    # completed cleanly. ``provision_tenant`` creates the Postgres database
-    # before running migrations/seeding — so a migration failure leaves a
-    # real database on disk even though we raise. Teardown must still drop
+    # completed cleanly. The database exists before model defaults and
+    # seeding run — so a seeding failure leaves a real database on disk
+    # even though we raise. Teardown must still drop
     # it, otherwise the next run collides on the same UUID prefix (low-
     # probability but possible) and the docstring's "a half-set-up tenant
     # doesn't leak state between sessions" claim silently regresses.
     all_names: list[str] = [tenant_a, tenant_b]
     try:
         for name in all_names:
-            result = await provisioner.provision_tenant(
-                name,
-                run_migrations=True,
-                seed_data=True,
-                provision_s3_bucket=False,
-            )
-            # Provisioner returns a dict with ``errors`` populated on failure; we
-            # fail the whole fixture (so tests skip) rather than teach each test
-            # to cope with a half-initialised tenant.
-            if result["errors"]:
-                raise RuntimeError(f"Failed to provision tenant {name!r}: {result['errors']}")
+            await clone_migrated_tenant(name)
+            await provisioner.initialize_model_defaults(name)
+            await provisioner.seed_default_data(name)
 
         # Provisioning touched ``get_database()`` during the seed step, which
         # cached SQLAlchemy engines bound to *this* session's event loop.

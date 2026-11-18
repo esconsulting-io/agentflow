@@ -2,10 +2,16 @@
 
 ``DATABASE_URL`` locates the PostgreSQL server; the database it names is never
 opened. When it is set, ``provision_session_database`` creates a
-``test-session-*`` database, applies the deployment migration plan and system
-catalog sync to it, and points ``DATABASE_URL``, ``TENANT`` and the budget and
-runtime-session test URLs at it before any test module is imported. It is
-dropped at unconfigure.
+``test-session-*`` database as a copy of the process's migrated template,
+applies the system catalog sync to it, and points ``DATABASE_URL``, ``TENANT``
+and the budget and runtime-session test URLs at it before any test module is
+imported. It is dropped at unconfigure.
+
+The migrated template is a ``tenant-template-*`` database that runs the
+deployment migration plan once per pytest process. ``clone_migrated_tenant``
+gives every fixture that needs a fresh, migrated tenant a copy of it
+(``CREATE DATABASE ... TEMPLATE``), so the migration plan is not replayed per
+test. The template is dropped at unconfigure with the session database.
 
 ``install_connection_guard`` wraps the public asyncpg and psycopg connect
 entrypoints in the process (SQLAlchemy engines and pools go through them). A
@@ -32,6 +38,7 @@ import uuid
 import asyncpg
 import asyncpg.connection
 import psycopg
+from psycopg import sql as psycopg_sql
 from psycopg.conninfo import conninfo_to_dict
 import pytest
 from sqlalchemy.engine import make_url
@@ -42,6 +49,7 @@ SESSION_TENANT = f"test-session-{uuid.uuid4().hex[:12]}"
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _provisioned_databases: set[str] = set()
+_migrated_template: str | None = None
 
 
 class UnprovisionedDatabaseError(RuntimeError):
@@ -121,27 +129,59 @@ def install_connection_guard() -> None:
     TenantProvisioner.deprovision_tenant = recording_deprovision_tenant
 
 
+async def _migrated_template_database() -> str:
+    """Create and migrate this process's template database on first use."""
+    global _migrated_template
+    if _migrated_template is not None:
+        return _migrated_template
+    template = f"tenant-template-{uuid.uuid4().hex[:12]}"
+    provisioner = TenantProvisioner()
+    if not await provisioner.create_database(template):
+        raise RuntimeError(f"Tenant template database already exists: {template}")
+    try:
+        await provisioner.run_migrations(template)
+    except BaseException:
+        await _drop_database(template)
+        raise
+    _migrated_template = template
+    return template
+
+
+async def clone_migrated_tenant(tenant: str) -> None:
+    """Create ``tenant`` as a copy of this process's migrated template and admit it to the guard."""
+    template = await _migrated_template_database()
+    connection = await TenantProvisioner()._connect_admin_database()
+    try:
+        await connection.execute(
+            psycopg_sql.SQL("CREATE DATABASE {} TEMPLATE {}").format(
+                psycopg_sql.Identifier(tenant), psycopg_sql.Identifier(template)
+            )
+        )
+    finally:
+        await connection.close()
+    record_provisioned_database(tenant)
+
+
+async def _drop_database(database: str) -> None:
+    result = await TenantProvisioner().deprovision_tenant(database, force=True, deprovision_s3_bucket=False)
+    if not result.database_dropped:
+        raise RuntimeError(f"Test database was not dropped: {database}")
+
+
 def _is_xdist_controller(config: pytest.Config) -> bool:
     return not hasattr(config, "workerinput") and bool(getattr(config.option, "numprocesses", None))
 
 
 def provision_session_database(config: pytest.Config) -> None:
-    """Create and migrate the session database, then aim the test environment at it."""
+    """Create the session database from the migrated template, then aim the test environment at it."""
     server_url = os.environ.get("DATABASE_URL")
     if not server_url or _is_xdist_controller(config):
         return
 
-    provisioner = TenantProvisioner()
-
-    async def create_and_migrate() -> None:
-        if not await provisioner.create_database(SESSION_TENANT):
-            raise RuntimeError(f"Session database already exists: {SESSION_TENANT}")
-        await provisioner.run_migrations(SESSION_TENANT)
-
     session_url = make_url(server_url).set(database=SESSION_TENANT)
     plain_session_url = session_url.set(drivername="postgresql").render_as_string(hide_password=False)
     try:
-        asyncio.run(create_and_migrate())
+        asyncio.run(clone_migrated_tenant(SESSION_TENANT))
         os.environ["DATABASE_URL"] = session_url.render_as_string(hide_password=False)
         os.environ["TENANT"] = SESSION_TENANT
         os.environ["BUDGET_TEST_DATABASE_URL"] = plain_session_url
@@ -159,10 +199,7 @@ def provision_session_database(config: pytest.Config) -> None:
 
 
 def drop_session_database() -> None:
-    if SESSION_TENANT not in _provisioned_databases:
-        return
-    result = asyncio.run(
-        TenantProvisioner().deprovision_tenant(SESSION_TENANT, force=True, deprovision_s3_bucket=False)
-    )
-    if not result.database_dropped:
-        raise RuntimeError(f"Session database was not dropped: {SESSION_TENANT}")
+    """Drop the session database and the migrated template, whichever this process created."""
+    for database in (SESSION_TENANT, _migrated_template):
+        if database in _provisioned_databases:
+            asyncio.run(_drop_database(database))

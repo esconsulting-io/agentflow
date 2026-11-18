@@ -50,10 +50,10 @@ from tests.fixtures.principals import (
     canonical_test_user_id,
     set_full_context_fixture,
 )
+from tests.fixtures.session_database import clone_migrated_tenant
 from tests.integration.conftest import (
     _OWNED_TENANT_PREFIX,
     CompletionIntent,
-    _clone_tenant_database,
     _drop_tenant_database,
 )
 from tests.integration.test_background_completion_coalescing import queue_follow_up
@@ -487,11 +487,11 @@ async def refused(call) -> HTTPException:
 
 
 @pytest_asyncio.fixture
-async def foreign_tenant(migrated_tenant_template: str) -> AsyncIterator[str]:
+async def foreign_tenant() -> AsyncIterator[str]:
     """A second migrated tenant database, left unbound so the test chooses when to act in it."""
     tenant = f"{_OWNED_TENANT_PREFIX}{uuid.uuid4().hex[:12]}"
     provisioner = TenantProvisioner()
-    await _clone_tenant_database(provisioner, template=migrated_tenant_template, tenant=tenant)
+    await clone_migrated_tenant(tenant)
     try:
         yield tenant
     finally:

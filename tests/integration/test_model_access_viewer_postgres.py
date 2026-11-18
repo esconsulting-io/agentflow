@@ -15,6 +15,7 @@ from framework.database.connection import _tenant_database_registry, get_databas
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.services.tenant_llm_service import TenantLLMService
 from tests.component.endpoints.test_model_access_viewer import viewer_principal
+from tests.fixtures.session_database import clone_migrated_tenant
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
 _SINGLETON = "00000000-0000-0000-0000-000000000001"
@@ -33,9 +34,8 @@ async def owned_databases():
     try:
         for _ in range(2):
             tenant = "model-viewer-test-" + uuid4().hex[:12]
-            assert await provisioner.create_database(tenant)
+            await clone_migrated_tenant(tenant)
             created.append(tenant)
-            await provisioner.run_migrations(tenant)
         yield created
     finally:
         for tenant in reversed(created):

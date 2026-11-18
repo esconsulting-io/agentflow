@@ -974,15 +974,15 @@ async def test_crash_boundaries_do_not_automatically_repeat_paid_work(
 async def test_claim_tokens_cannot_cross_tenant_databases(conversation):
     from framework.database.connection import _tenant_database_registry, tenant_context
     from framework.database.tenant_provisioning import TenantProvisioner
+    from tests.fixtures.session_database import clone_migrated_tenant
 
     db, identity, user = conversation
     original = await progress.claim_maintenance(identity, user, "memory")
     assert original is not None
     other = f"maintenance-isolation-{uuid4().hex[:12]}"
     provisioner = TenantProvisioner()
-    assert await provisioner.create_database(other)
+    await clone_migrated_tenant(other)
     try:
-        await provisioner.run_migrations(other)
         async with tenant_context(other):
             other_db = await get_database()
             async with other_db.async_session_factory() as session:

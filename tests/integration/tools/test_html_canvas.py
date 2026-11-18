@@ -44,6 +44,7 @@ from framework.utils.async_tasks import drain_background_tasks
 from framework.utils.datetime_utils import utc_now_naive
 from tests.fixtures.html_canvas_security import _REJECTED, _motion, _probe
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
+from tests.fixtures.session_database import clone_migrated_tenant
 from tests.utils.real_data_factory import RealTestDataFactory
 from tools.internal.html_canvas import (
     _html_canvas_prompt,
@@ -147,10 +148,8 @@ async def tenant() -> AsyncIterator[str]:
     name = f"{_TENANT_PREFIX}{uuid.uuid4().hex[:12]}"
     created = False
     try:
-        created = await provisioner.create_database(name)
-        if not created:
-            raise RuntimeError(f"Disposable tenant database already exists: {name}")
-        await provisioner.run_migrations(name)
+        await clone_migrated_tenant(name)
+        created = True
         async with tenant_context(name):
             await bootstrap_tenant(await get_database())
         yield name

@@ -41,6 +41,7 @@ from framework.tools.result_summarizers import CACHE_THRESHOLD, cache_large_resu
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils.async_tasks import drain_background_tasks
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
+from tests.fixtures.session_database import clone_migrated_tenant
 from tests.utils.real_data_factory import RealTestDataFactory
 from tools.internal.cached_result import get_cached_result
 from tools.youtube.youtube_tools import MAX_YOUTUBE_TRANSCRIPT_CHARS, get_youtube_transcript
@@ -109,10 +110,8 @@ async def tenant() -> AsyncIterator[str]:
         pytest.fail("YouTube transcript integration tests require DATABASE_URL for disposable tenant databases")
     provisioner = TenantProvisioner()
     name = f"{_TENANT_PREFIX}{uuid.uuid4().hex[:12]}"
-    if not await provisioner.create_database(name):
-        raise RuntimeError(f"Disposable tenant database already exists: {name}")
+    await clone_migrated_tenant(name)
     try:
-        await provisioner.run_migrations(name)
         async with tenant_context(name):
             await bootstrap_tenant(await get_database())
         yield name

@@ -30,6 +30,7 @@ from framework.extensions.budget_context import (
     restore_budget_contributions,
     snapshot_budget_contributions,
 )
+from tests.fixtures.session_database import clone_migrated_tenant
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -50,9 +51,8 @@ async def tenant_databases():
     try:
         for _ in range(2):
             name = f"policy-init-{uuid.uuid4().hex[:12]}"
-            await provisioner.create_database(name)
+            await clone_migrated_tenant(name)
             databases.append((name, None))
-            await provisioner.run_migrations(name)
             engine = create_async_engine(provisioner._get_tenant_connection_string(name), poolclass=NullPool)
             databases[-1] = (name, engine)
         yield [(name, async_sessionmaker(engine, expire_on_commit=False)) for name, engine in databases]

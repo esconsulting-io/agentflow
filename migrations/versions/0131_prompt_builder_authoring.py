@@ -39,15 +39,17 @@ UPDATE prompt_configs SET block_ids = COALESCE(
 
 def _validate_dynamic_prompt_block_bodies(bind) -> None:
     """Existing dynamic bodies become strict user templates; reject bad data at migrate time."""
-    from framework.prompts.errors import PromptBlockContractError
-    from framework.prompts.user_templates import validate_user_prompt_template
-
     rows = bind.execute(
         sa.text(
             "SELECT id, name, body FROM prompt_blocks "
             "WHERE block_type = 'dynamic' AND body IS NOT NULL AND is_active IS TRUE"
         )
     ).fetchall()
+    if not rows:
+        return
+    from framework.prompts.errors import PromptBlockContractError
+    from framework.prompts.user_templates import validate_user_prompt_template
+
     failures = []
     for row_id, name, body in rows:
         try:

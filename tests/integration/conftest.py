@@ -12,7 +12,6 @@ import os
 from types import SimpleNamespace
 import uuid
 
-from psycopg import sql as psycopg_sql
 import pytest
 import pytest_asyncio
 import sqlalchemy as sa
@@ -26,11 +25,10 @@ from framework.database.connection import (
 )
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.tenant_discovery import build_tenant_database_url
-from tests.fixtures.session_database import record_provisioned_database
+from tests.fixtures.session_database import clone_migrated_tenant
 
 _PROCESSING_TENANT_PREFIX = "processing-test-"
 _OWNED_TENANT_PREFIX = "owned-test-"
-_TENANT_TEMPLATE_PREFIX = "tenant-template-"
 
 
 @pytest_asyncio.fixture
@@ -152,20 +150,6 @@ def requires_database() -> Iterator[str]:
         set_current_tenant(previous_tenant)
 
 
-async def _clone_tenant_database(provisioner: TenantProvisioner, *, template: str, tenant: str) -> None:
-    """Create ``tenant`` as a copy of an already-migrated template database."""
-    connection = await provisioner._connect_admin_database()
-    try:
-        await connection.execute(
-            psycopg_sql.SQL("CREATE DATABASE {} TEMPLATE {}").format(
-                psycopg_sql.Identifier(tenant), psycopg_sql.Identifier(template)
-            )
-        )
-        record_provisioned_database(tenant)
-    finally:
-        await connection.close()
-
-
 async def _drop_tenant_database(provisioner: TenantProvisioner, tenant: str) -> None:
     entry = _tenant_database_registry.detach_for_testing(tenant)
     if entry is not None:
@@ -176,37 +160,11 @@ async def _drop_tenant_database(provisioner: TenantProvisioner, tenant: str) -> 
 
 
 @pytest_asyncio.fixture(scope="session", loop_scope="session")
-async def migrated_tenant_template() -> AsyncIterator[str]:
-    """Run the full migration plan once per session for every disposable tenant to clone.
-
-    Each migration plan run spawns a fresh interpreter that walks every
-    revision; doing that inside per-test setup made disposable-tenant setup
-    cost scale with the migration history and machine load, which is how
-    setup alone exceeded the per-test timeout in long runs.
-    """
-    if not os.getenv("DATABASE_URL"):
-        pytest.fail("Disposable tenant integration tests require DATABASE_URL")
-
-    template = f"{_TENANT_TEMPLATE_PREFIX}{uuid.uuid4().hex[:12]}"
-    provisioner = TenantProvisioner()
-    created = False
-    try:
-        created = await provisioner.create_database(template)
-        if not created:
-            raise RuntimeError(f"Disposable tenant template already exists: {template}")
-        await provisioner.run_migrations(template)
-        yield template
-    finally:
-        if created:
-            await _drop_tenant_database(provisioner, template)
-
-
-@pytest_asyncio.fixture(scope="session", loop_scope="session")
-async def disposable_processing_tenant(migrated_tenant_template: str) -> AsyncIterator[str]:
+async def disposable_processing_tenant() -> AsyncIterator[str]:
     """A migrated database that holds no system agents; its tests own every row they create."""
     tenant = f"{_PROCESSING_TENANT_PREFIX}{uuid.uuid4().hex[:12]}"
     provisioner = TenantProvisioner()
-    await _clone_tenant_database(provisioner, template=migrated_tenant_template, tenant=tenant)
+    await clone_migrated_tenant(tenant)
     try:
         yield tenant
     finally:
@@ -214,7 +172,7 @@ async def disposable_processing_tenant(migrated_tenant_template: str) -> AsyncIt
 
 
 @pytest_asyncio.fixture
-async def owned_tenant(migrated_tenant_template: str, cleanup_created_knowledge_bases) -> AsyncIterator[str]:
+async def owned_tenant(cleanup_created_knowledge_bases) -> AsyncIterator[str]:
     """Bind a test to a freshly migrated database it owns outright.
 
     For tests whose real bootstrap or catalog writes would leak into, or
@@ -222,7 +180,7 @@ async def owned_tenant(migrated_tenant_template: str, cleanup_created_knowledge_
     """
     tenant = f"{_OWNED_TENANT_PREFIX}{uuid.uuid4().hex[:12]}"
     provisioner = TenantProvisioner()
-    await _clone_tenant_database(provisioner, template=migrated_tenant_template, tenant=tenant)
+    await clone_migrated_tenant(tenant)
     try:
         async with tenant_context(tenant):
             try:
@@ -234,7 +192,7 @@ async def owned_tenant(migrated_tenant_template: str, cleanup_created_knowledge_
 
 
 @pytest_asyncio.fixture
-async def owned_database_url(migrated_tenant_template: str) -> AsyncIterator[str]:
+async def owned_database_url() -> AsyncIterator[str]:
     """Give a test that opens its own engine a freshly migrated database it owns outright.
 
     For tests of database-wide machinery, such as the budget Redis-epoch singleton and
@@ -243,7 +201,7 @@ async def owned_database_url(migrated_tenant_template: str) -> AsyncIterator[str
     """
     tenant = f"{_OWNED_TENANT_PREFIX}{uuid.uuid4().hex[:12]}"
     provisioner = TenantProvisioner()
-    await _clone_tenant_database(provisioner, template=migrated_tenant_template, tenant=tenant)
+    await clone_migrated_tenant(tenant)
     try:
         yield build_tenant_database_url(tenant)
     finally:
@@ -276,7 +234,7 @@ async def processing_tenant(
 
 
 @pytest_asyncio.fixture(scope="session", loop_scope="session")
-async def disposable_bootstrapped_tenant(migrated_tenant_template: str) -> AsyncIterator[str]:
+async def disposable_bootstrapped_tenant() -> AsyncIterator[str]:
     """A separate migrated database for tests that run real tenant bootstrap.
 
     Bootstrap seeds the system agents, which ``processing_tenant`` tests create
@@ -284,7 +242,7 @@ async def disposable_bootstrapped_tenant(migrated_tenant_template: str) -> Async
     """
     tenant = f"{_PROCESSING_TENANT_PREFIX}{uuid.uuid4().hex[:12]}"
     provisioner = TenantProvisioner()
-    await _clone_tenant_database(provisioner, template=migrated_tenant_template, tenant=tenant)
+    await clone_migrated_tenant(tenant)
     try:
         yield tenant
     finally:

@@ -44,6 +44,7 @@ from framework.services.s3_service import get_s3_service
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils.serialization import safe_json_serialize
 from tests.fixtures.principals import set_full_context_fixture
+from tests.fixtures.session_database import clone_migrated_tenant
 from tests.utils.real_data_factory import RealTestDataFactory
 
 # Shaped like a provider key so redaction applies, but shorter than the repository secret-scan pattern.
@@ -141,10 +142,8 @@ async def disposable_tenant(prefix: str) -> AsyncIterator[str]:
         pytest.fail("this suite requires DATABASE_URL for a disposable tenant database")
     provisioner = TenantProvisioner()
     tenant = f"{prefix}{uuid.uuid4().hex[:12]}"
-    if not await provisioner.create_database(tenant):
-        raise RuntimeError(f"Disposable tenant database already exists: {tenant}")
+    await clone_migrated_tenant(tenant)
     try:
-        await provisioner.run_migrations(tenant)
         async with tenant_context(tenant):
             await bootstrap_tenant(await get_database())
         yield tenant

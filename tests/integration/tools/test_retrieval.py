@@ -76,6 +76,7 @@ from framework.tools.tool import (
 )
 from framework.utils.serialization import safe_json_serialize
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
+from tests.fixtures.session_database import clone_migrated_tenant
 from tests.utils.real_data_factory import RealTestDataFactory
 from tools.internal.retrieval import (
     _TOOL_EVENT_HEADROOM_CHARS,
@@ -322,10 +323,8 @@ async def seeded(
         pytest.fail("retrieval integration tests require DATABASE_URL for a disposable tenant database")
     provisioner = TenantProvisioner()
     tenant = f"{_TENANT_PREFIX}{uuid.uuid4().hex[:12]}"
-    if not await provisioner.create_database(tenant):
-        raise RuntimeError(f"Disposable tenant database already exists: {tenant}")
+    await clone_migrated_tenant(tenant)
     try:
-        await provisioner.run_migrations(tenant)
         async with tenant_context(tenant):
             await bootstrap_tenant(await get_database())
             await _publish_user_budget_projection(tenant)
