@@ -13,6 +13,25 @@ from fastapi import HTTPException, status
 from app.api_errors import ApiError
 from app.endpoints.principal_guards import is_tenant_admin_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from framework.knowledge.scope_policy import KnowledgeBaseOwnerError
+from framework.plugins.contracts import PluginProviderUnavailableError
+
+
+def knowledge_base_scope_write_error(exc: KnowledgeBaseOwnerError | PluginProviderUnavailableError) -> ApiError:
+    if isinstance(exc, PluginProviderUnavailableError):
+        return ApiError(
+            503, "knowledge_base_scope_unavailable", "Knowledge-base ownership validation is temporarily unavailable."
+        )
+    return ApiError(400, "knowledge_base_scope_invalid", "Knowledge-base ownership scope is unavailable.")
+
+
+@contextmanager
+def knowledge_base_scope_write_errors() -> Iterator[None]:
+    """Keep provider diagnostics out of expected ownership rejection responses."""
+    try:
+        yield
+    except (PluginProviderUnavailableError, KnowledgeBaseOwnerError) as exc:
+        raise knowledge_base_scope_write_error(exc) from exc
 
 
 def knowledge_base_not_found(knowledge_base_id: str) -> ApiError:

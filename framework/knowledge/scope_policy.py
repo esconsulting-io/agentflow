@@ -12,7 +12,10 @@ from dataclasses import dataclass
 import os
 from typing import Any, Literal, cast
 
-from framework.plugins.contracts import ScopeRef
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from framework.plugins.contracts import ScopeRef, ScopeWriteRequest
+from framework.services.scope_lifecycle import validate_scope_writes_in_session
 
 KnowledgeBaseScopeRelation = Literal["unknown", "local", "inherited", "out_of_scope"]
 KNOWLEDGE_BASE_SCOPE_PAYLOAD_KEY = "knowledge_base_scope"
@@ -27,6 +30,15 @@ class KnowledgeBaseOwnerError(ValueError):
 
 class KnowledgeBaseScopeEnforcementError(RuntimeError):
     """The configured KB rollout phase is invalid and access must fail closed."""
+
+
+async def validate_knowledge_base_owner_in_session(session: AsyncSession, owner_scope: ScopeRef | None) -> None:
+    """Guard an owned write without confusing provider rejection with ingestion errors."""
+    if owner_scope is not None:
+        try:
+            await validate_scope_writes_in_session(session, (ScopeWriteRequest(scope=owner_scope),))
+        except ValueError:
+            raise KnowledgeBaseOwnerError("Scope is unavailable") from None
 
 
 def knowledge_base_scope_enforcement_mode() -> KnowledgeBaseScopeEnforcementMode:
@@ -293,6 +305,7 @@ __all__ = [
     "scope_refs_from_runtime_path",
     "strict_knowledge_base_creation_enabled",
     "strict_knowledge_base_reads_enabled",
+    "validate_knowledge_base_owner_in_session",
     "runtime_principal_can_read_owner",
     "runtime_principal_can_read_knowledge_base",
 ]

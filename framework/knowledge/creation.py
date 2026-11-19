@@ -51,7 +51,10 @@ from framework.knowledge.creation_ownership import (
     lock_creation_worker_in_session,
     run_with_generated_resource_heartbeat,
 )
-from framework.knowledge.scope_policy import strict_knowledge_base_creation_enabled
+from framework.knowledge.scope_policy import (
+    strict_knowledge_base_creation_enabled,
+    validate_knowledge_base_owner_in_session,
+)
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import MetricsClient
 from framework.plugins.contracts import ScopeRef
@@ -466,6 +469,7 @@ async def begin_operation_with_status(
             )
         if strict_knowledge_base_creation_enabled() and owner_scope is None:
             raise CreationConflictError("Creation requires a scoped knowledge-base operation")
+        await validate_knowledge_base_owner_in_session(session, owner_scope)
         operation = KBCreationOperationModel(
             id=operation_id,
             tenant_id=tenant_id,
@@ -949,6 +953,10 @@ async def retry_operation(
             if not retained_keys or not set(retained_keys).issubset(retained_object_keys):
                 raise CreationConflictError(SAFE_ERROR_MESSAGES["retention_expired"])
 
+        # Remote input verification is complete. Take the scope guard before
+        # operation/worker row locks and retain it through the queue commit.
+        owner_scope = _operation_owner_scope(operation)
+        await validate_knowledge_base_owner_in_session(session, owner_scope)
         operation = await _load_operation(session, operation_id, tenant_id, lock=True)
         prior = await _latest_attempt(session, operation.id, lock=True)
         if await _action_was_replayed(session, operation.id, idempotency_key):

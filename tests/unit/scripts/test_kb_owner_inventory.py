@@ -40,6 +40,47 @@ def test_missing_owner_is_unknown_even_for_system_or_bound_rows() -> None:
     assert classify_kb_row(_unknown_row(binding_scopes=[{"scope_type": "product"}])) == "unknown"
 
 
+def test_guarded_assignment_rejects_entire_manifest_before_opening_write_connections() -> None:
+    from unittest.mock import Mock
+
+    from framework.plugins.registry import plugin_registry
+
+    class GuardedResolver:
+        async def resolve_scope_path(self, *, principal, scope):
+            return None
+
+        async def validate_scope_writes_in_session(self, *, session, requests):
+            raise AssertionError("The synchronous tool must not invoke an AsyncSession guard")
+
+    snapshot = plugin_registry.snapshot()
+    connector = Mock(side_effect=AssertionError("No batch may start before guarded assignment preflight"))
+    try:
+        plugin_registry.register_provider("scope_resolver", "guarded-inventory", GuardedResolver())
+        manifest, digest = _canonical_manifest(
+            {
+                "version": 1,
+                "reviewed_by": "reviewer",
+                "change_id": "test",
+                "classifications": [
+                    {
+                        "tenant": tenant,
+                        "kb_id": f"10000000-0000-4000-8000-00000000000{index}",
+                        "action": "assign",
+                        "owner": {"provider": provider, "scope_type": "product", "scope_id": "node"},
+                        "evidence": "Reviewed declaration",
+                        "expected_updated_at": "2026-09-10T00:00:00+00:00",
+                    }
+                    for index, (tenant, provider) in enumerate((("first", "legacy"), ("second", "guarded-inventory")))
+                ],
+            }
+        )
+        with pytest.raises(OwnerInventoryError, match="transactional scope validation"):
+            inventory_module.apply_manifest(manifest, digest, env={}, connector=connector, batch_size=1)
+        connector.assert_not_called()
+    finally:
+        plugin_registry.restore(snapshot)
+
+
 def test_only_explicit_quarantine_or_complete_owner_resolves_unknown() -> None:
     assert (
         classify_kb_row(

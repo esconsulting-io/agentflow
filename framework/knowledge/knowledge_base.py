@@ -80,7 +80,7 @@ from framework.knowledge.processing_status import get_processing_status, with_pr
 from framework.knowledge.processors import ContextualConfig, ContxtProcessor
 from framework.knowledge.query_rewriters import LLMQueryRewriter
 import framework.knowledge.rerankers.litellm_reranker as litellm_reranker
-from framework.knowledge.scope_policy import owner_scope_from_columns
+from framework.knowledge.scope_policy import owner_scope_from_columns, validate_knowledge_base_owner_in_session
 from framework.knowledge.search_config import get_performance_constant
 from framework.knowledge.search_models import SearchParams, SearchType
 from framework.knowledge.search_orchestrator import SearchOrchestrator
@@ -2298,6 +2298,7 @@ class KnowledgeBase:
         s3_prefix = f"knowledge_bases/{self._id}/"
 
         async with db.async_session_factory() as session:
+            await validate_knowledge_base_owner_in_session(session, self.owner_scope)
             if creation_ownership is not None:
                 from framework.knowledge.creation_ownership import lock_creation_worker_in_session
 

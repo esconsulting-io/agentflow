@@ -19,7 +19,9 @@ from fastapi import Depends, File, Form, Header, HTTPException, Request, Respons
 from fastapi.responses import JSONResponse
 from starlette.datastructures import Headers
 
+from app.api_errors import ApiError, api_error_responses
 from app.endpoints.knowledge_bases import logger, router
+from app.endpoints.knowledge_bases.api_errors import knowledge_base_scope_write_error
 from app.endpoints.knowledge_bases.helpers import knowledge_base_binding_target, selected_knowledge_base_operation_scope
 from app.endpoints.knowledge_bases.idempotency import require_idempotency_key
 from app.endpoints.knowledge_bases.processors import (
@@ -47,6 +49,7 @@ from framework.knowledge.creation_runtime import (
     register_kb_in_registry,
 )
 from framework.knowledge.kb_lifecycle import delete_kb_resources_by_identity
+from framework.knowledge.scope_policy import KnowledgeBaseOwnerError
 from framework.knowledge.sources.image_text import default_file_image_text_config
 from framework.knowledge.upload_staging import (
     INVALID_ZIP_ARCHIVE_DETAIL,
@@ -67,6 +70,7 @@ from framework.llm.litellm_service import (
     LLMRateLimitExceeded,
     RunBudgetReached,
 )
+from framework.plugins.contracts import PluginProviderUnavailableError
 from framework.services.s3_service import TenantStorageNotProvisioned, TenantStorageUnavailable
 from framework.services.tenant_llm_service import TenantModelPolicyError
 from framework.utils.async_tasks import await_cancellation_safe, fire_and_forget
@@ -464,7 +468,10 @@ async def _transition_failed_staging_operation(
     status_code=201,
     response_model=KnowledgeBaseCreateResponse,
     response_model_exclude_none=True,
-    responses={202: {"model": KnowledgeBaseCreationOperationResponse, "description": "Creation operation accepted"}},
+    responses={
+        202: {"model": KnowledgeBaseCreationOperationResponse, "description": "Creation operation accepted"},
+        **api_error_responses(400, 503),
+    },
 )
 async def create_kb_from_files(
     request: Request,
@@ -758,6 +765,8 @@ async def create_kb_from_files(
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
             except CreationLimitError as exc:
                 raise HTTPException(status_code=429, detail=str(exc)) from exc
+            except (PluginProviderUnavailableError, KnowledgeBaseOwnerError) as exc:
+                raise knowledge_base_scope_write_error(exc) from exc
             finally:
                 shutil.rmtree(staging_dir.parent, ignore_errors=True)
             return _accepted_creation_operation_response(operation, retry_after_seconds=retry_after_seconds)
@@ -840,7 +849,8 @@ async def create_kb_from_files(
     except (HTTPException, UploadValidationError):
         raise
     except Exception as e:
-        logger.error(f"Error creating KB '{name}' from files: {e}", exc_info=True)
+        if not isinstance(e, (ApiError, PluginProviderUnavailableError, KnowledgeBaseOwnerError)):
+            logger.error(f"Error creating KB '{name}' from files: {e}", exc_info=True)
 
         if kb is not None:
             try:
@@ -856,8 +866,9 @@ async def create_kb_from_files(
                         data={"kb_id": str(kb.id)},
                     )
             except Exception:  # noqa: BLE001 - preserve the original creation failure
-                logger.exception(
+                logger.error(
                     "Could not clean up failed file-upload knowledge base",
+                    exc_info=not isinstance(e, (ApiError, PluginProviderUnavailableError, KnowledgeBaseOwnerError)),
                     event="knowledge_base_file_creation_cleanup_failed",
                     data={"kb_id": str(kb.id)},
                 )
@@ -876,8 +887,10 @@ async def create_kb_from_files(
         # Operational failures with dedicated API mappings (429/503 handlers in
         # app/asgi.py) must keep their identity after cleanup — masking them as
         # a generic 500 hid the root cause from operators during live testing.
-        if isinstance(e, _OPERATIONAL_API_ERRORS):
+        if isinstance(e, (ApiError, *_OPERATIONAL_API_ERRORS)):
             raise
+        if isinstance(e, (PluginProviderUnavailableError, KnowledgeBaseOwnerError)):
+            raise knowledge_base_scope_write_error(e) from e
 
         raise HTTPException(status_code=500, detail="Error creating knowledge base") from e
     finally:

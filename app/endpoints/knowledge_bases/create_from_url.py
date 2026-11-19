@@ -11,7 +11,9 @@ from typing import Any, TypeVar
 
 from fastapi import BackgroundTasks, Depends, Form, Header, HTTPException, Request, Response, status
 
+from app.api_errors import api_error_responses
 from app.endpoints.knowledge_bases import logger, router
+from app.endpoints.knowledge_bases.api_errors import knowledge_base_scope_write_error, knowledge_base_scope_write_errors
 from app.endpoints.knowledge_bases.helpers import knowledge_base_binding_target, selected_knowledge_base_operation_scope
 from app.endpoints.knowledge_bases.idempotency import require_idempotency_key
 from app.endpoints.knowledge_bases.processors import (
@@ -42,7 +44,9 @@ from framework.knowledge.kb_persistence import (
     start_provisional_website_ingestion,
     touch_website_processing_heartbeat,
 )
+from framework.knowledge.scope_policy import KnowledgeBaseOwnerError
 from framework.knowledge.sources.url_safety import UnsafeUrlError, assert_url_fetch_allowed
+from framework.plugins.contracts import PluginProviderUnavailableError
 
 _WEBSITE_PROCESSING_HEARTBEAT_SECONDS = 10.0
 _T = TypeVar("_T")
@@ -202,6 +206,7 @@ async def _process_url_kb_in_background(kb, tenant_name: str) -> None:  # noqa: 
     status_code=202,
     response_model=KnowledgeBaseUrlCreateResponse | KnowledgeBaseCreationOperationResponse,
     response_model_exclude_none=True,
+    responses=api_error_responses(400, 503),
 )
 async def create_kb_from_url(
     request: Request,
@@ -390,6 +395,8 @@ async def create_kb_from_url(
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except CreationLimitError as exc:
             raise HTTPException(status_code=429, detail=str(exc)) from exc
+        except (PluginProviderUnavailableError, KnowledgeBaseOwnerError) as exc:
+            raise knowledge_base_scope_write_error(exc) from exc
         response.status_code = status.HTTP_202_ACCEPTED
         response.headers["Location"] = f"/api/v1/knowledge-base-operations/{operation['id']}"
         return operation
@@ -445,7 +452,8 @@ async def create_kb_from_url(
     }
     # This is a provisional ingestion resource, not yet a knowledge base.
     # Active catalog/search visibility begins only after indexing succeeds.
-    await kb.save_to_database(is_active=False)
+    with knowledge_base_scope_write_errors():
+        await kb.save_to_database(is_active=False)
     background_tasks.add_task(_process_url_kb_in_background, kb, current_user.tenant_name)
     logger.info(f"Queued KB '{name}' website crawl in background: {website_url}")
     return {

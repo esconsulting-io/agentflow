@@ -19,6 +19,8 @@ from pathlib import Path
 from typing import Any, Callable, Literal
 
 from framework.knowledge.creation import ACTIVE_STATUSES
+from framework.plugins.contracts import TransactionalScopeWriteValidator
+from framework.plugins.registry import PluginProviderNotFoundError, plugin_registry
 from framework.tenant_discovery import build_tenant_database_url, resolve_tenants
 
 MANIFEST_VERSION = 1
@@ -494,6 +496,19 @@ def apply_manifest(
     batch_size: int,
     declared_system_kb_ids_by_tenant: Mapping[str, frozenset[str]] | None = None,
 ) -> list[dict[str, Any]]:
+    # Preflight the entire manifest: a later guarded assignment must not leave
+    # earlier tenant batches committed. This synchronous tool cannot honor an
+    # AsyncSession guard in its actual psycopg writing transaction.
+    providers = {entry["owner"]["provider"] for entry in manifest["classifications"] if entry["action"] == "assign"}
+    for provider in sorted(providers):
+        try:
+            resolver = plugin_registry.get_scope_resolver(provider)
+        except PluginProviderNotFoundError:
+            continue
+        if isinstance(resolver, TransactionalScopeWriteValidator):
+            raise OwnerInventoryError(
+                "Owner assignment requires transactional scope validation; offline apply is unavailable"
+            )
     entries_by_tenant: dict[str, list[Mapping[str, Any]]] = {}
     for entry in manifest["classifications"]:
         entries_by_tenant.setdefault(entry["tenant"], []).append(entry)

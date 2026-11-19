@@ -13,6 +13,7 @@ from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.api_errors import (
     knowledge_base_api_errors,
     knowledge_base_not_found,
+    knowledge_base_scope_write_errors,
     require_knowledge_base_admin,
 )
 from app.endpoints.knowledge_bases.helpers import KnowledgeBaseIdPath, get_authorized_kb_from_database
@@ -326,7 +327,7 @@ class UpdateKnowledgeBaseFilesJsonRequest(BaseModel):
     "/{knowledge_base_id}",
     summary="Update a knowledge base",
     response_model=KnowledgeBaseDetail,
-    responses=api_error_responses(403, 404, 409, 422),
+    responses=api_error_responses(400, 403, 404, 409, 422, 503),
 )
 async def update_knowledge_base(
     request: Request,
@@ -491,7 +492,8 @@ async def update_knowledge_base(
         kb._tenant = current_user.tenant_name
 
     if updated_fields:
-        await kb.save_to_database()
+        with knowledge_base_scope_write_errors():
+            await kb.save_to_database()
         # Catalog-visible fields (description, icon, ...) may have changed,
         # so the rendered `<available_knowledge_bases>` block is stale.
         invalidate_tenant_prompt_block_cache(current_user.tenant_name)
@@ -537,7 +539,11 @@ async def _reject_retained_source_update(kb_id: str) -> None:
         )
 
 
-@router.post("/{knowledge_base_id}/update-files", response_model=KnowledgeBaseFilesUpdateResponse)
+@router.post(
+    "/{knowledge_base_id}/update-files",
+    response_model=KnowledgeBaseFilesUpdateResponse,
+    responses=api_error_responses(400, 503),
+)
 async def update_kb_files(
     request: Request,
     knowledge_base_id: KnowledgeBaseIdPath,
@@ -577,14 +583,16 @@ async def update_kb_files(
     if action == "append":
         for index, (path, upload) in enumerate(zip(new_paths, cast(list[UploadFile], files), strict=True)):
             try:
-                result = await kb.add_content(path=path, skip_if_exists=True)
+                with knowledge_base_scope_write_errors():
+                    result = await kb.add_content(path=path, skip_if_exists=True)
                 _require_successful_content_update(result, path=upload.filename or path)
             except Exception:  # noqa: BLE001 - remove rejected request staging, then preserve the ingestion failure
                 _cleanup_failed_uploads(new_paths[index:])
                 raise
     elif action == "replace":
         try:
-            await kb.replace_files(new_paths)
+            with knowledge_base_scope_write_errors():
+                await kb.replace_files(new_paths)
         except Exception:  # noqa: BLE001 - remove rejected request staging, then preserve the replace failure
             _cleanup_failed_uploads(new_paths)
             raise
@@ -596,7 +604,8 @@ async def update_kb_files(
                 status_code=400,
                 detail="No matching files to remove for provided basenames.",
             )
-        await kb.remove_files(targets)
+        with knowledge_base_scope_write_errors():
+            await kb.remove_files(targets)
 
     stats = await kb.get_stats()
     return KnowledgeBaseFilesUpdateResponse(
@@ -608,7 +617,11 @@ async def update_kb_files(
     )
 
 
-@router.post("/{knowledge_base_id}/update-files-json", response_model=KnowledgeBaseFilesUpdateResponse)
+@router.post(
+    "/{knowledge_base_id}/update-files-json",
+    response_model=KnowledgeBaseFilesUpdateResponse,
+    responses=api_error_responses(400, 503),
+)
 async def update_kb_files_json(
     http_request: Request,
     knowledge_base_id: KnowledgeBaseIdPath,
@@ -643,7 +656,8 @@ async def update_kb_files_json(
                 status_code=400,
                 detail="No matching files to remove for provided basenames.",
             )
-        await kb.remove_files(targets)
+        with knowledge_base_scope_write_errors():
+            await kb.remove_files(targets)
 
     elif request.action in ("append", "replace"):
         file_paths = cast(list[str], request.file_paths)
@@ -655,10 +669,12 @@ async def update_kb_files_json(
 
         if request.action == "append":
             for path in validated_paths:
-                result = await kb.add_content(path=path, skip_if_exists=True)
+                with knowledge_base_scope_write_errors():
+                    result = await kb.add_content(path=path, skip_if_exists=True)
                 _require_successful_content_update(result, path=path)
         else:
-            await kb.replace_files(validated_paths)
+            with knowledge_base_scope_write_errors():
+                await kb.replace_files(validated_paths)
 
     stats = await kb.get_stats()
     return KnowledgeBaseFilesUpdateResponse(
