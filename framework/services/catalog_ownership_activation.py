@@ -19,7 +19,9 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.plugins.contracts import ScopeWriteRequest
 from framework.services.catalog_ownership import CatalogKind, catalog_owners
+from framework.services.scope_lifecycle import validate_scope_writes_in_session
 
 Identifier = Annotated[
     str, StringConstraints(strict=True, min_length=1, max_length=256, pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/@-]*$")
@@ -182,6 +184,7 @@ async def change_catalog_ownership_activation(
 
     The digest covers the exact operator file bytes, not canonicalized JSON.
     No live infrastructure proof is inferred from a well-formed receipt.
+    Backfilled owners retain provider guards in the caller's transaction.
     """
     if expected_revision is not None and (type(expected_revision) is not int or expected_revision < 0):
         raise CatalogOwnershipActivationInvalid("Activation revision must be a non-negative integer.")
@@ -215,15 +218,23 @@ async def change_catalog_ownership_activation(
     resolved = {}
     if not deactivate:
         for kind, table in (("skill", "skills"), ("artifact_type", "artifacts")):
-            ids = list(
+            rows = (
                 (
-                    await session.execute(text(f"SELECT id::text FROM {table}" + (" FOR UPDATE" if apply else "")))
-                ).scalars()
+                    await session.execute(
+                        text(
+                            f"SELECT id::text AS id, owner_scope IS NULL AS needs_backfill FROM {table}"
+                            + (" FOR UPDATE" if apply else "")
+                        )
+                    )
+                )
+                .mappings()
+                .all()
             )
+            ids = [row["id"] for row in rows]
             owners = await catalog_owners(session, kind, ids)
             if len(owners) != len(ids):
                 raise CatalogOwnershipActivationInvalid("Catalog contains conflicting or malformed ownership receipts.")
-            resolved[table] = owners
+            resolved[table] = {row["id"]: owners[row["id"]] for row in rows if row["needs_backfill"]}
             counts[table] = sum(owner is not None for owner in owners.values())
     report = {
         "applied": apply,
@@ -233,6 +244,11 @@ async def change_catalog_ownership_activation(
     }
     if not apply:
         return report
+    requests = [
+        ScopeWriteRequest(scope=owner) for owners in resolved.values() for owner in owners.values() if owner is not None
+    ]
+    if requests:
+        await validate_scope_writes_in_session(session, requests)
     for table, owners in resolved.items():
         values = [
             {"id": id, "owner": json.dumps(owner.model_dump())} for id, owner in owners.items() if owner is not None

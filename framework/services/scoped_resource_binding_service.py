@@ -137,7 +137,7 @@ async def upsert_scoped_resource_binding_in_session(
     included_external_scope_ids: Sequence[object] | None = None,
     excluded_external_scope_ids: Sequence[object] | None = None,
 ) -> ScopedResourceBinding:
-    """Upsert a binding without owning the caller's transaction."""
+    """Upsert a binding, retaining guards for its references and any catalog creation owner."""
     provider = normalize_key(provider, "provider")
     scope_type = normalize_key(scope_type, "scope_type")
     scope_id = normalize_required_string(scope_id, "scope_id")
@@ -158,15 +158,25 @@ async def upsert_scoped_resource_binding_in_session(
         overlapping_ids = ", ".join(sorted(overlap))
         raise ValueError(f"external scope ids cannot be both included and excluded: {overlapping_ids}")
 
-    await validate_scope_writes_in_session(
-        session,
-        (
+    requests = [
+        ScopeWriteRequest(
+            scope=ScopeRef(provider=provider, scope_type=scope_type, scope_id=scope_id),
+            related_scope_ids=tuple(included_external_scope_ids + excluded_external_scope_ids),
+        )
+    ]
+    if resource_type in {"skill", "artifact_type"} and binding_document.get("scoped_creation") is True:
+        requests.append(
             ScopeWriteRequest(
-                scope=ScopeRef(provider=provider, scope_type=scope_type, scope_id=scope_id),
-                related_scope_ids=tuple(included_external_scope_ids + excluded_external_scope_ids),
-            ),
-        ),
-    )
+                scope=ScopeRef.model_validate(
+                    {
+                        "provider": provider,
+                        "scope_type": binding_document.get("scoped_creation_scope_type"),
+                        "scope_id": binding_document.get("scoped_creation_scope_id"),
+                    }
+                )
+            )
+        )
+    await validate_scope_writes_in_session(session, requests)
     insert_stmt = pg_insert(ScopedResourceBindingModel).values(
         provider=provider,
         scope_type=scope_type,

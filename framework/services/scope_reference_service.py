@@ -24,7 +24,8 @@ async def has_scope_references_in_session(session: AsyncSession, *, scopes: Sequ
     """Check current ownership in one statement, without changing the session.
 
     Archive callers must already hold their provider's exclusive transaction
-    locks. History and runtime snapshots do not confer resource ownership.
+    locks. Preclassification catalog owners include retained creation receipts.
+    History and runtime snapshots do not confer resource ownership.
     """
     if not scopes:
         return False
@@ -124,7 +125,7 @@ async def has_scope_references_in_session(session: AsyncSession, *, scopes: Sequ
         )
         .where(PromptBlock.is_active.is_(True))
     )
-    for catalog in (SkillModel, ArtifactModel):
+    for kind, catalog in (("skill", SkillModel), ("artifact_type", ArtifactModel)):
         sources.append(
             sa.select(1)
             .select_from(catalog)
@@ -135,6 +136,24 @@ async def has_scope_references_in_session(session: AsyncSession, *, scopes: Sequ
                     catalog.owner_scope["scope_type"].astext,
                     catalog.owner_scope["scope_id"].astext,
                 ),
+            )
+        )
+        sources.append(
+            sa.select(1)
+            .select_from(binding)
+            .join(catalog, sa.and_(binding.resource_type == kind, binding.resource_id == catalog.id.cast(sa.Text)))
+            .join(
+                requested,
+                matches(
+                    binding.provider,
+                    binding.binding_document["scoped_creation_scope_type"].astext,
+                    binding.binding_document["scoped_creation_scope_id"].astext,
+                ),
+            )
+            .where(
+                binding.binding_document.contains({"scoped_creation": True}),
+                sa.func.jsonb_typeof(binding.binding_document["scoped_creation_scope_type"]) == "string",
+                sa.func.jsonb_typeof(binding.binding_document["scoped_creation_scope_id"]) == "string",
             )
         )
     result = await session.execute(sa.select(sa.union_all(*sources).exists()))

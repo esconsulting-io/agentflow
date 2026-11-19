@@ -1,6 +1,6 @@
 """Formal ownership blocks archival without opening or committing a transaction."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 import os
 import uuid
@@ -43,6 +43,41 @@ class _Store:
     scope: ScopeRef
     session: AsyncSession
     sessions: async_sessionmaker
+    legacy_ids: list[uuid.UUID] = field(default_factory=list)
+
+    async def seed_catalog_receipt(self, kind: str, *, definition_exists: bool = True, **changes) -> None:
+        catalog_id = uuid.uuid4()
+        self.legacy_ids.append(catalog_id)
+        if definition_exists:
+            model = SkillModel if kind == "skill" else ArtifactModel
+            await self.session.execute(
+                sa.insert(model).values(
+                    id=catalog_id,
+                    name=f"legacy_{catalog_id.hex}",
+                    description="Preclassification definition",
+                    body="Use facts.",
+                    owner_scope=None,
+                    available=False,
+                    is_active=False,
+                    **({"label": "Legacy"} if kind == "artifact_type" else {}),
+                )
+            )
+        await self.session.execute(
+            sa.insert(ScopedResourceBindingModel).values(
+                provider=self.scope.provider,
+                scope_type="workspace",
+                scope_id="different-root",
+                resource_type=kind,
+                resource_id=str(catalog_id),
+                binding_document={
+                    "enabled": False,
+                    "scoped_creation": True,
+                    "scoped_creation_scope_type": self.scope.scope_type,
+                    "scoped_creation_scope_id": self.scope.scope_id,
+                    **changes,
+                },
+            )
+        )
 
     async def seed(self, source: str, **changes) -> None:
         model, fields = _SOURCES[source]
@@ -96,9 +131,11 @@ async def store():
     engine = create_async_engine(url.replace("postgresql://", "postgresql+asyncpg://", 1))
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     scope = ScopeRef(provider=f"refs-{uuid.uuid4().hex}", scope_type="node", scope_id=str(uuid.uuid4()))
+    store = None
     try:
         async with sessions() as session:
-            yield _Store(scope, session, sessions)
+            store = _Store(scope, session, sessions)
+            yield store
             await session.rollback()
     finally:
         # Also clean up if a broken query unexpectedly commits its caller.
@@ -106,6 +143,9 @@ async def store():
             for model, fields in _SOURCES.values():
                 provider = getattr(model, fields[0]) if fields else model.owner_scope["provider"].astext
                 await connection.execute(sa.delete(model).where(provider == scope.provider))
+            if store is not None:
+                for model in (SkillModel, ArtifactModel):
+                    await connection.execute(sa.delete(model).where(model.id.in_(store.legacy_ids)))
         await engine.dispose()
 
 
@@ -114,11 +154,42 @@ async def test_each_formal_owner_blocks_archive_and_preserves_exact_namespace(st
     await store.seed(source)
     assert await has_scope_references_in_session(store.session, scopes=[store.scope])
     unrelated = []
-    for field in ("provider", "scope_type", "scope_id"):
-        different = ScopeRef(**(store.scope.model_dump() | {field: f"other-{uuid.uuid4().hex}"}))
+    for key in ("provider", "scope_type", "scope_id"):
+        different = ScopeRef(**(store.scope.model_dump() | {key: f"other-{uuid.uuid4().hex}"}))
         unrelated.append(different)
         assert not await has_scope_references_in_session(store.session, scopes=[different])
     assert not await has_scope_references_in_session(store.session, scopes=unrelated)
+
+
+@pytest.mark.parametrize("kind", ["skill", "artifact_type"])
+async def test_root_only_catalog_receipt_retains_its_exact_owner(store: _Store, kind: str) -> None:
+    await store.seed_catalog_receipt(kind)
+    assert await has_scope_references_in_session(store.session, scopes=[store.scope])
+    for key in ("provider", "scope_type", "scope_id"):
+        other = ScopeRef(**(store.scope.model_dump() | {key: f"other-{uuid.uuid4().hex}"}))
+        assert not await has_scope_references_in_session(store.session, scopes=[other])
+    async with store.sessions() as observer:
+        assert not await has_scope_references_in_session(observer, scopes=[store.scope])
+
+
+@pytest.mark.parametrize("kind", ["skill", "artifact_type"])
+@pytest.mark.parametrize(
+    "case", ["missing-definition", "ordinary-document", "wrong-type", "wrong-id", "non-text-type", "non-text-id"]
+)
+async def test_unrelated_receipt_metadata_does_not_claim_a_catalog_owner(store: _Store, kind: str, case: str) -> None:
+    changes = {
+        "ordinary-document": {"scoped_creation": False},
+        "wrong-type": {"scoped_creation_scope_type": "other-type"},
+        "wrong-id": {"scoped_creation_scope_id": "other-id"},
+    }.get(case, {})
+    if case == "non-text-type":
+        store.scope = ScopeRef(**(store.scope.model_dump() | {"scope_type": "17"}))
+        changes = {"scoped_creation_scope_type": 17}
+    elif case == "non-text-id":
+        store.scope = ScopeRef(**(store.scope.model_dump() | {"scope_id": "17"}))
+        changes = {"scoped_creation_scope_id": 17}
+    await store.seed_catalog_receipt(kind, definition_exists=case != "missing-definition", **changes)
+    assert not await has_scope_references_in_session(store.session, scopes=[store.scope])
 
 
 @pytest.mark.parametrize("relation", ["included_external_scope_ids", "excluded_external_scope_ids"])
@@ -179,7 +250,7 @@ async def test_query_sees_caller_uncommitted_ownership_without_committing_it(sto
 
 
 async def test_statement_count_stays_bounded_for_empty_single_duplicate_and_large_batches(store: _Store) -> None:
-    await store.seed("wiki")
+    await store.seed_catalog_receipt("artifact_type")
     statements = []
 
     def record_statement(_connection, _cursor, statement, _parameters, _context, _many):

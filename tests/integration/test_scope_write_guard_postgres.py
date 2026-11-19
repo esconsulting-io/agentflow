@@ -29,6 +29,7 @@ from framework.database.migration_models import (
     PromptConfig,
     ScopedConfigOverrideModel,
     ScopedResourceBindingModel,
+    SkillModel,
     TenantMappingModel,
 )
 from framework.database.postgresql import PostgreSQLDatabase
@@ -67,6 +68,7 @@ _REFERENCE_WRITERS = (
     "prompt-seed",
     "prompt-publish",
     "catalog-artifact",
+    "catalog-receipt",
 )
 
 
@@ -123,18 +125,22 @@ class _Store:
         return database
 
     async def prepare_catalog(self) -> None:
-        self.catalog_prepared = True
-        receipt = json.dumps(drain_receipt("scope_guard")).encode()
         async with self.sessions.begin() as session:
-            revision = await session.scalar(sa.text("SELECT revision FROM catalog_ownership_activation WHERE id=1"))
-            await change_catalog_ownership_activation(
-                session,
-                tenant="scope_guard",
-                expected_revision=revision,
-                receipt_raw=receipt,
-                receipt_sha256=hashlib.sha256(receipt).hexdigest(),
-                apply=True,
-            )
+            await self.activate_catalog(session)
+
+    async def activate_catalog(self, session: AsyncSession, *, apply: bool = True) -> dict:
+        if apply:
+            self.catalog_prepared = True
+        receipt = json.dumps(drain_receipt("scope_guard")).encode()
+        revision = await session.scalar(sa.text("SELECT revision FROM catalog_ownership_activation WHERE id=1"))
+        return await change_catalog_ownership_activation(
+            session,
+            tenant="scope_guard",
+            expected_revision=revision,
+            receipt_raw=receipt,
+            receipt_sha256=hashlib.sha256(receipt).hexdigest(),
+            apply=apply,
+        )
 
     async def artifact(self, owner: ScopeRef | None) -> dict:
         if owner is not None:
@@ -149,6 +155,37 @@ class _Store:
             created_by_user_id="writer",
             owner_scope=owner,
         )
+
+    async def legacy_catalog(self, kind: str) -> dict:
+        if kind == "artifact_type":
+            return await self.artifact(None)
+        return await self.prompt_database().create_db_skill(
+            name=f"guard_{self.scope.scope_id.replace('-', '')}",
+            description="Legacy skill",
+            body="Use facts.",
+            created_by_user_id="writer",
+        )
+
+    async def receipt(self, kind: str, **document_changes) -> dict:
+        catalog = await self.legacy_catalog(kind)
+        async with self.sessions() as session:
+            await upsert_scoped_resource_binding_in_session(
+                session,
+                provider=self.provider,
+                scope_type="workspace",
+                scope_id="root",
+                resource_type=kind,
+                resource_id=catalog["id"],
+                binding_document={
+                    "scoped_creation": True,
+                    "scoped_creation_scope_type": self.scope.scope_type,
+                    "scoped_creation_scope_id": self.scope.scope_id,
+                    "enabled": False,
+                    **document_changes,
+                },
+            )
+            await session.commit()
+        return catalog
 
     async def prepare_prompt(self, kind: str) -> None:
         async with self.sessions.begin() as session:
@@ -313,6 +350,8 @@ class _Store:
             await self.prompt_batch(kind, [scope])
         elif kind == "catalog-artifact":
             await self.artifact(self.scope)
+        elif kind == "catalog-receipt":
+            await self.receipt("artifact_type")
         else:
             raise AssertionError(kind)
 
@@ -358,7 +397,9 @@ async def store(monkeypatch: pytest.MonkeyPatch):
     )
     async with engine.begin() as connection:
         await connection.run_sync(state.metadata.create_all)
-        await connection.execute(state.insert().values(scope_id=scope.scope_id, archived=False))
+        await connection.execute(
+            state.insert(), [{"scope_id": scope.scope_id, "archived": False}, {"scope_id": "root", "archived": False}]
+        )
     guard = _GuardedDirectory(provider, state)
     snapshot = plugin_registry.snapshot()
     plugin_registry.register_provider("scope_resolver", provider, guard)
@@ -393,6 +434,9 @@ async def store(monkeypatch: pytest.MonkeyPatch):
             await connection.execute(
                 sa.delete(ArtifactModel).where(ArtifactModel.name == f"guard_{scope.scope_id.replace('-', '')}")
             )
+            await connection.execute(
+                sa.delete(SkillModel).where(SkillModel.name == f"guard_{scope.scope_id.replace('-', '')}")
+            )
             await connection.run_sync(state.metadata.drop_all)
         if store.catalog_prepared:
             async with sessions.begin() as session:
@@ -406,7 +450,9 @@ async def store(monkeypatch: pytest.MonkeyPatch):
 @pytest.mark.parametrize("kind", _REFERENCE_WRITERS)
 async def test_archived_scope_rejects_each_reference_writer(store: _Store, kind: str) -> None:
     async with store.sessions.begin() as session:
-        await session.execute(store.state.update().values(archived=True))
+        await session.execute(
+            store.state.update().where(store.state.c.scope_id == store.scope.scope_id).values(archived=True)
+        )
     with pytest.raises(ValueError, match="Scope is unavailable"):
         await store.write(kind)
     async with store.sessions() as session:
@@ -445,6 +491,7 @@ async def test_writer_lock_lasts_until_reference_commit(store: _Store, kind: str
         "prompt-seed",
         "prompt-publish",
         "catalog-artifact",
+        "catalog-receipt",
     ],
 )
 async def test_guard_remains_until_the_owning_write_commits(
@@ -488,7 +535,9 @@ async def test_guard_remains_until_the_owning_write_commits(
 async def test_archive_commit_rejects_a_waiting_writer(store: _Store, kind: str) -> None:
     async with store.sessions.begin() as archive:
         assert await store.try_archive_lock(archive)
-        await archive.execute(store.state.update().values(archived=True))
+        await archive.execute(
+            store.state.update().where(store.state.c.scope_id == store.scope.scope_id).values(archived=True)
+        )
         writer = asyncio.create_task(store.write(kind))
         await asyncio.wait_for(store.guard.attempted.wait(), timeout=5)
     with pytest.raises(ValueError, match="Scope is unavailable"):
@@ -508,6 +557,7 @@ async def test_archive_commit_rejects_a_waiting_writer(store: _Store, kind: str)
         "prompt-seed",
         "prompt-publish",
         "catalog-artifact",
+        "catalog-receipt",
     ],
 )
 async def test_cancelled_writer_rolls_back_and_releases_guard(store: _Store, kind: str) -> None:
@@ -571,6 +621,7 @@ async def test_binding_guard_checks_related_scope_ids(store: _Store, relation: s
         "prompt-seed",
         "prompt-publish",
         "catalog-artifact",
+        "catalog-receipt",
     ],
 )
 async def test_unavailable_guard_cannot_allow_a_reference(
@@ -606,6 +657,192 @@ async def test_artifact_creation_preserves_unscoped_and_optional_guard_providers
         assert row is not None
         assert row.owner_scope == (owner.model_dump() if owner is not None else None)
     assert store.guard.calls == 0
+
+
+@pytest.mark.parametrize("kind", ["skill", "artifact_type"])
+async def test_catalog_receipt_guards_both_binding_and_definition_owner(store: _Store, kind: str) -> None:
+    await store.receipt(kind)
+    assert store.guard.calls == 1
+    assert {request.scope for request in store.guard.batches[0]} == {
+        ScopeRef(provider=store.provider, scope_type="workspace", scope_id="root"),
+        store.scope,
+    }
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [{"scoped_creation_scope_type": None}, {"scoped_creation_scope_id": 17}, {"scoped_creation_scope_id": ""}],
+)
+async def test_malformed_catalog_receipt_cannot_persist_ownership(store: _Store, changes: dict) -> None:
+    with pytest.raises(ValueError):
+        await store.receipt("artifact_type", **changes)
+    async with store.sessions() as session:
+        assert not await store.has_reference(session)
+
+
+async def test_unrecognized_catalog_document_does_not_invent_an_owner(store: _Store) -> None:
+    async with store.sessions.begin() as session:
+        await session.execute(
+            store.state.update().where(store.state.c.scope_id == store.scope.scope_id).values(archived=True)
+        )
+    await store.receipt("artifact_type", scoped_creation=False)
+    assert {request.scope.scope_id for request in store.guard.batches[0]} == {"root"}
+
+
+@pytest.fixture
+async def legacy_catalogs(store: _Store):
+    other = ScopeRef(provider=store.provider, scope_type="node", scope_id=str(uuid.uuid4()))
+    async with store.sessions.begin() as session:
+        await session.execute(store.state.insert().values(scope_id=other.scope_id, archived=False))
+    skill = await store.receipt("skill")
+    artifact = await store.receipt("artifact_type", scoped_creation_scope_id=other.scope_id)
+    store.guard.calls = 0
+    store.guard.batches.clear()
+    store.guard.attempted.clear()
+    store.guard.entered.clear()
+    return [(SkillModel, skill["id"], store.scope), (ArtifactModel, artifact["id"], other)]
+
+
+@pytest.mark.parametrize("failure", ["archived", "unavailable"])
+async def test_catalog_activation_rejection_preserves_every_owner_and_activation_state(
+    store: _Store, legacy_catalogs, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    from unittest.mock import AsyncMock
+
+    expected_error = ValueError
+    if failure == "archived":
+        async with store.sessions.begin() as session:
+            await session.execute(
+                store.state.update()
+                .where(store.state.c.scope_id == legacy_catalogs[1][2].scope_id)
+                .values(archived=True)
+            )
+    else:
+        expected_error = PluginProviderUnavailableError
+        monkeypatch.setattr(
+            store.guard, "validate_scope_writes_in_session", AsyncMock(side_effect=expected_error("provider offline"))
+        )
+    async with store.sessions.begin() as session:
+        before = dict(
+            (await session.execute(sa.text("SELECT * FROM catalog_ownership_activation WHERE id=1"))).mappings().one()
+        )
+        with pytest.raises(expected_error):
+            await store.activate_catalog(session)
+        # Commit after catching rejection: a late guard must not hide partial writes behind an outer rollback.
+    async with store.sessions() as observer:
+        after = dict(
+            (await observer.execute(sa.text("SELECT * FROM catalog_ownership_activation WHERE id=1"))).mappings().one()
+        )
+        assert after == before
+        for model, catalog_id, _owner in legacy_catalogs:
+            assert await observer.scalar(sa.select(model.owner_scope).where(model.id == catalog_id)) is None
+
+
+async def test_catalog_activation_holds_all_owner_guards_until_caller_commit(
+    store: _Store, legacy_catalogs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    committing, commit_allowed = asyncio.Event(), asyncio.Event()
+    model, catalog_id, _owner = legacy_catalogs[1]
+
+    class PendingClassificationSession(AsyncSession):
+        async def commit(self) -> None:
+            if await self.scalar(sa.select(model.owner_scope).where(model.id == catalog_id)) is not None:
+                committing.set()
+                await commit_allowed.wait()
+            await super().commit()
+
+    observer_sessions = store.sessions
+    monkeypatch.setattr(
+        store,
+        "sessions",
+        async_sessionmaker(observer_sessions.kw["bind"], class_=PendingClassificationSession, expire_on_commit=False),
+    )
+
+    async def classify():
+        async with store.sessions() as session:
+            await store.activate_catalog(session)
+            await session.commit()
+
+    async def archive_locks(session):
+        return (
+            await session.scalars(
+                sa.text(
+                    "SELECT pg_try_advisory_xact_lock(hashtextextended(key, 0)) "
+                    "FROM unnest(CAST(:keys AS text[])) AS locks(key) ORDER BY key"
+                ),
+                {"keys": [f"{store.provider}:{owner.scope_id}" for _, _, owner in legacy_catalogs]},
+            )
+        ).all()
+
+    writer = asyncio.create_task(classify())
+    try:
+        await asyncio.wait_for(committing.wait(), timeout=5)
+        async with observer_sessions.begin() as archive:
+            assert await archive_locks(archive) == [False, False]
+            for row_model, row_id, _ in legacy_catalogs:
+                assert await archive.scalar(sa.select(row_model.owner_scope).where(row_model.id == row_id)) is None
+        assert store.guard.calls == 1
+        assert {request.scope for request in store.guard.batches[0]} == {owner for _, _, owner in legacy_catalogs}
+        commit_allowed.set()
+        await writer
+        async with observer_sessions.begin() as archive:
+            assert await archive_locks(archive) == [True, True]
+            for row_model, row_id, owner in legacy_catalogs:
+                assert (
+                    await archive.scalar(sa.select(row_model.owner_scope).where(row_model.id == row_id))
+                    == owner.model_dump()
+                )
+    finally:
+        commit_allowed.set()
+        if not writer.done():
+            writer.cancel()
+        await asyncio.gather(writer, return_exceptions=True)
+
+
+async def test_cancelled_catalog_activation_releases_guard_without_backfill(store: _Store, legacy_catalogs) -> None:
+    store.guard.release.clear()
+
+    async def classify():
+        async with store.sessions.begin() as session:
+            await store.activate_catalog(session)
+
+    writer = asyncio.create_task(classify())
+    try:
+        await asyncio.wait_for(store.guard.entered.wait(), timeout=5)
+        writer.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await writer
+        async with store.sessions.begin() as observer:
+            assert await store.try_archive_lock(observer)
+            for model, catalog_id, _ in legacy_catalogs:
+                assert await observer.scalar(sa.select(model.owner_scope).where(model.id == catalog_id)) is None
+    finally:
+        if not writer.done():
+            writer.cancel()
+        await asyncio.gather(writer, return_exceptions=True)
+
+
+@pytest.mark.parametrize("action", ["dry-run", "deactivate"])
+async def test_catalog_inspection_and_deactivation_do_not_require_owner_admission(
+    store: _Store, legacy_catalogs, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    from unittest.mock import AsyncMock
+
+    guard = AsyncMock(side_effect=AssertionError("Read-only inspection and release must not validate new ownership"))
+    monkeypatch.setattr(store.guard, "validate_scope_writes_in_session", guard)
+    async with store.sessions.begin() as session:
+        if action == "dry-run":
+            report = await store.activate_catalog(session, apply=False)
+            assert report["applied"] is False
+        else:
+            revision = await session.scalar(sa.text("SELECT revision FROM catalog_ownership_activation WHERE id=1"))
+            report = await change_catalog_ownership_activation(
+                session, tenant="scope_guard", expected_revision=revision, deactivate=True, apply=True
+            )
+            assert report["state"] == "inactive"
+        for model, catalog_id, _ in legacy_catalogs:
+            assert await session.scalar(sa.select(model.owner_scope).where(model.id == catalog_id)) is None
+    guard.assert_not_awaited()
 
 
 @pytest.mark.parametrize(
