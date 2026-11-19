@@ -594,7 +594,7 @@ async def get_artifact_type(artifact_type_id: ArtifactTypeIdPath, current_user: 
     summary="Create an artifact type",
     status_code=status.HTTP_201_CREATED,
     response_model=ArtifactTypeDetail,
-    responses=api_error_responses(403, 404, 409, 422),
+    responses=api_error_responses(403, 404, 409, 422, 503),
 )
 async def create_artifact_type(request: ArtifactTypeCreateRequest, current_user: CurrentUser) -> ArtifactTypeDetail:
     """Create a custom artifact type and assign it to ``agent_ids`` atomically: an unknown agent writes nothing."""
@@ -672,7 +672,7 @@ def _name_taken(name: str) -> ApiError:
     summary="Create an artifact type from an authored draft",
     status_code=status.HTTP_201_CREATED,
     response_model=ArtifactTypeDetail,
-    responses=api_error_responses(403, 404, 409),
+    responses=api_error_responses(403, 404, 409, 422, 503),
 )
 async def create_artifact_type_from_draft(
     request: ArtifactTypeFromDraftRequest, current_user: CurrentUser, http_request: Request

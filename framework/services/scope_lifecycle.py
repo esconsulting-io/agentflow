@@ -9,6 +9,10 @@ from framework.plugins.contracts import ScopeWriteRequest, TransactionalScopeWri
 from framework.plugins.registry import PluginProviderNotFoundError, plugin_registry
 
 
+class ScopeWriteValidationError(ValueError):
+    """A provider rejected a formal scope reference write, rather than unrelated input."""
+
+
 async def validate_scope_writes_in_session(session: AsyncSession, requests: Sequence[ScopeWriteRequest]) -> None:
     """Validate a complete write batch without acquiring or committing a session.
 
@@ -25,4 +29,7 @@ async def validate_scope_writes_in_session(session: AsyncSession, requests: Sequ
         except PluginProviderNotFoundError:
             continue
         if isinstance(resolver, TransactionalScopeWriteValidator):
-            await resolver.validate_scope_writes_in_session(session=session, requests=tuple(batches[provider]))
+            try:
+                await resolver.validate_scope_writes_in_session(session=session, requests=tuple(batches[provider]))
+            except ValueError as exc:
+                raise ScopeWriteValidationError(str(exc)) from exc

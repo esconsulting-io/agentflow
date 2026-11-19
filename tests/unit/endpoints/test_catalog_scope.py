@@ -1,5 +1,6 @@
 """Catalog scope comes from provider verification or a frozen runtime session."""
 
+from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock
 
 from fastapi import Request
@@ -10,6 +11,13 @@ from framework.context.tool_context import get_auth_principal
 from framework.plugins.contracts import ScopeOption, ScopePath, ScopeRef
 from framework.services.catalog_scope_policy import can_manage_catalog_owner, can_read_catalog_owner
 from tests.fixtures.principals import authenticated_principal_fixture
+
+
+@pytest.mark.asyncio
+async def test_unrelated_value_error_is_not_reported_as_an_invalid_scope():
+    with pytest.raises(ValueError, match="body contract failed"):
+        async with asynccontextmanager(catalog_scope.catalog_write_error_boundary)():
+            raise ValueError("body contract failed")
 
 
 def test_legacy_catalog_management_uses_verified_ancestry_without_provider_specific_scope_names():

@@ -505,7 +505,7 @@ async def get_skill_file(skill_id: SkillIdPath, file_path: SkillFilePath, curren
     summary="Create a skill",
     status_code=status.HTTP_201_CREATED,
     response_model=SkillDetail,
-    responses=api_error_responses(403, 404, 409),
+    responses=api_error_responses(403, 404, 409, 422, 503),
 )
 async def create_skill(
     request: SkillCreateRequest,

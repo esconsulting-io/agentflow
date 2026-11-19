@@ -6,6 +6,8 @@ import asyncio
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+import hashlib
+import json
 import os
 from types import SimpleNamespace
 import uuid
@@ -17,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from framework.database.connection import tenant_context
 from framework.database.migration_models import (
     Agent,
+    ArtifactModel,
     BatchJob,
     KBCreationAttemptModel,
     KBCreationOperationModel,
@@ -39,6 +42,7 @@ from framework.plugins.contracts import (
 )
 from framework.plugins.registry import plugin_registry
 from framework.prompts.catalog import PromptBlockSnapshot
+from framework.services.catalog_ownership_activation import change_catalog_ownership_activation
 from framework.services.scope_lifecycle import validate_scope_writes_in_session
 from framework.services.scoped_config_override_service import ScopedConfigOverrideService
 from framework.services.scoped_resource_binding_service import (
@@ -47,6 +51,7 @@ from framework.services.scoped_resource_binding_service import (
 )
 from framework.services.tenant_mapping_service import TenantMappingService
 from framework.wiki import managed_wiki_service
+from tests.fixtures.catalog_ownership import drain_receipt
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 _REFERENCE_WRITERS = (
@@ -61,6 +66,7 @@ _REFERENCE_WRITERS = (
     "prompt-create",
     "prompt-seed",
     "prompt-publish",
+    "catalog-artifact",
 )
 
 
@@ -106,6 +112,7 @@ class _Store:
     sessions: async_sessionmaker
     state: sa.Table
     guard: _GuardedDirectory
+    catalog_prepared: bool = False
 
     async def database(self) -> SimpleNamespace:
         return SimpleNamespace(async_session_factory=self.sessions)
@@ -114,6 +121,34 @@ class _Store:
         database = PostgreSQLDatabase.__new__(PostgreSQLDatabase)
         database.install_session_factory(self.sessions)
         return database
+
+    async def prepare_catalog(self) -> None:
+        self.catalog_prepared = True
+        receipt = json.dumps(drain_receipt("scope_guard")).encode()
+        async with self.sessions.begin() as session:
+            revision = await session.scalar(sa.text("SELECT revision FROM catalog_ownership_activation WHERE id=1"))
+            await change_catalog_ownership_activation(
+                session,
+                tenant="scope_guard",
+                expected_revision=revision,
+                receipt_raw=receipt,
+                receipt_sha256=hashlib.sha256(receipt).hexdigest(),
+                apply=True,
+            )
+
+    async def artifact(self, owner: ScopeRef | None) -> dict:
+        if owner is not None:
+            await self.prepare_catalog()
+        return await self.prompt_database().create_db_artifact(
+            name=f"guard_{self.scope.scope_id.replace('-', '')}",
+            description="Owned artifact",
+            label="Guard",
+            body="Use facts.",
+            icon="ui-card",
+            available=True,
+            created_by_user_id="writer",
+            owner_scope=owner,
+        )
 
     async def prepare_prompt(self, kind: str) -> None:
         async with self.sessions.begin() as session:
@@ -276,6 +311,8 @@ class _Store:
         elif kind in {"prompt-seed", "prompt-publish"}:
             await self.prepare_prompt(kind)
             await self.prompt_batch(kind, [scope])
+        elif kind == "catalog-artifact":
+            await self.artifact(self.scope)
         else:
             raise AssertionError(kind)
 
@@ -297,6 +334,7 @@ class _Store:
                     sa.exists().where(KnowledgeBaseModel.owner_provider == self.provider),
                     sa.exists().where(KBCreationOperationModel.owner_provider == self.provider),
                     sa.exists().where(PromptBlock.owner_scope["provider"].astext == self.provider),
+                    sa.exists().where(ArtifactModel.owner_scope["provider"].astext == self.provider),
                 )
             )
         )
@@ -352,7 +390,16 @@ async def store(monkeypatch: pytest.MonkeyPatch):
             )
             await connection.execute(sa.delete(PromptConfig).where(PromptConfig.agent_id == scope.scope_id))
             await connection.execute(sa.delete(Agent).where(Agent.id == scope.scope_id))
+            await connection.execute(
+                sa.delete(ArtifactModel).where(ArtifactModel.name == f"guard_{scope.scope_id.replace('-', '')}")
+            )
             await connection.run_sync(state.metadata.drop_all)
+        if store.catalog_prepared:
+            async with sessions.begin() as session:
+                revision = await session.scalar(sa.text("SELECT revision FROM catalog_ownership_activation WHERE id=1"))
+                await change_catalog_ownership_activation(
+                    session, tenant="scope_guard", expected_revision=revision, deactivate=True, apply=True
+                )
         await engine.dispose()
 
 
@@ -389,7 +436,16 @@ async def test_writer_lock_lasts_until_reference_commit(store: _Store, kind: str
 
 @pytest.mark.parametrize(
     "kind",
-    ["wiki-draft", "wiki-published", "kb-admission", "kb-save", "prompt-create", "prompt-seed", "prompt-publish"],
+    [
+        "wiki-draft",
+        "wiki-published",
+        "kb-admission",
+        "kb-save",
+        "prompt-create",
+        "prompt-seed",
+        "prompt-publish",
+        "catalog-artifact",
+    ],
 )
 async def test_guard_remains_until_the_owning_write_commits(
     store: _Store, monkeypatch: pytest.MonkeyPatch, kind: str
@@ -442,7 +498,17 @@ async def test_archive_commit_rejects_a_waiting_writer(store: _Store, kind: str)
 
 
 @pytest.mark.parametrize(
-    "kind", ["binding", "wiki-draft", "kb-admission", "kb-save", "prompt-create", "prompt-seed", "prompt-publish"]
+    "kind",
+    [
+        "binding",
+        "wiki-draft",
+        "kb-admission",
+        "kb-save",
+        "prompt-create",
+        "prompt-seed",
+        "prompt-publish",
+        "catalog-artifact",
+    ],
 )
 async def test_cancelled_writer_rolls_back_and_releases_guard(store: _Store, kind: str) -> None:
     store.guard.release.clear()
@@ -495,7 +561,17 @@ async def test_binding_guard_checks_related_scope_ids(store: _Store, relation: s
 
 
 @pytest.mark.parametrize(
-    "kind", ["binding", "wiki-draft", "kb-admission", "kb-save", "prompt-create", "prompt-seed", "prompt-publish"]
+    "kind",
+    [
+        "binding",
+        "wiki-draft",
+        "kb-admission",
+        "kb-save",
+        "prompt-create",
+        "prompt-seed",
+        "prompt-publish",
+        "catalog-artifact",
+    ],
 )
 async def test_unavailable_guard_cannot_allow_a_reference(
     store: _Store, monkeypatch: pytest.MonkeyPatch, kind: str
@@ -509,6 +585,99 @@ async def test_unavailable_guard_cannot_allow_a_reference(
     )
     with pytest.raises(PluginProviderUnavailableError):
         await store.write(kind)
+    async with store.sessions() as session:
+        assert not await store.has_reference(session)
+
+
+@pytest.mark.parametrize("legacy_owner", [False, True])
+async def test_artifact_creation_preserves_unscoped_and_optional_guard_providers(
+    store: _Store, legacy_owner: bool
+) -> None:
+    owner = None
+    if legacy_owner:
+        provider = f"legacy-{uuid.uuid4().hex}"
+        plugin_registry.register_provider(
+            "scope_resolver", provider, SimpleNamespace(resolve_scope_path=store.guard.resolve_scope_path)
+        )
+        owner = ScopeRef(provider=provider, scope_type="node", scope_id=store.scope.scope_id)
+    artifact = await store.artifact(owner)
+    async with store.sessions() as session:
+        row = await session.get(ArtifactModel, artifact["id"])
+        assert row is not None
+        assert row.owner_scope == (owner.model_dump() if owner is not None else None)
+    assert store.guard.calls == 0
+
+
+@pytest.mark.parametrize(
+    ("failure", "expected_status", "expected_code", "expected_message"),
+    [
+        (ValueError, 422, "catalog_scope_invalid", "The resource scope is unavailable."),
+        (
+            PluginProviderUnavailableError,
+            503,
+            "catalog_scope_unavailable",
+            "The resource scope provider is unavailable.",
+        ),
+    ],
+)
+async def test_artifact_http_guard_errors_are_safe_and_write_nothing(
+    store: _Store, monkeypatch: pytest.MonkeyPatch, caplog, failure, expected_status, expected_code, expected_message
+) -> None:
+    from unittest.mock import AsyncMock, Mock
+
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+
+    from app.api_errors import ApiError, api_error_handler
+    from app.endpoints import artifact_types, catalog_scope
+    from app.middleware.auth0_middleware import get_current_user
+    from framework.plugins.contracts import ScopeOption
+    from tests.fixtures.principals import authenticated_principal_fixture
+
+    await store.prepare_catalog()
+    guard = AsyncMock(side_effect=failure("private-provider-token"))
+    monkeypatch.setattr(store.guard, "validate_scope_writes_in_session", guard)
+    monkeypatch.setattr(artifact_types, "get_database", AsyncMock(return_value=store.prompt_database()))
+    invalidate = Mock()
+    monkeypatch.setattr(artifact_types, "_invalidate_artifact_catalog_caches", invalidate)
+    principal = authenticated_principal_fixture(
+        user_id="catalog-admin",
+        tenant_name="scope_guard",
+        token_scopes=("agentflow:admin",),
+    )
+    selection = ScopePath(
+        segments=(
+            ScopeOption(
+                ref=ScopeRef(provider=store.provider, scope_type="workspace", scope_id="root"), display_name="Root"
+            ),
+            ScopeOption(ref=store.scope, display_name="Owner"),
+        )
+    )
+    monkeypatch.setattr(
+        catalog_scope, "resolve_verified_scope_selection", AsyncMock(return_value=(store.provider, selection))
+    )
+    app = FastAPI()
+    app.add_exception_handler(ApiError, api_error_handler)
+    app.include_router(artifact_types.router)
+    app.dependency_overrides[get_current_user] = lambda: principal
+    async with AsyncClient(
+        transport=ASGITransport(app=app, raise_app_exceptions=False), base_url="http://test"
+    ) as client:
+        response = await client.post(
+            "/artifact-types",
+            json={
+                "name": f"guard_{store.scope.scope_id.replace('-', '')}",
+                "description": "Owned artifact",
+                "label": "Guard",
+                "body": "Use facts.",
+                "icon": "ui-card",
+            },
+        )
+    assert guard.await_count == 1, (response.status_code, response.text)
+    assert response.status_code == expected_status, response.text
+    assert response.json() == {"code": expected_code, "message": expected_message, "details": None}
+    assert "private-provider-token" not in caplog.text
+    invalidate.assert_not_called()
     async with store.sessions() as session:
         assert not await store.has_reference(session)
 

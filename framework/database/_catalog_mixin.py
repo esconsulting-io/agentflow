@@ -20,7 +20,7 @@ from framework.mentions.assignments import (
     mention_type_keys_from_metadata,
     selection_with,
 )
-from framework.plugins.contracts import ScopeRef
+from framework.plugins.contracts import ScopeRef, ScopeWriteRequest
 from framework.services.agent_resource_tool_requirements import lock_catalog_resource_assignments
 from framework.services.agent_tool_requirements import (
     resource_consumer_agent_ids,
@@ -31,6 +31,7 @@ from framework.services.catalog_agent_associations import AgentRef
 from framework.services.catalog_ownership_activation import guard_owned_catalog_write, require_catalog_owner_writes
 from framework.services.catalog_scope_policy import catalog_owner_path
 from framework.services.execution_guard import RESOURCE_DEPENDENCY_EDIT_LOCK, acquire_locks, agent_lock_key
+from framework.services.scope_lifecycle import validate_scope_writes_in_session
 from framework.skills.validation import validate_skill_frontmatter
 from framework.utils.db_session import session_scope
 
@@ -622,6 +623,7 @@ class _ContentCatalogMixin:
             async with self.async_session_factory() as session:
                 if owner_scope is not None:
                     await require_catalog_owner_writes(session)
+                    await validate_scope_writes_in_session(session, (ScopeWriteRequest(scope=owner_scope),))
                 else:
                     await guard_owned_catalog_write(session, "artifact_type", id)
                 await acquire_locks(session, [RESOURCE_DEPENDENCY_EDIT_LOCK])
