@@ -31,7 +31,7 @@ from framework.database.base import (
     WikiPageVersionSummaryData,
     WikiTreeEntryData,
 )
-from framework.plugins.contracts import ScopeRef
+from framework.plugins.contracts import PluginProviderUnavailableError, ScopeRef
 from framework.services.scoped_resource_binding_service import ScopedResourceBindingService
 from framework.wiki import (
     MAX_WIKI_CURSOR_CHARS,
@@ -501,28 +501,30 @@ async def put_managed_wiki_page_endpoint(
             status=request.status,
             actor_user_id=current_user.user_id,
         )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    existing_binding = await binding_service.list_bindings(
-        provider=owner.provider,
-        scope_type=owner.scope_type,
-        scope_id=owner.scope_id,
-        resource_type="wiki",
-        resource_id=page.id,
-    )
-    if not existing_binding:
-        await binding_service.upsert_binding(
+        existing_binding = await binding_service.list_bindings(
             provider=owner.provider,
             scope_type=owner.scope_type,
             scope_id=owner.scope_id,
             resource_type="wiki",
             resource_id=page.id,
-            binding_action="add",
-            binding_document={},
-            inheritance_policy="inherit",
-            included_external_scope_ids=[],
-            excluded_external_scope_ids=[],
         )
+        if not existing_binding:
+            await binding_service.upsert_binding(
+                provider=owner.provider,
+                scope_type=owner.scope_type,
+                scope_id=owner.scope_id,
+                resource_type="wiki",
+                resource_id=page.id,
+                binding_action="add",
+                binding_document={},
+                inheritance_policy="inherit",
+                included_external_scope_ids=[],
+                excluded_external_scope_ids=[],
+            )
+    except PluginProviderUnavailableError as exc:
+        raise HTTPException(status_code=503, detail="Scope reference validation is temporarily unavailable.") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return _managed_page_response(page)
 
 

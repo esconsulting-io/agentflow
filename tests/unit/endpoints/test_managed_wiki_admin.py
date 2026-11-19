@@ -4,10 +4,12 @@ from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
 import pytest
 
 from app.endpoints import wiki
-from framework.plugins.contracts import ScopeRef
+from framework.plugins.contracts import PluginProviderUnavailableError, ScopeRef
 from framework.wiki.managed_wiki_service import ManagedWikiPageData
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
@@ -125,3 +127,60 @@ async def test_managed_wiki_write_preserves_existing_remove_binding(
     )
 
     bindings.upsert_binding.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["page", "binding"])
+@pytest.mark.parametrize(
+    "error_type,diagnostic,expected_status,detail",
+    [
+        (
+            PluginProviderUnavailableError,
+            "private provider diagnostic",
+            503,
+            "Scope reference validation is temporarily unavailable.",
+        ),
+        (ValueError, "Scope is unavailable", 400, "Scope is unavailable"),
+    ],
+)
+async def test_managed_wiki_guard_errors_have_safe_http_responses(
+    monkeypatch: pytest.MonkeyPatch,
+    stage: str,
+    error_type: type[Exception],
+    diagnostic: str,
+    expected_status: int,
+    detail: str,
+) -> None:
+    monkeypatch.setattr(
+        wiki,
+        "_managed_admin_path",
+        AsyncMock(return_value=(ScopeRef(provider="external", scope_type="account", scope_id="athens"),)),
+    )
+    page = AsyncMock(return_value=_page(), side_effect=error_type(diagnostic) if stage == "page" else None)
+    monkeypatch.setattr(wiki, "upsert_managed_wiki_page", page)
+    bindings = SimpleNamespace(
+        list_bindings=AsyncMock(return_value=[]),
+        upsert_binding=AsyncMock(side_effect=error_type(diagnostic) if stage == "binding" else None),
+    )
+    app = FastAPI()
+    app.include_router(wiki.router, prefix="/api/v1")
+    app.dependency_overrides[wiki._require_scope_admin] = lambda: SimpleNamespace(user_id="admin-1")
+    app.dependency_overrides[wiki.get_scoped_resource_binding_service] = lambda: bindings
+    request = wiki.ManagedWikiPageWriteRequest(
+        target=_target(),
+        page_path="operations/playbook.md",
+        content="# Playbook",
+        status="published",
+    )
+    async with AsyncClient(
+        transport=ASGITransport(app=app, raise_app_exceptions=False), base_url="http://wiki.test"
+    ) as client:
+        response = await client.put("/api/v1/wiki/managed/page", json=request.model_dump(mode="json"))
+    assert response.status_code == expected_status
+    assert response.json() == {"detail": detail}
+    page.assert_awaited_once()
+    if stage == "page":
+        bindings.list_bindings.assert_not_awaited()
+        bindings.upsert_binding.assert_not_awaited()
+    else:
+        bindings.upsert_binding.assert_awaited_once()

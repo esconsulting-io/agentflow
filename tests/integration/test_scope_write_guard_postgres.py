@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 
 from framework.database.connection import tenant_context
 from framework.database.migration_models import (
+    ManagedWikiPage,
     ScopedConfigOverrideModel,
     ScopedResourceBindingModel,
     TenantMappingModel,
@@ -33,8 +34,10 @@ from framework.services.scoped_resource_binding_service import (
     upsert_scoped_resource_binding_in_session,
 )
 from framework.services.tenant_mapping_service import TenantMappingService
+from framework.wiki import managed_wiki_service
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
+_REFERENCE_WRITERS = ("override", "patch", "binding", "mapping", "wiki-draft", "wiki-published")
 
 
 class _GuardedDirectory:
@@ -102,6 +105,16 @@ class _Store:
                 external_scope_id=self.scope.scope_id,
                 agentflow_tenant="scope_guard",
             )
+        elif kind in {"wiki-draft", "wiki-published"}:
+            await managed_wiki_service.upsert_managed_wiki_page(
+                provider=self.provider,
+                owner_scope_type=self.scope.scope_type,
+                owner_scope_id=self.scope.scope_id,
+                path=f"{self.scope.scope_id}.md",
+                content="# Owned page",
+                status="draft" if kind == "wiki-draft" else "published",
+                actor_user_id=f"writer-{self.scope.scope_id}",
+            )
         else:
             raise AssertionError(kind)
 
@@ -119,6 +132,7 @@ class _Store:
                     sa.exists().where(ScopedConfigOverrideModel.provider == self.provider),
                     sa.exists().where(ScopedResourceBindingModel.provider == self.provider),
                     sa.exists().where(TenantMappingModel.provider == self.provider),
+                    sa.exists().where(ManagedWikiPage.provider == self.provider),
                 )
             )
         )
@@ -126,7 +140,7 @@ class _Store:
 
 
 @pytest.fixture
-async def store():
+async def store(monkeypatch: pytest.MonkeyPatch):
     url = os.getenv("BUDGET_TEST_DATABASE_URL")
     if not url:
         pytest.skip("BUDGET_TEST_DATABASE_URL is required for PostgreSQL integration")
@@ -146,25 +160,28 @@ async def store():
     guard = _GuardedDirectory(provider, state)
     snapshot = plugin_registry.snapshot()
     plugin_registry.register_provider("scope_resolver", provider, guard)
+    store = _Store(provider, scope, sessions, state, guard)
+    monkeypatch.setattr(managed_wiki_service, "get_database", store.database)
     try:
         async with tenant_context("scope_guard"):
-            yield _Store(provider, scope, sessions, state, guard)
+            yield store
     finally:
         plugin_registry.restore(snapshot)
         async with engine.begin() as connection:
-            for model in (ScopedConfigOverrideModel, ScopedResourceBindingModel, TenantMappingModel):
+            for model in (ScopedConfigOverrideModel, ScopedResourceBindingModel, TenantMappingModel, ManagedWikiPage):
                 await connection.execute(sa.delete(model).where(model.provider == provider))
             await connection.run_sync(state.metadata.drop_all)
         await engine.dispose()
 
 
-@pytest.mark.parametrize("kind", ["override", "patch", "binding", "mapping"])
+@pytest.mark.parametrize("kind", _REFERENCE_WRITERS)
 async def test_archived_scope_rejects_each_reference_writer(store: _Store, kind: str) -> None:
     async with store.sessions.begin() as session:
         await session.execute(store.state.update().values(archived=True))
     with pytest.raises(ValueError, match="Scope is unavailable"):
         await store.write(kind)
     async with store.sessions() as session:
+        assert await store.try_archive_lock(session)
         assert not await store.has_reference(session)
 
 
@@ -188,7 +205,49 @@ async def test_writer_lock_lasts_until_reference_commit(store: _Store, kind: str
         await asyncio.gather(writer, return_exceptions=True)
 
 
-@pytest.mark.parametrize("kind", ["override", "patch", "binding", "mapping"])
+@pytest.mark.parametrize("kind", ["wiki-draft", "wiki-published"])
+async def test_wiki_guard_remains_until_the_owning_write_commits(
+    store: _Store, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    committing, commit_allowed = asyncio.Event(), asyncio.Event()
+
+    class PendingWikiSession(AsyncSession):
+        async def commit(self) -> None:
+            owns_page = await self.scalar(sa.select(sa.exists().where(ManagedWikiPage.provider == store.provider)))
+            if owns_page:
+                committing.set()
+                await commit_allowed.wait()
+            await super().commit()
+
+    database = SimpleNamespace(
+        async_session_factory=async_sessionmaker(
+            store.sessions.kw["bind"], class_=PendingWikiSession, expire_on_commit=False
+        )
+    )
+
+    async def writing_database() -> SimpleNamespace:
+        return database
+
+    monkeypatch.setattr(managed_wiki_service, "get_database", writing_database)
+    writer = asyncio.create_task(store.write(kind))
+    try:
+        await asyncio.wait_for(committing.wait(), timeout=5)
+        async with store.sessions.begin() as archive:
+            assert not await store.try_archive_lock(archive)
+            assert not await store.has_reference(archive)
+        commit_allowed.set()
+        await writer
+        async with store.sessions.begin() as archive:
+            assert await store.try_archive_lock(archive)
+            assert await store.has_reference(archive)
+    finally:
+        commit_allowed.set()
+        if not writer.done():
+            writer.cancel()
+        await asyncio.gather(writer, return_exceptions=True)
+
+
+@pytest.mark.parametrize("kind", _REFERENCE_WRITERS)
 async def test_archive_commit_rejects_a_waiting_writer(store: _Store, kind: str) -> None:
     async with store.sessions.begin() as archive:
         assert await store.try_archive_lock(archive)
@@ -201,9 +260,10 @@ async def test_archive_commit_rejects_a_waiting_writer(store: _Store, kind: str)
         assert not await store.has_reference(session)
 
 
-async def test_cancelled_writer_rolls_back_and_releases_guard(store: _Store) -> None:
+@pytest.mark.parametrize("kind", ["binding", "wiki-draft"])
+async def test_cancelled_writer_rolls_back_and_releases_guard(store: _Store, kind: str) -> None:
     store.guard.release.clear()
-    writer = asyncio.create_task(store.write("binding"))
+    writer = asyncio.create_task(store.write(kind))
     await asyncio.wait_for(store.guard.entered.wait(), timeout=5)
     writer.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -251,7 +311,10 @@ async def test_binding_guard_checks_related_scope_ids(store: _Store, relation: s
         assert not await store.has_reference(session)
 
 
-async def test_unavailable_guard_cannot_allow_a_reference(store: _Store, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("kind", ["binding", "wiki-draft"])
+async def test_unavailable_guard_cannot_allow_a_reference(
+    store: _Store, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
     from unittest.mock import AsyncMock
 
     monkeypatch.setattr(
@@ -260,9 +323,22 @@ async def test_unavailable_guard_cannot_allow_a_reference(store: _Store, monkeyp
         AsyncMock(side_effect=PluginProviderUnavailableError("provider offline")),
     )
     with pytest.raises(PluginProviderUnavailableError, match="provider offline"):
-        await store.write("binding")
+        await store.write(kind)
     async with store.sessions() as session:
         assert not await store.has_reference(session)
+
+
+async def test_archived_owner_cannot_replace_an_existing_managed_wiki_page(store: _Store) -> None:
+    await store.write("wiki-draft")
+    async with store.sessions.begin() as archive:
+        await archive.execute(store.state.update().values(archived=True))
+    with pytest.raises(ValueError, match="Scope is unavailable"):
+        await store.write("wiki-published")
+    async with store.sessions() as observer:
+        assert (
+            await observer.scalar(sa.select(ManagedWikiPage.status).where(ManagedWikiPage.provider == store.provider))
+            == "draft"
+        )
 
 
 async def test_batch_guard_receives_all_references_once(store: _Store) -> None:

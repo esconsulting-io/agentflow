@@ -16,7 +16,8 @@ from framework.database.connection import get_database
 from framework.database.migration_models import ManagedWikiPage
 from framework.execution.scoped_runtime import runtime_resource_decisions
 from framework.identity.principal import AuthenticatedPrincipal
-from framework.plugins.contracts import ScopeRef
+from framework.plugins.contracts import ScopeRef, ScopeWriteRequest
+from framework.services.scope_lifecycle import validate_scope_writes_in_session
 from framework.wiki.wiki_service import validate_wiki_page_content, validate_wiki_page_path
 
 
@@ -215,6 +216,14 @@ async def upsert_managed_wiki_page(
     ).returning(ManagedWikiPage)
     db = await get_database()
     async with db.async_session_factory() as session:
+        await validate_scope_writes_in_session(
+            session,
+            (
+                ScopeWriteRequest(
+                    scope=ScopeRef(provider=provider, scope_type=owner_scope_type, scope_id=owner_scope_id)
+                ),
+            ),
+        )
         row = (await session.execute(statement)).scalar_one()
         await session.commit()
         return _to_data(row)
