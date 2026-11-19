@@ -7,12 +7,14 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.database.migration_models import (
+    ArtifactModel,
     KBCreationOperationModel,
     KnowledgeBaseModel,
     ManagedWikiPage,
     PromptBlock,
     ScopedConfigOverrideModel,
     ScopedResourceBindingModel,
+    SkillModel,
     TenantMappingModel,
 )
 from framework.plugins.contracts import ScopeRef
@@ -122,5 +124,18 @@ async def has_scope_references_in_session(session: AsyncSession, *, scopes: Sequ
         )
         .where(PromptBlock.is_active.is_(True))
     )
+    for catalog in (SkillModel, ArtifactModel):
+        sources.append(
+            sa.select(1)
+            .select_from(catalog)
+            .join(
+                requested,
+                matches(
+                    catalog.owner_scope["provider"].astext,
+                    catalog.owner_scope["scope_type"].astext,
+                    catalog.owner_scope["scope_id"].astext,
+                ),
+            )
+        )
     result = await session.execute(sa.select(sa.union_all(*sources).exists()))
     return result.scalar_one()

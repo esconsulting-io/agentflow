@@ -10,12 +10,14 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from framework.database.migration_models import (
+    ArtifactModel,
     KBCreationOperationModel,
     KnowledgeBaseModel,
     ManagedWikiPage,
     PromptBlock,
     ScopedConfigOverrideModel,
     ScopedResourceBindingModel,
+    SkillModel,
     TenantMappingModel,
 )
 from framework.plugins.contracts import ScopeRef
@@ -31,6 +33,8 @@ _SOURCES = {
     "kb": (KnowledgeBaseModel, ("owner_provider", "owner_scope_type", "owner_scope_id")),
     "operation": (KBCreationOperationModel, ("owner_provider", "owner_scope_type", "owner_scope_id")),
     "prompt": (PromptBlock, None),
+    "skill": (SkillModel, None),
+    "artifact": (ArtifactModel, None),
 }
 
 
@@ -61,6 +65,21 @@ class _Store:
                 "owner_protocol_version": 1,
             },
             "prompt": {"name": unique, "body": "owned", "is_active": True, "available": False},
+            "skill": {
+                "id": uuid.uuid4(),
+                "name": unique,
+                "description": "owned",
+                "is_active": False,
+                "available": False,
+            },
+            "artifact": {
+                "id": uuid.uuid4(),
+                "name": unique,
+                "label": unique,
+                "description": "owned",
+                "is_active": False,
+                "available": False,
+            },
         }[source]
         if fields is None:
             values["owner_scope"] = self.scope.model_dump()

@@ -20,7 +20,8 @@ including duplicate refs. Provider, type and ID must match the same owner tuple.
 | Managed wiki | Draft or published owner |
 | Knowledge bases | Retained owner, including inactive/provisional definitions |
 | KB creation operations | Owner until ready or expired, including dismissed failed-clean operations that can retry |
-| Prompt blocks | Active owner, including disabled blocks; inactive reset/deleted rows are history |
+| Prompt blocks | Active owner, including unavailable blocks; inactive reset/deleted rows are history |
+| Skills and artifact types | Stored owner, including retained inactive or unavailable definitions |
 
 Related binding IDs carry no scope type, so they match by provider and ID.
 Usage, audit records and runtime snapshots are history rather than resource
