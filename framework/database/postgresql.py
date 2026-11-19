@@ -161,6 +161,7 @@ from framework.models.approval_models import ApprovalStatus
 from framework.models.enums import ExecutionType
 from framework.security.redaction import redact_text
 from framework.services.child_notice_receipts import consume_receipts_in_session
+from framework.services.prompt_block_ownership import validate_prompt_block_owners_in_session
 from framework.streaming.conversation_stream_notifications import (
     notify_conversation_stream_changed,
     notify_conversation_streams_changed,
@@ -5262,6 +5263,14 @@ class PostgreSQLDatabase(
             )
         )
         owned_by_name = {row.name: row for row in owned_result.scalars().all()}
+        snapshot_names = {block["block_id"] for block in snapshot_blocks}
+        await validate_prompt_block_owners_in_session(
+            session,
+            [
+                *[block.get("owner_scope") for block in snapshot_blocks],
+                *[row.owner_scope for name, row in owned_by_name.items() if name in snapshot_names],
+            ],
+        )
         now = utc_now_naive()
         changed = 0
         if config is None:
@@ -5379,20 +5388,48 @@ class PostgreSQLDatabase(
                         updated_by=db_config.created_by_user_id if db_config is not None else None,
                     )
 
+                owned_by_name = {}
+                if block_mutations:
+                    owned_result = await session.execute(
+                        select(PromptBlock)
+                        .where(
+                            PromptBlock.name.in_([mutation["block_id"] for mutation in block_mutations]),
+                            PromptBlock.owner_agent_id == agent_id,
+                            PromptBlock.is_active.is_(True),
+                        )
+                        .order_by(PromptBlock.name)
+                        .with_for_update()
+                    )
+                    owned_by_name = {row.name: row for row in owned_result.scalars().all()}
+                upserts = [mutation for mutation in block_mutations if mutation["action"] != "reset"]
+                upsert_names = {mutation["block_id"] for mutation in upserts}
+                await validate_prompt_block_owners_in_session(
+                    session,
+                    [
+                        *[mutation.get("owner_scope") for mutation in upserts],
+                        *[row.owner_scope for name, row in owned_by_name.items() if name in upsert_names],
+                    ],
+                )
+                shared_revision_names = [
+                    mutation["block_id"]
+                    for mutation in upserts
+                    if mutation["block_id"] not in owned_by_name and mutation.get("expected_revision") is not None
+                ]
+                shared_revisions = {}
+                if shared_revision_names:
+                    shared_result = await session.execute(
+                        select(PromptBlock.name, PromptBlock.revision).where(
+                            PromptBlock.name.in_(shared_revision_names),
+                            PromptBlock.owner_agent_id.is_(None),
+                            PromptBlock.is_active.is_(True),
+                        )
+                    )
+                    shared_revisions = dict(shared_result.all())
                 now = utc_now_naive()
                 changed = False
                 for mutation in block_mutations:
                     block_id = mutation["block_id"]
-                    row_result = await session.execute(
-                        select(PromptBlock)
-                        .where(
-                            PromptBlock.name == block_id,
-                            PromptBlock.owner_agent_id == agent_id,
-                            PromptBlock.is_active.is_(True),
-                        )
-                        .with_for_update()
-                    )
-                    row = row_result.scalar_one_or_none()
+                    row = owned_by_name.get(block_id)
                     mutation_revision = mutation.get("expected_revision")
                     if mutation["action"] == "reset":
                         if row is None or mutation_revision is None or row.revision != mutation_revision:
@@ -5414,14 +5451,7 @@ class PostgreSQLDatabase(
                         # the catalog sees the shared row's revision, so that
                         # revision is as valid as no expectation at all.
                         if mutation_revision is not None:
-                            shared_result = await session.execute(
-                                select(PromptBlock.revision).where(
-                                    PromptBlock.name == block_id,
-                                    PromptBlock.owner_agent_id.is_(None),
-                                    PromptBlock.is_active.is_(True),
-                                )
-                            )
-                            shared_revision = shared_result.scalar_one_or_none()
+                            shared_revision = shared_revisions.get(block_id)
                             if mutation_revision != shared_revision:
                                 raise PromptRevisionConflict(resource_id=block_id, current_revision=shared_revision)
                         row = PromptBlock(
@@ -5595,6 +5625,7 @@ class PostgreSQLDatabase(
     ) -> PromptBlockData:
         try:
             async with self.async_session_factory() as session:
+                await validate_prompt_block_owners_in_session(session, [owner_scope])
                 now = utc_now_naive()
                 db_block = PromptBlock(
                     id=uuid.uuid4(),

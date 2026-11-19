@@ -230,7 +230,7 @@ async def test_atomic_publish_rolls_back_earlier_shadow_change_when_later_cas_fa
     config = _config()
     first = _block("role", revision=2, body="Old role")
     second = _block("context", revision=9, body="Old context")
-    session = _Session([config, first, second], [config, first, second])
+    session = _Session([config, [first, second]], [config, first, second])
 
     with pytest.raises(PromptRevisionConflict) as exc_info:
         await _db(session).publish_tenant_prompt_config(
@@ -258,7 +258,7 @@ async def test_atomic_publish_rolls_back_earlier_shadow_change_when_later_cas_fa
     assert "FOR UPDATE OF agents, prompt_configs" in config_select
 
     block_selects = session.statements[1:]
-    assert len(block_selects) == 2
+    assert len(block_selects) == 1
     for statement in block_selects:
         compiled = statement.compile()
         assert "prompt_blocks.owner_agent_id" in str(compiled)
@@ -346,7 +346,7 @@ async def test_first_time_shadow_creation_accepts_the_shared_rows_revision() -> 
     config = _config()
     # Owned-row select misses, shared-row revision lookup returns 7 — the
     # revision the catalog shows to clients.
-    session = _Session([config, None, 7], [config])
+    session = _Session([config, [], [("role", 7)]], [config])
 
     persisted = await _db(session).publish_tenant_prompt_config(
         agent_id="agent-a",
@@ -370,7 +370,7 @@ async def test_first_time_shadow_creation_accepts_the_shared_rows_revision() -> 
 @pytest.mark.asyncio
 async def test_first_time_shadow_creation_conflicts_on_a_stale_shared_revision() -> None:
     config = _config()
-    session = _Session([config, None, 9], [config])
+    session = _Session([config, [], [("role", 9)]], [config])
 
     with pytest.raises(PromptRevisionConflict) as exc_info:
         await _db(session).publish_tenant_prompt_config(

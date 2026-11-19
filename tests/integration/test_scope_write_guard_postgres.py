@@ -16,15 +16,19 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 
 from framework.database.connection import tenant_context
 from framework.database.migration_models import (
+    Agent,
     BatchJob,
     KBCreationAttemptModel,
     KBCreationOperationModel,
     KnowledgeBaseModel,
     ManagedWikiPage,
+    PromptBlock,
+    PromptConfig,
     ScopedConfigOverrideModel,
     ScopedResourceBindingModel,
     TenantMappingModel,
 )
+from framework.database.postgresql import PostgreSQLDatabase
 from framework.knowledge import creation, knowledge_base
 from framework.plugins.contracts import (
     AuthPrincipal,
@@ -34,6 +38,7 @@ from framework.plugins.contracts import (
     ScopeWriteRequest,
 )
 from framework.plugins.registry import plugin_registry
+from framework.prompts.catalog import PromptBlockSnapshot
 from framework.services.scope_lifecycle import validate_scope_writes_in_session
 from framework.services.scoped_config_override_service import ScopedConfigOverrideService
 from framework.services.scoped_resource_binding_service import (
@@ -53,6 +58,9 @@ _REFERENCE_WRITERS = (
     "wiki-published",
     "kb-admission",
     "kb-save",
+    "prompt-create",
+    "prompt-seed",
+    "prompt-publish",
 )
 
 
@@ -61,6 +69,7 @@ class _GuardedDirectory:
         self.provider, self.state = provider, state
         self.attempted, self.entered, self.release = asyncio.Event(), asyncio.Event(), asyncio.Event()
         self.calls = 0
+        self.batches: list[tuple[ScopeWriteRequest, ...]] = []
         self.release.set()
 
     async def resolve_scope_path(self, *, principal: AuthPrincipal, scope: ScopeRef) -> ScopePath | None:
@@ -72,6 +81,7 @@ class _GuardedDirectory:
     ) -> None:
         ids = {value for request in requests for value in (request.scope.scope_id, *request.related_scope_ids)}
         self.calls += 1
+        self.batches.append(requests)
         self.attempted.set()
         await session.execute(
             sa.text(
@@ -99,6 +109,64 @@ class _Store:
 
     async def database(self) -> SimpleNamespace:
         return SimpleNamespace(async_session_factory=self.sessions)
+
+    def prompt_database(self) -> PostgreSQLDatabase:
+        database = PostgreSQLDatabase.__new__(PostgreSQLDatabase)
+        database.install_session_factory(self.sessions)
+        return database
+
+    async def prepare_prompt(self, kind: str) -> None:
+        async with self.sessions.begin() as session:
+            if await session.get(Agent, self.scope.scope_id) is None:
+                session.add(Agent(id=self.scope.scope_id, name=f"Guard{uuid.uuid4().hex}", is_system_agent=False))
+                await session.flush()
+            if kind == "prompt-publish" and not await session.scalar(
+                sa.select(sa.exists().where(PromptConfig.agent_id == self.scope.scope_id))
+            ):
+                session.add(PromptConfig(agent_id=self.scope.scope_id, block_ids=[], revision=1))
+
+    def prompt_snapshots(self, owners: list[dict[str, str] | None]) -> list[PromptBlockSnapshot]:
+        return [
+            {
+                "block_id": f"guard_{index}",
+                "owner_scope": owner,
+                "description": "Owned prompt",
+                "body": "Instructions",
+                "message": "system",
+                "type": "static",
+                "mode": "cached",
+                "scope": "conversation",
+                "tags": [],
+                "order": index,
+                "ttl": None,
+            }
+            for index, owner in enumerate(owners)
+        ]
+
+    async def prompt_batch(self, kind: str, owners: list[dict | None]) -> None:
+        snapshots = self.prompt_snapshots(owners)
+        database = self.prompt_database()
+        if kind == "prompt-seed":
+            async with self.sessions() as session:
+                await database.seed_agent_prompt_snapshot_in_session(
+                    session,
+                    agent_id=self.scope.scope_id,
+                    block_ids=[block["block_id"] for block in snapshots],
+                    snapshot_blocks=snapshots,
+                    actor_user_id="writer",
+                )
+                await session.commit()
+        else:
+            await database.publish_tenant_prompt_config(
+                agent_id=self.scope.scope_id,
+                agent_name="Guard",
+                block_ids=[block["block_id"] for block in snapshots],
+                custom_instructions=None,
+                actor_user_id="writer",
+                expected_revision=1,
+                block_mutations=[{**block, "action": "upsert", "available": False} for block in snapshots],
+                db_backed_block_ids=[],
+            )
 
     @asynccontextmanager
     async def session(self):
@@ -188,6 +256,26 @@ class _Store:
                 await kb.save_to_database(is_active=False)
             finally:
                 await kb.close()
+        elif kind == "prompt-create":
+            await self.prompt_database().create_prompt_block(
+                name=f"guard_{self.scope.scope_id.replace('-', '')}",
+                owner_scope=scope,
+                description="Owned prompt",
+                body="Instructions",
+                message="system",
+                block_type="static",
+                mode="cached",
+                scope="conversation",
+                tags=[],
+                order=None,
+                ttl=None,
+                agents=[],
+                available=False,
+                created_by_user_id="writer",
+            )
+        elif kind in {"prompt-seed", "prompt-publish"}:
+            await self.prepare_prompt(kind)
+            await self.prompt_batch(kind, [scope])
         else:
             raise AssertionError(kind)
 
@@ -208,6 +296,7 @@ class _Store:
                     sa.exists().where(ManagedWikiPage.provider == self.provider),
                     sa.exists().where(KnowledgeBaseModel.owner_provider == self.provider),
                     sa.exists().where(KBCreationOperationModel.owner_provider == self.provider),
+                    sa.exists().where(PromptBlock.owner_scope["provider"].astext == self.provider),
                 )
             )
         )
@@ -253,6 +342,16 @@ async def store(monkeypatch: pytest.MonkeyPatch):
             await connection.execute(
                 sa.delete(BatchJob).where(BatchJob.created_by_user_id == f"writer-{scope.scope_id}")
             )
+            await connection.execute(
+                sa.delete(PromptBlock).where(
+                    sa.or_(
+                        PromptBlock.owner_scope["provider"].astext == provider,
+                        PromptBlock.owner_agent_id == scope.scope_id,
+                    )
+                )
+            )
+            await connection.execute(sa.delete(PromptConfig).where(PromptConfig.agent_id == scope.scope_id))
+            await connection.execute(sa.delete(Agent).where(Agent.id == scope.scope_id))
             await connection.run_sync(state.metadata.drop_all)
         await engine.dispose()
 
@@ -288,7 +387,10 @@ async def test_writer_lock_lasts_until_reference_commit(store: _Store, kind: str
         await asyncio.gather(writer, return_exceptions=True)
 
 
-@pytest.mark.parametrize("kind", ["wiki-draft", "wiki-published", "kb-admission", "kb-save"])
+@pytest.mark.parametrize(
+    "kind",
+    ["wiki-draft", "wiki-published", "kb-admission", "kb-save", "prompt-create", "prompt-seed", "prompt-publish"],
+)
 async def test_guard_remains_until_the_owning_write_commits(
     store: _Store, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
@@ -302,33 +404,21 @@ async def test_guard_remains_until_the_owning_write_commits(
                 await commit_allowed.wait()
             await super().commit()
 
-    database = SimpleNamespace(
-        async_session_factory=async_sessionmaker(
-            store.sessions.kw["bind"], class_=PendingWriteSession, expire_on_commit=False
-        )
+    observer_sessions = store.sessions
+    monkeypatch.setattr(
+        store,
+        "sessions",
+        async_sessionmaker(observer_sessions.kw["bind"], class_=PendingWriteSession, expire_on_commit=False),
     )
-
-    async def writing_database() -> SimpleNamespace:
-        return database
-
-    monkeypatch.setattr(managed_wiki_service, "get_database", writing_database)
-    monkeypatch.setattr(knowledge_base, "get_database", writing_database)
-
-    @asynccontextmanager
-    async def writing_session():
-        async with database.async_session_factory() as session:
-            yield session
-
-    monkeypatch.setattr(creation, "get_async_session", writing_session)
     writer = asyncio.create_task(store.write(kind))
     try:
         await asyncio.wait_for(committing.wait(), timeout=5)
-        async with store.sessions.begin() as archive:
+        async with observer_sessions.begin() as archive:
             assert not await store.try_archive_lock(archive)
             assert not await store.has_reference(archive)
         commit_allowed.set()
         await writer
-        async with store.sessions.begin() as archive:
+        async with observer_sessions.begin() as archive:
             assert await store.try_archive_lock(archive)
             assert await store.has_reference(archive)
     finally:
@@ -351,7 +441,9 @@ async def test_archive_commit_rejects_a_waiting_writer(store: _Store, kind: str)
         assert not await store.has_reference(session)
 
 
-@pytest.mark.parametrize("kind", ["binding", "wiki-draft", "kb-admission", "kb-save"])
+@pytest.mark.parametrize(
+    "kind", ["binding", "wiki-draft", "kb-admission", "kb-save", "prompt-create", "prompt-seed", "prompt-publish"]
+)
 async def test_cancelled_writer_rolls_back_and_releases_guard(store: _Store, kind: str) -> None:
     store.guard.release.clear()
     writer = asyncio.create_task(store.write(kind))
@@ -402,7 +494,9 @@ async def test_binding_guard_checks_related_scope_ids(store: _Store, relation: s
         assert not await store.has_reference(session)
 
 
-@pytest.mark.parametrize("kind", ["binding", "wiki-draft", "kb-admission", "kb-save"])
+@pytest.mark.parametrize(
+    "kind", ["binding", "wiki-draft", "kb-admission", "kb-save", "prompt-create", "prompt-seed", "prompt-publish"]
+)
 async def test_unavailable_guard_cannot_allow_a_reference(
     store: _Store, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
@@ -413,7 +507,7 @@ async def test_unavailable_guard_cannot_allow_a_reference(
         "validate_scope_writes_in_session",
         AsyncMock(side_effect=PluginProviderUnavailableError("provider offline")),
     )
-    with pytest.raises(PluginProviderUnavailableError, match="provider offline"):
+    with pytest.raises(PluginProviderUnavailableError):
         await store.write(kind)
     async with store.sessions() as session:
         assert not await store.has_reference(session)
@@ -650,6 +744,201 @@ async def test_offline_legacy_assignment_and_quarantine_preserve_unscoped_saves(
     finally:
         async with store.sessions.begin() as session:
             await session.execute(sa.delete(KnowledgeBaseModel).where(KnowledgeBaseModel.id.in_(ids)))
+
+
+@pytest.mark.parametrize("kind", ["prompt-seed", "prompt-publish"])
+async def test_prompt_batch_checks_every_owner_before_any_mutation(store: _Store, kind: str) -> None:
+    other = ScopeRef(provider=store.provider, scope_type="node", scope_id=str(uuid.uuid4()))
+    async with store.sessions.begin() as session:
+        await session.execute(store.state.insert().values(scope_id=other.scope_id, archived=True))
+    await store.prepare_prompt(kind)
+    with pytest.raises(ValueError, match="Scope is unavailable"):
+        await store.prompt_batch(kind, [store.scope.model_dump(), other.model_dump()])
+    assert store.guard.calls == 1
+    assert {request.scope.scope_id for request in store.guard.batches[0]} == {store.scope.scope_id, other.scope_id}
+    async with store.sessions() as session:
+        assert not await store.has_reference(session)
+        config = await session.scalar(sa.select(PromptConfig).where(PromptConfig.agent_id == store.scope.scope_id))
+        if kind == "prompt-seed":
+            assert config is None
+        else:
+            assert (config.block_ids, config.revision) == ([], 1)
+
+
+@pytest.mark.parametrize("kind", ["prompt-create", "prompt-publish"])
+async def test_prompt_legacy_none_owner_remains_usable(store: _Store, kind: str) -> None:
+    name = f"legacy_{uuid.uuid4().hex}"
+    try:
+        if kind == "prompt-create":
+            await store.prompt_database().create_prompt_block(
+                name=name,
+                owner_scope=None,
+                description="Legacy prompt",
+                body="Instructions",
+                message="system",
+                block_type="static",
+                mode="cached",
+                scope="conversation",
+                tags=[],
+                order=None,
+                ttl=None,
+                agents=[],
+                available=True,
+                created_by_user_id="writer",
+            )
+        else:
+            await store.prepare_prompt(kind)
+            await store.prompt_batch(kind, [None])
+        assert store.guard.calls == 0
+        async with store.sessions() as session:
+            query = sa.select(PromptBlock).where(
+                PromptBlock.name == name
+                if kind == "prompt-create"
+                else PromptBlock.owner_agent_id == store.scope.scope_id
+            )
+            block = await session.scalar(query)
+            assert block is not None
+            assert block.owner_scope is None
+            assert block.is_active is True
+    finally:
+        async with store.sessions.begin() as session:
+            await session.execute(sa.delete(PromptBlock).where(PromptBlock.name == name))
+
+
+async def test_prompt_seed_returns_with_guard_and_rows_owned_by_caller_transaction(store: _Store) -> None:
+    await store.prepare_prompt("prompt-seed")
+    snapshots = store.prompt_snapshots([store.scope.model_dump()])
+    async with store.sessions() as caller:
+        await store.prompt_database().seed_agent_prompt_snapshot_in_session(
+            caller,
+            agent_id=store.scope.scope_id,
+            block_ids=["guard_0"],
+            snapshot_blocks=snapshots,
+            actor_user_id="writer",
+        )
+        async with store.sessions.begin() as archive:
+            assert not await store.try_archive_lock(archive)
+            assert not await store.has_reference(archive)
+        await caller.rollback()
+    async with store.sessions.begin() as archive:
+        assert await store.try_archive_lock(archive)
+        assert not await store.has_reference(archive)
+        assert not await archive.scalar(sa.select(sa.exists().where(PromptConfig.agent_id == store.scope.scope_id)))
+
+
+@pytest.mark.parametrize("kind", ["prompt-seed", "prompt-publish"])
+async def test_prompt_upsert_guards_retained_owner_even_when_supplied_owner_is_none(store: _Store, kind: str) -> None:
+    await store.prepare_prompt("prompt-seed")
+    await store.prompt_batch("prompt-seed", [store.scope.model_dump()])
+    async with store.sessions.begin() as session:
+        await session.execute(store.state.update().values(archived=True))
+    snapshots = store.prompt_snapshots([None])
+    snapshots[0]["body"] = "Forbidden replacement"
+    with pytest.raises(ValueError, match="Scope is unavailable"):
+        if kind == "prompt-seed":
+            async with store.sessions() as session:
+                await store.prompt_database().seed_agent_prompt_snapshot_in_session(
+                    session,
+                    agent_id=store.scope.scope_id,
+                    block_ids=["guard_0"],
+                    snapshot_blocks=snapshots,
+                    actor_user_id="writer",
+                )
+                await session.commit()
+        else:
+            await store.prompt_database().publish_tenant_prompt_config(
+                agent_id=store.scope.scope_id,
+                agent_name="Guard",
+                block_ids=["guard_0"],
+                custom_instructions=None,
+                actor_user_id="writer",
+                expected_revision=1,
+                block_mutations=[{**snapshots[0], "action": "upsert", "expected_revision": 1, "available": False}],
+                db_backed_block_ids=[],
+            )
+    async with store.sessions() as session:
+        block = await session.scalar(sa.select(PromptBlock).where(PromptBlock.owner_agent_id == store.scope.scope_id))
+        assert (block.body, block.revision, block.available, block.owner_scope) == (
+            "Instructions",
+            1,
+            True,
+            store.scope.model_dump(),
+        )
+
+
+@pytest.mark.parametrize("kind", ["reset", "delete"])
+async def test_prompt_history_release_does_not_require_an_active_owner(store: _Store, kind: str) -> None:
+    if kind == "reset":
+        await store.write("prompt-seed")
+    else:
+        await store.write("prompt-create")
+    store.guard.calls = 0
+    async with store.sessions.begin() as session:
+        await session.execute(store.state.update().values(archived=True))
+    if kind == "reset":
+        await store.prompt_database().publish_tenant_prompt_config(
+            agent_id=store.scope.scope_id,
+            agent_name="Guard",
+            block_ids=[],
+            custom_instructions=None,
+            actor_user_id="writer",
+            expected_revision=1,
+            block_mutations=[{"action": "reset", "block_id": "guard_0", "expected_revision": 1}],
+            db_backed_block_ids=[],
+        )
+    else:
+        assert await store.prompt_database().delete_prompt_block(
+            f"guard_{store.scope.scope_id.replace('-', '')}", expected_revision=1
+        )
+    assert store.guard.calls == 0
+    async with store.sessions() as session:
+        assert not await session.scalar(
+            sa.select(
+                sa.exists().where(
+                    PromptBlock.owner_scope["provider"].astext == store.provider, PromptBlock.is_active.is_(True)
+                )
+            )
+        )
+
+
+@pytest.mark.parametrize("kind", ["prompt-seed", "prompt-publish"])
+@pytest.mark.parametrize("size", [1, 64])
+async def test_prompt_owner_validation_has_bounded_queries_and_one_complete_provider_batch(
+    store: _Store, kind: str, size: int
+) -> None:
+    scopes = [store.scope] + [
+        ScopeRef(provider=store.provider, scope_type="node", scope_id=str(uuid.uuid4())) for _ in range(size - 1)
+    ]
+    if size > 1:
+        async with store.sessions.begin() as session:
+            await session.execute(
+                store.state.insert(), [{"scope_id": scope.scope_id, "archived": False} for scope in scopes[1:]]
+            )
+    await store.prepare_prompt(kind)
+    selects = []
+
+    def capture(_connection, _cursor, statement, *_args):
+        if statement.lstrip().upper().startswith("SELECT"):
+            selects.append(statement)
+
+    engine = store.sessions.kw["bind"].sync_engine
+    sa.event.listen(engine, "before_cursor_execute", capture)
+    try:
+        await store.prompt_batch(kind, [scope.model_dump() for scope in scopes])
+    finally:
+        sa.event.remove(engine, "before_cursor_execute", capture)
+    assert len(selects) <= 5
+    assert store.guard.calls == 1
+    assert {request.scope.scope_id for request in store.guard.batches[0]} == {scope.scope_id for scope in scopes}
+    async with store.sessions() as session:
+        assert (
+            await session.scalar(
+                sa.select(sa.func.count())
+                .select_from(PromptBlock)
+                .where(PromptBlock.owner_agent_id == store.scope.scope_id)
+            )
+            == size
+        )
 
 
 async def test_batch_guard_receives_all_references_once(store: _Store) -> None:

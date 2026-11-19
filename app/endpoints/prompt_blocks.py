@@ -29,7 +29,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.api_errors import ApiError, api_error_responses
 from app.endpoints.principal_guards import is_tenant_admin_principal
-from app.endpoints.prompt_block_scope import bind_prompt_block_scope
+from app.endpoints.prompt_block_scope import bind_prompt_block_scope, prompt_block_scope_write_errors
 from app.endpoints.request_context import set_request_tool_context as _set_request_tool_context
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, security
 from config.settings import MAIN_AGENT_NAME
@@ -487,7 +487,8 @@ PromptBlockAdmin = Annotated[AuthenticatedPrincipal, Depends(_require_scoped_pro
 @asynccontextmanager
 async def _prompt_block_row_mutation(block_name: str, current_user: AuthenticatedPrincipal) -> AsyncIterator[None]:
     try:
-        yield
+        with prompt_block_scope_write_errors():
+            yield
     finally:
         invalidate_prompt_block_cache(block_name, tenant_id=current_user.tenant_name)
 
@@ -652,7 +653,7 @@ async def list_prompt_blocks(current_user: PromptBlockAdmin) -> list[PromptBlock
     summary="Create a prompt block",
     status_code=status.HTTP_201_CREATED,
     response_model=PromptBlockDetail,
-    responses=api_error_responses(403, 409, 422),
+    responses=api_error_responses(403, 409, 422, 503),
 )
 async def create_prompt_block(request: PromptBlockCreateRequest, current_user: PromptBlockAdmin) -> PromptBlockDetail:
     """Create a scoped fixed-text block or template, or a tenant override of a code-registered static block."""
@@ -879,7 +880,7 @@ async def _update_prompt_block_impl(
     "/prompt-blocks/{prompt_block_id}",
     summary="Update a prompt block",
     response_model=PromptBlockDetail,
-    responses=api_error_responses(403, 404, 409, 422),
+    responses=api_error_responses(403, 404, 409, 422, 503),
 )
 async def update_prompt_block(
     prompt_block_id: PromptBlockIdPath,

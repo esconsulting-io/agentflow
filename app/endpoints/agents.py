@@ -27,6 +27,7 @@ from app.endpoints.agent_assignment_routes import (
 )
 from app.endpoints.knowledge_bases.helpers import knowledge_base_assignment_authorizer
 from app.endpoints.principal_guards import AGENT_IDENTITY_WRITE_SCOPE, is_tenant_admin_principal, principal_has_scope
+from app.endpoints.prompt_block_scope import prompt_block_scope_invalid, prompt_block_scope_unavailable
 from app.endpoints.resource_models import CatalogResourceBase, ResourceAgentRef
 from app.endpoints.shared import (
     PromptBlockCreateMutation,
@@ -68,11 +69,13 @@ from framework.models.kb_retrieval_options import KBRetrievalOptions
 from framework.models.memory_policy import MemoryPolicy
 from framework.models.prompt_chips import PROMPT_CHIP_MAX_ITEMS, PromptChip, PromptChipSource
 from framework.personalization import DEFAULT_SUB_AGENT_VERBOSITY, validate_style, validate_verbosity, validate_voice
+from framework.plugins.contracts import PluginProviderUnavailableError
 from framework.prompts.configuration import validate_prompt_block_ids
 from framework.registry import tool_registry
 from framework.services.admin_audit_log_service import record_audit_event
 from framework.services.agent_catalog_service import list_agent_catalog
 from framework.services.agent_tool_requirements import RequiredToolError
+from framework.services.prompt_block_ownership import PromptBlockOwnershipError
 from framework.services.subagent_service import (
     InvalidPromptCompositionError,
     InvalidToolAssignmentsError,
@@ -673,7 +676,7 @@ async def _mention_type_keys(mention_type_ids: list[str]) -> list[str]:
     summary="Create an agent",
     status_code=status.HTTP_201_CREATED,
     response_model=AgentDetail,
-    responses=api_error_responses(403, 409, 422),
+    responses=api_error_responses(403, 409, 422, 503),
 )
 async def create_agent(request: AgentCreateRequest, http_request: Request, current_user: CurrentUser) -> AgentDetail:
     await _require_admin(current_user)
@@ -742,8 +745,12 @@ async def create_agent(request: AgentCreateRequest, http_request: Request, curre
         )
     except LookupError as exc:
         raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, "agent_invalid", str(exc)) from exc
+    except PromptBlockOwnershipError:
+        raise prompt_block_scope_invalid() from None
     except (InvalidToolAssignmentsError, InvalidPromptCompositionError) as exc:
         raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, "agent_invalid", str(exc)) from exc
+    except PluginProviderUnavailableError:
+        raise prompt_block_scope_unavailable() from None
     except ValueError as exc:
         raise ApiError(status.HTTP_409_CONFLICT, "agent_conflict", str(exc)) from exc
     assert created.id is not None

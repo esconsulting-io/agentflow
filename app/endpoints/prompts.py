@@ -28,7 +28,11 @@ from app.endpoints.knowledge_base_scope import (
 )
 from app.endpoints.knowledge_bases.helpers import visible_knowledge_base_ids
 from app.endpoints.principal_guards import is_tenant_admin_principal
-from app.endpoints.prompt_block_scope import bind_prompt_block_scope
+from app.endpoints.prompt_block_scope import (
+    bind_prompt_block_scope,
+    prompt_block_scope_invalid,
+    prompt_block_scope_unavailable,
+)
 from app.endpoints.request_context import set_resolved_request_tool_context
 from app.endpoints.shared import (
     AgentPromptBlocksResponse,
@@ -94,6 +98,7 @@ from framework.memory.auto_recall import (
 from framework.memory.recall import ArchivalRecallMatch
 from framework.models.inline_prompt_block import InlinePromptBlock
 from framework.models.memory_policy import resolve_memory_policy
+from framework.plugins.contracts import PluginProviderUnavailableError
 from framework.prompts.agent_targets import validate_agent_execution_role
 from framework.prompts.block_registry import PromptBlockEmpty, prompt_block_registry, wrap_prompt_block
 from framework.prompts.catalog import project_prompt_block_ids, prompt_catalog_revision
@@ -129,6 +134,7 @@ from framework.services.agent_catalog_service import (
     agent_catalog_entry,
     agent_metadata_read_session,
 )
+from framework.services.prompt_block_ownership import PromptBlockOwnershipError
 from framework.services.prompt_config_service import (
     PromptConfigReadTimeout,
     PromptConfigRevisionConflict,
@@ -341,10 +347,14 @@ async def _publish_prompt_blocks(
             block_mutations=block_mutations,
         )
         persisted = prompt_config_service.to_runtime_config(persisted_row)
+    except PromptBlockOwnershipError:
+        raise prompt_block_scope_invalid() from None
     except (ValueError, PromptBlockContractError) as exc:
         raise _composition_invalid("Invalid prompt block mutation.", exc) from exc
     except PromptConfigRevisionConflict as exc:
         raise _prompt_config_revision_conflict(exc, config_key) from exc
+    except PluginProviderUnavailableError:
+        raise prompt_block_scope_unavailable() from None
     if before_row is not None and before_row.revision == persisted["revision"]:
         return
     mutated_block_ids = [mutation.block_id for mutation in request.block_mutations]
@@ -406,7 +416,7 @@ async def get_agent_prompt_blocks(agent_id: AgentIdPath, current_user: PromptAdm
     "/agents/{agent_id}/prompt-blocks",
     summary="Replace an agent's ordered prompt blocks",
     response_model=AgentPromptBlocksResponse,
-    responses=api_error_responses(403, 404, 409, 422),
+    responses=api_error_responses(403, 404, 409, 422, 503),
 )
 async def put_agent_prompt_blocks(
     agent_id: AgentIdPath,

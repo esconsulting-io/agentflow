@@ -1,10 +1,36 @@
-"""Bind Prompt Builder operations to provider-verified Admin selections."""
+"""Bind Prompt Builder operations to verified scopes and safe scope-write errors."""
+
+from collections.abc import Iterator
+from contextlib import contextmanager
 
 from fastapi import Request
 
+from app.api_errors import ApiError
 from app.endpoints.scope_selection import principal_with_verified_scope, resolve_verified_scope_selection
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.context.tool_context import set_auth_principal
+from framework.plugins.contracts import PluginProviderUnavailableError
+from framework.services.prompt_block_ownership import PromptBlockOwnershipError
+
+
+def prompt_block_scope_unavailable() -> ApiError:
+    return ApiError(
+        503, "prompt_block_scope_unavailable", "Prompt-block ownership validation is temporarily unavailable."
+    )
+
+
+def prompt_block_scope_invalid() -> ApiError:
+    return ApiError(422, "prompt_block_scope_invalid", "Prompt-block ownership scope is unavailable.")
+
+
+@contextmanager
+def prompt_block_scope_write_errors() -> Iterator[None]:
+    try:
+        yield
+    except PluginProviderUnavailableError:
+        raise prompt_block_scope_unavailable() from None
+    except PromptBlockOwnershipError:
+        raise prompt_block_scope_invalid() from None
 
 
 async def bind_prompt_block_scope(
