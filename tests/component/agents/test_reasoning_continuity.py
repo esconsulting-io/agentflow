@@ -6,7 +6,7 @@ and reasoning_content passback in conversation history during tool-use.
 import asyncio
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -951,6 +951,7 @@ class TestReasoningContentPassback:
         """When reasoning_content is returned with tool calls, it's included in the
         assistant message appended to conversation_history by ToolExecutor."""
         from framework.agents.tool_executor import ToolExecutor
+        from framework.tools.tool_manager import ToolManager
 
         context = ExecutionContext(call_id="test_thinking")
         context.conversation_history = [{"role": "user", "content": "Calculate 5+3"}]
@@ -963,13 +964,12 @@ class TestReasoningContentPassback:
             }
         ]
 
-        mock_tool_manager = Mock()
-        mock_tool_manager.get_tool.return_value = None
+        tool_manager = ToolManager("TestAgent")
         mock_memory_manager = AsyncMock()
         mock_memory_manager.manage_conversation_history = AsyncMock(side_effect=lambda history, **_kw: history)
 
         executor = ToolExecutor(
-            tool_manager=mock_tool_manager,
+            tool_manager=tool_manager,
             memory_manager=mock_memory_manager,
             agent_name="TestAgent",
         )
@@ -997,6 +997,7 @@ class TestReasoningContentPassback:
     async def test_no_reasoning_content_omitted_from_history(self, isolated_registry):
         """When no reasoning_content is returned, the field is not included."""
         from framework.agents.tool_executor import ToolExecutor
+        from framework.tools.tool_manager import ToolManager
 
         context = ExecutionContext(call_id="test_no_thinking")
         context.conversation_history = [{"role": "user", "content": "Do something"}]
@@ -1009,13 +1010,12 @@ class TestReasoningContentPassback:
             }
         ]
 
-        mock_tool_manager = Mock()
-        mock_tool_manager.get_tool.return_value = None
+        tool_manager = ToolManager("TestAgent")
         mock_memory_manager = AsyncMock()
         mock_memory_manager.manage_conversation_history = AsyncMock(side_effect=lambda history, **_kw: history)
 
         executor = ToolExecutor(
-            tool_manager=mock_tool_manager,
+            tool_manager=tool_manager,
             memory_manager=mock_memory_manager,
             agent_name="TestAgent",
         )

@@ -606,6 +606,8 @@ class Tool(Executable):
             from framework.tools.sandbox.deno_executor import DenoSandboxExecutor
 
             self._deno_executor = DenoSandboxExecutor(timeout=self.execution_timeout)
+            # A sandboxed tool's call budget is its sandbox execution_timeout.
+            self.timeout = float(self.execution_timeout)
 
         # Analyze function if provided
         if self.func:
@@ -1171,7 +1173,8 @@ class Tool(Executable):
         validated_args: dict[str, Any],
         context: ExecutionContext,
         runtime: ToolRuntimeContext,
-        execution_timeout_override: float | None | _Sentinel = _UNSET,
+        *,
+        call_timeout: float,
     ) -> Any:
         """Dispatch eval-environment data before any concrete tool implementation can perform I/O."""
         from framework.evals.tool_behavior import find_tool_mock
@@ -1188,7 +1191,7 @@ class Tool(Executable):
                     validated_args,
                     context,
                     runtime,
-                    execution_timeout_override=execution_timeout_override,
+                    call_timeout=call_timeout,
                 )
             from framework.evals.dispatcher import dispatch_eval_environment_tool
 
@@ -1205,7 +1208,7 @@ class Tool(Executable):
             validated_args,
             context,
             runtime,
-            execution_timeout_override=execution_timeout_override,
+            call_timeout=call_timeout,
         )
 
     async def _execute_live_with_retry(
@@ -1213,7 +1216,8 @@ class Tool(Executable):
         validated_args: dict[str, Any],
         context: ExecutionContext,
         runtime: ToolRuntimeContext,
-        execution_timeout_override: float | None | _Sentinel = _UNSET,
+        *,
+        call_timeout: float,
     ) -> Any:
         """Execute the concrete tool implementation with retry logic and security."""
 
@@ -1223,7 +1227,7 @@ class Tool(Executable):
             if self._deno_executor:
                 return await self._execute_securely(
                     validated_args,
-                    execution_timeout=self._effective_execution_timeout(execution_timeout_override),
+                    execution_timeout=call_timeout,
                 )
             elif self.func:
                 return await self._execute_function_directly(
@@ -1236,22 +1240,21 @@ class Tool(Executable):
 
         async def execute_with_timeout():
             try:
-                # Use the unified executable-level timeout budget (default 300s).
                 return await await_with_cancellation(
                     execute_function(),
                     cancellation_token=context.cancellation_token,
                     call_id=context.call_id,
-                    timeout=float(self.timeout),
+                    timeout=call_timeout,
                 )
             except asyncio.TimeoutError as e:
                 raise ToolExecutionError(
-                    message=f"Tool execution timed out after {self.timeout} seconds",
+                    message=f"Tool execution timed out after {call_timeout} seconds",
                     tool_name=self.name,
                     inputs=redact_value(validated_args),
                     execution_id=f"execute_{self.name}",
                     is_retryable=False,
                     error_type="TIMEOUT",
-                    details={"timeout_seconds": self.timeout},
+                    details={"timeout_seconds": call_timeout},
                 ) from e
 
         # Execute with retry if enabled
@@ -1322,8 +1325,9 @@ class Tool(Executable):
         return execution_error
 
     def _effective_execution_timeout(self, execution_timeout_override: float | None | _Sentinel = _UNSET) -> float:
+        """Seconds one call may run: the agent assignment's ``execution_timeout`` when set, else ``self.timeout``."""
         if isinstance(execution_timeout_override, _Sentinel) or execution_timeout_override is None:
-            return float(self.execution_timeout)
+            return float(self.timeout)
         if (
             isinstance(execution_timeout_override, bool)
             or not isinstance(execution_timeout_override, int | float)
@@ -2338,20 +2342,21 @@ class Tool(Executable):
         async def _worker() -> None:
             execute_task: asyncio.Task[Any] | None = None
             try:
+                call_timeout = self._effective_execution_timeout(execution_timeout_override)
                 with live_scope, tool_runtime_scope(runtime), tool_call_metrics_scope(context):
                     execute_task = asyncio.create_task(
                         self._execute_with_retry(
                             validated_args,
                             context,
                             runtime=runtime,
-                            execution_timeout_override=execution_timeout_override,
+                            call_timeout=call_timeout,
                         )
                     )
                     result = await execute_task
                     stream_timeout_seconds: float | None = None
                     if _is_async_iterable_result(result):
                         execution_elapsed = time.monotonic() - execution_started_at
-                        stream_timeout_seconds = max(0.0, float(self.timeout) - execution_elapsed)
+                        stream_timeout_seconds = max(0.0, call_timeout - execution_elapsed)
 
                     async for event in self._emit_result_events(
                         result,

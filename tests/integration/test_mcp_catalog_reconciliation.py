@@ -614,6 +614,7 @@ async def test_oauth_title_repair_preserves_captured_execution_authority(process
             {},
             ExecutionContext(call_id=suffix, tenant_id=processing_tenant),
             runtime=build_tool_runtime_context(call_id=suffix, tenant_id=processing_tenant, user_id=user_id),
+            call_timeout=tool.timeout,
         )
         assert result == {"content": [], "isError": False}
         client.call_tool.assert_awaited_once_with(

@@ -151,6 +151,7 @@ async def test_mcp_oauth_server_always_resolves_current_user_credential(
                 user_id="bridge-principal-id",
                 request_context=RuntimeContext(interactive_client=True),
             ),
+            call_timeout=tool.timeout,
         )
 
     assert requested == [("user", "bridge-principal-id")]
@@ -195,6 +196,7 @@ async def test_mcp_oauth_server_rejects_noninteractive_execution_before_credenti
                 user_id="bridge-principal-id",
                 request_context=RuntimeContext(interactive_client=False, automated=True),
             ),
+            call_timeout=tool.timeout,
         )
 
     assert exc_info.value.error_type == "MCP_INTERACTIVE_AUTH_REQUIRED"
@@ -316,7 +318,7 @@ async def test_connection_capability_emits_auth_details_and_rechecks_disabled_se
         request_context=RuntimeContext(interactive_client=True),
     )
     with pytest.raises(ToolExecutionError) as error:
-        await prompt._execute_with_retry({}, context, runtime=runtime)
+        await prompt._execute_with_retry({}, context, runtime=runtime, call_timeout=prompt.timeout)
     assert error.value.error_type == "MCP_AUTH_REQUIRED", str(error.value)
     assert error.value.details == {
         "auth_type": "oauth",
@@ -331,7 +333,7 @@ async def test_connection_capability_emits_auth_details_and_rechecks_disabled_se
     monkeypatch.setattr(McpService, "get_server", AsyncMock(return_value=replace(server, available=False)))
     credential.reset_mock()
     with pytest.raises(ToolExecutionError) as disabled:
-        await prompt._execute_with_retry({}, context, runtime=runtime)
+        await prompt._execute_with_retry({}, context, runtime=runtime, call_timeout=prompt.timeout)
     assert disabled.value.error_type == "MCP_TOOL_NOT_AVAILABLE"
     credential.assert_not_awaited()
 
@@ -2921,6 +2923,7 @@ async def test_mcp_oauth_pre_call_refresh_for_expiring_credential(monkeypatch: p
                 user_id="bridge-principal-id",
                 request_context=RuntimeContext(interactive_client=True),
             ),
+            call_timeout=tool.timeout,
         )
 
         assert out == result
@@ -2971,6 +2974,7 @@ async def test_mcp_oauth_runtime_rejects_tool_outside_current_user_projection(
                     user_id="bridge-user-a",
                     request_context=RuntimeContext(interactive_client=True),
                 ),
+                call_timeout=tool.timeout,
             )
 
         assert exc_info.value.error_type == "MCP_TOOL_NOT_AVAILABLE"
@@ -3032,6 +3036,7 @@ async def test_mcp_oauth_401_flips_needs_reauth_and_maps_error(monkeypatch: pyte
                     user_id="bridge-principal-id",
                     request_context=RuntimeContext(interactive_client=True),
                 ),
+                call_timeout=tool.timeout,
             )
 
         assert exc_info.value.error_type == "MCP_REAUTH_REQUIRED"
@@ -3085,6 +3090,7 @@ async def test_mcp_oauth_already_needs_reauth_maps_error_without_remote_call(
                     user_id="bridge-principal-id",
                     request_context=RuntimeContext(interactive_client=True),
                 ),
+                call_timeout=tool.timeout,
             )
 
         assert exc_info.value.error_type == "MCP_REAUTH_REQUIRED"
@@ -3144,6 +3150,7 @@ async def test_mcp_oauth_403_does_not_flip_status(monkeypatch: pytest.MonkeyPatc
                     user_id="bridge-principal-id",
                     request_context=RuntimeContext(interactive_client=True),
                 ),
+                call_timeout=tool.timeout,
             )
 
         # 403 is a permission decision: generic error, status untouched.

@@ -40,10 +40,8 @@ from framework.security.redaction import redact_text, redact_value
 from framework.tools.clean_validation import compact_tool_schema
 from framework.tools.runtime_context import ToolRuntimeContext
 from framework.tools.tool import (
-    _UNSET,
     RESERVED_TOOL_EXECUTION_PARAM_NAMES,
     Tool,
-    _Sentinel,
     _strip_reserved_params_from_schema,
 )
 
@@ -486,7 +484,8 @@ class McpTool(Tool):
         validated_args: dict[str, Any],
         context: ExecutionContext,
         runtime: ToolRuntimeContext,
-        execution_timeout_override: float | None | _Sentinel = _UNSET,
+        *,
+        call_timeout: float,
     ) -> Any:
         if self.mcp_config.catalog_status != "active":
             raise ToolExecutionError(
@@ -498,7 +497,6 @@ class McpTool(Tool):
                 error_type="MCP_CATALOG_INACTIVE",
             )
         try:
-            timeout_seconds = self._effective_execution_timeout(execution_timeout_override)
 
             async def _execute_mcp_call() -> Any:
                 result = await self.request_server(
@@ -517,19 +515,19 @@ class McpTool(Tool):
                 _execute_mcp_call(),
                 cancellation_token=context.cancellation_token,
                 call_id=context.call_id,
-                timeout=timeout_seconds,
+                timeout=call_timeout,
             )
         except (ToolExecutionError, ToolValidationError):
             raise
         except asyncio.TimeoutError as exc:
             raise ToolExecutionError(
-                message=f"MCP tool '{self.name}' timed out after {timeout_seconds} seconds",
+                message=f"MCP tool '{self.name}' timed out after {call_timeout} seconds",
                 tool_name=self.name,
                 inputs=redact_value(validated_args),
                 execution_id=context.call_id,
                 is_retryable=False,
                 error_type="MCP_TIMEOUT",
-                details={"timeout_seconds": timeout_seconds},
+                details={"timeout_seconds": call_timeout},
             ) from exc
         except MCP_REQUEST_FAILURES as exc:
             raise mcp_request_tool_error(

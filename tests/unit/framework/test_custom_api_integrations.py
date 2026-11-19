@@ -209,5 +209,6 @@ async def test_query_key_transport_failure_does_not_leak_through_chained_traceba
             {},
             SimpleNamespace(call_id="test", cancellation_token=None),
             SimpleNamespace(identity=SimpleNamespace(tenant_id="tenant-a")),
+            call_timeout=tool.timeout,
         )
     assert "secret-marker" not in "".join(traceback.format_exception(error.value))

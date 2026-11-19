@@ -70,6 +70,9 @@ class _FakeToolManager:
     def get_locked_arguments(self, tool_name):
         return {}
 
+    def has_execution_timeout_override(self, tool_name):
+        return False
+
 
 @pytest.mark.asyncio
 async def test_thought_signature_persisted_per_tool_request_row_and_kept_in_memory():

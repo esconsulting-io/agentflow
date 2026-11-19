@@ -1391,7 +1391,14 @@ def _sub_agent_scoped_history_known_empty(
     )
 
 
-def _execution_timeout_seconds(tool_obj: Any, default_timeout: float) -> float:
+def _execution_timeout_seconds(tool_manager: Any, tool_name: str, tool_obj: Any, default_timeout: float) -> float:
+    """Seconds a call to ``tool_name`` runs before the tool times it out.
+
+    The agent assignment's ``execution_timeout`` is the budget the tool enforces when set; otherwise the
+    tool's own ``timeout``, never below ``default_timeout``.
+    """
+    if tool_manager.has_execution_timeout_override(tool_name):
+        return tool_manager.get_execution_timeout_override(tool_name)
     raw_timeout = getattr(tool_obj, "timeout", None)
     if raw_timeout is None:
         return default_timeout
@@ -2214,12 +2221,14 @@ class ToolExecutor:
                 # before tool results are reconstructed (that would leave an
                 # assistant tool_calls turn with no results and 400 the next LLM
                 # request). Degrade to the default timeout for this tool instead.
+                resolved_name = name
                 tool_obj = None
                 with contextlib.suppress(Exception):
-                    tool_obj = self.tool_manager.get_tool(self.tool_manager.resolve_tool_name(name))
+                    resolved_name = self.tool_manager.resolve_tool_name(name)
+                    tool_obj = self.tool_manager.get_tool(resolved_name)
                 max_tool_timeout = max(
                     max_tool_timeout,
-                    _execution_timeout_seconds(tool_obj, float(DEFAULT_TOOL_TIMEOUT)),
+                    _execution_timeout_seconds(self.tool_manager, resolved_name, tool_obj, float(DEFAULT_TOOL_TIMEOUT)),
                 )
             queue_drain_timeout = max_tool_timeout + 60
             abort = False
@@ -4063,7 +4072,9 @@ class ToolExecutor:
             if runner is not None:
                 from config.settings import DEFAULT_TOOL_TIMEOUT
 
-                _event_timeout = _execution_timeout_seconds(tool_obj, float(DEFAULT_TOOL_TIMEOUT)) + 30
+                _event_timeout = (
+                    _execution_timeout_seconds(self.tool_manager, tool_name, tool_obj, float(DEFAULT_TOOL_TIMEOUT)) + 30
+                )
                 emit_synthetic_progress = not context.verbose and not _has_declared_progress(
                     tool_obj,
                     is_sub_agent=is_sub_agent,

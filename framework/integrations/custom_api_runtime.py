@@ -21,7 +21,7 @@ from framework.models.approval_models import ApprovalConfig
 from framework.models.executable import ExecutionContext
 from framework.security.redaction import redact_text, redact_value
 from framework.tools.runtime_context import ToolRuntimeContext
-from framework.tools.tool import _UNSET, Tool, _Sentinel
+from framework.tools.tool import Tool
 
 _MAX_RESPONSE_BYTES = 1024 * 1024
 
@@ -87,7 +87,8 @@ class CustomApiTool(Tool):
         validated_args: dict[str, Any],
         context: ExecutionContext,
         runtime: ToolRuntimeContext,
-        execution_timeout_override: float | None | _Sentinel = _UNSET,
+        *,
+        call_timeout: float,
     ) -> Any:
         tenant_id = runtime.identity.tenant_id
         if not tenant_id:
@@ -99,13 +100,12 @@ class CustomApiTool(Tool):
                 is_retryable=False,
                 error_type="CUSTOM_API_TENANT_REQUIRED",
             )
-        timeout = self._effective_execution_timeout(execution_timeout_override)
         try:
             return await await_with_cancellation(
-                self._call_api(validated_args, tenant_id=tenant_id, timeout=timeout),
+                self._call_api(validated_args, tenant_id=tenant_id, timeout=call_timeout),
                 cancellation_token=context.cancellation_token,
                 call_id=context.call_id,
-                timeout=timeout,
+                timeout=call_timeout,
             )
         except (ToolExecutionError, ToolValidationError):
             raise
