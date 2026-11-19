@@ -764,14 +764,13 @@ class TestBaseAgentRequestModel:
             message_id="msg-123",
             voice="friendly",
             style="step-by-step",
-            reasoning_effort="low",
+            reasoning={"mode": "effort", "effort": "low"},
             verbosity="low",
         )
 
         assert request.voice == "friendly"
         assert request.style == "step-by-step"
         assert request.reasoning == ReasoningConfig(mode="effort", effort="low")
-        assert request.reasoning_effort is None
         assert request.verbosity == "low"
 
     def test_base_agent_request_accepts_every_registry_declared_effort(self):
@@ -792,7 +791,7 @@ class TestBaseAgentRequestModel:
             message="Test message",
             conversation_id="conv-123",
             message_id="msg-123",
-            reasoning_effort="max",
+            reasoning={"mode": "effort", "effort": "max"},
         )
         assert request.reasoning == ReasoningConfig(mode="effort", effort="max")
 

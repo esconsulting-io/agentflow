@@ -6,8 +6,6 @@ from typing import Any, Self
 from pydantic import BaseModel, ConfigDict, model_validator
 
 from framework.llm.model_registry import (
-    REASONING_EFFORT_VALUES,
-    ReasoningEffortValue,
     SupportedModelId,
     get_model_category,
     get_model_spec,
@@ -18,7 +16,6 @@ from framework.llm.model_registry import (
 from framework.llm.reasoning import (
     REASONING_BUDGET_TOKENS,
     ReasoningConfig,
-    reasoning_effort_as_reasoning,
     resolve_reasoning,
 )
 from framework.llm.response_formats import validate_response_format
@@ -29,7 +26,6 @@ LLM_CONFIG_KEYS: frozenset[str] = frozenset(
         "temperature",
         "max_tokens",
         "reasoning",
-        "reasoning_effort",
         "include_reasoning",
         "top_p",
         "frequency_penalty",
@@ -39,9 +35,7 @@ LLM_CONFIG_KEYS: frozenset[str] = frozenset(
 )
 # The ``llm_config`` keys a tenant owns on a system agent. Bootstrap converges
 # every other key from code on each start, so only these are editable there.
-TENANT_OWNED_SYSTEM_AGENT_LLM_CONFIG_KEYS: frozenset[str] = frozenset(
-    {"reasoning", "reasoning_effort", "include_reasoning"}
-)
+TENANT_OWNED_SYSTEM_AGENT_LLM_CONFIG_KEYS: frozenset[str] = frozenset({"reasoning", "include_reasoning"})
 
 
 def _validate_llm_config_values(
@@ -71,11 +65,6 @@ def _validate_llm_config_values(
         model_spec = get_model_spec(model) if isinstance(model, str) else None
         if model_spec is not None and model_spec.max_tokens is not None and max_tokens > model_spec.max_tokens:
             raise ValueError(f"{field_name}.max_tokens cannot exceed {model_spec.max_tokens} for model '{model}'")
-    if "reasoning_effort" in config:
-        effort = config["reasoning_effort"]
-        if not isinstance(effort, str) or effort not in REASONING_EFFORT_VALUES:
-            supported = ", ".join(sorted(REASONING_EFFORT_VALUES))
-            raise ValueError(f"{field_name}.reasoning_effort must be one of: {supported}")
     if "include_reasoning" in config and not isinstance(config["include_reasoning"], bool):
         raise ValueError(f"{field_name}.include_reasoning must be a boolean")
     if "reasoning" in config:
@@ -84,8 +73,6 @@ def _validate_llm_config_values(
             ReasoningConfig.model_validate(reasoning)
         except ValueError as exc:
             raise ValueError(f"{field_name}.reasoning is invalid") from exc
-        if "reasoning_effort" in config:
-            raise ValueError(f"{field_name}.reasoning and legacy reasoning_effort cannot both be supplied")
     _validate_optional_float_range(config, "top_p", field_name, minimum=0.0, maximum=1.0)
     _validate_optional_float_range(config, "frequency_penalty", field_name, minimum=-2.0, maximum=2.0)
     _validate_optional_float_range(config, "presence_penalty", field_name, minimum=-2.0, maximum=2.0)
@@ -144,22 +131,15 @@ def apply_llm_config_update(
     *,
     defaults: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Apply a partial LLM-config update; null removes an optional setting.
-
-    The result carries the reasoning choice as ``reasoning``, whichever key the patch or stored config used.
-    """
+    """Apply a partial LLM-config update; null removes an optional setting."""
     patch = validate_llm_config_update(dict(update))
     merged = dict(current)
-    # A patch that chooses reasoning replaces the stored choice under either key.
-    if patch.get("reasoning") is not None or patch.get("reasoning_effort") is not None:
-        merged.pop("reasoning", None)
-        merged.pop("reasoning_effort", None)
     for key, value in patch.items():
         if value is None:
             merged.pop(key, None)
         else:
             merged[key] = value
-    return build_llm_config(reasoning_effort_as_reasoning(merged), defaults=defaults)
+    return build_llm_config(merged, defaults=defaults)
 
 
 def _validate_optional_float_range(
@@ -198,8 +178,6 @@ class LLMGenerationConfig(BaseModel):
     temperature: float | None = None
     max_tokens: int | None = None
     reasoning: ReasoningConfig | None = None
-    # Legacy input: validation converts it to ``reasoning``, so a validated config never carries it.
-    reasoning_effort: ReasoningEffortValue | None = None
     # OpenRouter-only: controls OpenRouter's ``reasoning.exclude`` response-visibility
     # flag. Supplying it for any other provider's model is rejected at dispatch.
     include_reasoning: bool | None = None
@@ -214,7 +192,7 @@ class LLMGenerationConfig(BaseModel):
             return value
         if isinstance(value, dict) and "response_format" in value:
             raise ValueError("llm_config.response_format is owned by the operation and cannot be overridden")
-        return reasoning_effort_as_reasoning(build_llm_config(value))
+        return build_llm_config(value)
 
     @model_validator(mode="after")
     def validate_model_capabilities(self) -> Self:

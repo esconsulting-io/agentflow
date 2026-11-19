@@ -36,6 +36,7 @@ from framework.llm.model_registry import (
     get_model_spec,
     get_supported_model_ids,
 )
+from framework.llm.reasoning import ReasoningConfig
 
 pytestmark = [
     pytest.mark.core,
@@ -159,7 +160,7 @@ async def test_native_adaptive_controls_reach_pinned_sdk_request_without_reprici
     bare_model = model.split("/", 1)[1]
     before_prices = {key: value for key, value in litellm.model_cost.get(model, {}).items() if "cost" in key}
     params = await _complete_and_capture_params(
-        service, model=model, reasoning_effort=effort, max_tokens=8192, temperature=0.7
+        service, model=model, reasoning=ReasoningConfig.from_effort(effort), max_tokens=8192, temperature=0.7
     )
     optional = get_optional_params(
         model=bare_model,
@@ -192,7 +193,7 @@ async def test_thinking_effort_sent_and_sampling_params_dropped(service, model, 
         temperature=0.7,
         top_p=0.9,
         max_tokens=8192,
-        reasoning_effort=effort,
+        reasoning=ReasoningConfig.from_effort(effort),
     )
     assert params["reasoning_effort"] == effort
     # Anthropic rejects sampling overrides alongside extended thinking.
@@ -207,7 +208,7 @@ async def test_none_effort_disables_thinking_and_keeps_temperature(service, mode
         service,
         model=model,
         temperature=0.7,
-        reasoning_effort="none",
+        reasoning=ReasoningConfig.from_effort("none"),
     )
     # "none" maps to no Anthropic thinking config, so sampling params survive.
     assert params["reasoning_effort"] == "none"
@@ -224,7 +225,7 @@ async def test_adaptive_effort_sent_and_sampling_params_dropped(service, model, 
         temperature=0.7,
         top_p=0.9,
         max_tokens=8192,
-        reasoning_effort=effort,
+        reasoning=ReasoningConfig.from_effort(effort),
     )
     assert params["thinking"] == {"type": "adaptive"}
     assert params["output_config"]["effort"] == effort
@@ -241,7 +242,7 @@ async def test_show_reasoning_sets_adaptive_thinking_display(service, show_reaso
         model="anthropic/claude-opus-4-8",
         temperature=0.7,
         max_tokens=8192,
-        reasoning_effort="high",
+        reasoning=ReasoningConfig.from_effort("high"),
         show_reasoning=show_reasoning,
     )
 
@@ -257,7 +258,7 @@ async def test_show_reasoning_sends_budget_thinking_natively_with_display(servic
         model="anthropic/claude-sonnet-4-5-20250929",
         temperature=0.7,
         max_tokens=8192,
-        reasoning_effort="high",
+        reasoning=ReasoningConfig.from_effort("high"),
         show_reasoning=show_reasoning,
     )
 
@@ -274,7 +275,7 @@ async def test_show_reasoning_does_not_enable_disabled_anthropic_thinking(servic
         service,
         model=model,
         temperature=0.7,
-        reasoning_effort="none",
+        reasoning=ReasoningConfig.from_effort("none"),
         show_reasoning=True,
     )
 
@@ -291,7 +292,7 @@ async def test_adaptive_xhigh_sent_on_opus_4_7_plus(service, model):
         temperature=0.7,
         top_p=0.9,
         max_tokens=8192,
-        reasoning_effort="xhigh",
+        reasoning=ReasoningConfig.from_effort("xhigh"),
     )
     assert params["thinking"] == {"type": "adaptive"}
     assert params["output_config"]["effort"] == "xhigh"
@@ -313,7 +314,7 @@ async def test_adaptive_xhigh_rejected_on_4_6_generation(service, model):
             model=model,
             temperature=0.7,
             stream=False,
-            reasoning_effort="xhigh",
+            reasoning=ReasoningConfig.from_effort("xhigh"),
         )
 
 
@@ -331,7 +332,7 @@ async def test_adaptive_none_effort_disables_thinking_and_keeps_temperature(serv
         service,
         model=model,
         temperature=0.7,
-        reasoning_effort="none",
+        reasoning=ReasoningConfig.from_effort("none"),
     )
     assert params["thinking"] == {"type": "disabled"}
     assert params["temperature"] == 0.7
@@ -351,7 +352,7 @@ async def test_opus_4_7_plus_never_sends_sampling_params(service, model):
         model=model,
         temperature=0.7,
         top_p=0.9,
-        reasoning_effort="none",
+        reasoning=ReasoningConfig.from_effort("none"),
     )
     assert params["thinking"] == {"type": "disabled"}
     assert "temperature" not in params
@@ -370,7 +371,7 @@ async def test_adaptive_efforts_never_budget_clamp(service, model):
             model=model,
             temperature=0.7,
             max_tokens=100,
-            reasoning_effort="max",
+            reasoning=ReasoningConfig.from_effort("max"),
         )
         assert params["thinking"] == {"type": "adaptive"}
         assert params["output_config"]["effort"] == "max"
@@ -385,13 +386,13 @@ async def test_adaptive_efforts_never_budget_clamp(service, model):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("model", ANTHROPIC_THINKING_MODELS + ANTHROPIC_ADAPTIVE_MODELS)
 async def test_unsupported_effort_raises_value_error(service, model):
-    with pytest.raises(ValueError, match="reasoning_effort must be one of"):
+    with pytest.raises(ValueError, match="reasoning effort must be one of"):
         await service.create_chat_completion(
             messages=[{"role": "user", "content": "hi"}],
             model=model,
             temperature=0.7,
             stream=False,
-            reasoning_effort="bogus",
+            reasoning=ReasoningConfig.from_effort("bogus"),
         )
 
 
@@ -412,7 +413,7 @@ async def test_xhigh_and_max_efforts_send_thinking(service, effort, budget):
         temperature=0.7,
         top_p=0.9,
         max_tokens=spec.max_tokens,
-        reasoning_effort=effort,
+        reasoning=ReasoningConfig.from_effort(effort),
     )
     assert params["reasoning_effort"] == effort
     assert "temperature" not in params
@@ -430,7 +431,7 @@ async def test_unfit_effort_is_rejected_instead_of_clamped(service, effort):
             model="anthropic/claude-sonnet-4-5-20250929",
             temperature=0.7,
             max_tokens=8192,
-            reasoning_effort=effort,
+            reasoning=ReasoningConfig.from_effort(effort),
         )
 
 
@@ -442,7 +443,7 @@ async def test_small_max_tokens_rejects_reasoning_instead_of_skipping(service):
             model="anthropic/claude-opus-4-5-20251101",
             temperature=0.7,
             max_tokens=100,
-            reasoning_effort="low",
+            reasoning=ReasoningConfig.from_effort("low"),
         )
 
 
@@ -455,7 +456,7 @@ async def test_default_effort_small_cap_runs_without_thinking(service):
         model="anthropic/claude-opus-4-5-20251101",
         temperature=0.7,
         max_tokens=100,
-        reasoning_effort=None,
+        reasoning=ReasoningConfig.from_effort(None),
     )
     assert "reasoning_effort" not in params
     assert params["temperature"] == 0.7
@@ -469,7 +470,7 @@ async def test_omitted_reasoning_effort_stays_omitted(service):
         model="anthropic/claude-sonnet-4-5-20250929",
         temperature=0.7,
         max_tokens=8192,
-        reasoning_effort=None,
+        reasoning=ReasoningConfig.from_effort(None),
     )
     assert "reasoning_effort" not in params
     assert params["temperature"] == 0.7
@@ -582,7 +583,7 @@ async def test_every_adaptive_effort_builds_native_request(service, model):
             service,
             model=model,
             temperature=0.7,
-            reasoning_effort=effort,
+            reasoning=ReasoningConfig.from_effort(effort),
         )
         if effort == "none":
             assert params["thinking"] == {"type": "disabled"}

@@ -1,6 +1,6 @@
 """Reasoning intent: validation against a model's capabilities, defaults, and provider encoding."""
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Literal, Self, TypeAlias
 
@@ -80,59 +80,46 @@ class ReasoningConfig(BaseModel):
         return self
 
     @classmethod
-    def from_legacy(cls, reasoning_effort: str | None) -> "ReasoningConfig":
-        if reasoning_effort is None:
+    def from_effort(cls, effort: str | None) -> "ReasoningConfig":
+        """The config that selects one flat effort value: ``"none"`` disables reasoning, ``None`` keeps the default."""
+        if effort is None:
             return cls()
-        if reasoning_effort not in REASONING_EFFORT_VALUES:
+        if effort not in REASONING_EFFORT_VALUES:
             supported = ", ".join(sorted(REASONING_EFFORT_VALUES))
-            raise ValueError(f"reasoning_effort must be one of: {supported}")
-        if reasoning_effort == "none":
+            raise ValueError(f"reasoning effort must be one of: {supported}")
+        if effort == "none":
             return cls(mode="disabled")
-        return cls(mode="effort", effort=reasoning_effort)
+        return cls(mode="effort", effort=effort)
 
 
 def configured_llm_reasoning(llm_config: Mapping[str, Any]) -> ReasoningConfig | None:
     """The reasoning intent an agent's ``llm_config`` selects, or ``None`` for the model default.
 
-    ``llm_config`` may carry ``reasoning`` (a :class:`ReasoningConfig` or its
-    payload) or the legacy ``reasoning_effort`` key, never both.
+    ``llm_config`` carries it as ``reasoning``: a :class:`ReasoningConfig` or its payload.
     """
     configured = llm_config.get("reasoning")
-    legacy_effort = llm_config.get("reasoning_effort")
-    if configured is not None and legacy_effort is not None:
-        raise ValueError("llm_config.reasoning and legacy reasoning_effort cannot both be supplied")
-    if configured is not None:
-        return configured if isinstance(configured, ReasoningConfig) else ReasoningConfig.model_validate(configured)
-    if legacy_effort is not None:
-        return ReasoningConfig.from_legacy(legacy_effort)
-    return None
+    if configured is None:
+        return None
+    return configured if isinstance(configured, ReasoningConfig) else ReasoningConfig.model_validate(configured)
 
 
 def reasoning_effort_as_reasoning(values: Mapping[str, Any]) -> dict[str, Any]:
-    """``values`` (an ``llm_config``, a patch of one, or runtime overrides) without ``reasoning_effort``.
+    """``values`` with a flat ``reasoning_effort`` replaced by the equivalent ``reasoning`` payload.
 
-    A ``reasoning_effort`` value becomes the equivalent ``reasoning`` payload; a null one is dropped.
-    Values for both keys are rejected.
+    Agent Lab recommendation proposals express a reasoning change as the ``reasoning_effort`` path, and accepted
+    turn receipts record the request fields they were accepted with. A null effort is dropped; values for both
+    keys are rejected.
     """
     effort = values.get("reasoning_effort")
     canonical = {key: value for key, value in values.items() if key != "reasoning_effort"}
     if effort is None:
         return canonical
     if values.get("reasoning") is not None:
-        raise ValueError("reasoning and legacy reasoning_effort cannot both be supplied")
+        raise ValueError("reasoning and reasoning_effort cannot both be supplied")
     if not isinstance(effort, str):
         raise ValueError("reasoning_effort must be a string")
-    canonical["reasoning"] = ReasoningConfig.from_legacy(effort).model_dump(mode="json", exclude_none=True)
+    canonical["reasoning"] = ReasoningConfig.from_effort(effort).model_dump(mode="json", exclude_none=True)
     return canonical
-
-
-def log_legacy_reasoning_effort(entry_point: str, *, principal_kind: str | None, fields: Sequence[str]) -> None:
-    """Record one request or stored-config write that carried the legacy ``reasoning_effort`` input."""
-    logger.warning(
-        f"Legacy reasoning_effort received at {entry_point}; converted to reasoning",
-        event="legacy_reasoning_effort",
-        data={"entry_point": entry_point, "principal_kind": principal_kind, "fields": sorted(fields)},
-    )
 
 
 def agent_turn_reasoning(llm_config: Mapping[str, Any], model: str) -> ReasoningConfig:

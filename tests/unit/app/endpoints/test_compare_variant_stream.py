@@ -305,7 +305,7 @@ def _compare_turn_variant_kwargs(
 def test_a_variant_carries_its_own_reasoning_not_the_turns():
     _, other = _compare_turn_variant_kwargs(
         model="openai/gpt-5.5",
-        reasoning_effort="high",
+        reasoning={"mode": "effort", "effort": "high"},
         response_variants=[
             {},
             {"model": "anthropic/claude-opus-4-8", "reasoning": {"mode": "effort", "effort": "low"}},

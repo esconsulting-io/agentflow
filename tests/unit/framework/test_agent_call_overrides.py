@@ -277,7 +277,6 @@ async def test_per_call_model_and_generation_config_reaches_request():
     assert call["max_tokens"] == 1024
     # No request or configured reasoning: the per-call model's catalog default.
     assert call["reasoning"] == ReasoningConfig(mode="enabled")
-    assert "reasoning_effort" not in call
     assert call["reasoning_summary"] is None
     assert "model_" + "use_case" not in call
 
@@ -296,7 +295,6 @@ async def test_canonical_reasoning_override_reaches_request_without_legacy_dupli
 
     call = service.create_response_calls[0]
     assert call["reasoning"] == reasoning
-    assert "reasoning_effort" not in call
 
 
 @pytest.mark.asyncio
@@ -320,24 +318,6 @@ async def test_configured_reasoning_visibility_reaches_request_and_per_call_over
 
 
 @pytest.mark.asyncio
-async def test_legacy_reasoning_effort_is_converted_at_agent_do_boundary():
-    service = _RecordingLLMService(responses=["ok"])
-    agent = Agent(
-        name="LegacyReasoningAgent",
-        llm_service=service,
-        llm_config={"model": "xai/grok-4", "temperature": 0.2},
-    )
-
-    context = ExecutionContext(call_id="call_legacy", root_call_id="call_legacy")
-    async for _ in agent._do("hi", context, reasoning_effort="high"):
-        pass
-
-    call = service.create_response_calls[0]
-    assert call["reasoning"] == ReasoningConfig(mode="effort", effort="high")
-    assert "reasoning_effort" not in call
-
-
-@pytest.mark.asyncio
 async def test_delegated_sub_agent_per_call_model_reaches_request():
     service = _RecordingLLMService(responses=["ok"])
     sub_agent = SubAgent(
@@ -350,7 +330,6 @@ async def test_delegated_sub_agent_per_call_model_reaches_request():
 
     call = service.create_response_calls[0]
     assert call["model"] == "openai/gpt-5.4-mini"
-    assert "reasoning_effort" not in call
     assert "model_" + "use_case" not in call
 
 
@@ -376,7 +355,7 @@ async def test_agent_llm_config_generation_knobs_reach_request():
         llm_config={
             "model": "xai/grok-4",
             "temperature": 0.2,
-            "reasoning_effort": "high",
+            "reasoning": {"mode": "effort", "effort": "high"},
             "top_p": 0.8,
             "frequency_penalty": -0.25,
             "presence_penalty": 0.5,
@@ -387,7 +366,6 @@ async def test_agent_llm_config_generation_knobs_reach_request():
 
     call = service.create_response_calls[0]
     assert call["reasoning"] == ReasoningConfig(mode="effort", effort="high")
-    assert "reasoning_effort" not in call
     assert call["top_p"] == 0.8
     assert call["frequency_penalty"] == -0.25
     assert call["presence_penalty"] == 0.5
@@ -402,7 +380,7 @@ async def test_per_call_generation_knobs_override_agent_config():
         llm_config={
             "model": "xai/grok-4",
             "temperature": 0.2,
-            "reasoning_effort": "low",
+            "reasoning": {"mode": "effort", "effort": "low"},
             "top_p": 0.8,
             "frequency_penalty": -0.25,
             "presence_penalty": 0.5,
@@ -419,7 +397,6 @@ async def test_per_call_generation_knobs_override_agent_config():
 
     call = service.create_response_calls[0]
     assert call["reasoning"] == ReasoningConfig(mode="effort", effort="medium")
-    assert "reasoning_effort" not in call
     assert call["top_p"] == 0.3
     assert call["frequency_penalty"] == 0.25
     assert call["presence_penalty"] == -0.5

@@ -137,7 +137,6 @@ from framework.llm.litellm_service import (
     split_gemini_thought_signature,
 )
 from framework.llm.model_registry import (
-    ReasoningEffortValue,
     normalize_supported_model_id,
 )
 from framework.llm.reasoning import (
@@ -2084,7 +2083,6 @@ class Agent(PromptMixin, Executable):
         llm_config["reasoning"] = (
             params.reasoning if params.reasoning is not None else agent_turn_reasoning(llm_config, turn_model)
         )
-        llm_config.pop("reasoning_effort", None)
         requested_model = llm_config.get("model") or turn_model
         effective_model = turn_model
         from framework.vision.file_views import append_view_images
@@ -3917,7 +3915,6 @@ class Agent(PromptMixin, Executable):
         response_format: dict[str, Any] | None = None,
         verbosity: str | None = None,
         reasoning: ReasoningConfig | None = None,
-        reasoning_effort: ReasoningEffortValue | None = None,
         include_reasoning: bool | None = None,
         reasoning_summary: str | None = None,
         show_reasoning: bool | None = None,
@@ -4003,13 +4000,6 @@ class Agent(PromptMixin, Executable):
         self._validate_selected_tool_filter_entries(selected_tools)
 
         try:
-            if reasoning is not None and reasoning_effort is not None:
-                raise ValueError("reasoning and legacy reasoning_effort cannot both be supplied")
-            if reasoning is None and reasoning_effort is not None:
-                # Requests may carry the flat ``reasoning_effort`` field.
-                # Convert it here so only ``ReasoningConfig`` reaches
-                # ``LLMCallOverrides`` and ``_prepare_run``.
-                reasoning = ReasoningConfig.from_legacy(reasoning_effort)
             run_state = await self._prepare_run(
                 input=input,
                 context=context,

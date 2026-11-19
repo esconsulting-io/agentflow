@@ -97,7 +97,7 @@ async def test_a_changed_agent_reasoning_warms_again(monkeypatch: pytest.MonkeyP
     _patch_prewarm_dependencies(monkeypatch, agent)
     await _warm(f"tenant-{shared_redis}")
 
-    agent.config.llm_config["reasoning_effort"] = "high"
+    agent.config.llm_config["reasoning"] = {"mode": "effort", "effort": "high"}
     changed_reasoning = await _warm(f"tenant-{shared_redis}")
 
     assert changed_reasoning["status"] == "scheduled"

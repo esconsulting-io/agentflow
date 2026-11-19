@@ -6888,7 +6888,6 @@ class LiteLLMService:
         seed: int | None = None,
         context: Any | None = None,
         history_windowed: bool = False,
-        reasoning_effort: str | None = None,
         reasoning: ReasoningConfig | None = None,
         include_reasoning: bool | None = None,
         tenant_id: str | None = None,
@@ -6982,9 +6981,7 @@ class LiteLLMService:
             raise ResponsesAPIRequiredError(target_model)
         _validate_tool_support(target_model, tools)
         tool_catalog_diagnostics = _tool_catalog_diagnostics(tools)
-        if reasoning is not None and reasoning_effort is not None:
-            raise ValueError("reasoning and legacy reasoning_effort cannot both be supplied")
-        reasoning_config = reasoning or ReasoningConfig.from_legacy(reasoning_effort)
+        reasoning_config = reasoning or ReasoningConfig()
         reasoning_decision = resolve_reasoning(reasoning_config, target_spec)
         effective_service_tier = service_tier_for_model(service_tier, target_model)
         _set_diagnostic_fields(
@@ -9079,7 +9076,6 @@ class LiteLLMService:
         seed: int | None = None,
         context: Any | None = None,
         history_windowed: bool = False,
-        reasoning_effort: str | None = None,
         reasoning: ReasoningConfig | None = None,
         include_reasoning: bool | None = None,
         reasoning_summary: str | None = None,
@@ -9172,9 +9168,7 @@ class LiteLLMService:
             target_model = resolved_model.model
             if top_p is not None and supports_top_p(target_model):
                 validate_top_p_value(target_model, top_p, field_name="request")
-            if reasoning is not None and reasoning_effort is not None:
-                raise ValueError("reasoning and legacy reasoning_effort cannot both be supplied")
-            reasoning_config = reasoning or ReasoningConfig.from_legacy(reasoning_effort)
+            reasoning_config = reasoning or ReasoningConfig()
             target_spec = get_model_spec(target_model)
             reasoning_decision = resolve_reasoning(reasoning_config, target_spec)
             if include_reasoning is not None and (

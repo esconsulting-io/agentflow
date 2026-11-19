@@ -298,7 +298,11 @@ async def test_prewarm_returns_without_awaiting_the_warm_completion(
         # Unconfigured: the model's catalog default, as the turn sends it.
         ("anthropic/claude-opus-4-8", {}, ReasoningConfig(mode="enabled")),
         ("anthropic/claude-sonnet-5", {}, ReasoningConfig(mode="enabled")),
-        ("anthropic/claude-opus-4-8", {"reasoning_effort": "high"}, ReasoningConfig(mode="effort", effort="high")),
+        (
+            "anthropic/claude-opus-4-8",
+            {"reasoning": {"mode": "effort", "effort": "high"}},
+            ReasoningConfig(mode="effort", effort="high"),
+        ),
         (
             "anthropic/claude-opus-5",
             {"reasoning": {"mode": "effort", "effort": "medium"}},
@@ -333,7 +337,7 @@ async def test_budget_thinking_anthropic_warm_disables_thinking(monkeypatch: pyt
     set_tenant_context("tenant-x")
     model = "anthropic/claude-haiku-4-5-20251001"
     agent = _FakeAgent(model)
-    agent.config.llm_config["reasoning_effort"] = "high"
+    agent.config.llm_config["reasoning"] = {"mode": "effort", "effort": "high"}
     _patch_prewarm_dependencies(monkeypatch, agent)
 
     await prewarm_agent_cache(id="agent-db-id", current_user=_fake_user(), credentials=None)

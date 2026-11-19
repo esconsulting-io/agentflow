@@ -107,7 +107,6 @@ async def chat_with_agent_internal(
         detail="Internal eval chat endpoint requires a machine principal.",
     )
     eval_environment = validate_eval_environment_header(eval_environment)
-    request.log_legacy_reasoning("POST /internal/evals/{id}/chat", current_principal)
     return await _chat_with_agent_impl(
         request=request,
         id=agent_id,

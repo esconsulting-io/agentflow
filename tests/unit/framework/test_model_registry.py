@@ -60,13 +60,13 @@ def _rates(**rates: str | None) -> dict[str, Decimal | None]:
     return {name: None if value is None else Decimal(value) for name, value in rates.items()}
 
 
-def _legacy_effort(spec: ModelSpec | None, effort: str) -> str | None:
-    """The effort a legacy ``reasoning_effort`` value resolves to for one model.
+def _flat_effort(spec: ModelSpec | None, effort: str) -> str | None:
+    """The effort one flat effort value resolves to for one model.
 
     ``"none"`` resolves to a disabled decision that carries no effort, which is
     why these assertions expect ``None`` rather than the literal string.
     """
-    return resolve_reasoning(ReasoningConfig.from_legacy(effort), spec).effective_effort
+    return resolve_reasoning(ReasoningConfig.from_effort(effort), spec).effective_effort
 
 
 def test_default_reasoning_effort_stays_latency_conservative() -> None:
@@ -172,7 +172,7 @@ def test_reasoning_enable_and_disable_follow_provider_capabilities() -> None:
     # A legacy "none" against a model with no reasoning controls is accepted and
     # carries no effort to the provider — it must not become a rejection.
     assert disabled.effective_effort is None
-    unknown = resolve_reasoning(ReasoningConfig.from_legacy("none"), get_model_spec("provider/unknown-model"))
+    unknown = resolve_reasoning(ReasoningConfig.from_effort("none"), get_model_spec("provider/unknown-model"))
     assert unknown.reason == "disabled_unknown_model"
     assert unknown.effective_effort is None
 
@@ -469,30 +469,6 @@ def test_top_p_value_obeys_effective_model_range(monkeypatch) -> None:
         build_llm_config({"model": model_id, "top_p": 0.8})
     with pytest.raises(ValueError, match="outside the supported range"):
         LLMGenerationConfig(model=model_id, top_p=1.0)
-
-
-def test_patching_reasoning_drops_a_stored_legacy_reasoning_effort() -> None:
-    """A config persisted before ``reasoning`` existed must stay patchable.
-
-    Without this, ``build_llm_config`` rejected the merge as "both supplied" and
-    the stored config could never be moved onto the canonical field — a real,
-    finite migration boundary, not an open-ended compatibility alias.
-    """
-    stored = {"model": "openai/gpt-5.5", "reasoning_effort": "low", "max_tokens": 2048}
-
-    merged = apply_llm_config_update(stored, {"reasoning": {"mode": "effort", "effort": "high"}})
-
-    assert "reasoning_effort" not in merged
-    assert merged["reasoning"] == {"mode": "effort", "effort": "high"}
-    assert merged["max_tokens"] == 2048
-
-
-def test_supplying_both_reasoning_shapes_in_one_patch_is_still_rejected() -> None:
-    with pytest.raises(ValueError, match="cannot both be supplied"):
-        apply_llm_config_update(
-            {"model": "openai/gpt-5.5"},
-            {"reasoning": {"mode": "effort", "effort": "high"}, "reasoning_effort": "low"},
-        )
 
 
 def test_generation_config_rejects_new_unsupported_top_p() -> None:
@@ -905,9 +881,9 @@ def test_gpt_55_pro_rejects_unsupported_lower_reasoning_effort() -> None:
     spec = get_model_spec("openai/gpt-5.5-pro")
     assert spec is not None and spec.reasoning.default_effort == "medium"
     with pytest.raises(ReasoningNotSupportedError, match="reasoning effort 'low' is not supported"):
-        resolve_reasoning(ReasoningConfig.from_legacy("low"), spec)
+        resolve_reasoning(ReasoningConfig.from_effort("low"), spec)
     with pytest.raises(ReasoningNotSupportedError, match="cannot be disabled"):
-        resolve_reasoning(ReasoningConfig.from_legacy("none"), spec)
+        resolve_reasoning(ReasoningConfig.from_effort("none"), spec)
 
 
 def test_reasoning_capabilities_reject_an_empty_effort_allowlist() -> None:
@@ -952,8 +928,8 @@ def test_text_verbosity_maps_only_for_supported_models() -> None:
 
 
 def test_unknown_reasoning_effort_is_rejected_at_the_config_boundary() -> None:
-    with pytest.raises(ValueError, match="reasoning_effort must be one of"):
-        ReasoningConfig.from_legacy("turbo")
+    with pytest.raises(ValueError, match="reasoning effort must be one of"):
+        ReasoningConfig.from_effort("turbo")
 
 
 def test_gpt_54_keeps_current_long_context_pricing() -> None:
@@ -1014,25 +990,25 @@ def test_current_grok_models_are_registered_with_pricing_and_reasoning() -> None
         cached="0.0002",
         cache_write=None,
     )
-    assert _legacy_effort(grok_43, "none") is None
-    assert _legacy_effort(grok_43, "high") == "high"
+    assert _flat_effort(grok_43, "none") is None
+    assert _flat_effort(grok_43, "high") == "high"
 
     grok_multi_agent = get_model_spec("xai/grok-4.20-multi-agent")
     assert grok_multi_agent is not None
     assert grok_multi_agent.context_window == 2_000_000
-    assert _legacy_effort(grok_multi_agent, "xhigh") == "xhigh"
-    assert _legacy_effort(get_model_spec("xai/grok-4.20-multi-agent-0309"), "xhigh") == "xhigh"
+    assert _flat_effort(grok_multi_agent, "xhigh") == "xhigh"
+    assert _flat_effort(get_model_spec("xai/grok-4.20-multi-agent-0309"), "xhigh") == "xhigh"
 
     for built_in_reasoning in ("xai/grok-4.20", "xai/grok-4.20-0309-reasoning"):
         spec = get_model_spec(built_in_reasoning)
         assert spec is not None
         assert request_reasoning_efforts(spec.reasoning) is None
         with pytest.raises(ReasoningNotSupportedError, match="does not expose an effort selector"):
-            resolve_reasoning(ReasoningConfig.from_legacy("low"), spec)
+            resolve_reasoning(ReasoningConfig.from_effort("low"), spec)
 
     for non_reasoning in ("xai/grok-4.20-non-reasoning", "xai/grok-4.20-0309-non-reasoning"):
         with pytest.raises(ReasoningNotSupportedError, match="cannot prove support"):
-            resolve_reasoning(ReasoningConfig.from_legacy("high"), get_model_spec(non_reasoning))
+            resolve_reasoning(ReasoningConfig.from_effort("high"), get_model_spec(non_reasoning))
     assert "xai/grok-4.3-beta" not in supported
 
 
@@ -1051,14 +1027,14 @@ def test_current_anthropic_sonnet_is_registered_with_exact_id() -> None:
 
 
 def test_anthropic_and_gemini_resolve_their_declared_reasoning_efforts() -> None:
-    assert _legacy_effort(get_model_spec("anthropic/claude-sonnet-4-5-20250929"), "medium") == "medium"
-    assert _legacy_effort(get_model_spec("bedrock/anthropic.claude-sonnet-4-20250514-v1:0"), "high") == "high"
-    assert _legacy_effort(get_model_spec("anthropic/claude-opus-4-8"), "medium") == "medium"
-    assert _legacy_effort(get_model_spec("anthropic/claude-opus-4-8"), "xhigh") == "xhigh"
-    assert _legacy_effort(get_model_spec("gemini/gemini-3.5-flash"), "none") is None
-    assert _legacy_effort(get_model_spec("gemini/gemini-3.5-flash"), "low") == "low"
+    assert _flat_effort(get_model_spec("anthropic/claude-sonnet-4-5-20250929"), "medium") == "medium"
+    assert _flat_effort(get_model_spec("bedrock/anthropic.claude-sonnet-4-20250514-v1:0"), "high") == "high"
+    assert _flat_effort(get_model_spec("anthropic/claude-opus-4-8"), "medium") == "medium"
+    assert _flat_effort(get_model_spec("anthropic/claude-opus-4-8"), "xhigh") == "xhigh"
+    assert _flat_effort(get_model_spec("gemini/gemini-3.5-flash"), "none") is None
+    assert _flat_effort(get_model_spec("gemini/gemini-3.5-flash"), "low") == "low"
     with pytest.raises(ReasoningNotSupportedError, match="reasoning effort 'xhigh' is not supported"):
-        resolve_reasoning(ReasoningConfig.from_legacy("xhigh"), get_model_spec("gemini/gemini-3.5-flash"))
+        resolve_reasoning(ReasoningConfig.from_effort("xhigh"), get_model_spec("gemini/gemini-3.5-flash"))
 
 
 def test_model_registry_declares_strict_json_schema_support() -> None:
@@ -1195,13 +1171,13 @@ def test_build_llm_config_validates_max_tokens() -> None:
 def test_build_llm_config_validates_generation_knobs() -> None:
     assert build_llm_config(
         {
-            "reasoning_effort": "high",
+            "reasoning": {"mode": "effort", "effort": "high"},
             "top_p": 0.9,
             "frequency_penalty": -0.25,
             "presence_penalty": 1,
         }
     ) == {
-        "reasoning_effort": "high",
+        "reasoning": {"mode": "effort", "effort": "high"},
         "top_p": 0.9,
         "frequency_penalty": -0.25,
         "presence_penalty": 1,
@@ -1209,7 +1185,8 @@ def test_build_llm_config_validates_generation_knobs() -> None:
 
     invalid_configs = [
         ({"unknown": True}, "unsupported keys"),
-        ({"reasoning_effort": "turbo"}, "reasoning_effort must be one of"),
+        ({"reasoning_effort": "high"}, "unsupported keys: reasoning_effort"),
+        ({"reasoning": {"mode": "effort", "effort": "turbo"}}, "reasoning is invalid"),
         ({"top_p": 1.5}, "top_p must be between 0 and 1"),
         ({"frequency_penalty": -2.5}, "frequency_penalty must be between -2 and 2"),
         ({"presence_penalty": True}, "presence_penalty must be a number"),

@@ -61,7 +61,6 @@ from framework.llm.llm_config import (
 from framework.llm.model_registry import JsonSchemaModelId
 from framework.llm.reasoning import (
     ReasoningNotSupportedError,
-    log_legacy_reasoning_effort,
 )
 from framework.mentions.catalog import list_mention_types
 from framework.models.agent_models import ReflectionAttemptCount, ReflectionCriteria
@@ -421,15 +420,6 @@ async def _is_admin(current_user: AuthenticatedPrincipal) -> bool:
     return await is_tenant_admin_principal(current_user, detail=_ADMIN_MESSAGE)
 
 
-def _log_legacy_llm_config_reasoning(
-    entry_point: str, llm_config: dict[str, Any] | None, current_user: AuthenticatedPrincipal
-) -> None:
-    if llm_config is not None and "reasoning_effort" in llm_config:
-        log_legacy_reasoning_effort(
-            entry_point, principal_kind=current_user.principal_kind, fields=["llm_config.reasoning_effort"]
-        )
-
-
 async def _require_admin(current_user: AuthenticatedPrincipal) -> None:
     if not await _is_admin(current_user):
         raise ApiError(status.HTTP_403_FORBIDDEN, "permission_denied", _ADMIN_MESSAGE)
@@ -680,7 +670,6 @@ async def _mention_type_keys(mention_type_ids: list[str]) -> list[str]:
 )
 async def create_agent(request: AgentCreateRequest, http_request: Request, current_user: CurrentUser) -> AgentDetail:
     await _require_admin(current_user)
-    _log_legacy_llm_config_reasoning("POST /agents", request.llm_config, current_user)
     db = await get_database()
     template = (
         await build_new_agent_template(db)
@@ -777,7 +766,6 @@ async def get_agent(agent_id: AgentIdPath, current_user: CurrentUser) -> AgentDe
 )
 async def update_agent(agent_id: AgentIdPath, request: AgentUpdateRequest, current_user: CurrentUser) -> AgentDetail:
     await _require_updater(current_user, request)
-    _log_legacy_llm_config_reasoning("PATCH /agents/{agent_id}", request.llm_config, current_user)
     agent = await load_assignment_agent(agent_id, current_user)
     if request.available is False and is_main_agent(agent):
         raise ApiError(

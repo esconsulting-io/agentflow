@@ -207,7 +207,7 @@ async def test_unavailable_model_or_unsupported_effort_is_refused_without_a_subs
 
 def _rejects(model: str, effort: str) -> bool:
     try:
-        resolve_reasoning(ReasoningConfig.from_legacy(effort), get_model_spec(model))
+        resolve_reasoning(ReasoningConfig.from_effort(effort), get_model_spec(model))
     except ReasoningNotSupportedError:
         return True
     return False

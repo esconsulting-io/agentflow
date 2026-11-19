@@ -1553,12 +1553,9 @@ async def _build_agent_lab_recommendation_evidence(
     # Evaluation recommendations must inherit the exact original execution, not
     # the agent catalog defaults which may since have changed.
     evaluation_source = payload.get("evaluation_source")
-    evidence_llm_config = reasoning_effort_as_reasoning(current_agent_config.get("llm_config", {}))
+    evidence_llm_config = dict(current_agent_config.get("llm_config", {}))
     if isinstance(evaluation_source, dict):
-        evidence_llm_config = {
-            **evidence_llm_config,
-            **reasoning_effort_as_reasoning(evaluation_source["runtime_overrides"]),
-        }
+        evidence_llm_config = {**evidence_llm_config, **evaluation_source["runtime_overrides"]}
     current_agent_config["llm_config"] = evidence_llm_config
     current_agent_config.update(
         {
@@ -1643,7 +1640,9 @@ async def _resolve_agent_lab_effective_config(
 ) -> AgentLabEffectiveConfig:
     """Validate one recommendation against the current agent and tenant policy."""
     try:
-        runtime_overrides = AgentRuntimeOverrides.model_validate(config.runtime_overrides)
+        runtime_overrides = AgentRuntimeOverrides.model_validate(
+            reasoning_effort_as_reasoning(config.runtime_overrides)
+        )
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -1729,9 +1728,6 @@ async def _resolve_agent_lab_effective_config(
     if runtime_overrides.model is not None:
         runtime_overrides = runtime_overrides.model_copy(update={"model": resolved_model.model})
 
-    # A proposal's reasoning replaces the inherited reasoning choice under either key.
-    if runtime_overrides.reasoning is not None:
-        source_llm_config.pop("reasoning_effort", None)
     merged_llm_config = {
         **source_llm_config,
         **{
@@ -2387,7 +2383,7 @@ async def _create_improved_agent(
         else await db.get_artifacts(source_agent_id)
     )
     llm_config = {
-        **reasoning_effort_as_reasoning(source_agent.llm_config or {}),
+        **(source_agent.llm_config or {}),
         **reasoning_effort_as_reasoning(
             {key: value for key, value in effective_runtime.items() if key in LLM_CONFIG_KEYS}
         ),
@@ -2897,10 +2893,6 @@ async def update_agent_lab_candidate_overrides(
     current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> AgentLabSession:
     current_user = await get_execution_principal(http_request, current_user)
-    if request.runtime_overrides is not None:
-        request.runtime_overrides.log_legacy_reasoning(
-            "PATCH /agent-lab/sessions/{session_id}/candidates/{candidate_id}/overrides", current_user
-        )
     conversation = await _require_agent_lab_session(session_id, current_user.user_id, access_level="editor")
     await _require_writable_agent_lab_session(conversation)
     payload = _agent_lab_payload(conversation)

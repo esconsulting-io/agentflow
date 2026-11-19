@@ -330,14 +330,14 @@ async def test_persist_applied_chat_configuration_changes_validates_model_target
         message="Continue",
         message_id="msg-1",
         model="openai/gpt-5.5",
-        reasoning_effort="low",
+        reasoning=ReasoningConfig.from_effort("low"),
         chat_configuration_changes=[
             {
                 "kind": "model",
                 "from_id": "openai/gpt-5.4",
                 "to_id": "openai/gpt-5.5",
-                "from_reasoning_effort": "low",
-                "to_reasoning_effort": "low",
+                "from_reasoning": ReasoningConfig.from_effort("low"),
+                "to_reasoning": ReasoningConfig.from_effort("low"),
             }
         ],
     )
@@ -376,14 +376,14 @@ async def test_persist_applied_chat_configuration_changes_coalesces_model_and_re
         message="Continue",
         message_id="msg-1",
         model="openai/gpt-5.5",
-        reasoning_effort="high",
+        reasoning=ReasoningConfig.from_effort("high"),
         chat_configuration_changes=[
             {
                 "kind": "model",
                 "from_id": "openai/gpt-5.4",
                 "to_id": "openai/gpt-5.5",
-                "from_reasoning_effort": "low",
-                "to_reasoning_effort": "high",
+                "from_reasoning": ReasoningConfig.from_effort("low"),
+                "to_reasoning": ReasoningConfig.from_effort("high"),
             },
         ],
     )
@@ -422,14 +422,14 @@ async def test_persist_applied_chat_configuration_changes_records_reasoning_effo
         message="Continue",
         message_id="msg-1",
         model="openai/gpt-5.5",
-        reasoning_effort="xhigh",
+        reasoning=ReasoningConfig.from_effort("xhigh"),
         chat_configuration_changes=[
             {
                 "kind": "model",
                 "from_id": "openai/gpt-5.5",
                 "to_id": "openai/gpt-5.5",
-                "from_reasoning_effort": "low",
-                "to_reasoning_effort": "xhigh",
+                "from_reasoning": ReasoningConfig.from_effort("low"),
+                "to_reasoning": ReasoningConfig.from_effort("xhigh"),
             },
         ],
     )
@@ -468,14 +468,14 @@ async def test_persist_applied_chat_configuration_changes_records_requested_mode
         message="Describe this image",
         message_id="msg-1",
         model="openai/gpt-5.5",
-        reasoning_effort="low",
+        reasoning=ReasoningConfig.from_effort("low"),
         chat_configuration_changes=[
             {
                 "kind": "model",
                 "from_id": "openai/gpt-5.4",
                 "to_id": "openai/gpt-5.5",
-                "from_reasoning_effort": "low",
-                "to_reasoning_effort": "low",
+                "from_reasoning": ReasoningConfig.from_effort("low"),
+                "to_reasoning": ReasoningConfig.from_effort("low"),
             }
         ],
     )
@@ -512,8 +512,8 @@ def test_validate_applied_chat_configuration_changes_rejects_mismatched_model_ta
                 "kind": "model",
                 "from_id": "openai/gpt-5.4",
                 "to_id": "openai/gpt-5.5",
-                "from_reasoning_effort": "low",
-                "to_reasoning_effort": "low",
+                "from_reasoning": ReasoningConfig.from_effort("low"),
+                "to_reasoning": ReasoningConfig.from_effort("low"),
             }
         ],
     )
@@ -535,14 +535,14 @@ def test_validate_applied_chat_configuration_changes_rejects_mismatched_reasonin
         message="Continue",
         message_id="msg-1",
         model="openai/gpt-5.5",
-        reasoning_effort="low",
+        reasoning=ReasoningConfig.from_effort("low"),
         chat_configuration_changes=[
             {
                 "kind": "model",
                 "from_id": "openai/gpt-5.5",
                 "to_id": "openai/gpt-5.5",
-                "from_reasoning_effort": "low",
-                "to_reasoning_effort": "high",
+                "from_reasoning": ReasoningConfig.from_effort("low"),
+                "to_reasoning": ReasoningConfig.from_effort("high"),
             },
         ],
     )
@@ -579,14 +579,14 @@ def test_validate_applied_chat_configuration_changes_accepts_supported_reasoning
         message="Continue",
         message_id="msg-1",
         model="openai/gpt-5.5",
-        reasoning_effort=to_effort,
+        reasoning=ReasoningConfig.from_effort(to_effort),
         chat_configuration_changes=[
             {
                 "kind": "model",
                 "from_id": "openai/gpt-5.5",
                 "to_id": "openai/gpt-5.5",
-                "from_reasoning_effort": from_effort,
-                "to_reasoning_effort": to_effort,
+                "from_reasoning": ReasoningConfig.from_effort(from_effort),
+                "to_reasoning": ReasoningConfig.from_effort(to_effort),
             },
         ],
     )
@@ -604,14 +604,14 @@ def test_validate_applied_chat_configuration_changes_rejects_effort_unsupported_
         message="Continue",
         message_id="msg-1",
         model="openai/gpt-5.5",
-        reasoning_effort="max",
+        reasoning=ReasoningConfig.from_effort("max"),
         chat_configuration_changes=[
             {
                 "kind": "model",
                 "from_id": "openai/gpt-5.5",
                 "to_id": "openai/gpt-5.5",
-                "from_reasoning_effort": "low",
-                "to_reasoning_effort": "max",
+                "from_reasoning": ReasoningConfig.from_effort("low"),
+                "to_reasoning": ReasoningConfig.from_effort("max"),
             },
         ],
     )
@@ -633,14 +633,14 @@ def test_validate_applied_chat_configuration_changes_rejects_unsupported_effort_
         message="Continue",
         message_id="msg-1",
         model="xai/grok-3-mini",
-        reasoning_effort="xhigh",
+        reasoning=ReasoningConfig.from_effort("xhigh"),
         chat_configuration_changes=[
             {
                 "kind": "model",
                 "from_id": "openai/gpt-5.5",
                 "to_id": "xai/grok-3-mini",
-                "from_reasoning_effort": "xhigh",
-                "to_reasoning_effort": "xhigh",
+                "from_reasoning": ReasoningConfig.from_effort("xhigh"),
+                "to_reasoning": ReasoningConfig.from_effort("xhigh"),
             },
         ],
     )
@@ -663,14 +663,14 @@ def test_validate_applied_chat_configuration_changes_rejects_carried_effort_on_a
         message="Continue",
         message_id="msg-1",
         model="xai/grok-3",
-        reasoning_effort="high",
+        reasoning=ReasoningConfig.from_effort("high"),
         chat_configuration_changes=[
             {
                 "kind": "model",
                 "from_id": "openai/gpt-5.5",
                 "to_id": "xai/grok-3",
-                "from_reasoning_effort": "high",
-                "to_reasoning_effort": "high",
+                "from_reasoning": ReasoningConfig.from_effort("high"),
+                "to_reasoning": ReasoningConfig.from_effort("high"),
             },
         ],
     )
@@ -692,14 +692,14 @@ def test_validate_applied_chat_configuration_changes_rejects_effort_change_for_n
         message="Continue",
         message_id="msg-1",
         model="xai/grok-3",
-        reasoning_effort="high",
+        reasoning=ReasoningConfig.from_effort("high"),
         chat_configuration_changes=[
             {
                 "kind": "model",
                 "from_id": "openai/gpt-5.5",
                 "to_id": "xai/grok-3",
-                "from_reasoning_effort": "low",
-                "to_reasoning_effort": "high",
+                "from_reasoning": ReasoningConfig.from_effort("low"),
+                "to_reasoning": ReasoningConfig.from_effort("high"),
             },
         ],
     )
@@ -721,14 +721,14 @@ def test_validate_applied_chat_configuration_changes_rejects_invalid_source_effo
         message="Continue",
         message_id="msg-1",
         model="openai/gpt-5.5",
-        reasoning_effort="low",
+        reasoning=ReasoningConfig.from_effort("low"),
         chat_configuration_changes=[
             {
                 "kind": "model",
                 "from_id": "xai/grok-3-mini",
                 "to_id": "openai/gpt-5.5",
-                "from_reasoning_effort": "medium",
-                "to_reasoning_effort": "low",
+                "from_reasoning": ReasoningConfig.from_effort("medium"),
+                "to_reasoning": ReasoningConfig.from_effort("low"),
             },
         ],
     )
@@ -746,9 +746,7 @@ def test_validate_applied_chat_configuration_changes_rejects_invalid_source_effo
 
 
 def test_validate_applied_chat_configuration_changes_accepts_a_canonical_reasoning_change():
-    """A new-contract client sends ``reasoning``; the runtime rejects sending
-    ``reasoning_effort`` alongside it, so requiring the legacy field here made
-    this surface unreachable by construction."""
+    """A chat configuration change carries the ``reasoning`` pair the turn applied."""
     request = execution_module.BaseAgentRequest(
         message="Continue",
         message_id="msg-1",
@@ -908,8 +906,8 @@ async def test_persist_applied_chat_configuration_changes_is_best_effort(monkeyp
                 "kind": "model",
                 "from_id": "openai/gpt-5.4",
                 "to_id": "openai/gpt-5.5",
-                "from_reasoning_effort": "low",
-                "to_reasoning_effort": "low",
+                "from_reasoning": ReasoningConfig.from_effort("low"),
+                "to_reasoning": ReasoningConfig.from_effort("low"),
             }
         ],
     )

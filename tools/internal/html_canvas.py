@@ -206,7 +206,7 @@ async def _resolve_canvas_generation(
         # The model carries no reasoning control an argument could state. Background reasoning is still pinned
         # explicitly: generation must never inherit a chat-path reasoning default.
         return resolved, background_reasoning_for_model(resolved.model)
-    reasoning = ReasoningConfig.from_legacy(reasoning_effort)
+    reasoning = ReasoningConfig.from_effort(reasoning_effort)
     try:
         resolve_reasoning(reasoning, get_model_spec(resolved.model))
     except ReasoningNotSupportedError as error:

@@ -340,7 +340,6 @@ class TestRemovedFieldsRejected:
         assert request.enable_reflection is None
         assert request.memory_policy is agent_policy
         assert request.model is None
-        assert request.reasoning_effort is None
         assert request.reasoning_summary is None
 
     def test_memory_master_switch_disables_explicit_request_policy(self):
@@ -660,8 +659,8 @@ class TestModelOverrideValidation:
                     "kind": "model",
                     "from_id": "openai/gpt-5.4",
                     "to_id": "openai/gpt-5.5",
-                    "from_reasoning_effort": "low",
-                    "to_reasoning_effort": "low",
+                    "from_reasoning": {"mode": "effort", "effort": "low"},
+                    "to_reasoning": {"mode": "effort", "effort": "low"},
                 },
                 {
                     "kind": "root_agent",
@@ -685,23 +684,20 @@ class TestModelOverrideValidation:
                         "kind": "model",
                         "from_id": "openai/gpt-5.4",
                         "to_id": "openai/gpt-5.5",
-                        "from_reasoning_effort": "low",
-                        "to_reasoning_effort": "low",
+                        "from_reasoning": {"mode": "effort", "effort": "low"},
+                        "to_reasoning": {"mode": "effort", "effort": "low"},
                     },
                     {
                         "kind": "model",
                         "from_id": "openai/gpt-5.4-mini",
                         "to_id": "openai/gpt-5.5",
-                        "from_reasoning_effort": "low",
-                        "to_reasoning_effort": "low",
+                        "from_reasoning": {"mode": "effort", "effort": "low"},
+                        "to_reasoning": {"mode": "effort", "effort": "low"},
                     },
                 ],
             )
 
-        with pytest.raises(
-            ValidationError,
-            match="to_reasoning_effort",
-        ):
+        with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
             BaseAgentRequest(
                 message="Test",
                 message_id="msg-456",
@@ -711,7 +707,7 @@ class TestModelOverrideValidation:
                         "from_id": "openai/gpt-5.5",
                         "to_id": "openai/gpt-5.5",
                         "from_reasoning_effort": "low",
-                        "to_reasoning_effort": "turbo",
+                        "to_reasoning_effort": "high",
                     },
                 ],
             )
@@ -747,24 +743,6 @@ class TestModelOverrideValidation:
                 ],
             )
 
-        # The two shapes are mutually exclusive, never merged.
-        with pytest.raises(ValidationError, match="cannot both be supplied"):
-            BaseAgentRequest(
-                message="Test",
-                message_id="msg-456",
-                chat_configuration_changes=[
-                    {
-                        "kind": "model",
-                        "from_id": "openai/gpt-5.4",
-                        "to_id": "openai/gpt-5.5",
-                        "from_reasoning": {"mode": "effort", "effort": "low"},
-                        "to_reasoning": {"mode": "effort", "effort": "high"},
-                        "from_reasoning_effort": "low",
-                        "to_reasoning_effort": "high",
-                    },
-                ],
-            )
-
         with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
             BaseAgentRequest(
                 message="Test",
@@ -789,8 +767,8 @@ class TestModelOverrideValidation:
                         "kind": "model",
                         "from_id": "openai/gpt-5.5",
                         "to_id": "openai/gpt-5.5",
-                        "from_reasoning_effort": "low",
-                        "to_reasoning_effort": "low",
+                        "from_reasoning": {"mode": "effort", "effort": "low"},
+                        "to_reasoning": {"mode": "effort", "effort": "low"},
                     },
                 ],
             )
@@ -804,8 +782,8 @@ class TestModelOverrideValidation:
                         "kind": "model",
                         "from_id": "openai/not-real",
                         "to_id": "openai/gpt-5.5",
-                        "from_reasoning_effort": "low",
-                        "to_reasoning_effort": "low",
+                        "from_reasoning": {"mode": "effort", "effort": "low"},
+                        "to_reasoning": {"mode": "effort", "effort": "low"},
                     }
                 ],
             )
@@ -893,8 +871,8 @@ class TestModelOverrideValidation:
 
     @pytest.mark.parametrize("request_type", [AgentUpdateRequest])
     def test_agent_llm_config_preserves_explicit_setting_resets(self, request_type):
-        request = request_type(llm_config={"reasoning_effort": None, "response_format": None})
-        assert request.llm_config == {"reasoning_effort": None, "response_format": None}
+        request = request_type(llm_config={"reasoning": None, "response_format": None})
+        assert request.llm_config == {"reasoning": None, "response_format": None}
 
     def test_sub_agent_llm_config_model_is_supported_model(self):
         create_request = AgentCreateRequest(

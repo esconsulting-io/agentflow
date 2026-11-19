@@ -20,6 +20,7 @@ from framework.llm.litellm_service import (
     ProviderCostReceiptMissingError,
     RedactedProviderDiagnosticError,
 )
+from framework.llm.reasoning import ReasoningConfig
 from framework.models.enums import CACHED_TOOL_RESULT_KEY, MessageRole
 
 
@@ -3442,7 +3443,7 @@ class TestCreateResponse:
                 model=model,
                 temperature=0.7,
                 stream=True,
-                reasoning_effort="low",
+                reasoning=ReasoningConfig.from_effort("low"),
             )
             async for _ in stream:
                 pass
@@ -3477,7 +3478,7 @@ class TestCreateResponse:
                 model="openai/gpt-5.4",
                 temperature=0.7,
                 stream=True,
-                reasoning_effort="none",
+                reasoning=ReasoningConfig.from_effort("none"),
             )
             async for _ in stream:
                 pass
@@ -3550,7 +3551,9 @@ class TestCreateResponse:
             mock_litellm.budget_duration = "30d"
 
             response_metadata: dict = {}
-            kwargs = {"reasoning_effort": reasoning_effort} if reasoning_effort is not None else {}
+            kwargs = (
+                {"reasoning": ReasoningConfig.from_effort(reasoning_effort)} if reasoning_effort is not None else {}
+            )
             stream = await service.create_response(
                 messages=[{"role": "user", "content": "Keep this brief"}],
                 model="openai/gpt-5.4",
@@ -3599,7 +3602,7 @@ class TestCreateResponse:
                 temperature=0.7,
                 stream=True,
                 max_tokens=96,
-                reasoning_effort="high",
+                reasoning=ReasoningConfig.from_effort("high"),
             )
             async for _ in stream:
                 pass

@@ -94,7 +94,7 @@ def _execution_config(source: EvaluationLabSource, response: Any) -> tuple[str, 
         **(response.runtime_overrides.model_dump(exclude_none=True) if response.runtime_overrides is not None else {}),
         **reasoning_effort_as_reasoning(effective.runtime_overrides),
     }
-    baseline = reasoning_effort_as_reasoning(source.runtime_overrides)
+    baseline = dict(source.runtime_overrides)
     model = {**baseline, **changes}.get("model")
     if isinstance(model, str):
         evals.require_recorded_model_in_catalog(model)

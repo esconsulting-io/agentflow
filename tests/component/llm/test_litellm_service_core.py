@@ -1490,7 +1490,7 @@ async def _chat_completion_request(
     *,
     supported_params: list[str] | None = None,
     top_p: float | None = 0.8,
-    reasoning_effort: str = "none",
+    reasoning: ReasoningConfig = ReasoningConfig(mode="disabled"),
     **request_params: Any,
 ) -> tuple[dict, list[tuple[str, list[str] | None]]]:
     fake_response = SimpleNamespace(
@@ -1542,7 +1542,7 @@ async def _chat_completion_request(
             top_p=top_p,
             frequency_penalty=0.5,
             seed=123,
-            reasoning_effort=reasoning_effort,
+            reasoning=reasoning,
             **request_params,
         )
 
@@ -1569,7 +1569,7 @@ async def test_openai_reasoning_completion_preserves_native_limits_and_effort(se
         model,
         supported_params=litellm.get_supported_openai_params(model=model),
         top_p=None,
-        reasoning_effort="low",
+        reasoning=ReasoningConfig.from_effort("low"),
         max_tokens=100,
         verbosity="low",
     )
@@ -1634,7 +1634,7 @@ async def test_new_direct_models_preserve_reasoning_when_remote_model_map_is_una
         model,
         supported_params=litellm.get_supported_openai_params(model=model),
         top_p=0.8,
-        reasoning_effort=effort,
+        reasoning=ReasoningConfig.from_effort(effort),
     )
     if model.startswith("gemini/"):
         assert "temperature" not in request
@@ -2126,7 +2126,7 @@ async def test_unknown_anthropic_model_rejects_explicit_reasoning_effort_before_
             model="anthropic/claude-future-4-9",
             temperature=0.3,
             stream=False,
-            reasoning_effort="medium",
+            reasoning=ReasoningConfig.from_effort("medium"),
         )
 
     mock_reserve.assert_not_awaited()
@@ -2201,7 +2201,7 @@ async def test_anthropic_adaptive_thinking_mechanism_is_observable(
             temperature=0.3,
             top_p=0.8,
             stream=False,
-            reasoning_effort=effort,
+            reasoning=ReasoningConfig.from_effort(effort),
             response_format={"type": "json_schema", "json_schema": {"name": "reply", "schema": schema, "strict": True}},
         )
 

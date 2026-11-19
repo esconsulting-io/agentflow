@@ -23,6 +23,7 @@ import pytest
 
 from framework.llm.litellm_service import fold_thinking_delta
 from framework.llm.model_registry import get_model_spec
+from framework.llm.reasoning import ReasoningConfig
 
 pytestmark = [
     pytest.mark.core,
@@ -93,7 +94,7 @@ async def test_thinking_effort_sent_and_sampling_params_dropped(service, model, 
         temperature=0.7,
         top_p=0.9,
         max_tokens=8192,
-        reasoning_effort=effort,
+        reasoning=ReasoningConfig.from_effort(effort),
     )
     assert params["reasoning_effort"] == effort
     # Anthropic rejects sampling overrides alongside extended thinking.
@@ -108,7 +109,7 @@ async def test_none_effort_disables_thinking_and_keeps_temperature(service, mode
         service,
         model=model,
         temperature=0.7,
-        reasoning_effort="none",
+        reasoning=ReasoningConfig.from_effort("none"),
     )
     # "none" maps to no Anthropic thinking config, so sampling params survive.
     assert params["reasoning_effort"] == "none"
@@ -122,7 +123,7 @@ async def test_omitted_reasoning_effort_leaves_thinking_disabled(service):
         model=BEDROCK_CLAUDE_4,
         temperature=0.7,
         max_tokens=8192,
-        reasoning_effort=None,
+        reasoning=ReasoningConfig.from_effort(None),
     )
     assert "reasoning_effort" not in params
     assert params["temperature"] == 0.7
@@ -139,7 +140,7 @@ async def test_claude_3_5_bedrock_specs_unchanged(service, model):
         service,
         model=model,
         temperature=0.7,
-        reasoning_effort="none",
+        reasoning=ReasoningConfig.from_effort("none"),
     )
     # No extended-thinking support: disabling reasoning is a safe no-op.
     assert "reasoning_effort" not in params
@@ -149,13 +150,13 @@ async def test_claude_3_5_bedrock_specs_unchanged(service, model):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("model", THINKING_MODELS)
 async def test_unsupported_effort_raises_value_error(service, model):
-    with pytest.raises(ValueError, match="reasoning_effort must be one of"):
+    with pytest.raises(ValueError, match="reasoning effort must be one of"):
         await service.create_chat_completion(
             messages=[{"role": "user", "content": "hi"}],
             model=model,
             temperature=0.7,
             stream=False,
-            reasoning_effort="bogus",
+            reasoning=ReasoningConfig.from_effort("bogus"),
         )
 
 
@@ -171,7 +172,7 @@ async def test_claude_3_7_rejects_efforts_over_its_output_cap(service, effort):
             model=BEDROCK_CLAUDE_3_7,
             temperature=0.7,
             stream=False,
-            reasoning_effort=effort,
+            reasoning=ReasoningConfig.from_effort(effort),
         )
 
 
@@ -191,7 +192,7 @@ async def test_xhigh_and_max_efforts_send_thinking(service, effort, budget):
         temperature=0.7,
         top_p=0.9,
         max_tokens=spec.max_tokens,
-        reasoning_effort=effort,
+        reasoning=ReasoningConfig.from_effort(effort),
     )
     assert params["reasoning_effort"] == effort
     assert "temperature" not in params
@@ -206,7 +207,7 @@ async def test_unfit_effort_is_rejected_instead_of_clamped(service):
             model=BEDROCK_CLAUDE_4,
             temperature=0.7,
             max_tokens=8192,
-            reasoning_effort="max",
+            reasoning=ReasoningConfig.from_effort("max"),
         )
 
 
@@ -218,7 +219,7 @@ async def test_small_max_tokens_rejects_reasoning_budget(service):
             model=BEDROCK_CLAUDE_4,
             temperature=0.7,
             max_tokens=100,
-            reasoning_effort="low",
+            reasoning=ReasoningConfig.from_effort("low"),
         )
 
 
@@ -291,7 +292,7 @@ async def test_streaming_thinking_deltas_fold_into_signed_blocks(service):
             temperature=0.7,
             max_tokens=8192,
             stream=True,
-            reasoning_effort="low",
+            reasoning=ReasoningConfig.from_effort("low"),
         )
 
         public_text: list[str] = []

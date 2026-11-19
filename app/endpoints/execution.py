@@ -2894,7 +2894,6 @@ async def chat_with_agent(
 ) -> Any:
     """Execute an agent with the given message (tenant-scoped, user or machine auth)."""
     current_user = await get_execution_principal(http_request, current_user)
-    request.log_legacy_reasoning("POST /agents/{agent_id}/chat", current_user)
     return await _chat_with_agent_impl(
         request=request,
         id=id,

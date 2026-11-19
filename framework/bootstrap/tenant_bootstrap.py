@@ -43,7 +43,6 @@ from framework.llm.model_registry import get_model_spec
 from framework.llm.reasoning import (
     ReasoningNotSupportedError,
     configured_llm_reasoning,
-    reasoning_effort_as_reasoning,
     resolve_reasoning,
 )
 from framework.logging.enhanced_logger import get_logger
@@ -171,7 +170,6 @@ def _merge_tenant_owned_llm_config(name: str, agent_data: dict[str, Any], existi
     }
     model = merged.get("model")
     try:
-        merged = reasoning_effort_as_reasoning(merged)
         reasoning = configured_llm_reasoning(merged)
         # A code-owned config without a model resolves its model per run; the
         # saved reasoning is then checked against that model at dispatch.

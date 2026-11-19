@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from decimal import Decimal
-import logging
 from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock, MagicMock
 
@@ -134,29 +133,17 @@ async def _machine_generation_config_principal() -> AuthenticatedPrincipal:
     return principal.model_copy(update={"token_scopes": [*principal.token_scopes, MACHINE_AGENT_CHAT_SCOPE]})
 
 
-def test_validate_generation_configs_accepts_model_and_reasoning_changes_without_provider_calls(monkeypatch, request):
+def test_validate_generation_configs_accepts_model_and_reasoning_changes_without_provider_calls(monkeypatch):
     app = _build_test_app()
     app.dependency_overrides[llm.get_current_principal] = _machine_generation_config_principal
     tenant_service = MagicMock(side_effect=AssertionError("Validation must not resolve tenant credentials"))
     monkeypatch.setattr(llm, "get_tenant_llm_service", tenant_service)
-    legacy_logs: list[logging.LogRecord] = []
-
-    class Collect(logging.Handler):
-        def emit(self, record: logging.LogRecord) -> None:
-            if getattr(record, "event", None) == "legacy_reasoning_effort":
-                legacy_logs.append(record)
-
-    handler = Collect(level=logging.WARNING)
-    logging.getLogger("agent_framework").addHandler(handler)
-    request.addfinalizer(lambda: logging.getLogger("agent_framework").removeHandler(handler))
 
     response = TestClient(app).post(
         "/internal/llm/config/validate",
         json={
             "configs": [
                 {"model": "openai/gpt-5.4-mini"},
-                {"model": "openai/gpt-5.4-mini", "reasoning_effort": "low"},
-                {"reasoning_effort": "high"},
                 {"model": "openai/gpt-5.4-mini", "reasoning": {"mode": "effort", "effort": "high"}},
                 {"model": "openai/gpt-5.4-mini", "reasoning": {"mode": "disabled"}},
                 {
@@ -178,12 +165,6 @@ def test_validate_generation_configs_accepts_model_and_reasoning_changes_without
     assert response.status_code == 200
     assert response.json() == {"valid": True, "errors": []}
     tenant_service.assert_not_called()
-    [legacy_log] = legacy_logs
-    assert legacy_log.data == {
-        "entry_point": "POST /internal/llm/config/validate",
-        "principal_kind": "service",
-        "fields": ["configs[1].reasoning_effort", "configs[2].reasoning_effort"],
-    }
 
 
 @pytest.mark.parametrize(
@@ -200,10 +181,7 @@ def test_validate_generation_configs_accepts_model_and_reasoning_changes_without
             {"model": "openai/gpt-5.4-mini", "reasoning": {"mode": "budget", "reasoning_budget_tokens": 2048}},
             "does not support an explicit reasoning token budget",
         ),
-        (
-            {"reasoning": {"mode": "effort", "effort": "high"}, "reasoning_effort": "low"},
-            "reasoning and legacy reasoning_effort cannot both be supplied",
-        ),
+        ({"reasoning_effort": "low"}, "llm_config contains unsupported keys: reasoning_effort"),
     ],
 )
 def test_validate_generation_configs_rejects_invalid_canonical_reasoning(config, message, register_model_specs):
@@ -240,7 +218,7 @@ def test_validate_generation_configs_preserves_batch_indices_and_canonical_error
         "/internal/llm/config/validate",
         json={
             "configs": [
-                {"model": "openai/gpt-5.4-mini", "reasoning_effort": "low"},
+                {"model": "openai/gpt-5.4-mini", "reasoning": {"mode": "effort", "effort": "low"}},
                 {"model": "openai/gpt-5.4-mini", "temperature": 0.2},
                 {"reasoning_effort": "unsupported"},
                 {"unknown_control": True},

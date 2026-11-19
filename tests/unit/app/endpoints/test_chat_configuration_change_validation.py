@@ -52,10 +52,10 @@ def test_model_change_without_reasoning_controls_is_accepted() -> None:
 @pytest.mark.parametrize(
     "change",
     [
-        {"from_reasoning_effort": "low"},
-        {"to_reasoning_effort": "low"},
-        {"from_reasoning_effort": None},
-        {"from_reasoning": {"mode": "effort", "effort": "low"}, "to_reasoning_effort": "low"},
+        {"from_reasoning": {"mode": "effort", "effort": "low"}},
+        {"to_reasoning": {"mode": "effort", "effort": "low"}},
+        {"from_reasoning": None, "to_reasoning": {"mode": "effort", "effort": "low"}},
+        {"from_reasoning_effort": "low", "to_reasoning_effort": "low"},
     ],
 )
 def test_model_change_rejects_partial_or_mixed_reasoning_pairs(change: dict[str, object]) -> None:
@@ -85,8 +85,8 @@ def test_model_change_claiming_an_unapplied_effort_is_rejected() -> None:
                 "kind": "model",
                 "from_id": NO_REASONING_FROM,
                 "to_id": NO_REASONING_TO,
-                "from_reasoning_effort": "medium",
-                "to_reasoning_effort": "medium",
+                "from_reasoning": {"mode": "effort", "effort": "medium"},
+                "to_reasoning": {"mode": "effort", "effort": "medium"},
             }
         ],
     )

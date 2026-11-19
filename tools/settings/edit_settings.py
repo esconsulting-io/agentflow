@@ -19,7 +19,7 @@ from framework.agent_request_options import (
 )
 from framework.agents import shared_registry
 from framework.agents.identity import is_main_agent
-from framework.context.tool_context import get_auth_principal, get_is_tenant_admin
+from framework.context.tool_context import get_is_tenant_admin
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
 from framework.extensions.registry import extension_registry
@@ -28,7 +28,6 @@ from framework.llm.llm_config import (
     validate_llm_config_update,
 )
 from framework.llm.model_registry import JsonSchemaModelId
-from framework.llm.reasoning import log_legacy_reasoning_effort
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig
 from framework.models.memory_policy import MemoryPolicy
@@ -496,13 +495,6 @@ def _agent_updates(
         updates[field] = change.value
 
     if "llm_config" in updates:
-        if "reasoning_effort" in updates["llm_config"]:
-            principal = get_auth_principal()
-            log_legacy_reasoning_effort(
-                "edit_settings tool",
-                principal_kind=principal.principal_kind if principal is not None else None,
-                fields=["model.llmConfig.reasoning_effort"],
-            )
         updates["llm_config"] = apply_llm_config_update(agent.llm_config, updates["llm_config"])
     if "icon_color" in updates:
         metadata = dict(agent.metadata or {})

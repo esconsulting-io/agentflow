@@ -57,7 +57,6 @@ from framework.llm.model_registry import (
     MODEL_CAPABILITIES_CONTRACT_VERSION,
     ImageGenerationCapabilities,
     ImageGenerationModelId,
-    ReasoningEffortValue,
     ResponsesAPIRequiredError,
     get_image_generation_model_ids,
     get_model_catalog_ids,
@@ -85,7 +84,6 @@ from framework.llm.reasoning import (
     ReasoningConfig,
     ReasoningNotSupportedError,
     background_reasoning_for_model,
-    log_legacy_reasoning_effort,
     reasoning_capability_payload,
     supported_reasoning_efforts_payload,
 )
@@ -218,15 +216,6 @@ async def validate_generation_configs(
         detail="This endpoint requires a machine principal.",
     )
 
-    legacy_fields = [
-        f"configs[{index}].reasoning_effort"
-        for index, config in enumerate(request.configs)
-        if "reasoning_effort" in config
-    ]
-    if legacy_fields:
-        log_legacy_reasoning_effort(
-            "POST /internal/llm/config/validate", principal_kind=current_user.principal_kind, fields=legacy_fields
-        )
     errors: list[GenerationConfigValidationError] = []
     for index, config in enumerate(request.configs):
         try:
@@ -441,8 +430,6 @@ class LLMChatRequest(BaseModel):
 
     # Reasoning controls
     reasoning: ReasoningConfig | None = None
-    # Legacy input: validation converts it to ``reasoning``, so a validated request never carries it.
-    reasoning_effort: ReasoningEffortValue | None = None
     # OpenRouter-only: controls OpenRouter's ``reasoning.exclude`` response-visibility
     # flag. Supplying it for any other provider's model is rejected at dispatch.
     include_reasoning: StrictBool | None = None
@@ -456,11 +443,6 @@ class LLMChatRequest(BaseModel):
     def validate_helper_model_contract(self) -> "LLMChatRequest":
         if self.helper is not None and self.model is not None:
             raise ValueError("model must be omitted when helper is set")
-        if self.reasoning is not None and self.reasoning_effort is not None:
-            raise ValueError("reasoning and legacy reasoning_effort cannot both be supplied")
-        if self.reasoning_effort is not None:
-            self.reasoning = ReasoningConfig.from_legacy(self.reasoning_effort)
-            self.reasoning_effort = None
         return self
 
 
@@ -506,10 +488,6 @@ async def llm_chat(
         detail="Machine token is missing required scope for LLM chat execution.",
     )
     current_user = await get_execution_principal(http_request, current_user)
-    if "reasoning_effort" in request.model_fields_set:
-        log_legacy_reasoning_effort(
-            "POST /llm/chat", principal_kind=current_user.principal_kind, fields=["reasoning_effort"]
-        )
     handler_start = time.perf_counter()
     agent_id = _request_agent_id_or_422(request.agent_id)
 

@@ -2645,7 +2645,6 @@ async def chat_with_agent_for_eval(
         detail="Evaluation chat requires a user principal.",
     )
     current_user = await get_execution_principal(http_request, current_user)
-    request.log_legacy_reasoning("POST /evals/{id}/chat", current_user)
     return await _chat_with_agent_impl(
         request=request,
         id=agent_id,

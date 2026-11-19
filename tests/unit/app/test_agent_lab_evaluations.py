@@ -188,12 +188,11 @@ def test_improving_a_tested_draft_preserves_its_original_resource_and_prompt_ove
     assert [block["name"] for block in overrides["prompt_blocks"]] == ["original_draft", "verification"]
 
 
-async def test_recommendation_reasoning_effort_replaces_original_reasoning_intent() -> None:
+async def test_recommendation_reasoning_replaces_original_reasoning_intent() -> None:
     proposed = response()
-    proposed.runtime_overrides = AgentRuntimeOverrides(reasoning_effort="high")
+    proposed.runtime_overrides = AgentRuntimeOverrides(reasoning=ReasoningConfig(mode="effort", effort="high"))
     _, reasoning, overrides = improvements._execution_config(source(), proposed)
     assert reasoning == ReasoningConfig(mode="effort", effort="high")
-    assert "reasoning_effort" not in overrides
     assert "reasoning" not in overrides
 
 
@@ -561,7 +560,7 @@ async def test_promotion_creates_the_validated_agent_or_returns_an_actionable_co
     )
     source_agent = SimpleNamespace(
         name="Source",
-        llm_config={"model": "openai/gpt-5.4", "max_tokens": 16384, "reasoning_effort": "low"},
+        llm_config={"model": "openai/gpt-5.4", "max_tokens": 16384, "reasoning": {"mode": "effort", "effort": "low"}},
         knowledge_bases=[],
         enable_reflection=False,
         memory_policy="off",

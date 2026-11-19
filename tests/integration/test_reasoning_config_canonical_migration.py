@@ -3,7 +3,7 @@
 Each test owns a migrated tenant database, steps it back to 0341, seeds legacy ``reasoning_effort`` records the way
 earlier releases stored them, and runs the real Alembic upgrade. Agent configs, Agent Lab candidates, seeds,
 evaluation sources, message responses and recommendation evidence come out holding the exact ``reasoning`` payload
-``ReasoningConfig.from_legacy`` produces; proposals and history keep their bytes; a second upgrade changes nothing;
+``ReasoningConfig.from_effort`` produces; proposals and history keep their bytes; a second upgrade changes nothing;
 and the rewritten records load through the agent and Agent Lab routes and the recommendation validator. A record
 holding both keys or an unsupported effort stops the upgrade with its table, row id and path, and nothing changes.
 """
@@ -53,7 +53,7 @@ MODEL = "openai/gpt-5.4"
 
 
 def _reasoning(effort: str) -> dict[str, Any]:
-    return ReasoningConfig.from_legacy(effort).model_dump(mode="json", exclude_none=True)
+    return ReasoningConfig.from_effort(effort).model_dump(mode="json", exclude_none=True)
 
 
 def _alembic(tenant: str) -> Config:
@@ -128,10 +128,19 @@ async def _insert_agent(llm_config: dict[str, Any]) -> str:
                 name=f"Reasoning{uuid.uuid4().hex[:10]}",
                 description="Reasoning migration fixture",
                 is_system_agent=False,
-                llm_config=llm_config,
+                llm_config={},
             )
         )
+    await _store_llm_config(agent_id, llm_config)
     return agent_id
+
+
+async def _store_llm_config(agent_id: str, llm_config: dict[str, Any]) -> None:
+    """Store ``llm_config`` as raw JSON: pre-0342 rows hold shapes the current llm_config model rejects."""
+    await _sql(
+        "UPDATE agents SET llm_config = CAST(:config AS json) WHERE id = :id",
+        {"config": json.dumps(llm_config), "id": agent_id},
+    )
 
 
 async def _write_lab(session_id: str, lab: dict[str, Any]) -> None:
@@ -204,9 +213,21 @@ async def test_upgrade_rewrites_live_reasoning_effort_and_leaves_history(lab_cli
     await asyncio.to_thread(command.downgrade, _alembic(processing_tenant), _BEFORE)
     assert await _revision() == _BEFORE
 
+    # An Agent Lab session, created through its route while every agent row still validates, then stored in the
+    # legacy shape of earlier releases.
+    source_agent = await _insert_agent(
+        {"model": MODEL, "temperature": 0.3, "reasoning": {"mode": "effort", "effort": "high"}}
+    )
+    created = await client.post("/agent-lab/sessions", json={"candidate_ids": [source_agent]})
+    assert created.status_code == 201, created.text
+    session_id = created.json()["id"]
+
     # Agent configs: one per legal effort, a null legacy key beside canonical reasoning, and a canonical config.
+    await _store_llm_config(source_agent, {"model": MODEL, "temperature": 0.3, "reasoning_effort": "high"})
     legacy_agents = {
-        effort: await _insert_agent({"model": MODEL, "temperature": 0.3, "reasoning_effort": effort})
+        effort: source_agent
+        if effort == "high"
+        else await _insert_agent({"model": MODEL, "temperature": 0.3, "reasoning_effort": effort})
         for effort in sorted(REASONING_EFFORT_VALUES)
     }
     null_legacy_agent = await _insert_agent(
@@ -214,11 +235,6 @@ async def test_upgrade_rewrites_live_reasoning_effort_and_leaves_history(lab_cli
     )
     canonical_agent = await _insert_agent({"model": MODEL, "reasoning": {"mode": "disabled"}})
 
-    # An Agent Lab session, created through its route, then stored in the legacy shape of earlier releases.
-    source_agent = legacy_agents["high"]
-    created = await client.post("/agent-lab/sessions", json={"candidate_ids": [source_agent]})
-    assert created.status_code == 201, created.text
-    session_id = created.json()["id"]
     lab = await _lab(session_id)
     [candidate] = lab["candidates"]
     candidate["runtime_defaults"] = {
@@ -438,7 +454,7 @@ async def test_upgrade_rewrites_live_reasoning_effort_and_leaves_history(lab_cli
     assert loaded.status_code == 200, loaded.text
     session = loaded.json()
     assert session["candidates"][0]["runtime_overrides"]["reasoning"]["mode"] == "disabled"
-    assert session["candidates"][0]["runtime_overrides"]["reasoning_effort"] is None
+    assert "reasoning_effort" not in session["candidates"][0]["runtime_overrides"]
     assert session["source_seed"]["source_runtime_defaults"]["reasoning"]["effort"] == "low"
     assert session["evaluation_source"]["runtime_overrides"]["reasoning"] == {"mode": "effort", "effort": "medium"}
     assert session["messages"][0]["responses"][0]["runtime_overrides"]["reasoning"]["effort"] == "xhigh"
@@ -474,7 +490,7 @@ async def test_upgrade_rewrites_live_reasoning_effort_and_leaves_history(lab_cli
 )
 async def test_upgrade_stops_on_conflicting_or_unsupported_reasoning_effort(lab_client, processing_tenant, bad, error):
     await asyncio.to_thread(command.downgrade, _alembic(processing_tenant), _BEFORE)
-    migratable = await _insert_agent({"model": MODEL, "reasoning_effort": "low"})
+    migratable = await _insert_agent({"model": MODEL, "reasoning": {"mode": "effort", "effort": "low"}})
     bad_id: str
     if bad == "agent_both_keys":
         bad_id = await _insert_agent({"model": MODEL, "reasoning": {"mode": "disabled"}, "reasoning_effort": "high"})
@@ -516,6 +532,8 @@ async def test_upgrade_stops_on_conflicting_or_unsupported_reasoning_effort(lab_
                 part_id=bad_id,
                 extra_metadata={"agent_lab_event": "recommendation_evidence"},
             )
+    # A migratable legacy row stays unchanged when another row stops the upgrade.
+    await _store_llm_config(migratable, {"model": MODEL, "reasoning_effort": "low"})
     before = await _snapshot()
 
     with pytest.raises(RuntimeError, match=error) as raised:

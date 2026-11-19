@@ -27,7 +27,6 @@ from framework.llm.model_registry import (
     normalize_supported_model_id,
     validate_json_schema_model_id,
 )
-from framework.llm.reasoning import reasoning_effort_as_reasoning
 from framework.logging.enhanced_logger import get_logger
 from framework.mentions.assignments import AGENT_MENTION_TYPE_KEYS_METADATA_KEY
 from framework.models.agent_models import (
@@ -601,7 +600,7 @@ class SubAgentService:
             created_by_user_id=user_id,
             is_system_agent=False,
             sub_agent_count=0,
-            llm_config=reasoning_effort_as_reasoning(build_llm_config(llm_config or {})),
+            llm_config=build_llm_config(llm_config or {}),
             memory_policy=memory_policy if memory_policy is not None else MemoryPolicy(),
             retrieval_mode=retrieval_mode,
             additional_context=None,

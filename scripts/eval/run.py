@@ -1238,7 +1238,7 @@ async def _replay_turn(
     if model:
         body["model"] = model
     if reasoning_effort:
-        body["reasoning"] = ReasoningConfig.from_legacy(reasoning_effort).model_dump(mode="json", exclude_none=True)
+        body["reasoning"] = ReasoningConfig.from_effort(reasoning_effort).model_dump(mode="json", exclude_none=True)
     if temperature is not None:
         body["temperature"] = temperature
 

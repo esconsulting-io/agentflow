@@ -239,46 +239,46 @@ async def test_retry_reuses_the_message_and_settles_its_own_run(chat, monkeypatc
     assert runs[-1].extra_metadata["retry_of_run_id"] == second.id
 
 
-async def test_turn_accepted_with_legacy_reasoning_effort_is_retried_as_the_same_request(chat, monkeypatch):
-    """A turn accepted before requests were converted at the boundary keeps the legacy field in its snapshot."""
+async def test_turn_accepted_with_reasoning_effort_is_retried_as_the_same_request(chat, monkeypatch):
+    """A receipt that recorded the flat ``reasoning_effort`` field matches the equivalent ``reasoning`` retry."""
     client, agent_id, conversation_id = chat
     path = f"/api/v1/agents/{agent_id}/chat"
     _fail_after_admission(monkeypatch)
     message_id = f"up_{uuid.uuid4().hex[:12]}"
-    response = await client.post(path, json=_body(conversation_id, message_id, reasoning_effort="high"))
+    effort_high = {"mode": "effort", "effort": "high"}
+    response = await client.post(path, json=_body(conversation_id, message_id, reasoning=effort_high))
     assert response.status_code == 500, response.text
     (failed,) = await _runs(conversation_id, message_id)
     metadata = failed.extra_metadata
     request = metadata["accepted_request"]["request"]
-    assert request["reasoning"] == {"mode": "effort", "effort": "high", "reasoning_budget_tokens": None}
-    pre_conversion = {**request, "reasoning": None, "reasoning_effort": "high"}
+    assert request["reasoning"] == {**effort_high, "reasoning_budget_tokens": None}
+    recorded_effort = {**request, "reasoning": None, "reasoning_effort": "high"}
     async with get_async_session() as session, session.begin():
         await session.execute(
             sa.text("UPDATE conversation_runs SET extra_metadata = CAST(:metadata AS jsonb) WHERE id = :id"),
             {
                 "metadata": json.dumps(
-                    {**metadata, "accepted_request": {**metadata["accepted_request"], "request": pre_conversion}}
+                    {**metadata, "accepted_request": {**metadata["accepted_request"], "request": recorded_effort}}
                 ),
                 "id": failed.id,
             },
         )
 
     changed = await client.post(
-        path, json=_body(conversation_id, message_id, reasoning_effort="low", retry_failed_turn=True)
+        path,
+        json=_body(conversation_id, message_id, reasoning={"mode": "effort", "effort": "low"}, retry_failed_turn=True),
     )
     assert changed.status_code == 422, changed.text
     assert changed.json()["detail"]["fields"] == ["reasoning"]
 
-    for retry_reasoning in ({"reasoning_effort": "high"}, {"reasoning": {"mode": "effort", "effort": "high"}}):
-        retried = await client.post(
-            path, json=_body(conversation_id, message_id, retry_failed_turn=True, **retry_reasoning)
-        )
-        assert retried.status_code == 500, retried.text
-    first, second, third = await _runs(conversation_id, message_id)
+    retried = await client.post(
+        path, json=_body(conversation_id, message_id, retry_failed_turn=True, reasoning=effort_high)
+    )
+    assert retried.status_code == 500, retried.text
+    first, second = await _runs(conversation_id, message_id)
     assert first.id == failed.id
     assert second.extra_metadata["retry_of_run_id"] == failed.id
-    assert third.extra_metadata["retry_of_run_id"] == second.id
-    assert second.extra_metadata["accepted_request"]["request"] == pre_conversion
+    assert second.extra_metadata["accepted_request"]["request"] == recorded_effort
 
 
 async def test_concurrent_retries_admit_one_run(chat, monkeypatch):

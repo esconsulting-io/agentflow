@@ -656,7 +656,7 @@ def validate_recommendation_configuration(config: AgentLabEffectiveConfig, snaps
     """Reject unrunnable analyst output before publishing it as a recommendation."""
     for block in config.prompt_blocks or []:
         InlinePromptBlock.model_validate(block)
-    baseline = reasoning_effort_as_reasoning(snapshot.current_agent_config.get("llm_config", {}))
+    baseline = dict(snapshot.current_agent_config.get("llm_config", {}))
     changes = reasoning_effort_as_reasoning(
         {key: value for key, value in config.runtime_overrides.items() if value is not None}
     )
