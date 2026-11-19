@@ -3178,7 +3178,6 @@ class AgentSubagents(Base):
 
     parent_id = Column(String(255), ForeignKey("agents.id", ondelete="CASCADE"), primary_key=True)
     child_id = Column(String(255), ForeignKey("agents.id", ondelete="CASCADE"), primary_key=True)
-    config = Column(JSONB, server_default="{}")
     is_active = Column(Boolean, server_default=sa.text("true"), nullable=False)
     created_at = Column(DateTime, server_default=func.now(), nullable=False)
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now(), nullable=False)

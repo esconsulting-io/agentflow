@@ -95,7 +95,6 @@ class ToolClientContext:
     browser_location: Mapping[str, Any] | None = None
     tool_approval_policies: str | Mapping[str, tuple[str, ...]] | None = None
     owner_pre_authorized_tools: tuple[str, ...] = ()
-    mcp_use_user_credential: bool = False
     eval_environment: str | None = None
     eval_tool_mocks: list[dict[str, Any]] = field(default_factory=list)
     timezone: str | None = None
@@ -131,16 +130,8 @@ class ToolRuntimeSnapshot:
     memory_policy: MemoryPolicy | None = None
 
     @classmethod
-    def from_request_context(
-        cls,
-        request: RuntimeContext | None,
-        *,
-        mcp_use_user_credential: bool = False,
-    ) -> ToolRuntimeSnapshot:
-        resources, client, budget_context, memory_policy = _project_request_context(
-            request,
-            mcp_use_user_credential=mcp_use_user_credential,
-        )
+    def from_request_context(cls, request: RuntimeContext | None) -> ToolRuntimeSnapshot:
+        resources, client, budget_context, memory_policy = _project_request_context(request)
         return cls(resources=resources, client=client, budget_context=budget_context, memory_policy=memory_policy)
 
     @classmethod
@@ -152,21 +143,17 @@ class ToolRuntimeSnapshot:
         non_string_keys = [key for key in payload if not isinstance(key, str)]
         if non_string_keys:
             raise ValueError("tool_runtime field names must be strings")
-        unknown = sorted(set(payload) - _TOOL_RUNTIME_SNAPSHOT_FIELDS)
+        unknown = sorted(set(payload) - _TOOL_RUNTIME_SNAPSHOT_FIELDS - _INERT_STORED_TOOL_RUNTIME_FIELDS)
         if unknown:
             raise ValueError(f"Unexpected tool_runtime fields: {', '.join(unknown)}")
-        raw_payload = dict(payload)
-        mcp_use_user_credential = raw_payload.pop("mcp_use_user_credential", False)
         return cls.from_request_context(
-            RuntimeContext.from_payload(raw_payload),
-            mcp_use_user_credential=mcp_use_user_credential,
+            RuntimeContext.from_payload(
+                {key: value for key, value in payload.items() if key not in _INERT_STORED_TOOL_RUNTIME_FIELDS}
+            )
         )
 
     def to_payload(self) -> dict[str, Any]:
-        payload = self.to_request_context().to_payload()
-        if self.client.mcp_use_user_credential:
-            payload["mcp_use_user_credential"] = True
-        return payload
+        return self.to_request_context().to_payload()
 
     def to_request_context(self) -> RuntimeContext:
         policies = self.client.tool_approval_policies
@@ -222,9 +209,10 @@ _TOOL_RUNTIME_SNAPSHOT_FIELDS = frozenset(
         "owner_pre_authorized_tools",
         "budget_context",
         "memory_policy",
-        "mcp_use_user_credential",
     }
 )
+# Keys a stored job payload may carry that select nothing; they are accepted and discarded.
+_INERT_STORED_TOOL_RUNTIME_FIELDS = frozenset({"mcp_use_user_credential"})
 
 
 def _optional_exact_id(value: str | None, field_name: str) -> str | None:
@@ -257,11 +245,7 @@ def require_runtime_user_id(runtime: ToolRuntimeContext, tool_name: str) -> str:
 
 def _project_request_context(
     request_context: RuntimeContext | None,
-    *,
-    mcp_use_user_credential: bool = False,
 ) -> tuple[ToolResourceScopes, ToolClientContext, BudgetContext | None, MemoryPolicy | None]:
-    if type(mcp_use_user_credential) is not bool:
-        raise ValueError("tool runtime mcp_use_user_credential must be a boolean")
     request = request_context.copy() if request_context is not None else RuntimeContext()
     browser_location = (
         MappingProxyType(copy.deepcopy(request.browser_location)) if request.browser_location is not None else None
@@ -304,7 +288,6 @@ def _project_request_context(
             artifact_viewer_id=request.artifact_viewer_id,
             tool_approval_policies=approval_policies,
             owner_pre_authorized_tools=tuple(request.owner_pre_authorized_tools or ()),
-            mcp_use_user_credential=mcp_use_user_credential,
             timezone=request.user_timezone,
         ),
         request.budget_context,
@@ -325,7 +308,6 @@ def build_tool_runtime_context(
     user_id: str | None = None,
     cancellation_token: asyncio.Event | None = None,
     request_context: RuntimeContext | None = None,
-    mcp_use_user_credential: bool = False,
     result_model: str | None = None,
     result_budget_tokens: int | None = None,
     consumed_seqs: list[int] | None = None,
@@ -346,10 +328,7 @@ def build_tool_runtime_context(
         raise ValueError("result_model and result_budget_tokens must be supplied together")
     if result_budget_tokens is not None and (type(result_budget_tokens) is not int or result_budget_tokens <= 0):
         raise ValueError("result_budget_tokens must be a positive integer")
-    resources, client, budget_context, memory_policy = _project_request_context(
-        request_context,
-        mcp_use_user_credential=mcp_use_user_credential,
-    )
+    resources, client, budget_context, memory_policy = _project_request_context(request_context)
     background_task_id = _optional_exact_id(
         request_context.background_task_id if request_context is not None else None,
         "background_task_id",

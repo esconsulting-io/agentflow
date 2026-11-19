@@ -28,8 +28,6 @@ async def execute_agent_tool(
     tool_or_name: str | Tool,
     arguments: dict[str, Any],
     context: ExecutionContext | None = None,
-    *,
-    mcp_use_user_credential: bool = False,
 ) -> AsyncIterator[Event]:
     tool_name = tool_or_name if isinstance(tool_or_name, str) else tool_or_name.name
     if context is None:
@@ -48,7 +46,6 @@ async def execute_agent_tool(
         tool_calls=[_tool_call(tool_name, arguments)],
         context=context,
         content="",
-        mcp_use_user_credential=mcp_use_user_credential,
     ):
         yield event
 

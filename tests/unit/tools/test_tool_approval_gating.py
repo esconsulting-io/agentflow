@@ -287,51 +287,6 @@ async def test_approval_modified_arguments_are_validated_and_executed():
 
 
 @pytest.mark.asyncio
-async def test_approval_modified_arguments_ignore_hidden_credentials_only_params():
-    def credential_only(credentials: dict) -> str:
-        return credentials["token"]
-
-    t = Tool(
-        name="approval_credential_only",
-        description="approval credential only",
-        func=credential_only,
-        credentials={"token": "secret-token"},
-        approval_config=ApprovalConfig(enabled=True, timeout_seconds=30),
-    )
-    agen = t.run(
-        runtime=build_tool_runtime_context(call_id=str(uuid.uuid4())),
-        input=json.dumps({}),
-        stream=True,
-        verbose=False,
-    )
-
-    approval_event = None
-    async for ev in agen:
-        if ev.type == EventType.APPROVAL_REQUIRED:
-            approval_event = ev
-            break
-
-    assert approval_event is not None
-    req_id = approval_event.content.get("id")
-    assert req_id is not None
-
-    mgr = get_approval_manager()
-    await mgr.respond_to_approval(
-        req_id,
-        status=ApprovalStatus.APPROVED,
-        approver_id=canonical_test_user_id("tester"),
-        modified_arguments={"credentials": {"token": "user-supplied"}, "ignored": "extra"},
-    )
-
-    events = [approval_event]
-    async for ev in agen:
-        events.append(ev)
-
-    result_delta = next(e for e in events if e.type == EventType.DELTA)
-    assert result_delta.content == "secret-token"
-
-
-@pytest.mark.asyncio
 async def test_tool_emits_denial_reason_as_terminal_result():
     t = _approval_calc_tool()
     agen = t.run(

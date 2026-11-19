@@ -292,19 +292,16 @@ async def test_relationship_exclusion_converges_without_removing_other_parents(i
             ("MainAgent", "CustomChild", True),
         ):
             await session.execute(
-                text(
-                    "INSERT INTO agent_subagents(parent_id,child_id,is_active,config) "
-                    "VALUES(:parent,:child,:active,CAST(:config AS jsonb))"
-                ),
-                {"parent": ids[parent], "child": ids[child], "active": active, "config": '{"model":"preserved-model"}'},
+                text("INSERT INTO agent_subagents(parent_id,child_id,is_active) VALUES(:parent,:child,:active)"),
+                {"parent": ids[parent], "child": ids[child], "active": active},
             )
 
     async def persisted_edges():
         async with db.async_session_factory() as session:
             return {
-                (row.parent_id, row.child_id): (row.is_active, row.config)
+                (row.parent_id, row.child_id): row.is_active
                 for row in await session.execute(
-                    text("SELECT parent_id,child_id,is_active,config FROM agent_subagents WHERE parent_id=ANY(:ids)"),
+                    text("SELECT parent_id,child_id,is_active FROM agent_subagents WHERE parent_id=ANY(:ids)"),
                     {"ids": list(ids.values())},
                 )
             }
@@ -353,7 +350,7 @@ async def test_relationship_exclusion_converges_without_removing_other_parents(i
         register_agent_relationship_defaults("OpportunityAgent", {"ResearchAgent"})
         await _sync_relationships(db)
         restored = await persisted_edges()
-        assert restored[(ids["MainAgent"], ids["ResearchAgent"])][0] is True
+        assert restored[(ids["MainAgent"], ids["ResearchAgent"])] is True
         assert {
             edge: value for edge, value in restored.items() if edge != (ids["MainAgent"], ids["ResearchAgent"])
         } == {edge: value for edge, value in before.items() if edge != (ids["MainAgent"], ids["ResearchAgent"])}

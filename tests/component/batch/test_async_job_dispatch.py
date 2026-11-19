@@ -1116,7 +1116,6 @@ async def test_process_async_job_dispatches_sub_agent_run_from_persisted_payload
         # This payload predates send-time threading, so the child falls back to
         # its own run start rather than the dispatcher's delegated-query instant.
         user_turn_started_at=None,
-        mcp_use_user_credential=False,
         persist_trace_phases=True,
         request_context=RuntimeContext(
             user_timezone="UTC",

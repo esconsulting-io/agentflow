@@ -401,7 +401,6 @@ class SubAgent(Agent):
         prompt_background_job_scheduled: bool = False,
         guardrail_run_id: str | None = None,
         guardrail_user_prompt: str | None = None,
-        mcp_use_user_credential: bool = False,
         persist_trace_phases: bool = False,
         request_context: RuntimeContext | None = None,
         initial_seq: int | None = None,
@@ -428,8 +427,6 @@ class SubAgent(Agent):
                 ``call_id`` would never receive the parent's cancel signal.
         """
         active_control_fields = self.control_field_names
-        if not isinstance(mcp_use_user_credential, bool):
-            raise ValueError("mcp_use_user_credential must be a boolean")
         if type(persist_trace_phases) is not bool:
             raise ValueError("persist_trace_phases must be a boolean")
         if model is not None and "model" in active_control_fields:
@@ -568,8 +565,6 @@ class SubAgent(Agent):
             "persist_trace_phases": persist_trace_phases,
             "depth": depth,
         }
-        if mcp_use_user_credential:
-            run_kwargs["mcp_use_user_credential"] = True
         try:
             if delegated:
                 # Direct callers such as model_council bypass ToolExecutor's

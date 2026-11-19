@@ -450,7 +450,6 @@ class _RunState:
     trace_events: list["Event"] = dataclasses.field(default_factory=list)
     context_usage_snapshot_tasks: list[asyncio.Task[Any]] = dataclasses.field(default_factory=list)
     resolved_tenant_model: "ResolvedTenantModel | None" = None
-    mcp_use_user_credential: bool = False
     allowed_artifact_types: frozenset[str] = frozenset()
     skip_initial_pending_injection_check: bool = False
     # True only for an in-process (blocking) sub-agent run. A blocking child can

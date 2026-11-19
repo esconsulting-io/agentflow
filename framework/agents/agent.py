@@ -3924,7 +3924,6 @@ class Agent(PromptMixin, Executable):
         tool_choice: str | dict[str, Any] | None = None,
         enable_reflection: bool | None = None,
         selected_tools: list[str] | None = None,
-        mcp_use_user_credential: bool = False,
         request_context: RuntimeContext | None = None,
         history_preloaded: bool = False,
         preloaded_last_response: tuple[str, str, str] | None = None,
@@ -3982,8 +3981,6 @@ class Agent(PromptMixin, Executable):
                 "message_parent for facts or decisions needed to prepare your result; do not use it to substitute "
                 "for completion acceptance.</completion_review>",
             )
-        if not isinstance(mcp_use_user_credential, bool):
-            raise ValueError("mcp_use_user_credential must be a boolean")
         execution_start = time.perf_counter()
 
         self._bind_agent_context()
@@ -4033,7 +4030,6 @@ class Agent(PromptMixin, Executable):
                 tool_choice=tool_choice,
                 enable_reflection=enable_reflection,
                 selected_tools=selected_tools,
-                mcp_use_user_credential=mcp_use_user_credential,
                 request_context=request_context,
                 history_preloaded=history_preloaded,
                 preloaded_last_response=preloaded_last_response,
@@ -4354,7 +4350,6 @@ class Agent(PromptMixin, Executable):
         tool_choice: str | dict[str, Any] | None = None,
         enable_reflection: bool | None,
         selected_tools: list[str] | None,
-        mcp_use_user_credential: bool,
         request_context: RuntimeContext | None,
         history_preloaded: bool,
         preloaded_last_response: tuple[str, str, str] | None,
@@ -4944,7 +4939,6 @@ class Agent(PromptMixin, Executable):
                 max_reflection_attempts=max_reflection_attempts,
                 effective_reflection=effective_reflection,
                 resolved_tenant_model=resolved_tenant_model,
-                mcp_use_user_credential=mcp_use_user_credential,
                 original_user_content=original_user_content,
                 reflection_history=[],
                 guardrail_execution_plan=guardrail_execution_plan,
@@ -6456,7 +6450,6 @@ class Agent(PromptMixin, Executable):
                     ),
                     reasoning_items=turn_result.reasoning_items,
                     params=run_state.params,
-                    mcp_use_user_credential=run_state.mcp_use_user_credential,
                     request_context=run_state.request_context,
                     system_messages=run_state.system_messages,
                     runtime_context_messages=runtime_context_messages,

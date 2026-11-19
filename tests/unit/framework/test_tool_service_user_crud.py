@@ -125,7 +125,7 @@ async def test_list_tools_by_ids_uses_one_query_and_preserves_requested_order(mo
 
 
 @pytest.mark.asyncio
-async def test_create_tool_persists_user_tool_with_encrypted_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_create_tool_persists_user_tool(monkeypatch: pytest.MonkeyPatch) -> None:
     saved_tools: list[ToolData] = []
 
     async def _save_tool(tool: ToolData, *, session=None) -> bool:  # noqa: ANN001
@@ -134,7 +134,6 @@ async def test_create_tool_persists_user_tool_with_encrypted_credentials(monkeyp
         return True
 
     monkeypatch.setattr(tool_service, "get_database", AsyncMock(return_value=object()))
-    monkeypatch.setattr(tool_service, "_encrypt_tool_credentials", lambda value: {"encrypted": value})
     monkeypatch.setattr(ToolService, "_save_tool", _save_tool)
 
     created = await ToolService.create_tool(
@@ -143,7 +142,6 @@ async def test_create_tool_persists_user_tool_with_encrypted_credentials(monkeyp
         description="Lookup a thing",
         function_code=_JS_FUNCTION,
         export_name="custom_lookup",
-        credentials={"api_key": "secret"},
         integration_dependencies=[{"provider_id": "perplexity", "capability": "web_search"}],
         require_approval=True,
         evictable=True,
@@ -152,7 +150,6 @@ async def test_create_tool_persists_user_tool_with_encrypted_credentials(monkeyp
     assert saved_tools == [created]
     assert created.source == "custom"
     assert created.created_by_user_id == "auth0|user"
-    assert created.configuration["credentials"] == {"encrypted": {"api_key": "secret"}}
     assert created.configuration["integration_dependencies"] == [
         {
             "provider_id": "perplexity",
@@ -221,7 +218,7 @@ async def test_create_tool_rejects_reserved_blocking_before_persistence(monkeypa
 
 
 @pytest.mark.asyncio
-async def test_update_tool_encrypts_credentials_and_checks_expected_version(
+async def test_update_tool_keeps_stored_configuration_and_checks_expected_version(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     existing = _tool_data(version=3)
@@ -230,12 +227,11 @@ async def test_update_tool_encrypts_credentials_and_checks_expected_version(
 
     monkeypatch.setattr(ToolService, "get_tool", AsyncMock(side_effect=[existing, updated]))
     monkeypatch.setattr(tool_service, "get_database", AsyncMock(return_value=_FakeDB(fake_session)))
-    monkeypatch.setattr(tool_service, "_encrypt_tool_credentials", lambda value: {"encrypted": value})
 
     result = await ToolService.update_tool(
         "tool-1",
         description=None,
-        configuration_patch={"credentials": {"api_key": "new"}, "secure_execution": True},
+        configuration_patch={"secure_execution": True},
         expected_version=3,
     )
 
@@ -247,7 +243,7 @@ async def test_update_tool_encrypts_credentials_and_checks_expected_version(
     assert "COALESCE((extra_metadata->>'version')::int, 1) = :expected_version" in sql
     assert params["expected_version"] == 3
     assert params["description"] is None
-    assert json.loads(params["configuration"])["credentials"] == {"encrypted": {"api_key": "new"}}
+    assert json.loads(params["configuration"])["credentials"] == {"existing": "value"}
     assert json.loads(params["metadata"])["version"] == 4
 
 

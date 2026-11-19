@@ -169,8 +169,7 @@ def test_tool_runtime_snapshot_round_trips_only_queued_tool_capabilities() -> No
             user_email="must-not-be-queued@example.com",
             user_timezone="America/New_York",
             budget_context=tenant_budget_context("tenant-a"),
-        ),
-        mcp_use_user_credential=True,
+        )
     )
 
     payload = snapshot.to_payload()
@@ -189,11 +188,20 @@ def test_tool_runtime_snapshot_round_trips_only_queued_tool_capabilities() -> No
         "tool_approval_policies",
         "user_timezone",
         "budget_context",
-        "mcp_use_user_credential",
     }
     assert restored.client.timezone == "America/New_York"
     assert restored.budget_context == tenant_budget_context("tenant-a")
     assert "user_email" not in str(payload)
+
+
+def test_runtime_snapshot_loads_stored_payload_carrying_inert_mcp_credential_flag() -> None:
+    current = {"skills": ["skill_1"], "user_timezone": "America/New_York"}
+
+    restored = ToolRuntimeSnapshot.from_payload({**current, "mcp_use_user_credential": True})
+
+    assert restored == ToolRuntimeSnapshot.from_payload(current)
+    assert restored.resources.skills == ("skill_1",)
+    assert "mcp_use_user_credential" not in restored.to_payload()
 
 
 @pytest.mark.parametrize(

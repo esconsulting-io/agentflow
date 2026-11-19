@@ -396,9 +396,7 @@ async def test_evaluated_agent_clone_preserves_behavior_without_mutating_source_
                         agent_id=parent_id, tool_id=tool_id, config={"require_approval": False, "scope": "read-only"}
                     ),
                     AgentTools(agent_id=parent_id, tool_id=excluded_tool_id, config={"scope": "must-not-copy"}),
-                    AgentSubagents(
-                        parent_id=parent_id, child_id=child_id, config={"enabled": False, "require_approval": True}
-                    ),
+                    AgentSubagents(parent_id=parent_id, child_id=child_id),
                 ]
             )
             await session.commit()
@@ -517,15 +515,11 @@ async def test_evaluated_agent_clone_preserves_behavior_without_mutating_source_
             }
             relations = (
                 await session.execute(
-                    text(
-                        "SELECT parent_id,child_id,config FROM agent_subagents "
-                        "WHERE parent_id=ANY(:ids) AND is_active=true"
-                    ),
+                    text("SELECT parent_id,child_id FROM agent_subagents WHERE parent_id=ANY(:ids) AND is_active=true"),
                     {"ids": [parent_id, created_id]},
                 )
             ).all()
             assert {(r.parent_id, r.child_id) for r in relations} == {(parent_id, child_id), (created_id, child_id)}
-            assert all(r.config == {"enabled": False, "require_approval": True} for r in relations)
             blocks = (
                 await session.execute(
                     text(

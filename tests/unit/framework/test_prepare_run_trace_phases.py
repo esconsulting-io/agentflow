@@ -89,7 +89,6 @@ async def _prepare_run_trace_events(agent: Agent, *, model: str | None = None):
         reasoning_summary=None,
         enable_reflection=None,
         selected_tools=None,
-        mcp_use_user_credential=None,
         request_context=RuntimeContext(),
         history_preloaded=True,
         preloaded_last_response=None,

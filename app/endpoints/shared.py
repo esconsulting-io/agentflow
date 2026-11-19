@@ -1093,7 +1093,6 @@ class BaseAgentRequest(AgentRuntimeOverrides):
     # default so normal traffic persists no debug telemetry; the trace-view
     # endpoints only have data for debug turns.
     debug: StrictBool = False
-    mcp_use_user_credential: StrictBool = False
 
     # Selector changes applied by this turn. These are persisted as durable,
     # timeline-visible system events but are explicitly excluded from LLM
@@ -1405,7 +1404,6 @@ class ToolCallRequest(BaseModel):
     # LLM request snapshots. Off by default so normal direct-tool traffic
     # persists no debug telemetry.
     debug: StrictBool = False
-    mcp_use_user_credential: StrictBool = False
 
     @field_validator("conversation_id", "message_id", "idempotency_key")
     @classmethod

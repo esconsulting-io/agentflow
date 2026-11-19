@@ -440,8 +440,8 @@ async def _copy_source_configuration_in_session(session: AsyncSession, *, source
     )
     result = await session.execute(
         text("""
-        INSERT INTO agent_subagents (parent_id, child_id, config, is_active)
-        SELECT CAST(:agent_id AS varchar(255)), child_id, config, true FROM agent_subagents
+        INSERT INTO agent_subagents (parent_id, child_id, is_active)
+        SELECT CAST(:agent_id AS varchar(255)), child_id, true FROM agent_subagents
         WHERE parent_id = :source_agent_id AND is_active = true AND child_id <> :agent_id
         RETURNING child_id
     """),

@@ -14,7 +14,6 @@ from framework.mcp.models import (
     MCP_CREDENTIAL_STATUSES,
     AuthType,
     CredentialScope,
-    CredentialScopePolicy,
     McpCredentialStatus,
     validate_header_name,
     validate_oauth_credential_payload,
@@ -213,22 +212,6 @@ class McpCredentialSummaryRecord:
                 refreshable=self.refreshable,
             ),
         )
-
-
-def choose_credential_scope(
-    *,
-    policy: CredentialScopePolicy,
-    explicit_user_credential: bool,
-) -> CredentialScope:
-    if policy == "tenant_required":
-        if explicit_user_credential:
-            raise McpCredentialError("This MCP tool is tenant-auth only and cannot use user credentials")
-        return "tenant"
-    if policy == "user_required":
-        return "user"
-    if policy == "tenant_default_user_override":
-        return "user" if explicit_user_credential else "tenant"
-    raise McpCredentialError(f"Unsupported MCP credential_scope_policy: {policy!r}")
 
 
 def _headers_from_static_payload(payload: dict[str, Any] | None) -> dict[str, str]:

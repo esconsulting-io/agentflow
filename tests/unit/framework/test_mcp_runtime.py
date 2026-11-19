@@ -8,10 +8,8 @@ from unittest.mock import AsyncMock
 import uuid
 
 import httpx
-from pydantic import ValidationError
 import pytest
 
-from app.endpoints.shared import BaseAgentRequest, ToolCallRequest
 from framework.agents.conversation_memory import ConversationMemoryManager
 from framework.agents.tool_executor import ToolExecutor
 from framework.context.tool_context import clear_context
@@ -64,7 +62,6 @@ from framework.services.tool_service import (
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool_manager import ToolManager
 from framework.utils.encryption import get_encryption_service
-from framework.utils.kwargs_utils import build_execution_kwargs
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 
@@ -646,35 +643,6 @@ async def test_mcp_approval_edits_use_the_remote_schema_before_dispatch(
         clear_context()
 
 
-def test_mcp_tool_rejects_non_boolean_user_credential_flag() -> None:
-    with pytest.raises(ValueError, match="mcp_use_user_credential must be a boolean"):
-        build_tool_runtime_context(
-            call_id="mcp_call_invalid",
-            mcp_use_user_credential="false",  # type: ignore[arg-type]
-        )
-
-
-def test_mcp_user_credential_request_control_is_runtime_only() -> None:
-    request = BaseAgentRequest(message="Use the tool", message_id="msg-1", mcp_use_user_credential=True)
-    assert (
-        build_execution_kwargs(request, include_llm_overrides=False, include_capabilities=False)[
-            "mcp_use_user_credential"
-        ]
-        is True
-    )
-    assert "mcp_use_user_credential" not in build_execution_kwargs(
-        BaseAgentRequest(message="Use the tool", message_id="msg-2"),
-        include_llm_overrides=False,
-        include_capabilities=False,
-    )
-    assert ToolCallRequest(arguments={}, mcp_use_user_credential=True).mcp_use_user_credential is True
-
-    with pytest.raises(ValidationError):
-        BaseAgentRequest(message="Use the tool", message_id="msg-3", mcp_use_user_credential="true")
-    with pytest.raises(ValidationError):
-        ToolCallRequest(arguments={}, mcp_use_user_credential="false")
-
-
 @pytest.mark.asyncio
 async def test_mcp_tool_preserves_underscore_fields_through_native_events_without_auth_leak(
     monkeypatch: pytest.MonkeyPatch,
@@ -898,7 +866,6 @@ async def test_mcp_tool_static_headers_ignore_user_override_and_use_tenant_crede
                 runtime=build_tool_runtime_context(
                     call_id="mcp_call_2",
                     user_id="auth0|user",
-                    mcp_use_user_credential=True,
                 ),
                 stream=True,
                 verbose=True,

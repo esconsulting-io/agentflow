@@ -83,7 +83,6 @@ _DETAIL_FIELDS = _SUMMARY_FIELDS | {
     "auth",
     "supports_async",
     "client_dependencies",
-    "has_credentials",
 }
 
 

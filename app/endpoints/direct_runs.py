@@ -628,7 +628,6 @@ async def run_tool_directly(
                     message_id=message_id,
                     agent_id=tool_assignment_agent_id,
                     request_context=request_context,
-                    mcp_use_user_credential=request.mcp_use_user_credential,
                 ),
             }
             if tool_owner.tool_manager.has_approval_override(tool.name):

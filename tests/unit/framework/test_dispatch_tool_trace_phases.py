@@ -425,7 +425,6 @@ async def test_tool_result_finalize_phase_closes_on_cancellation(monkeypatch):
         completed_count=0,
         expected_tools=1,
         params=LLMCallOverrides(),
-        mcp_use_user_credential=False,
         request_context=None,
         turn_reasoning_items=None,
         turn_reasoning_anchor_call_id=None,

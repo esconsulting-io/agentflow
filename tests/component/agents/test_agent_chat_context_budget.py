@@ -527,7 +527,6 @@ async def test_history_budget_deferral_does_not_mutate_cached_message(
             reasoning_summary=None,
             enable_reflection=False,
             selected_tools=None,
-            mcp_use_user_credential=False,
             request_context=RuntimeContext(),
             history_preloaded=True,
             preloaded_last_response=None,

@@ -167,7 +167,6 @@ RESERVED_TOOL_CONTEXT_PARAM_NAMES: frozenset[str] = frozenset(
         "user_id",
         "verbose",
         "cancellation_token",
-        "credentials",
     }
 )
 RESERVED_TOOL_EXECUTION_PARAM_NAMES: frozenset[str] = frozenset({"blocking"})
@@ -448,8 +447,6 @@ class Tool(Executable):
         evictable: bool = False,
         # Whether full results are cached never, above the size threshold, or always.
         cache: ToolResultCacheMode = "never",
-        # Stored credentials for user-created tools. Never exposed in schemas or API responses.
-        credentials: dict[str, Any] | None = None,
         # Registered client singleton names this tool depends on.
         client_dependencies: list[str] | tuple[str, ...] | set[str] | None = None,
         # First-party provider integrations this tool can use.
@@ -585,7 +582,6 @@ class Tool(Executable):
         self.approval_condition: str | None = None
         self.automated_runs = True
         self.configure_unattended_contract(approval_condition=approval_condition, automated_runs=automated_runs)
-        self.credentials = copy.deepcopy(credentials) if credentials is not None else None
         self.llm_usage = copy.deepcopy(llm_usage) if llm_usage is not None else None
         self.client_dependencies: tuple[str, ...] = ()
         set_client_dependencies(self, client_dependencies or ())
@@ -1542,8 +1538,6 @@ class Tool(Executable):
             "verbose": context.verbose,
             "cancellation_token": context.cancellation_token,
         }
-        if self.credentials is not None or "credentials" in self._param_names:
-            framework_kwargs["credentials"] = self._credentials_for_injection()
 
         # The function receives its declared types; ``validated_args`` stays the plain-data record the caller
         # reports as the call's inputs on failure, so runtime objects are injected only into the call's own copy.
@@ -1577,10 +1571,6 @@ class Tool(Executable):
         loop = asyncio.get_running_loop()
         ctx = contextvars.copy_context()
         return await loop.run_in_executor(get_tool_executor(), ctx.run, _call_sync_tool)
-
-    def _credentials_for_injection(self) -> dict[str, Any]:
-        """Return a defensive copy of stored credentials for hidden kwarg injection."""
-        return copy.deepcopy(self.credentials) if isinstance(self.credentials, dict) else {}
 
     async def _initialize_client_dependencies(self) -> None:
         """Best-effort pre-initialization for declared client singletons."""
@@ -2425,5 +2415,4 @@ class Tool(Executable):
             "runtime_visibility": self.runtime_visibility,
             "client_dependencies": list(self.client_dependencies),
             "integration_dependencies": integration_dependencies_to_dicts(self.integration_dependencies),
-            "has_credentials": self.credentials is not None,
         }

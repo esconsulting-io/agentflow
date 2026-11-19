@@ -519,9 +519,9 @@ class _ToolCallBatch:
     One per ``ToolExecutor.execute()``; passed explicitly into each
     ``_run_single_tool`` task instead of closure-captured.
 
-    The per-turn LLM-call snapshot (``params``, ``mcp_use_user_credential``,
-    ``request_context``, and the turn reasoning anchors) is pinned here rather
-    than on the executor: ``ToolExecutor.execute()`` runs once per tool turn
+    The per-turn LLM-call snapshot (``params``, ``request_context``, and the
+    turn reasoning anchors) is pinned here rather than on the executor:
+    ``ToolExecutor.execute()`` runs once per tool turn
     but the executor instance lives for the whole ``_do()``. A tool task that
     fails to unwind within the post-abort gather would otherwise survive into
     the next turn and read the next turn's overrides off the executor. Pinning
@@ -538,7 +538,6 @@ class _ToolCallBatch:
     completed_count: int
     expected_tools: int
     params: LLMCallOverrides
-    mcp_use_user_credential: bool
     request_context: RuntimeContext | None
     turn_reasoning_items: dict[str, Any] | None
     turn_reasoning_anchor_call_id: str | None
@@ -1779,7 +1778,6 @@ class ToolExecutor:
         reasoning_provenance: dict[str, str] | None = None,
         reasoning_items: dict[str, Any] | None = None,
         params: LLMCallOverrides = LLMCallOverrides(),
-        mcp_use_user_credential: bool = False,
         request_context: RuntimeContext | None = None,
         system_messages: list[dict[str, Any]] | None = None,
         runtime_context_messages: list[dict[str, Any]] | None = None,
@@ -1797,8 +1795,6 @@ class ToolExecutor:
         """
         if not tool_calls:
             return
-        if not isinstance(mcp_use_user_credential, bool):
-            raise ValueError("mcp_use_user_credential must be a boolean")
 
         ensure_request_cache()
 
@@ -1971,7 +1967,6 @@ class ToolExecutor:
             completed_count=0,
             expected_tools=len(tool_calls),
             params=turn_params,
-            mcp_use_user_credential=mcp_use_user_credential,
             request_context=request_context,
             turn_reasoning_items=turn_reasoning_items,
             turn_reasoning_anchor_call_id=turn_reasoning_anchor_call_id,
@@ -2647,14 +2642,11 @@ class ToolExecutor:
             )
         else:
             config_payload["tool_runtime"] = ToolRuntimeSnapshot.from_request_context(
-                batch.request_context,
-                mcp_use_user_credential=batch.mcp_use_user_credential,
+                batch.request_context
             ).to_payload()
         if extra_config:
             config_payload.update(extra_config)
         config_payload.update(_background_display_config(display_metadata))
-        if operation == "sub_agent_async" and batch.mcp_use_user_credential:
-            config_payload["mcp_use_user_credential"] = True
         config_payload["background_auth_mode"] = background_auth_mode
         from framework.execution.runtime_budget_snapshot import capture_current_runtime_budget_context_payload
         from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
@@ -3185,7 +3177,6 @@ class ToolExecutor:
             "verbosity": sa_verbosity_override,
             "completion_mode": tool_overrides.completion_mode,
             "request_context": child_context,
-            "mcp_use_user_credential": batch.mcp_use_user_credential,
             "cancellation_token": context.cancellation_token,
             "persist_trace_phases": context.persist_trace_phases,
             "execution_started_at": execution_started_at,
@@ -3274,7 +3265,6 @@ class ToolExecutor:
             user_id=context.user_id,
             cancellation_token=context.cancellation_token,
             request_context=batch.request_context,
-            mcp_use_user_credential=batch.mcp_use_user_credential,
             result_model=result_model,
             result_budget_tokens=tool_result_budget_tokens(result_model) if result_model is not None else None,
             consumed_seqs=batch.consumed_seqs,

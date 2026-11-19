@@ -181,7 +181,6 @@ def test_tools_manifest_keeps_dynamic_tool_dependency_metadata_non_secret() -> N
         func=lambda query: {"query": query},
         auth="service",
         client_dependencies=("graphql",),
-        credentials={"api_key": "secret-value"},
         integration_dependencies=(
             {"provider_id": "perplexity", "capability": "web_search"},
             {

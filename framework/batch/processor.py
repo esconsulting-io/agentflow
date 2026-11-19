@@ -2294,10 +2294,6 @@ async def process_async_job(
                     user_turn_started_at=_delegated_started_at_from_payload(
                         request_payload.get("user_turn_started_at")
                     ),
-                    mcp_use_user_credential=_optional_bool_from_payload(
-                        request_payload.get("mcp_use_user_credential"),
-                        "mcp_use_user_credential",
-                    ),
                     persist_trace_phases=_optional_bool_from_payload(
                         request_payload.get("persist_trace_phases"),
                         "persist_trace_phases",
@@ -4155,7 +4151,6 @@ async def process_sub_agent_job(
     verbosity: str | None = None,
     skip_initial_pending_injection_check: bool = False,
     user_turn_started_at: datetime | None = None,
-    mcp_use_user_credential: bool = False,
     persist_trace_phases: bool = False,
     request_context: RuntimeContext | None = None,
     approval_config: ApprovalConfig | None = None,
@@ -4167,8 +4162,6 @@ async def process_sub_agent_job(
     """Execute a queued background sub-agent job and persist terminal state."""
     cancellation_token = await register_call(job_id, require_distributed=True)
     try:
-        if not isinstance(mcp_use_user_credential, bool):
-            raise ValueError("mcp_use_user_credential must be a boolean")
         if type(persist_trace_phases) is not bool:
             raise ValueError("persist_trace_phases must be a boolean")
         model = normalize_supported_model_id(model, field_name="background sub-agent model override")
@@ -4199,7 +4192,6 @@ async def process_sub_agent_job(
             "verbosity": verbosity,
             "skip_initial_pending_injection_check": skip_initial_pending_injection_check,
             "user_turn_started_at": user_turn_started_at,
-            "mcp_use_user_credential": mcp_use_user_credential,
             "persist_trace_phases": persist_trace_phases,
             "request_context": request_context,
             "cancellation_token": cancellation_token,
@@ -4314,7 +4306,6 @@ async def process_tool_job(
                 agent_id=tool_assignment_agent_id,
                 cancellation_token=cancellation_token,
                 request_context=runtime_snapshot.to_request_context(),
-                mcp_use_user_credential=runtime_snapshot.client.mcp_use_user_credential,
             ),
             "cancellation_token": cancellation_token,
             "persist_trace_phases": persist_trace_phases,

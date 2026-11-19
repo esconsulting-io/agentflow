@@ -33,7 +33,6 @@ from framework.tools.integration_dependencies import (
 )
 from framework.utils.datetime_utils import utc_now_naive
 from framework.utils.db_session import session_scope
-from framework.utils.encryption import get_encryption_service
 
 logger = get_logger()
 
@@ -42,7 +41,6 @@ logger = get_logger()
 # set to None" (write `NULL` to the column to clear it). `None` alone
 # can't carry that distinction.
 _UNSET: Any = object()
-_ENCRYPTED_CREDENTIALS_MARKER = "agentflow.encrypted_tool_credentials.v1"
 _MCP_TOOL_CONFIGURATION_KEYS: frozenset[str] = frozenset(
     {
         "animation_type",
@@ -78,18 +76,6 @@ _CUSTOM_API_TOOL_CONFIGURATION_KEYS: frozenset[str] = frozenset(
 )
 
 
-class UnencryptedToolCredentialsError(ValueError):
-    """Raised when a persisted tool row carries credentials that lack the
-    encrypted-blob marker.
-
-    Subclasses ``ValueError`` so existing fail-loud callers continue to
-    catch it, while letting per-row handlers (e.g. the tenant tool loader
-    in ``framework.registry``) branch specifically on this case and skip
-    the stale row with a warning instead of treating it as ciphertext
-    corruption.
-    """
-
-
 class UnsupportedPythonToolError(ValueError):
     """Raised when a tool row holds Python ``function_code``, which no runtime executes.
 
@@ -108,52 +94,6 @@ def _is_python_function_code_row(function_code: Any, configuration: dict[str, An
     return (
         isinstance(function_code, str) and bool(function_code.strip()) and configuration.get("sandbox_mode") != "deno"
     )
-
-
-def _is_encrypted_tool_credentials(value: Any) -> bool:
-    return isinstance(value, dict) and value.get("__type") == _ENCRYPTED_CREDENTIALS_MARKER
-
-
-def _encrypt_tool_credentials(credentials: dict[str, Any] | None) -> dict[str, Any] | None:
-    if credentials is None:
-        return None
-    if _is_encrypted_tool_credentials(credentials):
-        return credentials
-    plaintext = json.dumps(credentials, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
-    try:
-        encryption_service = get_encryption_service()
-    except ValueError as exc:
-        # ``EncryptionService`` raises ValueError when ``ENCRYPTION_KEY`` is
-        # missing or malformed. Translate to a clearer error so a developer
-        # registering a tool locally knows exactly what to set, rather than
-        # getting the raw "ENCRYPTION_KEY environment variable not set"
-        # message from the service constructor.
-        raise ValueError(
-            "Tool credentials cannot be persisted without encryption. "
-            "Set the ``ENCRYPTION_KEY`` environment variable to a 64-character "
-            'hex string (e.g. ``python -c "import secrets; print(secrets.token_hex(32))"``) '
-            "and restart the service. Original error: " + str(exc)
-        ) from exc
-    ciphertext = encryption_service.encrypt(plaintext)
-    return {"__type": _ENCRYPTED_CREDENTIALS_MARKER, "ciphertext": ciphertext}
-
-
-def _decrypt_tool_credentials(config: dict[str, Any]) -> dict[str, Any] | None:
-    credentials = config.get("credentials")
-    if credentials is None:
-        return None
-    if not _is_encrypted_tool_credentials(credentials):
-        raise UnencryptedToolCredentialsError(
-            "Tool credentials are not encrypted with the expected marker. Re-save the tool to migrate the row."
-        )
-    ciphertext = credentials.get("ciphertext")
-    if not isinstance(ciphertext, str) or not ciphertext:
-        raise ValueError("Encrypted tool credentials are missing ciphertext")
-    decrypted = get_encryption_service().decrypt(ciphertext)
-    parsed = json.loads(decrypted)
-    if not isinstance(parsed, dict):
-        raise ValueError("Encrypted tool credentials must decrypt to an object")
-    return parsed
 
 
 def _approval_timeout_from_config(config: dict[str, Any]) -> int | None:
@@ -355,7 +295,6 @@ def tool_runtime_from_data(tool_data: "ToolData"):
         "supports_async": config.get("supports_async", False),
         "runtime_visibility": config.get("runtime_visibility", "always"),
         "llm_usage": config.get("llm_usage"),
-        "credentials": _decrypt_tool_credentials(config),
         "client_dependencies": config.get("client_dependencies", []),
         "integration_dependencies": config.get("integration_dependencies", []),
         "approval_config": approval_cfg,
@@ -495,7 +434,6 @@ class ToolService:
         sandbox_mode: str = "deno",
         execution_timeout: float | None = None,
         llm_usage: dict[str, Any] | None = None,
-        credentials: dict[str, Any] | None = None,
         credential_requirements: list[str] | None = None,
         client_dependencies: list[str] | None = None,
         integration_dependencies: list[dict[str, Any]] | None = None,
@@ -539,7 +477,6 @@ class ToolService:
             "sandbox_mode": sandbox_mode,
             "execution_timeout": execution_timeout,
             "llm_usage": llm_usage,
-            "credentials": _encrypt_tool_credentials(credentials),
             "credential_requirements": credential_requirements or [],
             "client_dependencies": client_dependencies or [],
             "integration_dependencies": _persist_integration_dependencies(
@@ -617,7 +554,6 @@ class ToolService:
         sandbox_mode: str = "deno",
         execution_timeout: float | None = None,
         llm_usage: dict[str, Any] | None = None,
-        credentials: dict[str, Any] | None = None,
         credential_requirements: list[str] | None = None,
         client_dependencies: list[str] | None = None,
         require_approval: bool = False,
@@ -668,7 +604,6 @@ class ToolService:
             "sandbox_mode": sandbox_mode,
             "execution_timeout": execution_timeout,
             "llm_usage": llm_usage,
-            "credentials": _encrypt_tool_credentials(credentials),
             "credential_requirements": credential_requirements or [],
             "client_dependencies": client_dependencies or [],
             "require_approval": require_approval,
@@ -1261,8 +1196,6 @@ class ToolService:
 
         updated_metadata = {**current_metadata, **(metadata_patch or {}), "version": current_version + 1}
         sanitized_patch = dict(configuration_patch or {})
-        if "credentials" in sanitized_patch:
-            sanitized_patch["credentials"] = _encrypt_tool_credentials(sanitized_patch["credentials"])
         if "integration_dependencies" in sanitized_patch:
             sanitized_patch["integration_dependencies"] = _persist_integration_dependencies(
                 sanitized_patch["integration_dependencies"],

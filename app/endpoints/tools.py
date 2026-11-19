@@ -227,7 +227,6 @@ class ToolDetail(_ToolFields):
     auth: Literal["user", "service", "internal"] | None
     supports_async: bool
     client_dependencies: list[str]
-    has_credentials: bool
 
 
 class AgentToolSummary(_ToolFields):
@@ -259,7 +258,7 @@ def _validate_unique_agent_ids(agent_ids: list[str]) -> list[str]:
 
 
 class _ToolDefinitionValidators(BaseModel):
-    @field_validator("parameters", "args_schema", "param_descriptions", "llm_usage", "credentials", check_fields=False)
+    @field_validator("parameters", "args_schema", "param_descriptions", "llm_usage", check_fields=False)
     @classmethod
     def _validate_json_configs(cls, v: dict[str, Any] | None, info):
         return _validate_json_object(v, info.field_name, TOOL_SCHEMA_MAX_BYTES)
@@ -314,7 +313,6 @@ class ToolCreateRequest(_ToolDefinitionValidators):
     integration_dependencies: list[dict[str, Any]] | None = None
     execution_timeout: float | None = Field(default=None, ge=1, le=300)
     llm_usage: dict[str, Any] | None = None
-    credentials: dict[str, Any] | None = None
     client_dependencies: list[str] = Field(default_factory=list)
     agent_ids: Annotated[list[AgentId], AfterValidator(_validate_unique_agent_ids)] = Field(
         default_factory=list, max_length=REQUEST_ID_LIST_MAX_ITEMS
@@ -348,7 +346,6 @@ _DEFINITION_FIELDS = (
     "auth",
     "supports_async",
     "llm_usage",
-    "credentials",
     "client_dependencies",
 )
 _DENO_RUNTIME_FIELDS = (
@@ -403,7 +400,6 @@ class ToolUpdateRequest(_ToolDefinitionValidators):
     auth: Literal["user", "service", "internal"] | None = None
     supports_async: StrictBool | None = None
     llm_usage: dict[str, Any] | None = None
-    credentials: dict[str, Any] | None = None
     client_dependencies: list[str] | None = None
 
     @field_validator("client_dependencies")
@@ -857,7 +853,6 @@ async def _tool_detail(tool: ToolData, current_user: AuthenticatedPrincipal) -> 
         auth=getattr(runtime, "auth", None),
         supports_async=getattr(runtime, "supports_async", False),
         client_dependencies=list(getattr(runtime, "client_dependencies", ()) or []),
-        has_credentials=getattr(runtime, "credentials", None) is not None,
     )
 
 
@@ -1142,7 +1137,6 @@ async def create_tool(request: ToolCreateRequest, current_user: CurrentUser) -> 
         "secure_execution": True,
         "execution_timeout": request.execution_timeout,
         "llm_usage": request.llm_usage,
-        "credentials": request.credentials,
         "client_dependencies": request.client_dependencies,
         "require_approval": request.approval_required,
         "evictable": request.evictable,
