@@ -18,8 +18,9 @@ from framework.agent_request_options import (
     AGENT_REQUEST_SELECTED_TOOLS_MAX_ITEMS,
 )
 from framework.agents import shared_registry
+from framework.agents.access import agent_is_accessible
 from framework.agents.identity import is_main_agent
-from framework.context.tool_context import get_is_tenant_admin
+from framework.context.tool_context import get_auth_principal, get_is_tenant_admin
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
 from framework.extensions.registry import extension_registry
@@ -574,7 +575,12 @@ async def _check_agent_edit(agent_id: str, changes: list[EditSettingChange]) -> 
     try:
         db = await get_database()
         agent = await db.get_agent(agent_id)
-        if agent is None or not agent.is_active or agent.id is None:
+        if (
+            agent is None
+            or not agent.is_active
+            or agent.id is None
+            or not agent_is_accessible(agent.name, get_auth_principal())
+        ):
             raise _error("Agent not found or unavailable.", "AGENT_NOT_FOUND")
         paths = [change.path for change in changes]
         if paths == ["prompts.blockIds"]:

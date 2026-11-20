@@ -9,7 +9,8 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue
 from sqlalchemy.exc import SQLAlchemyError
 
 from framework import ToolRuntimeContext, tool
-from framework.context.tool_context import get_is_tenant_admin, get_knowledge_bases
+from framework.agents.access import agent_is_accessible
+from framework.context.tool_context import get_auth_principal, get_is_tenant_admin, get_knowledge_bases
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
 from framework.models.agent_models import AgentConfig
@@ -430,7 +431,7 @@ async def _read_agent_values(agent_id: str, paths: tuple[str, ...]) -> ReadAgent
     try:
         db = await get_database()
         agent = await db.get_agent(agent_id)
-        if agent is None or not agent.is_active:
+        if agent is None or not agent.is_active or not agent_is_accessible(agent.name, get_auth_principal()):
             raise ToolError("Agent not found or unavailable.", tool_name=_TOOL_NAME)
 
         values_by_path = _agent_base_values(agent)
