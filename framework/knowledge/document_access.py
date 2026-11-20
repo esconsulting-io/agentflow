@@ -15,7 +15,7 @@ from framework.knowledge.kb_document_lookup import lookup_kb_document_reference
 from framework.knowledge.kb_lookup import list_knowledge_bases as list_registered_knowledge_bases
 from framework.knowledge.kb_source_objects import KBSourceObjectIntegrityError
 from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.knowledge.scope_policy import runtime_principal_can_read_owner
+from framework.knowledge.scope_policy import runtime_principal_can_read_knowledge_base
 
 _KB_DOCUMENT_NOT_FOUND_MESSAGE = (
     "KB document not found. "
@@ -57,7 +57,7 @@ async def require_kb_document_reference(
     kb = next((candidate for candidate in matching_kbs if candidate.id == kb_id), None)
     if kb is None:
         raise _not_found_error(tool_name=tool_name, message=_KB_DOCUMENT_NOT_FOUND_MESSAGE)
-    if not runtime_principal_can_read_owner(principal, getattr(kb, "owner_scope", None)):
+    if not runtime_principal_can_read_knowledge_base(principal, kb.id, getattr(kb, "owner_scope", None)):
         raise _not_found_error(tool_name=tool_name, message=_KB_DOCUMENT_NOT_FOUND_MESSAGE)
     if not can_read_knowledge_base(
         kb,

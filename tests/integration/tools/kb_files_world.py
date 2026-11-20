@@ -39,6 +39,7 @@ from framework.context.tool_context import clear_context, set_conversation_id
 from framework.database.connection import close_database, get_async_session, get_database, tenant_context
 from framework.database.migration_models import Agent
 from framework.database.tenant_provisioning import TenantProvisioner
+from framework.execution.runtime_context import RuntimeContext
 from framework.models.executable import Event, EventType
 from framework.services.s3_service import get_s3_service
 from framework.tools.runtime_context import build_tool_runtime_context
@@ -190,6 +191,7 @@ async def run_tool(
     user_id: str,
     agent_id: str | None = None,
     conversation_id: str | None = None,
+    request_context: RuntimeContext | None = None,
 ) -> list[Event]:
     """Run a registered tool through the production ``Tool.run`` with the request context an agent binds."""
     async with tenant_context(tenant):
@@ -202,6 +204,7 @@ async def run_tool(
                 user_id=user_id,
                 agent_id=agent_id,
                 conversation_id=conversation_id,
+                request_context=request_context,
             )
             return [event async for event in tool.get().run(arguments, runtime=runtime)]
         finally:

@@ -34,10 +34,13 @@ from framework.attachments.ingestion import ingest_file
 from framework.budget.funder_runtime import close_funder_runtime, start_funder_runtime
 from framework.context.tool_context import clear_context
 from framework.database.connection import get_database, tenant_context
+from framework.execution.runtime_context import RuntimeContext
 from framework.knowledge import kb_registry
 from framework.knowledge.citation_locator import build_kb_document_locator
 from framework.knowledge.knowledge_base import KnowledgeBase
+from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
 from framework.knowledge.sources import slide_deck
+from framework.plugins.contracts import ScopeRef
 from framework.services.conversation_service import ConversationService
 from framework.services.s3_service import get_s3_service
 from framework.vision import file_views
@@ -113,6 +116,7 @@ class World:
     image_id: str
     note_id: str
     deck_id: str
+    kb_id: str
     kb_deck: str
     kb_pdf: str
     capture_id: str
@@ -161,7 +165,7 @@ async def _upload(directory: Path, *, tenant: str, name: str, conversation_id: s
     return result["file_id"]
 
 
-async def _kb_sources(tenant: str, directory: Path, agent_id: str) -> tuple[str, str]:
+async def _kb_sources(tenant: str, directory: Path, agent_id: str) -> tuple[str, str, str]:
     kb_dir = directory / "kb"
     kb_dir.mkdir()
     (kb_dir / "kb_deck.pptx").write_bytes(_deck("KB intro slide", "KB timeline slide", "KB closing slide"))
@@ -185,6 +189,7 @@ async def _kb_sources(tenant: str, directory: Path, agent_id: str) -> tuple[str,
     kb_registry.clear(global_clear=True)
     assert await db.assign_knowledge_base(agent_id, kb.id)
     return (
+        kb.id,
         build_kb_document_locator(kb.id, documents["kb_deck.pptx"]),
         build_kb_document_locator(kb.id, documents["kb_report.pdf"]),
     )
@@ -257,7 +262,7 @@ async def world(
                     directory, tenant=tenant, name="chart.png", conversation_id=conversation, source="artifact_image"
                 )
                 agent_x = await create_agent("view-file-x")
-                kb_deck, kb_pdf = await _kb_sources(tenant, directory, agent_x)
+                kb_id, kb_deck, kb_pdf = await _kb_sources(tenant, directory, agent_x)
                 clear_context()
             yield World(
                 tenant=tenant,
@@ -268,6 +273,7 @@ async def world(
                 image_id=ids["chart.png"],
                 note_id=ids["notes.txt"],
                 deck_id=ids["review.pptx"],
+                kb_id=kb_id,
                 kb_deck=kb_deck,
                 kb_pdf=kb_pdf,
                 capture_id=capture_id,
@@ -279,7 +285,9 @@ async def world(
         await client.aclose()
 
 
-async def _view(world: World, *, user_id: str = _U1, **arguments: Any) -> list:
+async def _view(
+    world: World, *, user_id: str = _U1, request_context: RuntimeContext | None = None, **arguments: Any
+) -> list:
     return await run_tool(
         view_file,
         {"previous_observations": "", **arguments},
@@ -287,6 +295,7 @@ async def _view(world: World, *, user_id: str = _U1, **arguments: Any) -> list:
         user_id=user_id,
         agent_id=world.agent_x,
         conversation_id=world.conversation,
+        request_context=request_context,
     )
 
 
@@ -396,6 +405,40 @@ async def test_knowledge_base_decks_and_pdfs_are_viewed_by_kb_source(world: Worl
     assert pdf["kind"] == "pdf" and "KB report page" in pdf["evidence"][0]
     request = await _dispatch(world, _history([{"role": "user", "content": "Report?"}], pdf_arguments, pdf))
     assert len(_images(request)) == 1
+
+
+async def test_a_kb_the_selected_scope_does_not_bind_is_not_viewable(world: World) -> None:
+    """Fails when view_file shows a document from a KB that is assigned to the agent and owned by the selected scope
+    but left out of that scope's KB bindings, which retrieval and read_kb_document refuse."""
+    account = ScopeRef(provider="fake", scope_type="account", scope_id="athens")
+    async with tenant_context(world.tenant):
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            await session.execute(
+                sa.text(
+                    "UPDATE knowledge_bases SET owner_provider = :provider, owner_scope_type = :scope_type, "
+                    "owner_scope_id = :scope_id WHERE id = :kb_id"
+                ),
+                {**account.model_dump(), "kb_id": world.kb_id},
+            )
+            await session.commit()
+    kb_registry.clear(global_clear=True)
+
+    def scope(bound_kb_ids: frozenset[str]) -> RuntimeContext:
+        return RuntimeContext(
+            knowledge_base_scope=KnowledgeBaseScopeProjection(
+                authority=KnowledgeBaseScopeAuthority(selected_path=(account,)),
+                effective_kb_ids=bound_kb_ids,
+                exact_projection=True,
+            )
+        )
+
+    arguments = {"source": world.kb_pdf, "pages": [1]}
+    bound = tool_result(await _view(world, request_context=scope(frozenset({world.kb_id})), **arguments))
+    assert "KB report page" in bound["evidence"][0]
+
+    error = tool_error(await _view(world, request_context=scope(frozenset()), **arguments))
+    assert error["error_type"] == "NOT_FOUND"
 
 
 async def test_a_page_beyond_the_file_states_the_page_count(world: World) -> None:
