@@ -30,7 +30,7 @@ async def test_search_provider_uses_verified_funder_not_generic_authentication(
     product = ScopeRef(provider="fabrikam", scope_type="product", scope_id="product-a")
     path = ScopePath(segments=(ScopeOption(ref=product, display_name="Product A"),))
     selected = AsyncMock(return_value=("fabrikam", path))
-    monkeypatch.setattr(helpers, "_selected_knowledge_base_scope", selected)
+    monkeypatch.setattr(helpers, "_verified_header_scope", selected)
     context = BudgetContext(
         provider="fabrikam",
         funderSubject=BudgetSubject(
@@ -90,9 +90,7 @@ async def test_search_provider_uses_verified_funder_not_generic_authentication(
 
 @pytest.mark.asyncio
 async def test_search_scope_rejection_prevents_provider_work(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        helpers, "_selected_knowledge_base_scope", AsyncMock(side_effect=HTTPException(403, "Scope denied"))
-    )
+    monkeypatch.setattr(helpers, "_verified_header_scope", AsyncMock(side_effect=HTTPException(403, "Scope denied")))
     load = AsyncMock()
     monkeypatch.setattr(search, "get_authorized_kb_from_database", load)
     with pytest.raises(HTTPException) as error:

@@ -12,6 +12,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
+from app.endpoints.knowledge_bases.helpers import knowledge_base_name_exists
 from framework.knowledge.constants import MAX_CONFIGURABLE_CHUNK_SIZE, MIN_CONFIGURABLE_CHUNK_SIZE
 from framework.knowledge.icon_contract import validate_kb_icon
 from framework.knowledge.sources.website import MAX_CRAWL_DELAY_SECONDS
@@ -157,11 +158,7 @@ async def validate_kb_config(
         chunking_strategy=chunking_strategy,
     )
 
-    # Check for duplicate
-    from app.endpoints.knowledge_bases.helpers import get_kb_by_name_from_database
-
-    existing_kb = await get_kb_by_name_from_database(name, owner_scope=owner_scope)
-    if existing_kb:
+    if await knowledge_base_name_exists(name, owner_scope=owner_scope):
         raise HTTPException(status_code=400, detail=f"Knowledge base '{name}' already exists")
 
     # Vector DB validation (only pgvector supported)

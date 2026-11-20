@@ -46,6 +46,7 @@ from framework.mentions.providers import (
     hydrate_mention_context,
     search_mentions,
 )
+from tests.fixtures.principals import authenticated_principal_fixture
 from tests.utils.real_data_factory import RealTestDataFactory
 
 
@@ -1297,7 +1298,7 @@ async def test_resolve_endpoint_returns_live_names_and_marks_missing_entities(mo
                 MentionResolveRef(type="system:knowledge_base", id=requested_id),
             ]
         ),
-        SimpleNamespace(user_id="u1", is_tenant_admin=True),
+        authenticated_principal_fixture(user_id="u1", tenant_name="t1"),
         None,
     )
 
@@ -1360,7 +1361,7 @@ async def test_resolve_endpoint_reports_unavailable_when_a_provider_cannot_hydra
     response = await resolve_mentions(
         _http_request(),
         MentionResolveRequest(refs=[MentionResolveRef(type="knowledge_base", id=requested_id)]),
-        SimpleNamespace(user_id="u1", is_tenant_admin=True),
+        authenticated_principal_fixture(user_id="u1", tenant_name="t1"),
         None,
     )
 
@@ -1419,7 +1420,7 @@ async def test_resolve_endpoint_returns_drawer_behavior_from_the_current_definit
     response = await resolve_mentions(
         _http_request(),
         MentionResolveRequest(refs=[MentionResolveRef(type="support_ticket", id="T-1")]),
-        SimpleNamespace(user_id="u1", is_tenant_admin=True),
+        authenticated_principal_fixture(user_id="u1", tenant_name="t1"),
         None,
     )
 
@@ -1452,7 +1453,7 @@ async def test_resolve_endpoint_omits_drawer_behavior_for_missing_entities(monke
     response = await resolve_mentions(
         _http_request(),
         MentionResolveRequest(refs=[MentionResolveRef(type="knowledge_base", id="kb-gone")]),
-        SimpleNamespace(user_id="u1", is_tenant_admin=True),
+        authenticated_principal_fixture(user_id="u1", tenant_name="t1"),
         None,
     )
 
@@ -1524,7 +1525,7 @@ async def test_resolve_endpoint_loads_catalog_once_and_bounds_provider_concurren
         resolve_mentions(
             _http_request(),
             MentionResolveRequest(refs=refs),
-            SimpleNamespace(user_id="u1", is_tenant_admin=True),
+            authenticated_principal_fixture(user_id="u1", tenant_name="t1"),
             None,
         )
     )
@@ -1567,7 +1568,7 @@ async def test_resolve_endpoint_uses_provider_bulk_hydration_once(monkeypatch):
     response = await resolve_mentions(
         _http_request(),
         MentionResolveRequest(refs=refs),
-        SimpleNamespace(user_id="u1", is_tenant_admin=True),
+        authenticated_principal_fixture(user_id="u1", tenant_name="t1"),
         None,
     )
 
@@ -1652,7 +1653,7 @@ async def test_hover_endpoint_returns_configured_rows_with_live_labels(monkeypat
     response = await mention_hover(
         _http_request(),
         MentionResolveRef(type="ticket", id="TICK-1"),
-        SimpleNamespace(user_id="u1", is_tenant_admin=True),
+        authenticated_principal_fixture(user_id="u1", tenant_name="t1"),
         None,
     )
 
@@ -1682,7 +1683,7 @@ async def test_hover_endpoint_is_empty_for_a_type_with_no_hover(monkeypatch):
     response = await mention_hover(
         _http_request(),
         MentionResolveRef(type="ticket", id="TICK-1"),
-        SimpleNamespace(user_id="u1", is_tenant_admin=True),
+        authenticated_principal_fixture(user_id="u1", tenant_name="t1"),
         None,
     )
 

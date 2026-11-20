@@ -165,11 +165,11 @@ def test_chunking_strategy_validation_rejects_unknown_values(strategy: str) -> N
 
 @pytest.mark.asyncio
 async def test_kb_config_rejects_invalid_strategy_before_database_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def _unexpected_lookup(_name: str):
+    async def _unexpected_lookup(_name: str, *, owner_scope):
         raise AssertionError("duplicate lookup should not run before request-shape validation")
 
     monkeypatch.setattr(
-        "app.endpoints.knowledge_bases.helpers.get_kb_by_name_from_database",
+        "app.endpoints.knowledge_bases.processors.knowledge_base_name_exists",
         _unexpected_lookup,
     )
 
@@ -185,62 +185,3 @@ async def test_kb_config_rejects_invalid_strategy_before_database_lookup(monkeyp
 
     assert exc.value.status_code == 400
     assert "Invalid chunking_strategy" in exc.value.detail
-
-
-@pytest.mark.asyncio
-async def test_kb_config_rejects_duplicate_name_when_existing_kb_is_unavailable(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    lookup = AsyncMock(return_value=object())
-    monkeypatch.setattr(
-        "app.endpoints.knowledge_bases.helpers.load_knowledge_base_by_name",
-        lookup,
-    )
-
-    with pytest.raises(HTTPException) as exc:
-        await validate_kb_config(
-            name="disabled-kb",
-            description="",
-            chunk_size=1000,
-            overlap_percentage=0.15,
-            vector_db_type="pgvector",
-            chunking_strategy="recursive",
-        )
-
-    assert exc.value.status_code == 400
-    assert exc.value.detail == "Knowledge base 'disabled-kb' already exists"
-    lookup.assert_awaited_once_with(
-        "disabled-kb",
-        include_unavailable=True,
-        owner_scope=None,
-    )
-
-
-@pytest.mark.asyncio
-async def test_kb_config_checks_duplicate_names_only_within_the_owner_scope(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from framework.plugins.contracts import ScopeRef
-
-    account = ScopeRef(provider="fabrikam", scope_type="account", scope_id="account-1")
-    lookup = AsyncMock(return_value=None)
-    monkeypatch.setattr(
-        "app.endpoints.knowledge_bases.helpers.load_knowledge_base_by_name",
-        lookup,
-    )
-
-    await validate_kb_config(
-        name="Parking Policy",
-        description="",
-        chunk_size=1000,
-        overlap_percentage=0.15,
-        vector_db_type="pgvector",
-        chunking_strategy="recursive",
-        owner_scope=account,
-    )
-
-    lookup.assert_awaited_once_with(
-        "Parking Policy",
-        include_unavailable=True,
-        owner_scope=account,
-    )

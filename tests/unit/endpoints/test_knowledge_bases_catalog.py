@@ -11,9 +11,8 @@ import pytest
 from app.api_errors import ApiError, api_error_handler
 from app.endpoints import agent_assignment_routes, knowledge_bases_catalog as catalog
 from app.endpoints.knowledge_bases import helpers
-from app.endpoints.knowledge_bases.scope_context import KnowledgeBaseScopeContext
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
-from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority
+from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
 from framework.knowledge_bases import KnowledgeBase
 from framework.plugins.contracts import ScopeRef
 from framework.services.agent_tool_requirements import RequiredResourceError
@@ -61,11 +60,7 @@ def _scoped_user(*, admin: bool = False) -> AuthenticatedPrincipal:
 def isolate_owner_projection_boundary(monkeypatch):
     # These tests own signed-resource decisions and assignment behavior; the owner
     # projection has separate API/PostgreSQL and scaling coverage.
-    monkeypatch.setattr(
-        catalog,
-        "resolve_knowledge_base_scope_context",
-        AsyncMock(return_value=KnowledgeBaseScopeContext(authority=None)),
-    )
+    monkeypatch.setattr(catalog, "resolve_knowledge_base_scope", AsyncMock(return_value=None))
     monkeypatch.setattr(catalog, "knowledge_base_assignment_authorizer", AsyncMock(return_value="authorizer"))
 
 
@@ -122,12 +117,12 @@ async def test_agent_kb_listing_keeps_owned_kb_in_selected_scope(monkeypatch, su
         "list_knowledge_bases",
         AsyncMock(return_value=[KnowledgeBase(id="kb-owned", name="Owned", description=None, owner_scope=owner)]),
     )
-    context = KnowledgeBaseScopeContext(
+    context = KnowledgeBaseScopeProjection(
         authority=KnowledgeBaseScopeAuthority((owner,)),
         effective_kb_ids=frozenset({"kb-owned"}),
         exact_projection=True,
     )
-    monkeypatch.setattr(catalog, "resolve_knowledge_base_scope_context", AsyncMock(return_value=context))
+    monkeypatch.setattr(catalog, "resolve_knowledge_base_scope", AsyncMock(return_value=context))
     monkeypatch.setattr(catalog, "runtime_resource_is_enabled", lambda *_args, **_kwargs: True)
 
     result = await catalog._list_agent_knowledge_bases(AGENT, _scoped_user(), False, object(), request=_request())
@@ -200,7 +195,7 @@ async def test_signed_scope_denial_is_not_found_without_mutation(monkeypatch, op
     # The real authorization helper runs; only the row load is stubbed.
     monkeypatch.setattr(
         helpers,
-        "get_kb_from_database",
+        "load_knowledge_base_for_runtime",
         AsyncMock(return_value=KnowledgeBase(id=str(KB_ID), name="Denied", description=None)),
     )
     database = AsyncMock(side_effect=AssertionError("must not touch assignments outside signed KB scope"))

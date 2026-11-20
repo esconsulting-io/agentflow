@@ -15,28 +15,27 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api_errors import ApiError
 from app.endpoints.agent_assignment_routes import AgentAssignmentSpec, agent_assignment_router
 from app.endpoints.knowledge_bases.api_errors import knowledge_base_api_errors, require_knowledge_base_admin
+from app.endpoints.knowledge_bases.catalog_access import denied_managed_file_identifiers
 from app.endpoints.knowledge_bases.catalog_read import read_catalog_rows
 from app.endpoints.knowledge_bases.helpers import (
     get_authorized_kb_from_database,
     knowledge_base_assignment_authorizer,
     knowledge_base_owner_scope_path,
+    resolve_knowledge_base_scope,
 )
 from app.endpoints.knowledge_bases.list_get import knowledge_base_summaries
 from app.endpoints.knowledge_bases.response_models import KnowledgeBaseSummary
-from app.endpoints.knowledge_bases.scope_context import (
-    resolve_knowledge_base_scope_context,
-    scope_context_allows_knowledge_base,
-)
 from app.endpoints.principal_guards import is_tenant_admin_user_principal
 from app.endpoints.shared import invalidate_agent_resource_runtime_cache
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.database.connection import get_database
-from framework.execution.scoped_runtime import runtime_resource_decisions, runtime_resource_is_enabled
+from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.knowledge_bases import list_knowledge_bases
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.services.agent_resource_tool_requirements import attach_agent_resource_with_required_tools
 from framework.services.agent_tool_requirements import RequiredResourceError
 from framework.services.catalog_agent_associations import AgentRef
+from framework.services.knowledge_base_scope_service import knowledge_base_scope_allows
 
 _AGENT_KB_ADMIN_DETAIL = "Tenant admin permission required to manage agent knowledge base assignments."
 
@@ -61,11 +60,7 @@ async def _summaries(
     """Summaries of already-authorized KBs, in ``kb_ids`` order."""
     with knowledge_base_api_errors():
         owner_scope_path = await knowledge_base_owner_scope_path(request, current_user)
-    denied_files = [
-        identifier
-        for (kind, identifier), decision in runtime_resource_decisions(current_user).items()
-        if kind == "managed_file" and decision.enabled is False
-    ]
+    denied_files = denied_managed_file_identifiers(current_user)
     params: dict[str, object] = {"kb_ids": kb_ids, "limit": len(kb_ids), "offset": 0, "denied_files": denied_files}
     where_clause = "WHERE k.id::text = ANY(CAST(:kb_ids AS text[]))"
     if session is None:
@@ -101,14 +96,14 @@ async def _list_agent_knowledge_bases(
         session=session,
     )
     with knowledge_base_api_errors():
-        scope_context = await resolve_knowledge_base_scope_context(request, current_user)
+        scope = await resolve_knowledge_base_scope(request, current_user)
     visible_ids = [
         kb.id
         for kb in kbs
         if runtime_resource_is_enabled(
             current_user, resource_type="knowledge_base", resource_name=kb.name, resource_id=kb.id
         )
-        and await scope_context_allows_knowledge_base(scope_context, kb, manage=False)
+        and knowledge_base_scope_allows(scope, kb_id=kb.id, owner_scope=kb.owner_scope, manage=False)
     ]
     if not visible_ids:
         return []

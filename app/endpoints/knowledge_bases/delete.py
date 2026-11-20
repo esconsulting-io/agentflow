@@ -5,7 +5,7 @@ from fastapi import Depends, Request, Response, status
 from app.api_errors import ApiError, api_error_responses
 from app.endpoints.knowledge_bases import router
 from app.endpoints.knowledge_bases.api_errors import knowledge_base_api_errors
-from app.endpoints.knowledge_bases.helpers import KnowledgeBaseIdPath, get_authorized_kb_for_deletion
+from app.endpoints.knowledge_bases.helpers import KnowledgeBaseIdPath, get_authorized_kb_from_database
 from app.endpoints.shared import invalidate_tenant_runtime_caches
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.knowledge.kb_lifecycle import delete_kb_resources
@@ -25,7 +25,9 @@ async def delete_knowledge_base(
     current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],
 ) -> Response:
     with knowledge_base_api_errors(str(knowledge_base_id)):
-        kb = await get_authorized_kb_for_deletion(str(knowledge_base_id), current_user, request=request)
+        kb = await get_authorized_kb_from_database(
+            str(knowledge_base_id), current_user, request=request, write=True, management=True
+        )
     # ``delete_kb_resources`` already logs the per-step outcomes; no extra
     # endpoint-level log needed.
     try:

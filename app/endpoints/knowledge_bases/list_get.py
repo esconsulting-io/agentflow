@@ -6,25 +6,21 @@ from sqlalchemy.engine import RowMapping
 
 from app.api_errors import api_error_responses
 from app.endpoints.knowledge_bases import logger, router
-from app.endpoints.knowledge_bases.api_errors import (
-    knowledge_base_api_errors,
-    knowledge_base_not_found,
-    require_knowledge_base_admin,
-)
-from app.endpoints.knowledge_bases.catalog_access import knowledge_base_catalog_access
+from app.endpoints.knowledge_bases.api_errors import knowledge_base_api_errors, knowledge_base_not_found
+from app.endpoints.knowledge_bases.catalog_access import denied_managed_file_identifiers, knowledge_base_catalog_access
 from app.endpoints.knowledge_bases.catalog_read import read_catalog_rows
 from app.endpoints.knowledge_bases.helpers import (
     KnowledgeBaseIdPath,
-    can_write_knowledge_base,
     get_authorized_kb_from_database,
     knowledge_base_owner_scope_path,
 )
 from app.endpoints.knowledge_bases.response_models import KnowledgeBaseDetail, KnowledgeBaseSummary
+from app.endpoints.principal_guards import is_tenant_admin_user_principal
 from app.endpoints.resource_models import ResourceAgentRef
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.agents.new_agent_template import NEW_AGENT_DEFAULT_KNOWLEDGE_BASE_IDS
 from framework.database.connection import get_database
-from framework.execution.scoped_runtime import runtime_resource_decisions
+from framework.knowledge.access_policy import can_write_knowledge_base
 from framework.knowledge.processing_status import get_processing_status
 from framework.knowledge.scope_policy import (
     KnowledgeBaseScopeAuthority,
@@ -33,7 +29,7 @@ from framework.knowledge.scope_policy import (
 from framework.plugins.contracts import ScopeRef
 from framework.services.catalog_agent_associations import AgentRef, visible_agent_associations
 
-_LIST_UNAVAILABLE_DETAIL = "Tenant admin permission required to list unavailable knowledge bases."
+_KB_ADMIN_DETAIL = "Tenant admin permission required for this knowledge base operation."
 
 
 @router.get(
@@ -62,8 +58,6 @@ async def list_knowledge_bases(
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> list[KnowledgeBaseSummary]:
-    if include_unavailable:
-        await require_knowledge_base_admin(current_user, _LIST_UNAVAILABLE_DETAIL)
     with knowledge_base_api_errors():
         access = await knowledge_base_catalog_access(request, current_user, include_unavailable=include_unavailable)
     db = await get_database()
@@ -122,7 +116,11 @@ async def knowledge_base_summaries(
             _catalog_fields(
                 row,
                 scope_authority=scope_authority,
-                can_write=(row["created_by_user_id"] == current_user.user_id or is_tenant_admin),
+                can_write=can_write_knowledge_base(
+                    created_by_user_id=row["created_by_user_id"],
+                    user_id=current_user.user_id,
+                    is_tenant_admin=is_tenant_admin,
+                ),
                 agents=agents_by_kb[row["id"]],
             )
         )
@@ -237,11 +235,8 @@ async def knowledge_base_detail(
     scope_authority = (
         KnowledgeBaseScopeAuthority(selected_path=owner_scope_path) if owner_scope_path is not None else None
     )
-    denied_files = [
-        identifier
-        for (kind, identifier), decision in runtime_resource_decisions(current_user).items()
-        if kind == "managed_file" and decision.enabled is False
-    ]
+    denied_files = denied_managed_file_identifiers(current_user)
+    is_tenant_admin = await is_tenant_admin_user_principal(current_user, detail=_KB_ADMIN_DETAIL)
     db = await get_database()
     async with db.async_session_factory() as session:
         rows = await read_catalog_rows(
@@ -259,7 +254,11 @@ async def knowledge_base_detail(
             **_catalog_fields(
                 row,
                 scope_authority=scope_authority,
-                can_write=await can_write_knowledge_base(kb, current_user),
+                can_write=can_write_knowledge_base(
+                    created_by_user_id=kb.created_by_user_id,
+                    user_id=current_user.user_id,
+                    is_tenant_admin=is_tenant_admin,
+                ),
                 agents=agents_by_kb[kb.id],
             ),
             "processing_stats": {

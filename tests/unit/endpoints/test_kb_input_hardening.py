@@ -10,12 +10,7 @@ pytestmark = [pytest.mark.unit]
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("name", ["../escape", "folder/name", "folder\\name", ".", "..", "bad\x00name"])
-async def test_validate_kb_config_rejects_path_like_names(name: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    async def _no_existing(_name: str):
-        return None
-
-    monkeypatch.setattr("app.endpoints.knowledge_bases.helpers.get_kb_by_name_from_database", _no_existing)
-
+async def test_validate_kb_config_rejects_path_like_names(name: str) -> None:
     with pytest.raises(HTTPException) as exc_info:
         await processors.validate_kb_config(
             name=name,

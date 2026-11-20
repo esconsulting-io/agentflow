@@ -1,8 +1,9 @@
-"""``ApiError`` rendering for the knowledge-base catalog and assignment routes.
+"""Knowledge-base authorization errors and their ``ApiError`` rendering for the catalog and assignment routes.
 
-The KB authorization helpers (``helpers.py``) also serve the content routes, which still raise ``HTTPException``.
-Catalog and assignment routes run those helpers inside ``knowledge_base_api_errors`` so their 403/404 outcomes reach
-clients as ``permission_denied`` / ``knowledge_base_not_found`` with unchanged status codes.
+The KB authorization helpers (``helpers.py``) raise ``KnowledgeBaseNotFound`` and ``KnowledgeBaseAccessDenied``. They
+are ``HTTPException``s, so content routes answer with their status and ``detail``. Catalog and assignment routes run the
+helpers inside ``knowledge_base_api_errors`` so their 403/404 outcomes reach clients as ``permission_denied`` /
+``knowledge_base_not_found`` with unchanged status codes.
 """
 
 from collections.abc import Iterator
@@ -15,6 +16,23 @@ from app.endpoints.principal_guards import is_tenant_admin_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.knowledge.scope_policy import KnowledgeBaseOwnerError
 from framework.plugins.contracts import PluginProviderUnavailableError
+
+
+class KnowledgeBaseNotFound(HTTPException):
+    """The KB does not exist or the caller may not reach it; the response never says which."""
+
+    def __init__(self, knowledge_base_id: str) -> None:
+        super().__init__(
+            status_code=status.HTTP_404_NOT_FOUND, detail=f"Knowledge base '{knowledge_base_id}' not found"
+        )
+        self.knowledge_base_id = knowledge_base_id
+
+
+class KnowledgeBaseAccessDenied(HTTPException):
+    """The caller's knowledge-base scope or agent assignment refuses the request."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(status_code=status.HTTP_403_FORBIDDEN, detail=message)
 
 
 def knowledge_base_scope_write_error(exc: KnowledgeBaseOwnerError | PluginProviderUnavailableError) -> ApiError:

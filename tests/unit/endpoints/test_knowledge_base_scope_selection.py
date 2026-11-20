@@ -8,6 +8,7 @@ from starlette.requests import Request
 from app.endpoints.knowledge_bases import helpers
 from app.middleware.auth0_middleware import RUNTIME_SESSION_TOKEN_USE
 from framework.plugins.contracts import ScopeRef
+from framework.services.knowledge_base_scope_service import knowledge_base_scope_allows
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 
@@ -62,9 +63,9 @@ async def test_selected_kb_scope_uses_shared_verified_admin_selection(monkeypatc
     resolve = AsyncMock(return_value=("fabrikam", scope_path))
     monkeypatch.setattr(helpers, "resolve_admin_scope_selection", resolve)
     request = _request()
-    principal = SimpleNamespace()
+    principal = _admin_principal()
 
-    selected = await helpers.selected_knowledge_base_scope_path(request, principal)  # type: ignore[arg-type]
+    selected = await helpers.knowledge_base_owner_scope_path(request, principal)
 
     assert selected == (product, hq)
     resolve.assert_awaited_once_with(
@@ -80,7 +81,7 @@ async def test_selected_kb_scope_preserves_unscoped_tenant_requests(monkeypatch:
     resolve = AsyncMock()
     monkeypatch.setattr(helpers, "resolve_admin_scope_selection", resolve)
 
-    selected = await helpers.selected_knowledge_base_scope_path(_unscoped_request(), SimpleNamespace())  # type: ignore[arg-type]
+    selected = await helpers.knowledge_base_owner_scope_path(_unscoped_request(), _admin_principal())
 
     assert selected is None
     resolve.assert_not_awaited()
@@ -96,7 +97,7 @@ async def test_verified_execution_principal_remains_kb_scoped_without_headers() 
         ),
     )
 
-    assert await helpers.selected_knowledge_base_scope_path(_unscoped_request(), principal) == (
+    assert await helpers.knowledge_base_owner_scope_path(_unscoped_request(), principal) == (
         ScopeRef(provider="fabrikam", scope_type="product", scope_id="product-1"),
         ScopeRef(provider="fabrikam", scope_type="hq", scope_id="hq-1"),
     )
@@ -110,7 +111,7 @@ async def test_verified_execution_principal_rejects_a_scope_segment_without_its_
     )
 
     with pytest.raises(HTTPException) as exc_info:
-        await helpers.selected_knowledge_base_scope_path(_unscoped_request(), principal)
+        await helpers.knowledge_base_owner_scope_path(_unscoped_request(), principal)
 
     assert exc_info.value.status_code == 403
     assert exc_info.value.detail == "Knowledge-base scope is invalid."
@@ -131,21 +132,14 @@ async def test_runtime_session_owner_boundary_allows_inherited_reads_but_only_lo
         ),
     )
     monkeypatch.setattr(helpers, "ScopedConfigEffectiveService", pytest.fail)
+    scope = await helpers.resolve_knowledge_base_scope(None, principal)
+    sibling = ScopeRef(provider="fabrikam", scope_type="account", scope_id="account-2")
 
-    assert await helpers.selected_scope_allows_knowledge_base(None, principal, "kb-product", owner_scope=product)
-    assert not await helpers.selected_scope_allows_knowledge_base(
-        None, principal, "kb-product", owner_scope=product, write=True
-    )
-    assert await helpers.selected_scope_allows_knowledge_base(
-        None, principal, "kb-account", owner_scope=account, write=True
-    )
-    assert not await helpers.selected_scope_allows_knowledge_base(
-        None,
-        principal,
-        "kb-sibling",
-        owner_scope=ScopeRef(provider="fabrikam", scope_type="account", scope_id="account-2"),
-    )
-    assert not await helpers.selected_scope_allows_knowledge_base(None, principal, "kb-ownerless", owner_scope=None)
+    assert knowledge_base_scope_allows(scope, kb_id="kb-product", owner_scope=product, manage=False)
+    assert not knowledge_base_scope_allows(scope, kb_id="kb-product", owner_scope=product, manage=True)
+    assert knowledge_base_scope_allows(scope, kb_id="kb-account", owner_scope=account, manage=True)
+    assert not knowledge_base_scope_allows(scope, kb_id="kb-sibling", owner_scope=sibling, manage=False)
+    assert not knowledge_base_scope_allows(scope, kb_id="kb-ownerless", owner_scope=None, manage=False)
 
 
 @pytest.mark.asyncio
@@ -188,6 +182,7 @@ async def test_selected_kb_creation_scope_binds_matching_budget_context(monkeypa
 
     class _Principal:
         tenant_name = "tenant-a"
+        token_use = None
 
         def __init__(self, values: dict[str, object] | None = None) -> None:
             self.values = values or {}
@@ -216,23 +211,20 @@ async def test_selected_scope_rejects_kb_bound_only_outside_effective_path(monke
         ScopeRef(provider="fabrikam", scope_type="hq", scope_id="hq-1"),
         ScopeRef(provider="fabrikam", scope_type="account", scope_id="account-b"),
     )
-    monkeypatch.setattr(
-        helpers,
-        "selected_knowledge_base_scope_path",
-        AsyncMock(return_value=selected_path),
-    )
+    monkeypatch.setattr(helpers, "knowledge_base_owner_scope_path", AsyncMock(return_value=selected_path))
 
     class _EffectiveService:
         async def get_effective_config(self, **_kwargs):
             return SimpleNamespace(effective_resource_bindings=[])
 
     monkeypatch.setattr(helpers, "ScopedConfigEffectiveService", _EffectiveService)
+    scope = await helpers.resolve_knowledge_base_scope(_request(), _admin_principal())
 
-    assert not await helpers.selected_scope_allows_knowledge_base(  # type: ignore[arg-type]
-        _request(),
-        SimpleNamespace(),
-        "kb-loca",
+    assert not knowledge_base_scope_allows(
+        scope,
+        kb_id="kb-loca",
         owner_scope=ScopeRef(provider="fabrikam", scope_type="account", scope_id="account-a"),
+        manage=False,
     )
 
 
@@ -241,11 +233,8 @@ async def test_selected_scope_allows_inherited_owner_but_denies_unknown_legacy(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     selected_path = (ScopeRef(provider="fabrikam", scope_type="account", scope_id="account-b"),)
-    monkeypatch.setattr(
-        helpers,
-        "selected_knowledge_base_scope_path",
-        AsyncMock(return_value=selected_path),
-    )
+    owner_path = AsyncMock(return_value=selected_path)
+    monkeypatch.setattr(helpers, "knowledge_base_owner_scope_path", owner_path)
     effective_bindings: list[SimpleNamespace] = []
 
     class _EffectiveService:
@@ -254,9 +243,8 @@ async def test_selected_scope_allows_inherited_owner_but_denies_unknown_legacy(
 
     monkeypatch.setattr(helpers, "ScopedConfigEffectiveService", _EffectiveService)
 
-    assert not await helpers.selected_scope_allows_knowledge_base(  # type: ignore[arg-type]
-        _request(), SimpleNamespace(), "kb-legacy", owner_scope=None
-    )
+    scope = await helpers.resolve_knowledge_base_scope(_request(), _admin_principal())
+    assert not knowledge_base_scope_allows(scope, kb_id="kb-legacy", owner_scope=None, manage=False)
 
     effective_bindings.append(
         SimpleNamespace(
@@ -272,57 +260,27 @@ async def test_selected_scope_allows_inherited_owner_but_denies_unknown_legacy(
         parent_owner,
         ScopeRef(provider="fabrikam", scope_type="account", scope_id="account-b"),
     )
-    helpers.selected_knowledge_base_scope_path.return_value = selected_path
-    assert await helpers.selected_scope_allows_knowledge_base(  # type: ignore[arg-type]
-        _request(), SimpleNamespace(), "kb-parent", owner_scope=parent_owner
-    )
-    assert not await helpers.selected_scope_allows_knowledge_base(
-        _request(),
-        SimpleNamespace(),
-        "kb-parent",
-        owner_scope=parent_owner,
-        write=True,  # type: ignore[arg-type]
-    )
-    assert not await helpers.selected_scope_allows_knowledge_base(
-        _request(),
-        SimpleNamespace(),
-        "kb-legacy",
-        owner_scope=None,
-        write=True,  # type: ignore[arg-type]
-    )
-
-    local_owner = selected_path[-1]
-    assert await helpers.selected_scope_allows_knowledge_base(
-        _request(),
-        SimpleNamespace(),  # type: ignore[arg-type]
-        "kb-locally-disabled",
-        owner_scope=local_owner,
-        write=True,
-    )
+    owner_path.return_value = selected_path
+    scope = await helpers.resolve_knowledge_base_scope(_request(), _admin_principal())
+    assert knowledge_base_scope_allows(scope, kb_id="kb-parent", owner_scope=parent_owner, manage=False)
+    assert not knowledge_base_scope_allows(scope, kb_id="kb-parent", owner_scope=parent_owner, manage=True)
+    assert not knowledge_base_scope_allows(scope, kb_id="kb-legacy", owner_scope=None, manage=True)
+    assert knowledge_base_scope_allows(scope, kb_id="kb-locally-disabled", owner_scope=selected_path[-1], manage=True)
 
 
 @pytest.mark.asyncio
 async def test_omitted_scope_addresses_only_ownerless_legacy_namespace(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(
-        helpers,
-        "knowledge_base_owner_scope_path",
-        AsyncMock(return_value=None),
-    )
-    principal = SimpleNamespace(token_use=None)
+    scope = await helpers.resolve_knowledge_base_scope(_unscoped_request(), _admin_principal())
 
-    assert await helpers.selected_scope_allows_knowledge_base(
-        _unscoped_request(),
-        principal,  # type: ignore[arg-type]
-        "kb-legacy",
-        owner_scope=None,
-    )
-    assert not await helpers.selected_scope_allows_knowledge_base(
-        _unscoped_request(),
-        principal,  # type: ignore[arg-type]
-        "kb-scoped",
+    assert scope is None
+    assert knowledge_base_scope_allows(scope, kb_id="kb-legacy", owner_scope=None, manage=False)
+    assert not knowledge_base_scope_allows(
+        scope,
+        kb_id="kb-scoped",
         owner_scope=ScopeRef(provider="fabrikam", scope_type="account", scope_id="account-1"),
+        manage=False,
     )
 
 
@@ -331,11 +289,7 @@ async def test_prepared_scope_access_reuses_one_effective_config_for_fanout(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     owner = ScopeRef(provider="fabrikam", scope_type="hq", scope_id="hq-1")
-    monkeypatch.setattr(
-        helpers,
-        "selected_knowledge_base_scope_path",
-        AsyncMock(return_value=(owner,)),
-    )
+    monkeypatch.setattr(helpers, "knowledge_base_owner_scope_path", AsyncMock(return_value=(owner,)))
     calls = 0
 
     class _EffectiveService:
@@ -358,19 +312,12 @@ async def test_prepared_scope_access_reuses_one_effective_config_for_fanout(
     monkeypatch.setattr(helpers, "ScopedConfigEffectiveService", _EffectiveService)
     request = _request()
 
-    await helpers.prepare_knowledge_base_scope_access(request, SimpleNamespace())  # type: ignore[arg-type]
-    assert await helpers.selected_scope_allows_knowledge_base(
-        request,
-        SimpleNamespace(),
-        "kb-1",
-        owner_scope=owner,  # type: ignore[arg-type]
-    )
-    assert await helpers.selected_scope_allows_knowledge_base(
-        request,
-        SimpleNamespace(),
-        "kb-2",
-        owner_scope=owner,  # type: ignore[arg-type]
-    )
+    principal = _admin_principal()
+
+    await helpers.prepare_knowledge_base_scope_access(request, principal)
+    for kb_id in ("kb-1", "kb-2"):
+        scope = await helpers.resolve_knowledge_base_scope(request, principal)
+        assert knowledge_base_scope_allows(scope, kb_id=kb_id, owner_scope=owner, manage=False)
     assert calls == 1
 
 
@@ -386,17 +333,24 @@ async def test_real_authorization_helper_returns_404_for_sibling_bound_kb(monkey
     )
     monkeypatch.setattr(
         helpers,
-        "get_kb_from_database",
+        "load_knowledge_base_for_runtime",
         AsyncMock(
             return_value=SimpleNamespace(
                 id="kb-sibling",
                 name="Sibling",
                 available=True,
+                is_public=False,
                 created_by_user_id=None,
                 owner_scope=ScopeRef(provider="fabrikam", scope_type="hq", scope_id="hq-2"),
             )
         ),
     )
+
+    class _EffectiveService:
+        async def get_effective_config(self, **_kwargs):
+            return SimpleNamespace(effective_resource_bindings=[])
+
+    monkeypatch.setattr(helpers, "ScopedConfigEffectiveService", _EffectiveService)
     monkeypatch.setattr(helpers, "_is_tenant_admin", AsyncMock(return_value=True))
     monkeypatch.setattr(helpers, "runtime_resource_is_enabled", lambda *_args, **_kwargs: True)
 
@@ -422,7 +376,7 @@ async def test_runtime_session_direct_id_enforces_owner_before_public_access(
     )
     monkeypatch.setattr(
         helpers,
-        "get_kb_from_database",
+        "load_knowledge_base_for_runtime",
         AsyncMock(
             return_value=SimpleNamespace(
                 id="kb-sibling",
@@ -442,17 +396,15 @@ async def test_runtime_session_direct_id_enforces_owner_before_public_access(
             "kb-sibling",
             principal,
             request=None,
-            require_available=True,
         )
 
     assert exc_info.value.status_code == 404
 
-    helpers.get_kb_from_database.return_value.owner_scope = account
+    helpers.load_knowledge_base_for_runtime.return_value.owner_scope = account
     assert (
         await helpers.get_authorized_kb_from_database(
             "kb-local",
             principal,
             request=None,
-            require_available=True,
         )
     ).owner_scope == account

@@ -4156,8 +4156,8 @@ async def test_chat_kb_search_applies_retrieval_options_to_assigned_kbs(monkeypa
     monkeypatch.setattr("app.endpoints.knowledge_base_scope.get_database", _fake_get_database)
     monkeypatch.setattr(prep_mod, "search_knowledge_bases_by_ids", _fake_search_knowledge_bases_by_ids)
     monkeypatch.setattr(
-        "app.endpoints.knowledge_base_scope.get_authorized_kb_from_database",
-        AsyncMock(return_value=SimpleNamespace(is_public=True, created_by_user_id=None)),
+        "app.endpoints.knowledge_base_scope.resolve_agent_knowledge_base_scope",
+        AsyncMock(side_effect=lambda **kwargs: kwargs["requested_kb_ids"]),
     )
 
     response = await exec_mod.chat_with_agent(
@@ -4322,8 +4322,8 @@ async def test_chat_query_rewrite_does_not_read_history_before_conversation_acce
     monkeypatch.setattr(exec_mod.ConversationService, "recent_history_for_rewrite", _recent_history)
     monkeypatch.setattr(prep_mod, "search_knowledge_bases_by_ids", _search_knowledge_bases)
     monkeypatch.setattr(
-        "app.endpoints.knowledge_base_scope.get_authorized_kb_from_database",
-        AsyncMock(return_value=SimpleNamespace(is_public=True, created_by_user_id=None)),
+        "app.endpoints.knowledge_base_scope.resolve_agent_knowledge_base_scope",
+        AsyncMock(side_effect=lambda **kwargs: kwargs["requested_kb_ids"]),
     )
 
     with pytest.raises(HTTPException) as exc_info:
@@ -4429,8 +4429,8 @@ async def test_chat_query_rewrite_kb_search_starts_when_authorized_history_is_re
     monkeypatch.setattr(prep_mod, "build_registered_prompt_blocks", _fake_build_registered_prompt_blocks)
     monkeypatch.setattr(prep_mod, "search_knowledge_bases_by_ids", _search_knowledge_bases)
     monkeypatch.setattr(
-        "app.endpoints.knowledge_base_scope.get_authorized_kb_from_database",
-        AsyncMock(return_value=SimpleNamespace(is_public=True, created_by_user_id=None)),
+        "app.endpoints.knowledge_base_scope.resolve_agent_knowledge_base_scope",
+        AsyncMock(side_effect=lambda **kwargs: kwargs["requested_kb_ids"]),
     )
 
     response = await exec_mod.chat_with_agent(
@@ -4471,8 +4471,8 @@ async def test_chat_kb_search_stays_outside_agent_loop_when_retrieval_tool_enabl
     monkeypatch.setattr(prep_mod, "search_knowledge_bases_by_ids", search_knowledge_bases)
     monkeypatch.setattr(exec_mod, "_build_runtime_kwargs", build_runtime_kwargs)
     monkeypatch.setattr(
-        "app.endpoints.knowledge_base_scope.get_authorized_kb_from_database",
-        AsyncMock(return_value=SimpleNamespace(is_public=True, created_by_user_id=None)),
+        "app.endpoints.knowledge_base_scope.resolve_agent_knowledge_base_scope",
+        AsyncMock(side_effect=lambda **kwargs: kwargs["requested_kb_ids"]),
     )
 
     response = await exec_mod.chat_with_agent(

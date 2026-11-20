@@ -1,36 +1,33 @@
-"""Shared knowledge-base read-policy helpers."""
+"""Knowledge-base read and write rules for tenant principals."""
 
-from collections.abc import Iterable
-from typing import Any, TypeVar
+from typing import Protocol
 
-KnowledgeBaseT = TypeVar("KnowledgeBaseT")
+
+class KnowledgeBaseReadSubject(Protocol):
+    """The persisted KB fields the read rule consults."""
+
+    @property
+    def is_public(self) -> bool: ...
+
+    @property
+    def created_by_user_id(self) -> str | None: ...
 
 
 def can_read_knowledge_base(
-    kb: Any,
+    kb: KnowledgeBaseReadSubject,
     *,
     user_id: str | None,
     is_tenant_admin: bool = False,
 ) -> bool:
-    """Return whether a tenant principal may read a KB object."""
-    if is_tenant_admin:
+    """Return whether a tenant principal may read a KB: tenant admins, public KBs, and the creator."""
+    if is_tenant_admin or kb.is_public:
         return True
-    if bool(getattr(kb, "is_public", False)):
-        return True
-    created_by_user_id = getattr(kb, "created_by_user_id", None)
-    return bool(user_id and created_by_user_id and created_by_user_id == user_id)
+    return user_id is not None and kb.created_by_user_id is not None and kb.created_by_user_id == user_id
 
 
-def filter_readable_knowledge_bases(
-    knowledge_bases: Iterable[KnowledgeBaseT],
-    *,
-    user_id: str | None,
-    is_tenant_admin: bool = False,
-) -> list[KnowledgeBaseT]:
-    """Filter loaded KB objects using the same owner/public/admin policy."""
-    return [
-        kb for kb in knowledge_bases if can_read_knowledge_base(kb, user_id=user_id, is_tenant_admin=is_tenant_admin)
-    ]
+def can_write_knowledge_base(*, created_by_user_id: str | None, user_id: str, is_tenant_admin: bool) -> bool:
+    """Return whether a tenant principal may change a KB: its creator or a tenant admin."""
+    return is_tenant_admin or (created_by_user_id is not None and created_by_user_id == user_id)
 
 
 def read_policy_sql_predicate(

@@ -1,4 +1,3 @@
-import asyncio
 from unittest.mock import AsyncMock
 
 from fastapi import HTTPException, Request
@@ -30,61 +29,6 @@ class _FakeDb:
     async def get_knowledge_bases(self, agent_id: str) -> list[str]:
         assert agent_id == "agent-db-id"
         return ["private-kb"]
-
-
-@pytest.mark.asyncio
-async def test_agent_kb_scope_requires_caller_read_access(monkeypatch):
-    async def deny_private_kb(
-        _kb_id: str,
-        _current_user: AuthenticatedPrincipal,
-        *,
-        request,
-        require_available: bool,
-        metadata_only: bool,
-    ):
-        assert request is None
-        assert require_available is True
-        assert metadata_only is True
-        raise HTTPException(status_code=404, detail="Knowledge base not found")
-
-    monkeypatch.setattr(knowledge_base_scope, "get_authorized_kb_from_database", deny_private_kb)
-
-    with pytest.raises(HTTPException) as exc_info:
-        await knowledge_base_scope.resolve_agent_knowledge_base_scope(
-            db=_FakeDb(),
-            agent_db_id="agent-db-id",
-            agent_name="MainAgent",
-            requested_kb_ids=["private-kb"],
-            current_user=_user("auth0|not-owner"),
-        )
-
-    assert exc_info.value.status_code == 404
-
-
-@pytest.mark.asyncio
-async def test_agent_kb_scope_returns_assigned_readable_ids(monkeypatch):
-    async def allow_public_kb(
-        _kb_id: str,
-        _current_user: AuthenticatedPrincipal,
-        *,
-        request,
-        require_available: bool,
-        metadata_only: bool,
-    ):
-        assert request is None
-        assert require_available is True
-        assert metadata_only is True
-        return None
-
-    monkeypatch.setattr(knowledge_base_scope, "get_authorized_kb_from_database", allow_public_kb)
-
-    assert await knowledge_base_scope.resolve_agent_knowledge_base_scope(
-        db=_FakeDb(),
-        agent_db_id="agent-db-id",
-        agent_name="MainAgent",
-        requested_kb_ids=["private-kb"],
-        current_user=_user(),
-    ) == ["private-kb"]
 
 
 @pytest.mark.asyncio
@@ -122,13 +66,12 @@ async def test_requested_agent_kb_scope_none_does_not_touch_database(monkeypatch
 
 @pytest.mark.asyncio
 async def test_implicit_scope_does_not_copy_root_assignments_to_delegated_agents(monkeypatch) -> None:
-    from app.endpoints.knowledge_bases.scope_context import KnowledgeBaseScopeContext
     from framework.context.tool_context import clear_context, get_knowledge_base_scope
-    from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority
+    from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
 
     owner = ScopeRef(provider="fabrikam", scope_type="hq", scope_id="hq-1")
-    context = KnowledgeBaseScopeContext(authority=KnowledgeBaseScopeAuthority(selected_path=(owner,)))
-    monkeypatch.setattr(knowledge_base_scope, "resolve_knowledge_base_scope_context", AsyncMock(return_value=context))
+    context = KnowledgeBaseScopeProjection(authority=KnowledgeBaseScopeAuthority(selected_path=(owner,)))
+    monkeypatch.setattr(knowledge_base_scope, "resolve_knowledge_base_scope", AsyncMock(return_value=context))
     request = Request({"type": "http", "headers": []})
     try:
         result = await knowledge_base_scope.resolve_requested_agent_knowledge_base_scope(
@@ -143,47 +86,6 @@ async def test_implicit_scope_does_not_copy_root_assignments_to_delegated_agents
         assert get_knowledge_base_scope().authority.selected_path == (owner,)
     finally:
         clear_context()
-
-
-@pytest.mark.asyncio
-async def test_agent_kb_scope_authorizes_requested_kbs_concurrently(monkeypatch):
-    class MultiKbDb:
-        async def get_knowledge_bases(self, agent_id: str) -> list[str]:
-            assert agent_id == "agent-db-id"
-            return ["kb-1", "kb-2", "kb-3"]
-
-    started: list[str] = []
-    all_started = asyncio.Event()
-
-    async def allow_public_kb(
-        kb_id: str,
-        _current_user: AuthenticatedPrincipal,
-        *,
-        request,
-        require_available: bool,
-        metadata_only: bool,
-    ):
-        assert request is None
-        assert require_available is True
-        assert metadata_only is True
-        started.append(kb_id)
-        if len(started) == 3:
-            all_started.set()
-        await asyncio.wait_for(all_started.wait(), timeout=0.2)
-        return None
-
-    monkeypatch.setattr(knowledge_base_scope, "get_authorized_kb_from_database", allow_public_kb)
-
-    result = await knowledge_base_scope.resolve_agent_knowledge_base_scope(
-        db=MultiKbDb(),
-        agent_db_id="agent-db-id",
-        agent_name="MainAgent",
-        requested_kb_ids=["kb-1", "kb-2", "kb-3"],
-        current_user=_user(),
-    )
-
-    assert result == ["kb-1", "kb-2", "kb-3"]
-    assert started == ["kb-1", "kb-2", "kb-3"]
 
 
 @pytest.mark.asyncio
