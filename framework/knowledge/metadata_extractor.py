@@ -1,14 +1,15 @@
 # pyright: reportOptionalMemberAccess=false, reportArgumentType=false
 """
-Enhanced Document Metadata Extractor
+Document metadata extraction.
 
-This module provides comprehensive metadata extraction capabilities for documents,
-leveraging LLMs for rich document understanding.
+Extracts document-level metadata (title, author, headers, embedded creation and
+modification dates, content statistics) from a file and its full extracted
+text, once per document.
 """
 
 import asyncio
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from enum import Enum
 from pathlib import Path
 import re
@@ -16,24 +17,11 @@ from typing import Any
 
 from bs4 import BeautifulSoup
 
-from framework.context.tool_context import get_tenant_id
+from framework.knowledge.exceptions import ChunkingError
 from framework.knowledge.utils import get_document_type_from_extension
-from framework.llm.reasoning import background_reasoning_for_model
-from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
-from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
 
 logger = get_logger()
-
-# Strict JSON schema for the enrichment LLM call — summary + topics.
-_METADATA_ENRICHMENT_SCHEMA = strict_json_schema(
-    "document_enrichment",
-    properties={
-        "summary": {"type": "string"},
-        "topics": {"type": "array", "items": {"type": "string"}},
-    },
-    required=["summary", "topics"],
-)
 
 
 class MetadataType(str, Enum):
@@ -60,7 +48,6 @@ class DocumentMetadata:
     # Temporal metadata
     created_date: datetime | None = None
     modified_date: datetime | None = None
-    accessed_date: datetime | None = None
 
     # Document structure
     title: str | None = None
@@ -97,6 +84,44 @@ class DocumentMetadata:
             self.chunk_metadata = {}
 
 
+_PDF_DATE_RE = re.compile(
+    r"^D:(?P<year>\d{4})(?P<month>\d{2})?(?P<day>\d{2})?(?P<hour>\d{2})?(?P<minute>\d{2})?(?P<second>\d{2})?"
+    r"(?P<tz>Z|[+-]\d{2}'?\d{2}'?)?"
+)
+
+
+def _parse_pdf_date(value: str) -> datetime | None:
+    """Parse a PDF date string (ISO 32000 ``D:YYYYMMDDHHmmSSOHH'mm``); unset or unparseable dates are ``None``.
+
+    The date is document-supplied metadata, so a malformed value means the
+    document records no usable date, not that ingestion should fail.
+    """
+    match = _PDF_DATE_RE.match(value)
+    if match is None:
+        return None
+    parts = match.groupdict()
+    tz = parts["tz"]
+    try:
+        tzinfo = None
+        if tz == "Z":
+            tzinfo = timezone.utc
+        elif tz:
+            digits = tz[1:].replace("'", "")
+            offset = timedelta(hours=int(digits[:2]), minutes=int(digits[2:4]))
+            tzinfo = timezone(offset if tz[0] == "+" else -offset)
+        return datetime(
+            int(parts["year"]),
+            int(parts["month"] or 1),
+            int(parts["day"] or 1),
+            int(parts["hour"] or 0),
+            int(parts["minute"] or 0),
+            int(parts["second"] or 0),
+            tzinfo=tzinfo,
+        )
+    except ValueError:
+        return None
+
+
 class MetadataExtractor:
     """Enhanced metadata extractor using multiple strategies."""
 
@@ -104,6 +129,7 @@ class MetadataExtractor:
         self.extraction_methods = {
             ".pdf": self._extract_pdf_metadata,
             ".docx": self._extract_docx_metadata,
+            ".pptx": self._extract_pptx_metadata,
             ".md": self._extract_markdown_metadata,
             ".html": self._extract_html_metadata,
             ".txt": self._extract_text_metadata,
@@ -115,7 +141,6 @@ class MetadataExtractor:
         file_path: str,
         content: str = None,
         extraction_types: list[MetadataType] = None,
-        use_llm: bool = False,
     ) -> DocumentMetadata:
         """
         Extract comprehensive metadata from a document.
@@ -153,96 +178,23 @@ class MetadataExtractor:
             structural_metadata = self._extract_structural_metadata(content, file_ext)
             metadata = self._merge_metadata(metadata, structural_metadata)
 
-        if use_llm:
-            # Skip the LLM call entirely if a file-format extractor (PDF
-            # properties, DOCX core props, MD frontmatter) already populated
-            # both ``summary`` and ``keywords``. The enrichment fields produced
-            # by this path duplicate that work — no need to spend tokens.
-            if metadata.summary and metadata.summary.strip() and metadata.keywords:
-                return metadata
-
-            # API verified: litellm completion v1.0+
-            from framework.llm.litellm_service import LiteLLMService
-            from framework.services import ServiceRegistry
-
-            llm_service = ServiceRegistry.get("llm_service", LiteLLMService)
-
-            prompt = (
-                "You are helping to catalog a document.\n"
-                "Produce a concise 1-3 sentence factual summary and 5-10 "
-                "key topics.\n\n"
-                f"Document path: {file_path}\n\n"
-                "Document content (truncated if long):\n" + content[:4000]
-            )
-
-            from framework.services.tenant_llm_service import resolve_task_model
-
-            resolved = await resolve_task_model("document metadata extraction", require_json_schema=True)
-            completion = await llm_service.create_chat_completion(
-                messages=[{"role": "user", "content": prompt}],
-                model=resolved.model,
-                stream=False,
-                # Pin background reasoning explicitly: this helper must never inherit a
-                # chat-path reasoning default, whose change would silently move its
-                # cost and latency budget.
-                reasoning=background_reasoning_for_model(resolved.model),
-                response_format=_METADATA_ENRICHMENT_SCHEMA,
-                tenant_id=get_tenant_id(),
-                context=LLMUsageContext(agent_name=SYSTEM_USAGE_AGENT_NAME),
-                _resolved_model=resolved,
-            )
-
-            if completion and getattr(completion, "choices", None):
-                raw = (completion.choices[0].message.content or "").strip()
-                import json as _json
-
-                try:
-                    payload = _json.loads(raw)
-                except _json.JSONDecodeError as exc:
-                    logger.warning(f"LLM metadata enrichment returned non-JSON: {exc}")
-                    payload = {}
-                summary_text = str(payload.get("summary") or "").strip()
-                topics_list = [t.strip() for t in payload.get("topics") or [] if isinstance(t, str) and t.strip()]
-                if summary_text:
-                    metadata.summary = summary_text
-                if topics_list:
-                    metadata.keywords = topics_list
-
         return metadata
 
     def _extract_basic_metadata(self, file_path: str) -> DocumentMetadata:
-        """Extract basic file-level metadata."""
-        import urllib.parse
+        """Extract file-level metadata.
 
-        # Check if this is a URL (starts with http/https)
-        parsed_url = urllib.parse.urlparse(file_path)
-        if parsed_url.scheme in ("http", "https"):
-            # Handle URL metadata
-            return DocumentMetadata(
-                file_name=parsed_url.path.split("/")[-1] or "index.html",
-                file_path=file_path,  # Keep the full URL
-                file_type=get_document_type_from_extension(file_path) or "html",
-                file_size=0,  # URLs don't have file size
-                file_extension=".html",  # Assume HTML for web content
-                created_date=datetime.now(),  # Use current time for URLs
-                modified_date=datetime.now(),
-                accessed_date=datetime.now(),
-                extraction_method="url_basic",
-            )
-
-        # Handle regular file paths
+        Dates are left unset here: the file on disk is a staging copy whose
+        timestamps record when it was downloaded, not when the document was
+        written. Format extractors fill dates the document itself records.
+        """
         path = Path(file_path)
-        stat = path.stat()
 
         return DocumentMetadata(
             file_name=path.name,
             file_path=str(path.absolute()),
             file_type=get_document_type_from_extension(file_path),
-            file_size=stat.st_size,
+            file_size=path.stat().st_size,
             file_extension=path.suffix.lower(),
-            created_date=datetime.fromtimestamp(stat.st_ctime),
-            modified_date=datetime.fromtimestamp(stat.st_mtime),
-            accessed_date=datetime.fromtimestamp(stat.st_atime),
             extraction_method="basic",
         )
 
@@ -374,6 +326,8 @@ class MetadataExtractor:
             "author": metadata["Author"],
             "subject": metadata["Subject"],
             "keywords": metadata["Keywords"].split(",") if metadata["Keywords"] else [],
+            "created_date": _parse_pdf_date(metadata["CreationDate"]),
+            "modified_date": _parse_pdf_date(metadata["ModDate"]),
             "extraction_method": "pypdfium2",
         }
 
@@ -404,6 +358,21 @@ class MetadataExtractor:
         enhanced["title"] = enhanced["title"] or (headers[0] if headers else None)
 
         return enhanced
+
+    async def _extract_pptx_metadata(self, file_path: str, _content: str) -> dict[str, Any]:
+        """Extract PPTX core properties, including the dates the deck records."""
+        from pptx import Presentation
+
+        props = Presentation(file_path).core_properties
+        return {
+            "title": props.title or None,
+            "author": props.author or None,
+            "subject": props.subject or None,
+            "keywords": props.keywords.split(",") if props.keywords else [],
+            "created_date": props.created,
+            "modified_date": props.modified,
+            "extraction_method": "python-pptx",
+        }
 
     async def _extract_markdown_metadata(self, _file_path: str, content: str) -> dict[str, Any]:
         """Extract Markdown-specific metadata."""
@@ -450,11 +419,14 @@ class MetadataExtractor:
             "extraction_method": "text_parser",
         }
 
-    async def _extract_json_metadata(self, _file_path: str, content: str) -> dict[str, Any]:
+    async def _extract_json_metadata(self, file_path: str, content: str) -> dict[str, Any]:
         """Extract JSON-specific metadata."""
         import json
 
-        data = json.loads(content)
+        try:
+            data = json.loads(content)
+        except json.JSONDecodeError as exc:
+            raise ChunkingError(f"'{Path(file_path).name}' is not valid JSON: {exc}", document_path=file_path) from exc
 
         def count_structure(obj, depth=0):
             if isinstance(obj, dict):

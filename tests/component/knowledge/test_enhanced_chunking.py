@@ -7,6 +7,7 @@ import tempfile
 
 from pydantic import ValidationError
 import pytest
+import tiktoken
 
 from framework.knowledge.base import Document
 from framework.knowledge.chunking import (
@@ -141,15 +142,12 @@ class TestQualityMetrics:
     """Tests for chunk quality metrics."""
 
     def test_token_counting(self, basic_config):
-        """Test token counting via cached _count_tokens."""
-        chunker = RecursiveChunker(basic_config)
+        """Token-measured chunks report their cl100k token count."""
+        chunker = RecursiveChunker(basic_config.model_copy(update={"length_function": LengthFunction.TOKEN}))
         test_text = "This is a test sentence. This is another test sentence!"
 
-        count = chunker._count_tokens(test_text)
-        assert count > 0
-        # Second call should hit cache
-        count2 = chunker._count_tokens(test_text)
-        assert count == count2
+        [chunk] = chunker.chunk_text(test_text, {"source_file": "sentence.txt"})
+        assert chunk.token_count == len(tiktoken.get_encoding("cl100k_base").encode(chunk.content))
 
 
 class TestFileKnowledgeSourceIntegration:

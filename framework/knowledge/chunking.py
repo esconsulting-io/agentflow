@@ -1,5 +1,6 @@
-from abc import ABC
+from abc import ABC, abstractmethod
 import asyncio
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
 from importlib import metadata as importlib_metadata
@@ -11,8 +12,8 @@ from typing import Any, cast
 
 from langchain_text_splitters import (
     HTMLHeaderTextSplitter,
+    Language,
     MarkdownHeaderTextSplitter,
-    PythonCodeTextSplitter,
     RecursiveCharacterTextSplitter,
     RecursiveJsonSplitter,
 )
@@ -31,7 +32,8 @@ from framework.knowledge.constants import (
     SEMANTIC_BOUNDARY_MODEL_IGNORE_PATTERNS,
     SEMANTIC_BOUNDARY_MODEL_REVISION,
 )
-from framework.knowledge.metadata_extractor import DocumentMetadata, metadata_extractor
+from framework.knowledge.exceptions import ChunkingError
+from framework.knowledge.metadata_extractor import DocumentMetadata
 from framework.logging.enhanced_logger import get_logger
 
 _TIKTOKEN_ENC = tiktoken.get_encoding("cl100k_base")
@@ -97,7 +99,10 @@ _SUPPORTED_CHUNKING_STRATEGIES: tuple[dict[str, Any], ...] = (
     {
         "value": ChunkingStrategy.CHARACTER.value,
         "label": "Character",
-        "description": "Fixed-size character windows with overlap. Useful for uniform logs, CSV, and plain text.",
+        "description": (
+            "Fixed-size windows of chunk-size units with overlap, cut at exact positions. Useful for uniform "
+            "logs, CSV, and plain text."
+        ),
         "available": True,
     },
     {
@@ -115,13 +120,19 @@ _SUPPORTED_CHUNKING_STRATEGIES: tuple[dict[str, Any], ...] = (
     {
         "value": ChunkingStrategy.CODE.value,
         "label": "Code-aware",
-        "description": "Python-aware code splitting today. Other languages use the same conservative splitter.",
+        "description": (
+            "Splits on class and function boundaries for the file's language, then on blank lines. "
+            "Files without a recognized language split on blank lines and lines."
+        ),
         "available": True,
     },
     {
         "value": ChunkingStrategy.JSON.value,
         "label": "JSON-aware",
-        "description": "Parses JSON and splits by object structure; invalid JSON falls back to recursive splitting.",
+        "description": (
+            "Parses JSON and splits by object structure up to the chunk size. Invalid JSON fails the file. "
+            "JSON chunks do not overlap."
+        ),
         "available": True,
     },
     {
@@ -149,19 +160,14 @@ def get_supported_chunking_strategies() -> list[dict[str, Any]]:
 
 
 def parse_chunking_strategy(name: str | None) -> ChunkingStrategy | None:
-    """Parse a user-supplied chunking strategy, raising ValueError for invalid names.
+    """Parse a chunking strategy name exactly; ``None`` means each document type's default strategy.
 
-    Returns ``None`` for any of: ``None``, an empty/whitespace string, or the
-    literal sentinel ``"auto"``. All three mean "let the KB pick the default
-    based on document type" — they are intentionally collapsed.
+    Raises ValueError for any other spelling, including case or whitespace variants.
     """
     if name is None:
         return None
-    normalized = str(name).strip().lower()
-    if not normalized or normalized == "auto":
-        return None
     try:
-        return ChunkingStrategy(normalized)
+        return ChunkingStrategy(name)
     except ValueError as exc:
         valid = ", ".join(strategy.value for strategy in ChunkingStrategy)
         raise ValueError(f"Invalid chunking_strategy '{name}'. Valid values: {valid}") from exc
@@ -211,91 +217,125 @@ class EnhancedDocument(Document):
     document_metadata: DocumentMetadata | None = None
 
 
-class BaseChunker(ABC):  # noqa: B024
+@dataclass(frozen=True)
+class _ChunkSpan:
+    """One chunk's text plus its character span in the source text when the span is known."""
+
+    content: str
+    start: int | None
+    end: int | None = None
+    metadata: dict[str, Any] | None = None
+
+
+def _document_metadata_fields(document_metadata: DocumentMetadata) -> dict[str, Any]:
+    return {
+        "document_title": document_metadata.title,
+        "document_author": document_metadata.author,
+        "document_type": document_metadata.file_type,
+        "file_size": document_metadata.file_size,
+        "created_date": document_metadata.created_date.isoformat() if document_metadata.created_date else None,
+        "modified_date": document_metadata.modified_date.isoformat() if document_metadata.modified_date else None,
+        "word_count": document_metadata.word_count,
+        "language": document_metadata.language,
+        "headers": document_metadata.headers,
+        "keywords": document_metadata.keywords,
+        "llm_summary": document_metadata.summary,
+    }
+
+
+def _first_line(chunk: str) -> str:
+    """Search key for chunks whose splitter rewrites line joins: the chunk's first non-blank line."""
+    for line in chunk.splitlines():
+        if line.strip():
+            return line.strip()[:80]
+    return ""
+
+
+def _verbatim_prefix(chunk: str) -> str:
+    return chunk[:80]
+
+
+def _locate_chunks(text: str, chunks: list[str], search_key: Callable[[str], str]) -> list[int | None]:
+    """Locate each chunk in the source text, in order.
+
+    Chunks overlap, so the next chunk usually starts *before* the previous one
+    ends — the search cursor advances one character past each found start,
+    never past the whole chunk. A chunk that cannot be found gets no position
+    rather than a guessed one.
+    """
+    positions: list[int | None] = []
+    cursor = 0
+    for chunk in chunks:
+        key = search_key(chunk)
+        found = text.find(key, cursor) if key else -1
+        if found == -1:
+            positions.append(None)
+            continue
+        positions.append(found)
+        cursor = found + 1
+    return positions
+
+
+class BaseChunker(ABC):
     """Base class for all chunking strategies."""
+
+    strategy_name: str
 
     def __init__(self, config: ChunkingConfig | None = None, **kwargs):
         self.config = config if config is not None else ChunkingConfig(**kwargs)
         self._use_token_counting = self.config.length_function == LengthFunction.TOKEN
 
-    def _count_tokens(self, text: str) -> int:
-        """Count tokens using tiktoken cl100k_base."""
-        return _count_tokens(text)
-
+    @abstractmethod
     def chunk_text(self, text: str, metadata: dict[str, Any] | None = None) -> list[EnhancedDocument]:
-        """Chunk text into documents with enhanced metadata.
-        Subclasses should override; default raises NotImplementedError but keeps class concrete for testing.
-        """
-        raise NotImplementedError("chunk_text must be implemented by subclasses")
+        """Split text into chunks; every chunk whose source span is known records ``chunk_position``."""
 
     async def chunk_text_with_metadata(
         self,
         text: str,
-        file_path: str | None = None,
         metadata: dict[str, Any] | None = None,
-        enable_llm_enrichment: bool = False,
+        document_metadata: DocumentMetadata | None = None,
     ) -> list[EnhancedDocument]:
-        """Chunk text with enhanced document metadata extraction."""
-        document_metadata = None
-        if file_path:
-            document_metadata = await metadata_extractor.extract_metadata(
-                file_path, text, use_llm=enable_llm_enrichment
-            )
+        """Chunk text off the event loop and attach document metadata and positional provenance.
 
+        ``document_metadata`` is extracted once per document by the caller, so every segment
+        of a paged document (PDF pages, slides) carries the same document-level values.
+        """
         chunks = await asyncio.to_thread(self.chunk_text, text, metadata)
 
-        for chunk in chunks:
-            chunk.document_metadata = document_metadata
-
-            if document_metadata:
-                enhanced_metadata = {
-                    **chunk.metadata,
-                    "document_title": document_metadata.title,
-                    "document_author": document_metadata.author,
-                    "document_type": document_metadata.file_type,
-                    "file_size": document_metadata.file_size,
-                    "created_date": (
-                        document_metadata.created_date.isoformat() if document_metadata.created_date else None
-                    ),
-                    "modified_date": (
-                        document_metadata.modified_date.isoformat() if document_metadata.modified_date else None
-                    ),
-                    "word_count": document_metadata.word_count,
-                    "language": document_metadata.language,
-                    "headers": document_metadata.headers,
-                    "keywords": document_metadata.keywords,
-                    "llm_summary": (document_metadata.summary if hasattr(document_metadata, "summary") else None),
-                }
-                chunk.metadata = enhanced_metadata
-
         for i, chunk in enumerate(chunks):
-            chunk_provenance = {
-                "prev_chunk_id": chunks[i - 1].id if i > 0 else None,
-                "next_chunk_id": chunks[i + 1].id if i < len(chunks) - 1 else None,
-            }
+            if document_metadata is not None:
+                chunk.document_metadata = document_metadata
+                chunk.metadata = {**chunk.metadata, **_document_metadata_fields(document_metadata)}
+            chunk.metadata["prev_chunk_id"] = chunks[i - 1].id if i > 0 else None
+            chunk.metadata["next_chunk_id"] = chunks[i + 1].id if i < len(chunks) - 1 else None
 
-            chunk_start = chunk.metadata.get("chunk_position", 0)
-            chunk_end = chunk.metadata.get("chunk_end_position", chunk_start + len(chunk.content))
-
-            provenance = extract_chunk_provenance(text, chunk_start, chunk_end)
-            chunk_provenance.update(provenance)
-
-            chunk.metadata.update(chunk_provenance)
+            chunk_start = chunk.metadata.get("chunk_position")
+            if chunk_start is not None:
+                chunk_end = chunk.metadata.get("chunk_end_position", chunk_start + len(chunk.content))
+                chunk.metadata.update(extract_chunk_provenance(text, chunk_start, chunk_end))
 
         return chunks
 
-    def _get_length_function(self):
+    def _get_length_function(self) -> Callable[[str], int]:
         """Get the appropriate length function based on configuration."""
         if self._use_token_counting:
-            return self._count_tokens
-        elif self.config.length_function == LengthFunction.WORD:
+            return _count_tokens
+        if self.config.length_function == LengthFunction.WORD:
             return lambda x: len(x.split())
-        else:
-            return len
+        return len
 
     def _calculate_overlap(self, chunk_size: int) -> int:
         """Absolute overlap for a chunk size; ``config.overlap`` is a fraction (0.15 = 15%)."""
         return int(chunk_size * self.config.overlap)
+
+    def _recursive_splitter(self, separators: list[str]) -> RecursiveCharacterTextSplitter:
+        return RecursiveCharacterTextSplitter(
+            chunk_size=self.config.chunk_size,
+            chunk_overlap=self._calculate_overlap(self.config.chunk_size),
+            length_function=self._get_length_function(),
+            separators=separators,
+            keep_separator=True,
+        )
 
     def _add_document_context(self, chunks: list[str], metadata: dict[str, Any] | None = None) -> list[str]:
         """Add document context to chunks if enabled."""
@@ -303,9 +343,9 @@ class BaseChunker(ABC):  # noqa: B024
             return chunks
 
         context_parts = []
-        if metadata and metadata.get("title"):
+        if metadata.get("title"):
             context_parts.append(f"Document: {metadata['title']}")
-        if metadata and metadata.get("section"):
+        if metadata.get("section"):
             context_parts.append(f"Section: {metadata['section']}")
 
         if context_parts:
@@ -314,7 +354,7 @@ class BaseChunker(ABC):  # noqa: B024
 
         return chunks
 
-    def _merge_small_chunks(self, chunks: list[tuple[int, str]]) -> list[tuple[int, str]]:
+    def _merge_small_chunks(self, chunks: list[tuple[int | None, str]]) -> list[tuple[int | None, str]]:
         """Merge adjacent small chunks to meet minimum token requirements.
 
         Operates on ``(position, text)`` pairs; a merged chunk keeps the
@@ -323,13 +363,13 @@ class BaseChunker(ABC):  # noqa: B024
         if not self.config.merge_small_chunks or not self._use_token_counting:
             return chunks
 
-        merged_chunks: list[tuple[int, str]] = []
-        current_start = 0
+        merged_chunks: list[tuple[int | None, str]] = []
+        current_start: int | None = 0
         current_chunk = ""
         current_tokens = 0
 
         for chunk_start, chunk in chunks:
-            chunk_tokens = self._count_tokens(chunk)
+            chunk_tokens = _count_tokens(chunk)
 
             if not current_chunk:
                 current_start, current_chunk, current_tokens = chunk_start, chunk, chunk_tokens
@@ -342,7 +382,7 @@ class BaseChunker(ABC):  # noqa: B024
 
             if current_tokens < self.config.min_tokens_per_chunk:
                 current_chunk = current_chunk + "\n\n" + chunk
-                current_tokens = self._count_tokens(current_chunk)
+                current_tokens = _count_tokens(current_chunk)
             else:
                 merged_chunks.append((current_start, current_chunk))
                 current_start, current_chunk, current_tokens = chunk_start, chunk, chunk_tokens
@@ -352,120 +392,112 @@ class BaseChunker(ABC):  # noqa: B024
 
         return merged_chunks
 
-    def _positioned_chunks(self, text: str, chunks: list[str]) -> list[tuple[int, str]]:
-        """Locate each verbatim splitter chunk in the source text.
-
-        Chunks overlap, so the next chunk usually starts *before* the previous
-        one ends — the search cursor advances one character past each found
-        start, never past the whole chunk.
-        """
-        positioned: list[tuple[int, str]] = []
-        search_from = 0
-        for chunk in chunks:
-            chunk_start = text.find(chunk[:80], search_from)
-            if chunk_start == -1:
-                chunk_start = search_from
-            positioned.append((chunk_start, chunk))
-            search_from = chunk_start + 1
-        return positioned
+    def _build_documents(self, spans: list[_ChunkSpan], metadata: dict[str, Any] | None) -> list[EnhancedDocument]:
+        """The one place a chunk list becomes ``EnhancedDocument`` objects."""
+        base_metadata = metadata or {}
+        source_file = base_metadata.get("source_file", "unknown")
+        total = len(spans)
+        documents = []
+        for index, span in enumerate(spans):
+            chunk_metadata: dict[str, Any] = {
+                **base_metadata,
+                **(span.metadata or {}),
+                "chunk_strategy": self.strategy_name,
+                "chunk_index": index,
+                "total_chunks": total,
+            }
+            if span.start is not None:
+                chunk_metadata["chunk_position"] = span.start
+            if span.end is not None:
+                chunk_metadata["chunk_end_position"] = span.end
+            documents.append(
+                EnhancedDocument(
+                    id=f"{source_file}_{index}",
+                    content=span.content,
+                    metadata=chunk_metadata,
+                    token_count=_count_tokens(span.content) if self._use_token_counting else None,
+                    character_count=len(span.content),
+                    chunk_index=index,
+                    total_chunks=total,
+                )
+            )
+        return documents
 
 
 class RecursiveChunker(BaseChunker):
     """Enhanced recursive character text splitter."""
 
-    def chunk_text(self, text: str, metadata: dict[str, Any] | None = None) -> list[EnhancedDocument]:
-        length_function = self._get_length_function()
-        overlap = self._calculate_overlap(self.config.chunk_size)
+    strategy_name = "recursive"
 
-        # Custom separators based on document type
+    def chunk_text(self, text: str, metadata: dict[str, Any] | None = None) -> list[EnhancedDocument]:
         separators = ["\n\n", "\n", ". ", " ", ""]
         if metadata and metadata.get("source_type") == "code":
             separators = ["\n\nclass ", "\n\ndef ", "\n\n", "\n", " ", ""]
         elif metadata and metadata.get("source_type") == "markdown":
             separators = ["\n## ", "\n### ", "\n\n", "\n", " ", ""]
 
-        splitter = RecursiveCharacterTextSplitter(
-            chunk_size=self.config.chunk_size,
-            chunk_overlap=overlap,
-            length_function=length_function,
-            separators=separators,
-            keep_separator=True,
-        )
-
         # Positions must come from the verbatim splitter output — the context
         # prefix and merge joins below rewrite chunk text and would break
         # position lookup (and with it page attribution).
-        positioned = self._merge_small_chunks(self._positioned_chunks(text, splitter.split_text(text)))
+        raw_chunks = self._recursive_splitter(separators).split_text(text)
+        positioned = self._merge_small_chunks(
+            list(zip(_locate_chunks(text, raw_chunks, _verbatim_prefix), raw_chunks, strict=True))
+        )
         chunks = self._add_document_context([chunk for _, chunk in positioned], metadata)
-
-        enhanced_docs = []
-
-        for i, ((chunk_start, _), chunk) in enumerate(zip(positioned, chunks, strict=True)):
-            enhanced_docs.append(
-                EnhancedDocument(
-                    id=f"{(metadata or {}).get('source_file', 'unknown')}_{i}",
-                    content=chunk,
-                    metadata={
-                        **(metadata or {}),
-                        "chunk_strategy": "recursive",
-                        "chunk_index": i,
-                        "total_chunks": len(chunks),
-                        "chunk_position": chunk_start,
-                    },
-                    token_count=self._count_tokens(chunk) if self._use_token_counting else None,
-                    character_count=len(chunk),
-                    chunk_index=i,
-                    total_chunks=len(chunks),
-                )
-            )
-
-        return enhanced_docs
+        return self._build_documents(
+            [_ChunkSpan(chunk, start) for (start, _), chunk in zip(positioned, chunks, strict=True)], metadata
+        )
 
 
 class CharacterChunker(BaseChunker):
-    """Fixed-size character chunker with deterministic overlap."""
+    """Fixed-size windows cut at exact source positions.
+
+    Window size and overlap are measured in the configured length unit
+    (tokens, characters, or words), so ``chunk_size`` means the same thing
+    here as for every other strategy; windows are sliced verbatim from the
+    source text.
+    """
+
+    strategy_name = "character"
+
+    def _unit_starts(self, text: str) -> list[int]:
+        """Character offset where each length unit of ``text`` starts."""
+        if self.config.length_function == LengthFunction.TOKEN:
+            _, offsets = _TIKTOKEN_ENC.decode_with_offsets(_TIKTOKEN_ENC.encode(text))
+            return offsets
+        if self.config.length_function == LengthFunction.WORD:
+            return [match.start() for match in re.finditer(r"\S+", text)]
+        return list(range(len(text)))
 
     def chunk_text(self, text: str, metadata: dict[str, Any] | None = None) -> list[EnhancedDocument]:
         if not text:
             return []
 
-        chunk_size = max(1, int(self.config.chunk_size))
-        overlap = min(max(0, self._calculate_overlap(chunk_size)), chunk_size - 1)
-        step = max(1, chunk_size - overlap)
-        source_file = (metadata or {}).get("source_file", "unknown")
-        chunks: list[tuple[int, str]] = []
+        chunk_size = self.config.chunk_size
+        overlap = min(self._calculate_overlap(chunk_size), chunk_size - 1)
+        step = chunk_size - overlap
+        unit_starts = self._unit_starts(text)
+        spans: list[_ChunkSpan] = []
 
-        start = 0
-        while start < len(text):
-            chunk = text[start : start + chunk_size]
+        first_unit = 0
+        while first_unit < len(unit_starts):
+            last_unit = first_unit + chunk_size
+            start = unit_starts[first_unit]
+            end = unit_starts[last_unit] if last_unit < len(unit_starts) else len(text)
+            chunk = text[start:end]
             if chunk.strip():
-                chunks.append((start, chunk))
-            if start + chunk_size >= len(text):
+                spans.append(_ChunkSpan(chunk, start, end))
+            if last_unit >= len(unit_starts):
                 break
-            start += step
+            first_unit += step
 
-        return [
-            EnhancedDocument(
-                id=f"{source_file}_{i}",
-                content=chunk,
-                metadata={
-                    **(metadata or {}),
-                    "chunk_strategy": "character",
-                    "chunk_index": i,
-                    "total_chunks": len(chunks),
-                    "chunk_position": start_position,
-                },
-                token_count=self._count_tokens(chunk) if self._use_token_counting else None,
-                character_count=len(chunk),
-                chunk_index=i,
-                total_chunks=len(chunks),
-            )
-            for i, (start_position, chunk) in enumerate(chunks)
-        ]
+        return self._build_documents(spans, metadata)
 
 
 class TokenAwareChunker(BaseChunker):
     """Fixed-size token chunking optimized for LLMs."""
+
+    strategy_name = "token_aware"
 
     def chunk_text(self, text: str, metadata: dict[str, Any] | None = None) -> list[EnhancedDocument]:
         if not self._use_token_counting:
@@ -489,180 +521,162 @@ class TokenAwareChunker(BaseChunker):
             chunk_overlap=overlap,
         ).chunk(text)
         chunks = self._add_document_context([chunk.text for chunk in chonkie_chunks], metadata)
-
-        return [
-            EnhancedDocument(
-                id=f"{(metadata or {}).get('source_file', 'unknown')}_{i}",
-                content=chunk,
-                metadata={
-                    **(metadata or {}),
-                    "chunk_strategy": "token_aware",
-                    "chunk_index": i,
-                    "total_chunks": len(chunks),
-                    "original_chunk_index": i,
-                    "split_depth": 0,
-                    "chunk_position": chonkie_chunk.start_index,
-                    "chunk_end_position": chonkie_chunk.end_index,
-                },
-                token_count=self._count_tokens(chunk),
-                character_count=len(chunk),
-                chunk_index=i,
-                total_chunks=len(chunks),
-            )
-            for i, (chonkie_chunk, chunk) in enumerate(zip(chonkie_chunks, chunks, strict=True))
-        ]
+        return self._build_documents(
+            [
+                _ChunkSpan(chunk, chonkie_chunk.start_index, chonkie_chunk.end_index)
+                for chonkie_chunk, chunk in zip(chonkie_chunks, chunks, strict=True)
+            ],
+            metadata,
+        )
 
 
 class JsonChunker(BaseChunker):
-    """Chunker for JSON documents."""
+    """Chunker for JSON documents: splits by object structure up to ``chunk_size``.
+
+    JSON chunks are re-serialized objects, not source slices, so they carry no
+    source position and do not overlap.
+    """
+
+    strategy_name = "json"
 
     def chunk_text(self, text: str, metadata: dict[str, Any] | None = None) -> list[EnhancedDocument]:
+        source_file = (metadata or {}).get("source_file", "document")
         try:
             json_data = json.loads(text)
-        except json.JSONDecodeError:
-            logger.warning("Invalid JSON passed to JsonChunker; falling back to recursive splitting.")
-            fallback_config = self.config.model_copy(update={"strategy": ChunkingStrategy.RECURSIVE})
-            return RecursiveChunker(fallback_config).chunk_text(text, metadata)
-
-        splitter = RecursiveJsonSplitter()
-        chunks = splitter.split_text(json_data=json_data)
-
-        return [
-            EnhancedDocument(
-                id=f"{(metadata or {}).get('source_file', 'unknown')}_{i}",
-                content=chunk,
-                metadata={
-                    **(metadata or {}),
-                    "chunk_strategy": "json",
-                    "chunk_index": i,
-                    "total_chunks": len(chunks),
-                },
-                token_count=self._count_tokens(chunk) if self._use_token_counting else None,
-                character_count=len(chunk),
-                chunk_index=i,
-                total_chunks=len(chunks),
+        except json.JSONDecodeError as exc:
+            raise ChunkingError(
+                f"'{source_file}' is not valid JSON, so the JSON chunking strategy cannot split it: {exc}",
+                chunking_strategy="json",
+            ) from exc
+        if not isinstance(json_data, (dict, list)):
+            raise ChunkingError(
+                f"'{source_file}' is a bare JSON value; the JSON chunking strategy needs an object or array"
             )
-            for i, chunk in enumerate(chunks)
-        ]
+
+        length_function = self._get_length_function()
+
+        class _SizedJsonSplitter(RecursiveJsonSplitter):
+            @staticmethod
+            def _json_size(data: dict[str, Any]) -> int:
+                return length_function(json.dumps(data))
+
+        chunks = _SizedJsonSplitter(max_chunk_size=self.config.chunk_size).split_text(
+            json_data=json_data, convert_lists=isinstance(json_data, list)
+        )
+        return self._build_documents([_ChunkSpan(chunk, None) for chunk in chunks], metadata)
 
 
 class _StructureAwareChunker(BaseChunker):
-    """Base for chunkers that split on document structure (headers) then apply size control.
-
-    Oversized sections are recursively split to stay within chunk_size limits —
-    adapted from LLM2KG's hybrid chunking approach.
-    """
-
-    def _split_oversized_section(self, text: str) -> list[str]:
-        """Split a section that exceeds chunk_size using recursive character splitting."""
-        length_fn = self._get_length_function()
-        overlap = self._calculate_overlap(self.config.chunk_size)
-        splitter = RecursiveCharacterTextSplitter(
-            chunk_size=self.config.chunk_size,
-            chunk_overlap=overlap,
-            length_function=length_fn,
-            separators=["\n\n", "\n", ". ", " ", ""],
-            keep_separator=True,
-        )
-        return splitter.split_text(text)
+    """Base for chunkers that split on headers, then split any section larger than ``chunk_size``."""
 
     def _build_docs_from_header_chunks(
         self,
-        chunks: list,
-        strategy: str,
+        text: str,
+        sections: list,
         metadata: dict[str, Any] | None,
     ) -> list[EnhancedDocument]:
-        """Convert header-split LangChain docs to EnhancedDocuments, splitting oversized sections."""
         length_fn = self._get_length_function()
-        enhanced_docs = []
-        doc_index = 0
+        splitter = self._recursive_splitter(["\n\n", "\n", ". ", " ", ""])
+        pieces: list[tuple[str, dict[str, Any]]] = []
 
-        for chunk in chunks:
-            text = chunk.page_content
-            # Build section metadata from header hierarchy
-            md = {"chunk_strategy": strategy, **(metadata or {}), **chunk.metadata}
-            for hdr in ("Header 1", "Header 2", "Header 3"):
-                if hdr in chunk.metadata:
-                    md["section_title"] = chunk.metadata[hdr]
+        for section in sections:
+            section_metadata = dict(section.metadata)
+            for header in ("Header 1", "Header 2", "Header 3"):
+                if header in section.metadata:
+                    section_metadata["section_title"] = section.metadata[header]
                     break
+            section_text = section.page_content
+            sub_texts = (
+                splitter.split_text(section_text)
+                if length_fn(section_text) > self.config.chunk_size
+                else [section_text]
+            )
+            pieces.extend((sub_text, section_metadata) for sub_text in sub_texts if sub_text.strip())
 
-            # Size control: split oversized sections
-            if length_fn(text) > self.config.chunk_size * 1.5:
-                sub_texts = self._split_oversized_section(text)
-            else:
-                sub_texts = [text]
-
-            for sub_text in sub_texts:
-                if not sub_text.strip():
-                    continue
-                enhanced_docs.append(
-                    EnhancedDocument(
-                        id=f"{(metadata or {}).get('source_file', 'unknown')}_{doc_index}",
-                        content=sub_text,
-                        metadata={**md, "chunk_index": doc_index},
-                        token_count=self._count_tokens(sub_text) if self._use_token_counting else None,
-                        character_count=len(sub_text),
-                        chunk_index=doc_index,
-                    )
-                )
-                doc_index += 1
-
-        # Backfill total_chunks
-        for doc in enhanced_docs:
-            doc.total_chunks = len(enhanced_docs)
-            doc.metadata["total_chunks"] = len(enhanced_docs)
-
-        return enhanced_docs
+        positions = _locate_chunks(text, [piece for piece, _ in pieces], _first_line)
+        return self._build_documents(
+            [
+                _ChunkSpan(piece, position, metadata=section_metadata)
+                for (piece, section_metadata), position in zip(pieces, positions, strict=True)
+            ],
+            metadata,
+        )
 
 
 class MarkdownChunker(_StructureAwareChunker):
     """Chunker for Markdown documents. Splits on headers, then applies size control."""
 
+    strategy_name = "markdown"
+
     def chunk_text(self, text: str, metadata: dict[str, Any] | None = None) -> list[EnhancedDocument]:
         splitter = MarkdownHeaderTextSplitter(
             headers_to_split_on=[("#", "Header 1"), ("##", "Header 2"), ("###", "Header 3")]
         )
-        chunks = splitter.split_text(text)
-        return self._build_docs_from_header_chunks(chunks, "markdown", metadata)
+        return self._build_docs_from_header_chunks(text, splitter.split_text(text), metadata)
 
 
 class HtmlChunker(_StructureAwareChunker):
     """Chunker for HTML documents. Splits on headers, then applies size control."""
 
+    strategy_name = "html"
+
     def chunk_text(self, text: str, metadata: dict[str, Any] | None = None) -> list[EnhancedDocument]:
         splitter = HTMLHeaderTextSplitter(
             headers_to_split_on=[("h1", "Header 1"), ("h2", "Header 2"), ("h3", "Header 3")]
         )
-        chunks = splitter.split_text(text)
-        return self._build_docs_from_header_chunks(chunks, "html", metadata)
+        return self._build_docs_from_header_chunks(text, splitter.split_text(text), metadata)
+
+
+_CODE_LANGUAGES_BY_EXTENSION: dict[str, Language] = {
+    ".py": Language.PYTHON,
+    ".js": Language.JS,
+    ".jsx": Language.JS,
+    ".ts": Language.TS,
+    ".tsx": Language.TS,
+    ".java": Language.JAVA,
+    ".cpp": Language.CPP,
+    ".hpp": Language.CPP,
+    ".c": Language.C,
+    ".h": Language.C,
+    ".cs": Language.CSHARP,
+    ".php": Language.PHP,
+    ".rb": Language.RUBY,
+    ".go": Language.GO,
+    ".rs": Language.RUST,
+    ".swift": Language.SWIFT,
+    ".kt": Language.KOTLIN,
+    ".scala": Language.SCALA,
+    ".r": Language.R,
+}
 
 
 class CodeChunker(BaseChunker):
-    """Chunker for code documents."""
+    """Chunker for source code: splits on the file language's class and function boundaries.
+
+    The language comes from the file extension. Text with no recognized
+    language (other extensions, or non-code files in a KB set to the code
+    strategy) splits on blank lines, lines, and spaces.
+    """
+
+    strategy_name = "code"
 
     def chunk_text(self, text: str, metadata: dict[str, Any] | None = None) -> list[EnhancedDocument]:
-        language = metadata.get("language", "python") if metadata else "python"
-        splitter = PythonCodeTextSplitter()
-        chunks = splitter.split_text(text)
-
-        return [
-            EnhancedDocument(
-                id=f"{(metadata or {}).get('source_file', 'unknown')}_{i}",
-                content=chunk,
-                metadata={
-                    **(metadata or {}),
-                    "chunk_strategy": "code",
-                    "language": language,
-                    "chunk_index": i,
-                    "total_chunks": len(chunks),
-                },
-                token_count=self._count_tokens(chunk) if self._use_token_counting else None,
-                character_count=len(chunk),
-                chunk_index=i,
-                total_chunks=len(chunks),
-            )
-            for i, chunk in enumerate(chunks)
-        ]
+        language = _CODE_LANGUAGES_BY_EXTENSION.get((metadata or {}).get("file_extension", ""))
+        separators = (
+            RecursiveCharacterTextSplitter.get_separators_for_language(language)
+            if language is not None
+            else ["\n\n", "\n", " ", ""]
+        )
+        chunks = self._recursive_splitter(separators).split_text(text)
+        positions = _locate_chunks(text, chunks, _verbatim_prefix)
+        span_metadata = {"code_language": language.value if language is not None else None}
+        return self._build_documents(
+            [
+                _ChunkSpan(chunk, position, metadata=span_metadata)
+                for chunk, position in zip(chunks, positions, strict=True)
+            ],
+            metadata,
+        )
 
 
 # Boundary-detection knobs, pinned at chonkie's defaults. They are part of
@@ -766,6 +780,8 @@ class SemanticChunker(BaseChunker):
     boundary would defeat the point — ``config.overlap`` is ignored here.
     """
 
+    strategy_name = "semantic"
+
     def __init__(self, config: ChunkingConfig | None = None, **kwargs):
         super().__init__(config, **kwargs)
         # Built lazily so construction stays cheap on the event loop; the
@@ -794,26 +810,13 @@ class SemanticChunker(BaseChunker):
 
         chonkie_chunks = list(self._chonkie_chunker().chunk(text))
         chunks = self._add_document_context([chunk.text for chunk in chonkie_chunks], metadata)
-
-        return [
-            EnhancedDocument(
-                id=f"{(metadata or {}).get('source_file', 'unknown')}_{i}",
-                content=chunk,
-                metadata={
-                    **(metadata or {}),
-                    "chunk_strategy": "semantic",
-                    "chunk_index": i,
-                    "total_chunks": len(chunks),
-                    "chunk_position": chonkie_chunk.start_index,
-                    "chunk_end_position": chonkie_chunk.end_index,
-                },
-                token_count=self._count_tokens(chunk) if self._use_token_counting else None,
-                character_count=len(chunk),
-                chunk_index=i,
-                total_chunks=len(chunks),
-            )
-            for i, (chonkie_chunk, chunk) in enumerate(zip(chonkie_chunks, chunks, strict=True))
-        ]
+        return self._build_documents(
+            [
+                _ChunkSpan(chunk, chonkie_chunk.start_index, chonkie_chunk.end_index)
+                for chonkie_chunk, chunk in zip(chonkie_chunks, chunks, strict=True)
+            ],
+            metadata,
+        )
 
 
 class DocumentSplitter:
@@ -875,23 +878,29 @@ def _load_chunking_configs() -> dict[str, ChunkingConfig]:
         raise RuntimeError(f"Failed to load chunking configuration: {e}") from e
 
 
-def get_document_type_config(source_type: str) -> ChunkingConfig:
-    """Get chunking configuration for document type.
+def get_document_type_config(document_type: str) -> ChunkingConfig:
+    """Get the YAML chunking configuration for a document type.
 
-    Returns a copy so callers can never mutate the cached YAML defaults.
+    Every document type and KB source type that reaches chunking has an entry;
+    a missing one is a configuration error, not a reason to borrow another
+    type's settings. Returns a copy so callers can never mutate the cached
+    YAML defaults.
     """
     configs = _load_chunking_configs()
-    return configs.get(source_type, configs["text"]).model_copy()
+    if document_type not in configs:
+        raise ValueError(f"No chunking configuration for document type '{document_type}'")
+    return configs[document_type].model_copy()
 
 
 @dataclass(frozen=True)
 class ChunkingOverrides:
     """KB-level chunking knobs applied on top of per-document-type YAML defaults.
 
-    ``overlap`` always overrides the YAML per-type value and is a fraction of
-    the resolved chunk size, like ``ChunkingConfig.overlap``. ``chunk_size``
-    and ``strategy`` override only when explicitly set (``None`` means "use
-    the document type's YAML value").
+    ``overlap`` is a KB setting every KB stores, so it is always the KB's value
+    (a fraction of the resolved chunk size, like ``ChunkingConfig.overlap``);
+    the YAML sets no per-type overlap. ``chunk_size`` and ``strategy`` override
+    only when explicitly set (``None`` means "use the document type's YAML
+    value").
     """
 
     chunk_size: int | None

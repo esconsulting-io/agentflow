@@ -541,11 +541,13 @@ async def _document_description(seeded: Seeded, kb: KnowledgeBase) -> dict[str, 
                     {"kb_id": kb.id},
                 )
             ).scalars()
+    # A Markdown file records no modification date of its own, and the staging copy's
+    # timestamp is not the document's date, so the chunk carries none.
+    assert modified_date is None
     return {
         "kb_name": kb.name,
         "file_name": Path(kb.source_paths[0]).name,
         "document_title": "Heronfield Widget Handbook",
-        "modified_date": datetime.fromisoformat(modified_date).date().isoformat(),
         "outline": [
             "# Heronfield Widget Handbook",
             "## Overview",

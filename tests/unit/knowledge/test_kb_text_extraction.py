@@ -273,8 +273,7 @@ async def test_excel_chunk_metadata_contract(monkeypatch: pytest.MonkeyPatch, tm
 
     source = FileKnowledgeSource(paths=[str(xlsx_path)], chunking_overrides=_chunking_overrides())
 
-    async def chunk(self, content: str, file_path: str, metadata: dict, *, enable_llm_enrichment: bool):
-        assert enable_llm_enrichment is False
+    async def chunk(self, content: str, metadata: dict, document_metadata):
         return [SimpleNamespace(id="chunk", content=content, metadata=metadata, token_count=2, character_count=17)]
 
     monkeypatch.setattr(BaseChunker, "chunk_text_with_metadata", chunk)

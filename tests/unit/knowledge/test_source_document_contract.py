@@ -44,11 +44,10 @@ async def test_website_loader_publishes_each_extraction_before_chunking(monkeypa
     async def crawl():
         return {"https://example.test/page": ("Exact extracted page content", {"depth": 1})}
 
-    async def chunk(content: str, _source_file, metadata: dict, *, enable_llm_enrichment: bool):
+    async def chunk(content: str, metadata: dict):
         source_file = metadata["source_file"]
         assert source.get_source_document(source_file).content == content
         assert source_file == "https://example.test/page"
-        assert enable_llm_enrichment is False
         # Real chunkers flatten the input metadata onto every chunk; mirror that here.
         return [
             SimpleNamespace(
@@ -79,12 +78,10 @@ async def test_file_loader_publishes_exact_path_before_chunking(
         kb_metadata={"source_file": "caller-controlled-value"},
     )
 
-    async def chunk(self, content: str, file_path: str, metadata: dict, *, enable_llm_enrichment: bool):
-        source_document = source.get_source_document(file_path)
-        assert source_document.local_path == source_path
+    async def chunk(self, content: str, metadata: dict, document_metadata):
         assert content == "Exact local source bytes"
         assert metadata["source_file"] == str(source_path)
-        assert enable_llm_enrichment is False
+        assert document_metadata.file_name == source_path.name
         return [
             SimpleNamespace(
                 id="chunk", content="transformed chunk", metadata=metadata, token_count=2, character_count=17
@@ -114,12 +111,9 @@ async def test_file_loader_gives_archive_member_a_stable_source_identity(
     )
     stable_source_file = f"{archive_path}!/nested/report.txt"
 
-    async def chunk(self, content: str, local_path: str, metadata: dict, *, enable_llm_enrichment: bool):
-        source_document = source.get_source_document(stable_source_file)
-        assert source_document.local_path == Path(local_path)
+    async def chunk(self, content: str, metadata: dict, document_metadata):
         assert content == "Exact archive member bytes"
         assert metadata["source_file"] == stable_source_file
-        assert enable_llm_enrichment is False
         return [
             SimpleNamespace(
                 id="chunk", content="transformed chunk", metadata=metadata, token_count=2, character_count=17

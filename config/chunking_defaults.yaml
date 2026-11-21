@@ -1,11 +1,12 @@
-# Default chunking configurations for different document types
-# These can be overridden by providing custom ChunkingConfig objects
+# Default chunking configuration per document type and per KB source type.
+# Every type that reaches chunking must have an entry; a missing one is an error.
+# Overlap is not set here: every KB stores its overlap fraction and that value is
+# always the one applied.
 
 document_types:
   pdf:
     strategy: "recursive"
     chunk_size: 1400
-    overlap: 0.125  # 12.5% overlap (simplified)
     min_tokens_per_chunk: 30
     length_function: "token"
     add_document_context: true
@@ -13,7 +14,20 @@ document_types:
   docx:
     strategy: "recursive"
     chunk_size: 1400
-    overlap: 0.125  # 12.5% overlap
+    min_tokens_per_chunk: 30
+    length_function: "token"
+    add_document_context: true
+
+  powerpoint:
+    strategy: "recursive"
+    chunk_size: 1200
+    min_tokens_per_chunk: 30
+    length_function: "token"
+    add_document_context: true
+
+  excel:
+    strategy: "recursive"
+    chunk_size: 1200
     min_tokens_per_chunk: 30
     length_function: "token"
     add_document_context: true
@@ -21,7 +35,6 @@ document_types:
   markdown:
     strategy: "markdown"
     chunk_size: 1000
-    overlap: 0.15  # 15% overlap
     length_function: "token"
     min_tokens_per_chunk: 30
     add_document_context: true
@@ -29,7 +42,6 @@ document_types:
   code:
     strategy: "code"
     chunk_size: 1500
-    overlap: 0.10  # 10% overlap
     min_tokens_per_chunk: 30
     length_function: "token"
     add_document_context: true
@@ -37,7 +49,6 @@ document_types:
   html:
     strategy: "html"
     chunk_size: 1200
-    overlap: 0.125  # 12.5% overlap
     length_function: "token"
     min_tokens_per_chunk: 30
     add_document_context: true
@@ -45,7 +56,13 @@ document_types:
   text:
     strategy: "recursive"
     chunk_size: 1200
-    overlap: 0.15  # 15% overlap
+    length_function: "token"
+    min_tokens_per_chunk: 30
+    add_document_context: true
+
+  yaml:
+    strategy: "recursive"
+    chunk_size: 1200
     length_function: "token"
     min_tokens_per_chunk: 30
     add_document_context: true
@@ -53,7 +70,6 @@ document_types:
   json:
     strategy: "json"
     chunk_size: 800
-    overlap: 0.10  # 10% overlap
     length_function: "character"
     min_tokens_per_chunk: 30
     add_document_context: true
@@ -61,14 +77,27 @@ document_types:
   csv:
     strategy: "character"
     chunk_size: 800
-    overlap: 0.10  # 10% overlap
     length_function: "character"
+    min_tokens_per_chunk: 30
+    add_document_context: true
+
+  # KB source types: a KB whose files are of mixed types, and a website KB.
+  file:
+    strategy: "recursive"
+    chunk_size: 1200
+    length_function: "token"
+    min_tokens_per_chunk: 30
+    add_document_context: true
+
+  website:
+    strategy: "recursive"
+    chunk_size: 1200
+    length_function: "token"
     min_tokens_per_chunk: 30
     add_document_context: true
 
 # Global defaults (applied if not specified in document type config)
 global_defaults:
   chunk_size: 1200
-  overlap: 0.15  # Fraction of the resolved chunk size (0.15 = 15%)
   max_tokens_per_chunk: 1500
   merge_small_chunks: true

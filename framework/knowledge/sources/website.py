@@ -9,7 +9,7 @@ import aiohttp
 from aiohttp import TCPConnector
 from bs4 import BeautifulSoup
 
-from framework.knowledge.base import BaseKnowledgeSource, Document
+from framework.knowledge.base import BaseKnowledgeSource, Document, EnrichmentFailedError
 from framework.knowledge.chunking import ChunkingConfig
 from framework.knowledge.sources.html_text import extract_html_text
 from framework.knowledge.sources.url_safety import (
@@ -21,6 +21,7 @@ from framework.knowledge.sources.url_safety import (
     parse_http_url,
 )
 from framework.logging.enhanced_logger import get_logger
+from framework.security.redaction import redact_text
 
 # The bare stdlib module logger never reaches output under the app's logging
 # config (only uvicorn.* loggers get handlers; everything else inherits the
@@ -452,15 +453,31 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
             for url, (content, metadata) in crawled_content.items()
         ]
 
-        await self._apply_batch_enrichment(
-            pages_to_process,
-            identifier_key="url",
-            build_context=lambda page_data: {
-                "url": page_data["url"],
-                "source_type": "website",
-                "crawl_depth": page_data["metadata"].get("depth", 0),
-            },
-        )
+        try:
+            await self._apply_batch_enrichment(
+                pages_to_process,
+                identifier_key="url",
+                build_context=lambda page_data: {
+                    "url": page_data["url"],
+                    "source_type": "website",
+                    "crawl_depth": page_data["metadata"].get("depth", 0),
+                },
+            )
+        except EnrichmentFailedError as exc:
+            # A page whose configured enrichment failed is a crawl error: the
+            # build applies the same partial-crawl policy as to an unfetchable
+            # page, and a refresh retries it.
+            for url, error in exc.failures.items():
+                self.crawl_errors.append(
+                    {
+                        "url": url,
+                        "status_code": crawled_content[url][1]["status_code"],
+                        "error": f"Metadata enrichment failed: {redact_text(error)}",
+                    }
+                )
+            pages_to_process = [page for page in pages_to_process if page["url"] not in exc.failures]
+            if not pages_to_process:
+                raise WebsiteIngestionError(str(exc)) from exc
 
         # Step 3: Process and yield documents from enriched pages
         for page_data in pages_to_process:
@@ -489,16 +506,7 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
             chunking_metadata["source_file"] = url
             self._record_source_document(url, content)
 
-            # Split content into chunks
-            # For URLs, we don't want to extract file metadata (since URLs aren't files)
-            # So we pass None as file_path to skip file metadata extraction
-            # But we still pass the chunking_metadata which contains the URL information
-            enhanced_chunks = await self.chunker.chunk_text_with_metadata(
-                content,
-                None,  # Don't try to extract file metadata from URLs
-                chunking_metadata,  # This contains URL information
-                enable_llm_enrichment=False,
-            )
+            enhanced_chunks = await self.chunker.chunk_text_with_metadata(content, chunking_metadata)
 
             for enhanced_doc in enhanced_chunks:
                 # Convert to base Document format for compatibility

@@ -10,6 +10,8 @@ DOCUMENT_TYPE_MAPPING = {
     ".txt": "text",
     ".log": "text",
     ".csv": "csv",
+    ".tsv": "csv",
+    ".eml": "text",
     # Markdown files
     ".md": "markdown",
     ".markdown": "markdown",
@@ -41,8 +43,8 @@ DOCUMENT_TYPE_MAPPING = {
     # Web files
     ".html": "html",
     ".htm": "html",
-    ".xml": "html",
-    ".xhtml": "html",
+    ".xml": "text",
+    ".xhtml": "text",
     # Data files
     ".json": "json",
     ".yaml": "yaml",

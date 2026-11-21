@@ -45,17 +45,6 @@ async def read_excel(file_path: str, max_rows: int | None = 1000) -> tuple[str, 
             sheet_content.append("\nData:")
             sheet_content.append(df.to_csv(index=False).rstrip("\n"))
 
-            # Add summary statistics for numeric columns
-            numeric_cols = df.select_dtypes(include=["number"]).columns
-            if len(numeric_cols) > 0:
-                sheet_content.append("\nNumeric column summaries:")
-                for col in numeric_cols[:5]:  # Limit to first 5 numeric columns
-                    series = df[col].dropna()
-                    if len(series) > 0:
-                        sheet_content.append(
-                            f"  {col}: min={series.min():.2f}, max={series.max():.2f}, mean={series.mean():.2f}"
-                        )
-
             content_parts.append("\n".join(sheet_content))
             metadata["sheets"].append(sheet_metadata)
 

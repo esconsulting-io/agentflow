@@ -1,5 +1,6 @@
 """PDF text, page markers, and document metadata as knowledge ingestion reads them from real files."""
 
+from datetime import datetime, timezone
 from io import BytesIO
 from pathlib import Path
 
@@ -7,7 +8,7 @@ from pypdf import PdfWriter
 import pytest
 from reportlab.pdfgen import canvas
 
-from framework.knowledge.metadata_extractor import MetadataExtractor
+from framework.knowledge.metadata_extractor import MetadataExtractor, _parse_pdf_date
 from framework.knowledge.sources.pdf import read_pdf
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
@@ -15,7 +16,8 @@ pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
 def _report(path: Path, *, encrypt: bool = False) -> None:
     output = BytesIO()
-    document = canvas.Canvas(output, pagesize=(612, 792))
+    # invariant=1 pins the embedded creation/modification dates to 2000-01-01 UTC.
+    document = canvas.Canvas(output, pagesize=(612, 792), invariant=1)
     document.setTitle("Quarterly Supplier Review")
     document.setAuthor("Procurement Office")
     document.setSubject("Supplier risk")
@@ -71,6 +73,8 @@ async def test_metadata_extractor_reads_pdf_document_properties(tmp_path):
         "author": "Procurement Office",
         "subject": "Supplier risk",
         "keywords": ["suppliers", "recovery"],
+        "created_date": datetime(2000, 1, 1, tzinfo=timezone.utc),
+        "modified_date": datetime(2000, 1, 1, tzinfo=timezone.utc),
         "extraction_method": "pypdfium2",
     }
 
@@ -87,3 +91,9 @@ async def test_encrypted_and_corrupt_pdfs_fail_loudly(tmp_path):
         await MetadataExtractor()._extract_pdf_metadata(str(encrypted), "")
     with pytest.raises(RuntimeError, match="Data format error"):
         await read_pdf(str(corrupt))
+
+
+@pytest.mark.parametrize("value", ["D:20231105143000+99'00'", "D:20231399000000Z", "not a date", ""])
+def test_malformed_pdf_dates_record_no_date(value):
+    """A document's own malformed date metadata means no date, never a failed ingestion."""
+    assert _parse_pdf_date(value) is None

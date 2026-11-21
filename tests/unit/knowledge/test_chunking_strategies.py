@@ -11,6 +11,7 @@ from framework.knowledge.chunking import (
     ChunkingStrategy,
     DocumentSplitter,
     EnhancedDocument,
+    LengthFunction,
     RecursiveChunker,
     extract_chunk_provenance,
     get_supported_chunking_strategies,
@@ -27,6 +28,7 @@ def test_character_strategy_uses_fixed_character_windows() -> None:
     chunker = DocumentSplitter.create_chunker(
         ChunkingConfig(
             strategy=ChunkingStrategy.CHARACTER,
+            length_function=LengthFunction.CHARACTER,
             chunk_size=100,
             overlap=0.2,
         )
@@ -87,20 +89,20 @@ def test_json_strategy_parses_json_objects_before_splitting() -> None:
     assert all(chunk.metadata["total_chunks"] == len(chunks) for chunk in chunks)
 
 
-def test_json_strategy_falls_back_for_invalid_json() -> None:
+def test_character_strategy_windows_count_the_configured_unit() -> None:
+    """``chunk_size`` means tokens for a token-measured config, as it does for every other strategy."""
     chunker = DocumentSplitter.create_chunker(
-        ChunkingConfig(
-            strategy=ChunkingStrategy.JSON,
-            chunk_size=300,
-            overlap=0.1,
-        )
+        ChunkingConfig(strategy=ChunkingStrategy.CHARACTER, chunk_size=100, overlap=0.2)
     )
-    text = ("not-json but still useful content. " * 80).strip()
+    text = " ".join(f"token-{index}" for index in range(400))
 
-    chunks = chunker.chunk_text(text, {"source_file": "broken.json"})
+    chunks = chunker.chunk_text(text, {"source_file": "tokens.txt"})
 
-    assert chunks
-    assert all(chunk.metadata["chunk_strategy"] == "recursive" for chunk in chunks)
+    assert len(chunks) > 1
+    assert max(chunk.token_count for chunk in chunks) == 100
+    for chunk in chunks:
+        start = chunk.metadata["chunk_position"]
+        assert text[start : chunk.metadata["chunk_end_position"]] == chunk.content
 
 
 def test_chunking_config_accepts_public_api_chunk_size_limit() -> None:
@@ -125,8 +127,10 @@ def test_supported_strategy_metadata_matches_parser() -> None:
     for value in values:
         assert parse_chunking_strategy(value) == ChunkingStrategy(value)
 
-    with pytest.raises(ValueError):
-        parse_chunking_strategy("made-up")
+    assert parse_chunking_strategy(None) is None
+    for spelling in ("made-up", "Recursive", " recursive", "auto", ""):
+        with pytest.raises(ValueError):
+            parse_chunking_strategy(spelling)
 
 
 def test_incremental_file_chunking_uses_full_ingestion_config() -> None:
@@ -225,7 +229,7 @@ def test_extract_chunk_provenance_omits_page_for_unmarked_text() -> None:
 
 
 @pytest.mark.asyncio
-async def test_chunk_text_with_metadata_omits_page_for_unmarked_document(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_chunk_text_with_metadata_omits_page_for_unmarked_document() -> None:
     metadata = DocumentMetadata(
         file_name="doc.pdf",
         file_path="/tmp/doc.pdf",
@@ -235,19 +239,13 @@ async def test_chunk_text_with_metadata_omits_page_for_unmarked_document(monkeyp
         page_count=5,
     )
 
-    async def _fake_extract(*_args, **_kwargs) -> DocumentMetadata:
-        return metadata
-
-    monkeypatch.setattr(
-        "framework.knowledge.chunking.metadata_extractor.extract_metadata",
-        _fake_extract,
-    )
-
     class _SingleChunkChunker(BaseChunker):
+        strategy_name = "single"
+
         def chunk_text(self, text: str, metadata: dict | None = None) -> list[EnhancedDocument]:
             return [EnhancedDocument(id="chunk-0", content="", metadata={"chunk_position": 0})]
 
-    chunks = await _SingleChunkChunker().chunk_text_with_metadata("", file_path="/tmp/empty.pdf")
+    chunks = await _SingleChunkChunker().chunk_text_with_metadata("", document_metadata=metadata)
 
     # page_count alone must not fabricate a page number for markerless text.
     assert "page_number" not in chunks[0].metadata
@@ -258,6 +256,7 @@ async def test_chunk_text_with_metadata_runs_sync_chunker_off_event_loop() -> No
     event_loop_thread = threading.get_ident()
 
     class RecordingChunker(BaseChunker):
+        strategy_name = "recording"
         worker_thread: int | None = None
 
         def chunk_text(self, text: str, metadata: dict | None = None) -> list[EnhancedDocument]:

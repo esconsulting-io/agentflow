@@ -262,33 +262,6 @@ class TestLLMRecommendSchema:
 
 
 # ---------------------------------------------------------------------------
-# Remaining sites: smoke checks that the response_format is the right shape
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize(
-    "module_path, schema_name, required_keys",
-    [
-        (
-            "framework.knowledge.metadata_extractor",
-            "_METADATA_ENRICHMENT_SCHEMA",
-            {"summary", "topics"},
-        ),
-    ],
-)
-def test_site_schema_shape(module_path: str, schema_name: str, required_keys: set[str]):
-    """Every converted site exports a strict schema with the documented required keys."""
-    import importlib
-
-    module = importlib.import_module(module_path)
-    schema = getattr(module, schema_name)
-    assert schema["type"] == "json_schema"
-    assert schema["json_schema"]["strict"] is True
-    assert schema["json_schema"]["schema"]["additionalProperties"] is False
-    assert set(schema["json_schema"]["schema"]["required"]) == required_keys
-
-
-# ---------------------------------------------------------------------------
 # Integration-style tests: end-to-end processor flow with a mocked LLM
 # ---------------------------------------------------------------------------
 

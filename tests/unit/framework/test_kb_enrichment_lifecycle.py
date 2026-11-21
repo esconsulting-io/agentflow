@@ -1,8 +1,6 @@
 """Lifecycle tests for KB enrichment + cache short-circuits.
 
 Pins behaviors that are easy to break in a refactor:
-- ``MetadataExtractor`` skips the LLM call when a file-format extractor
-  already populated ``summary`` + ``keywords``.
 - ``KnowledgeBase.enrichment_completed_at`` round-trips through ``to_dict``
   (and the persistence path doesn't drop it).
 - ``KnowledgeBase._is_cache_valid`` correctly maps document counts (and a
@@ -14,7 +12,6 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import hashlib
-import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -26,7 +23,6 @@ from framework.knowledge.knowledge_base import (
     KnowledgeBase,
     _document_id_for_source_identity,
 )
-from framework.knowledge.metadata_extractor import DocumentMetadata, MetadataExtractor
 from framework.plugins.contracts import ScopeRef
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 
@@ -34,28 +30,6 @@ from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant
 @pytest.fixture(autouse=True)
 def _tenant_model_policy(monkeypatch: pytest.MonkeyPatch) -> None:
     use_tenant_model_policy(monkeypatch, platform_model_policy(enabled={"openai/gpt-5.4-mini"}), tenant_id="tenant-a")
-
-
-def _make_extractor_with_basic_metadata(monkeypatch: pytest.MonkeyPatch) -> MetadataExtractor:
-    """Patch the extractor so we can drive metadata extraction without disk I/O."""
-
-    extractor = MetadataExtractor()
-
-    def fake_basic(self_extractor, file_path: str) -> DocumentMetadata:  # noqa: ARG001
-        return DocumentMetadata(
-            file_name="doc.md",
-            file_path=file_path,
-            file_type="markdown",
-            file_size=42,
-            file_extension=".md",
-            summary="A pre-extracted summary from frontmatter.",
-            keywords=["alpha", "beta"],
-        )
-
-    monkeypatch.setattr(MetadataExtractor, "_extract_basic_metadata", fake_basic)
-    monkeypatch.setattr(MetadataExtractor, "extraction_methods", {}, raising=False)
-    extractor.extraction_methods = {}
-    return extractor
 
 
 def test_control_plane_metadata_never_reaches_chunks_and_preserves_cache_fingerprint_compatibility() -> None:
@@ -82,77 +56,6 @@ def test_control_plane_metadata_never_reaches_chunks_and_preserves_cache_fingerp
     # Existing system-KB chunks were stamped while ``managed_by`` participated
     # in the fingerprint. Keep that input stable to avoid a fleet-wide reindex.
     assert build_kb_cache_fingerprint(internal) != build_kb_cache_fingerprint(public)
-
-
-@pytest.mark.asyncio
-async def test_metadata_extractor_skips_llm_when_already_enriched(monkeypatch: pytest.MonkeyPatch) -> None:
-    """If summary + keywords are already populated, the LLM call must not run."""
-    extractor = _make_extractor_with_basic_metadata(monkeypatch)
-
-    # The skip path must return BEFORE ``ServiceRegistry.get`` runs.
-    # Patch the real symbol the extractor imports locally so the assertion
-    # actually intercepts the would-be regression call.
-    fake_llm = MagicMock()
-    fake_llm.create_chat_completion = AsyncMock()
-
-    from framework.services import ServiceRegistry
-
-    monkeypatch.setattr(ServiceRegistry, "get", lambda *_args, **_kwargs: fake_llm)
-
-    metadata = await extractor.extract_metadata(
-        file_path="ignored.md",
-        content="# Title\n\nbody",
-        use_llm=True,
-    )
-
-    fake_llm.create_chat_completion.assert_not_called()
-    assert metadata.summary == "A pre-extracted summary from frontmatter."
-    assert metadata.keywords == ["alpha", "beta"]
-
-
-@pytest.mark.asyncio
-async def test_metadata_extractor_runs_llm_when_summary_missing(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Confirm the skip is conditional — empty summary still hits the LLM path."""
-    extractor = MetadataExtractor()
-
-    def fake_basic(self_extractor, file_path: str) -> DocumentMetadata:  # noqa: ARG001
-        return DocumentMetadata(
-            file_name="doc.md",
-            file_path=file_path,
-            file_type="markdown",
-            file_size=42,
-            file_extension=".md",
-            summary=None,
-            keywords=[],
-        )
-
-    monkeypatch.setattr(MetadataExtractor, "_extract_basic_metadata", fake_basic)
-    extractor.extraction_methods = {}
-
-    completion = MagicMock()
-    completion.choices = [MagicMock()]
-    completion.choices[0].message.content = json.dumps({"summary": "generated", "topics": ["x"]})
-
-    fake_llm = MagicMock()
-    fake_llm.create_chat_completion = AsyncMock(return_value=completion)
-
-    from framework.services import ServiceRegistry
-
-    monkeypatch.setattr(ServiceRegistry, "get", lambda *_args, **_kwargs: fake_llm)
-    monkeypatch.setattr(
-        "framework.knowledge.metadata_extractor.get_tenant_id",
-        lambda: "tenant-a",
-    )
-
-    metadata = await extractor.extract_metadata(
-        file_path="ignored.md",
-        content="# Title\n\nbody",
-        use_llm=True,
-    )
-
-    fake_llm.create_chat_completion.assert_awaited_once()
-    assert metadata.summary == "generated"
-    assert metadata.keywords == ["x"]
 
 
 def _kb() -> KnowledgeBase:

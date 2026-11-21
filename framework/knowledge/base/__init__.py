@@ -34,6 +34,20 @@ class SourceDocumentUnavailableError(RuntimeError):
     """Raised when a loader did not publish a source document for emitted chunks."""
 
 
+class EnrichmentFailedError(RuntimeError):
+    """A configured batch enrichment did not succeed for some items.
+
+    ``failures`` maps each failed item's identifier to its error. Items that
+    succeeded already carry their enrichment; failed items must not be indexed
+    unenriched.
+    """
+
+    def __init__(self, failures: dict[str, str]):
+        self.failures = failures
+        summary = "; ".join(f"{identifier}: {error}" for identifier, error in failures.items())
+        super().__init__(f"Metadata enrichment failed for {len(failures)} item(s): {summary}")
+
+
 class BaseKnowledgeSource(ABC):
     def _initialize_source(
         self,
@@ -103,16 +117,18 @@ class BaseKnowledgeSource(ABC):
         """Run batch LLM enrichment over already-loaded items, merging results into each item's metadata.
 
         Skips when no enrichment schema is configured or there are no items.
-        Per-item failures log a warning and leave that item's metadata unchanged.
-        A wholesale failure — the processor's whole-batch call raising after its own
-        retries — propagates and fails the build: enrichment was explicitly configured,
-        so a build with zero enrichment must not complete silently.
+        Enrichment was explicitly configured, so an item must not be indexed
+        without it: after merging every successful result, any per-item failure
+        raises ``EnrichmentFailedError`` naming the failed items, and a
+        whole-batch failure (the processor's call raising after its own retries)
+        propagates. Loaders that track documents individually catch the error
+        and fail only those documents.
 
         Args:
             items_to_process: list of dicts each carrying at least content + identifier + metadata.
             content_key: dict key holding the text content to enrich.
             metadata_key: dict key holding the per-item metadata to merge enrichment results into.
-            identifier_key: dict key whose value is used in log messages to identify the item.
+            identifier_key: dict key whose value identifies the item in ``EnrichmentFailedError``.
             build_context: optional callable that maps an item dict to the context dict passed
                 alongside its content into ``EnrichmentProcessor.enrich_batch``. Defaults to
                 ``{"filename": item[identifier_key], "file_size": item[metadata_key]["file_size"]}``,
@@ -135,11 +151,15 @@ class BaseKnowledgeSource(ABC):
         batch_items = [(item[content_key], context_builder(item)) for item in items_to_process]
         enrichment_results = await processor.enrich_batch(batch_items)
 
+        failures: dict[str, str] = {}
         for item, result in zip(items_to_process, enrichment_results, strict=True):
             if result["success"]:
                 item[metadata_key].update(result["metadata"])
             else:
-                logger.warning(f"Enrichment failed for {item.get(identifier_key)}: {result.get('warnings', [])}")
+                warnings = result["warnings"]
+                failures[item[identifier_key]] = "; ".join(warnings) if warnings else "no error detail returned"
+        if failures:
+            raise EnrichmentFailedError(failures)
 
 
 class BaseEmbedder(ABC):
@@ -184,6 +204,7 @@ __all__ = [
     "Document",
     "BaseKnowledgeSource",
     "BaseEmbedder",
+    "EnrichmentFailedError",
     "SourceDocument",
     "SourceDocumentUnavailableError",
 ]

@@ -12,14 +12,15 @@ import tempfile
 from typing import TYPE_CHECKING, Any
 import zipfile
 
-from framework.knowledge.base import BaseKnowledgeSource, Document
+from framework.knowledge.base import BaseKnowledgeSource, Document, EnrichmentFailedError
 from framework.knowledge.chunking import (
     ChunkingOverrides,
     ChunkingStrategy,
     DocumentSplitter,
     resolve_chunking_config,
 )
-from framework.knowledge.exceptions import IndexingError
+from framework.knowledge.exceptions import ChunkingError, IndexingError
+from framework.knowledge.metadata_extractor import metadata_extractor
 from framework.knowledge.sources.image_text import ImageTextConfig, ImageTextExtractionError
 from framework.knowledge.sources.slide_errors import SlidePreparationError
 from framework.knowledge.upload_staging import SUPPORTED_FILE_TYPES, safe_extract_zip, save_temp_file
@@ -27,6 +28,7 @@ from framework.knowledge.upload_staging import SUPPORTED_FILE_TYPES, safe_extrac
 # Import from utils.py in the knowledge directory (not internals/)
 from framework.knowledge.utils import get_document_type_from_extension
 from framework.logging.enhanced_logger import get_logger
+from framework.security.redaction import redact_text
 from framework.utils.timeout_utils import run_with_timeout
 
 if TYPE_CHECKING:
@@ -294,8 +296,7 @@ class FileKnowledgeSource(BaseKnowledgeSource):
                 page_spans = slide_spans
             metadata = {
                 "source_type": document_type,
-                "file_name": Path(file_path).name,
-                "last_modified": os.path.getmtime(file_path),
+                "file_name": Path(source_file.source_file).name,
                 "file_size": os.path.getsize(file_path),
                 "file_extension": Path(file_path).suffix.lower(),
                 **extraction_metadata,
@@ -323,56 +324,95 @@ class FileKnowledgeSource(BaseKnowledgeSource):
                 }
             )
 
-        await self._apply_batch_enrichment(files_to_process)
+        try:
+            await self._apply_batch_enrichment(files_to_process, identifier_key="source_file")
+        except EnrichmentFailedError as exc:
+            for source_file, error in exc.failures.items():
+                self._fail_document(
+                    source_file,
+                    f"Metadata enrichment failed: {redact_text(error)}. Retry processing.",
+                    exc,
+                )
+            files_to_process = [item for item in files_to_process if item["source_file"] not in exc.failures]
 
         for file_data in files_to_process:
             source_file = file_data["source_file"]
-            local_path = file_data["path"]
-            file_data["metadata"]["source_file"] = source_file
-            if file_data["page_spans"] is not None or Path(local_path).suffix.lower() in HTML_FILE_SUFFIXES:
-                self._record_source_document(source_file, file_data["content"])
-            else:
-                self._record_local_source_document(source_file, local_path)
-            chunking_config = resolve_chunking_config(file_data["document_type"], self.chunking_overrides)
-            if Path(local_path).suffix.lower() in HTML_FILE_SUFFIXES and self.chunking_overrides.strategy is None:
-                chunking_config = chunking_config.model_copy(update={"strategy": ChunkingStrategy.MARKDOWN})
-            chunker = DocumentSplitter.create_chunker(chunking_config)
-            content = file_data["content"]
-            segments = [(None, 0, len(content))] if file_data["page_spans"] is None else file_data["page_spans"]
-            image_metadata = file_data["metadata"].get("image_text")
-            receipts_by_page = defaultdict(list)
+            try:
+                documents = await self._chunk_file(file_data)
+            except ChunkingError as exc:
+                self._fail_document(source_file, str(exc), exc)
+                continue
+            for document in documents:
+                yield document
+
+    def _fail_document(self, source_file: str, message: str, cause: Exception) -> None:
+        """Fail one document: managed sources record a retryable source error; unmanaged builds stop."""
+        if self.file_sources is None:
+            raise IndexingError(f"Failed to process '{source_file}': {message}", document_path=source_file) from cause
+        self.extraction_errors[source_file] = message
+        logger.warning(
+            "Knowledge-base source processing failed",
+            data={"source_file": source_file, "error_type": type(cause).__name__},
+        )
+
+    async def _chunk_file(self, file_data: dict[str, Any]) -> list[Document]:
+        """Chunk one extracted file into indexable documents.
+
+        Document metadata is extracted once from the whole file; paged files
+        (PDF pages, slides) are then chunked page by page with that shared
+        metadata.
+        """
+        source_file = file_data["source_file"]
+        local_path = file_data["path"]
+        file_data["metadata"]["source_file"] = source_file
+        chunking_config = resolve_chunking_config(file_data["document_type"], self.chunking_overrides)
+        if Path(local_path).suffix.lower() in HTML_FILE_SUFFIXES and self.chunking_overrides.strategy is None:
+            chunking_config = chunking_config.model_copy(update={"strategy": ChunkingStrategy.MARKDOWN})
+        chunker = DocumentSplitter.create_chunker(chunking_config)
+        content = file_data["content"]
+        document_metadata = await metadata_extractor.extract_metadata(local_path, content)
+        segments = [(None, 0, len(content))] if file_data["page_spans"] is None else file_data["page_spans"]
+        image_metadata = file_data["metadata"].get("image_text")
+        receipts_by_page = defaultdict(list)
+        if image_metadata is not None:
+            receipt_key = "pages" if image_metadata["version"] == "pdf-page-v1" else "regions"
+            for receipt in image_metadata[receipt_key]:
+                receipts_by_page[receipt["page_number"]].append(receipt)
+        documents: list[Document] = []
+        chunk_index = 0
+        for page_number, start, end in segments:
+            segment_metadata = file_data["metadata"]
             if image_metadata is not None:
-                receipt_key = "pages" if image_metadata["version"] == "pdf-page-v1" else "regions"
-                for receipt in image_metadata[receipt_key]:
-                    receipts_by_page[receipt["page_number"]].append(receipt)
-            chunk_index = 0
-            for page_number, start, end in segments:
-                segment_metadata = file_data["metadata"]
-                if image_metadata is not None:
-                    segment_metadata = {
-                        **segment_metadata,
-                        "image_text": {**image_metadata, receipt_key: receipts_by_page[page_number]},
-                    }
-                chunks = await chunker.chunk_text_with_metadata(
-                    content[start:end], local_path, segment_metadata, enable_llm_enrichment=False
-                )
-                for chunk in chunks:
-                    metadata = {
-                        **chunk.metadata,
-                        "source_file": source_file,
-                        "chunking_strategy": chunking_config.strategy.value,
-                        "token_count": chunk.token_count,
-                        "character_count": chunk.character_count,
-                    }
-                    if page_number is not None:
-                        metadata.update(page_number=page_number, chunk_index=chunk_index)
-                        if file_data["document_type"] == "powerpoint":
-                            metadata["slide_number"] = page_number
-                        for key in ("chunk_position", "chunk_end_position"):
+                segment_metadata = {
+                    **segment_metadata,
+                    "image_text": {**image_metadata, receipt_key: receipts_by_page[page_number]},
+                }
+            chunks = await chunker.chunk_text_with_metadata(content[start:end], segment_metadata, document_metadata)
+            for chunk in chunks:
+                metadata = {
+                    **chunk.metadata,
+                    "source_file": source_file,
+                    "chunking_strategy": chunking_config.strategy.value,
+                    "token_count": chunk.token_count,
+                    "character_count": chunk.character_count,
+                }
+                if page_number is not None:
+                    metadata.update(page_number=page_number, chunk_index=chunk_index)
+                    if file_data["document_type"] == "powerpoint":
+                        metadata["slide_number"] = page_number
+                    for key in ("chunk_position", "chunk_end_position"):
+                        if key in metadata:
                             metadata[key] += start
-                    yield Document(
+                documents.append(
+                    Document(
                         id=f"{chunk.id}:page-{page_number}" if page_number is not None else chunk.id,
                         content=chunk.content,
                         metadata=metadata,
                     )
-                    chunk_index += 1
+                )
+                chunk_index += 1
+        if file_data["page_spans"] is not None or Path(local_path).suffix.lower() in HTML_FILE_SUFFIXES:
+            self._record_source_document(source_file, content)
+        else:
+            self._record_local_source_document(source_file, local_path)
+        return documents

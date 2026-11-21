@@ -1,8 +1,8 @@
 """
 Enrichment Processor - Core LLM-based metadata extraction.
 
-This is the low-level processor that handles LLM calls for enrichment.
-For cached/retried enrichment, use EnrichmentService instead.
+Knowledge sources call ``enrich_batch`` once per load with every extracted
+document; each result reports per-item success.
 
 Usage:
     from framework.knowledge.enrichment import EnrichmentProcessor, EnrichmentSchema
@@ -79,8 +79,8 @@ class EnrichmentProcessor:
     """
     Core processor for LLM-based metadata extraction.
 
-    This class provides direct LLM processing without caching or retry logic.
-    For production use with caching/retry, use EnrichmentService instead.
+    ``enrich_batch`` retries whole-batch transport failures; per-item failures
+    are reported in each item's result for the caller to act on.
 
     Attributes:
         schema: EnrichmentSchema defining fields to extract
@@ -167,39 +167,6 @@ class EnrichmentProcessor:
             f"{sum(1 for r in formatted_results if r['success'])} successful"
         )
         return formatted_results
-
-    async def enrich(
-        self,
-        content: str,
-        context: dict[str, Any] | None = None,
-        runtime_categories: dict[str, list[str]] | None = None,
-    ) -> dict[str, Any]:
-        """
-        Enrich a single content item.
-
-        Args:
-            content: Content text to enrich
-            context: Optional context metadata
-            runtime_categories: Optional category overrides
-
-        Returns:
-            Result dict with structure:
-            {"success": True, "metadata": {...}, "warnings": [], "failed_fields": []}
-        """
-        results = await self.enrich_batch(
-            items=[(content, context)],
-            runtime_categories=runtime_categories,
-        )
-        return (
-            results[0]
-            if results
-            else {
-                "metadata": {},
-                "success": False,
-                "warnings": ["No results returned"],
-                "failed_fields": [f.name for f in self.schema.fields],
-            }
-        )
 
     def _build_operation_config(
         self,

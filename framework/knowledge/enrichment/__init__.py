@@ -26,8 +26,8 @@ Quick Start:
     >>>
     >>> # Process content
     >>> processor = EnrichmentProcessor(schema)
-    >>> result = await processor.enrich("Email content here...")
-    >>> print(result.metadata)  # {"category": "Sales", "sentiment": "positive"}
+    >>> [result] = await processor.enrich_batch([("Email content here...", None)])
+    >>> print(result["metadata"])  # {"category": "Sales", "sentiment": "positive"}
 """
 
 from framework.knowledge.enrichment.models import (

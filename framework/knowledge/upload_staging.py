@@ -18,6 +18,7 @@ import zipfile
 from fastapi import UploadFile
 
 from framework.database.connection import validate_tenant_name
+from framework.knowledge.utils import get_document_type_from_extension
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.async_tasks import await_cancellation_safe
 from framework.utils.timeout_utils import run_with_timeout
@@ -420,19 +421,16 @@ async def save_temp_file(content: bytes, suffix: str = "", prefix: str = "kb_") 
     return path
 
 
-_EXTENSION_SOURCE_TYPES = {
-    ".pdf": "pdf",
-    ".docx": "docx",
-    ".pptx": "powerpoint",
-    ".xlsx": "excel",
-    ".xls": "excel",
-}
+# Document types that also name a KB source type when every file in the KB has that type.
+_SINGLE_TYPE_KB_SOURCE_TYPES = frozenset({"pdf", "docx", "powerpoint", "excel"})
 
 
 def determine_source_type(file_paths: list[str]) -> str:
     """Return the source type shared by every file, or "file" for mixed or generic content."""
-    source_types = {_EXTENSION_SOURCE_TYPES.get(Path(path).suffix.lower(), "file") for path in file_paths}
-    return source_types.pop() if len(source_types) == 1 else "file"
+    document_types = {get_document_type_from_extension(path) for path in file_paths}
+    if len(document_types) == 1 and (document_type := document_types.pop()) in _SINGLE_TYPE_KB_SOURCE_TYPES:
+        return document_type
+    return "file"
 
 
 async def cleanup_kb_data(*, tenant: str, kb_id: str) -> None:

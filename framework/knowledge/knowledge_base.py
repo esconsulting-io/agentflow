@@ -1660,7 +1660,7 @@ class KnowledgeBase:
             chunk_metadata["source_file"] = f"text_{text_hash}.txt"
             chunk_metadata["document_type"] = "text"
 
-            chunks = await chunker.chunk_text_with_metadata(text=text, file_path=None, metadata=chunk_metadata)
+            chunks = await chunker.chunk_text_with_metadata(text=text, metadata=chunk_metadata)
 
             if not chunks:
                 return {"status": "error", "message": "No chunks extracted from text"}
