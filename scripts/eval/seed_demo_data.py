@@ -12,7 +12,7 @@ from framework.database.connection import close_database, tenant_context
 from framework.evals.actor import eval_actor_identity
 from framework.identity.principal import local_dev_principal_ref
 from framework.wiki import (
-    WikiPageConflict,
+    WikiPageExists,
     delete_wiki_page,
     get_wiki_page,
     upsert_wiki_page,
@@ -55,7 +55,7 @@ async def _seed(*, tenant: str, user_id: str, environment_file: Path) -> None:
                 raise RuntimeError(f"Eval data already exists for user {user_id!r} at {path!r}; run cleanup first.")
             try:
                 await upsert_wiki_page(user_id, path, content)
-            except WikiPageConflict as exc:
+            except WikiPageExists as exc:
                 raise RuntimeError(f"Eval data was created concurrently for user {user_id!r} at {path!r}.") from exc
     print(f"Seeded {len(pages)} eval wiki page(s) for user {user_id!r} in tenant {tenant!r}.")
 

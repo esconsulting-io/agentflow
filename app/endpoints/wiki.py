@@ -643,6 +643,12 @@ async def save_wiki_page_endpoint(
             expected_updated_at=expected_updated_at,
             partition=WikiScopePartition(context.scope_partition_key),
         )
+    except WikiPageExists as e:
+        raise conflict_error(
+            error_code=WIKI_PAGE_EXISTS_ERROR_CODE,
+            message="A page already exists at this path. Open it to edit, or choose another path.",
+            extra={"path": e.path, "operation": "save"},
+        ) from e
     except WikiPageConflict as e:
         raise _wiki_page_conflict(path=request.path, operation="save") from e
     except WikiPageNotFound as e:

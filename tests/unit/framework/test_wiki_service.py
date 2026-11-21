@@ -665,7 +665,7 @@ async def test_upsert_creates_then_requires_cas_for_overwrite(fake_db: FakeWikiD
         patch.object(wiki_service, "_invalidate_prompt_cache") as mock_invalidate,
     ):
         created = await wiki_service.upsert_wiki_page("u1", "home.md", "# Home")
-        with pytest.raises(wiki_service.WikiPageConflict):
+        with pytest.raises(wiki_service.WikiPageExists):
             await wiki_service.upsert_wiki_page("u1", "home.md", "# Overwrite")
         updated = await wiki_service.upsert_wiki_page(
             "u1",

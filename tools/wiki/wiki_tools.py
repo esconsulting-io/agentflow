@@ -134,12 +134,12 @@ def _raise_storage_unavailable(tool_name: str, action: str, inputs: dict[str, ob
 
 
 def _raise_conflict(tool_name: str, error: WikiPageConflict, unchanged: str, inputs: dict[str, object]) -> NoReturn:
-    current = _format_updated_at(error.current_updated_at) if error.current_updated_at is not None else "unknown"
     _raise_wiki_error(
         tool_name,
         "WIKI_PAGE_CONFLICT",
-        f"{error.path} changed after you read it (current updated_at {current}); {unchanged}. Re-read it with "
-        "load_wiki(action='read') and retry with the new updated_at if the change still applies.",
+        f"{error.path} changed after you read it (current updated_at {_format_updated_at(error.current_updated_at)}); "
+        f"{unchanged}. Re-read it with load_wiki(action='read') and retry with the new updated_at if the change "
+        "still applies.",
         inputs,
     )
 

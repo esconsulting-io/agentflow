@@ -123,17 +123,18 @@ def _resolved_partition_key(partition: WikiScopePartition | None) -> str | None:
 class WikiPageConflict(RuntimeError):
     """Raised when a CAS-guarded wiki write would clobber a version the caller did not read."""
 
-    def __init__(self, path: str, current_updated_at: datetime | None, *, reason: str = "changed after it was read"):
-        super().__init__(f"wiki page {path!r} {reason}")
+    def __init__(self, path: str, current_updated_at: datetime):
+        super().__init__(f"wiki page {path!r} changed after it was read")
         self.path = path
         self.current_updated_at = current_updated_at
 
 
-class WikiPageExists(WikiPageConflict):
+class WikiPageExists(RuntimeError):
     """Raised when a create (no CAS token) targets a path that already holds a page."""
 
     def __init__(self, path: str) -> None:
-        super().__init__(path, None, reason="already exists")
+        super().__init__(f"wiki page {path!r} already exists")
+        self.path = path
 
 
 class WikiPageNotFound(RuntimeError):
