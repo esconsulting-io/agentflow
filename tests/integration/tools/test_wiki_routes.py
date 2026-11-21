@@ -1,0 +1,257 @@
+"""Integration contract for the ``/wiki`` routes on a disposable tenant database.
+
+Requests go through the production ``ApiError`` handler, wiki router and service; only the personal-scope dependency
+is replaced, by the unpartitioned context it resolves to when runtime scope partitioning is off. Every expected failure
+must be the standard ``{"code", "message", "details"}`` body, and every invalid input a 422.
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from typing import Any
+import uuid
+
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient, Response
+import pytest
+import pytest_asyncio
+
+from app.api_errors import ApiError, api_error_handler
+from app.endpoints import wiki
+from app.endpoints.personal_scope import PersonalResourceContext, get_personal_resource_context
+from framework.database.connection import tenant_context
+from tests.fixtures.principals import authenticated_principal_fixture
+from tests.integration.tools.memory_wiki_harness import Tenant
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.database,
+    pytest.mark.asyncio(loop_scope="module"),
+]
+
+
+@pytest_asyncio.fixture(loop_scope="module")
+async def client(tenant: Tenant) -> AsyncIterator[AsyncClient]:
+    app = FastAPI()
+    app.include_router(wiki.router, prefix="/api/v1")
+    app.add_exception_handler(ApiError, api_error_handler)
+    principal = authenticated_principal_fixture(user_id=tenant.user_id, tenant_name=tenant.name)
+    app.dependency_overrides[get_personal_resource_context] = lambda: PersonalResourceContext(
+        principal=principal, scope_partition_key=None
+    )
+    async with (
+        tenant_context(tenant.name),
+        AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http,
+    ):
+        yield http
+
+
+def _api_error(response: Response, status_code: int, code: str) -> dict[str, Any] | None:
+    assert response.status_code == status_code, response.text
+    body = response.json()
+    assert set(body) == {"code", "message", "details"}, body
+    assert body["code"] == code
+    assert isinstance(body["message"], str) and body["message"]
+    return body["details"]
+
+
+async def _save(client: AsyncClient, path: str, content: str, expected_updated_at: str | None = None) -> Response:
+    body: dict[str, Any] = {"path": path, "content": content}
+    if expected_updated_at is not None:
+        body["expected_updated_at"] = expected_updated_at
+    return await client.put("/api/v1/wiki/page", json=body)
+
+
+async def _move(client: AsyncClient, source_path: str, destination_path: str, expected_updated_at: str) -> Response:
+    return await client.post(
+        "/api/v1/wiki/page/move",
+        json={
+            "source_path": source_path,
+            "destination_path": destination_path,
+            "expected_updated_at": expected_updated_at,
+        },
+    )
+
+
+async def test_creating_a_page_at_an_occupied_path_is_wiki_page_exists(tenant: Tenant, client: AsyncClient) -> None:
+    """Fails when a create (no expected_updated_at) at a path that already holds a page is reported as a stale-version
+    conflict instead of ``wiki_page_exists``, or when it changes the live page."""
+    await tenant.seed_page("notes/plan.md", "# Plan\nOriginal")
+    live = await tenant.page("notes/plan.md")
+
+    response = await _save(client, "notes/plan.md", "# Plan\nNew")
+
+    assert _api_error(response, 409, "wiki_page_exists") == {"path": "notes/plan.md", "operation": "save"}
+    assert await tenant.page("notes/plan.md") == live
+
+
+async def test_save_creates_then_replaces_and_rejects_stale_and_vanished_versions(
+    tenant: Tenant, client: AsyncClient
+) -> None:
+    """Fails when a create or a CAS replace does not persist, when a replace carrying an outdated expected_updated_at
+    is not ``wiki_page_conflict`` or changes the page, or when a replace of a page deleted meanwhile is not
+    ``wiki_page_not_found``."""
+    created = await _save(client, "notes/plan.md", "# Plan\nOriginal")
+    assert created.status_code == 200, created.text
+    original_token = created.json()["updated_at"]
+
+    replaced = await _save(client, "notes/plan.md", "# Plan\nRewritten", original_token)
+    assert replaced.status_code == 200, replaced.text
+    assert replaced.json()["content"] == "# Plan\nRewritten"
+    live = await tenant.page("notes/plan.md")
+
+    stale = await _save(client, "notes/plan.md", "# Plan\nStale", original_token)
+    assert _api_error(stale, 409, "wiki_page_conflict") == {"path": "notes/plan.md", "operation": "save"}
+    assert await tenant.page("notes/plan.md") == live
+
+    await tenant.sql("DELETE FROM wiki_pages WHERE owner_user_id = :owner RETURNING path", {"owner": tenant.user_id})
+    vanished = await _save(client, "notes/plan.md", "# Plan\nLate", replaced.json()["updated_at"])
+    assert _api_error(vanished, 404, "wiki_page_not_found") == {"path": "notes/plan.md", "operation": "save"}
+    assert await tenant.page("notes/plan.md") is None
+
+
+async def test_invalid_input_is_422_before_any_write(tenant: Tenant, client: AsyncClient) -> None:
+    """Fails when malformed paths, timestamps, unknown fields, directories, queries or limits are accepted, reach
+    storage, or are rejected with any status but 422."""
+    responses = [
+        await _save(client, "/abs.md", "x"),
+        await _save(client, "notes/a.md", "x", "yesterday"),
+        await client.put("/api/v1/wiki/page", json={"path": "notes/a.md", "content": "x", "owner": "someone"}),
+        await _move(client, "notes/a.md", "../b.md", "2026-01-01T00:00:00"),
+        await client.get("/api/v1/wiki/tree", params={"limit": 0}),
+        await client.get("/api/v1/wiki/tree", params={"limit": wiki.MAX_WIKI_API_LIST_LIMIT + 1}),
+        await client.get("/api/v1/wiki/tree", params={"directory": "projects/"}),
+        await client.get("/api/v1/wiki/tree", params={"cursor": ""}),
+        await client.get("/api/v1/wiki/search", params={"query": " padded "}),
+    ]
+    assert [response.status_code for response in responses] == [422] * len(responses)
+    assert await tenant.sql("SELECT path FROM wiki_pages WHERE owner_user_id = :owner", {"owner": tenant.user_id}) == []
+
+
+async def test_read_is_owner_scoped_and_missing_pages_are_wiki_page_not_found(
+    tenant: Tenant, client: AsyncClient
+) -> None:
+    """Fails when a page is readable by a user who does not own it, or when a missing page is not the standard 404."""
+    await tenant.seed_page("notes/own.md", "# Mine")
+    await tenant.seed_page("notes/theirs.md", "# Theirs", owner=tenant.other_user_id)
+
+    own = await client.get("/api/v1/wiki/page", params={"path": "notes/own.md"})
+    assert own.status_code == 200, own.text
+    assert own.json()["content"] == "# Mine"
+
+    theirs = await client.get("/api/v1/wiki/page", params={"path": "notes/theirs.md"})
+    assert _api_error(theirs, 404, "wiki_page_not_found") == {"path": "notes/theirs.md", "operation": "read"}
+
+
+async def test_delete_is_204_moves_the_page_to_trash_and_restores_from_it(tenant: Tenant, client: AsyncClient) -> None:
+    """Fails when a delete is not 204 with an empty body, when a stale or repeated delete is not the standard error,
+    when the deleted page is missing from the trash, or when restoring into a taken path overwrites the live page."""
+    seeded = await tenant.seed_page("notes/plan.md", "# Plan")
+    token = seeded["updated_at"].isoformat()
+
+    stale = await client.delete(
+        "/api/v1/wiki/page", params={"path": "notes/plan.md", "expected_updated_at": "2020-01-01T00:00:00"}
+    )
+    assert _api_error(stale, 409, "wiki_page_conflict") == {"path": "notes/plan.md", "operation": "delete"}
+
+    deleted = await client.delete("/api/v1/wiki/page", params={"path": "notes/plan.md", "expected_updated_at": token})
+    assert deleted.status_code == 204, deleted.text
+    assert deleted.content == b""
+    assert await tenant.page("notes/plan.md") is None
+
+    again = await client.delete("/api/v1/wiki/page", params={"path": "notes/plan.md", "expected_updated_at": token})
+    assert _api_error(again, 404, "wiki_page_not_found") == {"path": "notes/plan.md", "operation": "delete"}
+
+    trash = await client.get("/api/v1/wiki/trash")
+    assert trash.status_code == 200, trash.text
+    assert (trash.json()["has_more"], trash.json()["next_cursor"]) == (False, None)
+    [entry] = trash.json()["entries"]
+    assert (entry["path"], entry["op"]) == ("notes/plan.md", "deleted")
+
+    recreated = await _save(client, "notes/plan.md", "# Plan\nNew")
+    assert recreated.status_code == 200, recreated.text
+    occupied = await client.post(f"/api/v1/wiki/versions/{entry['id']}/restore", json={})
+    assert _api_error(occupied, 409, "wiki_page_exists") == {"path": "notes/plan.md", "operation": "restore"}
+    assert (await tenant.page("notes/plan.md"))["content"] == "# Plan\nNew"
+
+    restored = await client.post(
+        f"/api/v1/wiki/versions/{entry['id']}/restore",
+        json={"expected_updated_at": recreated.json()["updated_at"]},
+    )
+    assert restored.status_code == 200, restored.text
+    assert (await tenant.page("notes/plan.md"))["content"] == "# Plan"
+
+
+async def test_unknown_versions_are_wiki_page_version_not_found(client: AsyncClient) -> None:
+    """Fails when reading or restoring a version that does not exist is not the standard 404 naming the version."""
+    version_id = str(uuid.uuid4())
+
+    read = await client.get(f"/api/v1/wiki/versions/{version_id}")
+    assert _api_error(read, 404, "wiki_page_version_not_found") == {"version_id": version_id}
+
+    restore = await client.post(f"/api/v1/wiki/versions/{version_id}/restore", json={"expected_updated_at": None})
+    assert _api_error(restore, 404, "wiki_page_version_not_found") == {"version_id": version_id}
+
+
+async def test_move_reports_each_failure_with_its_standard_code(tenant: Tenant, client: AsyncClient) -> None:
+    """Fails when a move onto a taken path, with a stale token, of a missing page, or onto its own path is not reported
+    with its standard code, when a failed move changes either page, or when a valid move does not carry the page."""
+    source = await tenant.seed_page("notes/plan.md", "# Plan")
+    await tenant.seed_page("archive/plan.md", "# Archived")
+    token = source["updated_at"].isoformat()
+
+    taken = await _move(client, "notes/plan.md", "archive/plan.md", token)
+    assert _api_error(taken, 409, "wiki_destination_exists") == {"path": "archive/plan.md", "operation": "move"}
+
+    stale = await _move(client, "notes/plan.md", "notes/renamed.md", "2020-01-01T00:00:00")
+    assert _api_error(stale, 409, "wiki_page_conflict") == {"path": "notes/plan.md", "operation": "move"}
+
+    missing = await _move(client, "notes/missing.md", "notes/renamed.md", token)
+    assert _api_error(missing, 404, "wiki_page_not_found") == {"path": "notes/missing.md", "operation": "move"}
+
+    same = await _move(client, "notes/plan.md", "notes/plan.md", token)
+    assert _api_error(same, 422, "invalid_wiki_request") is None
+
+    assert (await tenant.page("notes/plan.md"))["content"] == "# Plan"
+    assert (await tenant.page("archive/plan.md"))["content"] == "# Archived"
+
+    moved = await _move(client, "notes/plan.md", "notes/renamed.md", token)
+    assert moved.status_code == 200, moved.text
+    assert moved.json()["path"] == "notes/renamed.md"
+    assert await tenant.page("notes/plan.md") is None
+
+
+async def test_tree_and_search_paginate_and_reject_cursors_from_another_listing(
+    tenant: Tenant, client: AsyncClient
+) -> None:
+    """Fails when tree or search pages do not continue through ``next_cursor`` to a final page with a null cursor, or
+    when a cursor issued for one listing is accepted by another instead of returning ``invalid_wiki_request``."""
+    for name in ("alpha", "beta", "gamma"):
+        await tenant.seed_page(f"notes/{name}.md", f"# {name}\nshared term")
+
+    first = await client.get("/api/v1/wiki/tree", params={"directory": "notes", "limit": 2})
+    assert first.status_code == 200, first.text
+    assert first.json()["has_more"] is True
+    tree_cursor = first.json()["next_cursor"]
+    second = await client.get("/api/v1/wiki/tree", params={"directory": "notes", "limit": 2, "cursor": tree_cursor})
+    assert second.status_code == 200, second.text
+    assert (second.json()["has_more"], second.json()["next_cursor"]) == (False, None)
+    paths = [entry["path"] for entry in first.json()["entries"] + second.json()["entries"]]
+    assert paths == ["notes/alpha.md", "notes/beta.md", "notes/gamma.md"]
+
+    search_first = await client.get("/api/v1/wiki/search", params={"query": "shared term", "limit": 2})
+    assert search_first.status_code == 200, search_first.text
+    assert search_first.json()["has_more"] is True
+    search_second = await client.get(
+        "/api/v1/wiki/search",
+        params={"query": "shared term", "limit": 2, "cursor": search_first.json()["next_cursor"]},
+    )
+    assert search_second.status_code == 200, search_second.text
+    assert (search_second.json()["has_more"], search_second.json()["next_cursor"]) == (False, None)
+    matched = {match["path"] for match in search_first.json()["matches"] + search_second.json()["matches"]}
+    assert matched == {"notes/alpha.md", "notes/beta.md", "notes/gamma.md"}
+
+    cross_listing = await client.get("/api/v1/wiki/search", params={"query": "shared term", "cursor": tree_cursor})
+    _api_error(cross_listing, 422, "invalid_wiki_request")
+    other_directory = await client.get("/api/v1/wiki/tree", params={"limit": 2, "cursor": tree_cursor})
+    _api_error(other_directory, 422, "invalid_wiki_request")

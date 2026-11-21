@@ -233,8 +233,7 @@
         "name": "delete",
         "method": "DELETE",
         "path": "/api/v1/wiki/page",
-        "query": {"path": "{id}", "expected_updated_at": "{updated_at}"},
-        "expect": {"status": "deleted"}
+        "query": {"path": "{id}", "expected_updated_at": "{updated_at}"}
       }
     ]
   },

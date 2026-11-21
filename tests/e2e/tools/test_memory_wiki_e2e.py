@@ -372,4 +372,4 @@ async def test_deleted_page_is_restored_byte_identical_from_the_trash() -> None:
     assert page["content"].encode() == content.encode()
     assert page["created_at"] == seeded["created_at"]
     again = await _api("POST", f"/wiki/versions/{entry['id']}/restore", json={})
-    assert again.status_code == 404 and again.json()["detail"]["error_code"] == "wiki_page_version_not_found"
+    assert again.status_code == 404 and again.json()["code"] == "wiki_page_version_not_found"

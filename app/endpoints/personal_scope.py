@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from fastapi import Depends, HTTPException, Request, status
+from fastapi import Depends, Request, status
 
+from app.api_errors import ApiError
 from app.endpoints.execution_principal import get_scoped_personal_principal
 from app.middleware.auth0_middleware import RUNTIME_SESSION_TOKEN_USE, AuthenticatedPrincipal, get_current_user
 from config import settings
@@ -40,4 +41,4 @@ async def get_personal_resource_context(
     scope_partition_key = selected_scope_partition(principal)
     if scope_partition_key is not None:
         return PersonalResourceContext(principal=principal, scope_partition_key=scope_partition_key)
-    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=PERSONAL_SCOPE_REQUIRED_DETAIL)
+    raise ApiError(status.HTTP_403_FORBIDDEN, "personal_scope_required", PERSONAL_SCOPE_REQUIRED_DETAIL)

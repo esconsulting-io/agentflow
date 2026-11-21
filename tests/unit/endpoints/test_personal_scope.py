@@ -2,10 +2,10 @@ from __future__ import annotations
 
 from unittest.mock import AsyncMock
 
-from fastapi import HTTPException
 import pytest
 from starlette.requests import Request
 
+from app.api_errors import ApiError
 from app.endpoints import personal_scope
 from framework.context.tool_context import clear_context, set_auth_principal
 from framework.identity.principal import AuthenticatedPrincipal, PrincipalRef
@@ -67,11 +67,12 @@ async def test_activation_rejects_non_runtime_requests_without_a_verified_scope(
     monkeypatch.setattr(personal_scope, "get_scoped_personal_principal", resolve_principal)
     monkeypatch.setattr(personal_scope.settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", True)
 
-    with pytest.raises(HTTPException) as exc:
+    with pytest.raises(ApiError) as exc:
         await personal_scope.get_personal_resource_context(_request(), current)
 
     assert exc.value.status_code == 403
-    assert exc.value.detail == "A verified selected scope is required for personal Wiki and Memory."
+    assert exc.value.body.code == "personal_scope_required"
+    assert exc.value.body.message == "A verified selected scope is required for personal Wiki and Memory."
     resolve_principal.assert_awaited_once()
 
 
