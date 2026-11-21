@@ -30,6 +30,7 @@ from framework.guardrails.definition import (
 from framework.guardrails.definitions import get_guardrail_definition, load_guardrail_definitions
 from framework.guardrails.model_probe import probe_guardrail_model
 from framework.guardrails.validation import (
+    GuardrailInvalidError,
     validate_guardrail_cadence,
     validate_guardrail_check_every_n_messages,
     validate_guardrail_model_id,
@@ -176,7 +177,7 @@ async def _available_guardrail_models(tenant: str) -> tuple[str, ...]:
 def _validate_available_model(value: object, available_models: tuple[str, ...]) -> str:
     model = validate_guardrail_model_id(value)
     if model not in available_models:
-        raise ValueError(f"model must be one of: {', '.join(available_models)}")
+        raise GuardrailInvalidError(f"model must be one of: {', '.join(available_models)}")
     return model
 
 
@@ -189,10 +190,30 @@ async def _validated_evaluator_settings(
     """
     if definition is not None and definition.evaluator_type == "deterministic":
         if policy is not None or model is not None:
-            raise ValueError("Deterministic guardrails do not accept policy or model")
+            raise GuardrailInvalidError("Deterministic guardrails do not accept policy or model")
         return None, None, ()
     available_models = await _available_guardrail_models(tenant)
     return validate_guardrail_policy(policy), _validate_available_model(model, available_models), available_models
+
+
+def _submitted_config(definition: GuardrailDefinition | None, value: object) -> dict[str, object]:
+    """A submitted config checked against the guardrail's config schema."""
+    try:
+        return validate_guardrail_config(definition, value)
+    except ValueError as exc:
+        raise GuardrailInvalidError(str(exc)) from exc
+
+
+async def _probe_submitted_model(
+    *, guardrail_id: str, model: str, tenant: str, policy: str, custom_stage: GuardrailStage | None
+) -> None:
+    """Probe a submitted model with its policy; a model that fails the probe is an invalid setting."""
+    try:
+        await probe_guardrail_model(
+            guardrail_id=guardrail_id, model=model, tenant=tenant, policy=policy, custom_stage=custom_stage
+        )
+    except ValueError as exc:
+        raise GuardrailInvalidError(str(exc)) from exc
 
 
 def _setting_payload(row: dict[str, object]) -> GuardrailSetting:
@@ -331,7 +352,7 @@ async def create_guardrail(
     cleaned_count = validate_guardrail_check_every_n_messages(check_every_n_messages)
     cleaned_action = validate_guardrail_on_violation_for_stage(validate_guardrail_on_violation(on_violation), stage)
     slug = f"custom_{uuid4().hex}"
-    await probe_guardrail_model(
+    await _probe_submitted_model(
         guardrail_id=slug, model=cleaned_model, tenant=tenant, policy=cleaned_policy, custom_stage=stage
     )
     db = await get_database()
@@ -385,19 +406,19 @@ async def set_guardrail_setting(
         definition, policy=policy, model=model, tenant=tenant
     )
     stage = cast(GuardrailStage, current["stage"])
-    cleaned_config = validate_guardrail_config(definition, config)
+    cleaned_config = _submitted_config(definition, config)
     cleaned_message = validate_guardrail_replacement_message(replacement_message)
     cleaned_cadence = validate_guardrail_cadence(cadence)
     cleaned_count = validate_guardrail_check_every_n_messages(check_every_n_messages)
     cleaned_action = validate_guardrail_on_violation_for_stage(validate_guardrail_on_violation(on_violation), stage)
     if available is not None and not isinstance(available, bool):
-        raise ValueError("available must be a boolean or null")
+        raise GuardrailInvalidError("available must be a boolean or null")
     if (
         cleaned_policy is not None
         and cleaned_model is not None
         and (current["model"] != cleaned_model or current["policy"] != cleaned_policy)
     ):
-        await probe_guardrail_model(
+        await _probe_submitted_model(
             guardrail_id=guardrail_id,
             model=cleaned_model,
             tenant=tenant,
@@ -430,23 +451,33 @@ async def set_guardrail_setting(
     return _editor_setting(row, models)
 
 
+def guardrail_delete_authorized(created_by_user_id: str | None, *, user_id: str, is_tenant_admin: bool) -> bool:
+    """Whether a caller may delete a guardrail: a tenant admin, or the user who created it."""
+    return is_tenant_admin or created_by_user_id == user_id
+
+
 async def delete_guardrail(guardrail_id: str, *, deleted_by: str, is_tenant_admin: bool) -> None:
     """Archive a workspace guardrail and deactivate every agent instance of it, in one transaction.
 
-    Only a tenant admin or the guardrail's creator may delete it. Built-ins raise :class:`GuardrailBuiltInError`.
+    Checks run in the API order: an unknown slug raises :class:`GuardrailNotFoundError`, a caller who is neither a
+    tenant admin nor the guardrail's creator raises :class:`GuardrailDeleteForbiddenError`, and a built-in raises
+    :class:`GuardrailBuiltInError`.
     """
-    if guardrail_definition(guardrail_id) is not None:
-        raise GuardrailBuiltInError(f"Guardrail '{guardrail_id}' is built in and cannot be deleted.")
+    definition = guardrail_definition(guardrail_id)
     db = await get_database()
     async with db.async_session_factory() as session:
         # The row lock makes a concurrent assignment wait, then see the archived row and write nothing.
         row = await db.get_db_guardrail(guardrail_id, session=session, for_update=True)
         if row is None:
             raise GuardrailNotFoundError(f"Guardrail '{guardrail_id}' not found")
-        if not is_tenant_admin and row["created_by_user_id"] != deleted_by:
+        if not guardrail_delete_authorized(
+            cast(str | None, row["created_by_user_id"]), user_id=deleted_by, is_tenant_admin=is_tenant_admin
+        ):
             raise GuardrailDeleteForbiddenError(
                 f"Only a tenant admin or the guardrail's creator may delete guardrail '{guardrail_id}'."
             )
+        if definition is not None:
+            raise GuardrailBuiltInError(f"Guardrail '{guardrail_id}' is built in and cannot be deleted.")
         deactivated = await db.archive_db_guardrail_in_session(session, guardrail_id, archived_by=deleted_by)
         await session.commit()
     logger.info(
@@ -488,7 +519,7 @@ async def assign_agent_guardrail(
             policy=cleaned_policy,
             replacement_message=validate_guardrail_replacement_message(settings.replacement_message),
             model=cleaned_model,
-            config=validate_guardrail_config(definition, settings.config),
+            config=_submitted_config(definition, settings.config),
             cadence=validate_guardrail_cadence(settings.cadence),
             check_every_n_messages=validate_guardrail_check_every_n_messages(settings.check_every_n_messages),
             on_violation=validate_guardrail_on_violation_for_stage(
@@ -501,7 +532,7 @@ async def assign_agent_guardrail(
             and cleaned_policy is not None
             and (snapshot["model"] != cleaned_model or snapshot["policy"] != cleaned_policy)
         ):
-            await probe_guardrail_model(
+            await _probe_submitted_model(
                 guardrail_id=guardrail_id,
                 model=cleaned_model,
                 tenant=tenant,

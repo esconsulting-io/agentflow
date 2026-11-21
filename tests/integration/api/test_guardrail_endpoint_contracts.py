@@ -2,7 +2,8 @@
 
 Covers the catalog and detail wire shapes, slug path ids, authorize-before-load, partial tenant-setting updates with
 ``available`` as the one switch, agent assignment as idempotent assign-or-update with an optional instance-settings
-body, the assigned-only agent listing, and the ``ApiError`` body.
+body, the assigned-only agent listing, workspace guardrail deletion (tenant admin or creator; built-ins refused), and
+the ``ApiError`` body.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ from app.middleware.auth0_middleware import get_current_user
 from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.guardrails import catalog as guardrail_catalog
 from framework.guardrails.constants import MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID, PII_GUARDRAIL_ID
+from framework.guardrails.definitions import load_guardrail_definitions
 from framework.guardrails.execution import resolve_guardrail_execution_plan
 from framework.models.agent_models import AgentConfig
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -47,6 +49,7 @@ _SUMMARY_FIELDS = {
     "check_every_n_messages",
     "on_violation",
     "customized",
+    "can_delete",
 }
 _DETAIL_FIELDS = _SUMMARY_FIELDS | {
     "policy",
@@ -169,7 +172,12 @@ async def test_catalog_and_detail_wire_shapes(client: AsyncClient) -> None:
     assert {_SLUG, PII_GUARDRAIL_ID} <= set(rows)
     row = rows[_SLUG]
     assert set(row) == _SUMMARY_FIELDS
-    assert (row["source"], row["editable"], row["default_for_new_agent"]) == ("system", False, False)
+    assert (row["source"], row["editable"], row["default_for_new_agent"], row["can_delete"]) == (
+        "system",
+        False,
+        False,
+        False,
+    )
     assert (row["evaluator_type"], row["model"]) == ("deterministic", None)
 
     detail = await client.get(f"/api/v1/guardrails/{_SLUG}")
@@ -183,6 +191,8 @@ async def test_catalog_and_detail_wire_shapes(client: AsyncClient) -> None:
     _act_as(_admin())
     admin_detail = (await client.get(f"/api/v1/guardrails/{PII_GUARDRAIL_ID}")).json()
     assert admin_detail["editable"] is True
+    # Built-ins are code-owned: not even a tenant admin may delete one.
+    assert admin_detail["can_delete"] is False
     assert admin_detail["evaluator_type"] == "llm"
     assert admin_detail["model"] in admin_detail["available_models"]
 
@@ -388,6 +398,11 @@ async def test_custom_guardrail_keeps_its_assignment_until_reset(
     models = await client.get(f"{path}/models")
     assert models.status_code == 200
     assert payload["model"] in models.json()
+    # Ending a run with the replacement message is a response-stage action; a prompt guardrail asking for it is
+    # rejected by the request model before any probe or write.
+    prompt_replace = await client.post(path, json={**payload, "stage": "prompt"})
+    assert prompt_replace.status_code == 422, prompt_replace.text
+    probe.assert_not_awaited()
     created = await client.post(path, json=payload)
     assert created.status_code == 201, created.text
     rule = created.json()
@@ -395,7 +410,7 @@ async def test_custom_guardrail_keeps_its_assignment_until_reset(
     detail_path = f"{path}/{slug}"
     assignment_path = f"/api/v1/agents/{agent[0]}/guardrails/{slug}"
     try:
-        assert rule["source"] == "custom"
+        assert (rule["source"], rule["can_delete"]) == ("custom", True)
         assert not rule["agents"]
         assert slug in {row["id"] for row in (await client.get(path)).json()}
         assigned = await client.put(assignment_path)
@@ -441,3 +456,122 @@ async def test_custom_guardrail_keeps_its_assignment_until_reset(
             )
             await session.execute(text("DELETE FROM guardrails WHERE slug = :slug"), {"slug": slug})
             await session.commit()
+
+
+async def _workspace_guardrail(created_by: str) -> str:
+    """A workspace guardrail written through the catalog service as ``created_by``; returns its slug."""
+    setting = await guardrail_catalog.create_guardrail(
+        name=f"Deletion contract {uuid4().hex[:8]}",
+        description="",
+        stage="response",
+        execution_mode="background",
+        policy="Allow customer analysis.",
+        model="openai/gpt-5.4-mini",
+        replacement_message="This answer is outside the policy.",
+        cadence="every_turn",
+        check_every_n_messages=1,
+        on_violation="correct",
+        created_by=created_by,
+    )
+    return setting["id"]
+
+
+@pytest.mark.asyncio
+async def test_workspace_guardrail_delete_archives_it_for_an_admin_or_its_creator(
+    client: AsyncClient, agent: tuple[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(guardrail_catalog, "probe_guardrail_model", AsyncMock())
+    creator, stranger = _member(), _principal("auth0|guardrails-stranger")
+    # The creator lost tenant-admin standing after creating these (only admins create through the API).
+    by_creator = await _workspace_guardrail(creator.user_id)
+    for_admin = await _workspace_guardrail(creator.user_id)
+    slugs = (by_creator, for_admin)
+    assignment_path = f"/api/v1/agents/{agent[0]}/guardrails/{by_creator}"
+    try:
+        _act_as(_admin())
+        assert (await client.put(assignment_path)).status_code == 200
+        plan = await resolve_guardrail_execution_plan(agent[0])
+        assert by_creator in {item.slug for item in plan.response_background}
+
+        _act_as(stranger)
+        listed = {row["id"]: row for row in (await client.get("/api/v1/guardrails")).json()}
+        assert (listed[by_creator]["can_delete"], listed[_SLUG]["can_delete"]) == (False, False)
+        refused = await client.delete(f"/api/v1/guardrails/{by_creator}")
+        assert (refused.status_code, refused.json()["code"]) == (403, "permission_denied")
+        built_in_for_member = await client.delete(f"/api/v1/guardrails/{_SLUG}")
+        assert (built_in_for_member.status_code, built_in_for_member.json()["code"]) == (403, "permission_denied")
+
+        _act_as(creator)
+        detail = (await client.get(f"/api/v1/guardrails/{by_creator}")).json()
+        assert (detail["can_delete"], detail["editable"]) == (True, False)
+        deleted = await client.delete(f"/api/v1/guardrails/{by_creator}")
+        assert (deleted.status_code, deleted.content) == (204, b"")
+        assert by_creator not in {
+            row["id"] for row in (await client.get("/api/v1/guardrails", params={"include_unavailable": "true"})).json()
+        }
+        gone = await client.get(f"/api/v1/guardrails/{by_creator}")
+        assert (gone.status_code, gone.json()["code"]) == (404, "guardrail_not_found")
+        again = await client.delete(f"/api/v1/guardrails/{by_creator}")
+        assert (again.status_code, again.json()["code"]) == (404, "guardrail_not_found")
+
+        _act_as(_admin())
+        held = await client.get(f"/api/v1/agents/{agent[0]}/guardrails", params={"include_unavailable": "true"})
+        assert held.json() == []
+        reassigned = await client.put(assignment_path)
+        assert (reassigned.status_code, reassigned.json()["code"]) == (404, "guardrail_not_found")
+        plan = await resolve_guardrail_execution_plan(agent[0])
+        assert by_creator not in {item.slug for item in plan.response_background}
+
+        # Archived, not erased: the catalog row and the agent instance stay, both inactive.
+        async with (await get_database()).async_session_factory() as session:
+            states = (
+                await session.execute(
+                    text(
+                        "SELECT g.is_active, a.is_active FROM guardrails g "
+                        "JOIN agent_guardrails a ON a.guardrail_id = g.id "
+                        "WHERE g.slug = :slug AND a.agent_id = :agent_id"
+                    ),
+                    {"slug": by_creator, "agent_id": agent[0]},
+                )
+            ).all()
+        assert [tuple(row) for row in states] == [(False, False)]
+
+        assert (await client.get(f"/api/v1/guardrails/{for_admin}")).json()["can_delete"] is True
+        assert (await client.delete(f"/api/v1/guardrails/{for_admin}")).status_code == 204
+        built_in = await client.delete(f"/api/v1/guardrails/{_SLUG}")
+        assert (built_in.status_code, built_in.json()) == (
+            409,
+            {
+                "code": "guardrail_built_in",
+                "message": f"Guardrail '{_SLUG}' is built in and cannot be deleted.",
+                "details": {"guardrail_id": _SLUG},
+            },
+        )
+        assert (await client.get(f"/api/v1/guardrails/{_SLUG}")).status_code == 200
+        unknown = await client.delete("/api/v1/guardrails/not_a_guardrail")
+        assert (unknown.status_code, unknown.json()["code"]) == (404, "guardrail_not_found")
+    finally:
+        async with (await get_database()).async_session_factory() as session:
+            for slug in slugs:
+                await session.execute(
+                    text(
+                        "DELETE FROM agent_guardrails a USING guardrails g "
+                        "WHERE g.id = a.guardrail_id AND g.slug = :slug"
+                    ),
+                    {"slug": slug},
+                )
+                await session.execute(text("DELETE FROM guardrails WHERE slug = :slug"), {"slug": slug})
+            await session.commit()
+
+
+def test_no_built_in_slug_is_shadowed_by_a_guardrail_sub_path() -> None:
+    """Static ``/guardrails/<segment>`` routes match before ``/guardrails/{guardrail_id}``, so those segments are
+    reserved: a built-in with such a slug could never be read, edited or deleted."""
+    prefix = "/api/v1/guardrails/"
+    segments = {
+        route.path.removeprefix(prefix).split("/")[0]
+        for route in app.routes
+        if getattr(route, "path", "").startswith(prefix) and not route.path.removeprefix(prefix).startswith("{")
+    }
+    assert "models" in segments
+    assert not segments & {definition.slug for definition in load_guardrail_definitions()}

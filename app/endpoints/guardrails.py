@@ -2,8 +2,9 @@
 
 The catalog holds built-in definitions and workspace LLM guardrails, identified by stable slugs.
 Tenant settings are updated through ``PATCH /guardrails/{guardrail_id}``.
-Agent assignment (``/agents/{agent_id}/guardrails``) is built by ``agent_assignment_router``; each assignment is an
-agent-owned instance whose settings the optional PUT body sets. Errors are ``ApiError`` bodies.
+``DELETE /guardrails/{guardrail_id}`` archives a workspace guardrail for a tenant admin or its creator; built-ins
+cannot be deleted. Agent assignment (``/agents/{agent_id}/guardrails``) is built by ``agent_assignment_router``; each
+assignment is an agent-owned instance whose settings the optional PUT body sets. Errors are ``ApiError`` bodies.
 
 ``available`` is the guardrail's one switch: an unavailable guardrail cannot be assigned and does not run for agents
 that already hold it. New agents hold no guardrail unless their create request lists it.
@@ -11,9 +12,10 @@ that already hold it. New agents hold no guardrail unless their create request l
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, Path, Query, status
+from fastapi import APIRouter, Depends, Path, Query, Response, status
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -24,15 +26,20 @@ from app.endpoints.resource_models import CatalogResourceBase, ResourceAgentRef
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.database.connection import get_database
 from framework.guardrails.catalog import (
+    GuardrailBuiltInError,
+    GuardrailDeleteForbiddenError,
     GuardrailEditorSetting,
     GuardrailInstanceSettings,
+    GuardrailNotFoundError,
     GuardrailSetting,
     GuardrailUnavailableError,
     agent_guardrail_instance_payload,
     assign_agent_guardrail,
     create_guardrail,
+    delete_guardrail,
     get_guardrail_setting,
     get_guardrail_settings,
+    guardrail_delete_authorized,
     list_guardrail_models,
     require_guardrail_catalog_row,
     set_guardrail_setting,
@@ -40,9 +47,11 @@ from framework.guardrails.catalog import (
 from framework.guardrails.definition import GuardrailCadence, GuardrailViolationAction
 from framework.guardrails.validation import (
     GuardrailCheckEveryNMessages,
+    GuardrailInvalidError,
     GuardrailModelId,
     GuardrailPolicy,
     GuardrailReplacementMessage,
+    validate_guardrail_on_violation_for_stage,
 )
 from framework.services.catalog_agent_associations import AgentRef, visible_agent_associations
 
@@ -81,6 +90,10 @@ class GuardrailSummary(CatalogResourceBase):
     check_every_n_messages: int
     on_violation: GuardrailViolationAction
     customized: bool = Field(description="Whether the tenant's settings differ from the shipped defaults.")
+    can_delete: bool = Field(
+        description="Whether the caller may delete the guardrail: a workspace guardrail, and the caller is a tenant "
+        "admin or the user who created it."
+    )
 
 
 class GuardrailDetail(GuardrailSummary):
@@ -147,6 +160,11 @@ class GuardrailCreateRequest(BaseModel):
     check_every_n_messages: GuardrailCheckEveryNMessages = 1
     on_violation: GuardrailViolationAction = "correct"
 
+    @model_validator(mode="after")
+    def _on_violation_fits_stage(self) -> GuardrailCreateRequest:
+        validate_guardrail_on_violation_for_stage(self.on_violation, self.stage)
+        return self
+
 
 class GuardrailUpdateRequest(BaseModel):
     """Partial update of the tenant's settings. Omitted fields keep their values."""
@@ -198,14 +216,31 @@ async def _require_guardrail_admin(current_user: AuthenticatedPrincipal) -> None
         raise ApiError(status.HTTP_403_FORBIDDEN, "permission_denied", _GUARDRAIL_ADMIN_MESSAGE)
 
 
-def _summary_values(setting: GuardrailSetting, *, agents: list[AgentRef], editable: bool) -> dict[str, Any]:
+@dataclass(frozen=True, slots=True)
+class _Caller:
+    """The caller's identity and tenant-admin standing, resolved once per request."""
+
+    user_id: str
+    is_admin: bool
+
+    def can_delete(self, setting: GuardrailSetting) -> bool:
+        return setting["source"] == "custom" and guardrail_delete_authorized(
+            setting["created_by_user_id"], user_id=self.user_id, is_tenant_admin=self.is_admin
+        )
+
+
+async def _caller(current_user: AuthenticatedPrincipal) -> _Caller:
+    return _Caller(user_id=current_user.user_id, is_admin=await _is_guardrail_admin(current_user))
+
+
+def _summary_values(setting: GuardrailSetting, *, agents: list[AgentRef], caller: _Caller) -> dict[str, Any]:
     return {
         "id": setting["id"],
         "name": setting["label"],
         "description": setting["description"],
         "source": setting["source"],
         "available": setting["available"],
-        "editable": editable,
+        "editable": caller.is_admin,
         "default_for_new_agent": False,
         "agents": [ResourceAgentRef(id=agent.id, name=agent.name) for agent in agents],
         "created_at": setting["created_at"],
@@ -218,12 +253,13 @@ def _summary_values(setting: GuardrailSetting, *, agents: list[AgentRef], editab
         "check_every_n_messages": setting["check_every_n_messages"],
         "on_violation": setting["on_violation"],
         "customized": setting["customized"],
+        "can_delete": caller.can_delete(setting),
     }
 
 
-def _detail(setting: GuardrailEditorSetting, *, agents: list[AgentRef], editable: bool) -> GuardrailDetail:
+def _detail(setting: GuardrailEditorSetting, *, agents: list[AgentRef], caller: _Caller) -> GuardrailDetail:
     return GuardrailDetail(
-        **_summary_values(setting, agents=agents, editable=editable),
+        **_summary_values(setting, agents=agents, caller=caller),
         policy=setting["policy"],
         default_policy=setting["default_policy"],
         replacement_message=setting["replacement_message"],
@@ -248,13 +284,14 @@ async def _visible_agents(
     )
 
 
-async def _written_detail(guardrail_id: str, current_user: AuthenticatedPrincipal) -> GuardrailDetail:
+async def _guardrail_detail(guardrail_id: str, current_user: AuthenticatedPrincipal) -> GuardrailDetail:
+    caller = await _caller(current_user)
     try:
         setting = await get_guardrail_setting(guardrail_id)
-    except LookupError:
+    except GuardrailNotFoundError:
         raise _guardrail_not_found(guardrail_id) from None
     agents = (await _visible_agents([guardrail_id], current_user))[guardrail_id]
-    return _detail(setting, agents=agents, editable=True)
+    return _detail(setting, agents=agents, caller=caller)
 
 
 @router.get(
@@ -268,7 +305,7 @@ async def list_guardrails(
     include_unavailable: Annotated[bool, Query(description="Include unavailable guardrails")] = False,
 ) -> list[GuardrailSummary]:
     db = await get_database()
-    editable = await _is_guardrail_admin(current_user)
+    caller = await _caller(current_user)
     async with db.async_session_factory() as session:
         settings = [
             setting
@@ -277,12 +314,19 @@ async def list_guardrails(
         ]
         agents = await _visible_agents([str(setting["id"]) for setting in settings], current_user, session=session)
     return [
-        GuardrailSummary(**_summary_values(setting, agents=agents[str(setting["id"])], editable=editable))
+        GuardrailSummary(**_summary_values(setting, agents=agents[str(setting["id"])], caller=caller))
         for setting in settings
     ]
 
 
-@router.get("/guardrails/models", summary="List models eligible for guardrail creation")
+# Declared before ``/guardrails/{guardrail_id}``; no guardrail slug may be ``models`` (custom slugs are
+# ``custom_<hex>``, and the endpoint contract test checks the built-in slugs).
+@router.get(
+    "/guardrails/models",
+    summary="List models eligible for guardrail creation",
+    response_model=list[str],
+    responses=api_error_responses(403),
+)
 async def get_guardrail_models(current_user: CurrentUser) -> list[str]:
     await _require_guardrail_admin(current_user)
     return list(await list_guardrail_models())
@@ -292,15 +336,16 @@ async def get_guardrail_models(current_user: CurrentUser) -> list[str]:
     "/guardrails",
     summary="Create a workspace LLM guardrail",
     status_code=status.HTTP_201_CREATED,
+    response_model=GuardrailDetail,
     responses=api_error_responses(403, 422),
 )
 async def post_guardrail(request: GuardrailCreateRequest, current_user: CurrentUser) -> GuardrailDetail:
     await _require_guardrail_admin(current_user)
     try:
         setting = await create_guardrail(**request.model_dump(), created_by=current_user.user_id)
-    except ValueError as exc:
+    except GuardrailInvalidError as exc:
         raise _invalid(str(exc)) from None
-    return _detail(setting, agents=[], editable=True)
+    return _detail(setting, agents=[], caller=_Caller(user_id=current_user.user_id, is_admin=True))
 
 
 @router.get(
@@ -310,13 +355,7 @@ async def post_guardrail(request: GuardrailCreateRequest, current_user: CurrentU
     responses=api_error_responses(403, 404),
 )
 async def get_guardrail(guardrail_id: GuardrailIdPath, current_user: CurrentUser) -> GuardrailDetail:
-    editable = await _is_guardrail_admin(current_user)
-    try:
-        setting = await get_guardrail_setting(guardrail_id)
-    except LookupError:
-        raise _guardrail_not_found(guardrail_id) from None
-    agents = (await _visible_agents([guardrail_id], current_user))[guardrail_id]
-    return _detail(setting, agents=agents, editable=editable)
+    return await _guardrail_detail(guardrail_id, current_user)
 
 
 @router.patch(
@@ -332,7 +371,7 @@ async def update_guardrail(
     await _require_guardrail_admin(current_user)
     try:
         current = await get_guardrail_setting(guardrail_id)
-    except LookupError:
+    except GuardrailNotFoundError:
         raise _guardrail_not_found(guardrail_id) from None
     changed = request.model_fields_set
 
@@ -352,50 +391,72 @@ async def update_guardrail(
             available=request.available,
             updated_by=current_user.user_id,
         )
-    except ValueError as exc:
+    except GuardrailNotFoundError:
+        raise _guardrail_not_found(guardrail_id) from None
+    except GuardrailInvalidError as exc:
         raise _invalid(str(exc)) from None
-    return await _written_detail(guardrail_id, current_user)
+    return await _guardrail_detail(guardrail_id, current_user)
+
+
+@router.delete(
+    "/guardrails/{guardrail_id}",
+    summary="Delete a workspace guardrail",
+    status_code=status.HTTP_204_NO_CONTENT,
+    response_class=Response,
+    responses=api_error_responses(403, 404, 409),
+)
+async def remove_guardrail(guardrail_id: GuardrailIdPath, current_user: CurrentUser) -> Response:
+    """Archive a workspace guardrail and deactivate every agent instance of it.
+
+    Allowed for a tenant admin or the user who created the guardrail. Built-in guardrails return 409. Saved run
+    metadata keeps the slug, so past reviews still name the guardrail.
+    """
+    try:
+        await delete_guardrail(
+            guardrail_id,
+            deleted_by=current_user.user_id,
+            is_tenant_admin=await _is_guardrail_admin(current_user),
+        )
+    except GuardrailNotFoundError:
+        raise _guardrail_not_found(guardrail_id) from None
+    except GuardrailDeleteForbiddenError as exc:
+        raise ApiError(status.HTTP_403_FORBIDDEN, "permission_denied", str(exc)) from None
+    except GuardrailBuiltInError as exc:
+        raise ApiError(
+            status.HTTP_409_CONFLICT, "guardrail_built_in", str(exc), {"guardrail_id": guardrail_id}
+        ) from None
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 async def _authorize_assignment_read(_current_user: AuthenticatedPrincipal, _include_unavailable: bool) -> None:
     """Assigned guardrails are readable to every caller that may see the agent, unavailable ones included."""
 
 
-async def _agent_guardrails(
-    agent: AgentRef,
-    current_user: AuthenticatedPrincipal,
-    *,
-    include_unavailable: bool,
-    session: AsyncSession | None,
-    only: str | None = None,
-) -> list[AgentGuardrail]:
-    db = await get_database()
-    editable = await _is_guardrail_admin(current_user)
-    settings = {str(setting["id"]): setting for setting in await get_guardrail_settings(session=session)}
-    instances = [
-        row
-        for row in await db.list_agent_guardrail_instances(agent.id, session=session)
-        if (only is None or row["slug"] == only) and (include_unavailable or settings[row["slug"]]["available"])
-    ]
-    slugs = [row["slug"] for row in instances]
-    agents = await _visible_agents(slugs, current_user, session=session)
-    response = []
-    for row in instances:
-        setting = settings[row["slug"]]
-        instance = agent_guardrail_instance_payload(row, setting)
-        response.append(
-            AgentGuardrail(
-                **_summary_values(setting, agents=agents[row["slug"]], editable=editable),
-                assignment=GuardrailAssignment.model_validate({key: instance[key] for key in _INSTANCE_FIELDS}),
-            )
-        )
-    return response
+def _agent_guardrail(
+    setting: GuardrailSetting, row: dict[str, object], *, agents: list[AgentRef], caller: _Caller
+) -> AgentGuardrail:
+    instance = agent_guardrail_instance_payload(row, setting)
+    return AgentGuardrail(
+        **_summary_values(setting, agents=agents, caller=caller),
+        assignment=GuardrailAssignment.model_validate({key: instance[key] for key in _INSTANCE_FIELDS}),
+    )
 
 
 async def _list_agent_guardrails(
     agent: AgentRef, current_user: AuthenticatedPrincipal, include_unavailable: bool, session: AsyncSession
 ) -> list[AgentGuardrail]:
-    return await _agent_guardrails(agent, current_user, include_unavailable=include_unavailable, session=session)
+    db = await get_database()
+    caller = await _caller(current_user)
+    settings = {str(setting["id"]): setting for setting in await get_guardrail_settings(session=session)}
+    instances = [
+        row
+        for row in await db.list_agent_guardrail_instances(agent.id, session=session)
+        if include_unavailable or settings[row["slug"]]["available"]
+    ]
+    agents = await _visible_agents([row["slug"] for row in instances], current_user, session=session)
+    return [
+        _agent_guardrail(settings[row["slug"]], row, agents=agents[row["slug"]], caller=caller) for row in instances
+    ]
 
 
 async def _assign_guardrail(
@@ -417,20 +478,24 @@ async def _assign_guardrail(
         )
     try:
         await assign_agent_guardrail(agent.id, guardrail_id, settings=settings, updated_by=current_user.user_id)
-    except LookupError:
+        setting = await get_guardrail_setting(guardrail_id)
+    except GuardrailNotFoundError:
         raise _guardrail_not_found(guardrail_id) from None
     except GuardrailUnavailableError as exc:
         raise ApiError(status.HTTP_409_CONFLICT, "guardrail_unavailable", str(exc)) from None
-    except ValueError as exc:
+    except GuardrailInvalidError as exc:
         raise _invalid(str(exc)) from None
-    [assigned] = await _agent_guardrails(agent, current_user, include_unavailable=True, session=None, only=guardrail_id)
-    return assigned
+    row = await (await get_database()).get_agent_guardrail_instance(agent.id, guardrail_id)
+    if row is None:
+        raise RuntimeError(f"Guardrail '{guardrail_id}' instance for agent '{agent.id}' was not written")
+    agents = (await _visible_agents([guardrail_id], current_user))[guardrail_id]
+    return _agent_guardrail(setting, row, agents=agents, caller=await _caller(current_user))
 
 
 async def _unassign_guardrail(agent: AgentRef, guardrail_id: str, _current_user: AuthenticatedPrincipal) -> None:
     try:
         await require_guardrail_catalog_row(guardrail_id)
-    except LookupError:
+    except GuardrailNotFoundError:
         raise _guardrail_not_found(guardrail_id) from None
     await (await get_database()).unassign_guardrail(agent.id, guardrail_id)
 
