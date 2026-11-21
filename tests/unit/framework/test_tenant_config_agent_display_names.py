@@ -74,22 +74,6 @@ async def test_get_agent_display_name_overrides_ignores_malformed_entries(monkey
     assert await tenant_config_service.get_agent_display_name_overrides() == {"MainAgent": "Acme Copilot"}
 
 
-def test_guardrail_text_validation_preserves_exact_text() -> None:
-    assert tenant_config_service._validate_guardrail_policy("  Keep this spacing.  ") == "  Keep this spacing.  "
-    assert (
-        tenant_config_service._validate_guardrail_replacement_message("  Blocked with spacing.  ")
-        == "  Blocked with spacing.  "
-    )
-
-
-def test_guardrail_model_validation_rejects_whitespace_repair() -> None:
-    with pytest.raises(ValueError, match="model cannot include leading or trailing whitespace"):
-        tenant_config_service._validate_guardrail_model(
-            " openai/gpt-5.4-mini ",
-            ("openai/gpt-5.4-mini",),
-        )
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("agent_name", ["", " MainAgent", "MainAgent ", None])
 async def test_set_agent_display_name_override_rejects_non_exact_agent_name(monkeypatch, agent_name) -> None:

@@ -16,11 +16,10 @@ from framework.budget.providers import tenant_budget_context
 from framework.database.connection import get_current_tenant, set_current_tenant
 from framework.extensions import budget_context as contributions
 from framework.extensions.contributions import ExtensionContributionError
-from framework.guardrails import model_probe
+from framework.guardrails import catalog as guardrail_catalog, model_probe
 from framework.guardrails.definitions import load_guardrail_definitions
 from framework.llm import litellm_service as paid
 from framework.observability.usage_context import LLMUsageContext
-from framework.services import tenant_config_service
 from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
 
 pytestmark = pytest.mark.component
@@ -235,7 +234,6 @@ async def test_settings_save_only_resolves_probe_funding_for_changed_model_or_po
     row.update(
         id=str(uuid4()),
         slug=definition.slug,
-        guardrail_slug=definition.slug,
         instance_id=uuid4(),
         model=MODEL,
         default_model=MODEL,
@@ -245,50 +243,62 @@ async def test_settings_save_only_resolves_probe_funding_for_changed_model_or_po
         default_config=definition.default_config,
         replacement_message=definition.default_replacement_message,
         default_replacement_message=definition.default_replacement_message,
+        default_cadence=definition.cadence,
+        check_every_n_messages=1,
+        default_check_every_n_messages=1,
+        on_violation="correct",
+        default_on_violation="correct",
         available=True,
-        is_custom=False,
+        customized=False,
+        created_by_user_id=None,
         created_at=None,
         updated_at=None,
     )
-    write = AsyncMock(return_value=SimpleNamespace(fetchone=lambda: SimpleNamespace(_mapping=row)))
+    write = AsyncMock(return_value=row)
     commit = AsyncMock()
 
     @asynccontextmanager
     async def session():
-        yield SimpleNamespace(execute=write, commit=commit)
+        yield SimpleNamespace(commit=commit)
 
     update = AsyncMock(return_value=row)
     db = SimpleNamespace(
         get_db_guardrail=AsyncMock(return_value=row),
         get_agent_guardrail_instance=AsyncMock(return_value=row),
-        update_agent_guardrail_instance=update,
-        assign_guardrail=AsyncMock(return_value=True),
+        update_db_guardrail_settings_in_session=write,
+        update_agent_guardrail_instance_in_session=update,
+        assign_guardrail_in_session=AsyncMock(return_value=True),
         async_session_factory=session,
     )
-    monkeypatch.setattr(tenant_config_service, "get_database", AsyncMock(return_value=db))
-    monkeypatch.setattr(tenant_config_service, "_get_available_guardrail_models", AsyncMock(return_value=(MODEL,)))
+    monkeypatch.setattr(guardrail_catalog, "get_database", AsyncMock(return_value=db))
+    monkeypatch.setattr(guardrail_catalog, "_available_guardrail_models", AsyncMock(return_value=(MODEL,)))
     resolver = AsyncMock(side_effect=RuntimeError("configured funding resolver unavailable"))
     contributions.register_budget_primary_context_provider(resolver)
-    settings = tenant_config_service.GuardrailInstanceSettings(
+    settings = guardrail_catalog.GuardrailInstanceSettings(
         policy=definition.default_policy + (" Changed policy." if changed else ""),
         model=MODEL,
         config=definition.default_config,
         cadence=definition.cadence,
+        check_every_n_messages=1,
+        on_violation="correct",
         replacement_message=definition.default_replacement_message,
     )
 
     async def save():
         if target == "tenant":
-            return await tenant_config_service.set_guardrail_setting(
+            return await guardrail_catalog.set_guardrail_setting(
                 definition.slug,
                 policy=settings.policy,
                 model=settings.model,
                 config=settings.config,
                 cadence=settings.cadence,
+                check_every_n_messages=settings.check_every_n_messages,
+                on_violation=settings.on_violation,
                 replacement_message=settings.replacement_message,
+                available=None,
                 updated_by="probe-test-actor",
             )
-        return await tenant_config_service.assign_agent_guardrail(
+        return await guardrail_catalog.assign_agent_guardrail(
             str(uuid4()), definition.slug, settings=settings, updated_by="probe-test-actor"
         )
 
@@ -313,6 +323,7 @@ async def test_settings_save_only_resolves_probe_funding_for_changed_model_or_po
         else:
             update.assert_awaited_once()
             write.assert_not_awaited()
+            commit.assert_awaited_once()
     probe_boundary.credentials.assert_not_awaited()
     probe_boundary.capacity.assert_not_awaited()
     probe_boundary.completion.assert_not_awaited()

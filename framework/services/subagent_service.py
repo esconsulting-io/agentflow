@@ -20,7 +20,6 @@ from framework.database.migration_models import (
     ToolModel,
 )
 from framework.extensions.catalog_exposure import is_artifact_exposed_in_catalog, is_tool_exposed_in_catalog
-from framework.guardrails.seeding import seed_default_guardrails_for_agent
 from framework.knowledge.retrieval_mode import RetrievalMode
 from framework.llm.llm_config import build_llm_config
 from framework.llm.model_registry import (
@@ -193,29 +192,19 @@ async def validate_skill_ids(db: Any, skill_ids: list[str] | None) -> list[str]:
     return await _validate_catalog_resource_ids(db, skill_ids, SkillModel, "skill")
 
 
-async def validate_guardrail_ids(
-    db: Any,
-    guardrail_ids: list[str],
-    *,
-    agent_id: str | None = None,
-) -> list[str]:
-    """Resolve guardrail selections to catalog UUIDs.
-
-    Unavailable guardrails may be retained only when the agent already has an
-    instance, which preserves agent-owned assignments. An empty list assigns none.
-    """
+async def validate_guardrail_ids(db: Any, guardrail_ids: list[str]) -> list[str]:
+    """Resolve a new agent's guardrail slugs to catalog UUIDs; each must be available. An empty list assigns none."""
     if len(guardrail_ids) != len(set(guardrail_ids)):
         raise ValueError("Guardrail ids cannot contain duplicate values")
     if not guardrail_ids:
         return []
     catalog = {row["slug"]: row for row in await db.list_active_db_guardrails()}
-    assigned = set(await db.get_guardrails(agent_id)) if agent_id is not None else set()
     resolved: list[str] = []
     for slug in guardrail_ids:
         row = catalog.get(slug)
         if row is None:
             raise ValueError(f"Guardrail '{slug}' not found")
-        if not row["available"] and (agent_id is None or slug not in assigned):
+        if not row["available"]:
             raise ValueError(f"Guardrail '{slug}' is unavailable and cannot be assigned to this agent")
         resolved.append(str(row["id"]))
     return resolved
@@ -410,14 +399,14 @@ async def _copy_source_configuration_in_session(session: AsyncSession, *, source
     """),
         {"agent_id": agent_id, "source_agent_id": source_agent_id},
     )
-    # Preserve new instance identity/audit fields while retaining the evaluated agent policy.
+    # The clone holds each of the source's active guardrail instances with its evaluated settings, under a new
+    # instance identity, whether or not the guardrail is still available for new assignments.
     fields = [
         column.name
         for column in AgentGuardrails.__table__.columns
         if column.name
         not in {
             "agent_id",
-            "guardrail_id",
             "instance_id",
             "created_by_user_id",
             "updated_by_user_id",
@@ -430,12 +419,17 @@ async def _copy_source_configuration_in_session(session: AsyncSession, *, source
     # Identifiers come exclusively from the schema, never user input.
     await session.execute(
         text(f"""
-        UPDATE agent_guardrails AS target SET {", ".join(f"{field} = source.{field}" for field in fields)}
+        INSERT INTO agent_guardrails (agent_id, instance_id, is_active, assignment_source, {", ".join(fields)})
+        SELECT CAST(:agent_id AS varchar(255)), gen_random_uuid(), true, :assignment_source,
+               {", ".join(f"source.{field}" for field in fields)}
         FROM agent_guardrails AS source
-        WHERE target.agent_id = :agent_id AND source.agent_id = :source_agent_id
-          AND target.guardrail_id = source.guardrail_id
+        JOIN guardrails AS catalog ON catalog.id = source.guardrail_id AND catalog.is_active = true
+        WHERE source.agent_id = :source_agent_id AND source.is_active = true
+        FOR SHARE OF catalog
+        ON CONFLICT (agent_id, guardrail_id) DO UPDATE SET
+            {", ".join(f"{field} = EXCLUDED.{field}" for field in fields if field != "guardrail_id")}
     """),
-        {"agent_id": agent_id, "source_agent_id": source_agent_id},
+        {"agent_id": agent_id, "source_agent_id": source_agent_id, "assignment_source": USER_ASSIGNMENT_SOURCE},
     )
     result = await session.execute(
         text("""
@@ -492,7 +486,7 @@ class SubAgentService:
         kb_ids: list[str],
         skill_ids: list[str],
         artifact_ids: list[str],
-        guardrail_ids: list[str] | None,
+        guardrail_ids: list[str],
         mention_type_keys: list[str] | None = None,
         label: str | None = None,
         llm_config: dict[str, Any] | None = None,
@@ -523,8 +517,9 @@ class SubAgentService:
     ) -> AgentConfig:
         """Create a tenant agent; ``parent_ids`` are the agents it is assigned to as a sub-agent.
 
-        ``guardrail_ids=None`` binds the shipped default guardrails, ``block_ids=None`` snapshots the default prompt
-        composition, and ``mention_type_keys=None`` leaves the agent on every available mention type.
+        The agent holds exactly the guardrails in ``guardrail_ids`` (a clone also copies its source's instances).
+        ``block_ids=None`` snapshots the default prompt composition, and ``mention_type_keys=None`` leaves the agent
+        on every available mention type.
         """
         reflection_model = _validate_reflection_model(reflection_model)
         tenant_name = require_prompt_cache_tenant_name()
@@ -562,7 +557,7 @@ class SubAgentService:
             db,
             artifact_ids,
         )
-        validated_guardrail_ids = await validate_guardrail_ids(db, guardrail_ids) if guardrail_ids is not None else None
+        validated_guardrail_ids = await validate_guardrail_ids(db, guardrail_ids)
         validated_tool_approval_overrides = validate_tool_approval_overrides(tool_approval_overrides)
 
         metadata = {
@@ -693,18 +688,10 @@ class SubAgentService:
                 artifact_assignment_source=USER_ASSIGNMENT_SOURCE,
                 tool_approval_overrides=validated_tool_approval_overrides,
             )
-            # Seed the guardrail bindings on the SAME transaction (the flush above
-            # satisfies the agent_guardrails.agent_id FK in-tx). Enforcement resolves
-            # per-agent junction bindings at
-            # runtime, so a seeding failure must roll the agent back rather than
-            # persist an agent with the wrong guardrails — hence atomic with
-            # creation, committed once here.
-            await seed_default_guardrails_for_agent(
-                db,
-                agent_id,
-                session=session,
-                guardrail_ids=validated_guardrail_ids,
-            )
+            # The selected guardrail instances commit with the agent row (the flush above satisfies the
+            # agent_guardrails.agent_id FK), so a failure never leaves an agent without its selected guardrails.
+            await db.validate_guardrail_assignments_in_session(session, agent_id, validated_guardrail_ids)
+            await db.assign_guardrails_in_session(session, agent_id, validated_guardrail_ids, assigned_by=user_id)
             if prompt_snapshot is not None:
                 await db.seed_agent_prompt_snapshot_in_session(
                     session,

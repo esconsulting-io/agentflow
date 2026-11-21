@@ -5,7 +5,7 @@ guardrail, held in ``framework.registry.guardrail_registry``. It is the
 guardrail analog of an ``ArtifactDefault`` (see
 ``framework.artifacts.defaults``): the registry formalizes the definition,
 tenant bootstrap upserts it into the per-tenant ``guardrails`` catalog table,
-and the ``agent_guardrails`` junction records the default agent bindings.
+and an agent holds it through an ``agent_guardrails`` instance created only by an explicit assignment.
 
 This module is a leaf (stdlib only) so the low-level ``framework.registry`` can
 import it without a cycle.
@@ -23,19 +23,20 @@ GuardrailCadence = Literal["every_turn", "first_message"]
 GuardrailStage = Literal["prompt", "response"]
 GuardrailExecutionMode = Literal["blocking", "background"]
 GuardrailEvaluatorType = Literal["llm", "deterministic"]
+GuardrailViolationAction = Literal["correct", "replace"]
 DeterministicGuardrailEvaluator = Callable[[str, Mapping[str, object]], tuple[str, ...]]
 GUARDRAIL_CADENCES: frozenset[str] = frozenset({"every_turn", "first_message"})
 GUARDRAIL_STAGES: frozenset[str] = frozenset({"prompt", "response"})
 GUARDRAIL_EXECUTION_MODES: frozenset[str] = frozenset({"blocking", "background"})
 GUARDRAIL_EVALUATOR_TYPES: frozenset[str] = frozenset({"llm", "deterministic"})
+GUARDRAIL_VIOLATION_ACTIONS: frozenset[str] = frozenset({"correct", "replace"})
 _CONFIG_SCHEMA_KEYS = frozenset({"type", "properties", "required", "additionalProperties"})
 _CONFIG_FIELD_SCHEMA_KEYS = frozenset({"type", "title", "description", "minimum"})
 _CONFIG_FIELD_TYPES = frozenset({"integer", "string"})
 
 # Stable namespace so the same guardrail slug always maps to the same catalog
-# UUID across processes and tenants (mirrors ``artifact_id_for``). The migration
-# backfill and bootstrap upsert both key on this, so the rows they write
-# converge on one identity.
+# UUID across processes and tenants (mirrors ``artifact_id_for``). Bootstrap
+# upserts key on this, so every tenant's catalog row for a built-in has one identity.
 _GUARDRAIL_ID_NAMESPACE = uuid.UUID("a3f5e1b2-0000-0000-0000-000000000003")
 
 
@@ -128,10 +129,9 @@ def _validate_config_schema(slug: str, schema: dict[str, object]) -> None:
 class GuardrailDefinition:
     """One code-declared guardrail and its shipped defaults.
 
-    Tenant bootstrap seeds each built-in whose ``assigned_by_default`` is true
-    into an agent-owned ``agent_guardrails`` snapshot for every active agent.
-    Catalog availability controls new assignment; the instance's active flag
-    controls runtime participation.
+    The definition owns the guardrail's identity and behaviour (stage, execution mode, evaluator); agent instances
+    read them from the catalog row it converges into. Catalog availability controls new assignment and whether
+    assigned instances run; the instance's active flag records the assignment.
     """
 
     slug: str
@@ -142,8 +142,8 @@ class GuardrailDefinition:
     evaluator_type: GuardrailEvaluatorType
     default_replacement_message: str
     cadence: GuardrailCadence
-    assigned_by_default: bool
-    mandatory: bool = False
+    default_check_every_n_messages: int = 1
+    default_on_violation: GuardrailViolationAction = "correct"
     default_policy: str | None = None
     default_model: str | None = None
     default_config: dict[str, object] = field(default_factory=dict)

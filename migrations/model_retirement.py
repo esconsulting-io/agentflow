@@ -22,8 +22,8 @@ id validates only as a model argument, so every locked value equal to a retired 
 Each replacement is added to ``tenant_config.llm_enabled_models`` when that list held one of the ids it replaces or a
 choice moved to it, and to a non-deleted ``llm_configurations.allowed_models`` list of the retirement's provider that
 held one of the ids it replaces. Saved selections (``tenant_config.llm_enabled_models``,
-``llm_configurations.allowed_models``, ``guardrails.allowed_models`` and ``agent_guardrails.allowed_models``) then
-drop the retired ids.
+``llm_configurations.allowed_models``, and ``guardrails.allowed_models`` and ``agent_guardrails.allowed_models`` in
+schemas before ``0358_guardrail_catalog_columns``) then drop the retired ids.
 
 History is left as recorded: usage events and summaries, execution metrics, evaluation runs and attempts, Agent Lab
 message responses, Lab evaluation judge settings and recommendation proposals, and conversation parts keep the model
@@ -129,12 +129,21 @@ def retire_models(retirement: ModelRetirement) -> None:
     moved |= _move_model_column(bind, retirement, "agent_guardrails", "model")
     moved |= _move_object_values(bind, retirement, table="tools", column="configuration", path=("locked_arguments",))
     _enable_replacements(bind, retirement, moved)
+    # The guardrail allowlists exist only in schemas before 0358_guardrail_catalog_columns, so a retirement
+    # revision on either side of it drops retired ids from every selection its schema has.
+    present = {
+        (table, column["name"])
+        for table in ("guardrails", "agent_guardrails")
+        for column in sa.inspect(bind).get_columns(table)
+    }
     for table, column in (
         ("tenant_config", "llm_enabled_models"),
         ("llm_configurations", "allowed_models"),
         ("guardrails", "allowed_models"),
         ("agent_guardrails", "allowed_models"),
     ):
+        if table in {"guardrails", "agent_guardrails"} and (table, column) not in present:
+            continue
         _remove_from_selection(bind, retirement, table, column)
 
 

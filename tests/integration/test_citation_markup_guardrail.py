@@ -8,13 +8,13 @@ import uuid
 
 import pytest
 
+from framework.guardrails.catalog import assign_agent_guardrail
 from framework.guardrails.constants import CITATION_MARKUP_GUARDRAIL_ID
 from framework.guardrails.execution import (
     evaluate_guardrails,
     record_guardrail_run_evaluation,
     resolve_guardrail_execution_plan,
 )
-from framework.guardrails.seeding import seed_default_guardrails_for_agent
 from framework.services.conversation_service import ConversationService
 from tests.fixtures.disposable_guardrail_tenant import disposable_guardrail_tenant
 
@@ -61,16 +61,11 @@ _REJECTED_RESPONSES = (
 async def test_citation_markup_is_opt_in_and_blocks_missing_locators_on_the_recorded_run() -> None:
     async with disposable_guardrail_tenant("citation-markup") as (_tenant, db):
         agent = await db.upsert_agent({"name": f"Citation Guardrail {uuid.uuid4().hex}"})
-        async with db.async_session_factory() as session:
-            await seed_default_guardrails_for_agent(db, agent.id, session=session)
-            await session.commit()
-
         default_plan = await resolve_guardrail_execution_plan(agent.id)
         assert CITATION_MARKUP_GUARDRAIL_ID not in {item.slug for item in default_plan.response_blocking}
 
-        catalog = await db.get_db_guardrail(slug=CITATION_MARKUP_GUARDRAIL_ID)
-        assert catalog is not None
-        assert await db.assign_guardrail(agent.id, catalog["id"]) is True
+        await assign_agent_guardrail(agent.id, CITATION_MARKUP_GUARDRAIL_ID, settings=None, updated_by="citation-test")
+        catalog = await db.get_db_guardrail(CITATION_MARKUP_GUARDRAIL_ID)
         guardrails = tuple(
             item
             for item in (await resolve_guardrail_execution_plan(agent.id)).response_blocking

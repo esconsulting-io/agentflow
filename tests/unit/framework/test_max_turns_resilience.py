@@ -359,7 +359,7 @@ async def test_response_violation_ends_run_without_exposing_draft_or_retrying(mo
     agent = Agent(name="GuardedAgent", enable_reflection=False, max_turns=3, llm_config={"model": "openai/gpt-5.4"})
     context = _context()
     run_state = _run_state(max_turns=3)
-    guardrail = dataclasses.replace(_maximum_response_length_guardrail(5), response_violation_action="replace")
+    guardrail = dataclasses.replace(_maximum_response_length_guardrail(5), on_violation="replace")
     run_state.guardrail_execution_plan = GuardrailExecutionPlan(response_blocking=(guardrail,))
     persisted = AsyncMock()
     monkeypatch.setattr(agent, "_record_agent_text_segment", persisted)

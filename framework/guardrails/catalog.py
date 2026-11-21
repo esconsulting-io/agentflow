@@ -1,0 +1,538 @@
+"""The tenant guardrail catalog: settings, workspace guardrails and agent instances.
+
+Each tenant's ``guardrails`` table holds one row per built-in (converged from the code-declared definitions at
+bootstrap) and per workspace guardrail a tenant admin created (``custom_<hex>`` slugs). An agent holds a guardrail
+through an ``agent_guardrails`` instance: a snapshot of the catalog's editable settings, taken when the guardrail is
+assigned and then edited per agent. Agents receive guardrails only by explicit assignment.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import TypedDict, cast
+from uuid import uuid4
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from framework.database.connection import get_current_tenant, get_database
+from framework.guardrails.config import validate_guardrail_config
+from framework.guardrails.constants import GUARDRAIL_POLICY_NATIVE_MODELS
+from framework.guardrails.definition import (
+    GuardrailCadence,
+    GuardrailDefinition,
+    GuardrailEvaluatorType,
+    GuardrailExecutionMode,
+    GuardrailStage,
+    GuardrailViolationAction,
+    empty_guardrail_config_schema,
+    is_custom_guardrail_slug,
+)
+from framework.guardrails.definitions import get_guardrail_definition, load_guardrail_definitions
+from framework.guardrails.model_probe import probe_guardrail_model
+from framework.guardrails.validation import (
+    validate_guardrail_cadence,
+    validate_guardrail_check_every_n_messages,
+    validate_guardrail_model_id,
+    validate_guardrail_on_violation,
+    validate_guardrail_on_violation_for_stage,
+    validate_guardrail_policy,
+    validate_guardrail_replacement_message,
+)
+from framework.logging.enhanced_logger import get_logger
+from framework.services.tenant_llm_service import (
+    TenantModelPolicy,
+    chat_model_waterfall,
+    get_available_guardrail_model_ids,
+    get_tenant_llm_service,
+)
+
+logger = get_logger()
+
+
+class GuardrailNotFoundError(LookupError):
+    """No active catalog guardrail has this slug."""
+
+
+class GuardrailUnavailableError(Exception):
+    """The guardrail is unavailable and the agent does not hold it."""
+
+
+class GuardrailBuiltInError(Exception):
+    """Built-in guardrails are code-owned and cannot be deleted."""
+
+
+class GuardrailDeleteForbiddenError(Exception):
+    """Only a tenant admin or the guardrail's creator may delete a workspace guardrail."""
+
+
+class GuardrailSetting(TypedDict):
+    """A catalog row as the tenant sees it: effective settings, shipped defaults and the editor contract."""
+
+    id: str
+    source: str
+    label: str
+    description: str
+    stage: GuardrailStage
+    execution_mode: GuardrailExecutionMode
+    evaluator_type: GuardrailEvaluatorType
+    policy: str | None
+    default_policy: str | None
+    replacement_message: str
+    default_replacement_message: str
+    model: str | None
+    default_model: str | None
+    config: dict[str, object]
+    default_config: dict[str, object]
+    config_schema: dict[str, object]
+    cadence: GuardrailCadence
+    default_cadence: GuardrailCadence
+    check_every_n_messages: int
+    default_check_every_n_messages: int
+    on_violation: GuardrailViolationAction
+    default_on_violation: GuardrailViolationAction
+    available: bool
+    customized: bool
+    created_by_user_id: str | None
+    created_at: object
+    updated_at: object
+
+
+class GuardrailEditorSetting(GuardrailSetting):
+    """A setting with the models the tenant may choose for it (empty for a deterministic guardrail)."""
+
+    available_models: list[str]
+
+
+class GuardrailInstance(TypedDict):
+    """An agent's instance settings, and whether they differ from its catalog row's shipped defaults."""
+
+    instance_id: str
+    policy: str | None
+    replacement_message: str
+    model: str | None
+    config: dict[str, object]
+    cadence: GuardrailCadence
+    check_every_n_messages: int
+    on_violation: GuardrailViolationAction
+    customized: bool
+
+
+@dataclass(frozen=True, slots=True)
+class GuardrailInstanceSettings:
+    """The editable settings of one agent-owned guardrail instance."""
+
+    policy: str | None
+    replacement_message: str
+    model: str | None
+    config: dict[str, object]
+    cadence: GuardrailCadence
+    check_every_n_messages: int
+    on_violation: GuardrailViolationAction
+
+
+def guardrail_definition(slug: str) -> GuardrailDefinition | None:
+    """The built-in definition for ``slug``; ``None`` for a workspace guardrail slug.
+
+    Raises :class:`GuardrailNotFoundError` for any other slug.
+    """
+    if is_custom_guardrail_slug(slug):
+        return None
+    definition = get_guardrail_definition(slug)
+    if definition is None:
+        raise GuardrailNotFoundError(f"Guardrail '{slug}' not found")
+    return definition
+
+
+def default_guardrail_model(model_policy: TenantModelPolicy, declared_model: str | None) -> str | None:
+    """The model an LLM guardrail starts with for this tenant, or ``None`` when no tenant model can evaluate it.
+
+    The declared model when the tenant can run it; otherwise the first strict-schema model of the tenant model
+    waterfall that is not policy-native (a policy-native model reads only its own policy format).
+    """
+    if declared_model in get_available_guardrail_model_ids(model_policy):
+        return declared_model
+    return next(
+        (
+            model
+            for model in chat_model_waterfall(model_policy, (), require_json_schema=True)
+            if model not in GUARDRAIL_POLICY_NATIVE_MODELS
+        ),
+        None,
+    )
+
+
+def _require_tenant() -> str:
+    tenant = get_current_tenant()
+    if not tenant:
+        raise RuntimeError("Tenant context is required for guardrail settings")
+    return tenant
+
+
+async def _available_guardrail_models(tenant: str) -> tuple[str, ...]:
+    policy = await get_tenant_llm_service().get_model_policy(tenant)
+    return tuple(sorted(get_available_guardrail_model_ids(policy)))
+
+
+def _validate_available_model(value: object, available_models: tuple[str, ...]) -> str:
+    model = validate_guardrail_model_id(value)
+    if model not in available_models:
+        raise ValueError(f"model must be one of: {', '.join(available_models)}")
+    return model
+
+
+async def _validated_evaluator_settings(
+    definition: GuardrailDefinition | None, *, policy: object, model: object, tenant: str
+) -> tuple[str | None, str | None, tuple[str, ...]]:
+    """Validate an LLM guardrail's policy and model (against the tenant's models), or a deterministic one's nulls.
+
+    Returns the policy, the model and the tenant's guardrail models (empty for a deterministic guardrail).
+    """
+    if definition is not None and definition.evaluator_type == "deterministic":
+        if policy is not None or model is not None:
+            raise ValueError("Deterministic guardrails do not accept policy or model")
+        return None, None, ()
+    available_models = await _available_guardrail_models(tenant)
+    return validate_guardrail_policy(policy), _validate_available_model(model, available_models), available_models
+
+
+def _setting_payload(row: dict[str, object]) -> GuardrailSetting:
+    slug = cast(str, row["slug"])
+    definition = guardrail_definition(slug)
+    return GuardrailSetting(
+        id=slug,
+        source="custom" if definition is None else "system",
+        label=cast(str, row["label"]),
+        description=cast(str, row["description"]),
+        stage=cast(GuardrailStage, row["stage"]),
+        execution_mode=cast(GuardrailExecutionMode, row["execution_mode"]),
+        evaluator_type=cast(GuardrailEvaluatorType, row["evaluator_type"]),
+        policy=cast(str | None, row["policy"]),
+        default_policy=cast(str | None, row["default_policy"]),
+        replacement_message=cast(str, row["replacement_message"]),
+        default_replacement_message=cast(str, row["default_replacement_message"]),
+        model=cast(str | None, row["model"]),
+        default_model=cast(str | None, row["default_model"]),
+        config=validate_guardrail_config(definition, row["config"]),
+        default_config=validate_guardrail_config(definition, row["default_config"]),
+        config_schema=definition.config_schema if definition else empty_guardrail_config_schema(),
+        cadence=validate_guardrail_cadence(row["cadence"]),
+        default_cadence=validate_guardrail_cadence(row["default_cadence"]),
+        check_every_n_messages=validate_guardrail_check_every_n_messages(row["check_every_n_messages"]),
+        default_check_every_n_messages=validate_guardrail_check_every_n_messages(row["default_check_every_n_messages"]),
+        on_violation=validate_guardrail_on_violation(row["on_violation"]),
+        default_on_violation=validate_guardrail_on_violation(row["default_on_violation"]),
+        available=cast(bool, row["available"]),
+        customized=cast(bool, row["customized"]),
+        created_by_user_id=cast(str | None, row["created_by_user_id"]),
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+    )
+
+
+def _editor_setting(row: dict[str, object], available_models: tuple[str, ...]) -> GuardrailEditorSetting:
+    setting = _setting_payload(row)
+    return GuardrailEditorSetting(
+        **setting,
+        available_models=list(available_models) if setting["evaluator_type"] == "llm" else [],
+    )
+
+
+def agent_guardrail_instance_payload(row: dict[str, object], setting: GuardrailSetting) -> GuardrailInstance:
+    """An agent instance's settings, ``customized`` when any differs from its catalog row's shipped defaults."""
+    definition = guardrail_definition(setting["id"])
+    config = validate_guardrail_config(definition, row["config"])
+    cadence = validate_guardrail_cadence(row["cadence"])
+    check_every_n_messages = validate_guardrail_check_every_n_messages(row["check_every_n_messages"])
+    action = validate_guardrail_on_violation(row["on_violation"])
+    return GuardrailInstance(
+        instance_id=str(row["instance_id"]),
+        policy=cast(str | None, row["policy"]),
+        replacement_message=cast(str, row["replacement_message"]),
+        model=cast(str | None, row["model"]),
+        config=config,
+        cadence=cadence,
+        check_every_n_messages=check_every_n_messages,
+        on_violation=action,
+        customized=(
+            row["policy"] != setting["default_policy"]
+            or row["model"] != setting["default_model"]
+            or row["replacement_message"] != setting["default_replacement_message"]
+            or config != setting["default_config"]
+            or cadence != setting["default_cadence"]
+            or check_every_n_messages != setting["default_check_every_n_messages"]
+            or action != setting["default_on_violation"]
+        ),
+    )
+
+
+async def require_guardrail_catalog_row(guardrail_id: str, *, session: AsyncSession | None = None) -> dict[str, object]:
+    """The active catalog row for ``guardrail_id``; :class:`GuardrailNotFoundError` when there is none."""
+    guardrail_definition(guardrail_id)
+    row = await (await get_database()).get_db_guardrail(guardrail_id, session=session)
+    if row is None:
+        raise GuardrailNotFoundError(f"Guardrail '{guardrail_id}' not found")
+    return row
+
+
+async def get_guardrail_settings(*, session: AsyncSession | None = None) -> list[GuardrailSetting]:
+    """Every active guardrail's tenant settings: built-ins in code-declared order, then workspace guardrails."""
+    rows = await (await get_database()).list_active_db_guardrails(session=session)
+    rows_by_slug: dict[str, dict[str, object]] = {}
+    for row in rows:
+        slug = cast(str, row["slug"])
+        if slug in rows_by_slug:
+            raise ValueError(f"Duplicate guardrail catalog row: {slug!r}")
+        rows_by_slug[slug] = row
+    built_in = [definition.slug for definition in load_guardrail_definitions()]
+    workspace = [slug for slug in rows_by_slug if is_custom_guardrail_slug(slug)]
+    missing = set(built_in) - rows_by_slug.keys()
+    unknown = rows_by_slug.keys() - set(built_in) - set(workspace)
+    if missing:
+        raise RuntimeError(f"Missing guardrail catalog rows: {sorted(missing)}")
+    if unknown:
+        raise RuntimeError(f"Unknown guardrail catalog rows: {sorted(unknown)}")
+    return [_setting_payload(rows_by_slug[slug]) for slug in (*built_in, *workspace)]
+
+
+async def get_guardrail_setting(guardrail_id: str) -> GuardrailEditorSetting:
+    """One guardrail's settings with model choices, resolved only for an LLM evaluator."""
+    row = await require_guardrail_catalog_row(guardrail_id)
+    tenant = _require_tenant()
+    models = await _available_guardrail_models(tenant) if row["evaluator_type"] == "llm" else ()
+    return _editor_setting(row, models)
+
+
+async def list_guardrail_models() -> tuple[str, ...]:
+    """The models the tenant may choose for an LLM guardrail."""
+    return await _available_guardrail_models(_require_tenant())
+
+
+async def create_guardrail(
+    *,
+    name: str,
+    description: str,
+    stage: GuardrailStage,
+    execution_mode: GuardrailExecutionMode,
+    policy: str,
+    model: str,
+    replacement_message: str,
+    cadence: GuardrailCadence,
+    check_every_n_messages: int,
+    on_violation: GuardrailViolationAction,
+    created_by: str,
+) -> GuardrailEditorSetting:
+    """Create a workspace LLM guardrail; its initial settings are its shipped defaults."""
+    tenant = _require_tenant()
+    models = await _available_guardrail_models(tenant)
+    cleaned_policy = validate_guardrail_policy(policy)
+    cleaned_model = _validate_available_model(model, models)
+    cleaned_message = validate_guardrail_replacement_message(replacement_message)
+    cleaned_cadence = validate_guardrail_cadence(cadence)
+    cleaned_count = validate_guardrail_check_every_n_messages(check_every_n_messages)
+    cleaned_action = validate_guardrail_on_violation_for_stage(validate_guardrail_on_violation(on_violation), stage)
+    slug = f"custom_{uuid4().hex}"
+    await probe_guardrail_model(
+        guardrail_id=slug, model=cleaned_model, tenant=tenant, policy=cleaned_policy, custom_stage=stage
+    )
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        row = await db.insert_db_guardrail_in_session(
+            session,
+            slug=slug,
+            label=name,
+            description=description,
+            stage=stage,
+            execution_mode=execution_mode,
+            policy=cleaned_policy,
+            model=cleaned_model,
+            replacement_message=cleaned_message,
+            cadence=cleaned_cadence,
+            check_every_n_messages=cleaned_count,
+            on_violation=cleaned_action,
+            created_by=created_by,
+        )
+        await session.commit()
+    logger.info(
+        f"Workspace guardrail created: guardrail_id={slug} by={created_by}",
+        event="guardrails.created",
+        data={"guardrail_id": slug, "created_by": created_by},
+    )
+    return _editor_setting(row, models)
+
+
+async def set_guardrail_setting(
+    guardrail_id: str,
+    *,
+    policy: str | None,
+    replacement_message: str,
+    model: str | None,
+    config: dict[str, object],
+    cadence: GuardrailCadence,
+    check_every_n_messages: int,
+    on_violation: GuardrailViolationAction,
+    available: bool | None,
+    updated_by: str,
+) -> GuardrailEditorSetting:
+    """Write one guardrail's tenant settings and return them.
+
+    ``available`` keeps its stored value when ``None``; it gates new assignments and whether assigned instances run.
+    A changed LLM policy or model is probed before anything is written.
+    """
+    tenant = _require_tenant()
+    current = await require_guardrail_catalog_row(guardrail_id)
+    definition = guardrail_definition(guardrail_id)
+    cleaned_policy, cleaned_model, models = await _validated_evaluator_settings(
+        definition, policy=policy, model=model, tenant=tenant
+    )
+    stage = cast(GuardrailStage, current["stage"])
+    cleaned_config = validate_guardrail_config(definition, config)
+    cleaned_message = validate_guardrail_replacement_message(replacement_message)
+    cleaned_cadence = validate_guardrail_cadence(cadence)
+    cleaned_count = validate_guardrail_check_every_n_messages(check_every_n_messages)
+    cleaned_action = validate_guardrail_on_violation_for_stage(validate_guardrail_on_violation(on_violation), stage)
+    if available is not None and not isinstance(available, bool):
+        raise ValueError("available must be a boolean or null")
+    if (
+        cleaned_policy is not None
+        and cleaned_model is not None
+        and (current["model"] != cleaned_model or current["policy"] != cleaned_policy)
+    ):
+        await probe_guardrail_model(
+            guardrail_id=guardrail_id,
+            model=cleaned_model,
+            tenant=tenant,
+            policy=cleaned_policy,
+            custom_stage=stage if definition is None else None,
+        )
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        row = await db.update_db_guardrail_settings_in_session(
+            session,
+            guardrail_id,
+            policy=cleaned_policy,
+            model=cleaned_model,
+            replacement_message=cleaned_message,
+            config=cleaned_config,
+            cadence=cleaned_cadence,
+            check_every_n_messages=cleaned_count,
+            on_violation=cleaned_action,
+            available=current["available"] if available is None else available,
+            updated_by=updated_by,
+        )
+        if row is None:
+            raise GuardrailNotFoundError(f"Guardrail '{guardrail_id}' not found")
+        await session.commit()
+    logger.info(
+        f"Tenant guardrail setting updated: guardrail_id={guardrail_id} customized={row['customized']} by={updated_by}",
+        event="tenant_config.guardrails.updated",
+        data={"guardrail_id": guardrail_id, "customized": row["customized"], "updated_by": updated_by},
+    )
+    return _editor_setting(row, models)
+
+
+async def delete_guardrail(guardrail_id: str, *, deleted_by: str, is_tenant_admin: bool) -> None:
+    """Archive a workspace guardrail and deactivate every agent instance of it, in one transaction.
+
+    Only a tenant admin or the guardrail's creator may delete it. Built-ins raise :class:`GuardrailBuiltInError`.
+    """
+    if guardrail_definition(guardrail_id) is not None:
+        raise GuardrailBuiltInError(f"Guardrail '{guardrail_id}' is built in and cannot be deleted.")
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        # The row lock makes a concurrent assignment wait, then see the archived row and write nothing.
+        row = await db.get_db_guardrail(guardrail_id, session=session, for_update=True)
+        if row is None:
+            raise GuardrailNotFoundError(f"Guardrail '{guardrail_id}' not found")
+        if not is_tenant_admin and row["created_by_user_id"] != deleted_by:
+            raise GuardrailDeleteForbiddenError(
+                f"Only a tenant admin or the guardrail's creator may delete guardrail '{guardrail_id}'."
+            )
+        deactivated = await db.archive_db_guardrail_in_session(session, guardrail_id, archived_by=deleted_by)
+        await session.commit()
+    logger.info(
+        f"Workspace guardrail deleted: guardrail_id={guardrail_id} instances={deactivated} by={deleted_by}",
+        event="guardrails.deleted",
+        data={"guardrail_id": guardrail_id, "deactivated_instances": deactivated, "deleted_by": deleted_by},
+    )
+
+
+async def assign_agent_guardrail(
+    agent_id: str,
+    guardrail_id: str,
+    *,
+    settings: GuardrailInstanceSettings | None,
+    updated_by: str,
+) -> None:
+    """Assign a guardrail to an agent (idempotent) and, when ``settings`` are given, set the instance's settings.
+
+    Assigning a guardrail the agent does not hold snapshots the current catalog settings into an agent-owned
+    instance; later catalog edits never rewrite it. The guardrail must be available unless the agent already holds
+    it, so an existing instance stays editable while the guardrail is unavailable. ``settings`` are validated, and a
+    changed LLM model or policy probed, before the assignment and the settings are written in one transaction.
+    """
+    catalog = await require_guardrail_catalog_row(guardrail_id)
+    definition = guardrail_definition(guardrail_id)
+    db = await get_database()
+    current = await db.get_agent_guardrail_instance(agent_id, guardrail_id)
+    if current is None and not catalog["available"]:
+        raise GuardrailUnavailableError(f"Guardrail '{guardrail_id}' is unavailable and cannot be assigned.")
+
+    cleaned: GuardrailInstanceSettings | None = None
+    if settings is not None:
+        tenant = _require_tenant()
+        cleaned_policy, cleaned_model, _models = await _validated_evaluator_settings(
+            definition, policy=settings.policy, model=settings.model, tenant=tenant
+        )
+        stage = cast(GuardrailStage, catalog["stage"])
+        cleaned = GuardrailInstanceSettings(
+            policy=cleaned_policy,
+            replacement_message=validate_guardrail_replacement_message(settings.replacement_message),
+            model=cleaned_model,
+            config=validate_guardrail_config(definition, settings.config),
+            cadence=validate_guardrail_cadence(settings.cadence),
+            check_every_n_messages=validate_guardrail_check_every_n_messages(settings.check_every_n_messages),
+            on_violation=validate_guardrail_on_violation_for_stage(
+                validate_guardrail_on_violation(settings.on_violation), stage
+            ),
+        )
+        snapshot = catalog if current is None else current
+        if (
+            cleaned_model is not None
+            and cleaned_policy is not None
+            and (snapshot["model"] != cleaned_model or snapshot["policy"] != cleaned_policy)
+        ):
+            await probe_guardrail_model(
+                guardrail_id=guardrail_id,
+                model=cleaned_model,
+                tenant=tenant,
+                policy=cleaned_policy,
+                custom_stage=stage if definition is None else None,
+            )
+
+    async with db.async_session_factory() as session:
+        if not await db.assign_guardrail_in_session(
+            session, agent_id, cast(str, catalog["id"]), assigned_by=updated_by
+        ):
+            raise GuardrailUnavailableError(f"Guardrail '{guardrail_id}' is unavailable and cannot be assigned.")
+        if cleaned is not None:
+            updated = await db.update_agent_guardrail_instance_in_session(
+                session,
+                agent_id,
+                guardrail_id,
+                policy=cleaned.policy,
+                model=cleaned.model,
+                config=cleaned.config,
+                replacement_message=cleaned.replacement_message,
+                cadence=cleaned.cadence,
+                check_every_n_messages=cleaned.check_every_n_messages,
+                on_violation=cleaned.on_violation,
+                updated_by=updated_by,
+            )
+            if updated is None:
+                raise RuntimeError(f"Guardrail '{guardrail_id}' instance for agent '{agent_id}' was not written")
+        await session.commit()
+    logger.info(
+        f"Agent guardrail assigned: agent_id={agent_id} guardrail_id={guardrail_id} by={updated_by}",
+        event="agent_config.guardrails.instance_updated",
+        data={"agent_id": agent_id, "guardrail_id": guardrail_id, "updated_by": updated_by},
+    )

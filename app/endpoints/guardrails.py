@@ -6,12 +6,11 @@ Agent assignment (``/agents/{agent_id}/guardrails``) is built by ``agent_assignm
 agent-owned instance whose settings the optional PUT body sets. Errors are ``ApiError`` bodies.
 
 ``available`` is the guardrail's one switch: an unavailable guardrail cannot be assigned and does not run for agents
-that already hold it. Mandatory guardrails run regardless of ``available``.
+that already hold it. New agents hold no guardrail unless their create request lists it.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Path, Query, status
@@ -23,13 +22,11 @@ from app.endpoints.agent_assignment_routes import AgentAssignmentSpec, agent_ass
 from app.endpoints.principal_guards import is_tenant_admin_principal
 from app.endpoints.resource_models import CatalogResourceBase, ResourceAgentRef
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
-from framework.agents.new_agent_template import new_agent_default_guardrail_ids
 from framework.database.connection import get_database
-from framework.guardrails.constants import GUARDRAIL_POLICY_MAX_LENGTH, GUARDRAIL_REPLACEMENT_MESSAGE_MAX_LENGTH
-from framework.guardrails.definition import GuardrailCadence
-from framework.services.catalog_agent_associations import AgentRef, visible_agent_associations
-from framework.services.tenant_config_service import (
+from framework.guardrails.catalog import (
+    GuardrailEditorSetting,
     GuardrailInstanceSettings,
+    GuardrailSetting,
     GuardrailUnavailableError,
     agent_guardrail_instance_payload,
     assign_agent_guardrail,
@@ -40,6 +37,14 @@ from framework.services.tenant_config_service import (
     require_guardrail_catalog_row,
     set_guardrail_setting,
 )
+from framework.guardrails.definition import GuardrailCadence, GuardrailViolationAction
+from framework.guardrails.validation import (
+    GuardrailCheckEveryNMessages,
+    GuardrailModelId,
+    GuardrailPolicy,
+    GuardrailReplacementMessage,
+)
+from framework.services.catalog_agent_associations import AgentRef, visible_agent_associations
 
 router = APIRouter(tags=["guardrails"])
 
@@ -63,14 +68,6 @@ GuardrailIdPath = Annotated[GuardrailId, Path(description="The guardrail id (its
 GuardrailStage = Literal["prompt", "response"]
 GuardrailExecutionMode = Literal["blocking", "background"]
 GuardrailEvaluatorType = Literal["llm", "deterministic"]
-GuardrailCadenceCount = Annotated[int, Field(strict=True, ge=1, le=10000)]
-GuardrailResponseViolationAction = Literal["correct", "replace"]
-
-GuardrailPolicy = Annotated[str, Field(min_length=1, max_length=GUARDRAIL_POLICY_MAX_LENGTH, pattern=r"\S")]
-GuardrailReplacementMessage = Annotated[
-    str, Field(min_length=1, max_length=GUARDRAIL_REPLACEMENT_MESSAGE_MAX_LENGTH, pattern=r"\S")
-]
-GuardrailModel = Annotated[str, Field(min_length=1, max_length=128, pattern=r"^\S(.*\S)?$")]
 
 
 class GuardrailSummary(CatalogResourceBase):
@@ -81,9 +78,8 @@ class GuardrailSummary(CatalogResourceBase):
     evaluator_type: GuardrailEvaluatorType
     model: str | None = Field(description="The tenant's evaluator model; null for deterministic guardrails.")
     cadence: GuardrailCadence
-    cadence_count: GuardrailCadenceCount = 1
-    response_violation_action: GuardrailResponseViolationAction = "correct"
-    mandatory: bool = Field(description="Mandatory guardrails run for every agent that holds them, available or not.")
+    check_every_n_messages: int
+    on_violation: GuardrailViolationAction
     customized: bool = Field(description="Whether the tenant's settings differ from the shipped defaults.")
 
 
@@ -97,6 +93,9 @@ class GuardrailDetail(GuardrailSummary):
     default_model: str | None
     config: dict[str, JsonValue]
     default_config: dict[str, JsonValue]
+    default_cadence: GuardrailCadence
+    default_check_every_n_messages: int
+    default_on_violation: GuardrailViolationAction
     config_schema: dict[str, JsonValue]
     available_models: list[str] = Field(description="Models the tenant may choose; empty for deterministic guardrails.")
 
@@ -110,8 +109,8 @@ class GuardrailAssignment(BaseModel):
     model: str | None
     config: dict[str, JsonValue]
     cadence: GuardrailCadence
-    cadence_count: GuardrailCadenceCount = 1
-    response_violation_action: GuardrailResponseViolationAction = "correct"
+    check_every_n_messages: int
+    on_violation: GuardrailViolationAction
     customized: bool = Field(description="Whether the instance settings differ from the shipped defaults.")
 
 
@@ -122,8 +121,9 @@ _INSTANCE_FIELDS = (
     "model",
     "config",
     "cadence",
-    "cadence_count",
-    "response_violation_action",
+    "check_every_n_messages",
+    "on_violation",
+    "customized",
 )
 
 
@@ -141,11 +141,11 @@ class GuardrailCreateRequest(BaseModel):
     stage: GuardrailStage
     execution_mode: GuardrailExecutionMode
     policy: GuardrailPolicy
-    model: GuardrailModel
+    model: GuardrailModelId
     replacement_message: GuardrailReplacementMessage
     cadence: GuardrailCadence = "every_turn"
-    cadence_count: GuardrailCadenceCount = 1
-    response_violation_action: GuardrailResponseViolationAction = "correct"
+    check_every_n_messages: GuardrailCheckEveryNMessages = 1
+    on_violation: GuardrailViolationAction = "correct"
 
 
 class GuardrailUpdateRequest(BaseModel):
@@ -155,11 +155,11 @@ class GuardrailUpdateRequest(BaseModel):
 
     policy: GuardrailPolicy | None = None
     replacement_message: GuardrailReplacementMessage | None = None
-    model: GuardrailModel | None = None
+    model: GuardrailModelId | None = None
     config: dict[str, JsonValue] | None = None
     cadence: GuardrailCadence | None = None
-    cadence_count: GuardrailCadenceCount = 1
-    response_violation_action: GuardrailResponseViolationAction = "correct"
+    check_every_n_messages: GuardrailCheckEveryNMessages | None = None
+    on_violation: GuardrailViolationAction | None = None
     available: StrictBool | None = None
 
     @model_validator(mode="after")
@@ -177,11 +177,11 @@ class GuardrailAssignmentSettings(BaseModel):
 
     policy: GuardrailPolicy | None
     replacement_message: GuardrailReplacementMessage
-    model: GuardrailModel | None
+    model: GuardrailModelId | None
     config: dict[str, JsonValue]
     cadence: GuardrailCadence
-    cadence_count: GuardrailCadenceCount = 1
-    response_violation_action: GuardrailResponseViolationAction = "correct"
+    check_every_n_messages: GuardrailCheckEveryNMessages
+    on_violation: GuardrailViolationAction
 
 
 def _invalid(message: str) -> ApiError:
@@ -198,15 +198,15 @@ async def _require_guardrail_admin(current_user: AuthenticatedPrincipal) -> None
         raise ApiError(status.HTTP_403_FORBIDDEN, "permission_denied", _GUARDRAIL_ADMIN_MESSAGE)
 
 
-def _summary_values(setting: Mapping[str, Any], *, agents: list[AgentRef], editable: bool) -> dict[str, Any]:
+def _summary_values(setting: GuardrailSetting, *, agents: list[AgentRef], editable: bool) -> dict[str, Any]:
     return {
         "id": setting["id"],
         "name": setting["label"],
         "description": setting["description"],
-        "source": setting.get("source", "system"),
+        "source": setting["source"],
         "available": setting["available"],
         "editable": editable,
-        "default_for_new_agent": setting["id"] in new_agent_default_guardrail_ids(),
+        "default_for_new_agent": False,
         "agents": [ResourceAgentRef(id=agent.id, name=agent.name) for agent in agents],
         "created_at": setting["created_at"],
         "updated_at": setting["updated_at"],
@@ -215,14 +215,13 @@ def _summary_values(setting: Mapping[str, Any], *, agents: list[AgentRef], edita
         "evaluator_type": setting["evaluator_type"],
         "model": setting["model"],
         "cadence": setting["cadence"],
-        "cadence_count": setting.get("cadence_count", 1),
-        "response_violation_action": setting.get("response_violation_action", "correct"),
-        "mandatory": setting["mandatory"],
-        "customized": setting["is_custom"],
+        "check_every_n_messages": setting["check_every_n_messages"],
+        "on_violation": setting["on_violation"],
+        "customized": setting["customized"],
     }
 
 
-def _detail(setting: Mapping[str, Any], *, agents: list[AgentRef], editable: bool) -> GuardrailDetail:
+def _detail(setting: GuardrailEditorSetting, *, agents: list[AgentRef], editable: bool) -> GuardrailDetail:
     return GuardrailDetail(
         **_summary_values(setting, agents=agents, editable=editable),
         policy=setting["policy"],
@@ -232,6 +231,9 @@ def _detail(setting: Mapping[str, Any], *, agents: list[AgentRef], editable: boo
         default_model=setting["default_model"],
         config=setting["config"],
         default_config=setting["default_config"],
+        default_cadence=setting["default_cadence"],
+        default_check_every_n_messages=setting["default_check_every_n_messages"],
+        default_on_violation=setting["default_on_violation"],
         config_schema=setting["config_schema"],
         available_models=setting["available_models"],
     )
@@ -295,7 +297,7 @@ async def get_guardrail_models(current_user: CurrentUser) -> list[str]:
 async def post_guardrail(request: GuardrailCreateRequest, current_user: CurrentUser) -> GuardrailDetail:
     await _require_guardrail_admin(current_user)
     try:
-        setting = await create_guardrail(**request.model_dump(), updated_by=current_user.user_id)
+        setting = await create_guardrail(**request.model_dump(), created_by=current_user.user_id)
     except ValueError as exc:
         raise _invalid(str(exc)) from None
     return _detail(setting, agents=[], editable=True)
@@ -345,8 +347,8 @@ async def update_guardrail(
             model=merged("model"),
             config=merged("config"),
             cadence=merged("cadence"),
-            cadence_count=merged("cadence_count"),
-            response_violation_action=merged("response_violation_action"),
+            check_every_n_messages=merged("check_every_n_messages"),
+            on_violation=merged("on_violation"),
             available=request.available,
             updated_by=current_user.user_id,
         )
@@ -373,21 +375,18 @@ async def _agent_guardrails(
     instances = [
         row
         for row in await db.list_agent_guardrail_instances(agent.id, session=session)
-        if (only is None or row["guardrail_slug"] == only)
-        and (include_unavailable or settings[row["guardrail_slug"]]["available"])
+        if (only is None or row["slug"] == only) and (include_unavailable or settings[row["slug"]]["available"])
     ]
-    slugs = [row["guardrail_slug"] for row in instances]
+    slugs = [row["slug"] for row in instances]
     agents = await _visible_agents(slugs, current_user, session=session)
     response = []
     for row in instances:
-        setting = settings[row["guardrail_slug"]]
-        instance = agent_guardrail_instance_payload(row, default_model=setting["default_model"])
+        setting = settings[row["slug"]]
+        instance = agent_guardrail_instance_payload(row, setting)
         response.append(
             AgentGuardrail(
-                **_summary_values(setting, agents=agents[row["guardrail_slug"]], editable=editable),
-                assignment=GuardrailAssignment.model_validate(
-                    {**{key: instance[key] for key in _INSTANCE_FIELDS}, "customized": instance["is_custom"]}
-                ),
+                **_summary_values(setting, agents=agents[row["slug"]], editable=editable),
+                assignment=GuardrailAssignment.model_validate({key: instance[key] for key in _INSTANCE_FIELDS}),
             )
         )
     return response
@@ -413,10 +412,8 @@ async def _assign_guardrail(
             model=body.model,
             config=dict(body.config),
             cadence=body.cadence,
-            cadence_count=body.cadence_count if "cadence_count" in body.model_fields_set else None,
-            response_violation_action=(
-                body.response_violation_action if "response_violation_action" in body.model_fields_set else None
-            ),
+            check_every_n_messages=body.check_every_n_messages,
+            on_violation=body.on_violation,
         )
     try:
         await assign_agent_guardrail(agent.id, guardrail_id, settings=settings, updated_by=current_user.user_id)

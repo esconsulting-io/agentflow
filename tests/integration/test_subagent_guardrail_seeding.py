@@ -8,13 +8,13 @@ import uuid
 import pytest
 from sqlalchemy import text
 
+from framework.bootstrap import tenant_bootstrap
 from framework.guardrails.constants import (
     ADHERENCE_GUARDRAIL_ID,
     PII_GUARDRAIL_ID,
     ROOST_OPEN_SAFETY_GUARDRAIL_ID,
 )
 from framework.guardrails.execution import resolve_guardrail_execution_plan
-from framework.guardrails.seeding import seed_default_guardrails_for_agent
 from framework.services import subagent_service
 from framework.services.subagent_service import SubAgentService
 from tests.fixtures.disposable_guardrail_tenant import disposable_guardrail_tenant
@@ -52,48 +52,65 @@ def _prompt_slugs(plan: object) -> set[str]:
     return {item.slug for item in (*plan.prompt_blocking, *plan.prompt_background)}
 
 
+async def _instance_rows(db: object, agent_id: str) -> list[tuple[str, bool, str]]:
+    async with db.async_session_factory() as session:
+        rows = await session.execute(
+            text(
+                """
+                SELECT g.slug, a.is_active, a.assignment_source
+                FROM agent_guardrails a JOIN guardrails g ON g.id = a.guardrail_id
+                WHERE a.agent_id = :agent_id
+                ORDER BY g.slug
+                """
+            ),
+            {"agent_id": agent_id},
+        )
+        return [(row.slug, row.is_active, row.assignment_source) for row in rows]
+
+
 @pytest.mark.asyncio
-async def test_create_selection_bootstrap_and_detach_reach_runtime() -> None:
-    async with disposable_guardrail_tenant("assignment") as (_tenant, db):
+async def test_new_agents_hold_only_listed_guardrails_and_bootstrap_binds_none() -> None:
+    async with disposable_guardrail_tenant("assignment") as (tenant, db):
         parent_id = await _first_active_agent_id(db)
         subset_agent = await _create(db, parent_id, guardrail_ids=[PII_GUARDRAIL_ID])
         empty_agent = await _create(db, parent_id, guardrail_ids=[])
 
-        subset_plan = await resolve_guardrail_execution_plan(subset_agent.id)
-        empty_plan = await resolve_guardrail_execution_plan(empty_agent.id)
-        assert _prompt_slugs(subset_plan) == {PII_GUARDRAIL_ID}
-        assert _prompt_slugs(empty_plan) == set()
-
-        async with db.async_session_factory() as session:
-            await seed_default_guardrails_for_agent(db, subset_agent.id, session=session)
-            await seed_default_guardrails_for_agent(db, empty_agent.id, session=session)
-            await session.commit()
+        # Exactly the listed guardrail, and no inactive rows for the built-ins that were not listed.
+        assert await _instance_rows(db, subset_agent.id) == [(PII_GUARDRAIL_ID, True, "user")]
+        assert await _instance_rows(db, empty_agent.id) == []
         assert _prompt_slugs(await resolve_guardrail_execution_plan(subset_agent.id)) == {PII_GUARDRAIL_ID}
         assert _prompt_slugs(await resolve_guardrail_execution_plan(empty_agent.id)) == set()
 
-        adherence = await db.get_db_guardrail(slug=ADHERENCE_GUARDRAIL_ID)
+        # A pre-existing bootstrap-written assignment stays exactly as it is and keeps running.
+        adherence = await db.get_db_guardrail(ADHERENCE_GUARDRAIL_ID)
         async with db.async_session_factory() as session:
-            opt_out = (
-                await session.execute(
-                    text(
-                        """
-                        SELECT is_active, assignment_source
-                        FROM agent_guardrails
-                        WHERE agent_id = :agent_id
-                          AND guardrail_id = CAST(:guardrail_id AS uuid)
-                        """
-                    ),
-                    {"agent_id": subset_agent.id, "guardrail_id": adherence["id"]},
-                )
-            ).one()
-        assert opt_out.is_active is False
-        assert opt_out.assignment_source == "user"
+            await session.execute(
+                text(
+                    """
+                    INSERT INTO agent_guardrails (
+                        agent_id, guardrail_id, instance_id, policy, model, config, replacement_message, cadence,
+                        is_active, assignment_source
+                    )
+                    SELECT :agent_id, g.id, gen_random_uuid(), g.policy, g.model, g.config, g.replacement_message,
+                           g.cadence, true, 'system_default'
+                    FROM guardrails g WHERE g.slug = :slug
+                    """
+                ),
+                {"agent_id": empty_agent.id, "slug": ADHERENCE_GUARDRAIL_ID},
+            )
+            await session.commit()
+        existing = await db.get_agent_guardrail_instance(empty_agent.id, ADHERENCE_GUARDRAIL_ID)
 
-        pii = await db.get_db_guardrail(slug=PII_GUARDRAIL_ID)
-        assert await db.unassign_guardrail(subset_agent.id, pii["slug"]) is True
-        assert await db.unassign_guardrail(subset_agent.id, pii["slug"]) is False
-        detached = await resolve_guardrail_execution_plan(subset_agent.id)
-        assert PII_GUARDRAIL_ID not in _prompt_slugs(detached)
+        await tenant_bootstrap._sync_guardrail_catalog(db, tenant)
+
+        assert await _instance_rows(db, subset_agent.id) == [(PII_GUARDRAIL_ID, True, "user")]
+        assert await _instance_rows(db, empty_agent.id) == [(ADHERENCE_GUARDRAIL_ID, True, "system_default")]
+        assert await db.get_agent_guardrail_instance(empty_agent.id, ADHERENCE_GUARDRAIL_ID) == existing
+        assert _prompt_slugs(await resolve_guardrail_execution_plan(empty_agent.id)) == {adherence["slug"]}
+
+        assert await db.unassign_guardrail(subset_agent.id, PII_GUARDRAIL_ID) is True
+        assert await db.unassign_guardrail(subset_agent.id, PII_GUARDRAIL_ID) is False
+        assert _prompt_slugs(await resolve_guardrail_execution_plan(subset_agent.id)) == set()
 
 
 @pytest.mark.asyncio
@@ -137,7 +154,7 @@ async def test_invalid_or_unavailable_selection_never_persists_an_agent(
                 ).scalar_one()
             assert count == 0
 
-        unavailable = await db.get_db_guardrail(slug=ROOST_OPEN_SAFETY_GUARDRAIL_ID)
+        unavailable = await db.get_db_guardrail(ROOST_OPEN_SAFETY_GUARDRAIL_ID)
         assert unavailable is not None
 
         async def _return_unavailable_selection(*_args: object, **_kwargs: object) -> list[str]:
@@ -177,7 +194,7 @@ async def test_guardrail_seeding_failure_rolls_back_agent(
         async def _fail_seeding(*_args: object, **_kwargs: object) -> None:
             raise RuntimeError("simulated guardrail seeding failure")
 
-        monkeypatch.setattr(db, "assign_guardrail_if_absent_in_session", _fail_seeding)
+        monkeypatch.setattr(db, "assign_guardrails_in_session", _fail_seeding)
         with pytest.raises(RuntimeError, match="simulated guardrail seeding failure"):
             await SubAgentService.create_agent(
                 user_id="guardrail-disposable-test",
@@ -187,7 +204,7 @@ async def test_guardrail_seeding_failure_rolls_back_agent(
                 kb_ids=[],
                 skill_ids=[],
                 artifact_ids=[],
-                guardrail_ids=[],
+                guardrail_ids=[PII_GUARDRAIL_ID],
                 parent_ids=[parent_id],
             )
 

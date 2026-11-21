@@ -36,7 +36,6 @@ _TEMPLATE_FIELDS = {
     "skill_ids",
     "artifact_type_ids",
     "knowledge_base_ids",
-    "guardrail_ids",
     "prompt_block_ids",
     "mention_type_ids",
     "parent_ids",
@@ -164,7 +163,8 @@ async def test_new_agent_template_is_what_create_applies_to_omitted_lists(client
     artifact_types = await client.get(f"/api/v1/agents/{created['id']}/artifact-types")
     assert {artifact["id"] for artifact in artifact_types.json()} == set(template["artifact_type_ids"])
     guardrails = await client.get(f"/api/v1/agents/{created['id']}/guardrails")
-    assert {guardrail["id"] for guardrail in guardrails.json()} == set(template["guardrail_ids"])
+    # A new agent holds no guardrail unless its create request lists one.
+    assert guardrails.json() == []
     sub_agents = await client.get(f"/api/v1/agents/{main_id}/sub-agents")
     assert created["id"] in {row["id"] for row in sub_agents.json()}
 
@@ -311,15 +311,22 @@ async def test_delete_rules(client: AsyncClient) -> None:
 async def test_assigning_a_guardrail_again_takes_the_current_tenant_settings(client: AsyncClient) -> None:
     _act_as(_admin())
     setting_path = f"/api/v1/guardrails/{MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID}"
-    editable = ("replacement_message", "config", "cadence", "cadence_count", "response_violation_action")
+    editable = ("replacement_message", "config", "cadence", "check_every_n_messages", "on_violation")
     before = (await client.get(setting_path)).json()
-    # An explicit empty list leaves every built-in as an inactive opt-out instance written at creation time.
-    agent = await _create(client, guardrail_ids=[])
+    agent = await _create(client)
     assignment_path = f"/api/v1/agents/{agent['id']}/guardrails/{MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID}"
     try:
         for edit in (
-            {"replacement_message": "Shorter, please.", "config": {"max_characters": 1234}, "cadence_count": 2},
-            {"replacement_message": "Much shorter, please.", "config": {"max_characters": 567}, "cadence_count": 4},
+            {
+                "replacement_message": "Shorter, please.",
+                "config": {"max_characters": 1234},
+                "check_every_n_messages": 2,
+            },
+            {
+                "replacement_message": "Much shorter, please.",
+                "config": {"max_characters": 567},
+                "check_every_n_messages": 4,
+            },
         ):
             edited = await client.patch(setting_path, json=edit)
             assert edited.status_code == 200, edited.text

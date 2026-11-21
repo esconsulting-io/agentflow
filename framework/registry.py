@@ -30,6 +30,11 @@ from config.settings import AGENTFLOW_RUNTIME_CATALOG_SYNC_ENABLED
 from framework.database.connection import get_current_tenant
 from framework.guardrails.config import validate_guardrail_config
 from framework.guardrails.definition import GuardrailDefinition
+from framework.guardrails.validation import (
+    validate_guardrail_check_every_n_messages,
+    validate_guardrail_on_violation,
+    validate_guardrail_on_violation_for_stage,
+)
 from framework.logging.enhanced_logger import get_logger
 from framework.services.agent_resource_tool_requirements import lock_catalog_resource_assignments
 from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
@@ -833,8 +838,7 @@ class GuardrailRegistry:
     ``framework.guardrails.definitions`` registers the built-ins here, mirroring
     ``system_kb`` registration for pure-config resources. Definitions are
     process-wide and identical across tenants; tenant bootstrap upserts them
-    into the per-tenant ``guardrails`` catalog and seeds the ``agent_guardrails``
-    junction.
+    into the per-tenant ``guardrails`` catalog.
 
     Registration is idempotent for a re-import of the same slug (a frozen
     definition compares equal to itself) and fails loudly when the same slug is
@@ -848,6 +852,10 @@ class GuardrailRegistry:
 
     def register(self, definition: GuardrailDefinition) -> GuardrailDefinition:
         validate_guardrail_config(definition, definition.default_config)
+        validate_guardrail_check_every_n_messages(definition.default_check_every_n_messages)
+        validate_guardrail_on_violation_for_stage(
+            validate_guardrail_on_violation(definition.default_on_violation), definition.stage
+        )
         with self._lock:
             existing = self._definitions.get(definition.slug)
             if existing is not None and existing != definition:

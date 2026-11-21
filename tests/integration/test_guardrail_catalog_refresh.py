@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import os
+import uuid
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import event, text
 
-from framework.guardrails.definition import guardrail_id_for
+from framework.guardrails.definition import GuardrailCadence, GuardrailDefinition
 from tests.fixtures.disposable_guardrail_tenant import disposable_guardrail_tenant
 
 pytestmark = [
@@ -17,12 +18,14 @@ pytestmark = [
     pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL required"),
 ]
 
-_ALLOWED = ["openai/gpt-5.4-mini", "openrouter/openai/gpt-oss-safeguard-20b"]
+_MODELS = ["openai/gpt-5.4-mini", "openrouter/openai/gpt-oss-safeguard-20b"]
 
 
-async def _upsert(db: object, *, slug: str, policy: str, model: str, cadence: str = "every_turn") -> None:
-    await db.upsert_db_guardrail(
-        id=guardrail_id_for(slug),
+def _definition(
+    slug: str, *, policy: str, cadence: GuardrailCadence = "every_turn", check_every_n_messages: int = 1
+) -> GuardrailDefinition:
+    return GuardrailDefinition(
+        default_check_every_n_messages=check_every_n_messages,
         slug=slug,
         label=slug,
         description="test guardrail",
@@ -30,9 +33,6 @@ async def _upsert(db: object, *, slug: str, policy: str, model: str, cadence: st
         execution_mode="background",
         evaluator_type="llm",
         default_policy=policy,
-        default_model=model,
-        allowed_models=_ALLOWED,
-        default_config={},
         default_replacement_message="block",
         cadence=cadence,
     )
@@ -41,42 +41,73 @@ async def _upsert(db: object, *, slug: str, policy: str, model: str, cadence: st
 @pytest.mark.asyncio
 async def test_catalog_refresh_updates_defaults_without_overwriting_tenant_state() -> None:
     async with disposable_guardrail_tenant("catalog") as (_tenant, db):
-        await _upsert(db, slug="test_plain", policy="old policy", model=_ALLOWED[0])
-        await _upsert(db, slug="test_custom", policy="old policy", model=_ALLOWED[0], cadence="first_message")
+        await db.upsert_db_guardrails(
+            [
+                (_definition("test_plain", policy="old policy"), _MODELS[0]),
+                (_definition("test_custom", policy="old policy", cadence="first_message"), _MODELS[0]),
+            ]
+        )
+        plain_id = (await db.get_db_guardrail("test_plain"))["id"]
+        untouched = await db.upsert_agent({"name": f"Guardrail Untouched {uuid.uuid4().hex}"})
+        edited = await db.upsert_agent({"name": f"Guardrail Edited {uuid.uuid4().hex}"})
         async with db.async_session_factory() as session:
+            for agent in (untouched, edited):
+                await db.assign_guardrails_in_session(session, agent.id, [plain_id], assigned_by="catalog-test")
+            await session.execute(
+                text("UPDATE agent_guardrails SET policy = 'agent policy' WHERE agent_id = :agent_id"),
+                {"agent_id": edited.id},
+            )
             await session.execute(
                 text(
                     """
                     UPDATE guardrails
                     SET policy = 'tenant policy',
                         model = :model,
-                        is_custom = true,
+                        customized = true,
                         available = false,
                         updated_by_user_id = 'auth0|tenant-admin'
                     WHERE slug = 'test_custom'
                     """
                 ),
-                {"model": _ALLOWED[1]},
+                {"model": _MODELS[1]},
             )
             await session.commit()
 
-        await _upsert(db, slug="test_plain", policy="new policy", model=_ALLOWED[1])
-        await _upsert(db, slug="test_custom", policy="new policy", model=_ALLOWED[1], cadence="every_turn")
+        statements: list[str] = []
 
-        plain = await db.get_db_guardrail(slug="test_plain")
-        custom = await db.get_db_guardrail(slug="test_custom")
+        def record(_conn, _cursor, statement, *_args):
+            statements.append(statement)
+
+        engine = db.engine.sync_engine
+        event.listen(engine, "before_cursor_execute", record)
+        try:
+            await db.upsert_db_guardrails(
+                [
+                    (_definition("test_plain", policy="new policy", check_every_n_messages=3), _MODELS[1]),
+                    (_definition("test_custom", policy="new policy", check_every_n_messages=3), _MODELS[1]),
+                ]
+            )
+        finally:
+            event.remove(engine, "before_cursor_execute", record)
+        # Every definition converges in one statement, whatever the catalog size.
+        assert len(statements) == 1
+
+        plain = await db.get_db_guardrail("test_plain")
+        custom = await db.get_db_guardrail("test_custom")
         assert {
             "policy": plain["policy"],
             "model": plain["model"],
             "default_policy": plain["default_policy"],
             "cadence": plain["cadence"],
-            "is_custom": plain["is_custom"],
+            "check_every_n_messages": plain["check_every_n_messages"],
+            "customized": plain["customized"],
         } == {
             "policy": "new policy",
-            "model": _ALLOWED[1],
+            "model": _MODELS[1],
             "default_policy": "new policy",
             "cadence": "every_turn",
-            "is_custom": False,
+            "check_every_n_messages": 3,
+            "customized": False,
         }
         assert {
             "policy": custom["policy"],
@@ -84,18 +115,32 @@ async def test_catalog_refresh_updates_defaults_without_overwriting_tenant_state
             "default_policy": custom["default_policy"],
             "cadence": custom["cadence"],
             "default_cadence": custom["default_cadence"],
+            "check_every_n_messages": custom["check_every_n_messages"],
+            "default_check_every_n_messages": custom["default_check_every_n_messages"],
             "available": custom["available"],
             "updated_by_user_id": custom["updated_by_user_id"],
-            "is_custom": custom["is_custom"],
+            "customized": custom["customized"],
         } == {
             "policy": "tenant policy",
-            "model": _ALLOWED[1],
+            "model": _MODELS[1],
             "default_policy": "new policy",
             "cadence": "first_message",
             "default_cadence": "every_turn",
+            "check_every_n_messages": 1,
+            "default_check_every_n_messages": 3,
             "available": False,
             "updated_by_user_id": "auth0|tenant-admin",
-            "is_custom": True,
+            "customized": True,
         }
         active_slugs = {row["slug"] for row in await db.list_active_db_guardrails()}
         assert "test_custom" in active_slugs
+
+        # An instance still on the previous defaults follows the new ones; an edited instance keeps its settings.
+        following = await db.get_agent_guardrail_instance(untouched.id, "test_plain")
+        kept = await db.get_agent_guardrail_instance(edited.id, "test_plain")
+        assert (following["policy"], following["model"], following["check_every_n_messages"]) == (
+            "new policy",
+            _MODELS[1],
+            3,
+        )
+        assert (kept["policy"], kept["model"], kept["check_every_n_messages"]) == ("agent policy", _MODELS[0], 1)

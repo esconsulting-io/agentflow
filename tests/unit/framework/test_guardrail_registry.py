@@ -35,7 +35,6 @@ def _definition(slug: str, **overrides: Any) -> GuardrailDefinition:
         "default_model": "openai/gpt-5.4-mini",
         "default_replacement_message": "Blocked by the test guardrail.",
         "cadence": "every_turn",
-        "assigned_by_default": True,
     }
     kwargs.update(overrides)
     return GuardrailDefinition(**kwargs)
@@ -65,7 +64,6 @@ def test_builtin_guardrails_registered_with_shipped_defaults() -> None:
         by_slug[ADHERENCE_GUARDRAIL_ID],
         by_slug[ROOST_OPEN_SAFETY_GUARDRAIL_ID],
     ):
-        assert definition.assigned_by_default is False
         assert definition.stage == "prompt"
         assert definition.execution_mode == "background"
         assert definition.evaluator_type == "llm"
@@ -96,7 +94,6 @@ def test_builtin_guardrails_registered_with_shipped_defaults() -> None:
         "required": ["max_characters"],
         "additionalProperties": False,
     }
-    assert maximum_length.assigned_by_default is False
 
     prompt_injection = by_slug[PROMPT_INJECTION_GUARDRAIL_ID]
     assert prompt_injection.stage == "prompt"
@@ -105,7 +102,6 @@ def test_builtin_guardrails_registered_with_shipped_defaults() -> None:
     assert prompt_injection.default_policy is None
     assert prompt_injection.default_model is None
     assert prompt_injection.default_config == {}
-    assert prompt_injection.assigned_by_default is False
     assert prompt_injection.user_prompt_only is True
 
     email_html = by_slug[EMAIL_HTML_COMPATIBILITY_GUARDRAIL_ID]
@@ -115,7 +111,6 @@ def test_builtin_guardrails_registered_with_shipped_defaults() -> None:
     assert email_html.evaluator_type == "deterministic"
     assert email_html.cadence == "every_turn"
     assert email_html.default_config == {}
-    assert email_html.assigned_by_default is False
     assert email_html.deterministic_evaluator is evaluate_email_html
 
 

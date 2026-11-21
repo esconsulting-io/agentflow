@@ -2422,7 +2422,11 @@ async def _create_improved_agent(
             kb_ids=kb_ids,
             skill_ids=skill_ids,
             artifact_ids=artifact_ids,
-            guardrail_ids=await db.get_guardrails(source_agent_id),
+            # A clone copies the source's guardrail instances with their settings; a promotion assigns the same
+            # guardrails from the current catalog.
+            guardrail_ids=[]
+            if tested_runtime is not None
+            else [row["slug"] for row in await db.list_agent_guardrail_instances(source_agent_id)],
             llm_config=llm_config,
             memory_policy=memory_policy,
             kb_retrieval_options=source_agent.kb_retrieval_options,

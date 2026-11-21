@@ -25,7 +25,6 @@ _TEMPLATED_LISTS = (
     "skill_ids",
     "artifact_type_ids",
     "knowledge_base_ids",
-    "guardrail_ids",
     "prompt_block_ids",
     "mention_type_ids",
     "parent_ids",
@@ -36,6 +35,8 @@ def test_create_omits_every_list_for_the_template() -> None:
     request = AgentCreateRequest(**_NAME)
 
     assert all(getattr(request, field) is None for field in _TEMPLATED_LISTS)
+    # Guardrails have no template: an omitted list means the new agent holds none.
+    assert request.guardrail_ids == []
     assert set(AgentCreateRequest.model_json_schema()["required"]) == {"name", "description"}
 
 

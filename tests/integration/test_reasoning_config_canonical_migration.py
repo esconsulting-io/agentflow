@@ -170,6 +170,9 @@ async def lab_client(processing_tenant: str, monkeypatch) -> AsyncIterator[httpx
     db = await get_database()
     await bootstrap_tenant(db)
     registry = DatabaseBackedRegistry()
+    # The tenant is bootstrapped while its schema is at head. The tests then walk it back to 0341/0342, a schema
+    # the current bootstrap cannot write, so the registry must not bootstrap again on its first request.
+    await registry.ensure_tenant_ready()
     monkeypatch.setattr(agents, "get_agent_registry", lambda: registry)
     try:
         previous = shared_endpoint.get_agent_registry()

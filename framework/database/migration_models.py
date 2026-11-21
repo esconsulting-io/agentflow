@@ -2195,19 +2195,20 @@ class GuardrailModel(Base):
     evaluator_type = Column(String(64), nullable=False, server_default="llm")
     policy = Column(Text, nullable=True)
     model = Column(String(255), nullable=True)
-    allowed_models = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
     config = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
     replacement_message = Column(Text, nullable=False)
     cadence = Column(String(32), nullable=False)
-    cadence_count = Column(Integer, nullable=False, server_default="1")
-    response_violation_action = Column(String(16), nullable=False, server_default="correct")
+    check_every_n_messages = Column(Integer, nullable=False, server_default="1")
+    on_violation = Column(String(16), nullable=False, server_default="correct")
     available = Column(Boolean, nullable=False, server_default=sa.text("true"))
-    is_custom = Column(Boolean, nullable=False, server_default=sa.text("false"))
+    customized = Column(Boolean, nullable=False, server_default=sa.text("false"))
     default_policy = Column(Text, nullable=True)
     default_model = Column(String(255), nullable=True)
     default_config = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
     default_replacement_message = Column(Text, nullable=False)
     default_cadence = Column(String(32), nullable=False)
+    default_check_every_n_messages = Column(Integer, nullable=False, server_default="1")
+    default_on_violation = Column(String(16), nullable=False, server_default="correct")
     created_by_user_id = Column(String(255), nullable=True)
     updated_by_user_id = Column(String(255), nullable=True)
     created_at = Column(DateTime, default=func.now(), nullable=False)
@@ -2215,10 +2216,18 @@ class GuardrailModel(Base):
     is_active = Column(Boolean, default=True, nullable=False)
 
     __table_args__ = (
-        CheckConstraint("cadence_count BETWEEN 1 AND 10000", name="check_guardrails_cadence_count"),
+        CheckConstraint("check_every_n_messages BETWEEN 1 AND 10000", name="check_guardrails_check_every_n_messages"),
         CheckConstraint(
-            "response_violation_action = 'correct' OR (response_violation_action = 'replace' AND stage = 'response')",
-            name="check_guardrails_response_violation_action",
+            "default_check_every_n_messages BETWEEN 1 AND 10000",
+            name="check_guardrails_default_check_every_n_messages",
+        ),
+        CheckConstraint(
+            "on_violation = 'correct' OR (on_violation = 'replace' AND stage = 'response')",
+            name="check_guardrails_on_violation",
+        ),
+        CheckConstraint(
+            "default_on_violation = 'correct' OR (default_on_violation = 'replace' AND stage = 'response')",
+            name="check_guardrails_default_on_violation",
         ),
         CheckConstraint("slug ~ '^[a-z0-9_]+$'", name="check_guardrails_slug"),
         CheckConstraint("cadence IN ('every_turn', 'first_message')", name="check_guardrails_cadence"),
@@ -2239,7 +2248,6 @@ class GuardrailModel(Base):
             "AND default_policy IS NULL AND default_model IS NULL)",
             name="check_guardrails_evaluator_fields",
         ),
-        CheckConstraint("jsonb_typeof(allowed_models) = 'array'", name="check_guardrails_allowed_models_array"),
         CheckConstraint("jsonb_typeof(config) = 'object'", name="check_guardrails_config_object"),
         CheckConstraint("jsonb_typeof(default_config) = 'object'", name="check_guardrails_default_config_object"),
         Index("idx_guardrails_slug", "slug", unique=True),
@@ -3011,9 +3019,9 @@ class AgentArtifacts(Base):
 class AgentGuardrails(Base):
     """Agent guardrail assignments (many-to-many).
 
-    The row is also the per-agent guardrail instance. Assignment snapshots the
-    catalog values here; runtime and agent editing never resolve live catalog
-    configuration.
+    The row is also the per-agent guardrail instance: assignment snapshots the catalog's editable settings here, and
+    agent editing changes them. Stage, execution mode, evaluator and label stay on the ``guardrails`` catalog row,
+    which runtime and settings reads join by ``guardrail_id``.
     """
 
     __tablename__ = "agent_guardrails"
@@ -3023,20 +3031,13 @@ class AgentGuardrails(Base):
         postgresql.UUID(as_uuid=True), ForeignKey("guardrails.id", ondelete="RESTRICT"), primary_key=True
     )
     instance_id = Column(postgresql.UUID(as_uuid=True), nullable=False, unique=True)
-    guardrail_slug = Column(String(64), nullable=False)
-    label = Column(Text, nullable=False)
-    description = Column(Text, nullable=False)
-    stage = Column(String(16), nullable=False)
-    execution_mode = Column(String(16), nullable=False)
-    evaluator_type = Column(String(16), nullable=False)
     policy = Column(Text, nullable=True)
     model = Column(String(128), nullable=True)
-    allowed_models = Column(postgresql.JSONB, nullable=False)
     config = Column(postgresql.JSONB, nullable=False)
     replacement_message = Column(Text, nullable=False)
     cadence = Column(String(32), nullable=False)
-    cadence_count = Column(Integer, nullable=False, server_default="1")
-    response_violation_action = Column(String(16), nullable=False, server_default="correct")
+    check_every_n_messages = Column(Integer, nullable=False, server_default="1")
+    on_violation = Column(String(16), nullable=False, server_default="correct")
     is_active = Column(Boolean, server_default=sa.text("true"), nullable=False)
     assignment_source = Column(String(32), server_default="user", nullable=False)
     created_by_user_id = Column(String(255), nullable=True)
@@ -3045,31 +3046,17 @@ class AgentGuardrails(Base):
     updated_at = Column(DateTime, server_default=func.now(), nullable=False)
 
     __table_args__ = (
-        CheckConstraint("cadence_count BETWEEN 1 AND 10000", name="check_agent_guardrails_cadence_count"),
         CheckConstraint(
-            "response_violation_action = 'correct' OR (response_violation_action = 'replace' AND stage = 'response')",
-            name="check_agent_guardrails_response_violation_action",
+            "check_every_n_messages BETWEEN 1 AND 10000", name="check_agent_guardrails_check_every_n_messages"
         ),
+        CheckConstraint("on_violation IN ('correct', 'replace')", name="check_agent_guardrails_on_violation"),
         CheckConstraint(
             "assignment_source IN ('system_default', 'user')",
             name="check_agent_guardrails_assignment_source",
         ),
-        CheckConstraint("stage IN ('prompt', 'response')", name="check_agent_guardrails_stage"),
-        CheckConstraint(
-            "execution_mode IN ('blocking', 'background')",
-            name="check_agent_guardrails_execution_mode",
-        ),
-        CheckConstraint(
-            "evaluator_type IN ('llm', 'deterministic')",
-            name="check_agent_guardrails_evaluator_type",
-        ),
         CheckConstraint(
             "cadence IN ('every_turn', 'first_message')",
             name="check_agent_guardrails_cadence",
-        ),
-        CheckConstraint(
-            "jsonb_typeof(allowed_models) = 'array'",
-            name="check_agent_guardrails_allowed_models_array",
         ),
         CheckConstraint(
             "jsonb_typeof(config) = 'object'",

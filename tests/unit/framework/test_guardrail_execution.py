@@ -43,6 +43,8 @@ def _row(
         "model": "openai/gpt-5.4-mini" if is_llm else None,
         "config": config or {},
         "replacement_message": f"Blocked by {slug}.",
+        "check_every_n_messages": 1,
+        "on_violation": "correct",
         "available": True,
     }
 
@@ -88,6 +90,8 @@ async def test_resolve_execution_plan_partitions_stage_and_mode(monkeypatch) -> 
                 or ("openai/gpt-5.4-mini" if definition.evaluator_type == "llm" else None),
                 "config": dict(definition.default_config),
                 "replacement_message": definition.default_replacement_message,
+                "check_every_n_messages": 1,
+                "on_violation": "correct",
                 "available": True,
             }
         )
@@ -158,10 +162,7 @@ async def test_scoped_guardrail_remove_filters_execution_plan_and_direct_evaluat
     set_auth_principal(_scoped_guardrail_principal(slug="maximum_response_length", enabled=False))
     try:
         plan = await execution.resolve_guardrail_execution_plan("agent-1")
-        guardrail = execution._runtime_from_row(  # noqa: SLF001 - direct-boundary regression
-            row,
-            {item.slug: item for item in load_guardrail_definitions()},
-        )
+        guardrail = execution._runtime_from_row(row)  # noqa: SLF001 - direct-boundary regression
         result = await execution.evaluate_guardrails(
             "too long",
             (guardrail,),
@@ -179,40 +180,6 @@ async def test_scoped_guardrail_remove_filters_execution_plan_and_direct_evaluat
 
 
 @pytest.mark.asyncio
-async def test_mandatory_guardrail_cannot_be_removed_by_descendant_policy() -> None:
-    definition = next(item for item in load_guardrail_definitions() if item.slug == "maximum_response_length")
-    guardrail = execution.GuardrailRuntime(
-        slug="maximum_response_length",
-        stage="response",
-        execution_mode="blocking",
-        evaluator_type="deterministic",
-        cadence="every_turn",
-        policy=None,
-        model=None,
-        config={"max_characters": 1},
-        replacement_message="Response too long.",
-        deterministic_evaluator=definition.deterministic_evaluator,
-        mandatory=True,
-        available=False,
-    )
-    set_auth_principal(_scoped_guardrail_principal(slug=guardrail.slug, enabled=False))
-    try:
-        result = await execution.evaluate_guardrails(
-            "too long",
-            (guardrail,),
-            stage="response",
-            tenant=None,
-            conversation_id=None,
-            root_call_id=None,
-            model_policy=None,
-        )
-    finally:
-        set_auth_principal(None)
-
-    assert result.passed is False
-
-
-@pytest.mark.asyncio
 async def test_descendant_enablement_cannot_restore_an_unavailable_guardrail(monkeypatch) -> None:
     row = _row(
         "maximum_response_length",
@@ -226,7 +193,7 @@ async def test_descendant_enablement_cannot_restore_an_unavailable_guardrail(mon
     set_auth_principal(_scoped_guardrail_principal(slug="maximum_response_length", enabled=True))
     try:
         plan = await execution.resolve_guardrail_execution_plan("agent-1")
-        runtime = execution._runtime_from_row(row, {item.slug: item for item in load_guardrail_definitions()})
+        runtime = execution._runtime_from_row(row)
         result = await execution.evaluate_guardrails(
             "too long",
             (runtime,),

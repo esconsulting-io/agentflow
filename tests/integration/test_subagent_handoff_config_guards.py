@@ -408,15 +408,13 @@ async def test_evaluated_agent_clone_preserves_behavior_without_mutating_source_
                 ]
             )
             await session.commit()
-        pii = await db.get_db_guardrail(slug=PII_GUARDRAIL_ID)
+        pii = await db.get_db_guardrail(PII_GUARDRAIL_ID)
         async with db.async_session_factory() as session:
-            from framework.guardrails.seeding import seed_default_guardrails_for_agent
-
-            await seed_default_guardrails_for_agent(db, parent_id, session=session, guardrail_ids=[pii["id"]])
+            await db.assign_guardrails_in_session(session, parent_id, [pii["id"]], assigned_by="clone-test")
             await session.execute(
                 text(
-                    "UPDATE agent_guardrails SET config = jsonb_build_object('clone-policy', true) "
-                    "WHERE agent_id=:id AND guardrail_slug=:slug"
+                    "UPDATE agent_guardrails a SET config = jsonb_build_object('clone-policy', true) "
+                    "FROM guardrails g WHERE g.id = a.guardrail_id AND a.agent_id=:id AND g.slug=:slug"
                 ),
                 {"id": parent_id, "slug": PII_GUARDRAIL_ID},
             )
@@ -533,8 +531,8 @@ async def test_evaluated_agent_clone_preserves_behavior_without_mutating_source_
             policies = (
                 await session.execute(
                     text(
-                        "SELECT agent_id,instance_id,config FROM agent_guardrails "
-                        "WHERE agent_id=ANY(:ids) AND guardrail_slug=:slug"
+                        "SELECT a.agent_id,a.instance_id,a.config FROM agent_guardrails a "
+                        "JOIN guardrails g ON g.id = a.guardrail_id WHERE a.agent_id=ANY(:ids) AND g.slug=:slug"
                     ),
                     {"ids": [parent_id, created_id], "slug": PII_GUARDRAIL_ID},
                 )

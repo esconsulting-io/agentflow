@@ -47,11 +47,12 @@ from framework.utils.db_session import session_scope
 
 logger = get_logger()
 
+# Instance rows always join their catalog row (alias g) for the slug; the instance (alias a) holds only the
+# editable settings plus identity and audit columns.
 _AGENT_GUARDRAIL_INSTANCE_COLUMNS = """
-instance_id, guardrail_id, guardrail_slug, label, description,
-stage, execution_mode, evaluator_type, policy, model, allowed_models,
-config, replacement_message, cadence, cadence_count, response_violation_action, is_active, assignment_source,
-created_by_user_id, updated_by_user_id, created_at, updated_at
+a.instance_id, a.guardrail_id::text AS guardrail_id, g.slug, a.policy, a.model,
+a.config, a.replacement_message, a.cadence, a.check_every_n_messages, a.on_violation, a.is_active,
+a.assignment_source, a.created_by_user_id, a.updated_by_user_id, a.created_at, a.updated_at
 """
 
 
@@ -355,7 +356,6 @@ class _AgentCatalogMixin:
         kb_ids: list[str] | None = None,
         skill_ids: list[str] | None = None,
         artifact_ids: list[str] | None = None,
-        guardrail_ids: list[str] | None = None,
         artifact_assignment_source: ToolAssignmentSource = USER_ASSIGNMENT_SOURCE,
         tool_approval_overrides: dict[str, bool] | None = None,
     ) -> None:
@@ -378,12 +378,6 @@ class _AgentCatalogMixin:
                 agent_id,
                 artifact_ids,
                 assignment_source=artifact_assignment_source,
-            )
-        if guardrail_ids is not None:
-            await self._replace_agent_guardrail_assignments_in_session(
-                session,
-                agent_id,
-                guardrail_ids,
             )
         if tool_ids is not None:
             await self._replace_agent_tool_assignments_in_session(
@@ -426,7 +420,6 @@ class _AgentCatalogMixin:
         kb_ids: list[str] | None = None,
         skill_ids: list[str] | None = None,
         artifact_ids: list[str] | None = None,
-        guardrail_ids: list[str] | None = None,
         tool_approval_overrides: dict[str, bool] | None = None,
         metadata_patch: dict[str, Any] | None = None,
         admin_settings_update: bool = False,
@@ -454,7 +447,6 @@ class _AgentCatalogMixin:
             kb_ids=kb_ids,
             skill_ids=skill_ids,
             artifact_ids=artifact_ids,
-            guardrail_ids=guardrail_ids,
             tool_approval_overrides=tool_approval_overrides,
         )
         return self._agent_to_data(db_agent)
@@ -468,7 +460,6 @@ class _AgentCatalogMixin:
         kb_ids: list[str] | None = None,
         skill_ids: list[str] | None = None,
         artifact_ids: list[str] | None = None,
-        guardrail_ids: list[str] | None = None,
         tool_approval_overrides: dict[str, bool] | None = None,
     ) -> AgentConfig | None:
         """Persist one exact agent configuration snapshot atomically."""
@@ -482,7 +473,6 @@ class _AgentCatalogMixin:
                     kb_ids=kb_ids,
                     skill_ids=skill_ids,
                     artifact_ids=artifact_ids,
-                    guardrail_ids=guardrail_ids,
                     tool_approval_overrides=tool_approval_overrides,
                 )
                 if updated is None:
@@ -1095,19 +1085,6 @@ class _AgentCatalogMixin:
     ) -> dict[str, list[str]]:
         return await self._get_resource_ids_by_agent_ids("agent_artifacts", "artifact_id", agent_ids, session=session)
 
-    async def get_guardrails(self, agent_id: str) -> list[str]:
-        return await self._get_resource_ids("agent_guardrails", "guardrail_slug", agent_id)
-
-    async def get_guardrails_by_agent_ids(
-        self, agent_ids: list[str], *, session: AsyncSession | None = None
-    ) -> dict[str, list[str]]:
-        return await self._get_resource_ids_by_agent_ids(
-            "agent_guardrails",
-            "guardrail_slug",
-            agent_ids,
-            session=session,
-        )
-
     async def validate_guardrail_assignments_in_session(
         self,
         session: AsyncSession,
@@ -1154,215 +1131,138 @@ class _AgentCatalogMixin:
         if unavailable:
             raise ValueError("Guardrail ids unavailable and not already assigned: " + ", ".join(unavailable))
 
-    async def _replace_agent_guardrail_assignments_in_session(
+    async def assign_guardrails_in_session(
         self,
         session: AsyncSession,
         agent_id: str,
         guardrail_ids: list[str],
-    ) -> None:
-        await self.validate_guardrail_assignments_in_session(session, agent_id, guardrail_ids)
-        for guardrail_id in guardrail_ids:
-            await self.assign_guardrail_if_absent_in_session(
-                session,
-                agent_id,
-                guardrail_id,
-                assignment_source=USER_ASSIGNMENT_SOURCE,
-            )
-
-        await session.execute(
-            text(
-                """
-                UPDATE agent_guardrails
-                SET is_active = (guardrail_id = ANY(CAST(:guardrail_ids AS uuid[]))),
-                    assignment_source = :assignment_source,
-                    updated_at = CURRENT_TIMESTAMP
-                WHERE agent_id = :agent_id
-                """
-            ),
-            {
-                "agent_id": agent_id,
-                "guardrail_ids": guardrail_ids,
-                "assignment_source": USER_ASSIGNMENT_SOURCE,
-            },
-        )
-
-    async def assign_guardrail_if_absent_in_session(
-        self,
-        session: AsyncSession,
-        agent_id: str,
-        guardrail_id: str,
         *,
-        is_active: bool = True,
-        assignment_source: str = SYSTEM_DEFAULT_ASSIGNMENT_SOURCE,
+        assigned_by: str,
     ) -> None:
-        """Seed one guardrail binding within the caller's transaction if none exists.
+        """Give a new agent an instance of each listed catalog guardrail, snapshotted from its current settings.
 
-        Participates in the caller's ``session`` and does not commit — agent
-        creation seeds guardrails atomically with the agent row so a seeding
-        failure rolls the agent back rather than leaving it persisted with the
-        wrong bindings (enforcement resolves only from the junction). Idempotent
-        via ``ON CONFLICT DO NOTHING``, so a row already present (active OR
-        inactive) is preserved untouched — the property tenant bootstrap relies
-        on to never re-activate a guardrail a user opted out of.
-
-        ``is_active`` defaults to ``true`` (an active default binding,
-        ``assignment_source='system_default'``). A create-time deselection writes
-        a durable ``is_active=false`` opt-out row (``assignment_source='user'``),
-        the same inactive-row representation the detach path leaves behind, so the
-        opt-out survives the next bootstrap's ``ON CONFLICT DO NOTHING`` reseed.
+        Runs in the caller's ``session`` without committing, so agent creation and its guardrail instances commit
+        together.
         """
-        await self.assign_guardrails_if_absent_in_session(
-            session, [agent_id], [guardrail_id], is_active=is_active, assignment_source=assignment_source
-        )
-
-    async def assign_guardrails_if_absent_in_session(
-        self,
-        session: AsyncSession,
-        agent_ids: list[str],
-        guardrail_ids: list[str],
-        *,
-        is_active: bool = True,
-        assignment_source: str = SYSTEM_DEFAULT_ASSIGNMENT_SOURCE,
-    ) -> None:
-        """Snapshot a bounded batch of default bindings without changing opt-outs."""
-        if not agent_ids or not guardrail_ids:
+        if not guardrail_ids:
             return
         await session.execute(
             text(
                 """
                 INSERT INTO agent_guardrails (
-                    agent_id, guardrail_id, instance_id, guardrail_slug, label, description,
-                    stage, execution_mode, evaluator_type, policy, model, allowed_models,
-                    config, replacement_message, cadence, cadence_count, response_violation_action,
+                    agent_id, guardrail_id, instance_id, policy, model,
+                    config, replacement_message, cadence, check_every_n_messages, on_violation,
                     is_active, assignment_source, created_by_user_id, updated_by_user_id
                 )
                 SELECT
-                    a.agent_id, g.id, gen_random_uuid(), g.slug, g.label, g.description,
-                    g.stage, g.execution_mode, g.evaluator_type, g.policy, g.model,
-                    g.allowed_models, g.config, g.replacement_message, g.cadence, g.cadence_count,
-                    g.response_violation_action,
-                    :is_active, :assignment_source, NULL, NULL
-                FROM guardrails g CROSS JOIN unnest(CAST(:agent_ids AS text[])) a(agent_id)
+                    CAST(:agent_id AS varchar(255)), g.id, gen_random_uuid(), g.policy, g.model,
+                    g.config, g.replacement_message, g.cadence, g.check_every_n_messages, g.on_violation,
+                    true, :assignment_source, :assigned_by, :assigned_by
+                FROM guardrails g
                 WHERE g.id = ANY(CAST(:guardrail_ids AS uuid[])) AND g.is_active = true
+                FOR SHARE OF g
                 ON CONFLICT (agent_id, guardrail_id) DO NOTHING
                 """
             ),
             {
-                "agent_ids": sorted(set(agent_ids)),
+                "agent_id": agent_id,
                 "guardrail_ids": sorted(set(guardrail_ids)),
-                "is_active": is_active,
-                "assignment_source": assignment_source,
+                "assignment_source": USER_ASSIGNMENT_SOURCE,
+                "assigned_by": assigned_by,
             },
         )
 
-    async def assign_guardrail(
+    async def assign_guardrail_in_session(
         self,
+        session: AsyncSession,
         agent_id: str,
         guardrail_id: str,
         *,
-        assigned_by: str | None = None,
+        assigned_by: str,
     ) -> bool:
-        """Activate a guardrail assignment; return whether a row was written.
+        """Activate a guardrail assignment in the caller's transaction; return whether a row was written.
 
-        Assigning a guardrail the agent does not hold snapshots the current catalog row, whether no instance exists
-        or an inactive one does (an unassigned instance or a create-time opt-out). Assigning one the agent already
-        holds keeps that instance's settings.
+        Assigning a guardrail the agent does not hold snapshots the current catalog settings, whether no instance
+        exists or an inactive one does. Assigning one the agent already holds keeps that instance's settings. An
+        unavailable guardrail is assignable only to an agent that already holds it, and an archived one never is:
+        the catalog row is share-locked, so an assignment waits for a concurrent delete and then writes nothing.
         """
-        try:
-            async with self.async_session_factory() as session:
-                result = await session.execute(
-                    text(
-                        """
-                        INSERT INTO agent_guardrails (
-                            agent_id, guardrail_id, instance_id, guardrail_slug, label, description,
-                            stage, execution_mode, evaluator_type, policy, model, allowed_models,
-                            config, replacement_message, cadence, cadence_count, response_violation_action,
-                            is_active, assignment_source, created_by_user_id, updated_by_user_id
-                        )
-                        SELECT
-                            CAST(:agent_id AS varchar(255)), g.id, gen_random_uuid(), g.slug, g.label, g.description,
-                            g.stage, g.execution_mode, g.evaluator_type, g.policy, g.model,
-                            g.allowed_models, g.config, g.replacement_message, g.cadence, g.cadence_count,
-                            g.response_violation_action,
-                            true, CAST(:assignment_source AS varchar(32)),
-                            CAST(:assigned_by AS varchar(255)), CAST(:assigned_by AS varchar(255))
-                        FROM guardrails g
-                        WHERE g.id = CAST(:guardrail_id AS uuid)
-                          AND g.is_active = true
-                          AND (
-                              g.available = true
-                              OR EXISTS (
-                                  SELECT 1
-                                  FROM agent_guardrails existing
-                                  WHERE existing.agent_id = CAST(:agent_id AS varchar(255))
-                                    AND existing.guardrail_id = g.id
-                                    AND existing.is_active = true
-                              )
-                          )
-                        ON CONFLICT (agent_id, guardrail_id) DO UPDATE SET
-                            label = CASE WHEN agent_guardrails.is_active
-                                THEN agent_guardrails.label ELSE EXCLUDED.label END,
-                            description = CASE WHEN agent_guardrails.is_active
-                                THEN agent_guardrails.description ELSE EXCLUDED.description END,
-                            stage = CASE WHEN agent_guardrails.is_active
-                                THEN agent_guardrails.stage ELSE EXCLUDED.stage END,
-                            execution_mode = CASE WHEN agent_guardrails.is_active
-                                THEN agent_guardrails.execution_mode ELSE EXCLUDED.execution_mode END,
-                            evaluator_type = CASE WHEN agent_guardrails.is_active
-                                THEN agent_guardrails.evaluator_type ELSE EXCLUDED.evaluator_type END,
-                            policy = CASE WHEN agent_guardrails.is_active
-                                THEN agent_guardrails.policy ELSE EXCLUDED.policy END,
-                            model = CASE WHEN agent_guardrails.is_active
-                                THEN agent_guardrails.model ELSE EXCLUDED.model END,
-                            allowed_models = CASE WHEN agent_guardrails.is_active
-                                THEN agent_guardrails.allowed_models ELSE EXCLUDED.allowed_models END,
-                            config = CASE WHEN agent_guardrails.is_active
-                                THEN agent_guardrails.config ELSE EXCLUDED.config END,
-                            replacement_message = CASE WHEN agent_guardrails.is_active
-                                THEN agent_guardrails.replacement_message ELSE EXCLUDED.replacement_message END,
-                            cadence = CASE WHEN agent_guardrails.is_active
-                                THEN agent_guardrails.cadence ELSE EXCLUDED.cadence END,
-                            cadence_count = CASE WHEN agent_guardrails.is_active
-                                THEN agent_guardrails.cadence_count ELSE EXCLUDED.cadence_count END,
-                            response_violation_action = CASE WHEN agent_guardrails.is_active
-                                THEN agent_guardrails.response_violation_action
-                                ELSE EXCLUDED.response_violation_action END,
-                            is_active = true,
-                            assignment_source = EXCLUDED.assignment_source,
-                            updated_by_user_id = EXCLUDED.updated_by_user_id,
-                            updated_at = CURRENT_TIMESTAMP
-                        """
-                    ),
-                    {
-                        "agent_id": agent_id,
-                        "guardrail_id": guardrail_id,
-                        "assignment_source": USER_ASSIGNMENT_SOURCE,
-                        "assigned_by": assigned_by,
-                    },
+        result = await session.execute(
+            text(
+                """
+                INSERT INTO agent_guardrails (
+                    agent_id, guardrail_id, instance_id, policy, model,
+                    config, replacement_message, cadence, check_every_n_messages, on_violation,
+                    is_active, assignment_source, created_by_user_id, updated_by_user_id
                 )
-                await session.commit()
-                return result.rowcount > 0
-        except SQLAlchemyError as e:
-            logger.error(f"Failed to assign guardrail_id={guardrail_id!r} to agent {agent_id}: {e}")
-            raise
+                SELECT
+                    CAST(:agent_id AS varchar(255)), g.id, gen_random_uuid(), g.policy, g.model,
+                    g.config, g.replacement_message, g.cadence, g.check_every_n_messages, g.on_violation,
+                    true, CAST(:assignment_source AS varchar(32)),
+                    CAST(:assigned_by AS varchar(255)), CAST(:assigned_by AS varchar(255))
+                FROM guardrails g
+                WHERE g.id = CAST(:guardrail_id AS uuid)
+                  AND g.is_active = true
+                  AND (
+                      g.available = true
+                      OR EXISTS (
+                          SELECT 1
+                          FROM agent_guardrails existing
+                          WHERE existing.agent_id = CAST(:agent_id AS varchar(255))
+                            AND existing.guardrail_id = g.id
+                            AND existing.is_active = true
+                      )
+                  )
+                FOR SHARE OF g
+                ON CONFLICT (agent_id, guardrail_id) DO UPDATE SET
+                    policy = CASE WHEN agent_guardrails.is_active
+                        THEN agent_guardrails.policy ELSE EXCLUDED.policy END,
+                    model = CASE WHEN agent_guardrails.is_active
+                        THEN agent_guardrails.model ELSE EXCLUDED.model END,
+                    config = CASE WHEN agent_guardrails.is_active
+                        THEN agent_guardrails.config ELSE EXCLUDED.config END,
+                    replacement_message = CASE WHEN agent_guardrails.is_active
+                        THEN agent_guardrails.replacement_message ELSE EXCLUDED.replacement_message END,
+                    cadence = CASE WHEN agent_guardrails.is_active
+                        THEN agent_guardrails.cadence ELSE EXCLUDED.cadence END,
+                    check_every_n_messages = CASE WHEN agent_guardrails.is_active
+                        THEN agent_guardrails.check_every_n_messages ELSE EXCLUDED.check_every_n_messages END,
+                    on_violation = CASE WHEN agent_guardrails.is_active
+                        THEN agent_guardrails.on_violation
+                        ELSE EXCLUDED.on_violation END,
+                    is_active = true,
+                    assignment_source = EXCLUDED.assignment_source,
+                    updated_by_user_id = EXCLUDED.updated_by_user_id,
+                    updated_at = CURRENT_TIMESTAMP
+                """
+            ),
+            {
+                "agent_id": agent_id,
+                "guardrail_id": guardrail_id,
+                "assignment_source": USER_ASSIGNMENT_SOURCE,
+                "assigned_by": assigned_by,
+            },
+        )
+        return result.rowcount > 0
 
     async def unassign_guardrail(self, agent_id: str, guardrail_slug: str) -> bool:
-        """Deactivate an ACTIVE guardrail binding; return whether one was deactivated.
+        """Deactivate an ACTIVE guardrail instance; return whether one was deactivated.
 
-        Requires ``is_active = true`` so detaching an already-inactive or
-        never-assigned binding returns ``False`` and leaves the row untouched. Scoped to guardrails rather than the
-        shared ``_unassign_resource`` (which matches rows regardless of
-        ``is_active``) so skills/artifacts/KB detach behavior is unchanged.
+        Requires ``is_active = true`` so detaching an already-inactive or never-assigned guardrail returns ``False``
+        and leaves the row untouched.
         """
         try:
             async with self.async_session_factory() as session:
                 result = await session.execute(
                     text(
-                        "UPDATE agent_guardrails "
-                        "SET is_active = false, assignment_source = :assignment_source, "
-                        "updated_at = CURRENT_TIMESTAMP "
-                        "WHERE agent_id = :agent_id AND guardrail_slug = :guardrail_slug "
-                        "AND is_active = true"
+                        """
+                        UPDATE agent_guardrails AS a
+                        SET is_active = false, assignment_source = :assignment_source,
+                            updated_at = CURRENT_TIMESTAMP
+                        FROM guardrails AS g
+                        WHERE g.id = a.guardrail_id AND g.slug = :guardrail_slug AND g.is_active = true
+                          AND a.agent_id = :agent_id AND a.is_active = true
+                        """
                     ),
                     {
                         "agent_id": agent_id,
@@ -1377,46 +1277,26 @@ class _AgentCatalogMixin:
             raise
 
     async def list_active_agent_guardrails(self, agent_id: str) -> list[dict[str, Any]]:
-        """Active, agent-owned guardrail instances for runtime enforcement."""
+        """Active instances for runtime enforcement: the catalog's code-owned fields plus the instance settings."""
         try:
             async with self.async_session_factory() as session:
                 result = await session.execute(
                     text(
-                        "SELECT a.guardrail_slug AS id, a.guardrail_slug AS slug, a.stage, a.execution_mode, "
-                        "a.evaluator_type, a.policy, a.model, a.config, a.replacement_message, a.cadence, "
-                        "a.cadence_count, a.response_violation_action, "
-                        "COALESCE(g.available, false) AS available "
-                        "FROM agent_guardrails a LEFT JOIN guardrails g ON g.slug = a.guardrail_slug "
-                        "WHERE a.agent_id = :agent_id AND a.is_active = true "
-                        "ORDER BY a.guardrail_slug"
+                        """
+                        SELECT g.slug, g.stage, g.execution_mode, g.evaluator_type, g.available,
+                               a.policy, a.model, a.config, a.replacement_message, a.cadence,
+                               a.check_every_n_messages, a.on_violation
+                        FROM agent_guardrails a
+                        JOIN guardrails g ON g.id = a.guardrail_id AND g.is_active = true
+                        WHERE a.agent_id = :agent_id AND a.is_active = true
+                        ORDER BY g.slug
+                        """
                     ),
                     {"agent_id": agent_id},
                 )
                 return [dict(row._mapping) for row in result.fetchall()]
         except SQLAlchemyError as e:
             logger.error(f"Failed to list active guardrails for agent {agent_id}: {e}")
-            raise
-
-    async def list_assigned_agent_guardrail_slugs(self, agent_id: str) -> list[str]:
-        """Guardrail slugs assigned to an agent."""
-        try:
-            async with self.async_session_factory() as session:
-                result = await session.execute(
-                    text(
-                        "SELECT guardrail_slug FROM agent_guardrails "
-                        "WHERE agent_id = :agent_id AND is_active = true ORDER BY guardrail_slug"
-                    ),
-                    {"agent_id": agent_id},
-                )
-                slugs: list[str] = []
-                for row in result.fetchall():
-                    slug = row[0]
-                    if not isinstance(slug, str) or not slug or slug != slug.strip():
-                        raise ValueError("Assigned guardrail rows must contain exact non-empty slugs")
-                    slugs.append(slug)
-                return slugs
-        except SQLAlchemyError as e:
-            logger.error(f"Failed to list assigned guardrails for agent {agent_id}: {e}")
             raise
 
     async def list_agent_guardrail_instances(
@@ -1429,9 +1309,10 @@ class _AgentCatalogMixin:
                     text(
                         f"""
                         SELECT {_AGENT_GUARDRAIL_INSTANCE_COLUMNS}
-                        FROM agent_guardrails
-                        WHERE agent_id = :agent_id AND is_active = true
-                        ORDER BY guardrail_slug
+                        FROM agent_guardrails a
+                        JOIN guardrails g ON g.id = a.guardrail_id AND g.is_active = true
+                        WHERE a.agent_id = :agent_id AND a.is_active = true
+                        ORDER BY g.slug
                         """
                     ),
                     {"agent_id": agent_id},
@@ -1441,16 +1322,19 @@ class _AgentCatalogMixin:
             logger.error(f"Failed to list guardrail instances for agent {agent_id}: {e}")
             raise
 
-    async def get_agent_guardrail_instance(self, agent_id: str, guardrail_slug: str) -> dict[str, Any] | None:
-        """Return one active, agent-owned guardrail instance by its stable slug."""
+    async def get_agent_guardrail_instance(
+        self, agent_id: str, guardrail_slug: str, *, session: AsyncSession | None = None
+    ) -> dict[str, Any] | None:
+        """Return one active, agent-owned guardrail instance by its guardrail's slug."""
         try:
-            async with self.async_session_factory() as session:
-                result = await session.execute(
+            async with session_scope(self, session) as scoped_session:
+                result = await scoped_session.execute(
                     text(
                         f"""
                         SELECT {_AGENT_GUARDRAIL_INSTANCE_COLUMNS}
-                        FROM agent_guardrails
-                        WHERE agent_id = :agent_id AND guardrail_slug = :guardrail_slug AND is_active = true
+                        FROM agent_guardrails a
+                        JOIN guardrails g ON g.id = a.guardrail_id AND g.is_active = true
+                        WHERE a.agent_id = :agent_id AND g.slug = :guardrail_slug AND a.is_active = true
                         """
                     ),
                     {"agent_id": agent_id, "guardrail_slug": guardrail_slug},
@@ -1461,8 +1345,9 @@ class _AgentCatalogMixin:
             logger.error(f"Failed to get guardrail instance {guardrail_slug!r} for agent {agent_id}: {e}")
             raise
 
-    async def update_agent_guardrail_instance(
+    async def update_agent_guardrail_instance_in_session(
         self,
+        session: AsyncSession,
         agent_id: str,
         guardrail_slug: str,
         *,
@@ -1471,49 +1356,45 @@ class _AgentCatalogMixin:
         config: dict[str, object],
         replacement_message: str,
         cadence: str,
-        cadence_count: int,
-        response_violation_action: str,
+        check_every_n_messages: int,
+        on_violation: str,
         updated_by: str,
     ) -> dict[str, Any] | None:
-        """Update editable fields on an agent-owned guardrail instance."""
-        try:
-            async with self.async_session_factory() as session:
-                result = await session.execute(
-                    text(
-                        f"""
-                        UPDATE agent_guardrails
-                        SET policy = CAST(:policy AS text),
-                            model = CAST(:model AS text),
-                            config = CAST(:config AS jsonb),
-                            replacement_message = CAST(:replacement_message AS text),
-                            cadence = CAST(:cadence AS text),
-                            cadence_count = :cadence_count,
-                            response_violation_action = :response_violation_action,
-                            updated_by_user_id = :updated_by,
-                            updated_at = CURRENT_TIMESTAMP
-                        WHERE agent_id = :agent_id AND guardrail_slug = :guardrail_slug AND is_active = true
-                        RETURNING {_AGENT_GUARDRAIL_INSTANCE_COLUMNS}
-                        """
-                    ),
-                    {
-                        "agent_id": agent_id,
-                        "guardrail_slug": guardrail_slug,
-                        "policy": policy,
-                        "model": model,
-                        "config": json.dumps(config),
-                        "replacement_message": replacement_message,
-                        "cadence": cadence,
-                        "cadence_count": cadence_count,
-                        "response_violation_action": response_violation_action,
-                        "updated_by": updated_by,
-                    },
-                )
-                row = result.fetchone()
-                await session.commit()
-                return dict(row._mapping) if row else None
-        except SQLAlchemyError as e:
-            logger.error(f"Failed to update guardrail instance {guardrail_slug!r} for agent {agent_id}: {e}")
-            raise
+        """Update the editable settings of an active agent-owned instance in the caller's transaction."""
+        result = await session.execute(
+            text(
+                f"""
+                UPDATE agent_guardrails AS a
+                SET policy = CAST(:policy AS text),
+                    model = CAST(:model AS text),
+                    config = CAST(:config AS jsonb),
+                    replacement_message = CAST(:replacement_message AS text),
+                    cadence = CAST(:cadence AS text),
+                    check_every_n_messages = :check_every_n_messages,
+                    on_violation = :on_violation,
+                    updated_by_user_id = :updated_by,
+                    updated_at = CURRENT_TIMESTAMP
+                FROM guardrails AS g
+                WHERE g.id = a.guardrail_id AND g.slug = :guardrail_slug AND g.is_active = true
+                  AND a.agent_id = :agent_id AND a.is_active = true
+                RETURNING {_AGENT_GUARDRAIL_INSTANCE_COLUMNS}
+                """
+            ),
+            {
+                "agent_id": agent_id,
+                "guardrail_slug": guardrail_slug,
+                "policy": policy,
+                "model": model,
+                "config": json.dumps(config),
+                "replacement_message": replacement_message,
+                "cadence": cadence,
+                "check_every_n_messages": check_every_n_messages,
+                "on_violation": on_violation,
+                "updated_by": updated_by,
+            },
+        )
+        row = result.fetchone()
+        return dict(row._mapping) if row else None
 
     async def _assign_resource(
         self,
@@ -1736,11 +1617,12 @@ class _AgentCatalogMixin:
             async with session_scope(self, session) as scoped_session:
                 result = await scoped_session.execute(
                     text(
-                        "SELECT j.guardrail_slug, a.id::text, a.name "
+                        "SELECT g.slug, a.id::text, a.name "
                         "FROM agent_guardrails j JOIN agents a ON a.id = j.agent_id "
+                        "JOIN guardrails g ON g.id = j.guardrail_id AND g.is_active = true "
                         "WHERE j.is_active = true AND a.is_active = true "
-                        "AND j.guardrail_slug = ANY(:slugs) "
-                        "ORDER BY j.guardrail_slug, a.name"
+                        "AND g.slug = ANY(:slugs) "
+                        "ORDER BY g.slug, a.name"
                     ),
                     {"slugs": guardrail_slugs},
                 )

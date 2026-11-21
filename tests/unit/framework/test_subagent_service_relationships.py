@@ -376,7 +376,6 @@ class _FakeDB:
         self.assigned_artifacts: list[tuple[str, str]] = []
         self.unassigned_artifacts: list[tuple[str, str]] = []
         self.seeded_guardrails: list[tuple[str, str]] = []
-        self.guardrail_assignment_selections: list[tuple[str, list[str]]] = []
         self.prompt_snapshots: list[dict[str, Any]] = []
         self.fail_assign_tool_id: str | None = None
         self.tool_approval_overrides: dict[str, bool] = {}
@@ -434,7 +433,6 @@ class _FakeDB:
         kb_ids: list[str] | None = None,
         skill_ids: list[str] | None = None,
         artifact_ids: list[str] | None = None,
-        guardrail_ids: list[str] | None = None,
         tool_approval_overrides: dict[str, bool] | None = None,
         metadata_patch: dict[str, Any] | None = None,
         admin_settings_update: bool = False,
@@ -461,7 +459,6 @@ class _FakeDB:
             kb_ids=kb_ids,
             skill_ids=skill_ids,
             artifact_ids=artifact_ids,
-            guardrail_ids=guardrail_ids,
             tool_approval_overrides=tool_approval_overrides,
         )
         return updated
@@ -485,12 +482,9 @@ class _FakeDB:
         kb_ids: list[str] | None = None,
         skill_ids: list[str] | None = None,
         artifact_ids: list[str] | None = None,
-        guardrail_ids: list[str] | None = None,
         artifact_assignment_source: str = "user",
         tool_approval_overrides: dict[str, bool] | None = None,
     ):
-        if guardrail_ids is not None:
-            self.guardrail_assignment_selections.append((agent_id, list(guardrail_ids)))
         if tool_ids is not None:
             await self.replace_agent_tool_assignments(agent_id, tool_ids)
         resources = (
@@ -575,19 +569,17 @@ class _FakeDB:
     async def get_artifacts(self, agent_id: str):
         return sorted(self.active_artifacts.get(agent_id, set()))
 
-    async def assign_guardrail_if_absent_in_session(
+    async def assign_guardrails_in_session(
         self,
         session,
         agent_id: str,
-        guardrail_id: str,
+        guardrail_ids: list[str],
         *,
-        is_active: bool = True,
-        assignment_source: str | None = None,
+        assigned_by: str,
     ):
         if getattr(self, "fail_guardrail_seed", False):
             raise RuntimeError("simulated guardrail seeding failure")
-        if is_active:
-            self.seeded_guardrails.append((agent_id, guardrail_id))
+        self.seeded_guardrails.extend((agent_id, guardrail_id) for guardrail_id in guardrail_ids)
 
     async def validate_guardrail_assignments_in_session(
         self,
@@ -879,42 +871,6 @@ async def test_update_sub_agent_rejects_invalid_llm_config_max_tokens(fake_datab
     assert fake_database.updates == []
 
 
-@pytest.mark.asyncio
-async def test_validate_guardrail_ids_uses_one_catalog_read_and_retains_active_unavailable_assignments() -> None:
-    db = AsyncMock()
-    db.list_active_db_guardrails.return_value = [
-        {"slug": "pii_detection", "id": "uuid-pii", "available": True},
-        {"slug": "roost_open_safety", "id": "uuid-roost", "available": False},
-    ]
-    db.get_guardrails.return_value = ["roost_open_safety"]
-
-    resolved = await subagent_service.validate_guardrail_ids(
-        db,
-        ["pii_detection", "roost_open_safety"],
-        agent_id="agent-1",
-    )
-
-    assert resolved == ["uuid-pii", "uuid-roost"]
-    db.list_active_db_guardrails.assert_awaited_once()
-    db.get_guardrails.assert_awaited_once_with("agent-1")
-
-
-@pytest.mark.asyncio
-async def test_validate_guardrail_ids_rejects_new_unavailable_assignments() -> None:
-    db = AsyncMock()
-    db.list_active_db_guardrails.return_value = [
-        {"slug": "roost_open_safety", "id": "uuid-roost", "available": False},
-    ]
-    db.get_guardrails.return_value = []
-
-    with pytest.raises(ValueError, match="is unavailable"):
-        await subagent_service.validate_guardrail_ids(
-            db,
-            ["roost_open_safety"],
-            agent_id="agent-1",
-        )
-
-
 async def test_update_sub_agent_persists_dispatch_approval_in_metadata(fake_database):
     fake_database.agents["user_child"] = AgentConfig(
         id="user_child",
@@ -1158,7 +1114,6 @@ async def test_create_agent_rolls_back_when_prompt_snapshot_fails(fake_database,
 
 
 async def test_create_parentless_agent_preserves_empty_set(fake_database, monkeypatch):
-    monkeypatch.setattr("framework.guardrails.seeding.seed_default_guardrails_for_agent", AsyncMock(return_value=0))
     created = await SubAgentService.create_agent(
         user_id="user-1",
         name="Standalone",

@@ -193,7 +193,6 @@ class NewAgentTemplateResponse(BaseModel):
     skill_ids: list[str]
     artifact_type_ids: list[str]
     knowledge_base_ids: list[str]
-    guardrail_ids: list[str]
     prompt_block_ids: list[str]
     mention_type_ids: list[str]
     parent_ids: list[str]
@@ -260,7 +259,9 @@ class AgentCreateRequest(_AgentSettings):
     skill_ids: list[str] | SkipJsonSchema[None] = None
     artifact_type_ids: list[str] | SkipJsonSchema[None] = None
     knowledge_base_ids: list[str] | SkipJsonSchema[None] = None
-    guardrail_ids: list[str] | SkipJsonSchema[None] = None
+    guardrail_ids: list[str] = Field(
+        default_factory=list, description="Guardrails the new agent holds; a new agent holds none unless listed."
+    )
     prompt_block_ids: list[str] | SkipJsonSchema[None] = None
     mention_type_ids: list[str] | SkipJsonSchema[None] = None
     parent_ids: list[str] | SkipJsonSchema[None] = None
@@ -332,7 +333,6 @@ _NULL_REJECTED = frozenset(
         "skill_ids",
         "artifact_type_ids",
         "knowledge_base_ids",
-        "guardrail_ids",
         "prompt_block_ids",
         "mention_type_ids",
         "parent_ids",
@@ -685,7 +685,6 @@ async def create_agent(request: AgentCreateRequest, http_request: Request, curre
             request.skill_ids,
             request.artifact_type_ids,
             request.knowledge_base_ids,
-            request.guardrail_ids,
             request.prompt_block_ids,
             request.parent_ids,
         )
@@ -706,9 +705,7 @@ async def create_agent(request: AgentCreateRequest, http_request: Request, curre
             artifact_ids=request.artifact_type_ids
             if request.artifact_type_ids is not None
             else _template(template).artifact_type_ids,
-            guardrail_ids=request.guardrail_ids
-            if request.guardrail_ids is not None
-            else _template(template).guardrail_ids,
+            guardrail_ids=request.guardrail_ids,
             mention_type_keys=await _mention_type_keys(request.mention_type_ids)
             if request.mention_type_ids is not None
             else None,

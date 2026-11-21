@@ -19,10 +19,10 @@ from sqlalchemy import text
 from app.asgi import app
 from app.middleware.auth0_middleware import get_current_user
 from framework.database.connection import close_database, get_database, set_current_tenant
+from framework.guardrails import catalog as guardrail_catalog
 from framework.guardrails.constants import MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID, PII_GUARDRAIL_ID
 from framework.guardrails.execution import resolve_guardrail_execution_plan
 from framework.models.agent_models import AgentConfig
-from framework.services import tenant_config_service
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -44,9 +44,8 @@ _SUMMARY_FIELDS = {
     "evaluator_type",
     "model",
     "cadence",
-    "cadence_count",
-    "response_violation_action",
-    "mandatory",
+    "check_every_n_messages",
+    "on_violation",
     "customized",
 }
 _DETAIL_FIELDS = _SUMMARY_FIELDS | {
@@ -57,6 +56,9 @@ _DETAIL_FIELDS = _SUMMARY_FIELDS | {
     "default_model",
     "config",
     "default_config",
+    "default_cadence",
+    "default_check_every_n_messages",
+    "default_on_violation",
     "config_schema",
     "available_models",
 }
@@ -67,8 +69,8 @@ _ASSIGNMENT_FIELDS = {
     "model",
     "config",
     "cadence",
-    "cadence_count",
-    "response_violation_action",
+    "check_every_n_messages",
+    "on_violation",
     "customized",
 }
 _ADMIN_DENIAL = {
@@ -149,8 +151,8 @@ async def restore_tenant_setting(client: AsyncClient) -> AsyncIterator[None]:
                     "replacement_message",
                     "config",
                     "cadence",
-                    "cadence_count",
-                    "response_violation_action",
+                    "check_every_n_messages",
+                    "on_violation",
                     "available",
                 )
             },
@@ -278,8 +280,8 @@ async def test_agent_assignment_is_idempotent_assign_or_update(
             "replacement_message": "Agent limit.",
             "config": {"max_characters": 19},
             "cadence": "first_message",
-            "cadence_count": 3,
-            "response_violation_action": "replace",
+            "check_every_n_messages": 3,
+            "on_violation": "replace",
         },
     )
     assert configured.status_code == 200, configured.text
@@ -291,19 +293,19 @@ async def test_agent_assignment_is_idempotent_assign_or_update(
         "replacement_message": "Agent limit.",
         "config": {"max_characters": 19},
         "cadence": "first_message",
-        "cadence_count": 3,
-        "response_violation_action": "replace",
+        "check_every_n_messages": 3,
+        "on_violation": "replace",
         "customized": True,
     }
     # The tenant setting is untouched: the instance is agent-owned.
     assert (await client.get(f"/api/v1/guardrails/{_SLUG}")).json()["config"] != {"max_characters": 19}
 
-    legacy_edit = await client.put(
+    # The instance settings body is all-required, as a PUT replaces them.
+    partial = await client.put(
         url,
         json={field: assignment[field] for field in ("policy", "model", "replacement_message", "config", "cadence")},
     )
-    assert legacy_edit.status_code == 200, legacy_edit.text
-    assert legacy_edit.json()["assignment"] == assignment
+    assert partial.status_code == 422, partial.text
 
     again = await client.put(url)
     assert again.status_code == 200, again.text
@@ -317,6 +319,8 @@ async def test_agent_assignment_is_idempotent_assign_or_update(
             "replacement_message": "Agent limit.",
             "config": {"max_characters": 19},
             "cadence": "every_turn",
+            "check_every_n_messages": 1,
+            "on_violation": "correct",
         },
     )
     assert (invalid.status_code, invalid.json()["code"]) == (422, "guardrail_invalid")
@@ -340,6 +344,8 @@ async def test_agent_assignment_is_idempotent_assign_or_update(
             "replacement_message": "Edited while unavailable.",
             "config": {"max_characters": 19},
             "cadence": "first_message",
+            "check_every_n_messages": 3,
+            "on_violation": "replace",
         },
     )
     assert still_editable.status_code == 200, still_editable.text
@@ -361,7 +367,7 @@ async def test_custom_guardrail_keeps_its_assignment_until_reset(
     client: AsyncClient, agent: tuple[str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     probe = AsyncMock()
-    monkeypatch.setattr(tenant_config_service, "probe_guardrail_model", probe)
+    monkeypatch.setattr(guardrail_catalog, "probe_guardrail_model", probe)
     payload = {
         "name": "Customer analysis policy",
         "stage": "response",
@@ -370,8 +376,8 @@ async def test_custom_guardrail_keeps_its_assignment_until_reset(
         "model": "openai/gpt-5.4-mini",
         "replacement_message": "This answer is outside the policy.",
         "cadence": "first_message",
-        "cadence_count": 2,
-        "response_violation_action": "replace",
+        "check_every_n_messages": 2,
+        "on_violation": "replace",
     }
     path = "/api/v1/guardrails"
     _act_as(_member())
@@ -395,12 +401,21 @@ async def test_custom_guardrail_keeps_its_assignment_until_reset(
         assigned = await client.put(assignment_path)
         assert assigned.status_code == 200, assigned.text
         snapshot = assigned.json()["assignment"]
+        # A workspace guardrail's instance compares against the settings it was created with.
+        assert snapshot["customized"] is False
+        assert (rule["customized"], rule["default_check_every_n_messages"], rule["default_on_violation"]) == (
+            False,
+            2,
+            "replace",
+        )
 
-        edited = await client.patch(detail_path, json={"policy": "Allow revenue analysis only.", "cadence_count": 3})
+        edited = await client.patch(
+            detail_path, json={"policy": "Allow revenue analysis only.", "check_every_n_messages": 3}
+        )
         assert edited.status_code == 200, edited.text
         plan = await resolve_guardrail_execution_plan(agent[0])
         active = next(item for item in plan.response_blocking if item.slug == slug)
-        assert (active.policy, active.model, active.cadence_count) == (payload["policy"], payload["model"], 2)
+        assert (active.policy, active.model, active.check_every_n_messages) == (payload["policy"], payload["model"], 2)
 
         latest = (await client.get(detail_path)).json()
         reset = await client.put(
@@ -408,15 +423,21 @@ async def test_custom_guardrail_keeps_its_assignment_until_reset(
         )
         assert reset.status_code == 200, reset.text
         assert reset.json()["assignment"]["instance_id"] == snapshot["instance_id"]
+        assert reset.json()["assignment"]["customized"] is True
         plan = await resolve_guardrail_execution_plan(agent[0])
         active = next(item for item in plan.response_blocking if item.slug == slug)
-        assert (active.policy, active.cadence_count, active.response_violation_action) == (
+        assert (active.policy, active.check_every_n_messages, active.on_violation) == (
             latest["policy"],
             3,
             "replace",
         )
     finally:
         async with (await get_database()).async_session_factory() as session:
-            await session.execute(text("DELETE FROM agent_guardrails WHERE guardrail_slug = :slug"), {"slug": slug})
+            await session.execute(
+                text(
+                    "DELETE FROM agent_guardrails a USING guardrails g WHERE g.id = a.guardrail_id AND g.slug = :slug"
+                ),
+                {"slug": slug},
+            )
             await session.execute(text("DELETE FROM guardrails WHERE slug = :slug"), {"slug": slug})
             await session.commit()

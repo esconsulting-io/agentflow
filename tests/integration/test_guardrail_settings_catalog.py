@@ -3,8 +3,8 @@
 import pytest
 from sqlalchemy import event, text
 
+from framework.guardrails import catalog as service
 from framework.guardrails.definitions import load_guardrail_definitions
-from framework.services import tenant_config_service as service
 from tests.fixtures.disposable_guardrail_tenant import disposable_guardrail_tenant
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -25,7 +25,7 @@ async def test_settings_list_is_one_query_and_unavailable_rows_remain_readable(m
             model_reads.append(tenant)
             return (llm.default_model,)
 
-        monkeypatch.setattr(service, "_get_available_guardrail_models", models)
+        monkeypatch.setattr(service, "_available_guardrail_models", models)
         statements, checkouts = [], []
 
         def query(_conn, _cursor, statement, *_args):

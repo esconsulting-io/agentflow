@@ -56,9 +56,9 @@ async def probe_guardrail_model(
 
     The probe sends the same messages, temperature and token limit the runtime evaluator sends for this model.
     """
-    from framework.guardrails.definitions import load_guardrail_definitions
+    from framework.guardrails.definitions import get_guardrail_definition
 
-    definition = next((item for item in load_guardrail_definitions() if item.slug == guardrail_id), None)
+    definition = get_guardrail_definition(guardrail_id)
     if definition is not None and definition.evaluator_type == "llm":
         stage = definition.stage
     elif custom_stage is not None and is_custom_guardrail_slug(guardrail_id):

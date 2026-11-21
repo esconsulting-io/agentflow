@@ -57,7 +57,6 @@ from framework.services.execution_contract import TERMINAL_OUTCOME_BLOCKED
 from framework.services.tenant_llm_service import (
     TenantModelPolicy,
     TenantModelPolicyError,
-    chat_model_waterfall,
     get_available_guardrail_model_ids,
     get_tenant_llm_service,
 )
@@ -122,10 +121,6 @@ class GuardrailModelResponse:
 
 class PolicyNativeGuardrailVerdictError(ValueError):
     """A policy-native model failed to produce a trustworthy verdict."""
-
-
-class PolicyNativeGuardrailFallbackError(RuntimeError):
-    """Both a policy-native evaluation and its strict-schema fallback failed."""
 
 
 PromptGuardrailBlockOutcome = Literal[
@@ -431,43 +426,28 @@ async def evaluate_guardrail_policies(
         model: str,
         settings_for_model: dict[str, GuardrailRuntimeSettings],
         with_context: bool,
-    ) -> tuple[
-        GuardrailVerdict | None,
-        Exception | None,
-        dict[str, GuardrailRuntimeSettings] | None,
-    ]:
+    ) -> GuardrailVerdict:
         if model in GUARDRAIL_POLICY_NATIVE_MODELS:
-            try:
-                return (
-                    await _evaluate_policy_native_guardrails(
-                        user_text=user_text,
-                        guardrail_settings=settings_for_model,
-                        model=model,
-                        tenant=tenant,
-                        conversation_id=conversation_id,
-                        root_call_id=root_call_id,
-                        request_timeout=request_timeout,
-                        **({"conversation_context": conversation_context} if with_context else {}),
-                    ),
-                    None,
-                    None,
-                )
-            except Exception as exc:  # noqa: BLE001 - preserve enforcement through a strict-schema fallback
-                return None, exc, settings_for_model
-        return (
-            await _evaluate_structured_guardrails(
+            return await _evaluate_policy_native_guardrails(
                 user_text=user_text,
                 guardrail_settings=settings_for_model,
                 model=model,
                 tenant=tenant,
                 conversation_id=conversation_id,
                 root_call_id=root_call_id,
-                content_stage=content_stage,
                 request_timeout=request_timeout,
                 **({"conversation_context": conversation_context} if with_context else {}),
-            ),
-            None,
-            None,
+            )
+        return await _evaluate_structured_guardrails(
+            user_text=user_text,
+            guardrail_settings=settings_for_model,
+            model=model,
+            tenant=tenant,
+            conversation_id=conversation_id,
+            root_call_id=root_call_id,
+            content_stage=content_stage,
+            request_timeout=request_timeout,
+            **({"conversation_context": conversation_context} if with_context else {}),
         )
 
     context_rule_ids = (
@@ -487,9 +467,10 @@ async def evaluate_guardrail_policies(
         ),
         return_exceptions=True,
     )
+    # A group that fails is not re-run on another model: the caller records it and fails open (background) or
+    # closed (blocking), unless another group already blocked.
     verdicts: list[GuardrailVerdict] = []
     group_failure: Exception | None = None
-    native_failures: list[tuple[Exception, dict[str, GuardrailRuntimeSettings]]] = []
     for result in group_results:
         if isinstance(result, Exception):
             if group_failure is None:
@@ -497,132 +478,11 @@ async def evaluate_guardrail_policies(
             continue
         if isinstance(result, BaseException):
             raise result
-        verdict, failure, failed_settings = result
-        if verdict is not None:
-            verdicts.append(verdict)
-        if failure is not None and failed_settings is not None:
-            native_failures.append((failure, failed_settings))
-    merged = _merge_verdicts(verdicts)
-    if merged.state == GUARDRAIL_BLOCK_STATE:
-        return merged
-    for failure, failed_settings in native_failures:
-        try:
-            fallback_verdict = await _evaluate_policy_native_runtime_fallback(
-                user_text=user_text,
-                failed_settings=failed_settings,
-                resolved_settings=resolved_settings,
-                primary_error=failure,
-                tenant=tenant,
-                conversation_id=conversation_id,
-                root_call_id=root_call_id,
-                model_policy=model_policy,
-                content_stage=content_stage,
-                request_timeout=request_timeout,
-                **(
-                    {"conversation_context": conversation_context}
-                    if context_rule_ids.intersection(failed_settings)
-                    else {}
-                ),
-            )
-        except PolicyNativeGuardrailFallbackError as exc:
-            if group_failure is None:
-                group_failure = exc
-        else:
-            verdicts.append(fallback_verdict)
+        verdicts.append(result)
     merged = _merge_verdicts(verdicts)
     if group_failure is not None and merged.state != GUARDRAIL_BLOCK_STATE:
         raise group_failure
     return merged
-
-
-async def _evaluate_policy_native_runtime_fallback(
-    *,
-    user_text: str,
-    failed_settings: dict[str, GuardrailRuntimeSettings],
-    resolved_settings: dict[str, GuardrailRuntimeSettings],
-    primary_error: Exception,
-    tenant: str,
-    conversation_id: str,
-    root_call_id: str,
-    model_policy: TenantModelPolicy | None,
-    content_stage: Literal["prompt", "response"],
-    request_timeout: int,
-    conversation_context: tuple[dict[str, str], ...] = (),
-) -> GuardrailVerdict:
-    primary_error_type = type(primary_error).__name__
-    fallback_model: str | None = next(
-        (
-            settings["model"]
-            for settings in resolved_settings.values()
-            if settings["model"] not in GUARDRAIL_POLICY_NATIVE_MODELS
-        ),
-        None,
-    )
-    try:
-        if fallback_model is None:
-            policy = (
-                model_policy if model_policy is not None else await get_tenant_llm_service().get_model_policy(tenant)
-            )
-            fallback_model = next(
-                (
-                    model
-                    for model in chat_model_waterfall(policy, (), require_json_schema=True)
-                    if model not in GUARDRAIL_POLICY_NATIVE_MODELS
-                ),
-                None,
-            )
-            if fallback_model is None:
-                raise TenantModelPolicyError("No non-policy-native strict-schema fallback model is available")
-
-        safe_increment(
-            "prompt_guardrails.policy_native.runtime_fallback",
-            tags=[f"error_type:{primary_error_type}", f"fallback_model:{fallback_model}"],
-        )
-        logger.warning(
-            "Policy-native guardrail evaluation failed; using strict-schema runtime fallback for "
-            f"conversation_id={conversation_id}",
-            event="prompt_guardrails.policy_native.runtime_fallback",
-            data={
-                "conversation_id": conversation_id,
-                "root_call_id": root_call_id,
-                "guardrail_ids": list(failed_settings),
-                "primary_error_type": primary_error_type,
-                "fallback_model": fallback_model,
-            },
-        )
-        return await _evaluate_structured_guardrails(
-            user_text=user_text,
-            guardrail_settings=failed_settings,
-            model=fallback_model,
-            tenant=tenant,
-            conversation_id=conversation_id,
-            root_call_id=root_call_id,
-            content_stage=content_stage,
-            request_timeout=request_timeout,
-            **({"conversation_context": conversation_context} if conversation_context else {}),
-        )
-    except Exception as fallback_error:  # noqa: BLE001 - caller records the typed failed-open outcome
-        fallback_error_type = type(fallback_error).__name__
-        safe_increment(
-            "prompt_guardrails.policy_native.runtime_fallback_failed",
-            tags=[f"primary_error_type:{primary_error_type}", f"fallback_error_type:{fallback_error_type}"],
-        )
-        logger.error(
-            f"Policy-native guardrail strict-schema runtime fallback failed for conversation_id={conversation_id}",
-            event="prompt_guardrails.policy_native.runtime_fallback_failed",
-            data={
-                "conversation_id": conversation_id,
-                "root_call_id": root_call_id,
-                "guardrail_ids": list(failed_settings),
-                "primary_error_type": primary_error_type,
-                "fallback_error_type": fallback_error_type,
-                "fallback_model": fallback_model,
-            },
-        )
-        raise PolicyNativeGuardrailFallbackError(
-            "Policy-native guardrail and strict-schema runtime fallback both failed "
-            f"(primary_error={primary_error_type}, fallback_error={fallback_error_type})"
-        ) from fallback_error
 
 
 def _merge_verdicts(verdicts: list[GuardrailVerdict]) -> GuardrailVerdict:

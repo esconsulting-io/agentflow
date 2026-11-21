@@ -53,37 +53,16 @@ class _SeedDatabase:
 
 class _GuardrailCatalogDatabase:
     def __init__(self) -> None:
-        self.upserts: list[dict[str, object]] = []
-        self.assign_guardrails_if_absent_in_session = AsyncMock()
+        self.upserts: list[tuple[object, str | None]] = []
 
-    def async_session_factory(self) -> _SeedSessionContext:
-        return _GuardrailSessionContext()
-
-    async def upsert_db_guardrail(self, **kwargs: object) -> None:
-        self.upserts.append(kwargs)
-
-
-class _GuardrailSession:
-    async def execute(self, _statement: object) -> object:
-        return SimpleNamespace(fetchall=lambda: [SimpleNamespace(id="agent-1")])
-
-    async def commit(self) -> None:
-        return None
-
-
-class _GuardrailSessionContext:
-    async def __aenter__(self) -> _GuardrailSession:
-        return _GuardrailSession()
-
-    async def __aexit__(self, _exc_type: object, _exc: object, _tb: object) -> None:
-        return None
+    async def upsert_db_guardrails(self, definitions: list[tuple[object, str | None]]) -> None:
+        self.upserts.extend(definitions)
 
 
 def _llm_guardrail_definition(default_model: str | None) -> SimpleNamespace:
     return SimpleNamespace(
         id="11111111-1111-1111-1111-111111111111",
         slug="pii_detection",
-        assigned_by_default=True,
         label="PII detection",
         description="PII",
         stage="prompt",
@@ -211,11 +190,10 @@ async def test_guardrail_bootstrap_uses_waterfall_model_for_unavailable_declared
     db = _GuardrailCatalogDatabase()
     use_tenant_model_policy(monkeypatch, platform_model_policy(enabled={"openai/gpt-5.4-mini"}))
     monkeypatch.setattr("framework.bootstrap.tenant_bootstrap.load_guardrail_definitions", lambda: definitions)
-    monkeypatch.setattr("framework.guardrails.seeding.seed_default_guardrails_for_agent", AsyncMock())
 
     await tenant_bootstrap._sync_guardrail_catalog(db, "tenant-a")
 
-    assert db.upserts[0]["default_model"] == "openai/gpt-5.4-mini"
+    assert db.upserts == [(definitions[0], "openai/gpt-5.4-mini")]
 
 
 @pytest.mark.asyncio
@@ -226,7 +204,6 @@ async def test_guardrail_bootstrap_skips_llm_guardrail_no_tenant_model_can_evalu
     db = _GuardrailCatalogDatabase()
     use_tenant_model_policy(monkeypatch, platform_model_policy(enabled=set()))
     monkeypatch.setattr("framework.bootstrap.tenant_bootstrap.load_guardrail_definitions", lambda: definitions)
-    monkeypatch.setattr("framework.guardrails.seeding.seed_default_guardrails_for_agent", AsyncMock())
     warning = Mock()
     monkeypatch.setattr(tenant_bootstrap.logger, "warning", warning)
 

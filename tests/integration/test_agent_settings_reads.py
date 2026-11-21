@@ -140,7 +140,7 @@ async def test_settings_reads_are_independent_of_execution_graph(settings_rows, 
 
     definition = load_guardrail_definitions()[0]
     async with db.async_session_factory() as session:
-        await db.assign_guardrails_if_absent_in_session(session, [ids[0]], [definition.id])
+        await db.assign_guardrails_in_session(session, ids[0], [definition.id], assigned_by="settings-read-test")
         await session.commit()
 
     async def forbidden(*args, **kwargs):

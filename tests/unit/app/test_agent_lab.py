@@ -3006,7 +3006,7 @@ async def test_promoting_response_preserves_its_retrieval_policy(monkeypatch, ov
         get_skills=AsyncMock(return_value=[]),
         get_artifacts=AsyncMock(return_value=[]),
         get_knowledge_bases=AsyncMock(return_value=[]),
-        get_guardrails=AsyncMock(return_value=[]),
+        list_agent_guardrail_instances=AsyncMock(return_value=[]),
     )
     create = AsyncMock(return_value=AgentConfig(id="promoted", name="Promoted", description="Tested agent"))
     monkeypatch.setattr(agent_lab, "_require_agent_lab_session", AsyncMock(return_value=session))

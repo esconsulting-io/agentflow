@@ -32,8 +32,9 @@ from framework.database.agent_mapping import tenant_configurable_llm_from_metada
 from framework.database.connection import get_current_tenant
 from framework.extensions.contributions import extension_contribution_registry
 from framework.extensions.loader import load_configured_extensions
-from framework.guardrails.constants import GUARDRAIL_POLICY_NATIVE_MODELS
-from framework.guardrails.definitions import GuardrailDefinition, load_guardrail_definitions
+from framework.guardrails.catalog import default_guardrail_model
+from framework.guardrails.definition import GuardrailDefinition
+from framework.guardrails.definitions import load_guardrail_definitions
 from framework.knowledge.system_kbs import load_tenant_system_kb_specs, sync_system_kb_catalog
 from framework.llm.llm_config import (
     TENANT_OWNED_SYSTEM_AGENT_LLM_CONFIG_KEYS,
@@ -61,8 +62,6 @@ from framework.services.execution_guard import acquire_locks, agent_lock_key
 from framework.services.prompt_config_service import invalidate_prompt_block_caches
 from framework.services.tenant_config_service import get_brand_assets
 from framework.services.tenant_llm_service import (
-    chat_model_waterfall,
-    get_available_guardrail_model_ids,
     get_tenant_llm_service,
 )
 from framework.skills.defaults import SkillDefault, load_skill_defaults, skill_id_for
@@ -672,77 +671,30 @@ def _resolve_default_grants(
 
 
 async def _sync_guardrail_catalog(db: PostgreSQLDatabase, tenant: str) -> int:
-    """Upsert code-declared guardrails into the tenant catalog + seed bindings.
+    """Converge the code-declared guardrails into the tenant catalog in one statement.
 
-    Registry analog of ``_sync_resource_catalog``: each guardrail definition is
-    upserted into the ``guardrails`` table (code-owned metadata refreshed,
-    tenant edits preserved) and seeded into ``agent_guardrails`` for every active
-    agent. Prompt guardrails run for a conversation regardless of its root agent,
-    so every agent is bound. Each binding is an agent-owned snapshot used by
-    runtime enforcement.
+    Code-owned metadata and defaults are refreshed and tenant edits preserved. An LLM guardrail's default model is
+    resolved by :func:`default_guardrail_model`; a guardrail no tenant model can evaluate is left out of this
+    convergence (its existing row is untouched) so the tenant still starts. Agents receive guardrails only by
+    explicit assignment, so no instance is written here.
     """
-    definitions = load_guardrail_definitions()
-    if not definitions:
-        return 0
-
     model_policy = await get_tenant_llm_service().get_model_policy(tenant)
-
-    async with db.async_session_factory() as session:
-        rows = await session.execute(text("SELECT id FROM agents WHERE is_active = true"))
-        agent_ids = [r.id for r in rows.fetchall()]
-
-    # Upsert every catalog row before seeding any binding — assignments
-    # reference guardrails.id, so the catalog must exist first. An LLM
-    # guardrail's default model is its declared model when the tenant can run
-    # it, else the first non-policy-native strict-schema model of the tenant
-    # model waterfall. A guardrail no tenant model can evaluate is left out of
-    # this convergence (its existing row is untouched) so the tenant still starts.
-    synced: list[GuardrailDefinition] = []
-    for definition in definitions:
-        default_model = definition.default_model
-        if definition.evaluator_type == "llm":
-            if default_model not in get_available_guardrail_model_ids(model_policy):
-                default_model = next(
-                    (
-                        model
-                        for model in chat_model_waterfall(model_policy, (), require_json_schema=True)
-                        if model not in GUARDRAIL_POLICY_NATIVE_MODELS
-                    ),
-                    None,
-                )
-            if default_model is None:
-                logger.warning(
-                    f"Skipping LLM guardrail {definition.slug!r}: the tenant has no model that can evaluate it",
-                    event="tenant_bootstrap.guardrail_model_unavailable",
-                    data={"tenant": tenant, "guardrail": definition.slug, "declared_model": definition.default_model},
-                )
-                continue
-        await db.upsert_db_guardrail(
-            id=definition.id,
-            slug=definition.slug,
-            label=definition.label,
-            description=definition.description,
-            stage=definition.stage,
-            execution_mode=definition.execution_mode,
-            evaluator_type=definition.evaluator_type,
-            default_policy=definition.default_policy,
-            default_model=default_model,
-            default_config=definition.default_config,
-            default_replacement_message=definition.default_replacement_message,
-            cadence=definition.cadence,
+    synced: list[tuple[GuardrailDefinition, str | None]] = []
+    for definition in load_guardrail_definitions():
+        default_model = (
+            default_guardrail_model(model_policy, definition.default_model)
+            if definition.evaluator_type == "llm"
+            else None
         )
-        synced.append(definition)
-
-    # Seed all agents in one transaction and commit at this boundary; the
-    # helper participates in the session without committing. Catalog upserts
-    # above already committed, so the guardrails.id FK targets exist.
-    if agent_ids:
-        async with db.async_session_factory() as session:
-            default_ids = [definition.id for definition in synced if definition.assigned_by_default]
-            for offset in range(0, len(agent_ids), 256):
-                await db.assign_guardrails_if_absent_in_session(session, agent_ids[offset : offset + 256], default_ids)
-            await session.commit()
-
+        if definition.evaluator_type == "llm" and default_model is None:
+            logger.warning(
+                f"Skipping LLM guardrail {definition.slug!r}: the tenant has no model that can evaluate it",
+                event="tenant_bootstrap.guardrail_model_unavailable",
+                data={"tenant": tenant, "guardrail": definition.slug, "declared_model": definition.default_model},
+            )
+            continue
+        synced.append((definition, default_model))
+    await db.upsert_db_guardrails(synced)
     return len(synced)
 
 

@@ -31,16 +31,17 @@ from framework.guardrails.definition import (
     GUARDRAIL_STAGES,
     DeterministicGuardrailEvaluator,
     GuardrailCadence,
-    GuardrailDefinition,
     GuardrailEvaluatorType,
     GuardrailExecutionMode,
     GuardrailStage,
+    GuardrailViolationAction,
     is_custom_guardrail_slug,
     validate_guardrail_evaluator_settings,
 )
-from framework.guardrails.definitions import load_guardrail_definitions
+from framework.guardrails.definitions import get_guardrail_definition
 from framework.guardrails.review import build_guardrail_evaluation_record
 from framework.guardrails.types import GuardrailRuntimeSettings
+from framework.guardrails.validation import validate_guardrail_check_every_n_messages, validate_guardrail_on_violation
 from framework.services.conversation_service import ConversationService
 
 if TYPE_CHECKING:
@@ -60,10 +61,9 @@ class GuardrailRuntime:
     replacement_message: str
     deterministic_evaluator: DeterministicGuardrailEvaluator | None = None
     user_prompt_only: bool = False
-    mandatory: bool = False
     available: bool = True
-    cadence_count: int = 1
-    response_violation_action: str = "correct"
+    check_every_n_messages: int = 1
+    on_violation: GuardrailViolationAction = "correct"
 
     def __post_init__(self) -> None:
         validate_guardrail_evaluator_settings(
@@ -85,7 +85,7 @@ class GuardrailExecutionPlan:
 
     def needs_user_message_number(self) -> bool:
         return any(
-            item.cadence != "every_turn" or item.cadence_count != 1
+            item.cadence != "every_turn" or item.check_every_n_messages != 1
             for group in (
                 self.prompt_blocking,
                 self.prompt_background,
@@ -106,9 +106,9 @@ class GuardrailExecutionPlan:
                 item
                 for item in items
                 if (
-                    user_message_number <= item.cadence_count
+                    user_message_number <= item.check_every_n_messages
                     if item.cadence == "first_message"
-                    else user_message_number % item.cadence_count == 0
+                    else user_message_number % item.check_every_n_messages == 0
                 )
             )
 
@@ -132,14 +132,14 @@ class GuardrailEvaluation:
     end_turn: bool = False
 
 
-def _runtime_from_row(
-    row: dict[str, object],
-    definitions: Mapping[str, GuardrailDefinition],
-) -> GuardrailRuntime:
-    slug = row.get("slug")
-    if not isinstance(slug, str) or (slug not in definitions and not is_custom_guardrail_slug(slug)):
+def _runtime_from_row(row: dict[str, object]) -> GuardrailRuntime:
+    """A runtime guardrail from an active instance joined to its catalog row."""
+    slug = row["slug"]
+    if not isinstance(slug, str):
         raise ValueError(f"Unknown guardrail instance: {slug!r}")
-    definition = definitions.get(slug)
+    definition = get_guardrail_definition(slug)
+    if definition is None and not is_custom_guardrail_slug(slug):
+        raise ValueError(f"Unknown guardrail instance: {slug!r}")
     stage = row.get("stage")
     if stage not in GUARDRAIL_STAGES:
         raise ValueError(f"Guardrail {slug!r} has invalid stage")
@@ -172,15 +172,14 @@ def _runtime_from_row(
         execution_mode=cast(GuardrailExecutionMode, execution_mode),
         evaluator_type=cast(GuardrailEvaluatorType, evaluator_type),
         cadence=cast(GuardrailCadence, cadence),
-        cadence_count=cast(int, row.get("cadence_count", 1)),
-        response_violation_action=cast(str, row.get("response_violation_action", "correct")),
+        check_every_n_messages=validate_guardrail_check_every_n_messages(row["check_every_n_messages"]),
+        on_violation=validate_guardrail_on_violation(row["on_violation"]),
         policy=policy,
         model=model,
         config=config,
         replacement_message=replacement_message,
         deterministic_evaluator=definition.deterministic_evaluator if definition else None,
         user_prompt_only=definition.user_prompt_only if definition else False,
-        mandatory=definition.mandatory if definition else False,
         available=available,
     )
 
@@ -189,14 +188,11 @@ def _guardrail_runs_for_caller(
     guardrail: GuardrailRuntime,
     decisions: dict[tuple[str, str], RuntimeResourceDecision],
 ) -> bool:
-    """A mandatory guardrail always runs; others run when available and not disabled by the caller's decisions."""
-    return guardrail.mandatory or (
-        guardrail.available
-        and resource_is_enabled_by_runtime_decisions(
-            decisions,
-            resource_type="guardrail",
-            resource_name=guardrail.slug,
-        )
+    """A guardrail runs when it is available and the caller's decisions do not disable it."""
+    return guardrail.available and resource_is_enabled_by_runtime_decisions(
+        decisions,
+        resource_type="guardrail",
+        resource_name=guardrail.slug,
     )
 
 
@@ -211,12 +207,11 @@ async def resolve_guardrail_execution_plan(agent_id: str | None) -> GuardrailExe
     if agent_id is None:
         return GuardrailExecutionPlan()
     db = await get_database()
-    definitions = {definition.slug: definition for definition in load_guardrail_definitions()}
     decisions = runtime_resource_decisions(get_auth_principal())
     guardrails = [
         guardrail
         for row in await db.list_active_agent_guardrails(agent_id)
-        if _guardrail_runs_for_caller(guardrail := _runtime_from_row(row, definitions), decisions)
+        if _guardrail_runs_for_caller(guardrail := _runtime_from_row(row), decisions)
     ]
     return GuardrailExecutionPlan(
         prompt_blocking=tuple(
@@ -271,7 +266,7 @@ async def evaluate_guardrails(
     terminal_rules = {
         item.slug: item.replacement_message
         for item in guardrails
-        if item.stage == "response" and item.response_violation_action == "replace"
+        if item.stage == "response" and item.on_violation == "replace"
     }
     llm_guardrails = [item for item in guardrails if item.evaluator_type == "llm"]
     results = [_evaluate_deterministic(content, item) for item in deterministic]

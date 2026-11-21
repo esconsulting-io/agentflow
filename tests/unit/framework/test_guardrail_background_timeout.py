@@ -162,31 +162,6 @@ async def test_deterministic_blocking_policy_also_keeps_mixed_evaluation_short(p
 
 
 @pytest.mark.asyncio
-async def test_background_policy_native_fallback_retains_structured_deadline(provider, monkeypatch):
-    monkeypatch.setattr(prompt_guardrails, "_evaluate_policy_native_guardrails", AsyncMock(side_effect=TimeoutError()))
-    guardrails = (
-        _runtime("prompt", "background"),
-        replace(
-            _runtime("prompt", "background"),
-            slug="roost_open_safety",
-            model="openrouter/openai/gpt-oss-safeguard-20b",
-        ),
-    )
-    evaluation = await execution.evaluate_guardrails(
-        "What are your store hours?",
-        guardrails,
-        stage="prompt",
-        tenant="contoso",
-        conversation_id="conv_guardrail_timeout",
-        root_call_id="call_guardrail_timeout",
-        model_policy=None,
-    )
-    assert evaluation.passed is True
-    assert provider.await_count == 2  # Existing sibling plus strict-schema fallback, no timeout retry.
-    assert [invocation.kwargs["request_timeout"] for invocation in provider.await_args_list] == [120, 120]
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize(("mode", "expected_timeout"), [("background", 120), ("blocking", 15)])
 async def test_policy_native_primary_uses_the_plan_deadline(provider, mode, expected_timeout):
     guardrail = replace(

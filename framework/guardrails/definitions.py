@@ -3,13 +3,11 @@
 Importing this module registers the built-in guardrails into
 ``framework.registry.guardrail_registry``. The shipped defaults here are the
 single source of truth for guardrail configuration — tenant bootstrap copies
-them into each tenant's ``guardrails`` catalog table and the ``agent_guardrails``
-junction, and ``tenant_config_service`` reads/writes the effective values back
-on that table.
+them into each tenant's ``guardrails`` catalog table, and
+``framework.guardrails.catalog`` reads and writes the effective values on that table.
 
-Built-ins opt into default agent assignment individually. LLM guardrails share
-the generic policy evaluator; deterministic guardrails dispatch by their
-catalog definition.
+No built-in is assigned to an agent automatically. LLM guardrails share the generic policy evaluator; deterministic
+guardrails dispatch by their catalog definition.
 """
 
 from __future__ import annotations
@@ -85,7 +83,6 @@ _BUILTIN_GUARDRAILS: tuple[GuardrailDefinition, ...] = (
             "to access, then try again."
         ),
         cadence="every_turn",
-        assigned_by_default=False,
     ),
     GuardrailDefinition(
         slug=ADHERENCE_GUARDRAIL_ID,
@@ -105,7 +102,6 @@ _BUILTIN_GUARDRAILS: tuple[GuardrailDefinition, ...] = (
             "Please revise your request and try again."
         ),
         cadence="first_message",
-        assigned_by_default=False,
     ),
     GuardrailDefinition(
         slug=ROOST_OPEN_SAFETY_GUARDRAIL_ID,
@@ -121,7 +117,6 @@ _BUILTIN_GUARDRAILS: tuple[GuardrailDefinition, ...] = (
             "Please revise your request and try again."
         ),
         cadence="first_message",
-        assigned_by_default=False,
     ),
     GuardrailDefinition(
         slug=PROMPT_INJECTION_GUARDRAIL_ID,
@@ -135,7 +130,6 @@ _BUILTIN_GUARDRAILS: tuple[GuardrailDefinition, ...] = (
             "the agent's system behavior. Remove those instructions and try again."
         ),
         cadence="every_turn",
-        assigned_by_default=False,
         deterministic_evaluator=evaluate_prompt_injection,
         user_prompt_only=True,
     ),
@@ -148,7 +142,6 @@ _BUILTIN_GUARDRAILS: tuple[GuardrailDefinition, ...] = (
         evaluator_type="deterministic",
         default_replacement_message="The response could not satisfy the configured maximum length.",
         cadence="every_turn",
-        assigned_by_default=False,
         default_config={"max_characters": 10000},
         config_schema={
             "type": "object",
@@ -176,7 +169,6 @@ _BUILTIN_GUARDRAILS: tuple[GuardrailDefinition, ...] = (
         evaluator_type="deterministic",
         default_replacement_message="The response could not satisfy the citation markup contract.",
         cadence="every_turn",
-        assigned_by_default=False,
         deterministic_evaluator=evaluate_citation_markup,
     ),
     GuardrailDefinition(
@@ -188,7 +180,6 @@ _BUILTIN_GUARDRAILS: tuple[GuardrailDefinition, ...] = (
         evaluator_type="deterministic",
         default_replacement_message="The response could not satisfy the email HTML compatibility profile.",
         cadence="every_turn",
-        assigned_by_default=False,
         deterministic_evaluator=evaluate_email_html,
     ),
 )
@@ -200,9 +191,12 @@ for _definition in _BUILTIN_GUARDRAILS:
 def load_guardrail_definitions() -> list[GuardrailDefinition]:
     """Return the code-declared guardrail definitions, ensuring registration.
 
-    Importing this module already registers the built-ins; this accessor exists
-    so callers (tenant bootstrap, the config service, the migration backfill)
-    can depend on the registry being populated without importing that side
-    effect implicitly.
+    Importing this module already registers the built-ins; this accessor lets callers depend on the registry being
+    populated without importing that side effect implicitly.
     """
     return guardrail_registry.list_definitions()
+
+
+def get_guardrail_definition(slug: str) -> GuardrailDefinition | None:
+    """The built-in definition registered for ``slug``, or ``None``."""
+    return guardrail_registry.get(slug)

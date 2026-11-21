@@ -96,7 +96,8 @@ async def assign(
             "model": instance["model"],
             "config": instance["config"] if config is None else config,
             "cadence": "every_turn",
-            "response_violation_action": action,
+            "check_every_n_messages": 1,
+            "on_violation": action,
             "replacement_message": REPLACEMENT,
         },
     )
@@ -326,6 +327,8 @@ async def test_llm_prompt_guard_still_replaces_the_durable_response(client, agen
             "model": "openai/gpt-5.4-mini",
             "config": {},
             "cadence": "every_turn",
+            "check_every_n_messages": 1,
+            "on_violation": "correct",
             "replacement_message": REPLACEMENT,
         },
     )
@@ -364,6 +367,8 @@ async def test_background_adherence_understands_short_follow_up(client, agent) -
             "model": "openai/gpt-5.4-mini",
             "config": {},
             "cadence": "every_turn",
+            "check_every_n_messages": 1,
+            "on_violation": "correct",
             "replacement_message": REPLACEMENT,
         },
     )
