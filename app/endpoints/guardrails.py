@@ -102,7 +102,7 @@ class GuardrailDetail(GuardrailSummary):
 
 
 class GuardrailAssignment(BaseModel):
-    """The agent-owned instance: a snapshot of the tenant settings taken at first assignment, then edited per agent."""
+    """The agent-owned instance: a snapshot of the tenant settings taken when assigned, then edited per agent."""
 
     instance_id: str
     policy: str | None

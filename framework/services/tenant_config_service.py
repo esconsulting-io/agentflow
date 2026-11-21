@@ -983,7 +983,8 @@ async def assign_agent_guardrail(
 ) -> None:
     """Assign a guardrail to an agent (idempotent), then set the instance ``settings`` when given.
 
-    A first assignment snapshots the catalog row into an agent-owned instance; later catalog edits never rewrite it.
+    Assigning a guardrail the agent does not hold snapshots the current catalog row into an agent-owned instance;
+    later catalog edits never rewrite it.
     The guardrail must be available unless the agent already holds it, so an existing instance stays editable while
     the guardrail is unavailable. ``settings`` are validated
     (and an LLM evaluator's changed model or policy probed) before anything is written.

@@ -2,7 +2,7 @@
 
 Covers the ``/agents`` wire shape, the new-agent template and how ``POST /agents`` applies it, the ``available``
 switch (MainAgent always available; an unavailable agent is not chatted with, delegated to, or assignable), sub-agent
-links as idempotent assignments, deletion rules, and the ``ApiError`` body.
+links as idempotent assignments, guardrail re-assignment on a created agent, deletion rules, and the ``ApiError`` body.
 """
 
 from __future__ import annotations
@@ -25,6 +25,7 @@ from framework.agents.shared_registry import set_agent_registry
 from framework.artifacts.defaults import artifact_id_for
 from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.execution.scoped_runtime import executable_is_enabled_by_runtime_decisions
+from framework.guardrails.constants import MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.database]
@@ -305,3 +306,31 @@ async def test_delete_rules(client: AsyncClient) -> None:
     assert gone.status_code == 404
     sub_agents = await client.get(f"/api/v1/agents/{main_id}/sub-agents")
     assert agent["id"] not in {row["id"] for row in sub_agents.json()}
+
+
+async def test_assigning_a_guardrail_again_takes_the_current_tenant_settings(client: AsyncClient) -> None:
+    _act_as(_admin())
+    setting_path = f"/api/v1/guardrails/{MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID}"
+    editable = ("replacement_message", "config", "cadence", "cadence_count", "response_violation_action")
+    before = (await client.get(setting_path)).json()
+    # An explicit empty list leaves every built-in as an inactive opt-out instance written at creation time.
+    agent = await _create(client, guardrail_ids=[])
+    assignment_path = f"/api/v1/agents/{agent['id']}/guardrails/{MAXIMUM_RESPONSE_LENGTH_GUARDRAIL_ID}"
+    try:
+        for edit in (
+            {"replacement_message": "Shorter, please.", "config": {"max_characters": 1234}, "cadence_count": 2},
+            {"replacement_message": "Much shorter, please.", "config": {"max_characters": 567}, "cadence_count": 4},
+        ):
+            edited = await client.patch(setting_path, json=edit)
+            assert edited.status_code == 200, edited.text
+            current = {key: edited.json()[key] for key in editable}
+
+            assigned = await client.put(assignment_path)
+            assert assigned.status_code == 200, assigned.text
+            assert {key: assigned.json()["assignment"][key] for key in editable} == current
+
+            removed = await client.delete(assignment_path)
+            assert removed.status_code == 204, removed.text
+    finally:
+        restored = await client.patch(setting_path, json={key: before[key] for key in editable})
+        assert restored.status_code == 200, restored.text

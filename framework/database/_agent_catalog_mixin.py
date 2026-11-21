@@ -1262,7 +1262,12 @@ class _AgentCatalogMixin:
         *,
         assigned_by: str | None = None,
     ) -> bool:
-        """Activate a guardrail assignment, snapshotting only on first insert."""
+        """Activate a guardrail assignment; return whether a row was written.
+
+        Assigning a guardrail the agent does not hold snapshots the current catalog row, whether no instance exists
+        or an inactive one does (an unassigned instance or a create-time opt-out). Assigning one the agent already
+        holds keeps that instance's settings.
+        """
         try:
             async with self.async_session_factory() as session:
                 result = await session.execute(
@@ -1295,6 +1300,33 @@ class _AgentCatalogMixin:
                               )
                           )
                         ON CONFLICT (agent_id, guardrail_id) DO UPDATE SET
+                            label = CASE WHEN agent_guardrails.is_active
+                                THEN agent_guardrails.label ELSE EXCLUDED.label END,
+                            description = CASE WHEN agent_guardrails.is_active
+                                THEN agent_guardrails.description ELSE EXCLUDED.description END,
+                            stage = CASE WHEN agent_guardrails.is_active
+                                THEN agent_guardrails.stage ELSE EXCLUDED.stage END,
+                            execution_mode = CASE WHEN agent_guardrails.is_active
+                                THEN agent_guardrails.execution_mode ELSE EXCLUDED.execution_mode END,
+                            evaluator_type = CASE WHEN agent_guardrails.is_active
+                                THEN agent_guardrails.evaluator_type ELSE EXCLUDED.evaluator_type END,
+                            policy = CASE WHEN agent_guardrails.is_active
+                                THEN agent_guardrails.policy ELSE EXCLUDED.policy END,
+                            model = CASE WHEN agent_guardrails.is_active
+                                THEN agent_guardrails.model ELSE EXCLUDED.model END,
+                            allowed_models = CASE WHEN agent_guardrails.is_active
+                                THEN agent_guardrails.allowed_models ELSE EXCLUDED.allowed_models END,
+                            config = CASE WHEN agent_guardrails.is_active
+                                THEN agent_guardrails.config ELSE EXCLUDED.config END,
+                            replacement_message = CASE WHEN agent_guardrails.is_active
+                                THEN agent_guardrails.replacement_message ELSE EXCLUDED.replacement_message END,
+                            cadence = CASE WHEN agent_guardrails.is_active
+                                THEN agent_guardrails.cadence ELSE EXCLUDED.cadence END,
+                            cadence_count = CASE WHEN agent_guardrails.is_active
+                                THEN agent_guardrails.cadence_count ELSE EXCLUDED.cadence_count END,
+                            response_violation_action = CASE WHEN agent_guardrails.is_active
+                                THEN agent_guardrails.response_violation_action
+                                ELSE EXCLUDED.response_violation_action END,
                             is_active = true,
                             assignment_source = EXCLUDED.assignment_source,
                             updated_by_user_id = EXCLUDED.updated_by_user_id,

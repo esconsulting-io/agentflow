@@ -376,7 +376,7 @@ async def test_bootstrap_refreshes_untouched_system_default_snapshot(
 
 
 @pytest.mark.asyncio
-async def test_agent_instances_are_isolated_and_reactivation_preserves_edits(
+async def test_agent_instances_are_isolated_and_reassignment_takes_current_settings(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async def _noop_probe(**_kwargs: object) -> None:
@@ -473,12 +473,12 @@ async def test_agent_instances_are_isolated_and_reactivation_preserves_edits(
         }
 
         await assign_agent_guardrail(agent_b.id, PII_GUARDRAIL_ID, settings=None, updated_by="agent-b-test")
-        runtime_b_reactivated = await runtime(agent_b.id)
+        runtime_b_reassigned = await runtime(agent_b.id)
         assert (
-            runtime_b_reactivated.policy,
-            runtime_b_reactivated.replacement_message,
-            runtime_b_reactivated.cadence,
-        ) == ("Agent B policy", "Agent B replacement", "first_message")
+            runtime_b_reassigned.policy,
+            runtime_b_reassigned.replacement_message,
+            runtime_b_reassigned.cadence,
+        ) == ("New catalog policy", "New catalog replacement", "every_turn")
 
         runtime_c = await runtime(agent_c.id)
         assert (runtime_c.policy, runtime_c.replacement_message, runtime_c.cadence) == (
@@ -489,11 +489,11 @@ async def test_agent_instances_are_isolated_and_reactivation_preserves_edits(
 
         assert await db.unassign_guardrail(agent_a, PII_GUARDRAIL_ID) is True
         assert await db.assign_guardrail(agent_a, guardrail["id"]) is True
-        reactivated = await runtime(agent_a)
-        assert (reactivated.policy, reactivated.replacement_message, reactivated.cadence) == (
-            "Agent A policy",
-            "Agent A replacement",
-            "first_message",
+        reassigned = await runtime(agent_a)
+        assert (reassigned.policy, reassigned.replacement_message, reassigned.cadence) == (
+            "New catalog policy",
+            "New catalog replacement",
+            "every_turn",
         )
 
 
