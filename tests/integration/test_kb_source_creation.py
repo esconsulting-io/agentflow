@@ -1,4 +1,4 @@
-"""Initial creation retains exact originals and publishes fenced, per-file outcomes.
+"""Initial creation retains exact originals and its batch job publishes fenced, per-file outcomes.
 
 Real parsers, chunking, source custody, and vector writes own these assertions.
 Deterministic storage/provider boundaries isolate lifecycle correctness from
@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+import tempfile
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
@@ -25,16 +26,13 @@ from app.middleware.auth0_middleware import get_current_user
 from framework.database.connection import _tenant_database_registry, get_async_session, get_database
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.knowledge import kb_registry
-from framework.knowledge.creation_runtime import rebuild_provisional_kb
 from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
 from framework.knowledge.knowledge_base import KnowledgeBase, _document_id_for_source_identity
 from framework.knowledge.source_files import (
     SourceFileInput,
     SourceGenerationConflict,
-    SourceVersion,
-    admit_initial_source_files,
-    advance_source_generations_in_session,
+    admit_initial_source_files_in_session,
     list_source_files,
 )
 from framework.services.s3_service import build_s3_key
@@ -135,6 +133,12 @@ def pipeline(monkeypatch):
         stored.pop(object_key, None)
         return True
 
+    async def download_kb_file(object_key):
+        path = Path(tempfile.mkdtemp(prefix="kb-download-")) / Path(object_key).name
+        path.write_bytes(stored[object_key])
+        downloads.append(path)
+        return str(path)
+
     async def delete_kb_files(kb_id):
         keys = [key for key in stored if key.startswith(f"knowledge_bases/{kb_id}/")]
         for key in keys:
@@ -151,8 +155,11 @@ def pipeline(monkeypatch):
         download_file=download,
         delete_file=delete,
         delete_kb_files=delete_kb_files,
+        download_kb_file=download_kb_file,
     )
     monkeypatch.setattr("framework.services.s3_service.get_s3_service", lambda _tenant: storage)
+    monkeypatch.setattr("framework.knowledge.knowledge_base.get_s3_service", lambda _tenant: storage)
+    monkeypatch.setattr("app.endpoints.knowledge_bases.create_from_files.get_s3_service", lambda _tenant: storage)
     monkeypatch.setattr("framework.knowledge.source_text.get_s3_service", lambda _tenant: storage)
     monkeypatch.setattr("framework.knowledge.sources.image_text_cache.get_s3_service", lambda _tenant: storage)
     monkeypatch.setattr(LiteLLMEmbedder, "embed_documents", embed)
@@ -174,6 +181,47 @@ async def _snapshot(kb_id):
             .one()
         )
     return dict(row)
+
+
+async def run_creation_job(job_id: str) -> None:
+    """Run a queued creation job the way the batch worker dispatches it, from its own metadata."""
+    from framework.batch.job_store import get_status
+    from framework.batch.processor import process_kb_index_job, process_kb_ingest_job
+
+    job = await get_status(job_id)
+    assert job is not None
+    metadata = job["metadata"]
+    payload = dict(metadata["config"])
+    if metadata["operation"] == "kb_ingest":
+        await process_kb_ingest_job(job_id, payload, metadata["tenant_id"])
+    else:
+        await process_kb_index_job(
+            job_id=job_id, request_payload=payload, tenant_id=metadata["tenant_id"], operation=metadata["operation"]
+        )
+
+
+async def create_from_staged(kb, sources, storage, tenant: str) -> str:
+    """Store staged originals, queue the creation job and run it; returns the job id."""
+    from framework.budget.providers import tenant_budget_context
+    from framework.knowledge.creation_runtime import submit_file_creation_job
+    from tests.fixtures.principals import canonical_test_user_id
+
+    await kb.save_to_database(is_active=False, processing_status="queued")
+    await kb.initialize(load_source=False)
+    for path, source in sources.items():
+        assert (
+            await storage.upload_kb_file(kb_id=kb.id, local_file_path=path, original_filename=source.original_filename)
+            == source.object_key
+        )
+    submission = await submit_file_creation_job(
+        kb=kb,
+        sources=list(sources.values()),
+        user_id=canonical_test_user_id("source-creation-owner"),
+        tenant_id=tenant,
+        budget_context=tenant_budget_context(tenant),
+    )
+    await run_creation_job(submission.job_id)
+    return submission.job_id
 
 
 @pytest.mark.parametrize("include_pdf", [False, True])
@@ -229,14 +277,11 @@ async def test_standard_upload_creation_retains_every_original_for_management_pr
                     "vector_db_type": "pgvector",
                 },
             )
-            assert response.status_code == 201, response.text
+            assert response.status_code == 202, response.text
             payload = response.json()
-            assert (payload["name"], payload["file_count"], payload["files_without_readable_content"]) == (
-                "Managed standard upload",
-                len(inputs),
-                ["Empty notes.txt"],
-            )
-            kb_id = payload["id"]
+            kb_id = payload["knowledge_base_id"]
+            assert (await _snapshot(kb_id))["is_active"] is False
+            await run_creation_job(payload["job_id"])
             sources = await client.get(f"/api/v1/knowledge-bases/{kb_id}/sources")
             assert sources.status_code == 200, sources.text
             inventory = sources.json()
@@ -296,9 +341,9 @@ async def test_standard_upload_creation_retains_every_original_for_management_pr
 
 
 async def test_mixed_creation_retains_every_original_and_batches_content_and_optional_vectors(
-    source_kb, tmp_path, pipeline
+    source_kb, processing_tenant, tmp_path, pipeline
 ):
-    """Duplicate display names and malformed/empty files survive a successful mixed build."""
+    """Duplicate display names and malformed/empty files survive a successful mixed creation job."""
     kb, database = source_kb
     kb.kb_metadata = {"department": "Procurement"}
     kb.multi_vector_fields = ["department"]
@@ -313,10 +358,9 @@ async def test_mixed_creation_retains_every_original_and_batches_content_and_opt
             ("Unreadable tables.pdf", b"not a PDF"),
         ],
     )
-    indexed = await rebuild_provisional_kb(kb, file_sources=sources)
+    job_id = await create_from_staged(kb, sources, pipeline.storage, processing_tenant)
     expected = list(sources.values())
     rows = {row.document_id: row for row in await list_source_files(kb_id=UUID(kb.id))}
-    assert indexed == {source.document_id for source in expected[:2]}
     assert [rows[source.document_id].state for source in expected] == ["indexed", "indexed", "empty", "failed"]
     assert [rows[source.document_id].chunk_count for source in expected] == [1, 1, 0, 0]
     assert rows[expected[3].document_id].error_message == "The file could not be read. Upload a valid copy."
@@ -334,7 +378,10 @@ async def test_mixed_creation_retains_every_original_and_batches_content_and_opt
         "Procurement",
     ]
     snapshot = await _snapshot(kb.id)
-    assert snapshot["is_active"] is False
+    assert snapshot["is_active"] is True
+    async with get_async_session() as session:
+        await session.execute(sa.text("DELETE FROM batch_jobs WHERE id=:id"), {"id": job_id})
+        await session.commit()
     assert snapshot["config"]["source_paths"] == []
     assert snapshot["config"]["chunkless_source_paths"] == []
     async with database._pool.acquire() as conn:
@@ -355,169 +402,12 @@ async def test_mixed_creation_retains_every_original_and_batches_content_and_opt
         assert metadata["kb_cache_fingerprint"] == rows[original.document_id].processing_fingerprint
 
 
-async def test_completed_creation_resumes_without_storage_or_provider_work(source_kb, tmp_path, pipeline):
-    """A crash after publication but before operation checkpointing cannot repeat provider charges."""
-    kb, _database = source_kb
-    await kb.save_to_database(is_active=False)
-    sources = _stage(
-        kb, tmp_path, [("_Final résumé.txt", b"A supplier must maintain recovery plans."), ("Empty.txt", b"")]
-    )
-    first = await rebuild_provisional_kb(kb, file_sources=sources)
-    originals = await list_source_files(kb_id=UUID(kb.id))
-    before = await _snapshot(kb.id)
-    fresh = await KnowledgeBase.load_from_database(kb.id, include_inactive=True)
-    assert fresh is not None
-    try:
-        resumed = await rebuild_provisional_kb(fresh, file_sources=sources)
-        assert resumed == first
-        assert await list_source_files(kb_id=UUID(kb.id)) == originals
-        assert await _snapshot(kb.id) == before
-        assert len(pipeline.uploads) == 2
-        assert len(pipeline.embeddings) == 1
-    finally:
-        await fresh.close()
-
-
-async def test_provider_failure_retains_all_originals_and_retry_clears_only_its_failures(
-    source_kb, tmp_path, pipeline, monkeypatch
-):
-    kb, database = source_kb
-    await kb.save_to_database(is_active=False)
-    sources = _stage(
-        kb, tmp_path, [("Supplier.txt", b"Supplier recovery evidence"), ("Risk.txt", b"Risk owner evidence")]
-    )
-    original_embed = LiteLLMEmbedder.embed_documents
-
-    async def unavailable(_self, _documents, batch_size=256):
-        raise RuntimeError("provider key=do-not-expose")
-
-    monkeypatch.setattr(LiteLLMEmbedder, "embed_documents", unavailable)
-    with pytest.raises(RuntimeError, match="provider key"):
-        await rebuild_provisional_kb(kb, file_sources=sources)
-    rows = await list_source_files(kb_id=UUID(kb.id))
-    assert [row.state for row in rows] == ["failed", "failed"]
-    assert {row.error_message for row in rows} == {"File processing could not finish. Retry processing."}
-    assert len(pipeline.stored) == 2
-    assert await database.document_count() == 0
-    assert (await _snapshot(kb.id))["is_active"] is False
-    monkeypatch.setattr(LiteLLMEmbedder, "embed_documents", original_embed)
-    indexed = await rebuild_provisional_kb(kb, file_sources=sources)
-    assert indexed == {source.document_id for source in sources.values()}
-    retried = await list_source_files(kb_id=UUID(kb.id))
-    assert [row.state for row in retried] == ["indexed", "indexed"]
-    assert [row.generation for row in retried] == [row.generation for row in rows]
-    assert all(row.error_message is None for row in retried)
-
-
-async def test_changed_original_is_rejected_before_upload_or_embedding(source_kb, tmp_path, pipeline):
-    kb, database = source_kb
-    await kb.save_to_database(is_active=False)
-    sources = _stage(kb, tmp_path, [("Original.txt", b"Original")])
-    Path(next(iter(sources))).write_bytes(b"Modified")  # Same size; checksum must detect the change.
-    with pytest.raises(SourceGenerationConflict, match="checksum differs"):
-        await rebuild_provisional_kb(kb, file_sources=sources)
-    assert pipeline.uploads == pipeline.embeddings == []
-    assert await database.document_count() == 0
-    row = (await list_source_files(kb_id=UUID(kb.id)))[0]
-    assert row.state == "failed"
-
-
-async def test_source_changed_during_provider_work_rolls_back_every_document(
-    source_kb, tmp_path, pipeline, monkeypatch
-):
-    """Publication validates even the empty member; no sibling may leak out first."""
-    kb, database = source_kb
-    await kb.save_to_database(is_active=False)
-    sources = _stage(kb, tmp_path, [("Readable.txt", b"Supplier evidence"), ("Empty.txt", b"  ")])
-    original_embed = LiteLLMEmbedder.embed_documents
-
-    async def modify_during_embed(self, documents, batch_size=256):
-        Path(list(sources)[1]).write_bytes(b"xx")
-        return await original_embed(self, documents, batch_size)
-
-    monkeypatch.setattr(LiteLLMEmbedder, "embed_documents", modify_during_embed)
-    with pytest.raises(SourceGenerationConflict, match="checksum differs"):
-        await rebuild_provisional_kb(kb, file_sources=sources)
-    assert await database.document_count() == 0
-    assert len(pipeline.stored) == 2
-    assert [row.state for row in await list_source_files(kb_id=UUID(kb.id))] == ["failed", "failed"]
-
-
-async def test_new_source_generation_during_embedding_rolls_back_the_whole_creation_batch(
-    source_kb, tmp_path, pipeline, monkeypatch
-):
-    """Publication is one transaction; a stale sibling cannot leave the first document indexed."""
-    kb, database = source_kb
-    await kb.save_to_database(is_active=False)
-    sources = _stage(kb, tmp_path, [("Supplier.txt", b"Supplier evidence"), ("Risk.txt", b"Risk evidence")])
-    changed_id = list(sources.values())[1].document_id
-    original_embed = LiteLLMEmbedder.embed_documents
-    advanced = []
-
-    async def retry_during_embed(self, documents, batch_size=256):
-        claimed = next(row for row in await list_source_files(kb_id=UUID(kb.id)) if row.document_id == changed_id)
-        async with get_async_session() as session:
-            advanced.extend(
-                await advance_source_generations_in_session(
-                    session,
-                    kb_id=UUID(kb.id),
-                    versions=[SourceVersion(document_id=changed_id, generation=claimed.generation)],
-                )
-            )
-            await session.commit()
-        return await original_embed(self, documents, batch_size)
-
-    monkeypatch.setattr(LiteLLMEmbedder, "embed_documents", retry_during_embed)
-    with pytest.raises(SourceGenerationConflict, match="before its index could be published"):
-        await rebuild_provisional_kb(kb, file_sources=sources)
-    assert await database.document_count() == 0
-    rows = {row.document_id: row for row in await list_source_files(kb_id=UUID(kb.id))}
-    assert rows[list(sources.values())[0].document_id].state == "failed"
-    assert rows[changed_id].state == "queued"
-    assert rows[changed_id].generation == advanced[0].generation
-    assert len(pipeline.stored) == 2
-
-
-@pytest.mark.parametrize("change", ["label", "bytes", "membership", "settings", "active"])
-async def test_resume_rejects_a_different_snapshot_without_rewriting_published_evidence(
-    source_kb, tmp_path, pipeline, change
-):
-    kb, database = source_kb
-    await kb.save_to_database(is_active=False)
-    sources = _stage(kb, tmp_path, [("Supplier.txt", b"Supplier evidence"), ("Risk.txt", b"Risk evidence")])
-    await rebuild_provisional_kb(kb, file_sources=sources)
-    if change == "label":
-        path = next(iter(sources))
-        sources[path] = sources[path].model_copy(update={"original_filename": "Changed.txt"})
-    elif change == "bytes":
-        path = next(iter(sources))
-        sources[path] = sources[path].model_copy(update={"checksum_sha256": "b" * 64})
-    elif change == "membership":
-        sources.pop(next(iter(sources)))
-    elif change == "settings":
-        kb.chunk_size = 256
-    else:
-        async with get_async_session() as session:
-            await session.execute(
-                sa.text("UPDATE knowledge_bases SET is_active=true WHERE id=:id"), {"id": UUID(kb.id)}
-            )
-            await session.commit()
-    before = await _snapshot(kb.id)
-    rows = await list_source_files(kb_id=UUID(kb.id))
-    with pytest.raises(SourceGenerationConflict):
-        await rebuild_provisional_kb(kb, file_sources=sources)
-    assert await _snapshot(kb.id) == before
-    assert await list_source_files(kb_id=UUID(kb.id)) == rows
-    assert await database.document_count() == 2
-    assert len(pipeline.uploads) == 2
-    assert len(pipeline.embeddings) == 1
-
-
 @pytest.mark.parametrize("source_count", [1, 128])
-async def test_initial_admission_and_resume_keep_round_trips_bounded(source_kb, tmp_path, source_count):
+async def test_initial_admission_keeps_round_trips_bounded_and_admits_once(source_kb, tmp_path, source_count):
     kb, _database = source_kb
     await kb.save_to_database(is_active=False)
     sources = _stage(kb, tmp_path, [(f"Source {index}.txt", b"Evidence") for index in range(source_count)])
+    fingerprint = build_kb_cache_fingerprint(kb)
     db = await get_database()
     statements = []
 
@@ -526,20 +416,17 @@ async def test_initial_admission_and_resume_keep_round_trips_bounded(source_kb, 
 
     sa.event.listen(db.engine.sync_engine, "before_cursor_execute", record)
     try:
-        fingerprint = build_kb_cache_fingerprint(kb)
-        admitted = await admit_initial_source_files(
-            kb_id=UUID(kb.id),
-            sources=list(sources.values()),
-            processing_fingerprint=fingerprint,
-        )
+        async with get_async_session() as session:
+            admitted = await admit_initial_source_files_in_session(
+                session, kb_id=UUID(kb.id), sources=list(sources.values()), processing_fingerprint=fingerprint
+            )
+            await session.commit()
         assert len(statements) == 6
-        statements.clear()
-        resumed = await admit_initial_source_files(
-            kb_id=UUID(kb.id),
-            sources=list(reversed(sources.values())),
-            processing_fingerprint=fingerprint,
-        )
-        assert len(statements) == 3
     finally:
         sa.event.remove(db.engine.sync_engine, "before_cursor_execute", record)
-    assert resumed == list(reversed(admitted))
+    assert [version.document_id for version in admitted] == [source.document_id for source in sources.values()]
+    async with get_async_session() as session:
+        with pytest.raises(SourceGenerationConflict, match="already admitted"):
+            await admit_initial_source_files_in_session(
+                session, kb_id=UUID(kb.id), sources=list(sources.values()), processing_fingerprint=fingerprint
+            )

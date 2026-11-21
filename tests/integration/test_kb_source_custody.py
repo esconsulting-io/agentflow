@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import replace
-from datetime import timedelta
 import importlib
 import json
 from uuid import UUID, uuid4
@@ -20,7 +19,7 @@ import pytest
 import sqlalchemy as sa
 
 from framework.database.connection import get_async_session, get_database
-from framework.database.migration_models import Agent, KBSourceFileModel
+from framework.database.migration_models import KBSourceFileModel
 from framework.knowledge import kb_registry
 from framework.knowledge.base import Document
 from framework.knowledge.kb_lookup import (
@@ -30,9 +29,7 @@ from framework.knowledge.kb_lookup import (
     load_knowledge_base_without_initialization,
 )
 from framework.knowledge.kb_persistence import (
-    WEBSITE_PROVISIONAL_PUBLICATION_PROTOCOL,
     build_kb_cache_fingerprint,
-    publish_provisional_website_ingestion,
 )
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.processing_status import write_processing_status
@@ -40,7 +37,7 @@ from framework.knowledge.source_files import (
     SourceFileInput,
     SourceGenerationConflict,
     SourceVersion,
-    admit_initial_source_files,
+    admit_initial_source_files_in_session,
     advance_source_generations_in_session,
     list_source_files,
     register_source_files_in_session,
@@ -640,9 +637,10 @@ async def test_full_rebuild_publishes_empty_sources_and_deactivates_only_an_empt
     with pytest.raises(
         SourceGenerationConflict, match="Initial sources cannot be admitted to a published knowledge base"
     ):
-        await admit_initial_source_files(
-            kb_id=UUID(kb.id), sources=sources, processing_fingerprint=build_kb_cache_fingerprint(kb)
-        )
+        async with get_async_session() as session:
+            await admit_initial_source_files_in_session(
+                session, kb_id=UUID(kb.id), sources=sources, processing_fingerprint=build_kb_cache_fingerprint(kb)
+            )
     managed = await load_knowledge_base_without_initialization(kb.id, include_empty=True)
     assert managed is not None and managed.source_index_empty is True and managed._initialized is False
     assert await load_knowledge_base_without_initialization(kb.id) is None
@@ -713,90 +711,6 @@ async def test_system_catalog_preserves_empty_recovery_until_the_spec_is_removed
     assert (await sync_system_kb_catalog(db, specs=[]))["kbs_deactivated"] == 1
     assert await load_knowledge_base_without_initialization(kb.id, include_empty=True) is None
     assert [(row.document_id, row.state) for row in await list_source_files(kb_id=UUID(kb.id))] == [("empty", "empty")]
-
-
-@pytest.mark.parametrize(
-    "publication",
-    [
-        "ready-main-agent",
-        "ready-no-main-agent",
-        "stale-status",
-        "stale-time",
-        "wrong-protocol",
-        "empty-published",
-        "no-chunks",
-    ],
-)
-async def test_website_publication_obeys_persisted_fences_and_preserves_pause(source_kb, publication):
-    """Only the exact provisional website snapshot publishes; an empty published KB cannot become creation again."""
-    kb, database = source_kb
-    await kb.save_to_database(is_active=False)
-    if publication != "no-chunks":
-        await _write(database, _source(kb.id, "website"), None)
-    agent_id = str(uuid4())
-    async with get_async_session() as session:
-        if publication != "ready-no-main-agent":
-            session.add(Agent(id=agent_id, name="MainAgent", is_system_agent=True))
-        await session.execute(
-            sa.text(
-                "UPDATE knowledge_bases SET available=FALSE, source_index_empty=:empty, "
-                "config=jsonb_set(config, '{source_config}', CAST(:website AS jsonb)), "
-                "updated_at=CURRENT_TIMESTAMP WHERE id=:id"
-            ),
-            {
-                "id": UUID(kb.id),
-                "empty": publication == "empty-published",
-                "website": json.dumps(
-                    {
-                        "processing_status": "queued" if publication == "stale-status" else "publish_pending",
-                        "website": {
-                            "provisional_publication_protocol": "older-protocol"
-                            if publication == "wrong-protocol"
-                            else WEBSITE_PROVISIONAL_PUBLICATION_PROTOCOL,
-                        },
-                    }
-                ),
-            },
-        )
-        observed_at = await session.scalar(
-            sa.text("SELECT updated_at FROM knowledge_bases WHERE id=:id"), {"id": UUID(kb.id)}
-        )
-        await session.commit()
-    try:
-        published = await publish_provisional_website_ingestion(
-            kb.id,
-            expected_status="publish_pending",
-            expected_updated_at=observed_at - timedelta(seconds=1) if publication == "stale-time" else observed_at,
-            required_protocol=WEBSITE_PROVISIONAL_PUBLICATION_PROTOCOL,
-        )
-        expected = publication.startswith("ready-")
-        assert published is expected
-        async with get_async_session() as session:
-            row = (
-                await session.execute(
-                    sa.text(
-                        "SELECT is_active, source_index_empty, available, "
-                        "config->'source_config'->>'processing_status' AS status "
-                        "FROM knowledge_bases WHERE id=:id"
-                    ),
-                    {"id": UUID(kb.id)},
-                )
-            ).one()
-            assignments = await session.scalar(
-                sa.text("SELECT count(*) FROM agent_knowledge_bases WHERE knowledge_base_id=:id AND is_active"),
-                {"id": UUID(kb.id)},
-            )
-        assert tuple(row) == (
-            expected,
-            publication == "empty-published",
-            False,
-            "ready" if expected else "queued" if publication == "stale-status" else "publish_pending",
-        )
-        assert assignments == (1 if publication == "ready-main-agent" else 0)
-    finally:
-        async with get_async_session() as session:
-            await session.execute(sa.delete(Agent).where(Agent.id == agent_id))
-            await session.commit()
 
 
 async def test_processing_settings_change_rejects_old_work_but_preserves_unrelated_settings(source_kb):

@@ -12,6 +12,7 @@ from framework.batch.job_store import BatchJobAlreadyExists, JobMetadata, create
 from framework.budget.context import BudgetContext
 from framework.database.connection import get_async_session, get_current_tenant
 from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
+from framework.knowledge.creation_publication import fail_created_knowledge_base_in_session, is_creation_job
 from framework.knowledge.source_files import (
     SourceFileInput,
     SourceGenerationConflict,
@@ -35,17 +36,28 @@ async def fail_source_job_in_session(session: AsyncSession, *, job_id: str, erro
 
     The caller holds the job row. Lock order remains job, KB, sources, matching
     publication. Published evidence and newer/removed generations are untouched.
+    A failed creation job also keeps its knowledge base as a visible failed index.
     """
-    kb_id = await session.scalar(
-        sa.text(
-            "SELECT CAST(metadata->'config'->>'kb_id' AS uuid) FROM batch_jobs WHERE id=:job_id "
-            "AND metadata->>'operation' IN ('kb_ingest', 'kb_reindex') AND status IN ('failed', 'cancelled')"
-        ),
-        {"job_id": job_id},
-    )
-    if kb_id is None:
+    job = (
+        await session.execute(
+            sa.text(
+                "SELECT CAST(metadata->'config'->>'kb_id' AS uuid) AS kb_id, metadata->>'operation' AS operation, "
+                "metadata->'config' AS config FROM batch_jobs WHERE id=:job_id "
+                "AND metadata->>'operation' IN ('kb_ingest', 'kb_reindex', 'kb_refresh') "
+                "AND status IN ('failed', 'cancelled')"
+            ),
+            {"job_id": job_id},
+        )
+    ).one_or_none()
+    if job is None or job.kb_id is None:
         return
+    creation = is_creation_job(job.config)
+    if job.operation == "kb_refresh" and not creation:
+        return
+    kb_id = job.kb_id
     await session.execute(sa.text("SELECT id FROM knowledge_bases WHERE id=:id FOR UPDATE"), {"id": kb_id})
+    if creation:
+        await fail_created_knowledge_base_in_session(session, kb_id=str(kb_id), error=error_message)
     await session.execute(
         sa.text(
             """

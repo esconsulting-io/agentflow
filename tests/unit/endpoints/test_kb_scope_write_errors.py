@@ -58,6 +58,8 @@ async def test_scope_write_errors_have_safe_http_responses(
         _tenant="scope_guard",
         save_to_database=failing_write,
         to_dict=Mock(),
+        close=AsyncMock(),
+        _prepare_embedding_model=AsyncMock(),
     )
     for module in (create_from_files, create_from_url):
         monkeypatch.setattr(module, "validate_kb_config", AsyncMock())
@@ -65,7 +67,15 @@ async def test_scope_write_errors_have_safe_http_responses(
     monkeypatch.setattr(create_from_url, "assert_url_fetch_allowed", AsyncMock(return_value="https://example.test"))
     monkeypatch.setattr(create_from_url, "create_kb_instance", Mock(return_value=kb))
     monkeypatch.setattr(create_from_files, "create_kb_instance", Mock(return_value=kb))
-    monkeypatch.setattr(create_from_files, "process_and_index_kb", failing_write)
+    # The KB row is written inside each route's creation-job transaction.
+    monkeypatch.setattr(create_from_files, "submit_file_creation_job", failing_write)
+    monkeypatch.setattr(create_from_url, "submit_website_creation_job", failing_write)
+
+    async def upload(*, kb_id, local_file_path, original_filename):
+        return f"knowledge_bases/{kb_id}/{local_file_path.rsplit('/', 1)[-1]}"
+
+    monkeypatch.setattr(create_from_files, "get_s3_service", lambda _tenant: SimpleNamespace(upload_kb_file=upload))
+    (tmp_path / "source.txt").write_bytes(b"owned content")
     cleanup = AsyncMock(return_value=SimpleNamespace(verified=True))
     if seam == "file-save-cleanup-fails":
         cleanup.side_effect = RuntimeError("cleanup unavailable")

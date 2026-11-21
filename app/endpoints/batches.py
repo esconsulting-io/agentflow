@@ -22,6 +22,7 @@ from framework.batch.job_store import (
     ASYNC_JOB_TERMINAL_STATUSES,
     BatchJobDeletionConflict,
     count_kb_ingest_outcomes,
+    count_kb_reindex_outcomes,
     count_results,
     delete_job,
     get_failed_items,
@@ -506,8 +507,9 @@ async def get_batch_status(
                 )
 
     response = _to_status_response(job)
-    if metadata.get("operation") == "kb_ingest":
-        outcomes = await count_kb_ingest_outcomes(batch_id)
+    if metadata.get("operation") in {"kb_ingest", "kb_reindex"}:
+        count_outcomes = count_kb_ingest_outcomes if metadata["operation"] == "kb_ingest" else count_kb_reindex_outcomes
+        outcomes = await count_outcomes(batch_id)
         response.failed_items = outcomes["failed_items"]
         response.empty_items = outcomes["empty_items"]
         response.indexed_items = outcomes["indexed_items"]

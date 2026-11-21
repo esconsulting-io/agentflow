@@ -23,23 +23,28 @@ from framework.batch.job_store import (
     get_status,
     lock_processing_claim_in_session,
     mark_completed,
+    mark_completed_in_session,
     mark_failed,
     parse_job_metadata,
     run_with_processing_lease,
     save_results,
+    save_results_in_session,
 )
 from framework.budget.context import BudgetContext
 from framework.context.tool_context import set_tenant_context
-from framework.database.connection import get_current_tenant, get_database, set_current_tenant
+from framework.database.connection import get_async_session, get_current_tenant, get_database, set_current_tenant
 from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
+from framework.knowledge.creation_publication import is_creation_job, publish_created_knowledge_base_in_session
 from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
 from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.knowledge.processing_status import write_processing_status
+from framework.knowledge.processing_status import with_processing_status, write_processing_status
 from framework.knowledge.source_files import (
     SourceFileRecord,
     SourceGenerationConflict,
+    SourceProcessingFailure,
     SourceVersion,
     begin_source_processing,
+    fail_source_processing,
 )
 from framework.knowledge.source_jobs import admit_reindex_sources_in_session
 from framework.logging.enhanced_logger import get_logger
@@ -436,6 +441,36 @@ async def _finalize_refresh_marker(
     await _persist_completed_refresh_projection(kb, validated)
 
 
+async def _publish_created_website(
+    kb: KnowledgeBase,
+    *,
+    ownership: BatchJobOwnership,
+    marker: dict[str, Any],
+) -> None:
+    """Record the crawl result, complete the creation job and activate its KB in one transaction."""
+    validated = _validated_finalization_marker(marker, job_id=ownership.job_id)
+    source_config = _source_config_with_status(
+        kb,
+        status="ready",
+        clear_refresh_flags=True,
+        searchable_index={
+            SEARCHABLE_FINGERPRINT_KEY: validated[SEARCHABLE_FINGERPRINT_KEY],
+            SEARCHABLE_VERSION_KEY: validated[SEARCHABLE_VERSION_KEY],
+        },
+    )
+    result = {"documents_indexed": validated["documents_indexed"], "chunks_indexed": validated["chunks_indexed"]}
+    async with get_async_session() as session:
+        await save_results_in_session(
+            session, ownership, [{"index": 0, "success": True, "result": result, "error": None}]
+        )
+        if not await publish_created_knowledge_base_in_session(session, kb_id=kb.id, source_config=source_config):
+            raise ValueError("Website crawl produced no searchable content")
+        if not await mark_completed_in_session(session, ownership):
+            raise BatchJobClaimLost(f"Batch job {ownership.job_id!r} lost its claim before creation could finish")
+        await session.commit()
+    kb.source_config = source_config
+
+
 async def reconcile_refresh_finalization(
     kb: KnowledgeBase,
     *,
@@ -476,8 +511,12 @@ async def process_kb_refresh_job(
     index_built = False
     index_published = False
     finalization_marker: dict[str, Any] | None = None
+    creation = is_creation_job(request_payload)
+    finish = _publish_created_website if creation else _finalize_refresh_marker
     try:
-        kb = await KnowledgeBase.load_from_database(kb_id)
+        # A failed creation is kept as an empty index; refreshing it retries the crawl in place, and its first
+        # published chunks make it active.
+        kb = await KnowledgeBase.load_from_database(kb_id, include_empty=True, include_inactive=creation)
         if kb is None:
             raise ValueError(f"Knowledge base '{kb_id}' not found")
         if kb.source_type != "website":
@@ -485,7 +524,7 @@ async def process_kb_refresh_job(
 
         pending_marker = _refresh_finalization_marker(kb)
         if pending_marker is not None and pending_marker.get("job_id") == job_id:
-            await _finalize_refresh_marker(kb, ownership=ownership, marker=pending_marker)
+            await finish(kb, ownership=ownership, marker=pending_marker)
             logger.info("Recovered durable KB refresh finalization", data={"job_id": job_id, "kb_id": kb_id})
             return
 
@@ -498,7 +537,7 @@ async def process_kb_refresh_job(
         index_built = True
         finalization_marker = await _prepare_refresh_finalization(kb, job_id=job_id, result=result)
         index_published = True
-        await _finalize_refresh_marker(kb, ownership=ownership, marker=finalization_marker)
+        await finish(kb, ownership=ownership, marker=finalization_marker)
         logger.info("Completed durable KB refresh", data={"job_id": job_id, "kb_id": kb_id, **result})
     except Exception as exc:  # noqa: BLE001 - worker must terminalize every refresh failure.
         safe_error = redact_text(f"Knowledge-base refresh failed: {exc}")
@@ -526,7 +565,8 @@ async def process_kb_refresh_job(
             return
         with contextlib.suppress(Exception):
             await mark_failed(ownership, safe_error)
-        if kb is not None and kb.source_type == "website":
+        # A failed creation's KB projection is written with the job failure.
+        if kb is not None and kb.source_type == "website" and not creation:
             try:
                 await _persist_website_status(
                     kb,
@@ -549,14 +589,34 @@ async def process_kb_refresh_job(
 
 
 async def _reindex_files(
-    kb: KnowledgeBase, *, records: list[SourceFileRecord], tenant_id: str, ownership: BatchJobOwnership
+    kb: KnowledgeBase,
+    *,
+    records: list[SourceFileRecord],
+    tenant_id: str,
+    ownership: BatchJobOwnership,
+    creation: bool,
 ) -> dict[str, int]:
     from framework.services.s3_service import get_s3_service
 
     terminal = [record for record in records if record.state in {"indexed", "empty"}]
     if terminal:
-        if len(terminal) != len(records):
+        unfinished = [record for record in records if record.state not in {"indexed", "empty"}]
+        if unfinished and not creation:
             raise SourceGenerationConflict("Reindex source snapshot was only partially published")
+        # A creation snapshot publishes its readable files and fails the rest; a replay after that
+        # publication re-records the failures it reclaimed instead of building again.
+        await fail_source_processing(
+            kb_id=UUID(kb.id),
+            job_ownership=ownership,
+            failures=[
+                SourceProcessingFailure(
+                    document_id=record.document_id,
+                    generation=record.generation,
+                    error_message="File processing could not finish. Retry processing.",
+                )
+                for record in unfinished
+            ],
+        )
         return {
             "documents_indexed": sum(record.state == "indexed" for record in records),
             "chunks_indexed": sum(record.chunk_count for record in records),
@@ -572,7 +632,10 @@ async def _reindex_files(
                 raise ValueError("Stored originals must download to distinct staging files")
             managed_sources[local_path] = record
         document_ids = await kb.build_or_load(
-            force_rebuild=True, managed_sources=managed_sources, job_ownership=ownership
+            force_rebuild=True,
+            managed_sources=managed_sources,
+            job_ownership=ownership,
+            initial_build=creation,
         )
         chunks_indexed = kb._last_build_chunk_count
         if chunks_indexed is None:
@@ -583,13 +646,37 @@ async def _reindex_files(
             Path(local_path).unlink(missing_ok=True)
 
 
+async def _publish_created_files(kb: KnowledgeBase, *, ownership: BatchJobOwnership, result: dict[str, int]) -> None:
+    """Record the build result and terminalize the creation job and its KB in one transaction."""
+    from framework.batch.job_store import mark_failed_in_session
+
+    async with get_async_session() as session:
+        await save_results_in_session(
+            session, ownership, [{"index": 0, "success": True, "result": result, "error": None}]
+        )
+        if await publish_created_knowledge_base_in_session(
+            session, kb_id=kb.id, source_config=with_processing_status(kb.source_config, "ready")
+        ):
+            applied = await mark_completed_in_session(session, ownership)
+        else:
+            applied = await mark_failed_in_session(
+                session, ownership, "No uploaded file produced searchable content. Check each file's error."
+            )
+        if not applied:
+            raise BatchJobClaimLost(f"Batch job {ownership.job_id!r} lost its claim before creation could finish")
+        await session.commit()
+
+
 async def process_kb_reindex_job(
     *,
     ownership: BatchJobOwnership,
     request_payload: dict[str, Any],
     tenant_id: str,
 ) -> None:
-    """Build retained originals, then publish the entire owned generation snapshot atomically."""
+    """Build retained originals, then publish the entire owned generation snapshot atomically.
+
+    A creation job builds its inactive KB the same way, then activates it with the job's completion.
+    """
     set_current_tenant(tenant_id)
     set_tenant_context(tenant_id)
     job_id = ownership.job_id
@@ -616,7 +703,8 @@ async def process_kb_reindex_job(
         if not isinstance(snapshot, list) or not snapshot:
             raise ValueError("Reindex job has no retained source snapshot; submit a new rebuild")
         versions = [SourceVersion.model_validate_json(json.dumps(version)) for version in snapshot]
-        kb = await KnowledgeBase.load_from_database(kb_id, include_empty=True)
+        creation = is_creation_job(config)
+        kb = await KnowledgeBase.load_from_database(kb_id, include_empty=True, include_inactive=creation)
         if kb is None:
             raise ValueError(f"Knowledge base '{kb_id}' not found")
         if kb.source_type in {"url", "website"}:
@@ -634,9 +722,12 @@ async def process_kb_reindex_job(
         )
         await kb.initialize(load_source=False)
         result = await run_with_processing_lease(
-            _reindex_files(kb, records=records, tenant_id=tenant_id, ownership=ownership), ownership
+            _reindex_files(kb, records=records, tenant_id=tenant_id, ownership=ownership, creation=creation), ownership
         )
-        await _complete_index_job(ownership, result)
+        if creation:
+            await _publish_created_files(kb, ownership=ownership, result=result)
+        else:
+            await _complete_index_job(ownership, result)
         logger.info("Completed durable KB reindex", data={"job_id": job_id, "kb_id": kb_id, **result})
     except BatchJobClaimLost:
         raise

@@ -2,7 +2,7 @@ import io
 from unittest.mock import AsyncMock
 from uuid import UUID
 
-from fastapi import BackgroundTasks, HTTPException, Request, UploadFile
+from fastapi import HTTPException, Request, UploadFile
 from pydantic import ValidationError
 import pytest
 
@@ -136,7 +136,6 @@ async def test_create_from_url_rejects_unsupported_animation_type(monkeypatch: p
     with pytest.raises(HTTPException) as exc:
         await create_url_endpoint.create_kb_from_url(
             request=Request({"type": "http", "headers": []}),
-            background_tasks=BackgroundTasks(),
             name="Animated KB",
             description="",
             website_url="https://example.com",

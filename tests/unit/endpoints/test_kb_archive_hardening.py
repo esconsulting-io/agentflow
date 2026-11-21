@@ -11,7 +11,6 @@ import pytest
 
 from app.endpoints.knowledge_bases import create_from_files
 from framework.knowledge.upload_staging import ZipExtractionError, safe_extract_zip
-from tests.fixtures.knowledge_base_detail import knowledge_base_detail_fixture
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.unit]
@@ -164,35 +163,40 @@ async def _call_create_kb_from_files(**overrides):
     return await create_from_files.create_kb_from_files(**kwargs)
 
 
-def _patch_inline_creation_success(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[dict[str, object]]:
-    """Stub the creation chain so an accepted request would succeed."""
+class _QueuedKb(SimpleNamespace):
+    async def _prepare_embedding_model(self) -> None:
+        return None
+
+    async def close(self) -> None:
+        return None
+
+
+def _patch_creation_chain(monkeypatch: pytest.MonkeyPatch, *, submit) -> list[dict[str, object]]:
+    """Stub storage and the job submission around the real route; ``submit`` plays the creation job admission."""
     created: list[dict[str, object]] = []
+
+    def _create_kb_instance(**kwargs) -> _QueuedKb:
+        created.append(kwargs)
+        return _QueuedKb(id="00000000-0000-0000-0000-000000000042", name=kwargs["name"])
+
+    async def _upload(*, kb_id, local_file_path, original_filename):
+        return f"knowledge_bases/{kb_id}/{Path(local_file_path).name}"
+
+    monkeypatch.setattr(create_from_files, "create_kb_instance", _create_kb_instance)
+    monkeypatch.setattr(create_from_files, "get_s3_service", lambda _tenant: SimpleNamespace(upload_kb_file=_upload))
+    monkeypatch.setattr(create_from_files, "submit_file_creation_job", submit)
+    return created
+
+
+def _patch_inline_creation_success(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[dict[str, object]]:
+    """Stub the creation chain so an accepted request would queue its job."""
 
     async def _noop_async(*_args, **_kwargs) -> None:
         return None
 
-    async def _save_uploaded_files(*_args, **_kwargs) -> list[str]:
-        return [str(tmp_path / "saved.txt")]
-
-    def _create_kb_instance(**kwargs) -> SimpleNamespace:
-        created.append(kwargs)
-        return SimpleNamespace(id="00000000-0000-0000-0000-000000000042", name=kwargs["name"], to_dict=lambda: {})
-
-    async def _process_and_index_kb(*_args, **_kwargs) -> dict[str, object]:
-        return {"files_uploaded": 1, "status": "completed"}
-
+    monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(create_from_files, "validate_kb_config", _noop_async)
-    monkeypatch.setattr(create_from_files, "save_uploaded_files", _save_uploaded_files)
-    monkeypatch.setattr(create_from_files, "create_kb_instance", _create_kb_instance)
-    monkeypatch.setattr(create_from_files, "process_and_index_kb", _process_and_index_kb)
-    monkeypatch.setattr(create_from_files, "register_kb_in_registry", _noop_async)
-    monkeypatch.setattr(create_from_files, "assign_kb_to_main_agent", _noop_async)
-    monkeypatch.setattr(
-        create_from_files,
-        "authorized_knowledge_base_detail",
-        AsyncMock(side_effect=lambda kb, _request, _user: knowledge_base_detail_fixture(kb.id)),
-    )
-    return created
+    return _patch_creation_chain(monkeypatch, submit=AsyncMock(return_value=SimpleNamespace(job_id="job-1")))
 
 
 @pytest.mark.asyncio
@@ -239,7 +243,7 @@ async def test_create_from_files_forwards_explicit_embedding_model(
         embedding_model="openai/text-embedding-3-large",
     )
 
-    assert str(response.id) == "00000000-0000-0000-0000-000000000042"
+    assert response.model_dump() == {"knowledge_base_id": "00000000-0000-0000-0000-000000000042", "job_id": "job-1"}
     assert validation_order == ["config", "embedding"]
     assert validated == [("openai/text-embedding-3-large", "test")]
     assert created[0]["embedding_model"] == "openai/text-embedding-3-large"
@@ -319,38 +323,19 @@ async def test_create_from_files_releases_archive_resources_after_save(
         assert not archive_file.closed
         return [str(tmp_path / "saved.txt")]
 
-    class _FakeKb:
-        id = "00000000-0000-0000-0000-000000000010"
-        name = "archive-kb"
-
-        def to_dict(self) -> dict[str, str]:
-            return {"name": self.name}
-
-    def _create_kb_instance(**_kwargs) -> _FakeKb:
-        return _FakeKb()
-
-    async def _process_and_index_kb(*_args, **_kwargs) -> set[str]:
+    async def _submit(**_kwargs) -> SimpleNamespace:
         archive_file = captured["archive_file"]
         extract_dir = captured["extract_dir"]
         assert archive_file.closed
         assert isinstance(extract_dir, Path)
         assert not extract_dir.exists()
-        return {"doc-notes.txt"}
+        return SimpleNamespace(job_id="job-archive")
 
-    async def _noop_async(*_args, **_kwargs) -> None:
-        return None
-
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "saved.txt").write_text("hello from the archive")
     monkeypatch.setattr(create_from_files, "validate_kb_config", _validate_kb_config)
     monkeypatch.setattr(create_from_files, "save_uploaded_files", _save_uploaded_files)
-    monkeypatch.setattr(create_from_files, "create_kb_instance", _create_kb_instance)
-    monkeypatch.setattr(create_from_files, "process_and_index_kb", _process_and_index_kb)
-    monkeypatch.setattr(create_from_files, "register_kb_in_registry", _noop_async)
-    monkeypatch.setattr(create_from_files, "assign_kb_to_main_agent", _noop_async)
-    monkeypatch.setattr(
-        create_from_files,
-        "authorized_knowledge_base_detail",
-        AsyncMock(side_effect=lambda kb, _request, _user: knowledge_base_detail_fixture(kb.id)),
-    )
+    _patch_creation_chain(monkeypatch, submit=_submit)
 
     response = await create_from_files.create_kb_from_files(
         request=_empty_request(),
@@ -386,35 +371,29 @@ async def test_create_from_files_releases_archive_resources_after_save(
         ),
     )
 
-    assert str(response.id) == "00000000-0000-0000-0000-000000000010"
+    assert response.job_id == "job-archive"
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("cleanup_error", [None, RuntimeError("cleanup unavailable")])
-async def test_create_from_files_attempts_cleanup_and_preserves_indexing_failure(
+async def test_create_from_files_cleans_up_when_job_admission_fails(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     cleanup_error: RuntimeError | None,
 ) -> None:
-    class _FakeKb:
-        id = "00000000-0000-0000-0000-000000000011"
-        name = "failed-kb"
-
     async def _noop_async(*_args, **_kwargs) -> None:
         return None
 
     async def _save_uploaded_files(*_args, **_kwargs) -> list[str]:
+        (tmp_path / "source.txt").write_bytes(b"source")
         return [str(tmp_path / "source.txt")]
 
-    async def _fail_after_persistence(*_args, **_kwargs) -> set[str]:
-        raise RuntimeError("embedding provider unavailable")
-
     cleanup = AsyncMock(return_value=SimpleNamespace(verified=True), side_effect=cleanup_error)
+    monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(create_from_files, "validate_kb_config", _noop_async)
     monkeypatch.setattr(create_from_files, "validate_uploaded_files", _noop_async)
     monkeypatch.setattr(create_from_files, "save_uploaded_files", _save_uploaded_files)
-    monkeypatch.setattr(create_from_files, "create_kb_instance", lambda **_kwargs: _FakeKb())
-    monkeypatch.setattr(create_from_files, "process_and_index_kb", _fail_after_persistence)
+    _patch_creation_chain(monkeypatch, submit=AsyncMock(side_effect=RuntimeError("database unavailable")))
     monkeypatch.setattr(create_from_files, "delete_kb_resources_by_identity", cleanup, raising=False)
 
     with pytest.raises(HTTPException) as exc_info:
@@ -454,8 +433,8 @@ async def test_create_from_files_attempts_cleanup_and_preserves_indexing_failure
 
     assert exc_info.value.status_code == 500
     cleanup.assert_awaited_once_with(
-        kb_id=_FakeKb.id,
-        kb_name=_FakeKb.name,
+        kb_id="00000000-0000-0000-0000-000000000042",
+        kb_name="failed-kb",
         include_legacy_uploads=False,
     )
 

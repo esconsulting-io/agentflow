@@ -5,17 +5,12 @@ Focused endpoint for creating knowledge bases from website URLs.
 Crawls websites and extracts content for indexing.
 """
 
-import asyncio
-from collections.abc import Coroutine
-from typing import Any, TypeVar
-
-from fastapi import BackgroundTasks, Depends, Form, HTTPException, Request, status
+from fastapi import Depends, Form, HTTPException, Request, status
 
 from app.api_errors import api_error_responses
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.api_errors import knowledge_base_scope_write_errors
 from app.endpoints.knowledge_bases.authorization import selected_knowledge_base_operation_scope
-from app.endpoints.knowledge_bases.list_get import authorized_knowledge_base_detail
 from app.endpoints.knowledge_bases.processors import (
     parse_field_alphas,
     parse_json_field,
@@ -29,182 +24,21 @@ from app.endpoints.knowledge_bases.processors import (
     validate_kb_icon_request,
     validate_website_crawl_config,
 )
-from app.endpoints.knowledge_bases.response_models import KnowledgeBaseDetail
+from app.endpoints.knowledge_bases.response_models import KnowledgeBaseCreateJobResponse
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from config.settings import DEFAULT_CHUNK_CONTEXT_MODEL
-from framework.knowledge.creation_runtime import create_kb_instance, rebuild_provisional_kb, register_kb_in_registry
-from framework.knowledge.kb_lifecycle import delete_kb_resources_by_identity
-from framework.knowledge.kb_persistence import (
-    WEBSITE_PROVISIONAL_PUBLICATION_PROTOCOL,
-    publish_provisional_website_ingestion,
-    save_website_processing_status_best_effort,
-    start_provisional_website_ingestion,
-    touch_website_processing_heartbeat,
-)
+from framework.knowledge.creation_runtime import create_kb_instance, submit_website_creation_job
 from framework.knowledge.sources.url_safety import UnsafeUrlError, assert_url_fetch_allowed
-
-_WEBSITE_PROCESSING_HEARTBEAT_SECONDS = 10.0
-_T = TypeVar("_T")
-
-
-class _WebsiteIngestionLeaseLostError(RuntimeError):
-    """The reaper or another owner fenced this request-owned ingestion."""
-
-
-async def _require_website_processing_lease(kb_id: str) -> None:
-    try:
-        renewed = await touch_website_processing_heartbeat(kb_id)
-    except Exception as exc:  # noqa: BLE001 - unknown lease state must fail closed to the reaper.
-        raise _WebsiteIngestionLeaseLostError("website ingestion processing lease could not be verified") from exc
-    if not renewed:
-        raise _WebsiteIngestionLeaseLostError("website ingestion processing lease was lost")
-
-
-async def _acquire_website_processing_lease(kb: Any) -> None:
-    try:
-        started = await start_provisional_website_ingestion(str(kb.id))
-    except Exception as exc:  # noqa: BLE001 - unknown lease state belongs to durable recovery.
-        raise _WebsiteIngestionLeaseLostError("website ingestion processing lease could not be acquired") from exc
-    if not started:
-        raise _WebsiteIngestionLeaseLostError("website ingestion processing lease was already claimed")
-
-    source_config = dict(kb.source_config or {})
-    website_config = dict(source_config.get("website") or {})
-    source_config["processing_status"] = "processing"
-    source_config["website"] = website_config
-    kb.source_config = source_config
-
-
-async def _run_with_website_processing_heartbeat(
-    awaitable: Coroutine[Any, Any, _T],
-    kb_id: str,
-) -> _T:
-    """Cancel request-owned ingestion if its durable processing lease is lost."""
-
-    async def heartbeat() -> None:
-        while True:
-            await asyncio.sleep(_WEBSITE_PROCESSING_HEARTBEAT_SECONDS)
-            await _require_website_processing_lease(kb_id)
-
-    work_task = asyncio.create_task(awaitable)
-    heartbeat_task = asyncio.create_task(heartbeat())
-    try:
-        done, _pending = await asyncio.wait({work_task, heartbeat_task}, return_when=asyncio.FIRST_COMPLETED)
-        if heartbeat_task in done:
-            await heartbeat_task
-        result = await work_task
-        await _require_website_processing_lease(kb_id)
-        return result
-    finally:
-        for task in (work_task, heartbeat_task):
-            if not task.done():
-                task.cancel()
-        await asyncio.gather(work_task, heartbeat_task, return_exceptions=True)
-
-
-async def _process_url_kb_in_background(kb, tenant_name: str) -> None:  # noqa: ANN001
-    from framework.database.connection import tenant_context
-
-    def _mark_failed_creation_stale() -> None:
-        source_config = dict(kb.source_config or {})
-        website_config = dict(source_config.get("website") or {})
-        website_config["needs_refresh"] = True
-        source_config["website"] = website_config
-        kb.source_config = source_config
-
-    async def _remove_failed_provisional_kb(error: Exception) -> None:
-        try:
-            await delete_kb_resources_by_identity(
-                kb_id=kb.id,
-                kb_name=kb.name,
-                include_legacy_uploads=False,
-            )
-        except Exception as cleanup_error:  # noqa: BLE001 — keep the failed row hidden if cleanup breaks
-            logger.error(
-                "Could not clean up failed background URL knowledge base",
-                event="knowledge_base_url_cleanup_failed",
-                data={"kb_id": str(kb.id), "error_type": type(cleanup_error).__name__},
-            )
-            _mark_failed_creation_stale()
-            await save_website_processing_status_best_effort(kb, "cleanup_pending", str(error), is_active=False)
-
-    async with tenant_context(tenant_name):
-        try:
-            await _acquire_website_processing_lease(kb)
-            await _run_with_website_processing_heartbeat(rebuild_provisional_kb(kb), str(kb.id))
-        except _WebsiteIngestionLeaseLostError:
-            logger.warning(
-                "Background URL knowledge-base creation lost its processing lease",
-                event="knowledge_base_url_creation_lease_lost",
-                data={"kb_id": str(kb.id)},
-            )
-            return
-        except UnsafeUrlError as e:
-            logger.warning(
-                "Background URL knowledge-base creation rejected",
-                event="knowledge_base_url_creation_rejected",
-                data={"kb_id": str(kb.id), "error_type": type(e).__name__},
-            )
-            await _remove_failed_provisional_kb(e)
-        except Exception as e:  # noqa: BLE001 — background task must persist failure state
-            logger.error(
-                "Background URL knowledge-base creation failed",
-                event="knowledge_base_url_creation_failed",
-                data={"kb_id": str(kb.id), "error_type": type(e).__name__},
-            )
-            await _remove_failed_provisional_kb(e)
-        else:
-            try:
-                published = await publish_provisional_website_ingestion(
-                    str(kb.id),
-                    expected_status="processing",
-                    required_protocol=WEBSITE_PROVISIONAL_PUBLICATION_PROTOCOL,
-                )
-            except Exception as exc:  # noqa: BLE001 - atomic publication remains recoverable by the reaper.
-                logger.error(
-                    "Background URL knowledge-base publication was deferred",
-                    event="knowledge_base_url_publication_deferred",
-                    data={"kb_id": str(kb.id), "error_type": type(exc).__name__},
-                )
-                return
-            if not published:
-                logger.warning(
-                    "Background URL knowledge-base publication ownership changed",
-                    event="knowledge_base_url_publication_fenced",
-                    data={"kb_id": str(kb.id)},
-                )
-                return
-
-            source_config = dict(kb.source_config or {})
-            website_config = dict(source_config.get("website") or {})
-            source_config["processing_status"] = "ready"
-            website_config.pop("processing_error", None)
-            source_config["website"] = website_config
-            kb.source_config = source_config
-            try:
-                await register_kb_in_registry(kb)
-
-                from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
-
-                invalidate_tenant_prompt_block_cache(tenant_name)
-            except Exception as e:  # noqa: BLE001 — post-crawl wiring is best-effort
-                logger.error(
-                    "Background URL knowledge-base post-processing failed",
-                    event="knowledge_base_url_post_processing_failed",
-                    data={"kb_id": str(kb.id), "error_type": type(e).__name__},
-                )
-            logger.info(f"Background URL KB '{kb.name}' completed")
 
 
 @router.post(
     "/from-url",
     status_code=202,
-    response_model=KnowledgeBaseDetail,
+    response_model=KnowledgeBaseCreateJobResponse,
     responses=api_error_responses(400, 503),
 )
 async def create_kb_from_url(
     request: Request,
-    background_tasks: BackgroundTasks,
     # Basic configuration
     name: str = Form(...),
     description: str = Form(""),
@@ -254,16 +88,16 @@ async def create_kb_from_url(
     - Respectful delays between requests
     - Automatic HTML structure extraction
 
-    Crawling and indexing always run in a background task. A provisional,
-    inactive resource is saved with a "queued" processing status and the
-    endpoint returns 202 immediately; it becomes an active knowledge base only
-    after indexing succeeds.
+    The knowledge base is saved inactive and one crawl job is queued; it
+    becomes active only when that job succeeds. Poll ``GET /batches/{job_id}``.
+    It is not assigned to any agent.
     """
     selected_scope_path, current_user = await selected_knowledge_base_operation_scope(request, current_user)
-    if selected_scope_path is not None:
+    budget_context = current_user.runtime_budget_context
+    if budget_context is None:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Scoped knowledge-base creation is not supported.",
+            detail="Budget context is unavailable for knowledge-base creation.",
         )
 
     # Validate URL format
@@ -303,6 +137,7 @@ async def create_kb_from_url(
         overlap_percentage=overlap_percentage,
         vector_db_type=vector_db_type,
         chunking_strategy=chunking_strategy,
+        owner_scope=selected_scope_path[-1] if selected_scope_path is not None else None,
     )
     await validate_kb_embedding_model(embedding_model, current_user.tenant_name)
 
@@ -345,19 +180,17 @@ async def create_kb_from_url(
                 "crawl_delay": crawl_delay,
                 "exclude_patterns": exclude_list,
                 "include_patterns": include_list,
-                "provisional_publication_protocol": WEBSITE_PROVISIONAL_PUBLICATION_PROTOCOL,
             }
         },
+        owner_scope=selected_scope_path[-1] if selected_scope_path is not None else None,
     )
 
-    kb.source_config = {
-        **(kb.source_config or {}),
-        "processing_status": "queued",
-    }
-    # This is a provisional ingestion resource, not yet a knowledge base.
-    # Active catalog/search visibility begins only after indexing succeeds.
     with knowledge_base_scope_write_errors():
-        await kb.save_to_database(is_active=False)
-    background_tasks.add_task(_process_url_kb_in_background, kb, current_user.tenant_name)
-    logger.info(f"Queued KB '{name}' website crawl in background: {website_url}")
-    return await authorized_knowledge_base_detail(kb, request, current_user)
+        job_id = await submit_website_creation_job(
+            kb=kb,
+            user_id=current_user.user_id,
+            tenant_id=current_user.tenant_name,
+            budget_context=budget_context,
+        )
+    logger.info(f"Queued KB '{name}' website crawl as job {job_id}: {website_url}")
+    return KnowledgeBaseCreateJobResponse(knowledge_base_id=kb.id, job_id=job_id)

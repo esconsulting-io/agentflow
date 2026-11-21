@@ -900,12 +900,13 @@ class PGVectorDB(HybridSearchMixin):
                 if (
                     await conn.fetchval(
                         "SELECT id FROM batch_jobs WHERE id = $1 AND status = 'processing' "
-                        "AND claim_token = $2 AND metadata->>'operation' = $4 "
+                        "AND claim_token = $2 AND metadata->>'operation' = ANY($4::text[]) "
                         "AND metadata->'config'->>'kb_id' = $3 FOR UPDATE",
                         job_ownership.job_id,
                         job_ownership.token,
                         str(self.kb_id),
-                        "kb_reindex" if replace_all else "kb_ingest",
+                        # A creation's initial build publishes additively under its kb_reindex claim.
+                        ["kb_reindex"] if replace_all else ["kb_ingest", "kb_reindex"],
                     )
                     is None
                 ):
@@ -1002,12 +1003,16 @@ class PGVectorDB(HybridSearchMixin):
         logger.info(f"Added {len(chunks)} chunks for document '{document_id}' to KB '{self.kb_id}'")
 
     async def add_document_chunk_batches(
-        self, batches: list[DocumentChunkBatch], *, creation_ownership: CreationWorkerOwnership | None = None
+        self,
+        batches: list[DocumentChunkBatch],
+        *,
+        creation_ownership: CreationWorkerOwnership | None = None,
+        job_ownership: BatchJobOwnership | None = None,
     ) -> int:
         """Publish a bounded set of documents atomically, retaining unrelated evidence."""
         prepared = self._prepare_document_chunk_batches(batches)
         deleted_count = await self._write_document_chunk_batches(
-            prepared, replace_all=False, creation_ownership=creation_ownership
+            prepared, replace_all=False, job_ownership=job_ownership, creation_ownership=creation_ownership
         )
         self._cached_kb_dim = next((batch.embedding_dim for batch in prepared if batch.records), None)
         self._dim_check_disabled = False

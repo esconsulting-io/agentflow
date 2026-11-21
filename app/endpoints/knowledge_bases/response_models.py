@@ -235,6 +235,13 @@ KnowledgeBaseRefreshJobResponse = Annotated[
 ]
 
 
+class KnowledgeBaseCreateJobResponse(BaseModel):
+    """Response returned after queueing a knowledge base's creation job."""
+
+    knowledge_base_id: str = Field(..., description="ID of the inactive knowledge base the job builds")
+    job_id: str = Field(..., description="Batch job ID; poll GET /batches/{job_id} until it is terminal")
+
+
 class KnowledgeBaseDocumentUploadResponse(BaseModel):
     """Response returned after queueing document ingestion."""
 

@@ -1276,29 +1276,35 @@ async def increment_child_message_wake_count_in_session(session: Any, job_id: st
     return int(wakes)
 
 
+async def mark_completed_in_session(session: Any, ownership: BatchJobOwnership) -> bool:
+    """Complete a processing job in the caller's transaction while its claim is current."""
+    result = await session.execute(
+        sa.text(
+            """
+            UPDATE batch_jobs
+            SET status = 'completed',
+                completed_at = :now,
+                claim_token = NULL,
+                claim_started_at = NULL,
+                lease_expires_at = NULL,
+                heartbeat_at = NULL
+            WHERE id = :job_id
+              AND status = 'processing'
+              AND claim_token = :claim_token
+            """
+        ),
+        {**_ownership_params(ownership), "now": datetime.now(timezone.utc)},
+    )
+    return _owned_mutation_applied(result, ownership, "complete")
+
+
 async def mark_completed(ownership: BatchJobOwnership) -> bool:
     """Mark job as completed when still processing."""
     db = await get_database()
     async with db.async_session_factory() as session:
-        result = await session.execute(
-            sa.text(
-                """
-                UPDATE batch_jobs
-                SET status = 'completed',
-                    completed_at = :now,
-                    claim_token = NULL,
-                    claim_started_at = NULL,
-                    lease_expires_at = NULL,
-                    heartbeat_at = NULL
-                WHERE id = :job_id
-                  AND status = 'processing'
-                  AND claim_token = :claim_token
-                """
-            ),
-            {**_ownership_params(ownership), "now": datetime.now(timezone.utc)},
-        )
+        completed = await mark_completed_in_session(session, ownership)
         await session.commit()
-        return _owned_mutation_applied(result, ownership, "complete")
+        return completed
 
 
 async def mark_async_job_terminal_in_session(
@@ -2317,13 +2323,18 @@ async def lock_processing_claim_in_session(session: Any, ownership: BatchJobOwne
         )
 
 
+async def save_results_in_session(session: Any, ownership: BatchJobOwnership, results: list[dict[str, Any]]) -> None:
+    """Persist results in the caller's transaction only while the local processing claim is current."""
+    await lock_processing_claim_in_session(session, ownership)
+    await _write_results_in_session(session, ownership.job_id, results)
+
+
 async def save_results(ownership: BatchJobOwnership, results: list[dict[str, Any]]) -> None:
     """Persist results only while the local processing claim is current."""
     db = await get_database()
     async with db.async_session_factory() as session:
         try:
-            await lock_processing_claim_in_session(session, ownership)
-            await _write_results_in_session(session, ownership.job_id, results)
+            await save_results_in_session(session, ownership, results)
             await session.commit()
         except Exception:
             await session.rollback()
@@ -2448,6 +2459,30 @@ async def count_kb_ingest_outcomes(job_id: str) -> dict[str, int]:
                        ) AS indexed_items
                 FROM batch_job_items
                 WHERE job_id = :job_id
+                """
+            ),
+            {"job_id": job_id},
+        )
+        return dict(result.mappings().one())
+
+
+async def count_kb_reindex_outcomes(job_id: str) -> dict[str, int]:
+    """Read the per-file outcomes of a reindex (or file-creation) job's retained source snapshot."""
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        result = await session.execute(
+            sa.text(
+                """
+                SELECT COUNT(*) FILTER (WHERE s.state = 'failed') AS failed_items,
+                       COUNT(*) FILTER (WHERE s.state = 'empty') AS empty_items,
+                       COUNT(*) FILTER (WHERE s.state = 'indexed') AS indexed_items
+                FROM batch_jobs j
+                CROSS JOIN LATERAL jsonb_array_elements(j.metadata->'config'->'source_versions') AS version
+                JOIN kb_source_files s
+                  ON s.kb_id = CAST(j.metadata->'config'->>'kb_id' AS uuid)
+                 AND s.document_id = version->>'document_id'
+                 AND s.generation = CAST(version->>'generation' AS uuid)
+                WHERE j.id = :job_id
                 """
             ),
             {"job_id": job_id},

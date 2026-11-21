@@ -1,7 +1,7 @@
 """Partial website creation and refresh must publish usable pages without discarding failed-page evidence.
 
-Exercise the real crawler, chunker, build and creation helper. Only HTTP, model,
-object storage and database boundaries are replaced; no live inference is used.
+Creation and refresh share the crawl build step of the ``kb_refresh`` job. Exercise the real crawler, chunker and
+build. Only HTTP, model, object storage and database boundaries are replaced; no live inference is used.
 """
 
 from copy import deepcopy
@@ -10,9 +10,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.knowledge.creation_runtime import rebuild_provisional_kb
 from framework.knowledge.kb_persistence import build_kb_cache_fingerprint, build_kb_config_dict
-from framework.knowledge.knowledge_base import KnowledgeBase, _document_id_for_source_identity
+from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.refresh import _refresh_website
 from framework.knowledge.sources.url_safety import UnsafeUrlError
 from framework.knowledge.sources.website import WebsiteIngestionError
@@ -106,14 +105,13 @@ async def test_provisional_creation_indexes_usable_page_and_persists_child_warni
     serve(monkeypatch)
     before = build_kb_cache_fingerprint(kb)
 
-    assert await rebuild_provisional_kb(kb) == {_document_id_for_source_identity(SEED)}
+    assert await _refresh_website(kb, force_rebuild=True) == {"documents_indexed": 1, "chunks_indexed": 1}
 
     assert list(index) == [SEED]
     assert "Guests must follow the course policies." in "\n".join(index[SEED])
     vectors.add_document_chunk_batches.assert_awaited_once()
     embedder.embed_documents.assert_awaited_once()
-    config, options = saved[0]
-    assert options == {"is_active": False}
+    config = build_kb_config_dict(kb)
     crawl = config["source_config"]["website_crawl"]
     assert crawl["warning_count"] == 1
     assert crawl["warnings"] == [{"url": CHILD, "status_code": 404, "error": "HTTP 404"}]
@@ -164,7 +162,7 @@ async def test_provisional_creation_keeps_fatal_seed_protections(website_kb, mon
     serve(monkeypatch, **options)
 
     with pytest.raises(error, match=message):
-        await rebuild_provisional_kb(kb)
+        await _refresh_website(kb, force_rebuild=True)
 
     assert index == {"published": "Old published evidence"}
     vectors.replace_all_document_chunks.assert_not_awaited()
@@ -214,7 +212,7 @@ async def test_explicit_cloudflare_seed_still_fails_instead_of_silently_skipping
     requested = serve(monkeypatch)
 
     with pytest.raises(WebsiteIngestionError, match="HTTP 404"):
-        await rebuild_provisional_kb(kb)
+        await _refresh_website(kb, force_rebuild=True)
 
     assert requested == [seed]
     assert index == {"published": "Old published evidence"}

@@ -17,7 +17,6 @@ from framework.database.connection import get_async_session, get_current_tenant
 from framework.database.migration_models import Agent, AgentKnowledgeBases
 from framework.exceptions import ToolError
 from framework.knowledge import kb_document_reader
-from framework.knowledge.creation_runtime import rebuild_provisional_kb
 from framework.knowledge.exceptions import IndexingError
 from framework.knowledge.kb_document_lookup import lookup_kb_document_reference
 from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
@@ -31,7 +30,7 @@ from framework.knowledge.source_files import (
 from framework.knowledge.source_text import SourceTextReference
 from framework.plugins.contracts import ScopeRef
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
-from tests.integration.test_kb_source_creation import _stage, pipeline as pipeline
+from tests.integration.test_kb_source_creation import _stage, create_from_staged, pipeline as pipeline
 from tests.unit.knowledge.test_pdf_image_ingestion import IMAGE_TEXT, _model, _pdf
 from tools.knowledge.read_kb_document import read_kb_document
 
@@ -80,10 +79,13 @@ async def owned_source_kb(requires_database, monkeypatch):
         agent_id=agent_id,
         auth_principal=principal,
     )
-    yield SimpleNamespace(kb=kb, tenant=tenant, agent_id=agent_id, principal=principal)
+    owned = SimpleNamespace(kb=kb, tenant=tenant, agent_id=agent_id, principal=principal, jobs=[])
+    yield owned
     clear_context()
     await kb.close()
     async with get_async_session() as session:
+        await session.execute(sa.text("DELETE FROM batch_jobs WHERE id = ANY(:ids)"), {"ids": owned.jobs})
+        await session.execute(sa.text("DELETE FROM scoped_resource_bindings WHERE resource_id = :id"), {"id": kb.id})
         await session.execute(sa.text("DELETE FROM agents WHERE id=:id"), {"id": agent_id})
         await session.execute(sa.text("DELETE FROM knowledge_bases WHERE id=:id"), {"id": UUID(kb.id)})
         await session.commit()
@@ -95,22 +97,21 @@ def _page_text(page: str) -> str:
     return "\n".join(line.split("\t", 1)[1] for line in body.split("\n"))
 
 
-async def _ingest(owned, tmp_path, monkeypatch):
+async def _ingest(owned, pipeline, tmp_path, monkeypatch):
     path = tmp_path / "mixed-source.pdf"
     _pdf(path, image_pages=1, mixed=True)
     model = _model(monkeypatch)
     sources = _stage(owned.kb, tmp_path, [(path.name, path.read_bytes())])
-    assert await rebuild_provisional_kb(owned.kb, file_sources=sources) == {
-        source.document_id for source in sources.values()
-    }
-    await owned.kb.save_to_database(is_active=True)
+    owned.jobs.append(await create_from_staged(owned.kb, sources, pipeline.storage, owned.tenant))
+    [row] = await list_source_files(kb_id=UUID(owned.kb.id))
+    assert row.state == "indexed"
     return next(iter(sources.values())), model
 
 
 async def test_full_document_read_reuses_complete_published_text_after_reload(
     owned_source_kb, pipeline, tmp_path, monkeypatch
 ):
-    original, model = await _ingest(owned_source_kb, tmp_path, monkeypatch)
+    original, model = await _ingest(owned_source_kb, pipeline, tmp_path, monkeypatch)
     kb = owned_source_kb.kb
     fresh = await KnowledgeBase.load_from_database(kb.id)
     assert fresh is not None
@@ -151,7 +152,7 @@ async def test_full_document_read_reuses_complete_published_text_after_reload(
 async def test_inconsistent_source_text_cannot_bypass_published_original_binding(
     owned_source_kb, pipeline, tmp_path, monkeypatch, fault
 ):
-    original, model = await _ingest(owned_source_kb, tmp_path, monkeypatch)
+    original, model = await _ingest(owned_source_kb, pipeline, tmp_path, monkeypatch)
     kb = owned_source_kb.kb
     async with get_async_session() as session:
         chunks = (
@@ -231,7 +232,7 @@ async def test_inconsistent_source_text_cannot_bypass_published_original_binding
 async def test_failed_extracted_text_upload_preserves_the_previous_complete_projection(
     owned_source_kb, pipeline, tmp_path, monkeypatch, ingestion
 ):
-    original, model = await _ingest(owned_source_kb, tmp_path, monkeypatch)
+    original, model = await _ingest(owned_source_kb, pipeline, tmp_path, monkeypatch)
     kb = owned_source_kb.kb
     before = await lookup_kb_document_reference(kb_id=kb.id, document_id=original.document_id, file_path=None)
     retained = (await list_source_files(kb_id=UUID(kb.id)))[0]
@@ -278,7 +279,7 @@ async def test_failed_extracted_text_upload_preserves_the_previous_complete_proj
 async def test_incremental_image_failure_cannot_publish_empty_or_replace_prior_evidence(
     owned_source_kb, pipeline, tmp_path, monkeypatch
 ):
-    original, _model_service = await _ingest(owned_source_kb, tmp_path, monkeypatch)
+    original, _model_service = await _ingest(owned_source_kb, pipeline, tmp_path, monkeypatch)
     kb = owned_source_kb.kb
     before = await lookup_kb_document_reference(kb_id=kb.id, document_id=original.document_id, file_path=None)
     retained = (await list_source_files(kb_id=UUID(kb.id)))[0]

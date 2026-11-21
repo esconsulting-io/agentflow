@@ -6,7 +6,6 @@ Each handler receives ``(tenant_id, config)`` and returns an optional JSON-seria
 Job config keys (``scheduled_jobs.config_json``). Every key is optional; an absent key uses the default shown, and a
 present key must be a positive integer unless stated otherwise:
 
-- ``kb_processing_reaper``: ``stale_threshold_seconds`` (``KB_PROCESSING_STALE_THRESHOLD_SECONDS``).
 - ``llm_request_snapshot_reaper``: ``retention_days`` (``LLM_REQUEST_SNAPSHOT_RETENTION_DAYS``).
 - ``agent_lab_trace_phase_reaper``: ``retention_days`` (``AGENT_LAB_TRACE_PHASE_RETENTION_DAYS``).
 - ``wiki_page_version_reaper``: ``retention_days`` (``WIKI_PAGE_VERSION_RETENTION_DAYS``).
@@ -21,8 +20,6 @@ Every other job type reads no config keys.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from datetime import datetime
 from typing import Any
 
 from sqlalchemy import text
@@ -30,7 +27,6 @@ from sqlalchemy import text
 from config import settings as config_settings
 from config.settings import (
     AGENT_LAB_TRACE_PHASE_RETENTION_DAYS,
-    KB_PROCESSING_STALE_THRESHOLD_SECONDS,
     LLM_REQUEST_SNAPSHOT_RETENTION_DAYS,
     RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_BATCH_SIZE,
     RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_RUN_LIMIT,
@@ -65,7 +61,6 @@ DEFAULT_SCHEDULED_JOBS: tuple[dict[str, Any], ...] = (
     # Checkpointed recovery resumes on the next minute, not the next hour.
     {"job_type": "funder_hourly_reconciliation", "schedule": "* * * * *", "timezone": "UTC"},
     {"job_type": "usage_summary_daily", "schedule": "* * * * *", "timezone": "UTC"},
-    {"job_type": "kb_processing_reaper", "schedule": "*/10 * * * *", "timezone": "UTC"},
     {"job_type": "system_kb_reindex", "schedule": "0 6 * * 0", "timezone": "UTC"},
     {"job_type": "sleep_time_memory_recovery", "schedule": "*/5 * * * *", "timezone": "UTC"},
     {"job_type": "llm_request_snapshot_reaper", "schedule": "30 3 * * *", "timezone": "UTC"},
@@ -108,183 +103,6 @@ def _positive_int_config(config: dict[str, Any], key: str, default: int) -> int:
     if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
         raise ValueError(f"{key} must be a positive integer, got {value!r}")
     return value
-
-
-@dataclass(frozen=True)
-class _StrandedWebsiteIngestion:
-    kb_id: str
-    kb_name: str
-    is_active: bool
-    processing_status: str
-    has_documents: bool
-    updated_at: datetime | None = None
-    provisional_publication_protocol: str | None = None
-
-
-async def _get_stranded_website_ingestions(threshold_seconds: int) -> list[_StrandedWebsiteIngestion]:
-    """Fetch website-source ingestions with no progress past the threshold.
-
-    ``updated_at`` auto-bumps on every status write, so it is a reliable clock for
-    "no progress since". No ``tenant_id`` filter is needed: AgentFlow is
-    database-per-tenant, ``get_async_session`` resolves the current tenant's own
-    database from the tenant context the worker enters in ``poll_tenant``, and the
-    ``knowledge_bases`` table has no ``tenant_id`` column.
-    """
-    async with get_async_session() as session:
-        result = await session.execute(
-            text(
-                "SELECT id, name, is_active, "
-                "config->'source_config'->>'processing_status' AS processing_status, "
-                "EXISTS (SELECT 1 FROM kb_documents d WHERE d.kb_id = knowledge_bases.id) AS has_documents, "
-                "updated_at, "
-                "config->'source_config'->'website'->>'provisional_publication_protocol' "
-                "AS provisional_publication_protocol "
-                "FROM knowledge_bases "
-                "WHERE config->>'source_type' = 'website' AND config->'source_config'->>'processing_status' "
-                "IN ('queued', 'processing', 'cleanup_pending', 'publish_pending') "
-                "AND updated_at < now() - (:threshold * interval '1 second')"
-            ),
-            {"threshold": threshold_seconds},
-        )
-        return [
-            _StrandedWebsiteIngestion(
-                kb_id=str(row.id),
-                kb_name=str(row.name),
-                is_active=bool(row.is_active),
-                processing_status=str(row.processing_status),
-                has_documents=bool(row.has_documents),
-                updated_at=row.updated_at,
-                provisional_publication_protocol=(
-                    str(row.provisional_publication_protocol) if row.provisional_publication_protocol else None
-                ),
-            )
-            for row in result.fetchall()
-        ]
-
-
-async def handle_kb_processing_reaper(tenant_id: str, config: dict[str, Any]) -> dict[str, Any] | None:
-    """Terminalize stale website ingestion without hiding a published index."""
-    from framework.knowledge.creation_runtime import register_kb_in_registry
-    from framework.knowledge.kb_lifecycle import delete_kb_resources_by_identity
-    from framework.knowledge.kb_lookup import (
-        load_knowledge_base_without_initialization,
-        load_provisional_knowledge_base_without_initialization,
-    )
-    from framework.knowledge.kb_persistence import (
-        WEBSITE_PROVISIONAL_PUBLICATION_PROTOCOL,
-        claim_stale_provisional_website_ingestion,
-        publish_provisional_website_ingestion,
-        save_website_processing_status_best_effort,
-    )
-
-    threshold_seconds = _positive_int_config(config, "stale_threshold_seconds", KB_PROCESSING_STALE_THRESHOLD_SECONDS)
-    logger.info(f"Running kb_processing_reaper for tenant {tenant_id} (threshold {threshold_seconds}s)")
-
-    stranded_ingestions = await _get_stranded_website_ingestions(threshold_seconds)
-    if not stranded_ingestions:
-        return {"reaped": 0, "results": []}
-
-    fail_message = f"ingestion did not complete; marked failed by reaper after stale threshold ({threshold_seconds}s)"
-    results = []
-    for ingestion in stranded_ingestions:
-        recoverable_atomic_publication = ingestion.processing_status == "publish_pending" or (
-            ingestion.processing_status == "processing"
-            and ingestion.provisional_publication_protocol == WEBSITE_PROVISIONAL_PUBLICATION_PROTOCOL
-        )
-        if not ingestion.is_active and recoverable_atomic_publication and ingestion.has_documents:
-            kb = await load_provisional_knowledge_base_without_initialization(ingestion.kb_id)
-            if kb is None:
-                logger.warning(
-                    f"kb_processing_reaper could not load pending publication {ingestion.kb_id} (tenant {tenant_id})"
-                )
-                results.append({"kb_id": ingestion.kb_id, "status": "not_found"})
-                continue
-            published = await publish_provisional_website_ingestion(
-                ingestion.kb_id,
-                expected_status=ingestion.processing_status,
-                expected_updated_at=ingestion.updated_at,
-                required_protocol=(
-                    WEBSITE_PROVISIONAL_PUBLICATION_PROTOCOL if ingestion.processing_status == "processing" else None
-                ),
-            )
-            if not published:
-                results.append({"kb_id": ingestion.kb_id, "status": "state_changed"})
-                continue
-            source_config = dict(kb.source_config or {})
-            website_config = dict(source_config.get("website") or {})
-            source_config["processing_status"] = "ready"
-            website_config.pop("processing_error", None)
-            source_config["website"] = website_config
-            kb.source_config = source_config
-            try:
-                await register_kb_in_registry(kb)
-
-                from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
-
-                invalidate_tenant_prompt_block_cache(tenant_id)
-            except Exception as exc:  # noqa: BLE001 - publication is durable; report failed runtime wiring.
-                logger.error(
-                    "Recovered website publication but runtime finalization failed",
-                    event="knowledge_base_publication_finalization_failed",
-                    data={"kb_id": ingestion.kb_id, "error_type": type(exc).__name__},
-                    exc_info=True,
-                )
-                results.append({"kb_id": ingestion.kb_id, "status": "published_wiring_failed"})
-                continue
-            results.append({"kb_id": ingestion.kb_id, "status": "published"})
-            continue
-
-        if not ingestion.is_active and ingestion.processing_status != "cleanup_pending":
-            claimed = await claim_stale_provisional_website_ingestion(
-                ingestion.kb_id,
-                expected_status=ingestion.processing_status,
-                expected_updated_at=ingestion.updated_at,
-            )
-            results.append(
-                {
-                    "kb_id": ingestion.kb_id,
-                    "status": "cleanup_pending" if claimed else "state_changed",
-                }
-            )
-            continue
-
-        if not ingestion.is_active:
-            try:
-                cleanup = await delete_kb_resources_by_identity(
-                    kb_id=ingestion.kb_id,
-                    kb_name=ingestion.kb_name,
-                    include_legacy_uploads=False,
-                )
-            except Exception as exc:  # noqa: BLE001 - one stale ingestion must not block the tenant sweep.
-                logger.error(
-                    "Could not remove stale provisional website ingestion",
-                    event="knowledge_base_provisional_cleanup_failed",
-                    data={"kb_id": ingestion.kb_id, "error_type": type(exc).__name__},
-                    exc_info=True,
-                )
-                results.append({"kb_id": ingestion.kb_id, "status": "cleanup_failed"})
-                continue
-            results.append(
-                {
-                    "kb_id": ingestion.kb_id,
-                    "status": "deleted" if cleanup.verified else "deleted_with_cleanup_errors",
-                }
-            )
-            continue
-
-        kb = await load_knowledge_base_without_initialization(ingestion.kb_id)
-        if kb is None:
-            logger.warning(f"kb_processing_reaper could not load stranded KB {ingestion.kb_id} (tenant {tenant_id})")
-            results.append({"kb_id": ingestion.kb_id, "status": "not_found"})
-            continue
-        saved = await save_website_processing_status_best_effort(kb, "failed", fail_message)
-        results.append({"kb_id": ingestion.kb_id, "status": "failed" if saved else "save_failed"})
-
-    reaped = sum(
-        1 for result in results if result["status"] in {"failed", "deleted", "deleted_with_cleanup_errors", "published"}
-    )
-    logger.info(f"kb_processing_reaper terminalized {reaped} stranded website ingestion(s) for tenant {tenant_id}")
-    return {"reaped": reaped, "results": results}
 
 
 async def handle_llm_request_snapshot_reaper(tenant_id: str, config: dict[str, Any]) -> dict[str, Any]:
@@ -512,7 +330,6 @@ def register_all_handlers() -> None:
     register_job_handler(CONVERSATION_TOPICS_JOB_TYPE, run_conversation_topics)
     register_funder_handlers()
     register_job_handler("usage_summary_daily", handle_usage_summary_daily)
-    register_job_handler("kb_processing_reaper", handle_kb_processing_reaper)
     register_job_handler("system_kb_reindex", handle_system_kb_reindex)
     register_job_handler("sleep_time_memory_recovery", handle_sleep_time_memory_recovery)
     register_job_handler("llm_request_snapshot_reaper", handle_llm_request_snapshot_reaper)

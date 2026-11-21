@@ -35,6 +35,7 @@ from typing import TYPE_CHECKING, Any, cast
 import uuid
 
 import sqlalchemy as sa
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.context.tool_context import get_auth_principal, get_tenant_id
@@ -893,6 +894,7 @@ class KnowledgeBase:
         managed_sources: dict[str, SourceFileRecord] | None = None,
         creation_ownership: CreationWorkerOwnership | None = None,
         job_ownership: BatchJobOwnership | None = None,
+        initial_build: bool = False,
     ) -> set[str]:
         """
         Loads the vector DB from cache if valid, otherwise builds it from source.
@@ -901,7 +903,9 @@ class KnowledgeBase:
         empty set because no source documents were reprocessed.
 
         Provisional website creation may explicitly accept usable pages from a
-        partial crawl. Published rebuilds keep the strict default.
+        partial crawl. A creation job's ``initial_build`` of an empty knowledge
+        base adds its readable files and records unreadable ones as failed.
+        Published rebuilds keep the strict, replace-all default.
         """
         if self._eval_source is not None:
             raise ValueError("eval knowledge indexes must be prepared before reads; rebuild is forbidden")
@@ -911,6 +915,8 @@ class KnowledgeBase:
             managed_sources is None or not force_rebuild or creation_ownership is not None
         ):
             raise ValueError("A reindex job must rebuild a complete managed source snapshot")
+        if initial_build and job_ownership is None:
+            raise ValueError("An initial build must run under its creation job's claim")
         if not self.source_paths and managed_sources is None:
             self._source = None
             self._vector_db = self._create_vector_db()
@@ -967,7 +973,11 @@ class KnowledgeBase:
             async for doc in source_loader:  # type: ignore
                 docs_to_embed.append(doc)
 
-            if job_ownership is not None and cast(FileKnowledgeSource, self._source).extraction_errors:
+            if (
+                job_ownership is not None
+                and not initial_build
+                and cast(FileKnowledgeSource, self._source).extraction_errors
+            ):
                 raise ValueError("Some files could not be read; the existing index was preserved")
 
             crawl_errors = getattr(self._source, "crawl_errors", [])
@@ -1177,11 +1187,11 @@ class KnowledgeBase:
                     if record.source_file not in built_source_files and record.source_file not in extraction_errors
                 )
                 if document_batches:
-                    if job_ownership is not None:
+                    if job_ownership is not None and not initial_build:
                         await self.vector_db.replace_all_document_chunks(document_batches, job_ownership=job_ownership)
                     else:
                         await self.vector_db.add_document_chunk_batches(
-                            document_batches, creation_ownership=creation_ownership
+                            document_batches, creation_ownership=creation_ownership, job_ownership=job_ownership
                         )
                 await fail_source_processing(
                     kb_id=uuid.UUID(self.id),
@@ -2301,10 +2311,9 @@ class KnowledgeBase:
         is_active: bool | None = None,
         creation_ownership: CreationWorkerOwnership | None = None,
         processing_status: str | None = None,
+        session: AsyncSession | None = None,
     ) -> str:
-        """Save KB to PostgreSQL."""
-        db = await get_database()
-
+        """Save KB to PostgreSQL, in ``session``'s transaction when given (the caller commits)."""
         config = build_kb_config_dict(self)
 
         # Dynamic bucket name using tenant
@@ -2313,7 +2322,7 @@ class KnowledgeBase:
         s3_bucket = get_tenant_s3_bucket_name(self._tenant)
         s3_prefix = f"knowledge_bases/{self._id}/"
 
-        async with db.async_session_factory() as session:
+        async def write(session: AsyncSession) -> None:
             await validate_knowledge_base_owner_in_session(session, self.owner_scope)
             if creation_ownership is not None:
                 from framework.knowledge.creation_ownership import lock_creation_worker_in_session
@@ -2387,7 +2396,13 @@ class KnowledgeBase:
                 )
                 session.add(kb_record)
 
-            await session.commit()
+        if session is None:
+            db = await get_database()
+            async with db.async_session_factory() as own_session:
+                await write(own_session)
+                await own_session.commit()
+        else:
+            await write(session)
 
         self._db_backed = True
         self.source_config = config["source_config"]

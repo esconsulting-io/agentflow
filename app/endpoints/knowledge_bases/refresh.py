@@ -249,7 +249,7 @@ async def refresh_knowledge_base(
 ) -> KnowledgeBaseRefreshJobResponse:
     """Return a queued job; poll ``/batches/{job_id}`` until terminal."""
     kb_id = str(knowledge_base_id)
-    kb = await get_authorized_kb_from_database(kb_id, current_user, request=request, write=True)
+    kb = await get_authorized_kb_from_database(kb_id, current_user, request=request, write=True, management=True)
     _, current_user = await selected_knowledge_base_operation_scope(request, current_user)
     if current_user.runtime_budget_context is None:
         raise ApiError(

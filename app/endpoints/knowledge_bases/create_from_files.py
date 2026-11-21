@@ -21,7 +21,6 @@ from app.api_errors import ApiError, api_error_responses
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.api_errors import knowledge_base_scope_write_error
 from app.endpoints.knowledge_bases.authorization import selected_knowledge_base_operation_scope
-from app.endpoints.knowledge_bases.list_get import authorized_knowledge_base_detail
 from app.endpoints.knowledge_bases.processors import (
     parse_field_alphas,
     parse_json_field,
@@ -33,15 +32,14 @@ from app.endpoints.knowledge_bases.processors import (
     validate_kb_embedding_model,
     validate_kb_icon_request,
 )
-from app.endpoints.knowledge_bases.response_models import KnowledgeBaseDetail
+from app.endpoints.knowledge_bases.response_models import KnowledgeBaseCreateJobResponse
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from config.settings import DEFAULT_CHUNK_CONTEXT_MODEL
 from framework.knowledge.creation_runtime import (
-    assign_kb_to_main_agent,
     create_kb_instance,
     generate_and_persist_kb_description,
-    process_and_index_kb,
-    register_kb_in_registry,
+    prepare_creation_source,
+    submit_file_creation_job,
 )
 from framework.knowledge.kb_lifecycle import delete_kb_resources_by_identity
 from framework.knowledge.scope_policy import KnowledgeBaseOwnerError
@@ -66,7 +64,7 @@ from framework.llm.litellm_service import (
     RunBudgetReached,
 )
 from framework.plugins.contracts import PluginProviderUnavailableError
-from framework.services.s3_service import TenantStorageNotProvisioned, TenantStorageUnavailable
+from framework.services.s3_service import TenantStorageNotProvisioned, TenantStorageUnavailable, get_s3_service
 from framework.services.tenant_llm_service import TenantModelPolicyError
 from framework.utils.async_tasks import await_cancellation_safe, fire_and_forget
 
@@ -173,8 +171,8 @@ def _cleanup_archive_temps(temp_paths: list[str], temp_dirs: list[str]) -> None:
 
 @router.post(
     "",
-    status_code=201,
-    response_model=KnowledgeBaseDetail,
+    status_code=status.HTTP_202_ACCEPTED,
+    response_model=KnowledgeBaseCreateJobResponse,
     responses=api_error_responses(400, 503),
 )
 async def create_kb_from_files(
@@ -221,13 +219,16 @@ async def create_kb_from_files(
     - Zip archives (automatically extracted)
     - Multiple file uploads
 
-    Returns KB immediately with optional async enrichment queued in background.
+    Stores the originals and queues one ingestion job. The knowledge base is
+    inactive until that job succeeds; poll ``GET /batches/{job_id}``. It is
+    not assigned to any agent.
     """
     selected_scope_path, current_user = await selected_knowledge_base_operation_scope(request, current_user)
-    if selected_scope_path is not None:
+    budget_context = current_user.runtime_budget_context
+    if budget_context is None:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Scoped knowledge-base creation is not supported.",
+            detail="Budget context is unavailable for knowledge-base creation.",
         )
     target_kb_id = uuid.uuid4()
 
@@ -261,6 +262,7 @@ async def create_kb_from_files(
             overlap_percentage=overlap_percentage,
             vector_db_type=vector_db_type,
             chunking_strategy=chunking_strategy,
+            owner_scope=selected_scope_path[-1] if selected_scope_path is not None else None,
         )
         await validate_kb_embedding_model(embedding_model, current_user.tenant_name)
 
@@ -336,11 +338,11 @@ async def create_kb_from_files(
         _cleanup_archive_temps(archive_temp_paths, archive_temp_dirs)
         source_type = determine_source_type(saved_files)
 
-        # Create KB instance
+        original_filenames = [cast(str, file_obj.filename) for file_obj in all_files]
         kb = create_kb_instance(
             name=name,
             description=description,
-            source_paths=saved_files,
+            source_paths=[],
             source_type=source_type,
             # Chunk context
             chunk_context_model=chunk_context_model,
@@ -368,38 +370,48 @@ async def create_kb_from_files(
             created_by_user_id=current_user.user_id,
             tenant=current_user.tenant_name,
             source_config=file_source_config,
+            owner_scope=selected_scope_path[-1] if selected_scope_path is not None else None,
             kb_id=str(target_kb_id),
         )
+        # Resolve the tenant's effective embedding model, which the sources' processing fingerprint includes.
+        await kb._prepare_embedding_model()
+        storage = get_s3_service(current_user.tenant_name)
+        sources = []
+        for path, filename in zip(saved_files, original_filenames, strict=True):
+            source = prepare_creation_source(
+                kb_id=kb.id,
+                source_path=path,
+                original_filename=filename,
+                media_type=mimetypes.guess_type(filename)[0],
+            )
+            stored_key = await storage.upload_kb_file(
+                kb_id=kb.id, local_file_path=path, original_filename=source.original_filename
+            )
+            if stored_key != source.object_key:
+                raise ValueError("Source storage returned a different object identity")
+            sources.append(source)
+        submission = await submit_file_creation_job(
+            kb=kb,
+            sources=sources,
+            user_id=current_user.user_id,
+            tenant_id=current_user.tenant_name,
+            budget_context=budget_context,
+        )
 
-        # Persist and index the KB (S3 upload + chunking + enrichment + embedding + vector storage)
-        # Enrichment happens during chunking if enabled (cached, async)
-        await process_and_index_kb(kb, original_filenames=[cast(str, file_obj.filename) for file_obj in all_files])
-
-        # Register in runtime registry and assign to MainAgent
-        await register_kb_in_registry(kb)
-        await assign_kb_to_main_agent(kb.id)
-        from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
-
-        invalidate_tenant_prompt_block_cache(current_user.tenant_name)
-
-        # Auto-generate description in the background so the POST returns
-        # immediately. The KB row already exists at this point — the task
-        # just patches ``description`` once the LLM call returns, and
-        # ``fire_and_forget`` owns lifecycle and error logging.
+        # The description needs only the file names, so it does not wait for ingestion.
         if enable_llm_enrichment and not description.strip():
             fire_and_forget(
                 generate_and_persist_kb_description(
                     kb,
                     file_names=saved_files,
                     tenant_id=current_user.tenant_name,
-                    budget_context=current_user.runtime_budget_context,
+                    budget_context=budget_context,
                 ),
                 description=f"kb-description-gen kb_id={kb.id}",
             )
 
-        logger.info(f"Created KB '{name}' from {len(saved_files)} files")
-
-        return await authorized_knowledge_base_detail(kb, request, current_user)
+        logger.info(f"Queued KB '{name}' creation from {len(saved_files)} files as job {submission.job_id}")
+        return KnowledgeBaseCreateJobResponse(knowledge_base_id=kb.id, job_id=submission.job_id)
 
     except (HTTPException, UploadValidationError):
         raise
@@ -428,17 +440,6 @@ async def create_kb_from_files(
                     data={"kb_id": str(kb.id)},
                 )
 
-        # Cleanup on error
-        try:
-            dir_path = resolve_kb_upload_dir(
-                tenant=current_user.tenant_name,
-                kb_id=str(target_kb_id),
-            )
-            if dir_path.exists():
-                shutil.rmtree(dir_path, ignore_errors=True)
-        except OSError as cleanup_error:
-            logger.warning(f"Failed to cleanup directory {dir_path}: {cleanup_error}")
-
         # Operational failures with dedicated API mappings (429/503 handlers in
         # app/asgi.py) must keep their identity after cleanup — masking them as
         # a generic 500 hid the root cause from operators during live testing.
@@ -451,3 +452,9 @@ async def create_kb_from_files(
     finally:
         _close_files(opened_archive_files)
         _cleanup_archive_temps(archive_temp_paths, archive_temp_dirs)
+        # The originals are in storage (or creation failed); the worker never reads this request's local copies.
+        shutil.rmtree(
+            resolve_kb_upload_dir(tenant=current_user.tenant_name, kb_id=str(target_kb_id)), ignore_errors=True
+        )
+        if kb is not None:
+            await kb.close()

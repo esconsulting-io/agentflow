@@ -1,23 +1,26 @@
-"""Runtime helpers shared by synchronous and durable KB creation flows."""
+"""Knowledge-base creation: the inactive row's settings, its sources, and the one batch job that builds it.
+
+Files build on ``kb_reindex``; a website crawls on ``kb_refresh``.
+
+``framework.knowledge.creation_publication`` owns the job's terminal transaction.
+"""
 
 import hashlib
-import mimetypes
 from pathlib import Path
 from typing import Any
 import uuid
 
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from framework.batch.job_store import BatchJobAlreadyExists, JobMetadata, create_job_in_session
 from framework.budget.context import BudgetContext
-from framework.knowledge import kb_registry
+from framework.database.connection import get_async_session, get_current_tenant
+from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
+from framework.knowledge.creation_publication import CREATION_JOB_CONFIG_KEY
 from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
 from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.knowledge.source_files import (
-    SourceFileInput,
-    SourceProcessingFailure,
-    admit_initial_source_files,
-    begin_source_processing,
-    fail_source_processing,
-    verify_local_source_file,
-)
+from framework.knowledge.source_files import SourceFileInput, admit_initial_source_files_in_session
+from framework.knowledge.source_jobs import SourceJobSubmission
 from framework.llm.reasoning import background_reasoning_for_model
 from framework.logging.enhanced_logger import get_logger
 from framework.services import ServiceRegistry
@@ -34,9 +37,8 @@ async def generate_and_persist_kb_description(
 ) -> None:
     """Generate a KB description from its source file names and patch the KB row.
 
-    Raises on LLM/persistence failure — each caller owns its own best-effort
-    boundary (fire_and_forget for the inline flow, the durable worker's
-    post-publish guard for the operations flow).
+    Raises on LLM/persistence failure; the create route runs it under
+    ``fire_and_forget``, which owns the best-effort boundary.
     """
     from framework.knowledge.kb_persistence import update_kb_description
     from framework.llm.litellm_service import LiteLLMService
@@ -80,72 +82,6 @@ async def generate_and_persist_kb_description(
     kb.description = generated
     await update_kb_description(kb.id, generated)
     invalidate_tenant_prompt_block_cache(tenant_id)
-
-
-async def rebuild_provisional_kb(
-    kb: KnowledgeBase,
-    *,
-    file_sources: dict[str, SourceFileInput] | None = None,
-) -> set[str]:
-    """Build a provisional KB from source without accepting cached chunks."""
-    if file_sources is not None and not kb._db_backed:
-        raise ValueError("Managed creation requires a persisted provisional knowledge base")
-    await kb.initialize(load_source=False)
-    if file_sources is None:
-        indexed_documents = await kb.build_or_load(
-            force_rebuild=True,
-            allow_partial_website_crawl=kb.source_type == "website",
-        )
-    else:
-        from framework.services.s3_service import get_s3_service
-
-        versions = await admit_initial_source_files(
-            kb_id=uuid.UUID(kb.id),
-            sources=list(file_sources.values()),
-            processing_fingerprint=build_kb_cache_fingerprint(kb),
-        )
-        records = await begin_source_processing(
-            kb_id=uuid.UUID(kb.id),
-            versions=versions,
-            processing_fingerprint=build_kb_cache_fingerprint(kb),
-        )
-        by_id = {record.document_id: record for record in records}
-        pending = {
-            path: by_id[source.document_id]
-            for path, source in file_sources.items()
-            if by_id[source.document_id].state == "processing"
-        }
-        try:
-            for path, record in pending.items():
-                verify_local_source_file(path, record)
-            storage = get_s3_service(kb._storage_tenant())
-            for path, record in pending.items():
-                uploaded_key = await storage.upload_kb_file(
-                    kb_id=kb.id, local_file_path=path, original_filename=record.original_filename
-                )
-                if uploaded_key != record.object_key:
-                    raise ValueError("Source storage returned a different object identity")
-            indexed_documents = {record.document_id for record in records if record.state == "indexed"}
-            if pending:
-                indexed_documents |= await kb.build_or_load(force_rebuild=True, managed_sources=pending)
-        except Exception:
-            await fail_source_processing(
-                kb_id=uuid.UUID(kb.id),
-                failures=[
-                    SourceProcessingFailure(
-                        document_id=record.document_id,
-                        generation=record.generation,
-                        error_message="File processing could not finish. Retry processing.",
-                    )
-                    for record in pending.values()
-                ],
-            )
-            raise
-    if not indexed_documents:
-        raise ValueError("empty_source")
-    if file_sources is None:
-        await kb.save_to_database(is_active=False)
-    return indexed_documents
 
 
 def create_kb_instance(
@@ -214,39 +150,6 @@ def create_kb_instance(
     return kb
 
 
-async def process_and_index_kb(
-    kb: KnowledgeBase,
-    *,
-    original_filenames: list[str] | None = None,
-) -> set[str]:
-    """Persist the KB, build its initial index, and return indexed document IDs."""
-    file_sources = None
-    if original_filenames is not None:
-        file_sources = {
-            path: prepare_creation_source(
-                kb_id=kb.id,
-                source_path=path,
-                original_filename=filename,
-                media_type=mimetypes.guess_type(filename)[0],
-            )
-            for path, filename in zip(kb.source_paths, original_filenames, strict=True)
-        }
-        kb.source_paths = []
-    await kb.save_to_database(is_active=False, processing_status="processing")
-    indexed_documents = (
-        await rebuild_provisional_kb(kb, file_sources=file_sources)
-        if file_sources is not None
-        else await kb.initialize()
-    )
-    if not indexed_documents:
-        raise ValueError("empty_source")
-    # Completed extraction outcomes must survive the connection-only reload
-    # used by search, including files which produced no readable content.
-    await kb.save_to_database(is_active=True, processing_status="ready")
-    logger.info(f"KB '{kb.name}' indexed {len(indexed_documents)} source files")
-    return indexed_documents
-
-
 def prepare_creation_source(
     *, kb_id: str, source_path: str, original_filename: str | None, media_type: str | None
 ) -> SourceFileInput:
@@ -269,31 +172,82 @@ def prepare_creation_source(
     )
 
 
-async def assign_kb_to_main_agent(kb_id: str) -> None:
-    """Assign a newly created KB to the active system MainAgent."""
-    from sqlalchemy import text
+def _creation_job_metadata(
+    *, operation: str, kb_id: str, tenant_id: str, budget_context: BudgetContext, **config: Any
+) -> JobMetadata:
+    if tenant_id != get_current_tenant():
+        raise ValueError("Knowledge-base creation tenant differs from the active database tenant")
+    return JobMetadata(
+        operation=operation,
+        config={"kb_id": kb_id, CREATION_JOB_CONFIG_KEY: True, **config},
+        tenant_id=tenant_id,
+        budget_context=budget_context.model_dump(mode="json", by_alias=True),
+        runtime_scope_snapshot=capture_current_runtime_scope_snapshot(),
+    )
 
-    from framework.database.connection import get_database
 
-    db = await get_database()
-    async with db.async_session_factory() as session:
-        main_agent_id = await session.scalar(
-            text(
-                "SELECT id FROM agents WHERE name = 'MainAgent' AND is_system_agent = true AND is_active = true LIMIT 1"
-            )
+async def _insert_queued_row(session: AsyncSession, kb: KnowledgeBase) -> None:
+    """Insert the inactive KB row in the creation transaction, so no row can exist without its job."""
+    await kb.save_to_database(is_active=False, processing_status="queued", session=session)
+    await session.flush()
+
+
+async def submit_file_creation_job(
+    *,
+    kb: KnowledgeBase,
+    sources: list[SourceFileInput],
+    user_id: str,
+    tenant_id: str,
+    budget_context: BudgetContext,
+) -> SourceJobSubmission:
+    """Insert the inactive KB, admit its stored originals and queue the ``kb_reindex`` job, in one transaction.
+
+    The job builds the whole snapshot through the same retained-source build as a rebuild, so title, context and
+    multi-vector field embeddings are produced and the index publishes atomically.
+    """
+    job_id = str(uuid.uuid4())
+    async with get_async_session() as session:
+        await _insert_queued_row(session, kb)
+        versions = await admit_initial_source_files_in_session(
+            session,
+            kb_id=uuid.UUID(kb.id),
+            sources=sources,
+            processing_fingerprint=build_kb_cache_fingerprint(kb),
         )
-        if not main_agent_id:
-            logger.warning("MainAgent not found in database, skipping KB assignment")
-            return
+        metadata = _creation_job_metadata(
+            operation="kb_reindex",
+            kb_id=kb.id,
+            tenant_id=tenant_id,
+            budget_context=budget_context,
+            source_versions=[version.model_dump(mode="json") for version in versions],
+        )
+        existing = await create_job_in_session(
+            session, job_id=job_id, user_id=user_id, items=[{"kb_id": kb.id}], metadata=metadata
+        )
+        if existing is not None:
+            raise BatchJobAlreadyExists("Knowledge-base creation job identity is already in use")
+        await session.commit()
+    return SourceJobSubmission(job_id=job_id, versions=tuple(versions))
 
-    await db.assign_knowledge_base(main_agent_id, kb_id)
-    logger.info(f"Assigned KB {kb_id} to MainAgent ({main_agent_id})")
 
-
-async def register_kb_in_registry(kb: KnowledgeBase) -> None:
-    """Register a ready KB in the tenant-scoped in-process registry."""
-    try:
-        await kb_registry.register(kb, auto_initialize=False)
-        logger.info(f"Registered KB '{kb.name}' (ID: {kb.id}) in registry")
-    except (RuntimeError, OSError) as e:
-        logger.warning(f"Failed to register KB in registry: {e}")
+async def submit_website_creation_job(
+    *,
+    kb: KnowledgeBase,
+    user_id: str,
+    tenant_id: str,
+    budget_context: BudgetContext,
+) -> str:
+    """Insert the inactive website KB and queue the ``kb_refresh`` job that crawls it, in one transaction."""
+    metadata = _creation_job_metadata(
+        operation="kb_refresh", kb_id=kb.id, tenant_id=tenant_id, budget_context=budget_context
+    )
+    job_id = str(uuid.uuid4())
+    async with get_async_session() as session:
+        await _insert_queued_row(session, kb)
+        existing = await create_job_in_session(
+            session, job_id=job_id, user_id=user_id, items=[{"kb_id": kb.id}], metadata=metadata
+        )
+        if existing is not None:
+            raise BatchJobAlreadyExists("Knowledge-base creation job identity is already in use")
+        await session.commit()
+    return job_id

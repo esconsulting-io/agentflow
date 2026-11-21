@@ -434,12 +434,6 @@ RUNTIME_SCOPE_POLICY_SNAPSHOT_CLEANUP_RUN_LIMIT = _bounded_positive_int_env(
 AGENT_LAB_TRACE_PHASE_RETENTION_DAYS = _positive_int_env("AGENT_LAB_TRACE_PHASE_RETENTION_DAYS", "21")
 
 # ============ KNOWLEDGE BASE / RAG DEFAULTS ============
-# Website-source ingestion runs as an in-process FastAPI BackgroundTasks job; a
-# worker restart mid-crawl can strand the source at processing_status
-# "queued"/"processing". The kb_processing_reaper removes unpublished
-# provisional rows and marks refreshes of published indexes failed once their
-# last status write is older than this threshold.
-KB_PROCESSING_STALE_THRESHOLD_SECONDS = _positive_int_env("KB_PROCESSING_STALE_THRESHOLD_SECONDS", "1800")
 DEFAULT_EMBEDDING_MODEL = "openai/text-embedding-3-small"
 
 

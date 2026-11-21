@@ -215,77 +215,35 @@ async def lock_kb_source_custody_in_session(session: AsyncSession, *, kb_id: UUI
     return fingerprint
 
 
-async def admit_initial_source_files(
+async def admit_initial_source_files_in_session(
+    session: AsyncSession,
     *,
     kb_id: UUID,
     sources: list[SourceFileInput],
     processing_fingerprint: str,
-    creation_ownership: CreationWorkerOwnership | None = None,
 ) -> list[SourceVersion]:
-    """Admit an unpublished creation snapshot, or resume that exact snapshot.
-
-    Creation's resource ledger owns storage compensation. A resumed attempt
-    must retain the same identities and bytes; it cannot repair or adopt a
-    different source set by overwriting custody.
-    """
+    """Take custody of a new knowledge base's uploaded originals in the caller's creation-job transaction."""
     if not sources or len({source.document_id for source in sources}) != len(sources):
         raise ValueError("Initial sources must be non-empty and refer to unique documents")
     if re.fullmatch(r"[0-9a-f]{64}", processing_fingerprint) is None:
         raise ValueError("Initial processing fingerprint must be exact")
-    async with get_async_session() as session:
-        if creation_ownership is not None:
-            from framework.knowledge.creation_ownership import lock_creation_worker_in_session
-
-            await lock_creation_worker_in_session(session, creation_ownership, kb_id=kb_id)
-        fingerprint = await lock_kb_source_custody_in_session(session, kb_id=kb_id)
-        if await session.scalar(
-            sa.text("SELECT (is_active OR source_index_empty) FROM knowledge_bases WHERE id = :kb_id"), {"kb_id": kb_id}
-        ):
-            raise SourceGenerationConflict("Initial sources cannot be admitted to a published knowledge base")
-        existing = (
-            (
-                await session.execute(
-                    sa.select(KBSourceFileModel.__table__)
-                    .where(KBSourceFileModel.kb_id == kb_id)
-                    .order_by(KBSourceFileModel.document_id)
-                )
-            )
-            .mappings()
-            .all()
-        )
-        if not existing:
-            # Model preparation can select a tenant-specific embedding model.
-            # Pin only its fingerprint while this unpublished row is locked;
-            # never rewrite settings or deactivate a published KB to admit it.
-            await session.execute(
-                sa.text(
-                    "UPDATE knowledge_bases SET config=jsonb_set(config, '{cache_fingerprint}', "
-                    "to_jsonb(CAST(:fingerprint AS text))) WHERE id=:kb_id"
-                ),
-                {"kb_id": kb_id, "fingerprint": processing_fingerprint},
-            )
-            versions = await register_source_files_in_session(session, kb_id=kb_id, sources=sources, state="queued")
-        else:
-            expected = {source.document_id: source for source in sources}
-            if (
-                fingerprint != processing_fingerprint
-                or len(existing) != len(expected)
-                or any(
-                    row["document_id"] not in expected
-                    or row["state"] == "removed"
-                    or row["processing_fingerprint"] != fingerprint
-                    or any(row[key] != value for key, value in expected[row["document_id"]].model_dump().items())
-                    for row in existing
-                )
-            ):
-                raise SourceGenerationConflict("Creation source custody differs from its retained input snapshot")
-            by_id = {row["document_id"]: row["generation"] for row in existing}
-            versions = [
-                SourceVersion(document_id=source.document_id, generation=by_id[source.document_id])
-                for source in sources
-            ]
-        await session.commit()
-    return versions
+    await lock_kb_source_custody_in_session(session, kb_id=kb_id)
+    if await session.scalar(
+        sa.text("SELECT (is_active OR source_index_empty) FROM knowledge_bases WHERE id = :kb_id"), {"kb_id": kb_id}
+    ):
+        raise SourceGenerationConflict("Initial sources cannot be admitted to a published knowledge base")
+    if await session.scalar(sa.select(sa.exists().where(KBSourceFileModel.kb_id == kb_id))):
+        raise SourceGenerationConflict("Initial sources were already admitted to this knowledge base")
+    # Model preparation can select a tenant-specific embedding model. Pin only
+    # its fingerprint while this unpublished row is locked.
+    await session.execute(
+        sa.text(
+            "UPDATE knowledge_bases SET config=jsonb_set(config, '{cache_fingerprint}', "
+            "to_jsonb(CAST(:fingerprint AS text))) WHERE id=:kb_id"
+        ),
+        {"kb_id": kb_id, "fingerprint": processing_fingerprint},
+    )
+    return await register_source_files_in_session(session, kb_id=kb_id, sources=sources, state="queued")
 
 
 async def advance_source_generations_in_session(
