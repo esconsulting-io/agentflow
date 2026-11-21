@@ -188,6 +188,75 @@ async def test_generated_preparation_failure_is_structured_and_never_saved(revis
     persist.assert_not_awaited()
 
 
+@pytest.mark.parametrize("anchor", [None, 0.5])
+@pytest.mark.parametrize("grouped", [False, True])
+async def test_forecast_without_bands_returns_repair_feedback_before_save_then_accepts_corrected_join(
+    revision, anchor, grouped
+):
+    """A browser-invalid forecast must not return saved=true to the agent (Micron chart regression)."""
+    from framework.artifacts.authored_content import AuthoredArtifactContent
+    from framework.models.executable import EventType
+
+    current, storage, runtime = revision
+    current.artifact_type = "line_chart"
+    storage.catalog.return_value = [SimpleNamespace(id="chart-type", name="line_chart")]
+    author = AuthoredArtifactContent(current.conversation_id)
+    current.content = await author.prepare(
+        "line_chart",
+        {
+            "rows": [{"year": "FY2026", "actual": 0.64}],
+            "label_key": "year",
+            "series": [{"key": "actual", "label": "Reported"}],
+        },
+    )
+    original = deepcopy(current.content)
+    rows = [
+        {"year": "FY2026", "actual": 0.64, "forecast": anchor},
+        {"year": "FY2027E", "actual": None, "forecast": 0.74},
+    ]
+    content = {
+        "rows": rows,
+        "label_key": "year",
+        "series": [
+            {"key": "actual", "label": "Reported", "role": "actual"},
+            {"key": "forecast", "label": "Consensus", "role": "forecast"},
+        ],
+    }
+    if grouped:
+        # A valid first group must not hide the broken join in the second.
+        content["group_key"] = "region"
+        content["rows"] = [
+            {**row, "region": "A", "forecast": 0.64 if row["year"] == "FY2026" else 0.74} for row in rows
+        ] + [{**row, "region": "B"} for row in reversed(rows)]
+    emitted = [
+        event
+        async for event in update_artifact.get().run(
+            {"artifact_id": current.id, "expected_content_hash": canonical_json_hash(original), "content": content},
+            runtime=runtime,
+        )
+    ]
+    errors = [event for event in emitted if event.type == EventType.ERROR]
+    assert len(errors) == 1
+    assert errors[0].content["error_type"] == "ArtifactContentInvalid"
+    assert (
+        "forecast 'forecast' must start at the last 'actual' row with an equal value"
+        in errors[0].content["error_message"]
+    )
+    assert not [event for event in emitted if event.type in (EventType.DELTA, EventType.END)]
+    storage.save.assert_not_awaited()
+    assert current.content == original
+
+    for row in content["rows"]:
+        if row["year"] == "FY2026":
+            row["forecast"] = row["actual"]
+    events = [
+        event async for event in update_artifact(current.id, canonical_json_hash(original), content, runtime=runtime)
+    ]
+    assert events[0]["content"]["dataset"]["rows"] == content["rows"]
+    assert events[1]["saved"] is True
+    storage.save.assert_awaited_once()
+
+
 @pytest.mark.parametrize("stale", [False, True])
 async def test_generated_revision_prepares_attachments_only_for_current_snapshot(revision, monkeypatch, stale):
     current, storage, runtime = revision

@@ -90,6 +90,29 @@ async def test_owner_preparation_recomputes_read_only_fields_and_rejects_native_
     assert current.content == writes[0]
 
 
+@pytest.mark.parametrize("extra_actual", [False, True])
+async def test_forecast_roles_without_bands_reject_missing_or_ambiguous_actual_anchor(extra_actual):
+    from framework.artifacts.authored_content import AuthoredArtifactContent, AuthoredArtifactValidationError
+
+    series = [
+        {"key": "actual", "label": "Actual", "role": "actual"},
+        {"key": "forecast", "label": "Forecast", "role": "forecast"},
+    ]
+    rows = [{"date": "2026-11-01", "actual": None, "forecast": 2}]
+    expected = "must start at the last 'actual' row"
+    if extra_actual:
+        series.append({"key": "another_actual", "label": "Other actual", "role": "actual"})
+        rows = [{"date": "2026-11-01", "actual": 2, "another_actual": 2, "forecast": 2}]
+        expected = "can have only one actual series"
+    author = AuthoredArtifactContent("conv_forecast_roles")
+    with pytest.raises(AuthoredArtifactValidationError, match=expected):
+        await author.prepare("line_chart", {"label_key": "date", "series": series, "rows": rows})
+
+    # A forecast-only chart is valid: it has no actual series to connect to.
+    saved = await author.prepare("line_chart", {"label_key": "date", "series": [series[1]], "rows": rows})
+    assert saved["dataset"]["rows"] == rows
+
+
 async def test_visual_snapshots_rebind_only_authorized_sources_and_preserve_presentation_edits(monkeypatch):
     """A saved visual cannot accept forged data/provenance or discard forecast obligations on an edit."""
     from copy import deepcopy

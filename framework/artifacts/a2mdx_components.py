@@ -687,8 +687,15 @@ def _forecast_bands(
     return bands
 
 
-def _validate_band_rows(name: str, bands: list[_Band], roles: dict[str, str], rows: list[dict[str, JsonValue]]) -> None:
-    by_series: dict[str, list[_Band]] = {}
+def _validate_forecast_rows(
+    name: str, bands: list[_Band], roles: dict[str, str], rows: list[dict[str, JsonValue]]
+) -> None:
+    actuals = [key for key, role in roles.items() if role == "actual"]
+    if len(actuals) > 1:
+        raise ValueError(f"{name} can have only one actual series")
+    # A forecast line must connect even when it has no interval bands. The
+    # browser applies this contract to every series with role="forecast".
+    by_series: dict[str, list[_Band]] = {key: [] for key, role in roles.items() if role == "forecast"}
     for band in bands:
         by_series.setdefault(band.series, []).append(band)
     for series, series_bands in by_series.items():
@@ -712,16 +719,19 @@ def _validate_band_rows(name: str, bands: list[_Band], roles: dict[str, str], ro
                 if previous is not None and not (low <= previous[0] and previous[1] <= high):
                     raise ValueError(f"{name} row {index}: the {band.level:g}% band must contain the narrower band")
                 previous = (low, high)
-        actuals = [key for key, role in roles.items() if role == "actual"]
         for actual in actuals:
             last_actual = max((i for i, row in enumerate(rows) if row.get(actual) is not None), default=None)
             first_forecast = min((i for i, row in enumerate(rows) if row.get(series) is not None), default=None)
-            if last_actual is None or first_forecast is None:
+            if first_forecast is None:
                 continue
-            if first_forecast != last_actual or rows[last_actual][actual] != rows[last_actual][series]:
+            if (
+                last_actual is None
+                or first_forecast != last_actual
+                or rows[last_actual][actual] != rows[last_actual][series]
+            ):
                 raise ValueError(
                     f"{name} forecast {series!r} must start at the last {actual!r} row with an equal value, so "
-                    "the line and bands connect"
+                    "the actual and forecast lines connect"
                 )
 
 
@@ -980,16 +990,22 @@ def _validate_chart_series(
         row_limit = CHART_ROW_LIMIT
     records = _record_rows(resolve_component_value(attributes["rows"], data), name, row_limit=row_limit)
     _validate_member_rows(name, members, records)
-    if bands:
+    if name == "LineChart" and (roles or bands):
         if group_key is None:
-            _validate_band_rows(name, bands, roles, records)
+            _validate_forecast_rows(name, bands, roles, records)
         else:
-            # Band, nesting and connection rules hold within each group's own series.
+            # The renderer aligns every group to one first-seen label axis.
             per_group: dict[str, list[dict[str, JsonValue]]] = {}
+            label_positions: dict[str, int] = {}
             for record in records:
+                label = _string(record.get(label_key), f"{name} row label")
+                label_positions.setdefault(label, len(label_positions))
                 per_group.setdefault(_string(record.get(group_key), f"{name} group value"), []).append(record)
             for group_records in per_group.values():
-                _validate_band_rows(name, bands, roles, group_records)
+                axis_rows = sorted(
+                    group_records, key=lambda row: label_positions[_string(row.get(label_key), f"{name} row label")]
+                )
+                _validate_forecast_rows(name, bands, roles, axis_rows)
     for row in records:
         group: str | None = None
         if group_key is not None:
