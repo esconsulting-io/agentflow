@@ -646,7 +646,7 @@ def _compile_analyst_result(content: str) -> AgentLabRecommendationResult:
             path = explanation.path.value
             value = (
                 config.runtime_overrides.get(path)
-                if path in LLM_CONFIG_KEYS or path == "enable_reflection"
+                if path in LLM_CONFIG_KEYS or path in {"reasoning_effort", "enable_reflection"}
                 else getattr(config, path)
             )
             if value is None:
