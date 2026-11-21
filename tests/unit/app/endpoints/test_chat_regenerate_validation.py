@@ -39,6 +39,7 @@ from framework.execution import request_lock as request_dedup_module
 from framework.execution.request_lock import RequestLockLease
 from framework.execution.runtime_context import RuntimeContext
 from framework.guardrails.execution import GuardrailExecutionPlan
+from framework.knowledge.automatic_search import AutomaticKnowledgeSearch
 from framework.models.agent_models import AgentConfig
 from framework.models.enums import ExecutionType
 from framework.models.kb_retrieval_options import KBRetrievalOptions
@@ -241,8 +242,8 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
     async def _stub_resolve_entities(_refs: list[Any], *, db: Any) -> list[Any]:  # noqa: ARG001
         return []
 
-    async def _stub_search_knowledge_bases_by_ids(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
-        return {"results": [], "total_results": 0}
+    async def _stub_automatic_knowledge_search(*_args: Any, **_kwargs: Any) -> AutomaticKnowledgeSearch:
+        return AutomaticKnowledgeSearch(None, ())
 
     async def _stub_build_prompt_blocks(*_args: Any, **_kwargs: Any) -> tuple[None, list]:
         return None, []
@@ -321,7 +322,7 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
     # Non-regenerate continuations run the turn-serialization guard; no run is in flight.
     monkeypatch.setattr(execution_module, "_active_conversation_run", _stub_active_conversation_run)
     monkeypatch.setattr(prep_mod, "resolve_entities", _stub_resolve_entities)
-    monkeypatch.setattr(prep_mod, "search_knowledge_bases_by_ids", _stub_search_knowledge_bases_by_ids)
+    monkeypatch.setattr(prep_mod, "automatic_knowledge_search", _stub_automatic_knowledge_search)
     monkeypatch.setattr(prep_mod, "load_db_prompt_blocks", _stub_load_db_prompt_blocks)
     monkeypatch.setattr(prep_mod, "build_registered_prompt_blocks", _stub_build_prompt_blocks)
     monkeypatch.setattr(prep_mod, "auto_recall_archival_memory", _stub_recall_archival)

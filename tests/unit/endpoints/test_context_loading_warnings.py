@@ -14,9 +14,12 @@ import pytest
 
 from app.endpoints import chat_preparation as exec_mod
 from framework.models.enums import ExecutionType
+from framework.models.kb_retrieval_options import KBRetrievalOptions, resolve_agent_retrieval_options
 from framework.prompts.errors import PromptBlockContractError
 
 pytestmark = pytest.mark.unit
+
+_OPTIONS = resolve_agent_retrieval_options(KBRetrievalOptions(), None)
 
 
 def _request(*, knowledge_bases: list[str] | None) -> Any:
@@ -37,11 +40,13 @@ async def test_agent_default_kb_search_failure_warns(monkeypatch):
     async def _boom(**kwargs):  # noqa: ANN003, ARG001
         raise RuntimeError("vector db down")
 
-    monkeypatch.setattr(exec_mod, "search_knowledge_bases_by_ids", _boom)
+    monkeypatch.setattr(exec_mod, "automatic_knowledge_search", _boom)
 
-    outcome = await exec_mod._search_knowledge_bases_best_effort(
-        _request(knowledge_bases=None),
+    outcome = await exec_mod.search_knowledge_bases_best_effort(
         ["kb-default"],
+        message="what is the policy?",
+        model=None,
+        retrieval_options=_OPTIONS,
         conversation_history_for_rewrite=None,
         failure_label="Knowledge base search",
     )
@@ -62,12 +67,14 @@ async def test_kb_search_http_exception_still_surfaces(monkeypatch):
     async def _search_conflict(**kwargs):  # noqa: ANN003, ARG001
         raise HTTPException(status_code=409, detail="search conflict")
 
-    monkeypatch.setattr(exec_mod, "search_knowledge_bases_by_ids", _search_conflict)
+    monkeypatch.setattr(exec_mod, "automatic_knowledge_search", _search_conflict)
 
     with pytest.raises(HTTPException) as exc_info:
-        await exec_mod._search_knowledge_bases_best_effort(
-            _request(knowledge_bases=None),
+        await exec_mod.search_knowledge_bases_best_effort(
             ["kb-default"],
+            message="what is the policy?",
+            model=None,
+            retrieval_options=_OPTIONS,
             conversation_history_for_rewrite=None,
             failure_label="Knowledge base search",
         )
@@ -79,7 +86,7 @@ def test_kb_timeout_warning_reaches_model_block_and_client_payload():
     machine-readable client payload."""
     warning = exec_mod._context_loading_timeout_warning("knowledge_bases", requested_count=2)
 
-    block = exec_mod._context_loading_warning_block([warning])
+    block = exec_mod.context_loading_warning_block([warning])
     assert block is not None
     assert "<context_loading_warnings>" in block
     assert "knowledge_bases (search_timeout)" in block
@@ -100,7 +107,7 @@ def test_system_prompt_degradation_warnings_render():
         code="prompt_blocks_degraded",
         message="Part of the agent's configured system prompt could not be loaded for this turn.",
     )
-    block = exec_mod._context_loading_warning_block([blocks_warning])
+    block = exec_mod.context_loading_warning_block([blocks_warning])
     assert "system_prompt (prompt_blocks_degraded)" in block
     assert blocks_warning.as_payload()["code"] == "prompt_blocks_degraded"
 

@@ -20,7 +20,6 @@ from framework.knowledge.document_source import (
     build_knowledge_base_viewer_locator,
     document_viewer_is_addressable,
 )
-from framework.knowledge.kb_lookup import list_knowledge_bases
 from framework.knowledge.kb_search_model_view import chunk_section
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.mixins.result_fusion import fuse_cross_kb_results
@@ -57,57 +56,6 @@ def _all_kbs_share_embedder(knowledge_bases: list[Any], shared_embedder: Any) ->
         if embedder is not shared_embedder:
             return False
     return True
-
-
-async def search_knowledge_bases_by_ids(
-    *,
-    kb_ids: list[str],
-    params: SearchParams,
-    limit: int | None = None,
-    per_kb_limit: int | None = None,
-    max_concurrency: int = 5,
-) -> dict[str, Any]:
-    """
-    Convenience function to search KBs by ID list.
-
-    This is a thin wrapper that loads KBs from the registry/database
-    and calls search_multiple_kbs. Use this when you have KB IDs rather
-    than KnowledgeBase objects.
-
-    Args:
-        kb_ids: List of knowledge base IDs or names to search
-        params: Search configuration
-        limit: Maximum results to return
-
-    Returns:
-        Dict with keys: results, total_results, search_metadata
-    """
-    result_limit = limit if limit is not None else params.top_k
-    search_type = _search_type_value(params)
-    knowledge_bases = await list_knowledge_bases(limit=100, kb_ids=kb_ids)
-
-    if not knowledge_bases:
-        return {
-            "results": [],
-            "total_results": 0,
-            "search_metadata": build_search_contract_metadata(
-                query=params.query,
-                search_type=search_type,
-                limit=result_limit,
-                similarity_threshold=params.similarity_threshold,
-                multi_kb=True,
-                knowledge_bases_searched=[],
-                truncated=False,
-            ),
-        }
-
-    return await search_multiple_kbs(
-        knowledge_bases=knowledge_bases,
-        params=params,
-        limit=result_limit,
-        per_kb_limit=per_kb_limit,
-        max_concurrency=max_concurrency,
-    )
 
 
 async def search_multiple_kbs(

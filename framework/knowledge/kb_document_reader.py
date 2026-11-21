@@ -1,8 +1,7 @@
 """Paged reads of one knowledge-base source document for the model.
 
-Authorization mirrors retrieval's KB resolution and the document viewer: the KB must be inside the signed runtime
-entitlement and the run-scoped allowlist, assigned to the calling agent, and readable by the requesting user. Every
-refusal returns the same NOT_FOUND as a missing document, so the model cannot tell unauthorized from absent.
+Authorization is ``framework.knowledge.run_access``: the KB must be readable by this agent run, and every refusal
+returns the same NOT_FOUND as a missing document, so the model cannot tell unauthorized from absent.
 
 Pages are line-addressed and numbered by ``framework.tools.line_pages``. The header names the document by file name or
 public URL, never by a server path.
@@ -14,22 +13,10 @@ from pathlib import Path
 import uuid
 
 from config.settings import settings
-from framework.context.tool_context import (
-    get_agent_id,
-    get_auth_principal,
-    get_is_tenant_admin,
-    get_knowledge_bases,
-    get_tenant_id,
-    get_user_id,
-)
-from framework.database.connection import get_database
+from framework.context.tool_context import get_agent_id, get_tenant_id
 from framework.exceptions import ToolError
-from framework.execution.scoped_runtime import runtime_managed_file_is_enabled, runtime_resource_is_enabled
-from framework.knowledge.access_policy import can_read_knowledge_base
 from framework.knowledge.citation_locator import parse_kb_document_locator
 from framework.knowledge.document_source import WEB_SOURCE_TYPES, resolve_document_source_type
-from framework.knowledge.kb_document_lookup import lookup_kb_document_reference
-from framework.knowledge.kb_lookup import list_knowledge_bases
 from framework.knowledge.kb_search_model_view import UNTRUSTED_REFERENCE_CONTENT
 from framework.knowledge.kb_source_objects import (
     KBSourceObjectIntegrityError,
@@ -37,7 +24,7 @@ from framework.knowledge.kb_source_objects import (
     KBSourceObjectTooLargeError,
     read_kb_source_object,
 )
-from framework.knowledge.scope_policy import runtime_principal_can_read_knowledge_base
+from framework.knowledge.run_access import require_readable_kb_document
 from framework.knowledge.source_text import SourceTextReference
 from framework.knowledge.sources.file import extract_file_bytes
 from framework.logging.enhanced_logger import get_logger
@@ -55,23 +42,9 @@ assert READ_PAGE_CHARS + _HEADER_BUDGET_CHARS <= MAX_TOOL_EVENT_CONTENT_CHARS, (
     "A knowledge-base document page must fit one tool event"
 )
 
-KB_DOCUMENT_NOT_FOUND_MESSAGE = (
-    "KB document not found. Pass the source of a retrieval passage unchanged; never build a kb:// URI from a "
-    "filename or slug."
-)
-
 
 def _error(error_type: str, message: str, *, retryable: bool = False) -> ToolError:
     return ToolError(message=message, tool_name=TOOL_NAME, error_type=error_type, is_retryable=retryable)
-
-
-def _not_found(reason: str, *, kb_id: str, document_id: str) -> ToolError:
-    logger.info(
-        "KB document read refused",
-        event=f"tool.{TOOL_NAME}.refused",
-        data={"kb_id": kb_id, "document_id": document_id, "reason": reason},
-    )
-    return _error("NOT_FOUND", KB_DOCUMENT_NOT_FOUND_MESSAGE)
 
 
 def parse_kb_source(source: str) -> tuple[str, str]:
@@ -89,57 +62,16 @@ def parse_kb_source(source: str) -> tuple[str, str]:
 async def read_kb_document_page(source: str, *, max_lines: int, start_line: int) -> str:
     """Render the page of an authorized KB document that starts at ``start_line``."""
     kb_id, document_id = parse_kb_source(source)
-    agent_id = get_agent_id()
-    if not agent_id:
-        raise _error("ACCESS_DENIED", "Reading knowledge-base documents requires an agent execution context")
     tenant_id = get_tenant_id()
     if not tenant_id:
         raise _error("ACCESS_DENIED", "Reading knowledge-base documents requires a tenant context")
-
-    principal = get_auth_principal()
-    if not runtime_resource_is_enabled(
-        principal, resource_type="knowledge_base", resource_name=kb_id, resource_id=kb_id
-    ):
-        raise _not_found("runtime_resource_denied", kb_id=kb_id, document_id=document_id)
-    scoped_kb_ids = get_knowledge_bases()
-    if scoped_kb_ids is not None and kb_id not in scoped_kb_ids:
-        raise _not_found("outside_run_scope", kb_id=kb_id, document_id=document_id)
-    db = await get_database()
-    if kb_id not in await db.get_knowledge_bases(agent_id):
-        raise _not_found("not_assigned", kb_id=kb_id, document_id=document_id)
-    kb = next(
-        (candidate for candidate in await list_knowledge_bases(kb_ids=[kb_id], limit=1) if candidate.id == kb_id), None
+    record, reference = await require_readable_kb_document(
+        kb_id, document_id, agent_id=get_agent_id(), tool_name=TOOL_NAME
     )
-    if kb is None:
-        raise _not_found("kb_unavailable", kb_id=kb_id, document_id=document_id)
-    if not runtime_principal_can_read_knowledge_base(principal, kb_id, kb.owner_scope) or not can_read_knowledge_base(
-        kb, user_id=get_user_id(), is_tenant_admin=get_is_tenant_admin()
-    ):
-        raise _not_found("not_readable", kb_id=kb_id, document_id=document_id)
-    if not runtime_resource_is_enabled(
-        principal, resource_type="knowledge_base", resource_name=kb.name, resource_id=kb_id
-    ):
-        raise _not_found("runtime_resource_denied", kb_id=kb_id, document_id=document_id)
-
-    try:
-        reference = await lookup_kb_document_reference(
-            kb_id=kb_id,
-            document_id=document_id,
-            file_path=None,
-            source_is_readable=lambda source_id, source_file: runtime_managed_file_is_enabled(
-                principal, kb_id=kb_id, document_id=source_id, resource_name=source_file
-            ),
-        )
-    except KBSourceObjectIntegrityError as exc:
-        raise _error("SOURCE_INTEGRITY", "KB document source text is unavailable. Reindex the knowledge base.") from exc
-    if reference is None:
-        raise _not_found("document_missing", kb_id=kb_id, document_id=document_id)
     source_file = reference["source_file"]
-    if not runtime_managed_file_is_enabled(
-        principal, kb_id=kb_id, document_id=reference["document_id"], resource_name=source_file
-    ):
-        raise _not_found("runtime_file_denied", kb_id=kb_id, document_id=document_id)
-    web_sourced = resolve_document_source_type(reference, default_source_type=kb.source_type) in WEB_SOURCE_TYPES
+    web_sourced = (
+        resolve_document_source_type(reference, default_source_type=record.config["source_type"]) in WEB_SOURCE_TYPES
+    )
     source_text = (
         SourceTextReference.model_validate_json(reference["source_text"]) if "source_text" in reference else None
     )
@@ -213,4 +145,4 @@ async def read_kb_document_page(source: str, *, max_lines: int, start_line: int)
     return render_line_page(header, page)
 
 
-__all__ = ["KB_DOCUMENT_NOT_FOUND_MESSAGE", "parse_kb_source", "read_kb_document_page"]
+__all__ = ["parse_kb_source", "read_kb_document_page"]

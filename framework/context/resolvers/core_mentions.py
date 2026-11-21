@@ -18,13 +18,15 @@ from framework.context.entity_resolvers import (
     build_unresolved_ref,
     entity_resolver,
 )
+from framework.context.tool_context import get_agent_id
 from framework.knowledge.kb_document_reader import TOOL_NAME as KB_DOCUMENT_READER_TOOL_NAME
+from framework.knowledge.kb_lookup import resolve_knowledge_base_records
+from framework.knowledge.run_access import readable_run_knowledge_bases
 from framework.logging.enhanced_logger import get_logger
 from framework.mentions.defaults import get_builtin_mention_definitions
 from framework.mentions.models import MentionHydrationResult
 from framework.mentions.providers import get_provider, require_mention_provider_available
 from framework.security.redaction import redact_text
-from tools.internal.retrieval import _resolve_searchable_knowledge_bases
 
 logger = get_logger()
 
@@ -113,10 +115,11 @@ async def resolve_core_mention_entities(refs: list[dict[str, Any]]) -> EntityRes
         failed_ids: set[str] = set()
         hydrated_ids = [ref_id for ref_id, item in hydrated.items() if item is not None]
         if isinstance(provider, KnowledgeBaseMentionProvider) and hydrated_ids:
-            resolution = await _resolve_searchable_knowledge_bases(hydrated_ids)
-            searchable_ids = {kb.id for kb in resolution.knowledge_bases}
-            failed_ids = {failure.kb_id for failure in resolution.load_failures}
-            for failure in resolution.load_failures:
+            readable = await readable_run_knowledge_bases(hydrated_ids, agent_id=get_agent_id())
+            loaded, load_failures = await resolve_knowledge_base_records(readable)
+            searchable_ids = {kb.id for kb in loaded}
+            failed_ids = {failure.kb_id for failure in load_failures}
+            for failure in load_failures:
                 logger.warning(
                     "Knowledge-base mention search runtime unavailable",
                     event="mention_provider.hydrate_failed",

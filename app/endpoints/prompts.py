@@ -22,6 +22,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api_errors import ApiError, api_error_responses
 from app.endpoints.agent_assignment_routes import AgentIdPath
 from app.endpoints.attachment_access import gather_authorized_attachment_contents
+from app.endpoints.chat_preparation import (
+    KnowledgeSearchOutcome,
+    context_loading_warning_block,
+    search_knowledge_bases_best_effort,
+)
 from app.endpoints.knowledge_base_scope import (
     bind_knowledge_base_scope_authority,
     resolve_requested_agent_knowledge_base_scope,
@@ -43,6 +48,7 @@ from app.endpoints.shared import (
     ProspectiveSystemPromptPreviewRequest,
     SystemPromptPreviewRequest,
     SystemPromptPreviewResponse,
+    UnavailablePromptSection,
     _add_memory_recall_to_turn,
     _resolve_agent_db_id,
     get_agent_by_id,
@@ -50,12 +56,6 @@ from app.endpoints.shared import (
     prompt_block_payloads_for_principal,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user, security
-from app.schemas.knowledge_bases import resolve_agent_retrieval_options
-from config.settings import (
-    DEFAULT_RETRIEVAL_SEARCH_TYPE,
-    DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD,
-    DEFAULT_RETRIEVAL_TOP_K,
-)
 from framework.agents.access import agent_is_accessible
 from framework.agents.agent import Agent
 from framework.agents.new_agent_template import new_agent_prompt_catalog
@@ -87,7 +87,6 @@ from framework.execution.runtime_context import AgentInvocationMode, RuntimeCont
 from framework.execution.scoped_runtime import runtime_resource_is_enabled
 from framework.extensions import RequestUserProfile
 from framework.extensions.catalog_exposure import is_artifact_exposed_in_catalog, is_tool_exposed_in_catalog
-from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
 from framework.knowledge.retrieval_mode import resolve_retrieval_mode
 from framework.knowledge.scope_policy import runtime_principal_can_read_owner
 from framework.knowledge_bases import list_knowledge_bases
@@ -97,6 +96,7 @@ from framework.memory.auto_recall import (
 )
 from framework.memory.recall import ArchivalRecallMatch
 from framework.models.inline_prompt_block import InlinePromptBlock
+from framework.models.kb_retrieval_options import resolve_agent_retrieval_options
 from framework.models.memory_policy import resolve_memory_policy
 from framework.plugins.contracts import PluginProviderUnavailableError
 from framework.prompts.agent_targets import validate_agent_execution_role
@@ -719,32 +719,19 @@ async def _preview_system_prompt_for_agent(
                 logger.warning(f"Context reference resolution failed for preview: {exc}")
                 return ContextRefResolution([], [])
 
-        async def _search_kb() -> dict[str, Any] | None:
-            if retrieval_mode == "tool_calls" or not allowed_kb_ids or not request.message:
-                return None
-            try:
-                search_params = resolve_agent_retrieval_options(
-                    agent.config.kb_retrieval_options, None
-                ).to_search_params(
-                    query=request.message,
-                    default_top_k=DEFAULT_RETRIEVAL_TOP_K,
-                    default_search_type=DEFAULT_RETRIEVAL_SEARCH_TYPE,
-                    default_similarity_threshold=DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD,
-                    fallback_enable_query_rewrite=False,
-                )
-                search_result = await search_knowledge_bases_by_ids(
-                    kb_ids=allowed_kb_ids,
-                    params=search_params,
-                    limit=search_params.top_k,
-                )
-            except HTTPException:
-                raise
-            except Exception as exc:  # noqa: BLE001
-                logger.warning(f"Knowledge base search failed for preview: {exc}")
-                return None
-            if search_result.get("results") and search_result["total_results"] > 0:
-                return search_result
-            return None
+        retrieval_options = resolve_agent_retrieval_options(agent.config.kb_retrieval_options, None)
+
+        async def _search_kb() -> KnowledgeSearchOutcome:
+            if retrieval_mode == "tool_calls" or not request.message:
+                return KnowledgeSearchOutcome(None, [])
+            return await search_knowledge_bases_best_effort(
+                allowed_kb_ids,
+                message=request.message,
+                model=request.model,
+                retrieval_options=retrieval_options,
+                conversation_history_for_rewrite=None,
+                failure_label="Knowledge base search for preview",
+            )
 
         prompt_configs = {} if request.prompt_config is not None else await _load_prompt_configs(current_user.user_id)
         prompt_config = prompt_configs.get(agent_db_id) if isinstance(prompt_configs, dict) else None
@@ -845,7 +832,8 @@ async def _preview_system_prompt_for_agent(
         file_contents = cast(list[dict[str, Any]], preview_results[0])
         context_resolution = cast(ContextRefResolution, preview_results[1])
         all_entities = context_resolution.entities
-        kb_results = cast(dict[str, Any] | None, preview_results[2])
+        kb_search = cast(KnowledgeSearchOutcome, preview_results[2])
+        kb_results = kb_search.results
         context_blocks_snapshot, db_prompt_blocks = cast(
             tuple[dict[str, str], list[PromptBlockDefinition]],
             preview_results[3],
@@ -901,7 +889,7 @@ async def _preview_system_prompt_for_agent(
             packed = build_llm_input_with_context_tags(
                 message=llm_input,
                 kb_results=kb_results,
-                max_kb_results_per_kb=agent.config.kb_retrieval_options.context_chunk_limit,
+                max_kb_results_per_kb=retrieval_options.context_chunk_limit,
                 attachments=[attached_document(content) for content in file_contents],
                 entities=all_entities,
                 unavailable=context_resolution.unavailable,
@@ -928,6 +916,9 @@ async def _preview_system_prompt_for_agent(
             None,
             recall_owner_user_id=current_user.user_id,
         )
+        kb_warning_block = context_loading_warning_block(kb_search.warnings)
+        if kb_warning_block is not None:
+            memory_prompt_reminders.append(kb_warning_block)
 
         user_message_content: Any | None = build_user_content(
             enriched_text=llm_input,
@@ -1046,7 +1037,10 @@ async def _preview_system_prompt_for_agent(
             ],
             rendered_blocks=rendered_blocks,
             invocation_mode=request.invocation_mode,
-            unavailable_sections=[],
+            unavailable_sections=[
+                UnavailablePromptSection(section="knowledge_bases", reason=warning.message)
+                for warning in kb_search.warnings
+            ],
         )
 
     except (ApiError, HTTPException, PromptConfigReadTimeout):

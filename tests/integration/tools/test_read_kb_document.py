@@ -24,18 +24,20 @@ import pytest_asyncio
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import JSONB
 
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from config import settings as config
 from framework.budget.funder_runtime import close_funder_runtime, start_funder_runtime
 from framework.context.tool_context import clear_context
 from framework.database.connection import get_database, tenant_context
 from framework.database.migration_models import KnowledgeBaseModel
+from framework.execution.runtime_context import RuntimeContext
 from framework.knowledge import kb_registry
 from framework.knowledge.citation_locator import build_kb_document_locator
-from framework.knowledge.kb_document_reader import KB_DOCUMENT_NOT_FOUND_MESSAGE
 from framework.knowledge.knowledge_base import KnowledgeBase
+from framework.knowledge.run_access import KB_DOCUMENT_NOT_FOUND_MESSAGE
 from framework.tools.result_serialization import READ_PAGE_CHARS
 from tests.fixtures.pdf_documents import Page, Text, build_pdf
-from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
 from tests.integration.tools.kb_files_world import (
     DeterministicEmbeddingProvider,
     InMemoryS3,
@@ -242,13 +244,22 @@ async def world(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.Mo
         await client.aclose()
 
 
-async def _read(world: World, source: str, **arguments: int) -> list:
+async def _read(
+    world: World,
+    source: str,
+    *,
+    auth_principal: AuthenticatedPrincipal | None = None,
+    request_context: RuntimeContext | None = None,
+    **arguments: int,
+) -> list:
     return await run_tool(
         read_kb_document,
         {"source": source, **arguments},
         tenant=world.tenant,
         user_id=_U1,
         agent_id=world.agent_x,
+        auth_principal=auth_principal,
+        request_context=request_context,
     )
 
 
@@ -384,6 +395,109 @@ async def test_missing_unreadable_and_unassigned_documents_are_the_same_not_foun
     assert [(error["error_type"], error["error_message"]) for error in errors] == [
         ("NOT_FOUND", KB_DOCUMENT_NOT_FOUND_MESSAGE)
     ] * 3
+    assert world.s3.reads() == reads_before
+
+
+_ATHENS = {"provider": "fake", "scopeType": "account", "scopeId": "athens"}
+
+
+def _kb_decision(resource_type: str, resource_id: str) -> dict[str, object]:
+    return {
+        "version": "v1",
+        "registered": True,
+        "strategy": "partitioned",
+        "resource_type": resource_type,
+        "resource_id": resource_id,
+        "binding_action": "remove",
+        "enabled": False,
+        "binding_document": {},
+        "scope_type": "account",
+        "scope_id": "athens",
+    }
+
+
+def _athens_reader(world: World, detail: dict[str, object] | None = None) -> AuthenticatedPrincipal:
+    """U1 at the verified Athens scope, with an optional signed effective-config detail."""
+    return authenticated_principal_fixture(
+        user_id=_U1,
+        tenant_name=world.tenant,
+        runtime_provider="fake",
+        runtime_scope_path=(_ATHENS,),
+        **({"runtime_context": {"effectiveConfigDetail": detail}} if detail is not None else {}),
+    )
+
+
+async def _own(world: World, kb: KnowledgeBase, scope_id: str) -> None:
+    async with tenant_context(world.tenant):
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            await session.execute(
+                sa.update(KnowledgeBaseModel)
+                .where(KnowledgeBaseModel.id == uuid.UUID(kb.id))
+                .values(owner_provider="fake", owner_scope_type="account", owner_scope_id=scope_id)
+            )
+            await session.commit()
+    kb_registry.clear(global_clear=True)
+
+
+async def test_the_run_scope_and_signed_runtime_scope_refuse_kb_documents_before_storage(world: World) -> None:
+    """Fails when read_kb_document serves a document outside an empty run allowlist, a governed empty KB catalog, a
+    KB disabled by name, a sibling owner's KB even with a signed binding, a scoped KB to a caller with no runtime
+    scope, or a managed file the signed decisions disable; or reads storage before refusing."""
+    source = _source(world, world.kb_a, "A/kestrel_restart.md")
+    document_id = world.documents["A/kestrel_restart.md"]
+    await _own(world, world.kb_a, "athens")
+    assert "Kestrel Restart Procedure" in tool_result(await _read(world, source, auth_principal=_athens_reader(world)))
+
+    governed = {"effectiveResourceBindings": [], "governedResourceTypes": ["knowledge_base"], "resourceDecisions": []}
+    cases: dict[str, dict[str, object]] = {
+        "empty run allowlist": {"request_context": RuntimeContext(knowledge_bases=[])},
+        "governed empty catalog": {"auth_principal": _athens_reader(world, governed)},
+        "disabled by name": {
+            "auth_principal": _athens_reader(
+                world, {"resourceDecisions": [_kb_decision("knowledge_base", world.kb_a.name)]}
+            )
+        },
+        "managed file disabled": {
+            "auth_principal": _athens_reader(world, {"resourceDecisions": [_kb_decision("managed_file", document_id)]})
+        },
+        "no runtime scope": {},
+    }
+    reads_before = world.s3.reads()
+    for case, scope in cases.items():
+        error = tool_error(await _read(world, source, **scope))
+        assert (error["error_type"], error["error_message"]) == ("NOT_FOUND", KB_DOCUMENT_NOT_FOUND_MESSAGE), case
+    assert world.s3.reads() == reads_before
+
+    await _own(world, world.kb_w, "sparta")
+    signed_binding = {
+        "effectiveResourceBindings": [{"resourceType": "knowledge_base", "resourceId": world.kb_w.id}],
+        "governedResourceTypes": ["knowledge_base"],
+        "resourceDecisions": [],
+    }
+    sibling = _source(world, world.kb_w, "W/site.md")
+    error = tool_error(await _read(world, sibling, auth_principal=_athens_reader(world, signed_binding)))
+    assert (error["error_type"], error["error_message"]) == ("NOT_FOUND", KB_DOCUMENT_NOT_FOUND_MESSAGE)
+    assert world.s3.reads() == reads_before
+
+
+async def test_an_indexed_source_key_outside_its_kb_is_a_source_integrity_error(world: World) -> None:
+    """Fails when a document whose indexed source key points outside its KB's storage prefix is read, or the
+    failure is not a non-retryable integrity error telling the user to refresh."""
+    async with tenant_context(world.tenant):
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            await session.execute(
+                sa.text("UPDATE kb_documents SET s3_key = 'elsewhere/kestrel_restart.md' WHERE document_id = :doc"),
+                {"doc": world.documents["A/kestrel_restart.md"]},
+            )
+            await session.commit()
+    reads_before = world.s3.reads()
+
+    error = tool_error(await _read(world, _source(world, world.kb_a, "A/kestrel_restart.md")))
+
+    assert (error["error_type"], error["retryable"]) == ("SOURCE_INTEGRITY", False)
+    assert "Refresh or re-ingest" in error["error_message"]
     assert world.s3.reads() == reads_before
 
 

@@ -545,16 +545,10 @@ def test_entities_dropped_for_budget_are_reported_rather_than_truncated_away():
 def test_chat_prompt_includes_configured_k_and_neighbor_chunks(neighbors, included):
     from app.endpoints.chat_preparation import _prepare_enriched_llm_input
     from app.endpoints.shared import BaseAgentRequest
-    from app.schemas.knowledge_bases import resolve_agent_retrieval_options
-    from framework.models.kb_retrieval_options import KBRetrievalOptions
+    from framework.models.kb_retrieval_options import KBRetrievalOptions, resolve_agent_retrieval_options
 
-    request = BaseAgentRequest(
-        message="Use the matched passages",
-        message_id="kb-settings-packing",
-        retrieval_options=resolve_agent_retrieval_options(
-            KBRetrievalOptions(limit=3, neighboring_chunks_count=neighbors), None
-        ),
-    )
+    options = resolve_agent_retrieval_options(KBRetrievalOptions(limit=3, neighboring_chunks_count=neighbors), None)
+    request = BaseAgentRequest(message="Use the matched passages", message_id="kb-settings-packing")
     results = {
         "total_results": 10,
         "results": [
@@ -572,7 +566,12 @@ def test_chat_prompt_includes_configured_k_and_neighbor_chunks(neighbors, includ
         ],
     }
     text, metadata, _ = _prepare_enriched_llm_input(
-        request, kb_results=results, file_contents=[], all_entities=[], unavailable=[]
+        request,
+        kb_results=results,
+        kb_chunk_limit=options.context_chunk_limit,
+        file_contents=[],
+        all_entities=[],
+        unavailable=[],
     )
     for index in range(included):
         assert f"passage-{index}-end" in text

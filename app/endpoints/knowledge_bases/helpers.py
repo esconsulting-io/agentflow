@@ -218,14 +218,6 @@ async def resolve_knowledge_base_scope(
         return getattr(request.state, _SCOPE_STATE_KEY)
 
 
-async def prepare_knowledge_base_scope_access(
-    request: Request,
-    current_user: AuthenticatedPrincipal,
-) -> None:
-    """Resolve the request's KB scope before concurrent per-KB authorization shares it."""
-    await resolve_knowledge_base_scope(request, current_user)
-
-
 def knowledge_base_binding_target(scope_path: tuple[ScopeRef, ...] | None) -> dict[str, str] | None:
     if scope_path is None:
         return None

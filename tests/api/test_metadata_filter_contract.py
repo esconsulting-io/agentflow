@@ -24,7 +24,7 @@ async def test_malformed_metadata_filter_returns_422_before_resource_work(entry,
 
     work = AsyncMock(side_effect=AssertionError("Malformed filters reached resource work"))
     monkeypatch.setattr(search, "get_authorized_kb_from_database", work)
-    monkeypatch.setattr(search, "prepare_knowledge_base_scope_access", work)
+    monkeypatch.setattr(search, "knowledge_base_catalog_access", work)
     monkeypatch.setattr(document_filter, "get_authorized_kb_from_database", work)
     monkeypatch.setattr(execution, "_init_authenticated_request", work)
     filters = {"value": {"$in": "wrong-type"}}

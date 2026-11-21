@@ -1,7 +1,9 @@
 import asyncio
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+import uuid
 
 from fastapi import HTTPException
 import pytest
@@ -60,22 +62,35 @@ async def test_search_provider_uses_verified_funder_not_generic_authentication(
         observed.append(canonical_budget_subject_key(provider_context))
         return []
 
-    async def load(kb_id, _principal, **_kwargs):
-        return SimpleNamespace(id=kb_id, name=kb_id, source_type="files", search=provider_search)
+    kb_ids = [uuid.uuid4() for _ in range(kb_count)]
+    records = [SimpleNamespace(id=kb_id) for kb_id in kb_ids]
+
+    class _Session:
+        async def execute(self, _statement, _params):
+            return SimpleNamespace(scalars=lambda: records)
+
+    @asynccontextmanager
+    async def session():
+        yield _Session()
 
     async def fused_search(*, knowledge_bases, **_kwargs):
         await asyncio.gather(*(kb.search() for kb in knowledge_bases))
         return {"results": [], "total_results": 0, "search_metadata": {}}
 
-    monkeypatch.setattr(search, "get_authorized_kb_from_database", load)
-    monkeypatch.setattr(search, "prepare_knowledge_base_scope_access", AsyncMock())
+    monkeypatch.setattr(
+        search,
+        "knowledge_base_catalog_access",
+        AsyncMock(return_value=SimpleNamespace(sql="", params={}, search_availability_sql="", is_tenant_admin=False)),
+    )
+    monkeypatch.setattr(search, "get_async_session", session)
+    monkeypatch.setattr(
+        search, "resolve_knowledge_base_record", AsyncMock(return_value=SimpleNamespace(search=provider_search))
+    )
     monkeypatch.setattr(search, "search_multiple_kbs", fused_search)
     original = tenant_budget_context("tenant-a")
     with budget_context_scope(original):
         result = await search.search_multiple_knowledge_bases(
-            request,
-            MultiKBSearchRequest(query="welcome", kb_ids=[f"kb-{i}" for i in range(kb_count)]),
-            current_user=principal,
+            request, MultiKBSearchRequest(query="welcome", kb_ids=kb_ids), current_user=principal
         )
         assert get_current_budget_context() is original
     assert result["total_results"] == 0

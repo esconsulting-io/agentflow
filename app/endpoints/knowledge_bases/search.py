@@ -2,12 +2,13 @@ import asyncio
 from typing import Any
 
 from fastapi import Depends, HTTPException, Request  # type: ignore
+import sqlalchemy as sa
 
-from app.endpoints.knowledge_bases import logger, router
+from app.endpoints.knowledge_bases import router
+from app.endpoints.knowledge_bases.catalog_access import knowledge_base_catalog_access
 from app.endpoints.knowledge_bases.helpers import (
     KnowledgeBaseIdPath,
     get_authorized_kb_from_database,
-    prepare_knowledge_base_scope_access,
     resolve_history_for_rewrite,
     selected_knowledge_base_operation_scope,
 )
@@ -17,7 +18,11 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_
 from app.schemas.knowledge_bases import KBSearchRequest, MultiKBSearchRequest
 from config.settings import DEFAULT_CONCURRENCY_LIMIT
 from framework.budget.context import budget_context_scope
-from framework.knowledge.exceptions import SearchError
+from framework.database.connection import get_async_session
+from framework.database.migration_models import KnowledgeBaseModel
+from framework.knowledge.exceptions import SearchError, SearchTimeoutError
+from framework.knowledge.kb_lookup import resolve_knowledge_base_record
+from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.multi_kb_search import search_multiple_kbs
 from framework.knowledge.search_contract import build_search_contract_metadata, score_kind_for_search
 
@@ -105,9 +110,10 @@ async def search_knowledge_base(
             search_results = await kb.search(query=params.query, params=params)
     except (TypeError, ValueError) as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
+    except SearchTimeoutError as e:
+        raise HTTPException(status_code=504, detail=e.message) from e
     except SearchError as e:
-        status_code = 504 if "timeout" in e.message.lower() else 500
-        raise HTTPException(status_code=status_code, detail=e.message) from e
+        raise HTTPException(status_code=500, detail=e.message) from e
 
     score_kind = score_kind_for_search(search_request.search_type)
     documents = search_documents_payload(
@@ -141,52 +147,47 @@ async def search_multiple_knowledge_bases(
     search_request: MultiKBSearchRequest,
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> dict[str, Any]:
-    """Search across multiple knowledge bases and return ranked results."""
-    if len(search_request.kb_ids) == 1:
-        return await search_knowledge_base(
-            http_request,
-            search_request,
-            knowledge_base_id=search_request.kb_ids[0],
-            current_user=current_user,
-        )
+    """Search the selected knowledge bases and return one fused, ranked result set.
 
+    Every selected KB must be readable, active and available (tenant admins may also search unavailable KBs);
+    otherwise the whole request is 404 without naming which KB caused it.
+    """
     _, current_user = await selected_knowledge_base_operation_scope(http_request, current_user)
+    kb_ids = [str(kb_id) for kb_id in search_request.kb_ids]
+    access = await knowledge_base_catalog_access(http_request, current_user)
+    async with get_async_session() as session:
+        # The SQL fragment comes only from the shared authorization builder.
+        # codeql[py/sql-injection]
+        statement = sa.select(KnowledgeBaseModel).from_statement(
+            sa.text(f"""
+            SELECT k.* FROM knowledge_bases k
+            WHERE k.id::text = ANY(CAST(:kb_ids AS text[]))
+              AND k.is_active = true {access.search_availability_sql} {access.sql}
+            ORDER BY k.id
+            """)
+        )
+        records = list((await session.execute(statement, {**access.params, "kb_ids": kb_ids})).scalars())
+    if len(records) != len(kb_ids):
+        raise HTTPException(status_code=404, detail="One or more selected knowledge bases are unavailable.")
+    semaphore = asyncio.Semaphore(DEFAULT_CONCURRENCY_LIMIT)
 
-    # Prime shared scope state before concurrent loads so one request performs
-    # one effective-config lookup rather than racing one lookup per KB.
-    await prepare_knowledge_base_scope_access(http_request, current_user)
+    async def load(record: KnowledgeBaseModel) -> KnowledgeBase | None:
+        async with semaphore:
+            return await resolve_knowledge_base_record(
+                record, load_source=False, include_unavailable=access.is_tenant_admin
+            )
 
-    # Load all requested KBs concurrently (bounded to avoid exhausting the DB pool)
-    sem = asyncio.Semaphore(DEFAULT_CONCURRENCY_LIMIT)
+    loaded = await asyncio.gather(*(load(record) for record in records))
+    knowledge_bases = [kb for kb in loaded if kb is not None]
+    if len(knowledge_bases) != len(records):
+        raise HTTPException(status_code=404, detail="One or more selected knowledge bases are unavailable.")
 
-    async def _load(kb_id: str):
-        async with sem:
-            return await get_authorized_kb_from_database(kb_id, current_user, request=http_request)
-
-    kb_results = await asyncio.gather(
-        *(_load(kb_id) for kb_id in search_request.kb_ids),
-        return_exceptions=True,
-    )
-    knowledge_bases = []
-    for kb_id, result in zip(search_request.kb_ids, kb_results, strict=True):
-        if isinstance(result, Exception):
-            if isinstance(result, HTTPException) and result.status_code == 404:
-                logger.warning(f"KB '{kb_id}' not found, skipping")
-            else:
-                raise result
-        else:
-            knowledge_bases.append(result)
-
-    if not knowledge_bases:
-        raise HTTPException(status_code=404, detail="No valid knowledge bases found")
-
-    per_kb_limit = search_request.per_kb_limit or search_request.limit
+    per_kb_limit = search_request.per_kb_limit if search_request.per_kb_limit is not None else search_request.limit
     history_for_rewrite = await resolve_history_for_rewrite(
         conversation_id=search_request.conversation_id,
-        enable_query_rewrite=bool(search_request.enable_query_rewrite),
+        enable_query_rewrite=search_request.enable_query_rewrite,
         user_id=current_user.user_id,
     )
-
     try:
         params = search_request.to_search_params(conversation_history=history_for_rewrite)
         with budget_context_scope(current_user.runtime_budget_context):
@@ -198,22 +199,17 @@ async def search_multiple_knowledge_bases(
             )
     except (TypeError, ValueError) as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
+    except (SearchTimeoutError, TimeoutError) as e:
+        raise HTTPException(status_code=504, detail="Knowledge base search timed out.") from e
+    except SearchError as e:
+        raise HTTPException(status_code=500, detail=e.message) from e
 
-    # Convert results to API format (results -> documents)
-    # The shared utility returns "results", API expects "documents"
-    source_type_by_kb_id = {str(kb.id): getattr(kb, "source_type", None) for kb in knowledge_bases}
     documents = [
         document_to_chunk(
-            item.get("chunk", {}),
-            kb_id=item.get("kb_id") or item.get("chunk", {}).get("kb_id"),
-            score_kind="rrf",
-            default_source_type=source_type_by_kb_id.get(
-                str(item.get("kb_id") or item.get("chunk", {}).get("kb_id") or "")
-            ),
+            item["chunk"], kb_id=item["kb_id"], score_kind="rrf", default_source_type=item["kb_source_type"]
         )
-        for item in result.get("results", [])
+        for item in result["results"]
     ]
-
     return {
         "documents": documents,
         "total_results": len(documents),

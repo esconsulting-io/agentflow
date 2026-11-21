@@ -10,6 +10,7 @@ from app.endpoints import chat_preparation as prep_mod
 from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.guardrails.execution import GuardrailExecutionPlan
 from framework.knowledge import kb_registry
+from framework.knowledge.automatic_search import AutomaticKnowledgeSearch
 from framework.knowledge.constants import DEFAULT_EMBEDDING_DIMENSION
 from framework.knowledge.kb_lifecycle import delete_kb_resources
 from framework.knowledge.knowledge_base import (
@@ -339,8 +340,8 @@ async def test_retrieval_mode_skips_only_automatic_search(monkeypatch, mode, sea
     fake_agent = FakeAgent()
     fake_agent.config.retrieval_mode = "both"
     _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent)
-    search = AsyncMock(return_value={"results": [], "total_results": 0})
-    monkeypatch.setattr(prep_mod, "search_knowledge_bases_by_ids", search)
+    search = AsyncMock(return_value=AutomaticKnowledgeSearch(None, ()))
+    monkeypatch.setattr(prep_mod, "automatic_knowledge_search", search)
     persist = AsyncMock(return_value=(0, None))
     monkeypatch.setattr(prep_mod, "_reserve_seq_and_persist_user_message", persist)
     monkeypatch.setattr(exec_mod, "build_execution_kwargs", lambda _request, **_kwargs: {})

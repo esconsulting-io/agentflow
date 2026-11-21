@@ -38,6 +38,7 @@ from app.middleware.auth0_middleware import (
 )
 from framework.execution import request_lock as request_dedup_module
 from framework.knowledge import kb_registry
+from framework.knowledge.automatic_search import AutomaticKnowledgeSearch
 from framework.knowledge.base import Document as KBDocument
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.vectordb.pgvector_db import PGVectorDB
@@ -861,7 +862,7 @@ async def _assert_downtown_owns_local_not_airport(
 def _patch_chat_endpoint_dependencies(monkeypatch, *, assigned_kb_ids: list[str]) -> dict[str, Any]:
     fake_agent = FakeChatAgent()
     release_lock = AsyncMock(return_value=None)
-    search_knowledge_bases = AsyncMock(return_value={"results": [], "total_results": 0})
+    search_knowledge_bases = AsyncMock(return_value=AutomaticKnowledgeSearch(None, ()))
 
     init_authenticated_request = AsyncMock(return_value=(user_settings_fixture(), fake_agent))
     resolve_or_create_conversation = AsyncMock(
@@ -919,7 +920,7 @@ def _patch_chat_endpoint_dependencies(monkeypatch, *, assigned_kb_ids: list[str]
     )
     monkeypatch.setattr(execution_endpoints, "try_acquire_request_lock", AsyncMock(side_effect=grant_request_lock))
     monkeypatch.setattr(request_dedup_module, "_release_lock", release_lock)
-    monkeypatch.setattr(chat_preparation_endpoints, "search_knowledge_bases_by_ids", search_knowledge_bases)
+    monkeypatch.setattr(chat_preparation_endpoints, "automatic_knowledge_search", search_knowledge_bases)
     return {
         "agent": fake_agent,
         "resolve_or_create_conversation": resolve_or_create_conversation,

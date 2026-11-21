@@ -29,6 +29,7 @@ from framework.execution import request_lock as request_dedup_module, request_pr
 from framework.execution.request_lock import RequestLockUnavailable
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.guardrails.execution import GuardrailExecutionPlan
+from framework.knowledge.automatic_search import AutomaticKnowledgeSearch
 from framework.llm.reasoning import ReasoningConfig
 from framework.memory.recall import ArchivalRecallMatch
 from framework.models.executable import Event, ExecutionContext, ExecutionMetrics
@@ -758,7 +759,11 @@ async def test_subagent_run_direct_enriches_context_and_uses_preloaded_history(
         "resolve_entities",
         AsyncMock(return_value=ContextRefResolution(entities=entity_payload, unavailable=[])),
     )
-    monkeypatch.setattr(chat_preparation_endpoints, "search_knowledge_bases_by_ids", AsyncMock(return_value=kb_payload))
+    monkeypatch.setattr(
+        chat_preparation_endpoints,
+        "automatic_knowledge_search",
+        AsyncMock(return_value=AutomaticKnowledgeSearch(kb_payload, ())),
+    )
 
     InputCapturingSubAgent.captured_input = None
     InputCapturingSubAgent.captured_request_context = None
@@ -2286,8 +2291,8 @@ async def test_subagent_run_direct_applies_signed_settings_and_effective_resourc
     )
     monkeypatch.setattr(
         chat_preparation_endpoints,
-        "search_knowledge_bases_by_ids",
-        AsyncMock(return_value={"total_results": 0, "results": []}),
+        "automatic_knowledge_search",
+        AsyncMock(return_value=AutomaticKnowledgeSearch(None, ())),
     )
     monkeypatch.setattr(direct_run_endpoints, "prime_tenant_artifact_types_best_effort", AsyncMock(return_value=None))
 

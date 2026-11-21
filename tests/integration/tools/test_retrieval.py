@@ -45,6 +45,9 @@ import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import JSONB
 
 from config import settings as config
+from framework.agents.conversation_memory import ConversationMemoryManager
+from framework.agents.history_rebuilder import format_tool_response_content
+from framework.agents.tool_executor import ToolExecutor
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.budget.funder_runtime import close_funder_runtime, runtime_authority, start_funder_runtime
 from framework.budget.identity import TenantShardIdentity
@@ -65,25 +68,27 @@ from framework.knowledge import kb_registry
 from framework.knowledge.internals.timeout_utils import TimeoutConfig
 from framework.knowledge.kb_search_model_view import build_kb_chunk_model_view, build_kb_search_model_view
 from framework.knowledge.knowledge_base import KnowledgeBase
-from framework.models.executable import Event, EventType
+from framework.models.executable import Event, EventType, ExecutionContext
+from framework.models.kb_retrieval_options import KBRetrievalOptions
+from framework.services.agent_chat_runtime import settle_conversation_run
 from framework.services.conversation_service import ConversationService
+from framework.services.response_write_fences import bind_response_root, standalone_conversation_writer
 from framework.services.s3_service import get_s3_service
-from framework.tools.runtime_context import build_tool_runtime_context
-from framework.tools.tool import (
-    MAX_TOOL_EVENT_CONTENT_CHARS,
-    _ClientBoundedToolResult,
-    bounded_tool_result_to_jsonable,
+from framework.tools.result_bounding import (
+    count_tool_message_tokens,
+    fit_tool_messages_to_model,
+    tool_result_budget_tokens,
 )
+from framework.tools.runtime_context import build_tool_runtime_context
+from framework.tools.tool import MAX_TOOL_EVENT_CONTENT_CHARS
+from framework.tools.tool_manager import ToolManager
+from framework.utils.async_tasks import drain_background_tasks
 from framework.utils.serialization import safe_json_serialize
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.fixtures.session_database import clone_migrated_tenant
 from tests.utils.real_data_factory import RealTestDataFactory
-from tools.internal.retrieval import (
-    _TOOL_EVENT_HEADROOM_CHARS,
-    KNOWLEDGE_BASE_NOT_AVAILABLE_MESSAGE,
-    SIZE_LIMITED_NOTE,
-    retrieval,
-)
+from tools.internal.cached_result import get_cached_result
+from tools.internal.retrieval import KNOWLEDGE_BASE_NOT_AVAILABLE_MESSAGE, retrieval
 
 pytestmark = [
     pytest.mark.integration,
@@ -875,58 +880,97 @@ async def test_the_searched_query_leaves_out_only_the_title_of_a_selected_kb(see
         assert result["search_metadata"]["query"] == (searched_query or arguments["query"]), case
 
 
-def _within_the_tool_event_cap(result: dict[str, Any]) -> None:
-    encoded = json.dumps(result, ensure_ascii=False, separators=(",", ":"), default=str)
-    assert len(encoded) <= MAX_TOOL_EVENT_CONTENT_CHARS - _TOOL_EVENT_HEADROOM_CHARS
-    assert not isinstance(bounded_tool_result_to_jsonable(result), _ClientBoundedToolResult)
+async def test_a_search_over_the_tool_event_cap_is_stored_whole_and_reaches_the_model_bounded(seeded: Seeded) -> None:
+    """Fails when a retrieval result larger than the tool-event cap is trimmed or stored as a preview, when the
+    model's tool message exceeds its result budget, or when the complete result cannot be paged back."""
+    model = "anthropic/claude-sonnet-4-5"
+    call_id = f"call_{uuid.uuid4().hex}"
+    root_call_id = f"root_{uuid.uuid4().hex}"
+    async with tenant_context(seeded.tenant):
+        set_full_context_fixture(None, seeded.tenant, _U1, agent_id=seeded.agent_ledger)
+        try:
+            conversation = await ConversationService.create_conversation(
+                title="Large retrieval result", owner_user_id=_U1, agent_id=seeded.agent_ledger
+            )
+            async with standalone_conversation_writer(
+                conversation_id=conversation.id,
+                call_id=root_call_id,
+                parent_call_id=None,
+                user_id=_U1,
+                message_id=None,
+                agent_id=seeded.agent_ledger,
+            ) as run:
+                assert run is not None
+                with bind_response_root(root_call_id):
+                    manager = ToolManager("MainAgent")
+                    manager.register_tool(retrieval.get())
+                    context = ExecutionContext(
+                        call_id=root_call_id,
+                        conversation_id=conversation.id,
+                        tenant_id=seeded.tenant,
+                        user_id=_U1,
+                        conversation_history=[],
+                        verbose=True,
+                    )
+                    context.root_call_id = context.call_id
+                    context.active_model = model
+                    executor = ToolExecutor(
+                        tool_manager=manager, memory_manager=ConversationMemoryManager(), agent_name="MainAgent"
+                    )
+                    arguments = json.dumps({"query": "calibration", "limit": 20})
+                    [
+                        event
+                        async for event in executor.execute(
+                            context=context,
+                            tool_calls=[
+                                {
+                                    "id": call_id,
+                                    "type": "function",
+                                    "function": {"name": "retrieval", "arguments": arguments},
+                                }
+                            ],
+                        )
+                    ]
+                    await drain_background_tasks()
+                    persisted = await ConversationService.get_execution_response_by_call_id(conversation.id, call_id)
+                    assert persisted is not None and persisted.status == "completed", persisted
+                    stored = persisted.output_data
+                    encoded = json.dumps(stored, ensure_ascii=False, separators=(",", ":"), default=str)
+                    assert len(encoded) > MAX_TOOL_EVENT_CONTENT_CHARS
+                    assert stored["total_results"] == len(stored["results"]) == 20
+                    assert all(len(hit["chunk"]["context_chunks"]) == 2 for hit in stored["results"])
 
+                    live = next(
+                        message
+                        for message in context.conversation_history
+                        if message.get("tool_call_id") == call_id and message.get("role") == "tool"
+                    )
+                    assert live["content"] == format_tool_response_content(persisted)
+                    [fitted] = fit_tool_messages_to_model([live], model=model)
+                    budget = tool_result_budget_tokens(model)
+                    assert count_tool_message_tokens(fitted, model=model) <= budget
 
-async def test_a_search_over_the_output_cap_drops_every_neighbour_then_the_lowest_ranked_hits(seeded: Seeded) -> None:
-    """Fails when a result over the tool-event cap is cut to an unreadable preview, keeps a neighbour while dropping
-    a hit, drops a hit that outranks a kept one, or does not say what it left out."""
-    result = _result(await _run(seeded, {"query": "calibration", "limit": 20}, agent_id=seeded.agent_ledger))
-
-    kept = result["total_results"]
-    assert 0 < kept < 20
-    assert len(result["results"]) == kept
-    assert all("context_chunks" not in hit["chunk"] for hit in result["results"])
-    assert all(hit["chunk"]["chunk_index"] % 3 == 1 for hit in result["results"])
-    assert [hit["score"] for hit in result["results"]] == sorted(
-        (hit["score"] for hit in result["results"]), reverse=True
-    )
-    metadata = result["search_metadata"]
-    assert (metadata["truncated"], metadata["omitted_for_size"], metadata["size_note"]) == (
-        True,
-        {"results": 20 - kept, "context_chunks": 40},
-        SIZE_LIMITED_NOTE,
-    )
-    _within_the_tool_event_cap(result)
-    model_view = build_kb_search_model_view(result)
-    assert (len(model_view["results"]), model_view["truncated"], model_view["note"]) == (kept, True, SIZE_LIMITED_NOTE)
-
-
-async def test_a_search_over_the_output_cap_drops_neighbours_of_the_lowest_ranked_hits_first(seeded: Seeded) -> None:
-    """Fails when trimming drops a hit while neighbours remain, or drops a higher-ranked hit's neighbours before a
-    lower-ranked hit's."""
-    result = _result(await _run(seeded, {"query": "calibration", "limit": 12}, agent_id=seeded.agent_ledger))
-
-    hits = result["results"]
-    assert (result["total_results"], len(hits)) == (12, 12)
-    with_neighbours = ["context_chunks" in hit["chunk"] for hit in hits]
-    assert with_neighbours[0] and not with_neighbours[-1]
-    assert with_neighbours == sorted(with_neighbours, reverse=True)
-    for hit in hits:
-        if "context_chunks" in hit["chunk"]:
-            index = hit["chunk"]["chunk_index"]
-            assert [chunk["chunk_index"] for chunk in hit["chunk"]["context_chunks"]] == [index - 1, index + 1]
-    metadata = result["search_metadata"]
-    # truncated is the search's own flag: 20 chunks match and the limit is 12.
-    assert (metadata["truncated"], metadata["omitted_for_size"], metadata["size_note"]) == (
-        True,
-        {"results": 0, "context_chunks": 2 * with_neighbours.count(False)},
-        SIZE_LIMITED_NOTE,
-    )
-    _within_the_tool_event_cap(result)
+                    runtime = build_tool_runtime_context(
+                        call_id=f"page_{uuid.uuid4().hex}",
+                        conversation_id=conversation.id,
+                        parent_call_id=context.call_id,
+                        root_call_id=context.root_call_id,
+                        agent_id=seeded.agent_ledger,
+                        tenant_id=seeded.tenant,
+                        user_id=_U1,
+                        result_model=model,
+                        result_budget_tokens=budget,
+                    )
+                    # Every hit and both of its neighbours form one passage of all 60 ledger chunks.
+                    page = await get_cached_result(
+                        call_id, path="results[0].chunks", offset=59, limit=1, runtime=runtime
+                    )
+                    assert (page["total_items"], page["items"][0]["chunk_index"]) == (60, 59)
+                    await drain_background_tasks()
+                    assert await settle_conversation_run(run_id=run.id, status="completed") is None
+        finally:
+            await drain_background_tasks()
+            clear_context()
 
 
 async def test_kb_resolution_that_outlasts_the_budget_is_a_retrieval_timeout(
@@ -1011,6 +1055,94 @@ async def test_exact_source_preserves_both_kb_and_document_scope(seeded: Seeded)
         )
 
 
+async def test_omitted_limit_and_search_type_come_from_the_agents_retrieval_settings(seeded: Seeded) -> None:
+    """Fails when retrieval ignores the calling agent's kb_retrieval_options for an omitted limit or search type, or
+    when the model's own arguments do not override them."""
+    async with tenant_context(seeded.tenant):
+        agent_id = await _create_agent("retrieval-settings")
+        db = await get_database()
+        assert await db.assign_knowledge_base(agent_id, seeded.kb_ledger.id)
+        async with get_async_session() as session:
+            await session.execute(
+                sa.update(Agent)
+                .where(Agent.id == agent_id)
+                .values(kb_retrieval_options={"limit": 2, "search_type": "keyword"})
+            )
+            await session.commit()
+
+    def shape(result: dict[str, Any]) -> tuple[str, int, int]:
+        metadata = result["search_metadata"]
+        return metadata["search_type"], metadata["limit"], result["total_results"]
+
+    configured = _result(await _run(seeded, {"query": "calibration"}, agent_id=agent_id))
+    assert shape(configured) == ("keyword", 2, 2)
+    chosen = _result(
+        await _run(seeded, {"query": "calibration", "limit": 3, "search_type": "hybrid"}, agent_id=agent_id)
+    )
+    assert shape(chosen) == ("hybrid", 3, 3)
+
+
+async def test_delegated_automatic_search_uses_the_delegated_agents_retrieval_settings(seeded: Seeded) -> None:
+    """Fails when a delegated run's automatic search ignores the delegated agent's limit, or injects nothing."""
+    from framework.knowledge.delegated_retrieval import prepare_delegated_knowledge
+
+    async with tenant_context(seeded.tenant):
+        set_full_context_fixture(None, seeded.tenant, _U1, agent_id=seeded.agent_w)
+        try:
+            injected = []
+            for limit in (1, 3):
+                context = RuntimeContext(retrieval_mode="automatic", knowledge_bases=[seeded.kb_ledger.id])
+                await prepare_delegated_knowledge(
+                    seeded.agent_ledger, KBRetrievalOptions(limit=limit, search_type="keyword"), "calibration", context
+                )
+                [block] = context.user_prompt_prefix_blocks
+                injected.append(block.count("<result "))
+        finally:
+            clear_context()
+    assert injected == [1, 3]
+
+
+async def test_delegated_search_warns_when_an_authorized_kb_cannot_be_loaded(
+    seeded: Seeded, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a delegated run drops a readable KB that fails to load without warning, including when the search
+    over the KBs that did load then times out."""
+    from framework.knowledge import delegated_retrieval
+
+    async with tenant_context(seeded.tenant):
+        async with get_async_session() as session:
+            config = (
+                await session.execute(
+                    sa.select(KnowledgeBaseModel.config).where(KnowledgeBaseModel.id == seeded.kb_a.id)
+                )
+            ).scalar_one()
+            broken = KnowledgeBaseModel(
+                id=uuid.uuid4(),
+                name="Heronfield Broken Index",
+                description="unloadable",
+                config={key: value for key, value in config.items() if key != "vector_db_type"},
+                is_public=True,
+            )
+            session.add(broken)
+            await session.commit()
+        db = await get_database()
+        assert await db.assign_knowledge_base(seeded.agent_x, str(broken.id))
+        set_full_context_fixture(None, seeded.tenant, _U1, agent_id=seeded.agent_w)
+        try:
+            for timeout_seconds in (10.0, 0.0):
+                monkeypatch.setattr(delegated_retrieval, "_DELEGATED_SEARCH_TIMEOUT_SECONDS", timeout_seconds)
+                context = RuntimeContext(retrieval_mode="automatic", knowledge_bases=[seeded.kb_a.id, str(broken.id)])
+                await delegated_retrieval.prepare_delegated_knowledge(
+                    seeded.agent_x, KBRetrievalOptions(), _WARRANTY_QUERY, context
+                )
+                reminders = "".join(context.user_prompt_reminder_blocks)
+                assert "Some knowledge bases could not be loaded for this turn." in reminders, timeout_seconds
+                assert ("could not be searched" in reminders) is (timeout_seconds == 0.0)
+                assert sorted(context.knowledge_bases) == sorted([seeded.kb_a.id, str(broken.id)])
+        finally:
+            clear_context()
+
+
 async def test_delegated_resolution_uses_child_assignments_and_preserves_explicit_empty_scope(seeded: Seeded) -> None:
     from framework.knowledge.delegated_retrieval import prepare_delegated_knowledge
 
@@ -1019,11 +1151,11 @@ async def test_delegated_resolution_uses_child_assignments_and_preserves_explici
         set_full_context_fixture(None, seeded.tenant, _U1, agent_id=seeded.agent_w)
         try:
             context = RuntimeContext(retrieval_mode="tool_calls", knowledge_bases=[seeded.kb_a.id, seeded.kb_b.id])
-            await prepare_delegated_knowledge(seeded.agent_x, _WARRANTY_QUERY, context)
+            await prepare_delegated_knowledge(seeded.agent_x, KBRetrievalOptions(), _WARRANTY_QUERY, context)
             assert context.knowledge_bases == [seeded.kb_a.id]
             assert context.user_prompt_prefix_blocks == []
             empty = RuntimeContext(retrieval_mode="both", knowledge_bases=[])
-            await prepare_delegated_knowledge(seeded.agent_x, _WARRANTY_QUERY, empty)
+            await prepare_delegated_knowledge(seeded.agent_x, KBRetrievalOptions(), _WARRANTY_QUERY, empty)
             assert empty.knowledge_bases == []
             assert empty.user_prompt_prefix_blocks == []
         finally:

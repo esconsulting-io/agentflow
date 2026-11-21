@@ -1,27 +1,34 @@
 """Prepare a delegated agent's own authorized knowledge context."""
 
 import asyncio
-from typing import Any
 
 from framework.execution.runtime_context import RuntimeContext
-from framework.knowledge.multi_kb_search import search_multiple_kbs
-from framework.knowledge.search_models import SearchParams
+from framework.knowledge.automatic_search import search_loaded_knowledge_bases
+from framework.knowledge.kb_lookup import resolve_knowledge_base_records
+from framework.knowledge.run_access import readable_run_knowledge_bases
 from framework.logging.enhanced_logger import get_logger
+from framework.models.kb_retrieval_options import KBRetrievalOptions, resolve_agent_retrieval_options
 from framework.prompts.context_aggregation import build_llm_input_with_context_tags
 from framework.prompts.system_context import named_context_block
 
+_DELEGATED_SEARCH_TIMEOUT_SECONDS = 10.0
 
-async def prepare_delegated_knowledge(agent_id: str | None, query: str, context: RuntimeContext) -> None:
-    # Reuse the explicit tool's assignment/read/scope checks. Authorization
-    # failures stay fatal; only the search itself is best effort.
-    from tools.internal.retrieval import _resolve_searchable_knowledge_bases
 
+async def prepare_delegated_knowledge(
+    agent_id: str | None, retrieval_options: KBRetrievalOptions, query: str, context: RuntimeContext
+) -> None:
+    """Narrow ``context.knowledge_bases`` to the KBs this delegated run may read and inject a search over them.
+
+    The search uses the delegated agent's own retrieval options. Authorization and eval knowledge-binding failures
+    stay fatal; a KB that fails to load and the search itself are best effort, each with a warning.
+    """
     if agent_id is None or context.knowledge_bases == []:
         context.knowledge_bases = []
         return
-    resolution = await _resolve_searchable_knowledge_bases(context.knowledge_bases, agent_id=agent_id)
-    available = resolution.knowledge_bases
-    if resolution.load_failures:
+    records = await readable_run_knowledge_bases(context.knowledge_bases, agent_id=agent_id)
+    context.knowledge_bases = [str(record.id) for record in records]
+    knowledge_bases, load_failures = await resolve_knowledge_base_records(records)
+    if load_failures:
         context.add_user_prompt_blocks(
             reminders=[
                 named_context_block(
@@ -29,15 +36,13 @@ async def prepare_delegated_knowledge(agent_id: str | None, query: str, context:
                 )
             ]
         )
-    if context.knowledge_bases is not None:
-        available = [kb for kb in available if kb.id in context.knowledge_bases]
-    context.knowledge_bases = [kb.id for kb in available]
-    if not available or context.retrieval_mode == "tool_calls":
+    if not knowledge_bases or context.retrieval_mode == "tool_calls":
         return
+    options = resolve_agent_retrieval_options(retrieval_options, None)
     try:
-        result: dict[str, Any] = await asyncio.wait_for(
-            search_multiple_kbs(knowledge_bases=available, params=SearchParams(query=query, top_k=5), limit=5),
-            timeout=10.0,
+        results = await asyncio.wait_for(
+            search_loaded_knowledge_bases(knowledge_bases, query=query, options=options, conversation_history=None),
+            timeout=_DELEGATED_SEARCH_TIMEOUT_SECONDS,
         )
     except Exception:  # noqa: BLE001 - Match chat preparation: authorized search is best effort.
         get_logger().warning(
@@ -49,11 +54,14 @@ async def prepare_delegated_knowledge(agent_id: str | None, query: str, context:
             ]
         )
         return
-    if result.get("results"):
+    if results is not None:
         context.add_user_prompt_blocks(
             prefixes=[
                 named_context_block(
-                    "delegated_knowledge", build_llm_input_with_context_tags(message="", kb_results=result).llm_input
+                    "delegated_knowledge",
+                    build_llm_input_with_context_tags(
+                        message="", kb_results=results, max_kb_results_per_kb=options.context_chunk_limit
+                    ).llm_input,
                 )
             ]
         )

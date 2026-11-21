@@ -1,6 +1,6 @@
 """Database lookup helpers for knowledge bases.
 
-All record→instance resolution goes through ``_resolve_record`` so the
+All record→instance resolution goes through ``resolve_knowledge_base_record`` so the
 tenant-scoped ``kb_registry`` cache is the single source of truth for live
 ``KnowledgeBase`` instances. Reusing the cached instance keeps its
 initialized embedder — and the embedder's per-instance query-embedding LRU
@@ -58,7 +58,7 @@ def _runtime_is_ready(kb: KnowledgeBase, *, load_source: bool) -> bool:
     return not (load_source and kb.source_paths and not kb._source_loaded)
 
 
-async def _resolve_record(
+async def resolve_knowledge_base_record(
     record: KnowledgeBaseModel,
     *,
     include_unavailable: bool = False,
@@ -242,7 +242,7 @@ async def _load_knowledge_base(
     if not record:
         return None
 
-    return await _resolve_record(
+    return await resolve_knowledge_base_record(
         record,
         include_unavailable=include_unavailable,
         load_source=load_source,
@@ -331,7 +331,7 @@ async def _load_knowledge_base_by_name(
     if not record:
         return None
 
-    return await _resolve_record(
+    return await resolve_knowledge_base_record(
         record,
         include_unavailable=include_unavailable,
         load_source=load_source,
@@ -444,7 +444,7 @@ async def resolve_knowledge_base_records(
 
     async def _resolve(record: KnowledgeBaseModel) -> KnowledgeBase | None:
         async with sem:
-            return await _resolve_record(
+            return await resolve_knowledge_base_record(
                 record,
                 include_unavailable=include_unavailable,
                 load_source=False,

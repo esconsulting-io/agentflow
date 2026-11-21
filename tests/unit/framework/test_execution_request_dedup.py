@@ -31,6 +31,7 @@ from framework.execution import request_lock as request_dedup_module
 from framework.execution.request_lock import RequestLockLease, RequestLockUnavailable
 from framework.execution.runtime_context import RuntimeContext
 from framework.guardrails.execution import GuardrailExecutionPlan
+from framework.knowledge.automatic_search import AutomaticKnowledgeSearch
 from framework.llm.reasoning import (
     ReasoningBudgetTooLargeError,
     ReasoningNotSupportedError,
@@ -50,6 +51,18 @@ from tests.fixtures.root_turn import patch_root_turn_ownership
 from tests.fixtures.settings import user_settings_fixture
 
 pytestmark = pytest.mark.unit
+
+
+def _patch_kb_search(monkeypatch: pytest.MonkeyPatch, search: Any) -> None:
+    """Route chat's automatic KB search to ``search(kb_ids=, params=, limit=)``, which returns the fused result."""
+
+    async def automatic(*, kb_ids, query, options, conversation_history):  # noqa: ANN001
+        params = options.to_search_params(query=query, conversation_history=conversation_history)
+        result = await search(kb_ids=kb_ids, params=params, limit=params.top_k)
+        return AutomaticKnowledgeSearch(result if result["results"] else None, ())
+
+    monkeypatch.setattr(prep_mod, "automatic_knowledge_search", automatic)
+
 
 TEST_USER = authenticated_principal_fixture(
     user_id="test-user",
@@ -3805,9 +3818,8 @@ async def test_chat_stream_emits_preparation_progress_after_run_started(monkeypa
     monkeypatch.setattr(
         exec_mod, "resolve_requested_agent_knowledge_base_scope", AsyncMock(return_value=["allowed-kb"])
     )
-    monkeypatch.setattr(
-        prep_mod, "search_knowledge_bases_by_ids", AsyncMock(return_value={"results": [], "total_results": 0})
-    )
+    search = AsyncMock(return_value={"results": [], "total_results": 0})
+    _patch_kb_search(monkeypatch, search)
     captured: dict[str, Any] = {}
 
     def _fake_create_sse_response(event_generator, **kwargs):  # noqa: ANN001
@@ -3853,7 +3865,6 @@ async def test_chat_stream_emits_preparation_progress_after_run_started(monkeypa
         if event["type"] == "delta" and event["content"].get("type") == "tool_progress"
     ]
 
-    search = prep_mod.search_knowledge_bases_by_ids
     if automatic:
         search.assert_awaited_once()
         params = search.await_args.kwargs["params"]
@@ -4154,7 +4165,7 @@ async def test_chat_kb_search_applies_retrieval_options_to_assigned_kbs(monkeypa
         }
 
     monkeypatch.setattr("app.endpoints.knowledge_base_scope.get_database", _fake_get_database)
-    monkeypatch.setattr(prep_mod, "search_knowledge_bases_by_ids", _fake_search_knowledge_bases_by_ids)
+    _patch_kb_search(monkeypatch, _fake_search_knowledge_bases_by_ids)
     monkeypatch.setattr(
         "app.endpoints.knowledge_base_scope.resolve_agent_knowledge_base_scope",
         AsyncMock(side_effect=lambda **kwargs: kwargs["requested_kb_ids"]),
@@ -4169,7 +4180,7 @@ async def test_chat_kb_search_applies_retrieval_options_to_assigned_kbs(monkeypa
                 "limit": 3,
                 "metadata_filters": {"category": "support"},
                 "neighboring_chunks_count": 2,
-                "keyword_weight": 0.8,
+                "alpha": 0.2,
             },
         ),
         id="AnyAgent",
@@ -4266,7 +4277,7 @@ async def test_chat_kb_search_rejects_mixed_assigned_and_denied_kbs(monkeypatch)
 
     search_knowledge_bases = AsyncMock(return_value={"results": [], "total_results": 0})
     monkeypatch.setattr("app.endpoints.knowledge_base_scope.get_database", _fake_get_database)
-    monkeypatch.setattr(prep_mod, "search_knowledge_bases_by_ids", search_knowledge_bases)
+    _patch_kb_search(monkeypatch, search_knowledge_bases)
     with pytest.raises(HTTPException) as exc_info:
         await exec_mod.chat_with_agent(
             _build_request(exec_mod, knowledge_bases=["allowed-kb", "denied-kb"]),
@@ -4320,7 +4331,7 @@ async def test_chat_query_rewrite_does_not_read_history_before_conversation_acce
     monkeypatch.setattr("app.endpoints.knowledge_base_scope.get_database", _fake_get_database)
     monkeypatch.setattr(exec_mod, "_resolve_or_create_conversation", _deny_conversation_access)
     monkeypatch.setattr(exec_mod.ConversationService, "recent_history_for_rewrite", _recent_history)
-    monkeypatch.setattr(prep_mod, "search_knowledge_bases_by_ids", _search_knowledge_bases)
+    _patch_kb_search(monkeypatch, _search_knowledge_bases)
     monkeypatch.setattr(
         "app.endpoints.knowledge_base_scope.resolve_agent_knowledge_base_scope",
         AsyncMock(side_effect=lambda **kwargs: kwargs["requested_kb_ids"]),
@@ -4427,7 +4438,7 @@ async def test_chat_query_rewrite_kb_search_starts_when_authorized_history_is_re
 
     monkeypatch.setattr("app.endpoints.knowledge_base_scope.get_database", _fake_get_database)
     monkeypatch.setattr(prep_mod, "build_registered_prompt_blocks", _fake_build_registered_prompt_blocks)
-    monkeypatch.setattr(prep_mod, "search_knowledge_bases_by_ids", _search_knowledge_bases)
+    _patch_kb_search(monkeypatch, _search_knowledge_bases)
     monkeypatch.setattr(
         "app.endpoints.knowledge_base_scope.resolve_agent_knowledge_base_scope",
         AsyncMock(side_effect=lambda **kwargs: kwargs["requested_kb_ids"]),
@@ -4468,7 +4479,7 @@ async def test_chat_kb_search_stays_outside_agent_loop_when_retrieval_tool_enabl
 
     search_knowledge_bases = AsyncMock(return_value={"results": [], "total_results": 0})
     monkeypatch.setattr("app.endpoints.knowledge_base_scope.get_database", _fake_get_database)
-    monkeypatch.setattr(prep_mod, "search_knowledge_bases_by_ids", search_knowledge_bases)
+    _patch_kb_search(monkeypatch, search_knowledge_bases)
     monkeypatch.setattr(exec_mod, "_build_runtime_kwargs", build_runtime_kwargs)
     monkeypatch.setattr(
         "app.endpoints.knowledge_base_scope.resolve_agent_knowledge_base_scope",
@@ -4484,7 +4495,7 @@ async def test_chat_kb_search_stays_outside_agent_loop_when_retrieval_tool_enabl
                 "limit": 3,
                 "metadata_filters": {"category": "support"},
                 "neighboring_chunks_count": 2,
-                "keyword_weight": 0.8,
+                "alpha": 0.2,
             },
         ),
         id="AnyAgent",
@@ -5445,7 +5456,7 @@ async def test_chat_agent_default_kb_timeout_warns_model_and_client(monkeypatch)
     async def _hanging_kb_search(**kwargs):  # noqa: ANN003, ARG001
         await asyncio.sleep(10)
 
-    monkeypatch.setattr(prep_mod, "search_knowledge_bases_by_ids", _hanging_kb_search)
+    _patch_kb_search(monkeypatch, _hanging_kb_search)
     monkeypatch.setattr(prep_mod, "_GATHER_TIMEOUT_KB_SEARCH", 0.01)
 
     captured: dict[str, Any] = {}

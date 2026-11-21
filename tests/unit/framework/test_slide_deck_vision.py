@@ -17,7 +17,6 @@ from reportlab.pdfgen import canvas
 from framework.agents.agent import Agent
 from framework.context.tool_context import clear_context
 from framework.exceptions import ToolError
-from framework.knowledge import document_access
 from framework.knowledge.sources import slide_deck
 from framework.models.executable import ExecutionContext
 from framework.tools.result_serialization import tool_result_to_json_string
@@ -133,7 +132,7 @@ async def test_invalid_original_checksum_is_nonretryable_before_asset_reads(
         source = "kb://test-kb/test-document"
         monkeypatch.setattr(
             file_views,
-            "require_kb_document_reference",
+            "require_readable_kb_document",
             AsyncMock(
                 return_value=(
                     None,
@@ -476,9 +475,7 @@ async def test_kb_text_and_slide_reads_share_signed_scope_denial(monkeypatch):
 
     set_knowledge_bases([])
     reads = AsyncMock(side_effect=AssertionError("Denied reads must never reach the database"))
-    monkeypatch.setattr(document_access, "get_database", reads)
-    # ``read_kb_document`` denies through ``kb_document_reader`` (its own integration coverage); only the slide
-    # reader resolves KB documents through ``document_access``.
+    monkeypatch.setattr("framework.database.connection.get_database", reads)
     with pytest.raises(ToolError) as error:
         await view_pages("kb://blocked/document", [1])
     assert error.value.error_type == "NOT_FOUND"

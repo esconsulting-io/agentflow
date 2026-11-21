@@ -236,8 +236,8 @@ Every customer-facing route lives under **`/api/v1`**.
   invalid or negative values fail at startup, and oversized bodies return `413` with `code="request_too_large"`.
 - `app/asgi.py` attaches CORS headers to exception responses so browser clients can read structured error bodies
   even on early middleware/handler failures.
-- KB search request models use strict validation: unknown fields are rejected, `filters_sql` is rejected in favor
-  of `metadata_filters`, and `alpha` / `vector_weight` / `keyword_weight` must describe the same hybrid weights.
+- KB search request models use strict validation: unknown fields are rejected, filters are structured
+  `metadata_filters`, and `alpha` is the single hybrid-fusion weight.
 - Retrieval is source-neutral: an active, available knowledge base remains searchable from its last published index
   while website-source refresh state is queued, running, or failed. Initial source ingestion stays inactive until it
   publishes searchable chunks, so catalog and search paths never need a website-specific availability gate.

@@ -63,7 +63,7 @@ from framework.knowledge.constants import (
 )
 from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 from framework.knowledge.enrichment import EnrichmentSchema
-from framework.knowledge.exceptions import IndexingError, SearchError
+from framework.knowledge.exceptions import IndexingError, SearchError, SearchTimeoutError
 from framework.knowledge.kb_config import KBConfig
 
 # Import VDB types
@@ -1974,7 +1974,7 @@ class KnowledgeBase:
                 timeout=timeout_seconds,
             )
         except TimeoutError as e:
-            raise SearchError(
+            raise SearchTimeoutError(
                 message=f"Knowledge base search timed out after {timeout_seconds:g}s",
                 query=query,
                 search_type=str(params.search_type if params else "unknown"),

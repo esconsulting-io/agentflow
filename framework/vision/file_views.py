@@ -40,10 +40,10 @@ from framework.attachments.ingestion import get_attachment_metadata
 from framework.attachments.metadata import metadata_conversation_id
 from framework.attachments.policy import ATTACHMENT_STATUS_PROCESSING, validate_attachment_file_id
 from framework.attachments.resolve import require_attachment_context_access
-from framework.context.tool_context import get_tenant_id
+from framework.context.tool_context import get_agent_id, get_tenant_id
 from framework.exceptions import ToolError, ToolValidationError
 from framework.knowledge.citation_locator import parse_kb_document_locator
-from framework.knowledge.document_access import require_kb_document_reference
+from framework.knowledge.run_access import require_readable_kb_document
 from framework.knowledge.sources.slide_deck import (
     MAX_DECK_BYTES,
     MAX_VIEW_PAGES,
@@ -165,7 +165,9 @@ async def require_view_source(source: str) -> ViewSource:
             kb_id, document_id = parse_kb_document_locator(source)
         except ValueError as exc:
             raise ToolValidationError(str(exc), tool_name=TOOL_NAME) from exc
-        _, reference = await require_kb_document_reference(kb_id, document_id, tool_name=TOOL_NAME)
+        _, reference = await require_readable_kb_document(
+            kb_id, document_id, agent_id=get_agent_id(), tool_name=TOOL_NAME
+        )
         name = reference.get("file_name") or reference["file_path"]
         key = reference["s3_key"]
         original_hash = reference.get("original_sha256")

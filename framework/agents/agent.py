@@ -4374,7 +4374,9 @@ class Agent(PromptMixin, Executable):
         if request_context.agent_invocation_mode is AgentInvocationMode.DELEGATED:
             from framework.knowledge.delegated_retrieval import prepare_delegated_knowledge
 
-            await prepare_delegated_knowledge(self._db_agent_id, input, request_context)
+            await prepare_delegated_knowledge(
+                self._db_agent_id, self.config.kb_retrieval_options, input, request_context
+            )
 
         request_context_result: dict[str, Any] = {}
         with trace_recorder.capture(

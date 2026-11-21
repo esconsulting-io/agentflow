@@ -22,6 +22,14 @@ class KnowledgeBaseCatalogAccess:
     owner_scope_path: tuple[ScopeRef, ...] | None
     is_tenant_admin: bool
 
+    @property
+    def search_availability_sql(self) -> str:
+        """Which KBs may be searched: available ones, and unavailable ones too for tenant admins.
+
+        The same rule as ``get_authorized_kb_from_database`` for a read.
+        """
+        return "" if self.is_tenant_admin else " AND k.available = true"
+
 
 def denied_managed_file_identifiers(current_user: AuthenticatedPrincipal) -> list[str]:
     """Managed-file identifiers the caller's signed runtime decisions disable, for ``:denied_files`` binds."""

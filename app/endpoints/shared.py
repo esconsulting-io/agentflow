@@ -33,7 +33,6 @@ from app.endpoints.principal_guards import (
 )
 from app.endpoints.sse_event_shapes import conversation_recovery_stream_url
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
-from app.schemas.knowledge_bases import RetrievalOptions
 from config import settings as settings_module
 from framework.agent_request_options import (
     AGENT_REQUEST_MESSAGE_MAX_CHARS,
@@ -96,7 +95,7 @@ from framework.models.inline_prompt_block import (
     PROMPT_BLOCK_NAME_MAX_CHARS,
     InlinePromptBlock,
 )
-from framework.models.kb_retrieval_options import KBRetrievalOptions
+from framework.models.kb_retrieval_options import KBRetrievalOptions, RetrievalOptions
 from framework.models.memory_policy import MemoryPolicy
 from framework.personalization import validate_style, validate_timezone, validate_verbosity, validate_voice
 from framework.prompts.block_registry import (

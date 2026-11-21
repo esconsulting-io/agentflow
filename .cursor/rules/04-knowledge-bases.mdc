@@ -191,12 +191,12 @@ IDs; workspace file paths keep their separate limit. A filename or matching titl
 ### Key Search Endpoint
 ```
 POST /knowledge-bases/{knowledge_base_id}/search
-Body: { query, search_type, limit, alpha, vector_weight, keyword_weight, metadata_filters, ... }
+Body: { query, search_type, limit, alpha, metadata_filters, ... }
 Response: { documents: [{ id, content, metadata, score? }], total_results, search_metadata }
 ```
 - `KBSearchRequest`, `MultiKBSearchRequest`, and chat `RetrievalOptions` use strict
-  Pydantic models (`extra="forbid"`): removed fields such as per-request `reranker_model` fail validation.
-- `filters_sql` is rejected; use structured `metadata_filters` instead.
+  Pydantic models (`extra="forbid"`): fields outside the contract, such as per-request `reranker_model`, fail
+  validation. Filters are structured `metadata_filters`.
 - Metadata filters preserve JSON scalar types: `false`, `0`, and `"0"` are distinct; `1` and `1.0` compare numerically.
   A missing key does not match value conditions, including `$ne` and `$nin`; `$exists` tests key presence even for
   JSON null. `$in: [null, ""]` selects present empty values, while `$nin: []` selects present keys. Logical negation
@@ -210,8 +210,11 @@ Response: { documents: [{ id, content, metadata, score? }], total_results, searc
   `framework/knowledge/metadata_filters.py` owns validation, memory evaluation and SQL compilation. Filters run before
   ranking and LIMIT; `tests/integration/knowledge/test_metadata_typed_filters.py` proves exact stored chunk identities.
 
-- `alpha` and `vector_weight` are aliases for the vector contribution. If both are present they must match;
-  `keyword_weight` must be the complementary weight so the pair sums to `1.0`.
+- `alpha` is the semantic weight in hybrid fusion (0 = keyword only, 1 = semantic only).
+- Agent runs read KBs through `framework/knowledge/run_access.py`: `retrieval`, `read_kb_document`, `view_file`,
+  KB mentions and delegated retrieval share one read policy. Automatic retrieval (chat, prompt preview, delegated
+  runs) goes through `framework/knowledge/automatic_search.py` with the executing agent's resolved
+  `kb_retrieval_options`; the `retrieval` tool takes its omitted `limit` and `search_type` from the same setting.
 - KB list/get responses include an `agents` array populated from active `agent_knowledge_bases` assignments.
 - KB catalog `search` query text is escaped for literal substring matching of `%`, `_`, and `\`.
 - KB reads are visible to tenant admins, public KBs, and the creating user; unauthorized reads return `404` rather

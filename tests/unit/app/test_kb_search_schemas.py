@@ -4,12 +4,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.schemas.knowledge_bases import (
-    KBSearchRequest,
-    RetrievalOptions,
-    resolve_agent_retrieval_options,
-)
-from framework.models.kb_retrieval_options import KBRetrievalOptions
+from app.schemas.knowledge_bases import KBSearchRequest
+from framework.models.kb_retrieval_options import KBRetrievalOptions, RetrievalOptions, resolve_agent_retrieval_options
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 
 
@@ -40,13 +36,7 @@ async def test_agent_query_budget_caps_overproduced_variants(monkeypatch, query_
     rewriter = SimpleNamespace(rewrite=AsyncMock(return_value="rewritten"))
     params = resolve_agent_retrieval_options(
         KBRetrievalOptions(query_count=query_count, enable_query_rewrite=rewrite), None
-    ).to_search_params(
-        query="original",
-        default_top_k=10,
-        default_search_type="hybrid",
-        default_similarity_threshold=0.1,
-        fallback_enable_query_rewrite=False,
-    )
+    ).to_search_params(query="original", conversation_history=None)
 
     _, queries = await QueryProcessor(SimpleNamespace(query_rewriter=rewriter)).process_query(params)
 
@@ -57,32 +47,18 @@ async def test_agent_query_budget_caps_overproduced_variants(monkeypatch, query_
     assert rewriter.rewrite.await_count == int(rewrite)
 
 
-def test_kb_search_request_alpha_vector_weight_mismatch_raises():
-    with pytest.raises(ValueError, match="alpha and vector_weight must match"):
-        KBSearchRequest(
-            query="test",
-            alpha=0.25,
-            vector_weight=0.5,
-        )
-
-
-def test_kb_search_request_normalizes_keyword_weight():
-    req = KBSearchRequest(query="test", keyword_weight=0.3)
-
-    assert req.vector_weight == pytest.approx(0.7)
-    assert req.alpha == pytest.approx(0.7)
-    assert req.keyword_weight == pytest.approx(0.3)
-
-
-def test_kb_search_request_vector_and_keyword_weight_must_sum_to_one():
-    with pytest.raises(ValueError, match="vector_weight and keyword_weight must sum"):
-        KBSearchRequest(query="test", vector_weight=0.8, keyword_weight=0.4)
+@pytest.mark.parametrize("field", ["vector_weight", "keyword_weight", "filters_sql"])
+def test_kb_search_request_rejects_fields_outside_its_contract(field):
+    with pytest.raises(ValueError, match=field):
+        KBSearchRequest.model_validate({"query": "test", field: 0.5})
 
 
 def test_kb_search_request_neighboring_count_enables_surrounding_chunks():
-    req = KBSearchRequest(query="test", neighboring_chunks_count=2, enable_surrounding_chunks=False)
-    assert req.enable_surrounding_chunks is True
-    assert req.neighboring_chunks_count == 2
+    params = KBSearchRequest(
+        query="test", neighboring_chunks_count=2, enable_surrounding_chunks=False
+    ).to_search_params(conversation_history=None)
+    assert params.enable_surrounding_chunks is True
+    assert params.neighboring_chunks_count == 2
 
 
 def test_kb_search_request_query_is_stripped_and_non_empty():
@@ -118,23 +94,19 @@ def test_kb_search_request_converts_to_search_params():
     assert params.conversation_history == history
 
 
-def test_retrieval_options_convert_to_search_params_with_defaults():
-    options = RetrievalOptions(
-        search_type="keyword",
-        limit=4,
-        metadata_filters={"region": "us"},
-        neighboring_chunks_count=2,
-        vector_weight=0.2,
+def test_retrieval_options_convert_to_search_params_over_agent_defaults():
+    options = resolve_agent_retrieval_options(
+        KBRetrievalOptions(enable_query_rewrite=True),
+        RetrievalOptions(
+            search_type="keyword",
+            limit=4,
+            metadata_filters={"region": "us"},
+            neighboring_chunks_count=2,
+            alpha=0.2,
+        ),
     )
 
-    params = options.to_search_params(
-        query="support",
-        default_top_k=10,
-        default_search_type="hybrid",
-        default_similarity_threshold=0.3,
-        fallback_enable_query_rewrite=True,
-        conversation_history=[{"role": "user", "content": "before"}],
-    )
+    params = options.to_search_params(query="support", conversation_history=[{"role": "user", "content": "before"}])
 
     assert params.query == "support"
     assert params.top_k == 4
@@ -176,13 +148,7 @@ def test_explicit_run_overrides_preserve_false_and_zero_over_agent_retrieval_def
     options = resolve_agent_retrieval_options(
         defaults, RetrievalOptions(neighboring_chunks_count=0, query_count=1), explicit_query_rewrite=False
     )
-    params = options.to_search_params(
-        query="question",
-        default_top_k=10,
-        default_search_type="hybrid",
-        default_similarity_threshold=0.1,
-        fallback_enable_query_rewrite=True,
-    )
+    params = options.to_search_params(query="question", conversation_history=None)
     assert params.top_k == 3
     assert params.search_type.value == "keyword"
     assert params.neighboring_chunks_count == 0

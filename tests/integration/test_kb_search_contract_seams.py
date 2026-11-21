@@ -20,8 +20,10 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 import sqlalchemy as sa
 
+from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.database.connection import get_async_session, set_current_tenant
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 
 pytestmark = [
     pytest.mark.integration,
@@ -36,8 +38,9 @@ TENANT = os.getenv("TENANT", "")
 
 
 @pytest.fixture(autouse=True)
-def _tenant_context():
+def _tenant_context(monkeypatch: pytest.MonkeyPatch):
     set_current_tenant(TENANT)
+    use_tenant_model_policy(monkeypatch, platform_model_policy(enabled={DEFAULT_EMBEDDING_MODEL}))
     yield
     set_current_tenant(None)
 
@@ -118,6 +121,71 @@ async def test_multi_kb_search_serializes_the_fused_contract() -> None:
         metadata = body["search_metadata"]
         assert metadata["fusion_method"] == "reciprocal_rank_fusion"
         assert metadata["truncated"] is False
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+        async with get_async_session() as session:
+            await session.execute(
+                sa.text("DELETE FROM knowledge_bases WHERE id = ANY(CAST(:ids AS uuid[]))"),
+                {"ids": kb_ids},
+            )
+            await session.commit()
+
+
+async def test_multi_kb_search_has_one_shape_and_fails_whole_for_any_unreadable_kb() -> None:
+    """Fails when a one-KB selection answers in a different shape, when an unreadable or unknown KB is silently
+    dropped instead of failing the whole request with 404, or when a non-UUID or repeated KB id is accepted."""
+    from app.asgi import app
+    from app.middleware.auth0_middleware import get_current_user
+    from framework.knowledge.knowledge_base import KnowledgeBase
+
+    marker = uuid.uuid4().hex[:8]
+    principal = authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|integration-seams-reader"),
+        email="seams-reader@example.com",
+        tenant_name=TENANT,
+    )
+
+    async def _current_user():
+        set_current_tenant(TENANT)
+        return principal
+
+    kb_ids: list[str] = []
+    app.dependency_overrides[get_current_user] = _current_user
+    try:
+        for name, is_public in ((f"seam-readable-{marker}", True), (f"seam-private-{marker}", False)):
+            kb = KnowledgeBase(
+                name=name,
+                description="integration seam KB",
+                tenant=TENANT,
+                vector_db_type="pgvector",
+                source_paths=["notes.txt"],
+                is_public=is_public,
+                created_by_user_id=canonical_test_user_id("auth0|integration-seams-owner"),
+            )
+            await kb.save_to_database()
+            kb_ids.append(str(kb.id))
+        readable, private = kb_ids
+
+        async def search(ids: list[str]):
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                return await client.post(
+                    "/api/v1/knowledge-bases/search",
+                    json={"query": "quantum flux", "search_type": "keyword", "limit": 5, "kb_ids": ids},
+                )
+
+        single = await search([readable])
+        assert single.status_code == 200, single.text
+        assert {"per_kb_limit": 5, "fusion_method": "reciprocal_rank_fusion"}.items() <= single.json()[
+            "search_metadata"
+        ].items()
+        for ids in ([readable, private], [readable, str(uuid.uuid4())]):
+            refused = await search(ids)
+            assert (refused.status_code, refused.json()["detail"]) == (
+                404,
+                "One or more selected knowledge bases are unavailable.",
+            )
+        for ids in ([readable, "seam-readable"], [readable, readable]):
+            assert (await search(ids)).status_code == 422
     finally:
         app.dependency_overrides.pop(get_current_user, None)
         async with get_async_session() as session:

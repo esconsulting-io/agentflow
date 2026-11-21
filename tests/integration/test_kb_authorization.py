@@ -14,11 +14,13 @@ from app.endpoints.knowledge_base_scope import resolve_agent_knowledge_base_scop
 from app.endpoints.knowledge_bases.helpers import resolve_history_for_rewrite
 from app.endpoints.knowledge_bases.processors import validate_kb_config
 from app.middleware.auth0_middleware import RUNTIME_SESSION_TOKEN_USE, get_current_user
+from config.settings import DEFAULT_EMBEDDING_MODEL
 from framework.database.connection import get_async_session, get_database
 from framework.database.migration_models import Agent as AgentModel, AgentKnowledgeBases, KnowledgeBaseModel
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.plugins.contracts import ScopeRef
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 from tests.integration.test_kb_source_custody import _register, _source
 from tests.integration.test_kb_source_inventory import _set_access, _with_denials
 
@@ -489,3 +491,134 @@ async def test_chat_turn_kb_authorization_follows_a_governed_runtime_catalog(pro
         403,
         f"No requested knowledge bases are assigned to this agent. Denied knowledge base IDs: {unsigned.id}",
     )
+
+
+@pytest.fixture
+def searchable_kb_policy(monkeypatch):
+    """Enable the embedding model a loaded KB's search runtime needs; the search itself is keyword-only."""
+    use_tenant_model_policy(monkeypatch, platform_model_policy(enabled={DEFAULT_EMBEDDING_MODEL}))
+
+
+async def _search(principal, kb_ids: list[str]):
+    async def authenticated_user():
+        return principal
+
+    app.dependency_overrides[get_current_user] = authenticated_user
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            return await client.post(
+                "/api/v1/knowledge-bases/search",
+                json={"query": "policy", "search_type": "keyword", "kb_ids": kb_ids},
+            )
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+
+
+def _assert_refused(response) -> None:
+    assert (response.status_code, response.json()["detail"]) == (
+        404,
+        "One or more selected knowledge bases are unavailable.",
+    ), response.text
+
+
+@pytest.mark.parametrize("bound", [True, False])
+async def test_multi_kb_search_follows_the_selected_scope_bindings(
+    source_kb, processing_tenant, searchable_kb_policy, bound
+):
+    """Fails when multi-KB search serves an in-scope KB that the selected scope's bindings switch off."""
+    kb, _database = source_kb
+    principal = _verified_scope_principal(processing_tenant)
+    await _set_access(kb, principal, public=False, scope_id="athens")
+    if bound:
+        await _bind_to_athens([kb.id])
+
+    response = await _search(principal, [kb.id])
+
+    if bound:
+        assert response.status_code == 200, response.text
+        assert response.json()["search_metadata"]["fusion_method"] == "reciprocal_rank_fusion"
+    else:
+        _assert_refused(response)
+
+
+async def test_multi_kb_search_follows_a_governed_runtime_catalog(source_kb, processing_tenant, searchable_kb_policy):
+    """Fails when a runtime token can search an in-scope KB missing from its signed KB catalog."""
+    kb, _database = source_kb
+    principal = _governed_runtime_principal(processing_tenant, [kb.id])
+    await _set_access(kb, principal, public=True, scope_id="athens")
+    unsigned = _scoped_kb("Unsigned")
+    async with get_async_session() as session:
+        session.add(unsigned)
+        await session.commit()
+
+    assert (await _search(principal, [kb.id])).status_code == 200
+    _assert_refused(await _search(principal, [kb.id, str(unsigned.id)]))
+
+
+def _with_decisions(principal, decisions: list[tuple[str, bool]]):
+    """A runtime-session principal at Athens with signed KB decisions ``(resource_id, enabled)``."""
+    return principal.model_copy(
+        update={
+            "token_use": RUNTIME_SESSION_TOKEN_USE,
+            "runtime_provider": "fake",
+            "runtime_scope_path": (_ATHENS,),
+            "runtime_context": {
+                "effectiveConfigDetail": {
+                    "resourceDecisions": [
+                        {
+                            "version": "v1",
+                            "registered": True,
+                            "strategy": "partitioned",
+                            "resource_type": "knowledge_base",
+                            "resource_id": resource_id,
+                            "binding_action": "add" if enabled else "remove",
+                            "enabled": enabled,
+                            "binding_document": {},
+                            "scope_type": "account",
+                            "scope_id": "athens",
+                        }
+                        for resource_id, enabled in decisions
+                    ]
+                }
+            },
+        }
+    )
+
+
+async def test_multi_kb_search_applies_runtime_decisions_by_name_and_by_id(
+    source_kb, processing_tenant, searchable_kb_policy
+):
+    """Fails when a KB disabled by name is searchable, or an explicit enable by id does not win over the name."""
+    kb, _database = source_kb
+    reader = authenticated_principal_fixture(
+        user_id=canonical_test_user_id("kb-authz-reader"), tenant_name=processing_tenant
+    )
+    await _set_access(kb, reader, public=True, scope_id="athens")
+
+    _assert_refused(await _search(_with_decisions(reader, [(kb.name, False)]), [kb.id]))
+    enabled_by_id = await _search(_with_decisions(reader, [(kb.name, False), (kb.id, True)]), [kb.id])
+    assert enabled_by_id.status_code == 200, enabled_by_id.text
+
+
+async def test_multi_kb_search_lets_tenant_admins_search_unavailable_kbs(
+    source_kb, processing_tenant, searchable_kb_policy
+):
+    """Fails when a tenant admin cannot search an unavailable KB, as the single-KB route allows, or a non-admin
+    reader can."""
+    kb, _database = source_kb
+    owner = authenticated_principal_fixture(
+        user_id=canonical_test_user_id("kb-authz-other"), tenant_name=processing_tenant
+    )
+    await _set_access(kb, owner, public=True, available=False)
+    admin = authenticated_principal_fixture(
+        user_id=canonical_test_user_id("kb-authz-admin"),
+        tenant_name=processing_tenant,
+        token_scopes=("agentflow:admin",),
+    )
+    reader = authenticated_principal_fixture(
+        user_id=canonical_test_user_id("kb-authz-reader"), tenant_name=processing_tenant
+    )
+
+    admin_search = await _search(admin, [kb.id])
+    assert admin_search.status_code == 200, admin_search.text
+    _assert_refused(await _search(reader, [kb.id]))

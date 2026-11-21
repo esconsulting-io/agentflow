@@ -19,7 +19,7 @@ import pytest
 from app import asgi
 from app.api_errors import ApiError
 from app.asgi import app
-from app.endpoints import prompts as prompts_endpoints
+from app.endpoints import chat_preparation as chat_preparation_endpoints, prompts as prompts_endpoints
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from config.settings import MAIN_AGENT_NAME
 from framework.agents.agent import Agent
@@ -29,6 +29,8 @@ from framework.context.entity_resolvers import ResolvedMention, UnavailableConte
 from framework.database.base import PromptBlockData
 from framework.execution.runtime_context import RuntimeContext
 from framework.extensions import RequestUserProfile
+from framework.knowledge.automatic_search import AutomaticKnowledgeSearch
+from framework.knowledge.kb_lookup import KnowledgeBaseLoadFailure
 from framework.knowledge_bases import KnowledgeBase
 from framework.memory.recall import ArchivalRecallMatch
 from framework.models.agent_models import AgentConfig
@@ -567,18 +569,19 @@ def prompt_api_harness(monkeypatch):
     ) -> list[str] | None:
         return None if requested_kb_ids is None else list(requested_kb_ids)
 
-    async def _search_knowledge_bases_by_ids(
+    async def _automatic_knowledge_search(
         *,
         kb_ids: list[str],
-        params: Any,
-        limit: int | None = None,
-        **_kwargs: Any,
-    ) -> dict[str, Any]:
+        query: str,
+        options: Any,
+        conversation_history: list[dict[str, Any]] | None,
+    ) -> AutomaticKnowledgeSearch:
+        params = options.to_search_params(query=query, conversation_history=conversation_history)
         captures["kb_calls"].append(
             {
                 "query": params.query,
                 "kb_ids": list(kb_ids),
-                "limit": limit,
+                "limit": params.top_k,
                 "search_type": params.search_type.value if hasattr(params.search_type, "value") else params.search_type,
                 "similarity_threshold": params.similarity_threshold,
                 "enable_query_rewrite": params.enable_query_rewrite,
@@ -586,16 +589,19 @@ def prompt_api_harness(monkeypatch):
                 "query_processor_config": params.query_processor_config,
             }
         )
-        return {
-            "results": [
-                {
-                    "kb_id": kb_ids[0],
-                    "content": "kb-result",
-                    "score": 0.91,
-                }
-            ],
-            "total_results": 1,
-        }
+        return AutomaticKnowledgeSearch(
+            {
+                "results": [
+                    {
+                        "kb_id": kb_ids[0],
+                        "content": "kb-result",
+                        "score": 0.91,
+                    }
+                ],
+                "total_results": 1,
+            },
+            (),
+        )
 
     def _build_llm_input_with_context_tags(
         message: str,
@@ -711,7 +717,7 @@ def prompt_api_harness(monkeypatch):
         "resolve_requested_agent_knowledge_base_scope",
         _resolve_requested_agent_knowledge_base_scope,
     )
-    monkeypatch.setattr(prompts_endpoints, "search_knowledge_bases_by_ids", _search_knowledge_bases_by_ids)
+    monkeypatch.setattr(chat_preparation_endpoints, "automatic_knowledge_search", _automatic_knowledge_search)
     monkeypatch.setattr(prompts_endpoints, "build_llm_input_with_context_tags", _build_llm_input_with_context_tags)
 
     async def _load_prompt_configs(user_id: str) -> dict[str, dict[str, Any]]:
@@ -1013,6 +1019,39 @@ async def test_subagent_prompt_blocks_and_missing_paths(prompt_api_harness, requ
         )
         assert missing.status_code == 404
         assert missing.json()["code"] == "agent_not_found"
+
+
+@pytest.mark.parametrize(
+    ("outcome", "reason"),
+    [
+        ("search_failed", "Selected knowledge bases could not be searched for this turn."),
+        ("load_failed", "Some knowledge bases could not be loaded for this turn."),
+    ],
+)
+async def test_preview_reports_a_knowledge_base_failure_as_chat_does(prompt_api_harness, monkeypatch, outcome, reason):
+    """Fails when a KB search or load failure fails the whole preview, or is dropped instead of appearing in the
+    preview's unavailable sections and in the user turn the model would see."""
+    agent_id = prompt_api_harness["agent_id"]
+    prompt_api_harness["primary_agent"].config.retrieval_mode = "both"
+
+    async def failing_search(**_kwargs):
+        if outcome == "search_failed":
+            raise RuntimeError("vector store unavailable")
+        failure = KnowledgeBaseLoadFailure(kb_id="kb-1", kb_name="KB", error_type="RuntimeError", message="down")
+        return AutomaticKnowledgeSearch(None, (failure,))
+
+    monkeypatch.setattr(chat_preparation_endpoints, "automatic_knowledge_search", failing_search)
+
+    resp = await _request(
+        "POST",
+        f"/api/v1/agents/{agent_id}/prompt-blocks/preview",
+        json={"message": "Hello there", "knowledge_bases": ["kb-1"]},
+    )
+
+    assert resp.status_code == 200, resp.text
+    data = resp.json()
+    assert data["unavailable_sections"] == [{"section": "knowledge_bases", "reason": reason}]
+    assert any("<context_loading_warnings>" in json.dumps(message) for message in data["messages"])
 
 
 @pytest.mark.parametrize("mode,search_count", [("both", 1), ("automatic", 1), ("tool_calls", 0)])

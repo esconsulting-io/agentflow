@@ -1,15 +1,10 @@
-"""Knowledge-base search: ``retrieval`` searches the KBs the calling agent may read. The agent's KB catalog is the
-``available_knowledge_bases`` prompt block.
-
-A KB is searchable when it is active and available, assigned to the calling agent (or in the run-scoped
-allowlist for context-less callers), readable by the calling principal under the owner/public/admin policy and
-the runtime owner-scope ceiling, and enabled by the runtime resource decisions.
+"""Knowledge-base search: ``retrieval`` searches the KBs the calling agent run may read
+(``framework.knowledge.run_access``). The agent's KB catalog is the ``available_knowledge_bases`` prompt block.
 """
 
 import asyncio
-from collections.abc import AsyncGenerator, Sequence
+from collections.abc import AsyncGenerator
 from dataclasses import dataclass
-import json
 import re
 import time
 from typing import Annotated, Any, Literal
@@ -24,55 +19,35 @@ from litellm.exceptions import (
     Timeout as LiteLLMTimeout,
 )
 from pydantic import Field
+import sqlalchemy as sa
 
 from framework import ToolRuntimeContext, tool
 from framework.citations.assignment import assign_kb_search_citations
-from framework.context.tool_context import (
-    get_agent_id,
-    get_auth_principal,
-    get_is_tenant_admin,
-    get_knowledge_bases,
-    get_user_id,
-)
-from framework.database.migration_models import KnowledgeBaseModel
+from framework.context.tool_context import get_knowledge_bases
+from framework.database.connection import get_database
+from framework.database.migration_models import Agent
 from framework.exceptions import ToolError, ToolValidationError
-from framework.execution.scoped_runtime import runtime_resource_is_enabled
-from framework.knowledge.access_policy import can_read_knowledge_base
 from framework.knowledge.citation_locator import parse_kb_document_locator
 from framework.knowledge.internals.timeout_utils import TimeoutConfig
-from framework.knowledge.kb_lookup import (
-    KnowledgeBaseLoadFailure,
-    list_agent_knowledge_base_records,
-    resolve_knowledge_base_records,
-)
+from framework.knowledge.kb_lookup import KnowledgeBaseLoadFailure, resolve_knowledge_base_records
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.metadata_filters import matches_metadata_filters, validate_metadata_filters
 from framework.knowledge.multi_kb_search import nest_context_chunks, search_multiple_kbs
-from framework.knowledge.scope_policy import owner_scope_from_columns, runtime_principal_can_read_knowledge_base
+from framework.knowledge.run_access import readable_run_knowledge_bases
 from framework.knowledge.search_contract import build_search_contract_metadata
 from framework.knowledge.search_models import SearchParams
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import RetrievalResult
+from framework.models.kb_retrieval_options import KB_RETRIEVAL_LIMIT_MAX, KBRetrievalOptions
 from framework.security.redaction import redact_text
-from framework.tools.tool import MAX_TOOL_EVENT_CONTENT_CHARS
-from framework.utils.serialization import safe_json_serialize
 
 SearchType = Literal["semantic", "keyword", "hybrid"]
 RetrievalQuery = Annotated[str, Field(min_length=1, max_length=1000)]
 RetrievalKnowledgeBaseIds = Annotated[list[uuid.UUID], Field(min_length=1, max_length=20)]
-RetrievalLimit = Annotated[int, Field(ge=1, le=20)]
-_DEFAULT_RETRIEVAL_LIMIT = 5
+RetrievalLimit = Annotated[int, Field(ge=1, le=KB_RETRIEVAL_LIMIT_MAX)]
 # Each hit is returned with the chunk before and after it in its document, so
 # the model reads a hit in context instead of fetching the whole document.
 _NEIGHBORING_CHUNKS_PER_SIDE = 1
-# Headroom under the tool-event cap so the persisted output is always the full
-# result: an output over the cap is streamed and persisted as a preview stub the
-# model view cannot read, on the live turn and on every replay.
-_TOOL_EVENT_HEADROOM_CHARS = 4096
-SIZE_LIMITED_NOTE = (
-    "Some neighbouring chunks or lower-ranked results were left out to fit the tool output size limit; "
-    "narrow the query or lower the limit, or read a passage's source with read_kb_document()."
-)
 KNOWLEDGE_BASE_NOT_AVAILABLE_MESSAGE = (
     "None of the requested knowledge bases are available to you. Use KB IDs from your context, "
     "or omit knowledge_bases to search all of your knowledge bases."
@@ -99,6 +74,28 @@ class _KnowledgeBaseResolution:
     knowledge_bases: list[KnowledgeBase]
     load_failures: list[KnowledgeBaseLoadFailure]
     unresolved_ids: list[str]
+
+
+async def _agent_retrieval_defaults(agent_id: str | None) -> KBRetrievalOptions:
+    """The calling agent's retrieval settings; a run without an agent has no settings and uses their defaults.
+
+    An agent id with no agent row has no knowledge bases, so the call is KNOWLEDGE_BASE_NOT_AVAILABLE.
+    """
+    if agent_id is None:
+        return KBRetrievalOptions()
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        stored = (
+            await session.execute(sa.select(Agent.kb_retrieval_options).where(Agent.id == agent_id))
+        ).scalar_one_or_none()
+    if stored is None:
+        raise ToolError(
+            KNOWLEDGE_BASE_NOT_AVAILABLE_MESSAGE,
+            tool_name="retrieval",
+            error_type="KNOWLEDGE_BASE_NOT_AVAILABLE",
+            is_retryable=False,
+        )
+    return KBRetrievalOptions.model_validate(stored)
 
 
 def _require_query(query: str) -> str:
@@ -142,39 +139,10 @@ def _content_query_for_scope(
     return content_query or query
 
 
-def _principal_can_read_record(record: KnowledgeBaseModel) -> bool:
-    """Apply the owner/public/admin policy, the owner-scope ceiling and the runtime resource decisions."""
-    principal = get_auth_principal()
-    return (
-        can_read_knowledge_base(record, user_id=get_user_id(), is_tenant_admin=get_is_tenant_admin())
-        and runtime_principal_can_read_knowledge_base(
-            principal,
-            str(record.id),
-            owner_scope_from_columns(record.owner_provider, record.owner_scope_type, record.owner_scope_id),
-        )
-        and runtime_resource_is_enabled(
-            principal,
-            resource_type="knowledge_base",
-            resource_name=str(record.name),
-            resource_id=str(record.id),
-        )
-    )
-
-
-async def _list_readable_knowledge_base_records(
-    requested_ids: Sequence[str] | None,
-    *,
-    agent_id: str | None = None,
-) -> list[KnowledgeBaseModel]:
-    """The KB rows the calling agent and principal may read, narrowed to ``requested_ids`` when given.
-
-    Agent executions read the agent's active assignments; a context-less caller
-    must name its KBs through the run-scoped allowlist or ``requested_ids``.
-    The run-scoped allowlist, when bound, narrows either.
-    """
-    agent_id = agent_id if agent_id is not None else get_agent_id()
-    scoped_ids = get_knowledge_bases()
-    if agent_id is None and scoped_ids is None and requested_ids is None:
+async def _resolve_searchable_knowledge_bases(
+    requested_ids: list[str] | None, *, agent_id: str | None
+) -> _KnowledgeBaseResolution:
+    if agent_id is None and get_knowledge_bases() is None and requested_ids is None:
         logger.warning(
             "[Retrieval] Refused a search with no KB scope",
             event="retrieval.no_kb_scope",
@@ -187,98 +155,11 @@ async def _list_readable_knowledge_base_records(
             error_type="RETRIEVAL_EXECUTION_ERROR",
             is_retryable=False,
         )
-    candidate_ids: list[str] | None = None
-    if scoped_ids is not None:
-        candidate_ids = _uuid_strings(scoped_ids)
-    if requested_ids is not None:
-        allowed_ids = None if candidate_ids is None else set(candidate_ids)
-        candidate_ids = [kb_id for kb_id in requested_ids if allowed_ids is None or kb_id in allowed_ids]
-    records = await list_agent_knowledge_base_records(agent_id=agent_id, kb_ids=candidate_ids)
-    return [record for record in records if _principal_can_read_record(record)]
-
-
-def _uuid_strings(values: Sequence[str]) -> list[str]:
-    """Canonical UUID strings of the run-scoped KB allowlist; entries that are not UUIDs name no KB."""
-    canonical: list[str] = []
-    for value in values:
-        try:
-            canonical.append(str(uuid.UUID(value)))
-        except ValueError:
-            continue
-    return canonical
-
-
-async def _resolve_searchable_knowledge_bases(
-    requested_ids: list[str] | None, *, agent_id: str | None = None
-) -> _KnowledgeBaseResolution:
-    records = await _list_readable_knowledge_base_records(requested_ids, agent_id=agent_id)
+    records = await readable_run_knowledge_bases(requested_ids, agent_id=agent_id)
     knowledge_bases, load_failures = await resolve_knowledge_base_records(records)
     readable_ids = {str(record.id) for record in records}
     unresolved_ids = [kb_id for kb_id in requested_ids or [] if kb_id not in readable_ids]
     return _KnowledgeBaseResolution(knowledge_bases, load_failures, unresolved_ids)
-
-
-def _encoded_chars(value: Any) -> int:
-    """Length of ``value`` as the tool-event cap measures it."""
-    return len(json.dumps(safe_json_serialize(value), ensure_ascii=False, separators=(",", ":"), default=str))
-
-
-# Room for the omitted counts to grow from the provisional zeros they are measured with.
-_OMITTED_COUNT_DIGITS_SLACK = 16
-
-
-def _fit_to_tool_event_cap(result: dict[str, Any], *, max_chars: int) -> RetrievalResult:
-    """Return the search result, trimmed so its streamed and persisted output is complete.
-
-    A search that overflows the tool-event cap is dropped to a preview stub for
-    the UI, the history and every replay. Neighbouring chunks are the cheapest
-    evidence, so they go first, lowest-ranked hit first; only then are the
-    lowest-ranked hits dropped. The trimming depends only on the result, so it
-    is the same on every run of the same search.
-
-    The result is measured once with its size note attached; each removal then
-    subtracts the exact encoded size of what it removed, so the running size
-    stays an upper bound and one exact measurement confirms the fit.
-    """
-    if _encoded_chars(RetrievalResult(**result)) <= max_chars:
-        return RetrievalResult(**result)
-
-    hits: list[dict[str, Any]] = [{**hit, "chunk": {**hit["chunk"]}} for hit in result["results"]]
-    metadata: dict[str, Any] = {
-        **result["search_metadata"],
-        "omitted_for_size": {"results": 0, "context_chunks": 0},
-        "size_note": SIZE_LIMITED_NOTE,
-    }
-
-    def build() -> RetrievalResult:
-        return RetrievalResult(results=hits, total_results=len(hits), search_metadata=metadata)
-
-    size = _encoded_chars(build()) + _OMITTED_COUNT_DIGITS_SLACK
-    dropped_context_chunks = 0
-    for hit in reversed(hits):
-        if size <= max_chars:
-            break
-        context = hit["chunk"].pop("context_chunks", None)
-        if context:
-            dropped_context_chunks += len(context)
-            size -= _encoded_chars({"context_chunks": context}) - 1
-    dropped_hits = 0
-    while hits and size > max_chars:
-        size -= _encoded_chars(hits.pop()) + 1
-        dropped_hits += 1
-
-    metadata["omitted_for_size"] = {"results": dropped_hits, "context_chunks": dropped_context_chunks}
-    if dropped_hits:
-        metadata["truncated"] = True
-    trimmed = build()
-    if _encoded_chars(trimmed) > max_chars:
-        raise RuntimeError("Trimmed retrieval result still exceeds the tool output size limit")
-    logger.warning(
-        "[Retrieval] Trimmed search result to fit the tool output size limit",
-        event="retrieval.result_trimmed_for_size",
-        data={"dropped_results": dropped_hits, "dropped_context_chunks": dropped_context_chunks},
-    )
-    return trimmed
 
 
 @tool(
@@ -308,8 +189,8 @@ def _fit_to_tool_event_cap(result: dict[str, Any], *, max_chars: int) -> Retriev
 async def retrieval(
     query: RetrievalQuery,
     knowledge_bases: RetrievalKnowledgeBaseIds | None = None,
-    limit: RetrievalLimit = _DEFAULT_RETRIEVAL_LIMIT,
-    search_type: SearchType = "hybrid",
+    limit: RetrievalLimit | None = None,
+    search_type: SearchType | None = None,
     source: Annotated[
         str | None,
         Field(max_length=4096, description="Exact kb:// source to search; copy from the catalog or retrieval."),
@@ -326,10 +207,10 @@ async def retrieval(
             of it; put KB IDs in knowledge_bases.
         knowledge_bases: IDs of the KBs to search (at most 20), from <available_knowledge_bases>. Omit
             to search every KB assigned to you.
-        limit: Maximum number of matching chunks to return, 1-20 (default 5).
-        search_type: "hybrid" (default) for most questions; "keyword" for exact codes, part numbers, names or
-            quoted phrases; "semantic" for paraphrased or conceptual questions that share no wording with the
-            source.
+        limit: Maximum number of matching chunks to return, 1-20. Omit to use your configured limit.
+        search_type: "hybrid" for most questions; "keyword" for exact codes, part numbers, names or quoted phrases;
+            "semantic" for paraphrased or conceptual questions that share no wording with the source. Omit to use
+            your configured search type.
         metadata_filters: Optional JSON-scalar metadata predicates, combined with any source restriction.
 
     Returns:
@@ -356,6 +237,10 @@ async def retrieval(
         raise ToolError(
             f"Invalid metadata_filters: {exc}", tool_name="retrieval", error_type="INVALID_ARGUMENT", is_retryable=False
         ) from exc
+    if limit is None or search_type is None:
+        defaults = await _agent_retrieval_defaults(runtime.identity.agent_id)
+        limit = defaults.limit if limit is None else limit
+        search_type = defaults.search_type if search_type is None else search_type
     requested_ids = [str(kb_id) for kb_id in knowledge_bases] if knowledge_bases is not None else None
     document_scope = None
     if source is not None:
@@ -363,11 +248,13 @@ async def retrieval(
             document_scope = parse_kb_document_locator(source)
         except ValueError as error:
             raise ToolValidationError("source must be an exact kb:// document URI.", tool_name="retrieval") from error
-        if not _uuid_strings([document_scope[0]]) or (
-            requested_ids is not None and document_scope[0] not in requested_ids
-        ):
+        try:
+            source_kb_id = str(uuid.UUID(document_scope[0]))
+        except ValueError:
+            raise _source_not_found() from None
+        if requested_ids is not None and source_kb_id not in requested_ids:
             raise _source_not_found()
-        requested_ids = [document_scope[0]]
+        requested_ids = [source_kb_id]
     logger.info(
         "[Retrieval] Starting",
         event="retrieval.started",
@@ -387,7 +274,7 @@ async def retrieval(
         # One budget covers KB resolution (including a cold KB load) and the search. It is sized for the
         # requested KBs up front and re-sized for the KBs actually searched once they are known.
         async with asyncio.timeout_at(budget_start + budget_seconds) as deadline:
-            resolution = await _resolve_searchable_knowledge_bases(requested_ids)
+            resolution = await _resolve_searchable_knowledge_bases(requested_ids, agent_id=runtime.identity.agent_id)
             available_kbs = resolution.knowledge_bases
 
             if document_scope is not None and not available_kbs and not resolution.load_failures:
@@ -497,10 +384,7 @@ async def retrieval(
         nested = nest_context_chunks(result, window=_NEIGHBORING_CHUNKS_PER_SIDE)
         async with asyncio.timeout_at(budget_start + budget_seconds):
             await assign_kb_search_citations(nested, conversation_id=conversation_id)
-        yield _fit_to_tool_event_cap(
-            nested,
-            max_chars=MAX_TOOL_EVENT_CONTENT_CHARS - _TOOL_EVENT_HEADROOM_CHARS,
-        )
+        yield RetrievalResult(**nested)
 
     except TimeoutError as e:
         elapsed_seconds = round(time.monotonic() - start_time, 2)

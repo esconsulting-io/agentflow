@@ -314,7 +314,7 @@ async def test_prepared_scope_access_reuses_one_effective_config_for_fanout(
 
     principal = _admin_principal()
 
-    await helpers.prepare_knowledge_base_scope_access(request, principal)
+    await helpers.resolve_knowledge_base_scope(request, principal)
     for kb_id in ("kb-1", "kb-2"):
         scope = await helpers.resolve_knowledge_base_scope(request, principal)
         assert knowledge_base_scope_allows(scope, kb_id=kb_id, owner_scope=owner, manage=False)

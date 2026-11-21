@@ -24,13 +24,7 @@ from app.endpoints.shared import (
     prompt_block_payloads_for_principal,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
-from app.schemas.knowledge_bases import resolve_agent_retrieval_options
-from config.settings import (
-    DEFAULT_RETRIEVAL_SEARCH_TYPE,
-    DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD,
-    DEFAULT_RETRIEVAL_TOP_K,
-    GOAL_REMINDER_USER_TURN_INTERVAL,
-)
+from config.settings import GOAL_REMINDER_USER_TURN_INTERVAL
 from framework.agents.conversation_memory import MemoryCheckpoint, is_memory_checkpoint_compatible
 from framework.agents.message_seq import message_seq
 from framework.context.entity_resolvers import (
@@ -71,10 +65,9 @@ from framework.goals.turn_context import (
     GOAL_MODE_PROMPT_BLOCK_NAME,
     add_goal_prompt_blocks,
 )
-from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
+from framework.knowledge.automatic_search import automatic_knowledge_search
 from framework.knowledge.query_media import build_retrieval_query_text
 from framework.knowledge.retrieval_mode import resolve_retrieval_mode, validate_retrieval_tool_access
-from framework.knowledge.search_models import SearchParams
 from framework.memory.auto_recall import (
     auto_recall_archival_memory,
     auto_recall_conversations,
@@ -82,6 +75,7 @@ from framework.memory.auto_recall import (
 from framework.memory.recall import build_archival_recall_items
 from framework.models.enums import NON_INTERACTIVE_ORIGIN_TYPES
 from framework.models.inline_prompt_block import InlinePromptBlock
+from framework.models.kb_retrieval_options import RetrievalOptions, resolve_agent_retrieval_options
 from framework.models.memory_policy import MemoryPolicy
 from framework.observability.metrics import safe_histogram, safe_increment
 from framework.prompts.block_registry import prompt_block_registry
@@ -717,40 +711,6 @@ def _build_persisted_turn_input(
     return build_turn_input_artifact(replay_content)
 
 
-def _effective_enable_query_rewrite(request: Any) -> bool:
-    retrieval_options = getattr(request, "retrieval_options", None)
-    if retrieval_options and retrieval_options.enable_query_rewrite is not None:
-        return retrieval_options.enable_query_rewrite
-    return bool(getattr(request, "enable_query_rewrite", False))
-
-
-def _build_retrieval_search_params(
-    request: Any,
-    *,
-    query_text: str,
-    conversation_history: list[dict[str, Any]] | None = None,
-) -> SearchParams:
-    retrieval_options = getattr(request, "retrieval_options", None)
-    if retrieval_options:
-        return retrieval_options.to_search_params(
-            query=query_text,
-            default_top_k=DEFAULT_RETRIEVAL_TOP_K,
-            default_search_type=DEFAULT_RETRIEVAL_SEARCH_TYPE,
-            default_similarity_threshold=DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD,
-            fallback_enable_query_rewrite=getattr(request, "enable_query_rewrite", False),
-            conversation_history=conversation_history,
-        )
-
-    return SearchParams(
-        query=query_text,
-        top_k=DEFAULT_RETRIEVAL_TOP_K,
-        search_type=DEFAULT_RETRIEVAL_SEARCH_TYPE,
-        similarity_threshold=DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD,
-        enable_query_rewrite=_effective_enable_query_rewrite(request),
-        conversation_history=conversation_history,
-    )
-
-
 ContextLoadingWarningSource = Literal["context_refs", "knowledge_bases", "system_prompt"]
 ContextLoadingWarningCode = Literal[
     "resolution_failed",
@@ -825,38 +785,27 @@ async def _resolve_context_refs(
         )
 
 
-async def _search_knowledge_bases_best_effort(
-    request: BaseAgentRequest,
+async def search_knowledge_bases_best_effort(
     allowed_kb_ids: list[str] | None,
     *,
-    message: str | None = None,
+    message: str,
+    model: str | None,
+    retrieval_options: RetrievalOptions,
     conversation_history_for_rewrite: list[dict[str, Any]] | None,
     failure_label: str,
     image_contents: list[dict[str, Any]] | None = None,
 ) -> KnowledgeSearchOutcome:
+    """Automatic KB search for a turn; a failed search or KB load becomes a context-loading warning."""
     if not allowed_kb_ids:
         return KnowledgeSearchOutcome(None, [])
     try:
-        message_text = message if message is not None else request.message
-        query_text = await build_retrieval_query_text(
-            message_text,
-            image_contents or [],
-            model=request.model,
-        )
-        search_params = _build_retrieval_search_params(
-            request,
-            query_text=query_text,
-            conversation_history=(
-                conversation_history_for_rewrite if _effective_enable_query_rewrite(request) else None
-            ),
-        )
-        search_result = await search_knowledge_bases_by_ids(
+        query_text = await build_retrieval_query_text(message, image_contents or [], model=model)
+        search = await automatic_knowledge_search(
             kb_ids=allowed_kb_ids,
-            params=search_params,
-            limit=search_params.top_k,
+            query=query_text,
+            options=retrieval_options,
+            conversation_history=conversation_history_for_rewrite,
         )
-        if search_result.get("results") and search_result["total_results"] > 0:
-            return KnowledgeSearchOutcome(search_result, [])
     except HTTPException:
         # Surface user-facing search errors verbatim. The explicit re-raise
         # keeps the broad `except Exception` below from swallowing them as a
@@ -879,7 +828,19 @@ async def _search_knowledge_bases_best_effort(
                 )
             ],
         )
-    return KnowledgeSearchOutcome(None, [])
+    warnings = (
+        [
+            ContextLoadingWarning(
+                source="knowledge_bases",
+                code="search_failed",
+                message="Some knowledge bases could not be loaded for this turn.",
+                requested_count=len(allowed_kb_ids),
+            )
+        ]
+        if search.load_failures
+        else []
+    )
+    return KnowledgeSearchOutcome(search.results, warnings)
 
 
 def _context_loading_timeout_warning(
@@ -904,7 +865,7 @@ def _context_loading_timeout_warning(
     raise ValueError(f"Unsupported context warning source: {source}")
 
 
-def _context_loading_warning_block(warnings: list[ContextLoadingWarning]) -> str | None:
+def context_loading_warning_block(warnings: list[ContextLoadingWarning]) -> str | None:
     if not warnings:
         return None
     lines = ["<context_loading_warnings>"]
@@ -919,6 +880,7 @@ def _prepare_enriched_llm_input(
     *,
     message: str | None = None,
     kb_results: dict[str, Any] | None,
+    kb_chunk_limit: int | None,
     file_contents: list[dict[str, Any]],
     all_entities: list[ResolvedMention],
     unavailable: list[UnavailableContextRef],
@@ -929,15 +891,12 @@ def _prepare_enriched_llm_input(
     llm_input = message if message is not None else request.message
     user_turn_metadata: dict[str, Any] | None = None
     if kb_results or file_contents or all_entities or unavailable:
+        kb_context = (
+            {"kb_results": kb_results, "max_kb_results_per_kb": kb_chunk_limit} if kb_results is not None else {}
+        )
         packed = build_llm_input_with_context_tags(
             message=llm_input,
-            kb_results=kb_results,
-            max_kb_results_per_kb=(
-                min(request.retrieval_options.limit or DEFAULT_RETRIEVAL_TOP_K, 20)
-                * (1 + 2 * (request.retrieval_options.neighboring_chunks_count or 0))
-                if request.retrieval_options is not None
-                else 5
-            ),
+            **kb_context,
             attachments=[attached_document(content) for content in file_contents],
             entities=all_entities,
             unavailable=unavailable,
@@ -1190,6 +1149,7 @@ async def admit_agent_chat_input(
         request,
         message=request.message,
         kb_results=None,
+        kb_chunk_limit=None,
         file_contents=file_contents,
         all_entities=[],
         unavailable=[],
@@ -1581,13 +1541,14 @@ async def _prepare_agent_chat_run(
     if request.retry_failed_turn and admitted_input is None:
         raise ValueError("A failed-turn retry is prepared only from its admitted input")
 
-    request.retrieval_options = resolve_agent_retrieval_options(
+    retrieval_options = resolve_agent_retrieval_options(
         agent.config.kb_retrieval_options,
         request.retrieval_options,
         explicit_query_rewrite=(
             request.enable_query_rewrite if "enable_query_rewrite" in request.model_fields_set else None
         ),
     )
+    request.retrieval_options = retrieval_options
 
     preparation_start = time.perf_counter()
     preparation_timings_ms: dict[str, float] = {}
@@ -1687,7 +1648,7 @@ async def _prepare_agent_chat_run(
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-    defer_kb_search_until_history = bool(allowed_kb_ids and _effective_enable_query_rewrite(request))
+    defer_kb_search_until_history = bool(allowed_kb_ids and retrieval_options.enable_query_rewrite)
 
     async def _reserve_input_seq() -> int:
         if admitted_input is not None:
@@ -1803,10 +1764,11 @@ async def _prepare_agent_chat_run(
         # multimodal turn searches over its images, not just request.message.
         image_contents = await _image_contents_for_kb_search()
         return await _with_timeout(
-            _search_knowledge_bases_best_effort(
-                request,
+            search_knowledge_bases_best_effort(
                 allowed_kb_ids,
                 message=model_message,
+                model=request.model,
+                retrieval_options=retrieval_options,
                 conversation_history_for_rewrite=conversation_history_for_rewrite,
                 image_contents=image_contents,
                 failure_label=kb_failure_label,
@@ -2022,6 +1984,7 @@ async def _prepare_agent_chat_run(
         request,
         message=model_message,
         kb_results=kb_results,
+        kb_chunk_limit=retrieval_options.context_chunk_limit,
         file_contents=file_contents,
         all_entities=all_entities,
         unavailable=context_resolution.unavailable,
@@ -2040,7 +2003,7 @@ async def _prepare_agent_chat_run(
         user_turn_metadata,
         recall_owner_user_id=current_user.user_id,
     )
-    context_warning_block = _context_loading_warning_block(context_loading_warnings)
+    context_warning_block = context_loading_warning_block(context_loading_warnings)
     if context_warning_block is not None:
         turn_prompt_reminders.append(context_warning_block)
         if user_turn_metadata is None:

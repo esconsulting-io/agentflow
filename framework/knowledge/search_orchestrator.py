@@ -14,7 +14,7 @@ from framework.knowledge.base import Document
 if TYPE_CHECKING:
     from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.constants import RERANKER_EXPANSION_FACTOR
-from framework.knowledge.exceptions import SearchError
+from framework.knowledge.exceptions import SearchError, SearchTimeoutError
 from framework.knowledge.search_models import (
     ProcessedQuery,
     ResultSource,
@@ -495,7 +495,7 @@ class SearchExecutor:
                 timeout=per_query_timeout,
             )
         except asyncio.TimeoutError as e:
-            raise SearchError(
+            raise SearchTimeoutError(
                 message=f"Per-query vector search timed out after {per_query_timeout:g}s",
                 query=query,
                 search_type=search_type.value,

@@ -31,6 +31,7 @@ from botocore.response import StreamingBody
 import httpx
 import pytest
 
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from config import settings as config
 from framework.bootstrap.tenant_bootstrap import bootstrap_tenant
 from framework.budget.funder_runtime import runtime_authority
@@ -207,10 +208,13 @@ async def run_tool(
     agent_id: str | None = None,
     conversation_id: str | None = None,
     request_context: RuntimeContext | None = None,
+    auth_principal: AuthenticatedPrincipal | None = None,
 ) -> list[Event]:
     """Run a registered tool through the production ``Tool.run`` with the request context an agent binds."""
     async with tenant_context(tenant):
-        set_full_context_fixture(bearer_token=None, tenant_id=tenant, user_id=user_id, agent_id=agent_id)
+        set_full_context_fixture(
+            bearer_token=None, tenant_id=tenant, user_id=user_id, agent_id=agent_id, auth_principal=auth_principal
+        )
         set_conversation_id(conversation_id)
         try:
             runtime = build_tool_runtime_context(

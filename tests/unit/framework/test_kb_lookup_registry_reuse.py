@@ -3,7 +3,7 @@ registry-cached KnowledgeBase and its warm embedder, so the query is
 embedded via the provider exactly once across turns (audit H6).
 
 These drive the real ``kb_lookup.list_knowledge_bases`` →
-``_resolve_record`` → ``kb_registry`` path and the real ``LiteLLMEmbedder``
+``resolve_knowledge_base_record`` → ``kb_registry`` path and the real ``LiteLLMEmbedder``
 query LRU. Only the I/O boundaries are stubbed (the DB session, the
 one-time ``load_from_database``/``initialize``, and ``litellm.aembedding``)
 — exactly the pattern used by the sibling kb_lookup / embedder tests.
@@ -399,7 +399,7 @@ async def test_concurrent_stale_runtime_loads_single_flight(monkeypatch):
 
     monkeypatch.setattr(KnowledgeBase, "load_from_database", staticmethod(_load))
 
-    tasks = [asyncio.create_task(kb_lookup._resolve_record(record, load_source=False)) for _ in range(8)]
+    tasks = [asyncio.create_task(kb_lookup.resolve_knowledge_base_record(record, load_source=False)) for _ in range(8)]
     await load_started.wait()
     release_load.set()
     results = await asyncio.gather(*tasks)
@@ -423,8 +423,8 @@ async def test_source_loading_path_promotes_cached_runtime_instance(monkeypatch)
     load = AsyncMock(return_value=built)
     monkeypatch.setattr(KnowledgeBase, "load_from_database", load)
 
-    runtime_kb = await kb_lookup._resolve_record(record, load_source=False)
-    source_loaded_kb = await kb_lookup._resolve_record(record, load_source=True)
+    runtime_kb = await kb_lookup.resolve_knowledge_base_record(record, load_source=False)
+    source_loaded_kb = await kb_lookup.resolve_knowledge_base_record(record, load_source=True)
 
     assert runtime_kb is built
     assert source_loaded_kb is built
@@ -521,7 +521,7 @@ async def test_source_loading_promotion_failure_does_not_serve_runtime_only_cach
     await kb_registry.register(cached, auto_initialize=False)
 
     with pytest.raises(TimeoutError, match="source promotion failed"):
-        await kb_lookup._resolve_record(_record("kb-1", "KB One", t0), load_source=True)
+        await kb_lookup.resolve_knowledge_base_record(_record("kb-1", "KB One", t0), load_source=True)
 
     assert kb_registry.get_by_id("kb-1") is cached
     assert cached._source_loaded is False
@@ -543,7 +543,7 @@ async def test_source_loading_failure_does_not_serve_runtime_only_cached_kb(monk
     monkeypatch.setattr(KnowledgeBase, "load_from_database", AsyncMock(return_value=fresh))
 
     with pytest.raises(TimeoutError, match="source load failed"):
-        await kb_lookup._resolve_record(record, load_source=True)
+        await kb_lookup.resolve_knowledge_base_record(record, load_source=True)
 
     assert kb_registry.get_by_id("kb-1") is cached
     assert cached._source_loaded is False

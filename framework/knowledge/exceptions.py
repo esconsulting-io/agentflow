@@ -81,6 +81,10 @@ class SearchError(KnowledgeBaseError):
         return suggestions
 
 
+class SearchTimeoutError(SearchError):
+    """A search exceeded its time budget."""
+
+
 class IndexingError(KnowledgeBaseError):
     """Exception raised when document indexing fails."""
 
