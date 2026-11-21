@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""Count, and with ``--apply`` release, memory maintenance claims held after a rejected model response.
+"""Count, and with ``--apply`` release, memory and wiki maintenance claims parked with no recorded effect.
 
-Before the memory review released a claim on ``skipped_empty_response``, ``skipped_malformed``,
-``skipped_invariant`` or ``skipped_oversize``, those outcomes left the claim held, reconciliation reported it
-``unresolved`` on every pass, and no later turn of that conversation was reviewed for memory again.
+Reconciliation completes a parked claim only from its application outcome, so a claim that holds a frozen review
+digest and no application outcome is reported ``unresolved`` on every pass and that operation is never reviewed for
+the conversation again. Rejected memory responses and validated wiki no-ops parked this way before their claims were
+settled in-process.
 
-A memory claim qualifies when it holds a frozen review digest, has no recorded application outcome, has been
-observed unresolved by at least ``STUCK_CLAIM_OBSERVATIONS`` reconciliation passes, and was parked at least
-``--min-age-hours`` ago. A memory write records its application outcome in the same transaction as its rows, so a
-NULL application outcome proves no memory write committed under that token. Releasing re-reviews the slice once,
+A claim qualifies when it holds a frozen review digest, has no recorded application outcome, has been observed
+unresolved by at least ``STUCK_CLAIM_OBSERVATIONS`` reconciliation passes, and was parked at least
+``--min-age-hours`` ago. Memory and wiki writes record their application outcome in the same transaction as their
+rows, so a NULL application outcome proves no write committed under that token. Releasing re-reviews the slice once,
 which can repeat one paid review call. The release is token-fenced and applies the standard no-progress accounting
 (failure streak and backoff) with ``last_outcome = 'released_stuck_claim'``.
 
@@ -17,8 +18,8 @@ Read-only by default: every query runs in a read-only transaction that is rolled
 discovery).
 
 Usage:
-    uv run python scripts/release_stuck_memory_claims.py
-    uv run python scripts/release_stuck_memory_claims.py --apply
+    uv run python scripts/release_stuck_maintenance_claims.py
+    uv run python scripts/release_stuck_maintenance_claims.py --apply
 """
 
 from __future__ import annotations
@@ -35,6 +36,7 @@ import sqlalchemy as sa
 from framework.database.connection import close_database, get_database, tenant_context
 from framework.memory.maintenance_progress import (
     _NO_PROGRESS_ACCOUNTING_SQL,
+    OPERATIONS,
     STUCK_CLAIM_OBSERVATIONS,
     _no_progress_params,
 )
@@ -42,9 +44,8 @@ from framework.tenant_discovery import resolve_tenants
 
 RELEASE_OUTCOME = "released_stuck_claim"
 
-_STUCK_MEMORY_CLAIM_PREDICATE = """
-p.operation = 'memory'
-AND p.claim_token IS NOT NULL
+_STUCK_CLAIM_PREDICATE = """
+p.claim_token IS NOT NULL
 AND p.review_digest IS NOT NULL
 AND p.application_outcome IS NULL
 AND p.reconcile_attempts >= :min_observations
@@ -52,11 +53,14 @@ AND p.updated_at < now() - (:min_age_hours * interval '1 hour')
 """
 
 COUNT_SQL = f"""
-SELECT count(*) AS stuck_memory_claims,
+SELECT p.operation,
+       count(*) AS stuck_claims,
        min(p.updated_at) AS oldest_parked_at,
        max(p.reconcile_attempts) AS max_reconcile_attempts
 FROM conversation_maintenance_progress p
-WHERE {_STUCK_MEMORY_CLAIM_PREDICATE}
+WHERE {_STUCK_CLAIM_PREDICATE}
+GROUP BY p.operation
+ORDER BY p.operation
 """
 
 RELEASE_SQL = (
@@ -67,8 +71,8 @@ SET claim_token = NULL, claimed_through_seq = NULL, review_digest = NULL,
     last_outcome = :outcome, updated_at = now(),"""
     + _NO_PROGRESS_ACCOUNTING_SQL
     + f"""
-WHERE {_STUCK_MEMORY_CLAIM_PREDICATE}
-RETURNING p.conversation_id
+WHERE {_STUCK_CLAIM_PREDICATE}
+RETURNING p.operation
 """
 )
 
@@ -81,14 +85,14 @@ def _min_age_hours(value: str) -> float:
 
 
 async def run_tenant(tenant: str, *, apply: bool, min_age_hours: float) -> dict[str, Any]:
-    """Count one tenant's stuck memory claims and, when ``apply`` is set, release them."""
+    """Count one tenant's stuck claims per operation and, when ``apply`` is set, release them."""
     criteria = {"min_observations": STUCK_CLAIM_OBSERVATIONS, "min_age_hours": min_age_hours}
     async with tenant_context(tenant):
         database = await get_database()
         async with database.async_session_factory() as session:
             try:
                 await session.execute(sa.text("SET TRANSACTION READ ONLY"))
-                counts = (await session.execute(sa.text(COUNT_SQL), criteria)).mappings().one()
+                counts = (await session.execute(sa.text(COUNT_SQL), criteria)).mappings().all()
             finally:
                 await session.rollback()
         released = None
@@ -102,14 +106,20 @@ async def run_tenant(tenant: str, *, apply: bool, min_age_hours: float) -> dict[
                         **_no_progress_params(outcome=RELEASE_OUTCOME, advanced=False),
                     },
                 )
-                released = len(result.fetchall())
+                released = dict.fromkeys(sorted(OPERATIONS), 0)
+                for (operation,) in result.fetchall():
+                    released[operation] += 1
                 await session.commit()
-    oldest = counts["oldest_parked_at"]
     return {
         "tenant": tenant,
-        "stuck_memory_claims": int(counts["stuck_memory_claims"]),
-        "oldest_parked_at": oldest.isoformat() if oldest is not None else None,
-        "max_reconcile_attempts": counts["max_reconcile_attempts"],
+        "stuck_claims": {
+            row["operation"]: {
+                "count": int(row["stuck_claims"]),
+                "oldest_parked_at": row["oldest_parked_at"].isoformat(),
+                "max_reconcile_attempts": row["max_reconcile_attempts"],
+            }
+            for row in counts
+        },
         "released": released,
         "error": None,
     }
@@ -135,7 +145,7 @@ async def _async_main(*, apply: bool, min_age_hours: float) -> int:
     print(
         json.dumps(
             {
-                "script": "release_stuck_memory_claims",
+                "script": "release_stuck_maintenance_claims",
                 "apply": apply,
                 "min_age_hours": min_age_hours,
                 "min_reconcile_observations": STUCK_CLAIM_OBSERVATIONS,

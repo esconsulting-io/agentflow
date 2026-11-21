@@ -13,17 +13,17 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from framework.context.tool_context import get_tenant_id
 from framework.database.base import WikiPageSummaryData
+from framework.execution.runtime_partition import PersonalScopePartition
 from framework.llm.litellm_service import ModelPricingMissingError
 from framework.llm.reasoning import background_reasoning_for_model
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
-from framework.memory.maintenance_progress import maintenance_usage_context
+from framework.memory.maintenance_progress import OutcomeRecorder, WikiCurationOutcome, maintenance_usage_context
 from framework.observability.usage_context import main_agent_usage_attribution
 from framework.services.system_events import OpenWikiPageSystemEventAction, SystemEventKind, write_system_event
 from framework.utils.text_edits import ExactTextAmbiguous, ExactTextNotFound, replace_exact_text
 from framework.wiki.wiki_service import (
     MAX_WIKI_PAGE_CHARS,
-    WikiScopePartition,
     edit_wiki_page,
     get_wiki_page,
     list_relevant_wiki_page_summaries,
@@ -307,12 +307,12 @@ async def run_sleep_time_wiki_curation(
     user_id: str,
     conversation_text: str,
     scope_partition_key: str | None,
-    outcome: Callable[..., None],
+    outcome: OutcomeRecorder[WikiCurationOutcome],
     on_provider_dispatch: Callable[[], None] | None = None,
     maintenance_claim: MaintenanceClaim | None = None,
 ) -> None:
     """Create or update at most one Wiki page after a settled conversation."""
-    partition = WikiScopePartition(scope_partition_key)
+    partition = PersonalScopePartition(scope_partition_key)
     provider_dispatch_started = False
 
     def mark_provider_dispatch_started() -> None:

@@ -24,16 +24,13 @@ import pytest
 
 from framework.database.base import MemoryData
 from framework.llm.reasoning import background_reasoning_for_model
-from framework.memory.memory_service import MAX_MEMORY_OPERATIONS, MemoryOperation
+from framework.memory.memory_service import MemoryOperation
 from framework.memory.sleep_time import (
-    _CONTRADICTION_POLICY,
-    _CREATION_PROMPT,
-    _CREATION_PROMPT_WITH_AGENT,
-    _SHORTHAND_POLICY,
     _build_memory_operation_schema,
-    _format_current_memories,
+    _build_memory_review_prompt,
     _format_parts,
     _parse_memory_operations,
+    _ReviewAgent,
 )
 
 pytestmark = [pytest.mark.system, pytest.mark.real_api, pytest.mark.llm_integration]
@@ -70,18 +67,9 @@ def _core_memory(content: str) -> MemoryData:
 
 async def _maintain(variant: str, memories: list[MemoryData], conversation: str) -> list[MemoryOperation]:
     _require_paid_eval()
-    shared = {
-        "current_memories": _format_current_memories(memories),
-        "conversation": conversation,
-        "max_operations": MAX_MEMORY_OPERATIONS,
-        "contradiction_policy": _CONTRADICTION_POLICY,
-        "shorthand_policy": _SHORTHAND_POLICY,
-    }
-    if variant == "user_only":
-        prompt, active_agent_id = _CREATION_PROMPT.format(**shared), None
-    else:
-        prompt = _CREATION_PROMPT_WITH_AGENT.format(agent_label="Sales", agent_id=_AGENT_ID, **shared)
-        active_agent_id = _AGENT_ID
+    agent = None if variant == "user_only" else _ReviewAgent(agent_id=_AGENT_ID, label="Sales")
+    active_agent_id = None if agent is None else agent.agent_id
+    prompt = _build_memory_review_prompt(current_memories=memories, conversation_text=conversation, agent=agent)
     effort = background_reasoning_for_model("openai/gpt-5.4-mini").effort
     assert effort in ("low", "medium", "high"), effort
     response = await litellm.acompletion(

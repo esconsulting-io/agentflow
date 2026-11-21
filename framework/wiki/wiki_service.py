@@ -81,9 +81,6 @@ MAX_WIKI_CURATION_QUERY_TERMS = 12
 
 logger = get_logger()
 
-# The name under which the sleep-time curator imports the personal partition.
-WikiScopePartition = PersonalScopePartition
-
 
 class WikiPageConflict(RuntimeError):
     """Raised when a CAS-guarded wiki write would clobber a version the caller did not read."""

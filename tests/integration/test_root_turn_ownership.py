@@ -648,7 +648,10 @@ class _RecordingSink:
         return None
 
 
-async def test_turn_whose_finalization_fails_settles_failed_without_success_memory(conversation, processing_tenant):
+async def test_turn_whose_finalization_fails_settles_failed_without_success_memory(
+    conversation, processing_tenant, monkeypatch
+):
+    from framework.services import agent_chat_runtime
     from framework.services.agent_chat_runtime import consume_agent_chat_stream
 
     run_id = await _start_run(conversation, "finalization-fails")
@@ -664,6 +667,11 @@ async def test_turn_whose_finalization_fails_settles_failed_without_success_memo
     async def no_goal_review(**_kwargs) -> None:
         return None
 
+    monkeypatch.setattr(
+        agent_chat_runtime,
+        "schedule_memory_creation",
+        lambda conversation_id, *_args, **_kwargs: memory_scheduled.append(conversation_id),
+    )
     async with hold_root_turn(tenant_id=processing_tenant, conversation_id=conversation.id, run_id=run_id) as lease:
         with bind_root_turn(lease):
             result = await consume_agent_chat_stream(
@@ -677,9 +685,6 @@ async def test_turn_whose_finalization_fails_settles_failed_without_success_memo
                 lock_lease=None,
                 conversation_run_id=run_id,
                 error_event_factory=lambda call_id, info: {"type": "error", "call_id": call_id, "content": info},
-                schedule_memory_func=lambda conversation_id, *_args, **_kwargs: memory_scheduled.append(
-                    conversation_id
-                ),
                 review_goal_after_run_func=no_goal_review,
             )
 

@@ -15,6 +15,7 @@ from framework.llm.response_formats import (
     validate_strict_json_schema_response_format,
 )
 from framework.memory import sleep_time
+from framework.memory.maintenance_progress import PendingMaintenance
 from framework.memory.memory_service import MAX_MEMORY_OPERATIONS, MemoryOperation, MemoryScopePartition
 from framework.memory.sleep_time import (
     _MAX_TRACKED_CONVERSATIONS,
@@ -190,8 +191,8 @@ async def test_select_archival_candidates_bounds_embedding_query(monkeypatch):
     monkeypatch.setattr(sleep_time, "_count_transcript_tokens", lambda text: len(text))
     embed_mock = AsyncMock(return_value=[0.1, 0.2])
     select_mock = AsyncMock(return_value=[])
-    monkeypatch.setattr("framework.memory.embedding.embed_memory_query", embed_mock)
-    monkeypatch.setattr("framework.memory.memory_service.select_archival_candidates", select_mock)
+    monkeypatch.setattr("framework.memory.sleep_time.embed_memory_query", embed_mock)
+    monkeypatch.setattr("framework.memory.sleep_time.select_archival_candidates", select_mock)
 
     dispatches = []
     await sleep_time._select_archival_candidates(
@@ -452,7 +453,7 @@ async def _review_llm_operations(monkeypatch, operations, memories, *, active_ag
     outcomes = []
     llm_mock = AsyncMock(return_value=_llm_response({"operations": operations}))
     monkeypatch.setattr(sleep_time, "_memory_enabled", AsyncMock(return_value=True))
-    monkeypatch.setattr("framework.memory.memory_service.apply_memory_operations", apply_mock)
+    monkeypatch.setattr("framework.memory.sleep_time.apply_memory_operations", apply_mock)
     monkeypatch.setattr(
         "framework.services.service_registry.ServiceRegistry.get",
         lambda _name: SimpleNamespace(create_chat_completion=llm_mock),
@@ -673,7 +674,6 @@ def _patch_sleep_time_runtime(
             conversation_id=conversation,
             operation=operation,
             token=uuid4(),
-            structural_version=0,
             after_seq=progress.get(conversation, -1),
             through_seq=999999,
             user_id=_user,
@@ -791,7 +791,7 @@ async def test_pause_allows_started_memory_to_settle_but_prevents_next_wiki_call
     monkeypatch.setattr(sleep_time, "_select_archival_candidates", AsyncMock(return_value=([], [])))
     with (
         patch("framework.database.connection.get_database", new=AsyncMock(return_value=fake_db)),
-        patch("framework.memory.memory_service.list_core_memories", new=AsyncMock(return_value=[])),
+        patch("framework.memory.sleep_time.list_core_memories", new=AsyncMock(return_value=[])),
         patch("framework.services.service_registry.ServiceRegistry.get", return_value=llm),
     ):
         schedule_memory_creation("conv-in-flight", "u1", "tenant-1")
@@ -834,12 +834,16 @@ async def test_sleep_time_rebinds_canonical_actor_through_internal_proxy(monkeyp
         return SimpleNamespace(get_conversation_parts=AsyncMock(return_value=[]))
 
     with patch("framework.database.connection.get_database", new=_fake_get_db):
-        schedule_memory_creation(
-            "conv-canonical",
-            actor.user_id,
+        sleep_time.schedule_maintenance_recovery(
             "tenant-1",
-            agent_id=None,
-            runtime_scope_snapshot=scope_snapshot,
+            [
+                PendingMaintenance(
+                    conversation_id="conv-canonical",
+                    user_id=actor.user_id,
+                    agent_id=None,
+                    runtime_scope_snapshot=scope_snapshot,
+                )
+            ],
         )
         await captured[0]
 
@@ -862,7 +866,7 @@ async def test_sleep_time_rebinds_canonical_actor_through_internal_proxy(monkeyp
     ("explicit_snapshot", "token_use", "expected_reenrollment"),
     [
         pytest.param(False, None, True, id="fresh-request"),
-        pytest.param(True, None, False, id="worker-continuation"),
+        pytest.param(True, None, False, id="worker-recovery"),
         pytest.param(False, "internal_proxy", False, id="internal-proxy"),
     ],
 )
@@ -889,9 +893,20 @@ async def test_sleep_time_reenrolls_legacy_progress_only_from_fresh_owner_activi
     monkeypatch.setattr(sleep_time.settings, "AGENTFLOW_SLEEP_TIME_ENABLED", True)
     monkeypatch.setattr("framework.context.tool_context.get_auth_principal", lambda: principal)
     fake_db = SimpleNamespace(get_conversation_parts=AsyncMock(return_value=[]))
-    explicit = {"runtime_scope_snapshot": RuntimeScopeSnapshot.capture(principal)} if explicit_snapshot else {}
-
-    schedule_memory_creation("conv-legacy", actor.user_id, "tenant-1", **explicit)
+    if explicit_snapshot:
+        sleep_time.schedule_maintenance_recovery(
+            "tenant-1",
+            [
+                PendingMaintenance(
+                    conversation_id="conv-legacy",
+                    user_id=actor.user_id,
+                    agent_id=None,
+                    runtime_scope_snapshot=RuntimeScopeSnapshot.capture(principal),
+                )
+            ],
+        )
+    else:
+        schedule_memory_creation("conv-legacy", actor.user_id, "tenant-1")
     with patch("framework.database.connection.get_database", new=AsyncMock(return_value=fake_db)):
         await captured.pop()
 
@@ -935,9 +950,9 @@ async def test_create_user_only_path_applies_row_operations(monkeypatch):
 
     with (
         patch("framework.database.connection.get_database", new=_fake_get_db),
-        patch("framework.memory.memory_service.list_core_memories", new=list_mock),
+        patch("framework.memory.sleep_time.list_core_memories", new=list_mock),
         patch.object(sleep_time, "_select_archival_candidates", new=AsyncMock(return_value=([], []))),
-        patch("framework.memory.memory_service.apply_memory_operations", new=apply_mock),
+        patch("framework.memory.sleep_time.apply_memory_operations", new=apply_mock),
         patch("framework.services.service_registry.ServiceRegistry.get") as svc_get,
     ):
         svc_get.return_value = SimpleNamespace(create_chat_completion=llm_mock)
@@ -998,9 +1013,9 @@ async def _drive_user_consolidation(
 
     with (
         patch("framework.database.connection.get_database", new=_fake_get_db),
-        patch("framework.memory.memory_service.list_core_memories", new=AsyncMock(return_value=[])),
+        patch("framework.memory.sleep_time.list_core_memories", new=AsyncMock(return_value=[])),
         patch.object(sleep_time, "_select_archival_candidates", new=AsyncMock(return_value=([], []))),
-        patch("framework.memory.memory_service.apply_memory_operations", new=apply_mock),
+        patch("framework.memory.sleep_time.apply_memory_operations", new=apply_mock),
         patch("framework.services.service_registry.ServiceRegistry.get") as svc_get,
     ):
         svc_get.return_value = SimpleNamespace(create_chat_completion=_single_add_llm())
@@ -1064,9 +1079,9 @@ async def test_operation_cap_failure_leaves_checkpoint_unchanged(monkeypatch):
     llm_mock = AsyncMock(return_value=_llm_response({"operations": [operation] * (MAX_MEMORY_OPERATIONS + 1)}))
     with (
         patch("framework.database.connection.get_database", new=_fake_get_db),
-        patch("framework.memory.memory_service.list_core_memories", new=AsyncMock(return_value=[])),
+        patch("framework.memory.sleep_time.list_core_memories", new=AsyncMock(return_value=[])),
         patch.object(sleep_time, "_select_archival_candidates", new=AsyncMock(return_value=([], []))),
-        patch("framework.memory.memory_service.apply_memory_operations", new=apply_mock),
+        patch("framework.memory.sleep_time.apply_memory_operations", new=apply_mock),
         patch("framework.services.service_registry.ServiceRegistry.get") as svc_get,
     ):
         svc_get.return_value = SimpleNamespace(create_chat_completion=llm_mock)
@@ -1139,9 +1154,9 @@ async def test_create_agent_path_fetches_user_and_agent_memories(monkeypatch):
     candidates_mock = AsyncMock(side_effect=_candidates)
     with (
         patch("framework.database.connection.get_database", new=_fake_get_db),
-        patch("framework.memory.memory_service.list_core_memories", new=list_mock),
+        patch("framework.memory.sleep_time.list_core_memories", new=list_mock),
         patch.object(sleep_time, "_select_archival_candidates", new=candidates_mock),
-        patch("framework.memory.memory_service.apply_memory_operations", new=apply_mock),
+        patch("framework.memory.sleep_time.apply_memory_operations", new=apply_mock),
         patch("framework.services.service_registry.ServiceRegistry.get") as svc_get,
     ):
         svc_get.return_value = SimpleNamespace(create_chat_completion=llm_mock)
@@ -1213,7 +1228,7 @@ async def test_user_scope_memory_creation_attributes_to_main_agent(monkeypatch):
 
     with (
         patch("framework.database.connection.get_database", new=_fake_get_db),
-        patch("framework.memory.memory_service.list_core_memories", new=list_mock),
+        patch("framework.memory.sleep_time.list_core_memories", new=list_mock),
         patch.object(sleep_time, "_select_archival_candidates", new=_candidates),
         patch("framework.services.service_registry.ServiceRegistry.get") as svc_get,
     ):
@@ -1275,7 +1290,6 @@ async def test_disabled_memory_skips_creation_but_still_invokes_wiki_curation(mo
             conversation_id=conversation,
             operation=operation,
             token=uuid4(),
-            structural_version=0,
             after_seq=-1,
             through_seq=999999,
             user_id=user,

@@ -20,7 +20,6 @@ from config.settings import settings
 from framework.cancellation import cancel_call, is_call_active
 from framework.execution import detached_run_state
 from framework.execution.request_lock import RequestLockLease
-from framework.memory.sleep_time import schedule_memory_creation
 from framework.security.redaction import redact_text, redact_value
 from framework.services import agent_chat_runtime
 from framework.services.agent_chat_error_classifier import classification_from_error_info, enrich_error_info
@@ -452,7 +451,6 @@ async def _consume_detached_chat_stream(
             finish_watchdog=lambda: _finish_detached_run_watchdog(root_call_id),
             error_event_factory=_detached_stream_error_payload,
             finish_run_func=agent_chat_runtime.settle_conversation_run,
-            schedule_memory_func=schedule_memory_creation,
             record_markers_func=agent_chat_runtime.record_conversation_run_event_markers,
             budget_warning_func=_project_budget_warning,
         )

@@ -9,11 +9,13 @@ by the existing dispatch-attempt/outbox lifecycle.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 import hashlib
 import json
-from typing import TYPE_CHECKING, Any, Literal, get_args
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeVar, get_args
 from uuid import UUID, uuid4
 
 from sqlalchemy import text
@@ -37,6 +39,7 @@ if TYPE_CHECKING:
 Operation = Literal["memory", "wiki"]
 logger = get_logger()
 OPERATIONS: frozenset[str] = frozenset(get_args(Operation))
+_OutcomeName = TypeVar("_OutcomeName", contravariant=True)
 
 # One review covers at most this many source rows: the sleep-time fetch, the frozen review interval and the
 # completion re-read all use this bound.
@@ -68,19 +71,106 @@ BENIGN_NO_PROGRESS_OUTCOMES: frozenset[str] = frozenset(
     }
 )
 
-APPLICATION_OUTCOMES: dict[Operation, frozenset[str]] = {
-    "memory": frozenset({"updated", "unchanged", "skipped_suppressed", "insufficient_content"}),
-    "wiki": frozenset(
-        {
-            "wiki_updated",
-            "wiki_unchanged",
-            "wiki_skipped_low_confidence",
-            "wiki_skipped_exists",
-            "wiki_skipped_missing",
-            "insufficient_content",
-        }
-    ),
+MemoryReviewOutcome = Literal[
+    "updated",
+    "unchanged",
+    "skipped_suppressed",
+    "skipped_disabled",
+    "skipped_empty_response",
+    "skipped_malformed",
+    "skipped_invariant",
+    "skipped_oversize",
+]
+WikiCurationOutcome = Literal[
+    "wiki_updated",
+    "wiki_unchanged",
+    "wiki_skipped_low_confidence",
+    "wiki_skipped_exists",
+    "wiki_skipped_missing",
+    "wiki_skipped_empty_response",
+    "wiki_skipped_empty_content",
+    "wiki_skipped_oversize",
+    "wiki_skipped_malformed_patch",
+    "wiki_skipped_patch_outside_excerpt",
+    "wiki_skipped_ambiguous_patch",
+    "wiki_skipped_oversize_patch",
+    "wiki_skipped_oversize_page",
+    "wiki_skipped_error",
+]
+
+# How a review outcome settles its claim:
+# - ``applied``: the effect committed together with its application record; the cursor advances.
+# - ``no_op``: a validated answer that changes nothing; its application record is written, then the cursor advances.
+# - ``rejected``: the model's answer was refused before any write, or the one write transaction rolled back. The
+#   claim is released with the no-progress accounting, so the slice is retried after the backoff and the operation
+#   suspends after ``MAX_NO_PROGRESS_STREAK`` failures with this outcome as its ``last_outcome``.
+# - ``disabled``: memory is turned off. Before provider dispatch the claim is released as benign; after dispatch it is
+#   kept for reconciliation, so re-enabling memory cannot replay a paid call.
+# - ``unresolved``: an error after provider dispatch where a committed effect cannot be ruled out; the claim is kept
+#   for reconciliation.
+ReviewDisposition = Literal["applied", "no_op", "rejected", "disabled", "unresolved"]
+
+MEMORY_REVIEW_OUTCOMES: Mapping[str, ReviewDisposition] = MappingProxyType(
+    {
+        "updated": "applied",
+        "unchanged": "no_op",
+        "skipped_suppressed": "no_op",
+        "skipped_disabled": "disabled",
+        "skipped_empty_response": "rejected",
+        "skipped_malformed": "rejected",
+        "skipped_invariant": "rejected",
+        "skipped_oversize": "rejected",
+    }
+)
+# Every curator answer that was validated and deliberately changes nothing completes its slice; only an error after
+# provider dispatch stays for reconciliation.
+WIKI_CURATION_OUTCOMES: Mapping[str, ReviewDisposition] = MappingProxyType(
+    {
+        "wiki_updated": "applied",
+        "wiki_unchanged": "no_op",
+        "wiki_skipped_low_confidence": "no_op",
+        "wiki_skipped_exists": "no_op",
+        "wiki_skipped_missing": "no_op",
+        "wiki_skipped_empty_response": "no_op",
+        "wiki_skipped_empty_content": "no_op",
+        "wiki_skipped_oversize": "no_op",
+        "wiki_skipped_malformed_patch": "no_op",
+        "wiki_skipped_patch_outside_excerpt": "no_op",
+        "wiki_skipped_ambiguous_patch": "no_op",
+        "wiki_skipped_oversize_patch": "no_op",
+        "wiki_skipped_oversize_page": "no_op",
+        "wiki_skipped_error": "unresolved",
+    }
+)
+if set(MEMORY_REVIEW_OUTCOMES) != set(get_args(MemoryReviewOutcome)) or set(WIKI_CURATION_OUTCOMES) != set(
+    get_args(WikiCurationOutcome)
+):
+    raise RuntimeError("every review outcome needs exactly one disposition")
+
+_OPERATION_REVIEW_OUTCOMES: dict[Operation, Mapping[str, ReviewDisposition]] = {
+    "memory": MEMORY_REVIEW_OUTCOMES,
+    "wiki": WIKI_CURATION_OUTCOMES,
 }
+REVIEW_OUTCOMES: Mapping[Operation, Mapping[str, ReviewDisposition]] = MappingProxyType(_OPERATION_REVIEW_OUTCOMES)
+
+# Outcomes whose application record proves the slice was handled: the review dispositions that advance the cursor,
+# plus the content-free slice retired without a review.
+_OPERATION_APPLICATION_OUTCOMES: dict[Operation, frozenset[str]] = {
+    operation: frozenset(
+        {"insufficient_content", *(name for name, kind in outcomes.items() if kind in ("applied", "no_op"))}
+    )
+    for operation, outcomes in REVIEW_OUTCOMES.items()
+}
+APPLICATION_OUTCOMES: Mapping[Operation, frozenset[str]] = MappingProxyType(_OPERATION_APPLICATION_OUTCOMES)
+
+
+class OutcomeRecorder(Protocol[_OutcomeName]):
+    """Records one named review outcome: ``outcome(name, level=..., scope_tag=..., **fields)``."""
+
+    def __call__(
+        self, name: _OutcomeName, /, *, level: int = ..., scope_tag: str | None = ..., **fields: Any
+    ) -> None: ...
+
 
 # Number of reconciliation passes that must observe one claim without resolving
 # it before it is reported as stuck. This counts observations, never elapsed
@@ -120,7 +210,6 @@ class MaintenanceClaim:
     conversation_id: str
     operation: Operation
     token: UUID
-    structural_version: int
     after_seq: int
     through_seq: int
     user_id: str
@@ -193,8 +282,6 @@ async def claim_maintenance(
     allow_fresh_owner_activity: bool = False,
 ) -> MaintenanceClaim | None:
     """Claim one operation in two bounded statements, without holding a pool slot during provider I/O."""
-    if not isinstance(allow_fresh_owner_activity, bool):
-        raise TypeError("allow_fresh_owner_activity must be a bool")
     current_scope_partition_key = None
     if allow_fresh_owner_activity:
         from framework.execution.runtime_partition import current_runtime_scope_partition
@@ -237,9 +324,9 @@ async def claim_maintenance(
             await session.execute(
                 text("""
                 INSERT INTO conversation_maintenance_progress
-                    (conversation_id, operation, structural_version, completed_seq,
+                    (conversation_id, operation, completed_seq,
                      runtime_scope_snapshot, runtime_scope_snapshot_recorded)
-                SELECT c.id, :operation, c.structural_version, (
+                SELECT c.id, :operation, (
                     SELECT COALESCE(
                         MIN(part.seq) FILTER (WHERE part.started_at >= e.eligible_since) - 1,
                         MAX(part.seq),
@@ -272,12 +359,7 @@ async def claim_maintenance(
                       )
                   )
                 ON CONFLICT (conversation_id, operation) DO UPDATE
-                SET structural_version = CASE
-                        WHEN conversation_maintenance_progress.runtime_scope_snapshot_recorded IS FALSE
-                        THEN EXCLUDED.structural_version
-                        ELSE conversation_maintenance_progress.structural_version
-                    END,
-                    completed_seq = CASE
+                SET completed_seq = CASE
                         WHEN conversation_maintenance_progress.runtime_scope_snapshot_recorded IS FALSE
                         THEN EXCLUDED.completed_seq
                         ELSE conversation_maintenance_progress.completed_seq
@@ -312,7 +394,6 @@ async def claim_maintenance(
                     claim_scope_partition_key = c.scope_partition_key,
                     runtime_scope_snapshot = CAST(:runtime_scope_snapshot AS jsonb),
                     runtime_scope_snapshot_recorded = true,
-                    structural_version = c.structural_version,
                     last_outcome = 'running', updated_at = now()
                 FROM conversations c
                 WHERE p.conversation_id = :conversation AND p.operation = :operation
@@ -322,8 +403,7 @@ async def claim_maintenance(
                   AND p.runtime_scope_snapshot_recorded IS TRUE
                   AND p.runtime_scope_snapshot IS NOT DISTINCT FROM CAST(:runtime_scope_snapshot AS jsonb)
                   AND {_CLAIMABLE_WORK}
-                RETURNING p.completed_seq, p.claimed_through_seq, p.structural_version,
-                          p.claim_scope_partition_key
+                RETURNING p.completed_seq, p.claimed_through_seq, p.claim_scope_partition_key
             """),
                 params,
             )
@@ -333,7 +413,6 @@ async def claim_maintenance(
                     conversation_id=conversation_id,
                     operation=operation,
                     token=token,
-                    structural_version=row["structural_version"],
                     after_seq=row["completed_seq"],
                     through_seq=row["claimed_through_seq"],
                     user_id=user_id,
@@ -614,8 +693,8 @@ async def record_maintenance_application_in_session(session: Any, claim: Mainten
 # A parked claim is resolved only from recorded facts, never from a guessed
 # lease expiry.
 #
-# ``schedule_memory_creation`` tracks provider dispatch in a
-# ``provider_dispatch_started`` flag fed by the litellm and embedder callbacks,
+# The sleep-time operation runner tracks provider dispatch in a per-claim
+# ``provider_dispatched`` flag fed by the litellm and embedder callbacks,
 # and ``abandon_maintenance`` releases the exact token whenever a known failure
 # or a cancellation arrives while that flag is still false — including after
 # the review digest was frozen. That flag is authoritative and deliberately not
@@ -674,7 +753,6 @@ class ParkedClaim:
     conversation_id: str
     operation: Operation
     token: UUID
-    structural_version: int
     completed_seq: int
     claimed_through_seq: int
     review_digest: str | None
@@ -690,7 +768,6 @@ class ParkedClaim:
             conversation_id=self.conversation_id,
             operation=self.operation,
             token=self.token,
-            structural_version=self.structural_version,
             after_seq=self.completed_seq,
             through_seq=self.claimed_through_seq,
             user_id=self.user_id,
@@ -791,7 +868,7 @@ async def load_parked_claims(*, limit: int) -> list[ParkedClaim]:
     async with get_async_session() as session:
         result = await session.execute(
             text("""
-                SELECT p.conversation_id, p.operation, p.claim_token, p.structural_version, p.completed_seq,
+                SELECT p.conversation_id, p.operation, p.claim_token, p.completed_seq,
                        p.claimed_through_seq, p.review_digest, p.application_outcome,
                        p.reconcile_attempts, c.owner_user_id, p.claim_scope_partition_key
                 FROM conversation_maintenance_progress p
@@ -813,7 +890,6 @@ async def load_parked_claims(*, limit: int) -> list[ParkedClaim]:
                 conversation_id=str(row["conversation_id"]),
                 operation=operation,
                 token=row["claim_token"],
-                structural_version=int(row["structural_version"]),
                 completed_seq=int(row["completed_seq"]),
                 claimed_through_seq=int(row["claimed_through_seq"]),
                 review_digest=row["review_digest"],
@@ -1092,37 +1168,42 @@ class PendingMaintenance:
 
 
 async def select_pending_maintenance(*, settle_delay_seconds: int, limit: int) -> list[PendingMaintenance]:
-    """Return settled conversations that actually have unclaimed maintenance work.
+    """Return settled conversations that actually have unclaimed maintenance work, one row per conversation.
 
     Pending is ``_CLAIMABLE_WORK``: the same predicate ``claim_maintenance``
     fences its UPDATE with and ``has_claimable_maintenance`` probes one
     conversation with, so the scan cannot offer a conversation the claim would
     refuse. A claimed row is reconciliation's business: it is skipped here and
-    never stolen.
+    never stolen. That predicate admits a partitioned conversation only while
+    ``RUNTIME_SCOPE_PARTITIONING_ENABLED`` is on; with it off, the scan offers
+    unpartitioned conversations whose recorded snapshot selects no scope path.
 
     Selection is driven by ``conversation_maintenance_progress`` so an
-    un-enrolled conversation cannot consume a scan slot. Rows are ordered by the
-    least recently attempted operation, and every claim or release stamps
-    ``updated_at``, so an attempted conversation rotates to the back of the queue
-    instead of monopolising each tick. This is one statement whose result is
-    capped at ``limit`` regardless of how many conversations the tenant has.
+    un-enrolled conversation cannot consume a scan slot. Each conversation is
+    offered once, under the runtime scope snapshot of its least recently
+    attempted claimable operation, because a recovery claim must match that
+    operation's recorded snapshot. Conversations are ordered by that attempt
+    time, and every claim or release stamps ``updated_at``, so an attempted
+    conversation rotates to the back of the queue instead of monopolising each
+    tick. This is one statement whose result is capped at ``limit`` regardless
+    of how many conversations the tenant has.
     """
-    if not isinstance(settle_delay_seconds, int) or isinstance(settle_delay_seconds, bool) or settle_delay_seconds < 0:
-        raise ValueError(f"settle_delay_seconds must be a non-negative integer, got {settle_delay_seconds!r}")
-    if not isinstance(limit, int) or isinstance(limit, bool) or limit <= 0:
-        raise ValueError(f"limit must be a positive integer, got {limit!r}")
     async with get_async_session() as session:
         result = await session.execute(
             text(f"""
-                SELECT c.id AS conversation_id, c.owner_user_id, c.agent_id, p.runtime_scope_snapshot
-                FROM conversation_maintenance_progress p
-                JOIN conversations c ON c.id = p.conversation_id
-                WHERE c.owner_user_id IS NOT NULL
-                  AND c.scope_partition_key IS NULL
-                  AND {_CLAIMABLE_WORK}
-                  AND c.updated_at <= now() - (:delay * interval '1 second')
-                GROUP BY c.id, c.owner_user_id, c.agent_id, p.runtime_scope_snapshot
-                ORDER BY min(p.updated_at) ASC, c.id ASC
+                SELECT conversation_id, owner_user_id, agent_id, runtime_scope_snapshot
+                FROM (
+                    SELECT DISTINCT ON (c.id)
+                        c.id AS conversation_id, c.owner_user_id, c.agent_id, p.runtime_scope_snapshot,
+                        p.updated_at AS attempted_at
+                    FROM conversation_maintenance_progress p
+                    JOIN conversations c ON c.id = p.conversation_id
+                    WHERE c.owner_user_id IS NOT NULL
+                      AND {_CLAIMABLE_WORK}
+                      AND c.updated_at <= now() - (:delay * interval '1 second')
+                    ORDER BY c.id, p.updated_at ASC, p.operation ASC
+                ) pending
+                ORDER BY attempted_at ASC, conversation_id ASC
                 LIMIT :limit
             """),
             {"delay": settle_delay_seconds, "limit": limit, **_claimable_params()},

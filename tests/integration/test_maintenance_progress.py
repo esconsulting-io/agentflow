@@ -6,6 +6,7 @@ import asyncio
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import timedelta
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -17,6 +18,7 @@ from framework.database.connection import get_database
 from framework.memory import maintenance_progress as progress, sleep_time
 from framework.utils.datetime_utils import utc_now_naive
 from tests.fixtures.principals import canonical_test_user_id
+from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 
 pytestmark = [pytest.mark.integration, pytest.mark.database, pytest.mark.usefixtures("processing_tenant")]
 
@@ -246,9 +248,9 @@ async def test_fresh_owner_activity_reenrolls_legacy_progress_and_refreshes_scop
         await session.execute(
             sa.text("""
             INSERT INTO conversation_maintenance_progress
-                (conversation_id, operation, structural_version, completed_seq,
+                (conversation_id, operation, completed_seq,
                  runtime_scope_snapshot, runtime_scope_snapshot_recorded)
-            VALUES (:id, 'memory', 0, 0, NULL, false)
+            VALUES (:id, 'memory', 0, NULL, false)
         """),
             {"id": identity},
         )
@@ -418,11 +420,11 @@ async def test_pending_scan_selects_unclaimed_behind_conversations_and_leaves_cl
         await session.execute(
             sa.text("""
             INSERT INTO conversation_maintenance_progress
-                (conversation_id, operation, structural_version, completed_seq,
+                (conversation_id, operation, completed_seq,
                  runtime_scope_snapshot, runtime_scope_snapshot_recorded)
-            VALUES (:complete, 'memory', 0, 1, NULL, true),
-                   (:claimed, 'memory', 0, -1, NULL, true),
-                   (:unsettled, 'memory', 0, -1, NULL, true)
+            VALUES (:complete, 'memory', 1, NULL, true),
+                   (:claimed, 'memory', -1, NULL, true),
+                   (:unsettled, 'memory', -1, NULL, true)
         """),
             {"complete": others["complete"], "claimed": others["claimed"], "unsettled": others["unsettled"]},
         )
@@ -505,9 +507,9 @@ async def test_the_scan_the_wakeup_check_and_the_claim_agree_on_what_is_pending(
             await session.execute(
                 sa.text("""
                 INSERT INTO conversation_maintenance_progress
-                    (conversation_id, operation, structural_version, completed_seq,
+                    (conversation_id, operation, completed_seq,
                      failure_streak, retry_not_before, runtime_scope_snapshot, runtime_scope_snapshot_recorded)
-                VALUES (:id, 'memory', 0, :completed, :failure_streak, :retry_not_before, 'null'::jsonb, true)
+                VALUES (:id, 'memory', :completed, :failure_streak, :retry_not_before, 'null'::jsonb, true)
             """),
                 {
                     "id": other,
@@ -645,9 +647,9 @@ async def test_pending_scan_rotates_an_attempted_conversation_behind_the_rest_of
             await session.execute(
                 sa.text("""
                 INSERT INTO conversation_maintenance_progress
-                    (conversation_id, operation, structural_version, completed_seq, updated_at,
+                    (conversation_id, operation, completed_seq, updated_at,
                      runtime_scope_snapshot, runtime_scope_snapshot_recorded)
-                VALUES (:id, 'memory', 0, -1, now() - interval '1 day', 'null'::jsonb, true)
+                VALUES (:id, 'memory', -1, now() - interval '1 day', 'null'::jsonb, true)
             """),
                 {"id": other},
             )
@@ -711,6 +713,8 @@ async def test_claim_and_completion_sql_count_is_independent_of_transcript_size(
 
 
 def _runtime(monkeypatch, captured):
+    # The memory review and wiki curator resolve a strict-JSON chat model through the real model waterfall.
+    use_tenant_model_policy(monkeypatch, platform_model_policy(enabled={"openai/gpt-5.4-mini"}))
     monkeypatch.setattr(sleep_time, "CREATION_DELAY_SECONDS", 0)
     monkeypatch.setattr(sleep_time, "_get_redis", AsyncMock(return_value=None))
     monkeypatch.setattr(sleep_time, "_memory_enabled", AsyncMock(return_value=True))
@@ -900,8 +904,6 @@ async def test_crash_boundaries_do_not_automatically_repeat_paid_work(
 ):
     import json
 
-    from framework.memory import memory_service
-
     db, identity, user = conversation
     captured = []
     _runtime(monkeypatch, captured)
@@ -929,7 +931,7 @@ async def test_crash_boundaries_do_not_automatically_repeat_paid_work(
 
     llm = SimpleNamespace(create_chat_completion=AsyncMock(side_effect=provider))
     monkeypatch.setattr("framework.services.service_registry.ServiceRegistry.get", lambda *_args: llm)
-    apply = memory_service.apply_memory_operations
+    apply = sleep_time.apply_memory_operations
 
     async def apply_then_crash(*args, **kwargs):
         result = await apply(*args, **kwargs)
@@ -937,7 +939,7 @@ async def test_crash_boundaries_do_not_automatically_repeat_paid_work(
             raise asyncio.CancelledError()
         return result
 
-    monkeypatch.setattr(memory_service, "apply_memory_operations", apply_then_crash)
+    monkeypatch.setattr(sleep_time, "apply_memory_operations", apply_then_crash)
     finish = sleep_time.finish_maintenance
 
     async def finish_then_crash(*args, **kwargs):
@@ -1444,3 +1446,199 @@ async def test_repeatedly_rejected_model_response_suspends_with_its_outcome_reco
     )
     assert not await progress.has_claimable_maintenance(identity, user)
     assert await progress.count_suspended_operations() >= 1
+
+
+@pytest.mark.parametrize(
+    ("wiki_decision", "outcome", "completed"),
+    [
+        # A validated curator answer that changes nothing completes the wiki slice.
+        pytest.param("", "wiki_skipped_empty_response", True, id="validated-no-op"),
+        # An error after the paid decision call leaves the claim for reconciliation.
+        pytest.param(
+            '{"action": "create", "path": "../escape.md", "confidence": "high"}',
+            "wiki_skipped_error",
+            False,
+            id="post-dispatch-error",
+        ),
+    ],
+)
+async def test_validated_wiki_no_op_completes_and_only_a_real_error_keeps_the_claim(
+    conversation, processing_tenant, monkeypatch, wiki_decision, outcome, completed
+):
+    import json
+
+    db, identity, user = conversation
+    captured = []
+    real_wiki = sleep_time.run_sleep_time_wiki_curation
+    _runtime(monkeypatch, captured)
+    monkeypatch.setattr(sleep_time, "run_sleep_time_wiki_curation", real_wiki)
+    monkeypatch.setattr(sleep_time, "_select_archival_candidates", AsyncMock(return_value=([], [])))
+    llm = _model_responses(monkeypatch, [json.dumps({"operations": []}), wiki_decision])
+    recorded = []
+    real_record = sleep_time._record_outcome
+
+    def record(run, operation, name, **fields):
+        recorded.append((operation, name))
+        real_record(run, operation, name, **fields)
+
+    monkeypatch.setattr(sleep_time, "_record_outcome", record)
+
+    await _run_maintenance(identity, user, processing_tenant, captured)
+
+    assert llm.create_chat_completion.await_count == 2
+    assert ("wiki", outcome) in recorded
+    async with db.async_session_factory() as session:
+        wiki = dict(
+            (
+                await session.execute(
+                    sa.text("""
+                    SELECT completed_seq, claim_token, last_outcome, application_outcome
+                    FROM conversation_maintenance_progress WHERE conversation_id = :id AND operation = 'wiki'
+                    """),
+                    {"id": identity},
+                )
+            )
+            .mappings()
+            .one()
+        )
+    if completed:
+        assert wiki == {
+            "completed_seq": 1,
+            "claim_token": None,
+            "last_outcome": outcome,
+            "application_outcome": None,
+        }
+    else:
+        assert wiki["claim_token"] is not None
+        assert (wiki["completed_seq"], wiki["application_outcome"]) == (-1, None)
+        assert ("wiki", "needs_reconciliation") in recorded
+
+
+async def _settle_conversation(db, identity):
+    async with db.async_session_factory() as session:
+        await session.execute(
+            sa.text("UPDATE conversations SET updated_at = now() - interval '1 hour' WHERE id = :id"), {"id": identity}
+        )
+        await session.commit()
+
+
+async def test_recovery_resumes_a_partitioned_conversation_only_once_partitioning_is_live(
+    conversation, processing_tenant, monkeypatch
+):
+    from framework.workers import scheduled_job_handlers
+
+    db, identity, user = conversation
+    partition = "scope:v1:sha256:" + "c" * 64
+    async with db.async_session_factory() as session:
+        await session.execute(
+            sa.text("UPDATE conversations SET scope_partition_key = :partition WHERE id = :id"),
+            {"id": identity, "partition": partition},
+        )
+        await session.commit()
+    monkeypatch.setattr(progress.settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", True)
+    for operation in ("memory", "wiki"):
+        claim = await progress.claim_maintenance(identity, user, operation)
+        assert claim is not None and claim.scope_partition_key == partition
+        assert await progress.finish_maintenance(claim, completed_seq=None, outcome="paused")
+    # The snapshot a request run records; the recovery run rebuilds its principal from it and must match it.
+    async with db.async_session_factory() as session:
+        await session.execute(
+            sa.text(
+                "UPDATE conversation_maintenance_progress SET runtime_scope_snapshot = CAST(:snapshot AS jsonb) "
+                "WHERE conversation_id = :id"
+            ),
+            {
+                "id": identity,
+                "snapshot": json.dumps(
+                    {
+                        "runtime_provider": None,
+                        "runtime_scope_path": [],
+                        "runtime_effective_config": {},
+                        "runtime_context": {},
+                    }
+                ),
+            },
+        )
+        await session.commit()
+    await _settle_conversation(db, identity)
+
+    monkeypatch.setattr(progress.settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", False)
+    pending = await progress.select_pending_maintenance(settle_delay_seconds=30, limit=100)
+    assert identity not in {item.conversation_id for item in pending}
+
+    monkeypatch.setattr(progress.settings, "RUNTIME_SCOPE_PARTITIONING_ENABLED", True)
+    pending = await progress.select_pending_maintenance(settle_delay_seconds=30, limit=100)
+    assert [item.conversation_id for item in pending].count(identity) == 1
+
+    captured = []
+    _runtime(monkeypatch, captured)
+    reviewed_partitions = []
+
+    async def unchanged(**kwargs):
+        reviewed_partitions.append(kwargs["partition"].scope_partition_key)
+        kwargs["outcome"]("unchanged")
+
+    monkeypatch.setattr(sleep_time, "_review_memory", unchanged)
+    monkeypatch.setattr(scheduled_job_handlers.config_settings, "AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED", True)
+    assert await scheduled_job_handlers.handle_sleep_time_memory_recovery(processing_tenant, {}) == {
+        "scheduled": len(pending)
+    }
+    runs = list(captured)
+    captured.clear()
+    for run in runs:
+        await run
+    for continuation in captured:
+        continuation.close()
+
+    print("DEBUGROWS", await _rows(db, identity))
+    from framework.execution.runtime_scope_snapshot import capture_current_runtime_scope_snapshot
+
+    print("DEBUGSNAP", capture_current_runtime_scope_snapshot())
+    assert reviewed_partitions == [partition]
+    rows = await _rows(db, identity)
+    assert [(row["operation"], row["completed_seq"], row["claim_token"]) for row in rows] == [
+        ("memory", 1, None),
+        ("wiki", 1, None),
+    ]
+
+
+async def test_pending_scan_offers_a_conversation_once_under_its_least_recently_attempted_snapshot(conversation):
+    from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
+
+    db, identity, user = conversation
+    for operation in ("memory", "wiki"):
+        claim = await progress.claim_maintenance(identity, user, operation)
+        assert claim is not None
+        assert await progress.finish_maintenance(claim, completed_seq=None, outcome="paused")
+    snapshot = {
+        "runtime_provider": "bridge",
+        "runtime_scope_path": [],
+        "runtime_effective_config": {},
+        "runtime_context": {"provider": "bridge"},
+    }
+    async with db.async_session_factory() as session:
+        await session.execute(
+            sa.text("""
+            UPDATE conversation_maintenance_progress
+            SET runtime_scope_snapshot = CAST(:snapshot AS jsonb), updated_at = now() - interval '2 hours'
+            WHERE conversation_id = :id AND operation = 'wiki'
+            """),
+            {"id": identity, "snapshot": json.dumps(snapshot)},
+        )
+        await session.commit()
+    await _settle_conversation(db, identity)
+
+    pending = [
+        item
+        for item in await progress.select_pending_maintenance(settle_delay_seconds=30, limit=100)
+        if item.conversation_id == identity
+    ]
+
+    assert pending == [
+        progress.PendingMaintenance(
+            conversation_id=identity,
+            user_id=user,
+            agent_id=None,
+            runtime_scope_snapshot=RuntimeScopeSnapshot.from_payload(snapshot),
+        )
+    ]

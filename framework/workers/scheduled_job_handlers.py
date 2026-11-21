@@ -273,21 +273,14 @@ async def handle_sleep_time_memory_recovery(tenant_id: str, config: dict[str, An
     at ``scan_limit`` rows regardless of tenant size.
     """
     from framework.memory.maintenance_progress import select_pending_maintenance
-    from framework.memory.sleep_time import CREATION_DELAY_SECONDS, schedule_memory_creation, sleep_time_enabled
+    from framework.memory.sleep_time import CREATION_DELAY_SECONDS, schedule_maintenance_recovery, sleep_time_enabled
 
     if not config_settings.AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED or not sleep_time_enabled(tenant_id):
         return {"scheduled": 0}
 
     scan_limit = _positive_int_config(config, "scan_limit", SLEEP_TIME_RECOVERY_SCAN_LIMIT)
     pending = await select_pending_maintenance(settle_delay_seconds=CREATION_DELAY_SECONDS, limit=scan_limit)
-    for conversation in pending:
-        schedule_memory_creation(
-            conversation.conversation_id,
-            conversation.user_id,
-            tenant_id,
-            conversation.agent_id,
-            runtime_scope_snapshot=conversation.runtime_scope_snapshot,
-        )
+    schedule_maintenance_recovery(tenant_id, pending)
     logger.info(
         f"sleep_time_memory_recovery scheduled {len(pending)} pending conversation(s) for tenant {tenant_id}",
         event="sleep_time.recovery_scan",

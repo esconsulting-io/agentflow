@@ -911,7 +911,6 @@ class ConversationMaintenanceProgress(Base):
     __tablename__ = "conversation_maintenance_progress"
     conversation_id = Column(String(255), ForeignKey("conversations.id", ondelete="CASCADE"), primary_key=True)
     operation = Column(Text, primary_key=True)
-    structural_version = Column(BigInteger, nullable=False)
     completed_seq = Column(BigInteger, nullable=False, server_default="-1")
     claim_token = Column(postgresql.UUID(as_uuid=True))
     claimed_through_seq = Column(BigInteger)

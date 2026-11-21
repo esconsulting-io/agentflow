@@ -837,7 +837,6 @@ async def consume_agent_chat_stream(
     finish_watchdog: Any | None = None,
     error_event_factory: Callable[[str, dict[str, Any]], Any] | None = None,
     finish_run_func: Callable[..., Any] | None = None,
-    schedule_memory_func: Callable[..., Any] | None = None,
     record_markers_func: Callable[..., Any] | None = None,
     review_goal_after_run_func: Callable[..., Any] | None = None,
     budget_warning_func: Callable[[], Awaitable[dict[str, Any] | None]] | None = None,
@@ -854,7 +853,6 @@ async def consume_agent_chat_stream(
     sink_failed = False
     root_error_published = False
     finish_run = finish_run_func or settle_conversation_run
-    schedule_memory_creation_func = schedule_memory_func or schedule_memory_creation
     record_markers = record_markers_func or record_conversation_run_event_markers
     review_goal_after_run = review_goal_after_run_func or review_goal_after_run_best_effort
     budget_warning_attached = False
@@ -1108,7 +1106,7 @@ async def consume_agent_chat_stream(
                     except Exception as e:  # noqa: BLE001
                         logger.warning(f"Failed to release request lock for detached chat {conversation_id}: {e}")
                 if schedule_memory and final_status == "completed" and user_id:
-                    schedule_memory_creation_func(
+                    schedule_memory_creation(
                         conversation_id,
                         user_id,
                         tenant_name,

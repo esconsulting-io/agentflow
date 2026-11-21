@@ -637,7 +637,7 @@ def _patch_common_chat_dependencies(
     monkeypatch.setattr(exec_mod, "fire_and_forget", _close_fire_and_forget)
     monkeypatch.setattr(det_mod, "fire_and_forget", _close_fire_and_forget)
     monkeypatch.setattr(exec_mod, "schedule_memory_creation", _noop_schedule_memory_creation)
-    monkeypatch.setattr(det_mod, "schedule_memory_creation", _noop_schedule_memory_creation)
+    monkeypatch.setattr(det_mod.agent_chat_runtime, "schedule_memory_creation", _noop_schedule_memory_creation)
     monkeypatch.setattr(prep_mod, "auto_recall_archival_memory", AsyncMock(return_value=AutoRecallOutcome(())))
     monkeypatch.setattr(prep_mod, "auto_recall_conversations", AsyncMock(return_value=AutoRecallOutcome(())))
     monkeypatch.setattr(
@@ -4661,7 +4661,7 @@ async def test_detached_consumer_releases_dedup_lock_after_background_completion
     monkeypatch.setattr(exec_mod.agent_chat_runtime, "settle_conversation_run", finish_run_mock)
     monkeypatch.setattr(request_dedup_module, "_release_lock", release_lock_mock)
     schedule_memory_mock = Mock()
-    monkeypatch.setattr(det_mod, "schedule_memory_creation", schedule_memory_mock)
+    monkeypatch.setattr(det_mod.agent_chat_runtime, "schedule_memory_creation", schedule_memory_mock)
 
     relay = exec_mod._DetachedSseRelay(conversation_id="conv-lock", root_call_id="agent-root")
     await exec_mod._consume_detached_chat_stream(

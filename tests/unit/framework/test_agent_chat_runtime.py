@@ -855,7 +855,6 @@ async def test_consume_agent_chat_stream_finalizes_root_max_turns_as_failed(monk
         lock_lease=None,
         conversation_run_id="run_123",
         finish_run_func=finish_run,
-        schedule_memory_func=lambda *_args, **_kwargs: None,
         record_markers_func=AsyncMock(return_value=None),
         review_goal_after_run_func=AsyncMock(return_value=None),
     )
@@ -903,7 +902,6 @@ async def test_consume_agent_chat_stream_finalizes_root_cancelled_without_error_
         lock_lease=None,
         conversation_run_id="run_123",
         finish_run_func=finish_run,
-        schedule_memory_func=lambda *_args, **_kwargs: None,
         record_markers_func=AsyncMock(return_value=None),
         review_goal_after_run_func=AsyncMock(return_value=None),
     )
@@ -963,7 +961,6 @@ async def test_consume_agent_chat_stream_finalizes_failed_terminal_end(monkeypat
         lock_lease=None,
         conversation_run_id="run_123",
         finish_run_func=finish_run,
-        schedule_memory_func=lambda *_args, **_kwargs: None,
         record_markers_func=AsyncMock(return_value=None),
         review_goal_after_run_func=AsyncMock(return_value=None),
     )
@@ -1016,7 +1013,6 @@ async def test_consume_agent_chat_stream_marks_finalization_failure_and_preserve
             lock_lease=None,
             conversation_run_id="run_123",
             finish_run_func=finish_run,
-            schedule_memory_func=lambda *_args, **_kwargs: None,
             record_markers_func=AsyncMock(return_value=None),
             review_goal_after_run_func=AsyncMock(return_value=None),
         )
@@ -1059,7 +1055,6 @@ async def test_consume_agent_chat_stream_reviews_captured_active_goal(monkeypatc
         active_goal_id="goal_old",
         active_goal_version=2,
         finish_run_func=AsyncMock(return_value=None),
-        schedule_memory_func=lambda *_args, **_kwargs: None,
         record_markers_func=AsyncMock(return_value=None),
         review_goal_after_run_func=review_goal_after_run,
     )
@@ -1104,7 +1099,6 @@ async def test_consume_agent_chat_stream_uses_refreshed_goal_target(monkeypatch)
         active_goal_version=2,
         active_goal_target=active_goal_target,
         finish_run_func=AsyncMock(return_value=None),
-        schedule_memory_func=lambda *_args, **_kwargs: None,
         record_markers_func=AsyncMock(return_value=None),
         review_goal_after_run_func=review_goal_after_run,
     )

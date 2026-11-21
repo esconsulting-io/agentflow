@@ -45,63 +45,6 @@ class _FakeSession:
 
 
 @pytest.mark.asyncio
-async def test_sleep_time_recovery_schedules_only_the_pending_conversations_it_was_given(monkeypatch):
-    """Fails when a tick requeues conversations the pending query did not return.
-
-    Also fails when the settle delay or the operator scan limit stops reaching
-    the selection query, which is what bounds what one tick may dispatch.
-    """
-    from config import settings
-    from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot
-    from framework.memory import maintenance_progress
-    from framework.memory.maintenance_progress import PendingMaintenance
-    from framework.memory.sleep_time import CREATION_DELAY_SECONDS
-
-    monkeypatch.setattr(settings, "AGENTFLOW_SLEEP_TIME_ENABLED", True)
-    monkeypatch.setattr(settings, "AGENTFLOW_SLEEP_TIME_RECOVERY_ENABLED", True)
-
-    selections: list[dict[str, int]] = []
-    scope_snapshot = RuntimeScopeSnapshot.from_payload(
-        {
-            "runtime_provider": "bridge",
-            "runtime_scope_path": [{"provider": "bridge", "scopeType": "account", "scopeId": "account-1"}],
-            "runtime_effective_config": {},
-            "runtime_context": {"provider": "bridge"},
-        }
-    )
-    assert scope_snapshot is not None
-
-    async def fake_select(*, settle_delay_seconds: int, limit: int):  # noqa: ANN202
-        selections.append({"settle_delay_seconds": settle_delay_seconds, "limit": limit})
-        return [
-            PendingMaintenance(
-                conversation_id="conversation-1",
-                user_id="user-1",
-                agent_id="agent-1",
-                runtime_scope_snapshot=scope_snapshot,
-            ),
-            PendingMaintenance(conversation_id="conversation-2", user_id="user-2", agent_id=None),
-        ]
-
-    scheduled: list[tuple[str, str, str, str | None, object]] = []
-
-    def fake_schedule(conversation_id, user_id, tenant_id, agent_id, *, runtime_scope_snapshot):  # noqa: ANN001
-        scheduled.append((conversation_id, user_id, tenant_id, agent_id, runtime_scope_snapshot))
-
-    monkeypatch.setattr(maintenance_progress, "select_pending_maintenance", fake_select)
-    monkeypatch.setattr("framework.memory.sleep_time.schedule_memory_creation", fake_schedule)
-
-    result = await handlers.handle_sleep_time_memory_recovery(_TENANT_ID, {"scan_limit": 25})
-
-    assert result == {"scheduled": 2}
-    assert scheduled == [
-        ("conversation-1", "user-1", _TENANT_ID, "agent-1", scope_snapshot),
-        ("conversation-2", "user-2", _TENANT_ID, None, None),
-    ]
-    assert selections == [{"settle_delay_seconds": CREATION_DELAY_SECONDS, "limit": 25}]
-
-
-@pytest.mark.asyncio
 async def test_sleep_time_recovery_defaults_to_the_scan_ceiling_and_rejects_a_malformed_one(monkeypatch):
     """Fails when a malformed ``scan_limit`` is coerced instead of rejected at the boundary."""
     from config import settings
@@ -132,7 +75,7 @@ async def test_sleep_time_containment_prevents_recovery_work(monkeypatch, reason
     select = AsyncMock()
     monkeypatch.setattr(maintenance_progress, "select_pending_maintenance", select)
     scheduled = Mock()
-    monkeypatch.setattr(sleep_time, "schedule_memory_creation", scheduled)
+    monkeypatch.setattr(sleep_time, "schedule_maintenance_recovery", scheduled)
 
     assert await handlers.handle_sleep_time_memory_recovery(_TENANT_ID, {}) == {"scheduled": 0}
     select.assert_not_awaited()

@@ -500,8 +500,9 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "M29-sleep-time-event-admission",
         "framework/memory/sleep_time.py",
-        "    if not sleep_time_enabled(tenant_id):\n        return\n    fresh_authenticated_activity = ",
-        "    fresh_authenticated_activity = ",
+        "def _schedule_maintenance(run: _MaintenanceRun) -> None:\n    if not sleep_time_enabled(run.tenant_id):\n"
+        "        return\n",
+        "def _schedule_maintenance(run: _MaintenanceRun) -> None:\n",
         "Paused or pricing-blocked tenants continue enqueueing maintenance on every event.",
         (
             "tests/unit/framework/test_memory_sleep_time.py::"
@@ -511,8 +512,8 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "M30-sleep-time-pricing-preflight",
         "framework/memory/sleep_time.py",
-        "            await validate_memory_embedding_pricing(tenant_id)",
-        "            pass",
+        "        await validate_memory_embedding_pricing(run.tenant_id)",
+        "        pass",
         "Missing embedding prices amplify into paid memory and Wiki calls before the dependency is checked.",
         (
             "tests/unit/framework/test_memory_sleep_time.py::"
@@ -558,10 +559,10 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "M36-independent-wiki-progress",
         "framework/memory/sleep_time.py",
-        "                conversation_id,\n                user_id,\n                operation,\n"
-        "                allow_fresh_owner_activity=fresh_authenticated_activity,",
-        '                conversation_id,\n                user_id,\n                "memory",\n'
-        "                allow_fresh_owner_activity=fresh_authenticated_activity,",
+        "        run.conversation_id,\n        run.user_id,\n        operation,\n"
+        "        allow_fresh_owner_activity=run.fresh_owner_activity,",
+        '        run.conversation_id,\n        run.user_id,\n        "memory",\n'
+        "        allow_fresh_owner_activity=run.fresh_owner_activity,",
         "Memory failure suppresses or replays independent Wiki work.",
         ("tests/integration/test_maintenance_progress.py::test_recovery_does_not_repay_wiki_when_memory_failed",),
         requires_database=True,
@@ -639,11 +640,11 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "M41-maintenance-cancellation-before-dispatch",
         "framework/memory/sleep_time.py",
-        "            except asyncio.CancelledError:\n"
-        "                if not provider_dispatch_started:\n"
-        '                    await abandon_maintenance_safely(claim, outcome="cancelled_before_dispatch")\n'
-        "                raise\n",
-        "            except asyncio.CancelledError:\n                raise\n",
+        "    except asyncio.CancelledError:\n"
+        "        if not attempt.provider_dispatched:\n"
+        '            await abandon_maintenance_safely(claim, outcome="cancelled_before_dispatch")\n'
+        "        raise\n",
+        "    except asyncio.CancelledError:\n        raise\n",
         "Shutdown before provider dispatch permanently strands a maintenance claim.",
         ("tests/integration/test_maintenance_progress.py::test_cancellation_before_provider_dispatch_releases_claim",),
         requires_database=True,
@@ -651,8 +652,8 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "M42-maintenance-new-turn-wakeup",
         "framework/memory/sleep_time.py",
-        "        if made_progress:\n            should_continue = has_more\n            if not should_continue:\n",
-        "        if made_progress:\n            should_continue = has_more\n            if False:\n",
+        "    if advanced and (has_more or await _has_claimable_work(run)):\n",
+        "    if advanced and has_more:\n",
         "A newer turn loses its only maintenance wake-up behind an in-flight claim.",
         ("tests/integration/test_maintenance_progress.py::test_new_turn_wakeup_survives_an_in_flight_claim",),
         requires_database=True,
@@ -693,13 +694,12 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "M47-maintenance-post-provider-disabled-retention",
         "framework/memory/sleep_time.py",
-        '                elif observed_outcome == "skipped_disabled":\n'
-        "                    if provider_dispatch_started:\n"
-        '                        emit("needs_reconciliation", level=logging.WARNING)\n'
-        "                    else:\n"
-        "                        await abandon_maintenance_safely(claim, outcome=observed_outcome)",
-        '                elif observed_outcome == "skipped_disabled":\n'
-        "                    await abandon_maintenance_safely(claim, outcome=observed_outcome)",
+        '    if disposition == "disabled":\n'
+        "        if attempt.provider_dispatched:\n"
+        '            attempt.report("needs_reconciliation", level=logging.WARNING)\n'
+        "        else:\n"
+        "            await abandon_maintenance_safely(claim, outcome=outcome)\n",
+        '    if disposition == "disabled":\n        await abandon_maintenance_safely(claim, outcome=outcome)\n',
         "A post-dispatch disabled outcome is released and can replay a paid provider attempt.",
         ("tests/integration/test_maintenance_progress.py::test_post_provider_disabled_outcome_retains_claim",),
         requires_database=True,
@@ -740,16 +740,16 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "M50-maintenance-freeze-precedes-spend",
         "framework/memory/sleep_time.py",
-        "                claim = await prepare_maintenance(claim, reviewed_parts=review_parts)\n"
-        '                if operation == "memory":\n',
-        "                await _select_archival_candidates(\n"
-        "                    user_id,\n"
-        "                    conversation_text,\n"
-        "                    agent_id=None,\n"
-        "                    on_provider_dispatch=mark_provider_dispatch_started,\n"
-        "                )\n"
-        "                claim = await prepare_maintenance(claim, reviewed_parts=review_parts)\n"
-        '                if operation == "memory":\n',
+        "        claim = await prepare_maintenance(claim, reviewed_parts=review_parts)\n"
+        "        await review(run, db, claim, conversation_text, attempt)\n",
+        "        await _select_archival_candidates(\n"
+        "            run.user_id,\n"
+        "            conversation_text,\n"
+        "            agent_id=None,\n"
+        "            on_provider_dispatch=attempt.mark_provider_dispatched,\n"
+        "        )\n"
+        "        claim = await prepare_maintenance(claim, reviewed_parts=review_parts)\n"
+        "        await review(run, db, claim, conversation_text, attempt)\n",
         "A paid embedding dispatches before the review digest is frozen, so a NULL digest under a live claim "
         "no longer proves nothing was billed and reconciliation releases claims that already spent.",
         (
@@ -803,8 +803,10 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "M55-rejected-memory-response-releases-claim",
         "framework/memory/sleep_time.py",
-        "                elif observed_outcome in REJECTED_MEMORY_RESPONSE_OUTCOMES:\n",
-        "                elif False:\n",
+        '    if disposition == "rejected":\n'
+        "        if not await finish_maintenance(claim, completed_seq=None, outcome=outcome):\n"
+        '            attempt.report("needs_reconciliation", level=logging.WARNING)\n',
+        '    if disposition == "rejected":\n        attempt.report("needs_reconciliation", level=logging.WARNING)\n',
         "One rejected model response keeps the memory claim held forever, so that conversation is never "
         "reviewed for memory again.",
         (
@@ -812,6 +814,47 @@ MUTATIONS: tuple[Mutation, ...] = (
             "test_rejected_model_response_is_retried_after_backoff_and_then_completes",
             "tests/integration/test_maintenance_progress.py::"
             "test_repeatedly_rejected_model_response_suspends_with_its_outcome_recorded",
+        ),
+        requires_database=True,
+    ),
+    Mutation(
+        "M60-validated-wiki-no-op-completes-claim",
+        "framework/memory/maintenance_progress.py",
+        '        "wiki_skipped_empty_response": "no_op",\n',
+        '        "wiki_skipped_empty_response": "unresolved",\n',
+        "A validated wiki no-op keeps its claim for reconciliation, which can never resolve it, so wiki "
+        "maintenance for that conversation stops for good.",
+        (
+            "tests/integration/test_maintenance_progress.py::"
+            "test_validated_wiki_no_op_completes_and_only_a_real_error_keeps_the_claim[validated-no-op]",
+        ),
+        requires_database=True,
+    ),
+    Mutation(
+        "M61-recovery-resumes-partitioned-conversations",
+        "framework/memory/maintenance_progress.py",
+        "                    WHERE c.owner_user_id IS NOT NULL\n                      AND {_CLAIMABLE_WORK}\n",
+        "                    WHERE c.owner_user_id IS NOT NULL\n"
+        "                      AND c.scope_partition_key IS NULL\n"
+        "                      AND {_CLAIMABLE_WORK}\n",
+        "With partitioning live, a partitioned conversation whose claim was released is resumed only by new "
+        "user activity, so its pending maintenance can wait indefinitely.",
+        (
+            "tests/integration/test_maintenance_progress.py::"
+            "test_recovery_resumes_a_partitioned_conversation_only_once_partitioning_is_live",
+        ),
+        requires_database=True,
+    ),
+    Mutation(
+        "M62-recovery-offers-each-conversation-once",
+        "framework/memory/maintenance_progress.py",
+        "                    SELECT DISTINCT ON (c.id)\n",
+        "                    SELECT\n",
+        "One recovery tick schedules a conversation once per operation snapshot; the later schedule supersedes "
+        "the earlier one, so the scan slot is wasted and the operation it chose may never run.",
+        (
+            "tests/integration/test_maintenance_progress.py::"
+            "test_pending_scan_offers_a_conversation_once_under_its_least_recently_attempted_snapshot",
         ),
         requires_database=True,
     ),

@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from framework.execution.runtime_partition import PersonalScopePartition
 from framework.wiki import sleep_time_curator
 from framework.wiki.sleep_time_curator import (
     MAX_WIKI_CURATOR_EXCERPT_CHARS,
@@ -104,7 +105,7 @@ async def test_wiki_curation_creates_one_high_confidence_page(monkeypatch) -> No
             scope_partition_key=partition,
         )
 
-    explicit_partition = sleep_time_curator.WikiScopePartition(partition)
+    explicit_partition = PersonalScopePartition(partition)
     relevant_mock.assert_awaited_once_with(
         "u1",
         "user: stable acme policy",
@@ -333,19 +334,19 @@ async def test_wiki_curation_updates_existing_page_with_cas(monkeypatch) -> None
         updated_content,
         expected_updated_at="2026-11-05T12:00:00",
         maintenance_claim=None,
-        partition=sleep_time_curator.WikiScopePartition(partition),
+        partition=PersonalScopePartition(partition),
     )
     list_mock.assert_awaited_once_with(
         "u1",
         "user: Project Orion CFO update dated 2026-11-06 supersedes the prior $5 million escrow with $4 "
         "million and sets the maximum consideration at $31 million.",
         limit=sleep_time_curator.MAX_WIKI_CURATOR_PATHS,
-        partition=sleep_time_curator.WikiScopePartition(partition),
+        partition=PersonalScopePartition(partition),
     )
     get_mock.assert_awaited_once_with(
         "u1",
         "projects/orion.md",
-        partition=sleep_time_curator.WikiScopePartition(partition),
+        partition=PersonalScopePartition(partition),
     )
 
 

@@ -923,7 +923,7 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
         AsyncMock(return_value=GuardrailExecutionPlan()),
     )
     monkeypatch.setattr(prep_mod, "_build_request_context", _empty_request_context)
-    monkeypatch.setattr(det_mod, "schedule_memory_creation", _noop_schedule_memory_creation)
+    monkeypatch.setattr(det_mod.agent_chat_runtime, "schedule_memory_creation", _noop_schedule_memory_creation)
     monkeypatch.setattr(prep_mod, "auto_recall_archival_memory", AsyncMock(return_value=AutoRecallOutcome(())))
     monkeypatch.setattr(prep_mod, "auto_recall_conversations", AsyncMock(return_value=AutoRecallOutcome(())))
     monkeypatch.setattr(

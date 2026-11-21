@@ -55,7 +55,6 @@ def _claim(
         conversation_id="conversation-1",
         operation="memory",
         token=UUID("11111111-1111-4111-8111-111111111111"),
-        structural_version=3,
         completed_seq=4,
         claimed_through_seq=9,
         review_digest=review_digest,
@@ -264,7 +263,6 @@ async def test_no_paid_provider_call_is_dispatched_before_the_review_digest_is_f
             conversation_id=conversation,
             operation=operation,
             token=uuid4(),
-            structural_version=0,
             after_seq=-1,
             through_seq=999999,
             user_id=user,
@@ -303,10 +301,10 @@ async def test_no_paid_provider_call_is_dispatched_before_the_review_digest_is_f
     monkeypatch.setattr(sleep_time, "finish_maintenance", _finish)
     monkeypatch.setattr(sleep_time, "abandon_maintenance_safely", _abandon)
     monkeypatch.setattr(sleep_time, "has_claimable_maintenance", AsyncMock(return_value=False))
-    monkeypatch.setattr("framework.memory.embedding.embed_memory_query", _embed_memory_query)
-    monkeypatch.setattr("framework.memory.memory_service.list_core_memories", AsyncMock(return_value=[]))
-    monkeypatch.setattr("framework.memory.memory_service.select_archival_candidates", AsyncMock(return_value=[]))
-    monkeypatch.setattr("framework.memory.memory_service.apply_memory_operations", AsyncMock(return_value=None))
+    monkeypatch.setattr("framework.memory.sleep_time.embed_memory_query", _embed_memory_query)
+    monkeypatch.setattr("framework.memory.sleep_time.list_core_memories", AsyncMock(return_value=[]))
+    monkeypatch.setattr("framework.memory.sleep_time.select_archival_candidates", AsyncMock(return_value=[]))
+    monkeypatch.setattr("framework.memory.sleep_time.apply_memory_operations", AsyncMock(return_value=None))
     monkeypatch.setattr("framework.context.tool_context.set_full_context", lambda **_kwargs: None)
     monkeypatch.setattr("framework.context.tool_context.build_internal_proxy_principal", lambda **_kwargs: object())
     monkeypatch.setattr("framework.database.connection.set_current_tenant", lambda *_args: None)
@@ -381,7 +379,6 @@ async def test_only_a_failure_before_the_first_paid_call_hands_its_claim_back(
             conversation_id=conversation,
             operation=operation,
             token=uuid4(),
-            structural_version=0,
             after_seq=-1,
             through_seq=999999,
             user_id=user,
@@ -421,9 +418,9 @@ async def test_only_a_failure_before_the_first_paid_call_hands_its_claim_back(
     monkeypatch.setattr(sleep_time, "finish_maintenance", _finish)
     monkeypatch.setattr(sleep_time, "abandon_maintenance_safely", _abandon)
     monkeypatch.setattr(sleep_time, "has_claimable_maintenance", AsyncMock(return_value=False))
-    monkeypatch.setattr("framework.memory.embedding.embed_memory_query", _embed_memory_query)
-    monkeypatch.setattr("framework.memory.memory_service.list_core_memories", _list_core_memories)
-    monkeypatch.setattr("framework.memory.memory_service.select_archival_candidates", AsyncMock(return_value=[]))
+    monkeypatch.setattr("framework.memory.sleep_time.embed_memory_query", _embed_memory_query)
+    monkeypatch.setattr("framework.memory.sleep_time.list_core_memories", _list_core_memories)
+    monkeypatch.setattr("framework.memory.sleep_time.select_archival_candidates", AsyncMock(return_value=[]))
     monkeypatch.setattr("framework.context.tool_context.set_full_context", lambda **_kwargs: None)
     monkeypatch.setattr("framework.context.tool_context.build_internal_proxy_principal", lambda **_kwargs: object())
     monkeypatch.setattr("framework.database.connection.set_current_tenant", lambda *_args: None)
