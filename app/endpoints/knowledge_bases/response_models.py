@@ -154,20 +154,6 @@ class KnowledgeBaseTemplateResponse(BaseModel):
     template_only: bool
 
 
-class KnowledgeBaseCapabilityFeatures(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    creation_operations: bool
-
-
-class KnowledgeBaseCapabilitiesResponse(BaseModel):
-    """Knowledge-base features this deployment supports."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    features: KnowledgeBaseCapabilityFeatures
-
-
 class KnowledgeBaseRefreshStatus(str, Enum):
     """Durable lifecycle states exposed by the knowledge-base refresh job."""
 
@@ -247,47 +233,6 @@ KnowledgeBaseRefreshJobResponse = Annotated[
     KnowledgeBaseRefreshPendingResponse | KnowledgeBaseRefreshCompletedResponse | KnowledgeBaseRefreshFailedResponse,
     Field(discriminator="status"),
 ]
-
-
-class KnowledgeBaseCreationAttemptResponse(BaseModel):
-    id: str
-    number: int
-    stage: str
-    progress_percent: int = Field(ge=0, le=100)
-
-
-class KnowledgeBaseCreationSafeErrorResponse(BaseModel):
-    category: str
-    message: str
-    diagnostic_ref: str | None = None
-
-
-class KnowledgeBaseCreationOperationResponse(BaseModel):
-    id: str
-    name: str
-    source_type: str
-    owner_protocol_version: int | None = Field(default=None, ge=1)
-    owner_intent: Literal["product_global", "selected_scope"] | None = None
-    owner_scope: ScopeRef | None = None
-    knowledge_base_id: str | None = None
-    status: str
-    terminal_intent: str | None = None
-    attempt: KnowledgeBaseCreationAttemptResponse
-    allowed_actions: list[str]
-    safe_error: KnowledgeBaseCreationSafeErrorResponse | None = None
-    retention_expires_at: datetime | None = None
-    version: int
-    created_at: datetime
-    updated_at: datetime
-
-
-class KnowledgeBaseCreationOperationListResponse(BaseModel):
-    items: list[KnowledgeBaseCreationOperationResponse]
-    next_cursor: datetime | None = None
-
-
-class KnowledgeBaseCreationActionRequest(BaseModel):
-    expected_version: int = Field(ge=1)
 
 
 class KnowledgeBaseDocumentUploadResponse(BaseModel):

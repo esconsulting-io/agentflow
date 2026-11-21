@@ -34,7 +34,6 @@ services:
       - AGENTFLOW_ALLOW_NO_DATABASE=${AGENTFLOW_ALLOW_NO_DATABASE:-false}
       - AGENTFLOW_RETIRED_DATABASE_NAMES=${AGENTFLOW_RETIRED_DATABASE_NAMES:-agentflow_control}
       - BUCKET_PREFIX=${BUCKET_PREFIX:-agentflow}
-      - KB_CREATION_RETENTION_DAYS=${KB_CREATION_RETENTION_DAYS:-7}
       # Redis for LLM response caching.
       - REDIS_URL=${REDIS_URL:-redis://redis:6379}
       # Optional tenant object storage. Point at http://localstack:4566 when
@@ -117,7 +116,6 @@ services:
       - AGENTFLOW_ALLOW_NO_DATABASE=${AGENTFLOW_ALLOW_NO_DATABASE:-false}
       - AGENTFLOW_RETIRED_DATABASE_NAMES=${AGENTFLOW_RETIRED_DATABASE_NAMES:-agentflow_control}
       - BUCKET_PREFIX=${BUCKET_PREFIX:-agentflow}
-      - KB_CREATION_RETENTION_DAYS=${KB_CREATION_RETENTION_DAYS:-7}
       # Redis for LLM response caching
       - REDIS_URL=${REDIS_URL:-redis://redis:6379}
       # Optional tenant object storage. Point at http://localstack:4566 when
@@ -258,8 +256,6 @@ services:
       - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY:-}
       - AWS_SESSION_TOKEN=${AWS_SESSION_TOKEN:-}
       - AWS_REGION=${AWS_REGION:-us-east-1}
-      - KB_CREATION_OPERATIONS_ENABLED=${KB_CREATION_OPERATIONS_ENABLED:-false}
-      - KB_CREATION_RETENTION_DAYS=${KB_CREATION_RETENTION_DAYS:-7}
       # Tenant databases to migrate (comma or whitespace separated)
       - TENANT_NAMES=${TENANT_NAMES:-}
     networks:

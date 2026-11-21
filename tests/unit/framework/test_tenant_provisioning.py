@@ -20,7 +20,6 @@ the behaviour of bootstrap itself (covered by other unit tests).
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
 import hashlib
 import os
 from pathlib import Path
@@ -28,7 +27,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from urllib.parse import quote_plus
 
-from botocore.exceptions import ClientError, EndpointConnectionError, NoCredentialsError
+from botocore.exceptions import ClientError
 import pytest
 from sqlalchemy.engine.url import make_url
 
@@ -38,8 +37,6 @@ from framework.database.connection import get_current_tenant, set_current_tenant
 from framework.database.tenant_provisioning import TenantProvisioner
 from framework.services.s3_service import (
     S3Service,
-    TenantStorageNotProvisioned,
-    TenantStorageUnavailable,
     get_tenant_s3_bucket_name,
 )
 
@@ -570,19 +567,11 @@ class _FakeS3Client:
         self,
         *,
         head_error_code: str | None = None,
-        lifecycle_rules: list[dict] | None = None,
         unsupported_hardening: bool = False,
-        lifecycle_error_code: str | None = None,
-        transition_default: str | None = None,
-        public_access_missing: bool = False,
         encryption_missing: bool = False,
     ):
         self.head_error_code = head_error_code
-        self.lifecycle_rules = lifecycle_rules
         self.unsupported_hardening = unsupported_hardening
-        self.lifecycle_error_code = lifecycle_error_code
-        self.transition_default = transition_default
-        self.public_access_missing = public_access_missing
         self.encryption_missing = encryption_missing
         self.calls: list[tuple[str, dict]] = []
 
@@ -601,24 +590,6 @@ class _FakeS3Client:
         if self.unsupported_hardening:
             raise ClientError({"Error": {"Code": "MalformedXML", "Message": "fake"}}, "PutPublicAccessBlock")
         return {}
-
-    def get_public_access_block(self, **kwargs):
-        self.calls.append(("get_public_access_block", kwargs))
-        if self.unsupported_hardening:
-            raise ClientError({"Error": {"Code": "MalformedXML", "Message": "fake"}}, "GetPublicAccessBlock")
-        if self.public_access_missing:
-            raise ClientError(
-                {"Error": {"Code": "NoSuchPublicAccessBlockConfiguration", "Message": "fake"}},
-                "GetPublicAccessBlock",
-            )
-        return {
-            "PublicAccessBlockConfiguration": {
-                "BlockPublicAcls": True,
-                "IgnorePublicAcls": True,
-                "BlockPublicPolicy": True,
-                "RestrictPublicBuckets": True,
-            }
-        }
 
     def put_bucket_encryption(self, **kwargs):
         self.calls.append(("put_bucket_encryption", kwargs))
@@ -648,27 +619,6 @@ class _FakeS3Client:
                 ]
             }
         }
-
-    def get_bucket_lifecycle_configuration(self, **kwargs):
-        self.calls.append(("get_bucket_lifecycle_configuration", kwargs))
-        if self.lifecycle_error_code is not None:
-            raise ClientError(
-                {"Error": {"Code": self.lifecycle_error_code, "Message": "fake"}},
-                "GetBucketLifecycleConfiguration",
-            )
-        if self.lifecycle_rules is None:
-            raise ClientError(
-                {"Error": {"Code": "NoSuchLifecycleConfiguration", "Message": "fake"}},
-                "GetBucketLifecycleConfiguration",
-            )
-        response = {"Rules": self.lifecycle_rules}
-        if self.transition_default is not None:
-            response["TransitionDefaultMinimumObjectSize"] = self.transition_default
-        return response
-
-    def put_bucket_lifecycle_configuration(self, **kwargs):
-        self.calls.append(("put_bucket_lifecycle_configuration", kwargs))
-        return {}
 
 
 class _FakeTenantBucketPaginator:
@@ -770,20 +720,6 @@ async def test_s3_bucket_provisioning_creates_and_hardens_bucket(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_s3_bucket_reconciliation_refuses_to_create_missing_bucket(monkeypatch):
-    monkeypatch.setenv("ENVIRONMENT", "prod")
-    monkeypatch.setenv("BUCKET_PREFIX", "agentflow")
-    client = _FakeS3Client(head_error_code="404")
-    service = S3Service("acme")
-    service.s3_client = client
-
-    with pytest.raises(TenantStorageNotProvisioned):
-        await service.ensure_bucket_provisioned(create_if_missing=False)
-
-    assert [name for name, _kwargs in client.calls] == ["head_bucket"]
-
-
-@pytest.mark.asyncio
 async def test_storage_preflight_hardens_a_bucket_that_it_creates(monkeypatch):
     monkeypatch.setenv("ENVIRONMENT", "prod")
     monkeypatch.setenv("BUCKET_PREFIX", "agentflow")
@@ -791,19 +727,13 @@ async def test_storage_preflight_hardens_a_bucket_that_it_creates(monkeypatch):
     service = S3Service("acme")
     service.s3_client = client
 
-    assert await service.ensure_bucket_provisioned(
-        create_if_missing=True,
-        reconcile_bucket_hardening=False,
-        configure_temp_lifecycle=True,
-    )
+    assert await service.ensure_bucket_provisioned()
 
     assert [name for name, _kwargs in client.calls] == [
         "head_bucket",
         "create_bucket",
         "put_public_access_block",
         "put_bucket_encryption",
-        "get_bucket_lifecycle_configuration",
-        "put_bucket_lifecycle_configuration",
     ]
 
 
@@ -811,28 +741,22 @@ async def test_storage_preflight_hardens_a_bucket_that_it_creates(monkeypatch):
 async def test_storage_preflight_fills_missing_hardening_on_existing_bucket(monkeypatch):
     monkeypatch.setenv("ENVIRONMENT", "prod")
     monkeypatch.setenv("BUCKET_PREFIX", "agentflow")
-    client = _FakeS3Client(public_access_missing=True, encryption_missing=True)
+    client = _FakeS3Client(encryption_missing=True)
     service = S3Service("acme")
     service.s3_client = client
 
-    assert not await service.ensure_bucket_provisioned(
-        reconcile_bucket_hardening=False,
-        configure_temp_lifecycle=True,
-    )
+    assert not await service.ensure_bucket_provisioned()
 
     assert [name for name, _kwargs in client.calls] == [
         "head_bucket",
-        "get_public_access_block",
         "get_bucket_encryption",
         "put_public_access_block",
         "put_bucket_encryption",
-        "get_bucket_lifecycle_configuration",
-        "put_bucket_lifecycle_configuration",
     ]
 
 
 @pytest.mark.asyncio
-async def test_local_s3_endpoint_still_applies_lifecycle_when_hardening_apis_are_unsupported(monkeypatch):
+async def test_local_s3_endpoint_tolerates_unsupported_hardening_apis(monkeypatch):
     monkeypatch.setenv("ENVIRONMENT", "dev")
     monkeypatch.setenv("BUCKET_PREFIX", "agentflow")
     monkeypatch.setenv("S3_ALLOW_UNHARDENED_LOCAL_ENDPOINT", "true")
@@ -841,14 +765,12 @@ async def test_local_s3_endpoint_still_applies_lifecycle_when_hardening_apis_are
     service = S3Service("acme", endpoint_url="http://minio:9000")
     service.s3_client = client
 
-    assert await service.ensure_bucket_provisioned(configure_temp_lifecycle=True) is False
+    assert await service.ensure_bucket_provisioned() is False
 
     assert [name for name, _kwargs in client.calls] == [
         "head_bucket",
         "get_bucket_encryption",
         "put_public_access_block",
-        "get_bucket_lifecycle_configuration",
-        "put_bucket_lifecycle_configuration",
     ]
 
 
@@ -881,28 +803,6 @@ async def test_custom_s3_endpoint_fails_closed_when_environment_is_unset(monkeyp
 
 
 @pytest.mark.asyncio
-async def test_local_s3_endpoint_fails_closed_when_lifecycle_is_unsupported(monkeypatch):
-    monkeypatch.setenv("ENVIRONMENT", "dev")
-    monkeypatch.setenv("BUCKET_PREFIX", "agentflow")
-    client = _FakeS3Client(lifecycle_error_code="NotImplemented")
-    service = S3Service("acme", endpoint_url="http://minio:9000")
-    service.s3_client = client
-
-    with pytest.raises(ClientError):
-        await service.ensure_bucket_provisioned(
-            reconcile_bucket_hardening=False,
-            configure_temp_lifecycle=True,
-        )
-
-    assert [name for name, _kwargs in client.calls] == [
-        "head_bucket",
-        "get_public_access_block",
-        "get_bucket_encryption",
-        "get_bucket_lifecycle_configuration",
-    ]
-
-
-@pytest.mark.asyncio
 async def test_s3_bucket_provisioning_reuses_existing_bucket(monkeypatch):
     monkeypatch.setenv("ENVIRONMENT", "prod")
     monkeypatch.setenv("BUCKET_PREFIX", "agentflow")
@@ -924,479 +824,6 @@ def test_s3_client_kwargs_include_session_token(monkeypatch):
     monkeypatch.setenv("AWS_SESSION_TOKEN", "temporary-session-token")
 
     assert S3Service("acme")._client_kwargs()["aws_session_token"] == "temporary-session-token"
-
-
-@pytest.mark.asyncio
-async def test_s3_bucket_provisioning_preserves_unrelated_lifecycle_rules(monkeypatch):
-    monkeypatch.setenv("ENVIRONMENT", "prod")
-    monkeypatch.setenv("BUCKET_PREFIX", "agentflow")
-    custom_rule = {
-        "ID": "customer-retention",
-        "Status": "Enabled",
-        "Filter": {"Prefix": "exports/"},
-        "Expiration": {"Days": 30},
-    }
-    stale_rule = {
-        "ID": "agentflow-temporary-object-retention",
-        "Status": "Enabled",
-        "Filter": {"Prefix": "old-temp/"},
-        "Expiration": {"Days": 99},
-    }
-    client = _FakeS3Client(lifecycle_rules=[custom_rule, stale_rule])
-    service = S3Service("acme")
-    service.s3_client = client
-
-    assert (
-        await service.ensure_bucket_provisioned(
-            temp_object_retention_days=30,
-            configure_temp_lifecycle=True,
-        )
-        is False
-    )
-
-    lifecycle_call = next(kwargs for name, kwargs in client.calls if name == "put_bucket_lifecycle_configuration")
-    assert lifecycle_call["LifecycleConfiguration"]["Rules"] == [
-        custom_rule,
-        {
-            "ID": "agentflow-temporary-object-retention",
-            "Status": "Enabled",
-            "Filter": {"Prefix": "temp/"},
-            "Expiration": {"Days": 32},
-            "NoncurrentVersionExpiration": {"NoncurrentDays": 32},
-        },
-    ]
-
-
-@pytest.mark.asyncio
-async def test_s3_bucket_reconciliation_never_shortens_existing_managed_retention(monkeypatch):
-    monkeypatch.setenv("ENVIRONMENT", "prod")
-    monkeypatch.setenv("BUCKET_PREFIX", "agentflow")
-    existing_rule = {
-        "ID": "agentflow-temporary-object-retention",
-        "Status": "Enabled",
-        "Filter": {"Prefix": "temp/"},
-        "Expiration": {"Days": 32},
-    }
-    client = _FakeS3Client(lifecycle_rules=[existing_rule])
-    service = S3Service("acme")
-    service.s3_client = client
-
-    assert (
-        await service.ensure_bucket_provisioned(
-            temp_object_retention_days=7,
-            reconcile_bucket_hardening=False,
-            configure_temp_lifecycle=True,
-        )
-        is False
-    )
-
-    lifecycle_call = next(kwargs for name, kwargs in client.calls if name == "put_bucket_lifecycle_configuration")
-    assert lifecycle_call["LifecycleConfiguration"]["Rules"][0]["Expiration"] == {"Days": 32}
-    assert [name for name, _kwargs in client.calls] == [
-        "head_bucket",
-        "get_public_access_block",
-        "get_bucket_encryption",
-        "get_bucket_lifecycle_configuration",
-        "put_bucket_lifecycle_configuration",
-    ]
-
-
-@pytest.mark.asyncio
-async def test_s3_bucket_reconciliation_rejects_shorter_overlapping_rule(monkeypatch):
-    monkeypatch.setenv("ENVIRONMENT", "prod")
-    monkeypatch.setenv("BUCKET_PREFIX", "agentflow")
-    client = _FakeS3Client(
-        lifecycle_rules=[
-            {
-                "ID": "bucket-wide-short-retention",
-                "Status": "Enabled",
-                "Filter": {},
-                "Expiration": {"Days": 1},
-            }
-        ]
-    )
-    service = S3Service("acme")
-    service.s3_client = client
-
-    with pytest.raises(RuntimeError, match="before the required"):
-        await service.ensure_bucket_provisioned(
-            temp_object_retention_days=7,
-            reconcile_bucket_hardening=False,
-            configure_temp_lifecycle=True,
-        )
-
-    assert "put_bucket_lifecycle_configuration" not in [name for name, _kwargs in client.calls]
-
-
-@pytest.mark.asyncio
-async def test_s3_retention_ratchet_does_not_treat_a_safe_rule_as_too_short(monkeypatch):
-    monkeypatch.setenv("ENVIRONMENT", "prod")
-    monkeypatch.setenv("BUCKET_PREFIX", "agentflow")
-    managed_rule = {
-        "ID": "agentflow-temporary-object-retention",
-        "Status": "Enabled",
-        "Filter": {"Prefix": "temp/"},
-        "Expiration": {"Days": 90},
-    }
-    safe_bucket_rule = {
-        "ID": "ops-cleanup",
-        "Status": "Enabled",
-        "Filter": {},
-        "Expiration": {"Days": 30},
-    }
-    client = _FakeS3Client(lifecycle_rules=[managed_rule, safe_bucket_rule])
-    service = S3Service("acme")
-    service.s3_client = client
-
-    assert not await service.ensure_bucket_provisioned(
-        temp_object_retention_days=7,
-        reconcile_bucket_hardening=False,
-        configure_temp_lifecycle=True,
-    )
-
-
-@pytest.mark.asyncio
-async def test_s3_tag_only_lifecycle_rule_does_not_cover_untagged_temp_objects(monkeypatch):
-    monkeypatch.setenv("ENVIRONMENT", "prod")
-    monkeypatch.setenv("BUCKET_PREFIX", "agentflow")
-    tag_rule = {
-        "ID": "tagged-scratch",
-        "Status": "Enabled",
-        "Filter": {"Tag": {"Key": "autodelete", "Value": "1d"}},
-        "Expiration": {"Days": 1},
-    }
-    client = _FakeS3Client(lifecycle_rules=[tag_rule])
-    service = S3Service("acme")
-    service.s3_client = client
-
-    assert not await service.ensure_bucket_provisioned(
-        temp_object_retention_days=7,
-        reconcile_bucket_hardening=False,
-        configure_temp_lifecycle=True,
-    )
-
-
-@pytest.mark.asyncio
-async def test_s3_reconciliation_skips_unchanged_lifecycle_write(monkeypatch):
-    monkeypatch.setenv("ENVIRONMENT", "prod")
-    monkeypatch.setenv("BUCKET_PREFIX", "agentflow")
-    managed_rule = {
-        "ID": "agentflow-temporary-object-retention",
-        "Status": "Enabled",
-        "Filter": {"Prefix": "temp/"},
-        "Expiration": {"Days": 9},
-        "NoncurrentVersionExpiration": {"NoncurrentDays": 9},
-    }
-    client = _FakeS3Client(lifecycle_rules=[managed_rule])
-    service = S3Service("acme")
-    service.s3_client = client
-
-    assert not await service.ensure_bucket_provisioned(
-        temp_object_retention_days=7,
-        reconcile_bucket_hardening=False,
-        configure_temp_lifecycle=True,
-    )
-    assert "put_bucket_lifecycle_configuration" not in [name for name, _kwargs in client.calls]
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("storage_class", ["GLACIER", "DEEP_ARCHIVE"])
-async def test_s3_bucket_reconciliation_rejects_early_archive_transition(monkeypatch, storage_class):
-    monkeypatch.setenv("ENVIRONMENT", "prod")
-    monkeypatch.setenv("BUCKET_PREFIX", "agentflow")
-    client = _FakeS3Client(
-        lifecycle_rules=[
-            {
-                "ID": "bucket-wide-archive",
-                "Status": "Enabled",
-                "Filter": {},
-                "Transitions": [{"Days": 1, "StorageClass": storage_class}],
-            }
-        ]
-    )
-    service = S3Service("acme")
-    service.s3_client = client
-
-    with pytest.raises(RuntimeError, match="archives temp/ objects"):
-        await service.ensure_bucket_provisioned(
-            temp_object_retention_days=7,
-            reconcile_bucket_hardening=False,
-            configure_temp_lifecycle=True,
-        )
-
-
-@pytest.mark.asyncio
-async def test_s3_bucket_reconciliation_allows_directly_readable_transition(monkeypatch):
-    monkeypatch.setenv("ENVIRONMENT", "prod")
-    monkeypatch.setenv("BUCKET_PREFIX", "agentflow")
-    client = _FakeS3Client(
-        lifecycle_rules=[
-            {
-                "ID": "bucket-wide-infrequent-access",
-                "Status": "Enabled",
-                "Filter": {},
-                "Transitions": [{"Days": 1, "StorageClass": "GLACIER_IR"}],
-            }
-        ]
-    )
-    service = S3Service("acme")
-    service.s3_client = client
-
-    assert not await service.ensure_bucket_provisioned(
-        temp_object_retention_days=7,
-        reconcile_bucket_hardening=False,
-        configure_temp_lifecycle=True,
-    )
-
-
-@pytest.mark.asyncio
-async def test_s3_bucket_reconciliation_rejects_early_dated_archive_transition(monkeypatch):
-    monkeypatch.setenv("ENVIRONMENT", "prod")
-    monkeypatch.setenv("BUCKET_PREFIX", "agentflow")
-    client = _FakeS3Client(
-        lifecycle_rules=[
-            {
-                "ID": "dated-archive",
-                "Status": "Enabled",
-                "Filter": {"Prefix": "temp/"},
-                "Transitions": [
-                    {
-                        "Date": datetime.now(timezone.utc) + timedelta(days=1),
-                        "StorageClass": "DEEP_ARCHIVE",
-                    }
-                ],
-            }
-        ]
-    )
-    service = S3Service("acme")
-    service.s3_client = client
-
-    with pytest.raises(RuntimeError, match="archives temp/ objects"):
-        await service.ensure_bucket_provisioned(
-            temp_object_retention_days=7,
-            reconcile_bucket_hardening=False,
-            configure_temp_lifecycle=True,
-        )
-
-
-@pytest.mark.asyncio
-async def test_s3_bucket_reconciliation_preserves_transition_default(monkeypatch):
-    monkeypatch.setenv("ENVIRONMENT", "prod")
-    monkeypatch.setenv("BUCKET_PREFIX", "agentflow")
-    client = _FakeS3Client(
-        lifecycle_rules=[],
-        transition_default="varies_by_storage_class",
-    )
-    service = S3Service("acme")
-    service.s3_client = client
-
-    await service.ensure_bucket_provisioned(
-        reconcile_bucket_hardening=False,
-        configure_temp_lifecycle=True,
-    )
-
-    lifecycle_call = next(kwargs for name, kwargs in client.calls if name == "put_bucket_lifecycle_configuration")
-    assert lifecycle_call["TransitionDefaultMinimumObjectSize"] == "varies_by_storage_class"
-
-
-@pytest.mark.asyncio
-async def test_temporary_object_retention_validation_rejects_mismatched_rule(monkeypatch):
-    monkeypatch.setenv("ENVIRONMENT", "prod")
-    client = _FakeS3Client(
-        lifecycle_rules=[
-            {
-                "ID": "agentflow-temporary-object-retention",
-                "Status": "Enabled",
-                "Filter": {"Prefix": "temp/"},
-                "Expiration": {"Days": 9},
-            }
-        ]
-    )
-    service = S3Service("acme")
-    service.s3_client = client
-
-    with pytest.raises(TenantStorageUnavailable, match="shorter"):
-        await service.validate_temporary_object_retention(retention_days=30)
-
-
-@pytest.mark.asyncio
-async def test_temporary_object_retention_validation_is_cached_per_tenant_service(monkeypatch):
-    monkeypatch.setenv("ENVIRONMENT", "prod")
-    client = _FakeS3Client(
-        lifecycle_rules=[
-            {
-                "ID": "agentflow-temporary-object-retention",
-                "Status": "Enabled",
-                "Filter": {"Prefix": "temp/"},
-                "Expiration": {"Days": 9},
-            }
-        ]
-    )
-    service = S3Service("acme")
-    service.s3_client = client
-
-    await service.validate_temporary_object_retention(retention_days=7)
-    await service.validate_temporary_object_retention(retention_days=7)
-
-    assert [name for name, _kwargs in client.calls].count("get_bucket_lifecycle_configuration") == 1
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("error_code", "expected_retryable"),
-    [
-        ("AccessDenied", False),
-        ("InvalidAccessKeyId", False),
-        ("InvalidRequest", False),
-        ("SlowDown", True),
-        ("InternalError", True),
-    ],
-)
-async def test_temporary_object_retention_validation_classifies_s3_failures(
-    monkeypatch,
-    error_code,
-    expected_retryable,
-):
-    monkeypatch.setenv("ENVIRONMENT", "prod")
-    client = _FakeS3Client(lifecycle_error_code=error_code)
-    service = S3Service("acme")
-    service.s3_client = client
-
-    with pytest.raises(TenantStorageUnavailable) as caught:
-        await service.validate_temporary_object_retention(retention_days=7)
-
-    assert caught.value.retryable is expected_retryable
-
-
-@pytest.mark.asyncio
-async def test_temporary_object_retention_validation_maps_transport_failure_to_retryable(monkeypatch):
-    monkeypatch.setenv("ENVIRONMENT", "prod")
-    client = _FakeS3Client()
-
-    def fail_transport(**_kwargs):
-        raise EndpointConnectionError(endpoint_url="http://s3.invalid")
-
-    client.get_bucket_lifecycle_configuration = fail_transport
-    service = S3Service("acme")
-    service.s3_client = client
-
-    with pytest.raises(TenantStorageUnavailable) as caught:
-        await service.validate_temporary_object_retention(retention_days=7)
-
-    assert caught.value.retryable is True
-
-
-@pytest.mark.asyncio
-async def test_temporary_object_retention_validation_maps_missing_credentials_to_nonretryable(monkeypatch):
-    from framework.services import s3_service
-
-    monkeypatch.setenv("ENVIRONMENT", "prod")
-    service = S3Service("acme")
-    monkeypatch.setattr(s3_service, "run_with_timeout", AsyncMock(side_effect=NoCredentialsError))
-
-    with pytest.raises(TenantStorageUnavailable) as caught:
-        await service.validate_temporary_object_retention(retention_days=7)
-
-    assert caught.value.retryable is False
-
-
-@pytest.mark.asyncio
-async def test_temporary_object_retention_validation_rejects_missing_lifecycle(monkeypatch):
-    monkeypatch.setenv("ENVIRONMENT", "prod")
-    service = S3Service("acme")
-    service.s3_client = _FakeS3Client(lifecycle_error_code="NoSuchLifecycleConfiguration")
-
-    with pytest.raises(TenantStorageUnavailable) as caught:
-        await service.validate_temporary_object_retention(retention_days=7)
-
-    assert caught.value.retryable is False
-
-
-@pytest.mark.asyncio
-async def test_temporary_object_retention_validation_reports_missing_bucket(monkeypatch):
-    monkeypatch.setenv("ENVIRONMENT", "prod")
-    service = S3Service("acme")
-    service.s3_client = _FakeS3Client(lifecycle_error_code="NoSuchBucket")
-
-    with pytest.raises(TenantStorageNotProvisioned):
-        await service.validate_temporary_object_retention(retention_days=7)
-
-
-@pytest.mark.asyncio
-async def test_temporary_object_retention_validation_maps_executor_timeout_to_retryable(monkeypatch):
-    from framework.services import s3_service
-
-    monkeypatch.setenv("ENVIRONMENT", "prod")
-    service = S3Service("acme")
-    monkeypatch.setattr(s3_service, "run_with_timeout", AsyncMock(side_effect=TimeoutError))
-
-    with pytest.raises(TenantStorageUnavailable) as caught:
-        await service.validate_temporary_object_retention(retention_days=7)
-
-    assert caught.value.retryable is True
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "unsafe_rule",
-    [
-        {
-            "ID": "agentflow-temporary-object-retention",
-            "Status": "Enabled",
-            "Filter": {"Prefix": "temp/"},
-            "Expiration": {"Days": 9},
-            "Transitions": [{"Days": 1, "StorageClass": "DEEP_ARCHIVE"}],
-        },
-        {
-            "ID": "customer-archive",
-            "Status": "Enabled",
-            "Filter": {},
-            "Transitions": [{"Days": 1, "StorageClass": "GLACIER"}],
-        },
-    ],
-    ids=["managed-rule", "overlapping-rule"],
-)
-async def test_temporary_object_retention_validation_rejects_early_archive_transition(
-    monkeypatch,
-    unsafe_rule,
-):
-    monkeypatch.setenv("ENVIRONMENT", "prod")
-    managed_rule = {
-        "ID": "agentflow-temporary-object-retention",
-        "Status": "Enabled",
-        "Filter": {"Prefix": "temp/"},
-        "Expiration": {"Days": 9},
-    }
-    lifecycle_rules = [unsafe_rule]
-    if unsafe_rule["ID"] != "agentflow-temporary-object-retention":
-        lifecycle_rules.insert(0, managed_rule)
-    client = _FakeS3Client(lifecycle_rules=lifecycle_rules)
-    service = S3Service("acme")
-    service.s3_client = client
-
-    with pytest.raises(RuntimeError, match="archives temp/ objects"):
-        await service.validate_temporary_object_retention(retention_days=7)
-
-
-@pytest.mark.asyncio
-async def test_tenant_provisioner_forwards_storage_reconciliation_controls(monkeypatch):
-    ensure = AsyncMock(return_value=False)
-    service = SimpleNamespace(bucket_name="agentflow-prod-acme-pipeline", ensure_bucket_provisioned=ensure)
-    monkeypatch.setattr("framework.services.s3_service.get_s3_service", lambda _tenant: service)
-
-    assert await TenantProvisioner().provision_s3_bucket(
-        "acme",
-        temp_object_retention_days=30,
-        create_if_missing=False,
-        reconcile_bucket_hardening=False,
-        configure_temp_lifecycle=True,
-    ) == ("agentflow-prod-acme-pipeline", False)
-    ensure.assert_awaited_once_with(
-        temp_object_retention_days=30,
-        create_if_missing=False,
-        reconcile_bucket_hardening=False,
-        configure_temp_lifecycle=True,
-    )
 
 
 @pytest.mark.asyncio

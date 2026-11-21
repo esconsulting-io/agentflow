@@ -8,7 +8,6 @@ import uuid
 
 from framework.budget.context import BudgetContext
 from framework.knowledge import kb_registry
-from framework.knowledge.creation_ownership import CreationWorkerOwnership
 from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.source_files import (
@@ -87,7 +86,6 @@ async def rebuild_provisional_kb(
     kb: KnowledgeBase,
     *,
     file_sources: dict[str, SourceFileInput] | None = None,
-    creation_ownership: CreationWorkerOwnership | None = None,
 ) -> set[str]:
     """Build a provisional KB from source without accepting cached chunks."""
     if file_sources is not None and not kb._db_backed:
@@ -97,7 +95,6 @@ async def rebuild_provisional_kb(
         indexed_documents = await kb.build_or_load(
             force_rebuild=True,
             allow_partial_website_crawl=kb.source_type == "website",
-            creation_ownership=creation_ownership,
         )
     else:
         from framework.services.s3_service import get_s3_service
@@ -106,13 +103,11 @@ async def rebuild_provisional_kb(
             kb_id=uuid.UUID(kb.id),
             sources=list(file_sources.values()),
             processing_fingerprint=build_kb_cache_fingerprint(kb),
-            creation_ownership=creation_ownership,
         )
         records = await begin_source_processing(
             kb_id=uuid.UUID(kb.id),
             versions=versions,
             processing_fingerprint=build_kb_cache_fingerprint(kb),
-            creation_ownership=creation_ownership,
         )
         by_id = {record.document_id: record for record in records}
         pending = {
@@ -132,13 +127,10 @@ async def rebuild_provisional_kb(
                     raise ValueError("Source storage returned a different object identity")
             indexed_documents = {record.document_id for record in records if record.state == "indexed"}
             if pending:
-                indexed_documents |= await kb.build_or_load(
-                    force_rebuild=True, managed_sources=pending, creation_ownership=creation_ownership
-                )
+                indexed_documents |= await kb.build_or_load(force_rebuild=True, managed_sources=pending)
         except Exception:
             await fail_source_processing(
                 kb_id=uuid.UUID(kb.id),
-                creation_ownership=creation_ownership,
                 failures=[
                     SourceProcessingFailure(
                         document_id=record.document_id,
@@ -152,7 +144,7 @@ async def rebuild_provisional_kb(
     if not indexed_documents:
         raise ValueError("empty_source")
     if file_sources is None:
-        await kb.save_to_database(is_active=False, creation_ownership=creation_ownership)
+        await kb.save_to_database(is_active=False)
     return indexed_documents
 
 
@@ -298,12 +290,10 @@ async def assign_kb_to_main_agent(kb_id: str) -> None:
     logger.info(f"Assigned KB {kb_id} to MainAgent ({main_agent_id})")
 
 
-async def register_kb_in_registry(kb: KnowledgeBase, *, strict: bool = False) -> None:
+async def register_kb_in_registry(kb: KnowledgeBase) -> None:
     """Register a ready KB in the tenant-scoped in-process registry."""
     try:
         await kb_registry.register(kb, auto_initialize=False)
         logger.info(f"Registered KB '{kb.name}' (ID: {kb.id}) in registry")
     except (RuntimeError, OSError) as e:
         logger.warning(f"Failed to register KB in registry: {e}")
-        if strict:
-            raise

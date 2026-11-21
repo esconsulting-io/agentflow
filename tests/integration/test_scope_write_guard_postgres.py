@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import os
@@ -20,9 +18,6 @@ from framework.database.connection import tenant_context
 from framework.database.migration_models import (
     Agent,
     ArtifactModel,
-    BatchJob,
-    KBCreationAttemptModel,
-    KBCreationOperationModel,
     KnowledgeBaseModel,
     PromptBlock,
     PromptConfig,
@@ -32,7 +27,7 @@ from framework.database.migration_models import (
     TenantMappingModel,
 )
 from framework.database.postgresql import PostgreSQLDatabase
-from framework.knowledge import creation, knowledge_base
+from framework.knowledge import knowledge_base
 from framework.plugins.contracts import (
     AuthPrincipal,
     PluginProviderUnavailableError,
@@ -58,7 +53,6 @@ _REFERENCE_WRITERS = (
     "patch",
     "binding",
     "mapping",
-    "kb-admission",
     "kb-save",
     "prompt-create",
     "prompt-seed",
@@ -236,50 +230,6 @@ class _Store:
                 db_backed_block_ids=[],
             )
 
-    @asynccontextmanager
-    async def session(self):
-        async with self.sessions() as session:
-            yield session
-
-    async def begin_kb(self, *, files: bool = False) -> dict:
-        operation, _created = await creation.begin_operation_with_status(
-            tenant_id="scope_guard",
-            actor_id=f"writer-{self.scope.scope_id}",
-            idempotency_key=self.scope.scope_id,
-            name=f"guard-{self.scope.scope_id}",
-            source_type="files" if files else "website",
-            settings={},
-            manifests=[
-                creation.ManifestInput(
-                    source_type="file" if files else "url",
-                    source_definition={"url": "https://example.test"},
-                    object_key=f"temp/{self.scope.scope_id}/source.txt" if files else None,
-                )
-            ],
-            runtime_context={"knowledge_base_binding": self.scope.model_dump()},
-        )
-        return operation
-
-    async def failed_kb(self, *, files: bool = False) -> dict:
-        operation = await self.begin_kb(files=files)
-        async with self.sessions.begin() as session:
-            await session.execute(
-                sa.update(KBCreationOperationModel)
-                .where(KBCreationOperationModel.id == uuid.UUID(operation["id"]))
-                .values(
-                    status="failed_clean",
-                    terminal_intent="failed",
-                    dismissed_at=datetime.now(timezone.utc),
-                    retention_expires_at=datetime.now(timezone.utc) + timedelta(days=1),
-                )
-            )
-            await session.execute(
-                sa.update(KBCreationAttemptModel)
-                .where(KBCreationAttemptModel.operation_id == uuid.UUID(operation["id"]))
-                .values(status="failed_clean")
-            )
-        return operation
-
     async def write(self, kind: str) -> None:
         scope = {"provider": self.provider, "scope_type": self.scope.scope_type, "scope_id": self.scope.scope_id}
         if kind == "override":
@@ -301,8 +251,6 @@ class _Store:
                 external_scope_id=self.scope.scope_id,
                 agentflow_tenant="scope_guard",
             )
-        elif kind == "kb-admission":
-            await self.begin_kb()
         elif kind == "kb-save":
             kb = knowledge_base.KnowledgeBase(
                 name=f"guard-{self.scope.scope_id}",
@@ -356,7 +304,6 @@ class _Store:
                     sa.exists().where(ScopedResourceBindingModel.provider == self.provider),
                     sa.exists().where(TenantMappingModel.provider == self.provider),
                     sa.exists().where(KnowledgeBaseModel.owner_provider == self.provider),
-                    sa.exists().where(KBCreationOperationModel.owner_provider == self.provider),
                     sa.exists().where(PromptBlock.owner_scope["provider"].astext == self.provider),
                     sa.exists().where(ArtifactModel.owner_scope["provider"].astext == self.provider),
                 )
@@ -390,8 +337,6 @@ async def store(monkeypatch: pytest.MonkeyPatch):
     plugin_registry.register_provider("scope_resolver", provider, guard)
     store = _Store(provider, scope, sessions, state, guard)
     monkeypatch.setattr(knowledge_base, "get_database", store.database)
-    monkeypatch.setattr(creation, "get_async_session", store.session)
-    monkeypatch.setattr(creation, "creation_operations_enabled", lambda: True)
     try:
         async with tenant_context("scope_guard"):
             yield store
@@ -400,11 +345,7 @@ async def store(monkeypatch: pytest.MonkeyPatch):
         async with engine.begin() as connection:
             for model in (ScopedConfigOverrideModel, ScopedResourceBindingModel, TenantMappingModel):
                 await connection.execute(sa.delete(model).where(model.provider == provider))
-            for model in (KnowledgeBaseModel, KBCreationOperationModel):
-                await connection.execute(sa.delete(model).where(model.owner_provider == provider))
-            await connection.execute(
-                sa.delete(BatchJob).where(BatchJob.created_by_user_id == f"writer-{scope.scope_id}")
-            )
+            await connection.execute(sa.delete(KnowledgeBaseModel).where(KnowledgeBaseModel.owner_provider == provider))
             await connection.execute(
                 sa.delete(PromptBlock).where(
                     sa.or_(
@@ -467,7 +408,6 @@ async def test_writer_lock_lasts_until_reference_commit(store: _Store, kind: str
 @pytest.mark.parametrize(
     "kind",
     [
-        "kb-admission",
         "kb-save",
         "prompt-create",
         "prompt-seed",
@@ -532,7 +472,6 @@ async def test_archive_commit_rejects_a_waiting_writer(store: _Store, kind: str)
     "kind",
     [
         "binding",
-        "kb-admission",
         "kb-save",
         "prompt-create",
         "prompt-seed",
@@ -595,7 +534,6 @@ async def test_binding_guard_checks_related_scope_ids(store: _Store, relation: s
     "kind",
     [
         "binding",
-        "kb-admission",
         "kb-save",
         "prompt-create",
         "prompt-seed",
@@ -923,120 +861,6 @@ async def test_archived_owner_cannot_update_a_saved_kb(store: _Store) -> None:
             await session.scalar(sa.select(KnowledgeBaseModel.description).where(KnowledgeBaseModel.id == kb_id))
             == "Owned KB"
         )
-
-
-async def test_retry_checks_owner_after_remote_inputs_without_holding_scope_lock(
-    store: _Store, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from framework.services import s3_service
-
-    operation = await store.failed_kb(files=True)
-    checking, checked = asyncio.Event(), asyncio.Event()
-
-    async def list_files(_prefix: str, *, max_keys: int):
-        checking.set()
-        await checked.wait()
-        return [{"key": f"temp/{store.scope.scope_id}/source.txt"}]
-
-    monkeypatch.setattr(s3_service, "get_s3_service", lambda _tenant: SimpleNamespace(list_files=list_files))
-    retry = asyncio.create_task(creation.retry_operation(operation["id"], "scope_guard", "actor", 1, "retry"))
-    try:
-        await asyncio.wait_for(checking.wait(), timeout=5)
-        async with store.sessions.begin() as archive:
-            assert await store.try_archive_lock(archive)
-            await archive.execute(store.state.update().values(archived=True))
-        checked.set()
-        with pytest.raises(ValueError, match="Scope is unavailable"):
-            await retry
-        async with store.sessions() as session:
-            assert (
-                await session.scalar(
-                    sa.select(KBCreationOperationModel.status).where(
-                        KBCreationOperationModel.owner_provider == store.provider
-                    )
-                )
-                == "failed_clean"
-            )
-            assert (
-                await session.scalar(
-                    sa.select(sa.func.count())
-                    .select_from(KBCreationAttemptModel)
-                    .where(KBCreationAttemptModel.operation_id == uuid.UUID(operation["id"]))
-                )
-                == 1
-            )
-            assert not await session.scalar(
-                sa.select(sa.exists().where(BatchJob.id == creation._job_id(uuid.UUID(operation["id"]), 2)))
-            )
-    finally:
-        checked.set()
-        if not retry.done():
-            retry.cancel()
-        await asyncio.gather(retry, return_exceptions=True)
-
-
-async def test_retry_guard_lasts_through_queue_commit_and_replay_stays_idempotent(
-    store: _Store, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    operation = await store.failed_kb()
-    committing, allowed = asyncio.Event(), asyncio.Event()
-
-    class PendingRetrySession(AsyncSession):
-        async def commit(self) -> None:
-            await self.flush()
-            if await self.scalar(
-                sa.select(
-                    sa.exists().where(
-                        KBCreationAttemptModel.operation_id == uuid.UUID(operation["id"]),
-                        KBCreationAttemptModel.number == 2,
-                    )
-                )
-            ):
-                committing.set()
-                await allowed.wait()
-            await super().commit()
-
-    @asynccontextmanager
-    async def retry_session():
-        factory = async_sessionmaker(store.sessions.kw["bind"], class_=PendingRetrySession, expire_on_commit=False)
-        async with factory() as session:
-            yield session
-
-    monkeypatch.setattr(creation, "get_async_session", retry_session)
-    retry = asyncio.create_task(
-        creation.retry_operation(operation["id"], "scope_guard", f"writer-{store.scope.scope_id}", 1, "retry")
-    )
-    try:
-        await asyncio.wait_for(committing.wait(), timeout=5)
-        async with store.sessions.begin() as archive:
-            assert not await store.try_archive_lock(archive)
-            assert (
-                await archive.scalar(
-                    sa.select(KBCreationOperationModel.status).where(
-                        KBCreationOperationModel.owner_provider == store.provider
-                    )
-                )
-                == "failed_clean"
-            )
-        allowed.set()
-        result = await retry
-        assert result["status"] == "queued"
-        async with store.sessions.begin() as archive:
-            assert await store.try_archive_lock(archive)
-            await archive.execute(store.state.update().values(archived=True))
-        assert await creation.retry_operation(operation["id"], "scope_guard", "actor", 1, "retry") == result
-    finally:
-        allowed.set()
-        if not retry.done():
-            retry.cancel()
-        await asyncio.gather(retry, return_exceptions=True)
-
-
-async def test_admission_replay_returns_the_retained_operation_after_archive(store: _Store) -> None:
-    admitted = await store.begin_kb()
-    async with store.sessions.begin() as archive:
-        await archive.execute(store.state.update().values(archived=True))
-    assert await store.begin_kb() == admitted
 
 
 async def test_offline_legacy_assignment_and_quarantine_preserve_unscoped_saves(store: _Store) -> None:

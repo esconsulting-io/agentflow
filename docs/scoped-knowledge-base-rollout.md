@@ -27,9 +27,7 @@ facts, and counts; it does not emit KB names, source paths, or content. Tenant
 metadata is never accepted as system-KB evidence.
 
 An owner inventory is ready for strict reads only when every KB has either a
-complete owner tuple or an enforced quarantine receipt. It is ready for strict
-creation only when every non-terminal creation operation has a versioned owner
-tuple.
+complete owner tuple or an enforced quarantine receipt.
 
 ## Reviewed classification manifest
 
@@ -119,14 +117,13 @@ retention process.
    refuses tenant-filtering environment variables. Resolve every reported
    policy conflict and unresolved deny by mapping it to a canonical UUID;
    orphaned grants and identical duplicates are handled by migration 0249.
-2. Disable KB creation at ingress and drain non-terminal creation operations.
+2. Disable KB creation at ingress.
 3. Stop every old API, worker, scheduler, and recovery process.
 4. Apply core and extension migrations to every tenant database.
 5. Require the exact-head audit to pass everywhere.
 6. Capture the read-only owner inventory and obtain reviewed classifications.
 7. Apply the manifest in bounded batches; investigate any stale-row failure.
-8. Require zero unknowns and zero ownerless non-terminal
-   operations.
+8. Require zero unknowns.
 9. Run the legacy local-upload audit and quarantine reviewed ownerless
    directories under a recorded change ID.
 10. Deploy only owner-aware API and worker images, then enable strict creation.

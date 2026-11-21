@@ -11,13 +11,12 @@ import asyncio
 from collections.abc import Callable
 import contextlib
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 import hashlib
 import mimetypes
 import os
 from pathlib import Path, PurePosixPath
 import threading
-import time
 from typing import Any, Literal, overload
 import unicodedata
 from urllib.parse import urlparse
@@ -61,124 +60,9 @@ _S3_RETRYABLE_ERROR_CODES = frozenset(
 _S3_DELETE_BATCH_SIZE = 1000
 _TENANT_BUCKET_DELETE_TIMEOUT_SECONDS = 600
 _DEFAULT_BUCKET_PREFIX = "agentflow"
-_TEMP_OBJECT_LIFECYCLE_RULE_ID = "agentflow-temporary-object-retention"
 _LOCAL_S3_COMPATIBILITY_ENVIRONMENTS = {"dev", "development", "local", "test", "testing"}
 _LOOPBACK_S3_COMPATIBILITY_HOSTS = {"127.0.0.1", "::1", "localhost"}
 _UNSUPPORTED_S3_HARDENING_ERROR_CODES = {"MalformedXML", "NotImplemented", "XNotImplemented"}
-_ARCHIVE_STORAGE_CLASSES = {"DEEP_ARCHIVE", "GLACIER"}
-_TEMPORARY_RETENTION_VALIDATION_TTL_SECONDS = 60.0
-
-
-def _temporary_object_retention_days(retention_days: int | None = None) -> int:
-    """Keep retained inputs beyond their configured retry window."""
-    if retention_days is None:
-        from config.settings import KB_CREATION_RETENTION_DAYS
-
-        retention_days = KB_CREATION_RETENTION_DAYS
-    if isinstance(retention_days, bool) or not isinstance(retention_days, int) or retention_days < 1:
-        raise ValueError("KB creation retention days must be a positive integer")
-    from config.settings import KB_CREATION_STORAGE_RETENTION_GRACE_DAYS
-
-    return retention_days + KB_CREATION_STORAGE_RETENTION_GRACE_DAYS
-
-
-def _lifecycle_rule_prefix(rule: dict[str, Any]) -> str | None:
-    """Return the effective prefix for an S3 lifecycle rule."""
-    legacy_prefix = rule.get("Prefix")
-    if isinstance(legacy_prefix, str):
-        return legacy_prefix
-    rule_filter = rule.get("Filter")
-    if not rule_filter:
-        return ""
-    if not isinstance(rule_filter, dict):
-        return ""
-    direct_prefix = rule_filter.get("Prefix")
-    if isinstance(direct_prefix, str):
-        return direct_prefix
-    conjunction = rule_filter.get("And")
-    if isinstance(conjunction, dict):
-        if isinstance(conjunction.get("Prefix"), str):
-            return conjunction["Prefix"]
-        if conjunction.get("Tags"):
-            return None
-    if rule_filter.get("Tag"):
-        return None
-    return ""
-
-
-def _rule_overlaps_temporary_objects(rule: dict[str, Any]) -> bool:
-    prefix = _lifecycle_rule_prefix(rule)
-    if prefix is None:
-        return False
-    return "temp/".startswith(prefix) or prefix.startswith("temp/")
-
-
-def _assert_no_shorter_temporary_object_rule(
-    lifecycle_rules: list[dict[str, Any]],
-    *,
-    required_days: int,
-) -> None:
-    """Reject enabled rules that could delete retained inputs too early."""
-    minimum_safe_date = datetime.now(timezone.utc) + timedelta(days=required_days)
-    for rule in lifecycle_rules:
-        if rule.get("Status") != "Enabled":
-            continue
-        if not _rule_overlaps_temporary_objects(rule):
-            continue
-        if rule.get("ID") != _TEMP_OBJECT_LIFECYCLE_RULE_ID:
-            expiration = rule.get("Expiration")
-            if isinstance(expiration, dict):
-                days = expiration.get("Days")
-                expiry_date = expiration.get("Date")
-                if isinstance(days, int) and not isinstance(days, bool) and days < required_days:
-                    raise RuntimeError(
-                        f"S3 lifecycle rule '{rule.get('ID', '<unnamed>')}' expires temp/ objects after "
-                        f"{days} days, before the required {required_days}-day retention"
-                    )
-                if isinstance(expiry_date, datetime) and expiry_date <= minimum_safe_date:
-                    raise RuntimeError(
-                        f"S3 lifecycle rule '{rule.get('ID', '<unnamed>')}' expires temp/ objects before "
-                        "the durable creation retention window closes"
-                    )
-            noncurrent = rule.get("NoncurrentVersionExpiration")
-            if isinstance(noncurrent, dict):
-                noncurrent_days = noncurrent.get("NoncurrentDays")
-                if (
-                    isinstance(noncurrent_days, int)
-                    and not isinstance(noncurrent_days, bool)
-                    and noncurrent_days < required_days
-                ):
-                    raise RuntimeError(
-                        f"S3 lifecycle rule '{rule.get('ID', '<unnamed>')}' expires noncurrent temp/ objects after "
-                        f"{noncurrent_days} days, before the required {required_days}-day retention"
-                    )
-        transition_groups = (
-            ("Transitions", "Days", "Date"),
-            ("NoncurrentVersionTransitions", "NoncurrentDays", None),
-        )
-        for group_name, days_key, date_key in transition_groups:
-            transitions = rule.get(group_name)
-            if not isinstance(transitions, list):
-                continue
-            for transition in transitions:
-                if not isinstance(transition, dict) or transition.get("StorageClass") not in _ARCHIVE_STORAGE_CLASSES:
-                    continue
-                transition_days = transition.get(days_key)
-                if (
-                    isinstance(transition_days, int)
-                    and not isinstance(transition_days, bool)
-                    and transition_days < required_days
-                ):
-                    raise RuntimeError(
-                        f"S3 lifecycle rule '{rule.get('ID', '<unnamed>')}' archives temp/ objects after "
-                        f"{transition_days} days, before the required {required_days}-day retention"
-                    )
-                transition_date = transition.get(date_key) if date_key is not None else None
-                if isinstance(transition_date, datetime) and transition_date <= minimum_safe_date:
-                    raise RuntimeError(
-                        f"S3 lifecycle rule '{rule.get('ID', '<unnamed>')}' archives temp/ objects before "
-                        "the durable creation retention window closes"
-                    )
 
 
 class TenantStorageNotProvisioned(RuntimeError):
@@ -352,7 +236,6 @@ class S3Service:
 
         self.s3_client = None
         self._s3_client_lock = threading.Lock()
-        self._temporary_retention_valid_until = 0.0
 
         log_parts = [f"bucket={self.bucket_name}"]
         if self.endpoint_url:
@@ -379,14 +262,7 @@ class S3Service:
                     self.s3_client = boto3.client("s3", **self._client_kwargs())
         return self.s3_client
 
-    async def ensure_bucket_provisioned(
-        self,
-        *,
-        temp_object_retention_days: int | None = None,
-        create_if_missing: bool = True,
-        reconcile_bucket_hardening: bool = True,
-        configure_temp_lifecycle: bool | None = None,
-    ) -> bool:
+    async def ensure_bucket_provisioned(self) -> bool:
         """Create and harden the tenant bucket if it does not already exist.
 
         Returns True when this call created the bucket, and False when the
@@ -459,8 +335,6 @@ class S3Service:
             except ClientError as e:
                 error_code = e.response["Error"]["Code"]
                 if error_code in ("404", "NoSuchBucket", "NotFound"):
-                    if not create_if_missing:
-                        raise TenantStorageNotProvisioned(self.tenant, self.bucket_name) from e
                     create_kwargs: dict[str, Any] = {"Bucket": self.bucket_name}
                     if self.aws_region != "us-east-1":
                         create_kwargs["CreateBucketConfiguration"] = {
@@ -482,51 +356,30 @@ class S3Service:
                 else:
                     raise
 
-            public_access_configuration: Any | None = None
             encryption_configuration: Any | None = None
             if not created:
-                if not reconcile_bucket_hardening:
-                    public_access_configuration = inspect_hardening(
-                        "public-access blocking",
-                        lambda: client.get_public_access_block(Bucket=self.bucket_name),
-                        missing_error_codes={"NoSuchPublicAccessBlockConfiguration", "NoSuchPublicAccessBlock"},
-                    )
                 encryption_configuration = inspect_hardening(
                     "bucket encryption",
                     lambda: client.get_bucket_encryption(Bucket=self.bucket_name),
                     missing_error_codes={"ServerSideEncryptionConfigurationNotFoundError", "NoSuchBucketEncryption"},
                 )
 
-            public_access_block = (
-                public_access_configuration.get("PublicAccessBlockConfiguration", {})
-                if isinstance(public_access_configuration, dict)
-                else {}
-            )
-            public_access_is_hardened = all(
-                public_access_block.get(key) is True
-                for key in ("BlockPublicAcls", "IgnorePublicAcls", "BlockPublicPolicy", "RestrictPublicBuckets")
-            )
-            should_write_public_access = created or reconcile_bucket_hardening or public_access_configuration is None
-            should_write_public_access = should_write_public_access or (
-                isinstance(public_access_configuration, dict) and not public_access_is_hardened
-            )
             # Existing encryption is authoritative. In particular, never
             # replace a tenant's SSE-KMS key with the AES256 default.
             should_write_encryption = created or encryption_configuration is None
 
-            if should_write_public_access:
-                apply_hardening(
-                    "public-access blocking",
-                    lambda: client.put_public_access_block(
-                        Bucket=self.bucket_name,
-                        PublicAccessBlockConfiguration={
-                            "BlockPublicAcls": True,
-                            "IgnorePublicAcls": True,
-                            "BlockPublicPolicy": True,
-                            "RestrictPublicBuckets": True,
-                        },
-                    ),
-                )
+            apply_hardening(
+                "public-access blocking",
+                lambda: client.put_public_access_block(
+                    Bucket=self.bucket_name,
+                    PublicAccessBlockConfiguration={
+                        "BlockPublicAcls": True,
+                        "IgnorePublicAcls": True,
+                        "BlockPublicPolicy": True,
+                        "RestrictPublicBuckets": True,
+                    },
+                ),
+            )
             if should_write_encryption:
                 apply_hardening(
                     "bucket encryption",
@@ -543,125 +396,11 @@ class S3Service:
                         },
                     ),
                 )
-            should_configure_lifecycle = configure_temp_lifecycle
-            if should_configure_lifecycle is None:
-                from config.settings import KB_CREATION_OPERATIONS_ENABLED
-
-                should_configure_lifecycle = KB_CREATION_OPERATIONS_ENABLED
-            if not should_configure_lifecycle:
-                return created
-            try:
-                lifecycle = client.get_bucket_lifecycle_configuration(Bucket=self.bucket_name)
-                lifecycle_rules = list(lifecycle.get("Rules") or [])
-                transition_default = lifecycle.get("TransitionDefaultMinimumObjectSize")
-            except ClientError as error:
-                error_code = str(error.response.get("Error", {}).get("Code", ""))
-                if error_code != "NoSuchLifecycleConfiguration":
-                    raise
-                lifecycle_rules = []
-                transition_default = None
-            managed_rule = next(
-                (rule for rule in lifecycle_rules if rule.get("ID") == _TEMP_OBJECT_LIFECYCLE_RULE_ID),
-                None,
-            )
-            required_expiration_days = _temporary_object_retention_days(temp_object_retention_days)
-            requested_expiration_days = required_expiration_days
-            existing_expiration_days = (
-                managed_rule.get("Expiration", {}).get("Days") if isinstance(managed_rule, dict) else None
-            )
-            if (
-                isinstance(existing_expiration_days, int)
-                and not isinstance(existing_expiration_days, bool)
-                and isinstance(managed_rule, dict)
-                and _rule_overlaps_temporary_objects(managed_rule)
-            ):
-                requested_expiration_days = max(requested_expiration_days, existing_expiration_days)
-            _assert_no_shorter_temporary_object_rule(
-                lifecycle_rules,
-                required_days=required_expiration_days,
-            )
-            desired_rule = {
-                "ID": _TEMP_OBJECT_LIFECYCLE_RULE_ID,
-                "Status": "Enabled",
-                "Filter": {"Prefix": "temp/"},
-                "Expiration": {"Days": requested_expiration_days},
-                "NoncurrentVersionExpiration": {"NoncurrentDays": requested_expiration_days},
-            }
-            if managed_rule == desired_rule:
-                return created
-            lifecycle_rules = [rule for rule in lifecycle_rules if rule.get("ID") != _TEMP_OBJECT_LIFECYCLE_RULE_ID]
-            lifecycle_rules.append(desired_rule)
-            lifecycle_configuration: dict[str, Any] = {"Rules": lifecycle_rules}
-            lifecycle_put_kwargs: dict[str, Any] = {
-                "Bucket": self.bucket_name,
-                "LifecycleConfiguration": lifecycle_configuration,
-            }
-            if transition_default is not None:
-                lifecycle_put_kwargs["TransitionDefaultMinimumObjectSize"] = transition_default
-            client.put_bucket_lifecycle_configuration(**lifecycle_put_kwargs)
             return created
 
         created = await run_with_timeout(provision_sync, wrap_errors=False)
         logger.info(f"Provisioned S3 bucket for tenant '{self.tenant}': bucket={self.bucket_name}, created={created}")
         return created
-
-    async def validate_temporary_object_retention(self, *, retention_days: int | None = None) -> None:
-        """Fail closed unless the bucket retains ``temp/`` for the retry window."""
-        if time.monotonic() < self._temporary_retention_valid_until:
-            return
-        required_days = _temporary_object_retention_days(retention_days)
-
-        def validate_sync() -> None:
-            client = self._get_s3_client()
-            try:
-                lifecycle = client.get_bucket_lifecycle_configuration(Bucket=self.bucket_name)
-            except ClientError as error:
-                if str(error.response.get("Error", {}).get("Code", "")) == "NoSuchLifecycleConfiguration":
-                    raise RuntimeError("Tenant storage is missing the durable creation lifecycle rule") from error
-                raise
-            lifecycle_rules = list(lifecycle.get("Rules") or [])
-            managed_rule = next(
-                (
-                    rule
-                    for rule in lifecycle_rules
-                    if rule.get("ID") == _TEMP_OBJECT_LIFECYCLE_RULE_ID and rule.get("Status") == "Enabled"
-                ),
-                None,
-            )
-            managed_days = managed_rule.get("Expiration", {}).get("Days") if isinstance(managed_rule, dict) else None
-            if not isinstance(managed_days, int) or isinstance(managed_days, bool) or managed_days < required_days:
-                raise RuntimeError(
-                    "Tenant storage lifecycle retention is shorter than the durable creation retry window"
-                )
-            _assert_no_shorter_temporary_object_rule(lifecycle_rules, required_days=required_days)
-
-        try:
-            await run_with_timeout(validate_sync, wrap_errors=False)
-        except ClientError as error:
-            if is_s3_bucket_missing_error(error):
-                raise TenantStorageNotProvisioned(self.tenant, self.bucket_name) from error
-            raise TenantStorageUnavailable(
-                self.tenant,
-                self.bucket_name,
-                "retention policy could not be verified.",
-                retryable=is_s3_error_retryable(error),
-            ) from error
-        except (BotoCoreError, TimeoutError) as error:
-            raise TenantStorageUnavailable(
-                self.tenant,
-                self.bucket_name,
-                "retention policy could not be verified.",
-                retryable=isinstance(error, TimeoutError)
-                or (isinstance(error, BotoCoreError) and is_s3_transport_error(error)),
-            ) from error
-        except RuntimeError as error:
-            raise TenantStorageUnavailable(
-                self.tenant,
-                self.bucket_name,
-                f"is not configured for durable creation: {error}",
-                retryable=False,
-            ) from error
-        self._temporary_retention_valid_until = time.monotonic() + _TEMPORARY_RETENTION_VALIDATION_TTL_SECONDS
 
     async def delete_bucket_and_all_objects(self) -> bool:
         """Permanently delete the tenant bucket and every object revision.

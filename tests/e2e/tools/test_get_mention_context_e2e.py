@@ -15,11 +15,9 @@ succeeded, and whether the answer carries a fact only the mention lookup returne
 
 from __future__ import annotations
 
-import asyncio
 from dataclasses import dataclass, field
 import json
 import os
-import time
 from typing import Any
 import uuid
 
@@ -31,7 +29,6 @@ pytestmark = [pytest.mark.e2e, pytest.mark.real_api, pytest.mark.live]
 _BASE_URL = os.environ.get("AGENTFLOW_E2E_BASE_URL", "http://localhost:8000").rstrip("/")
 _BEARER_TOKEN = os.environ.get("AGENTFLOW_E2E_BEARER_TOKEN")
 _TURN_TIMEOUT_SECONDS = 240.0
-_KB_READY_TIMEOUT_SECONDS = 300.0
 
 
 @dataclass
@@ -141,20 +138,8 @@ async def _create_knowledge_base(client: httpx.AsyncClient, *, name: str, text: 
         files={"files": ("handbook.md", text.encode(), "text/markdown")},
         data={"name": name, "description": f"{name} for the get_mention_context E2E", "enable_llm_enrichment": "false"},
     )
-    assert response.status_code in {201, 202}, response.text[:500]
-    if response.status_code == 201:
-        return response.json()["id"]
-    operation_id = response.json()["id"]
-    deadline = time.monotonic() + _KB_READY_TIMEOUT_SECONDS
-    while time.monotonic() < deadline:
-        operation = await client.get(f"/api/v1/knowledge-base-operations/{operation_id}", headers=_headers())
-        assert operation.status_code == 200, operation.text[:500]
-        payload = operation.json()
-        if payload["status"] == "ready":
-            return payload["knowledge_base_id"]
-        assert payload["status"] not in {"failed_clean", "escalated", "expired"}, payload
-        await asyncio.sleep(2)
-    pytest.fail(f"Knowledge base creation operation {operation_id} did not become ready")
+    assert response.status_code == 201, response.text[:500]
+    return response.json()["id"]
 
 
 def _lookups(turn: ChatTurn, mention_type: str, mention_id: str) -> list[ToolCall]:

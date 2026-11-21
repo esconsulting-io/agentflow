@@ -50,7 +50,6 @@ def test_background_capacity_rejects_invalid_setting(monkeypatch, value):
     ("operation", "request_payload"),
     [
         ("kb_ingest", {}),
-        ("kb_create", {"operation_id": "kb_creation_operation"}),
         ("kb_refresh", {}),
         ("kb_reindex", {}),
         ("system_kb_reindex", {}),
@@ -78,8 +77,7 @@ async def test_every_detached_operation_respects_shared_capacity(
         },
     }
 
-    with patch("framework.knowledge.creation.creation_operations_enabled", return_value=True):
-        await worker._process_job(job)
+    await worker._process_job(job)
 
     assert capacity.active_count == 1
     assert worker._async_job_tasks == {}

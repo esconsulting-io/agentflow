@@ -202,7 +202,6 @@ def test_cli_preserves_committed_apply_results_when_post_failure_audit_fails(
     report = {
         "tenant": "demo_bms",
         "ok_for_strict_read": False,
-        "ok_for_strict_create": True,
         "unclassified_kb_ids": [kb_id],
         "knowledge_bases": [{"kb_id": kb_id, "classification": "unknown"}],
     }
@@ -281,7 +280,6 @@ source:
             {
                 "tenant": "demo_bms",
                 "ok_for_strict_read": True,
-                "ok_for_strict_create": True,
                 "unclassified_kb_ids": [],
                 "knowledge_bases": [],
             }

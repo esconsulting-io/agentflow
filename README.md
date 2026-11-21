@@ -119,7 +119,6 @@ export S3_ENDPOINT_URL=http://localhost:4566
 export AWS_ACCESS_KEY_ID=test
 export AWS_SECRET_ACCESS_KEY=test
 export AWS_REGION=us-east-1
-export KB_CREATION_OPERATIONS_ENABLED=true
 
 make s3-create-bucket TENANT=agentflow S3_ENDPOINT_URL="$S3_ENDPOINT_URL" \
   PYTHON_BIN=.venv/bin/python

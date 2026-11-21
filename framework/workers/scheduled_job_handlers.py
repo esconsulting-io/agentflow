@@ -66,7 +66,6 @@ DEFAULT_SCHEDULED_JOBS: tuple[dict[str, Any], ...] = (
     {"job_type": "funder_hourly_reconciliation", "schedule": "* * * * *", "timezone": "UTC"},
     {"job_type": "usage_summary_daily", "schedule": "* * * * *", "timezone": "UTC"},
     {"job_type": "kb_processing_reaper", "schedule": "*/10 * * * *", "timezone": "UTC"},
-    {"job_type": "kb_creation_recovery", "schedule": "*/5 * * * *", "timezone": "UTC"},
     {"job_type": "system_kb_reindex", "schedule": "0 6 * * 0", "timezone": "UTC"},
     {"job_type": "sleep_time_memory_recovery", "schedule": "*/5 * * * *", "timezone": "UTC"},
     {"job_type": "llm_request_snapshot_reaper", "schedule": "30 3 * * *", "timezone": "UTC"},
@@ -420,21 +419,6 @@ async def handle_wiki_page_version_reaper(tenant_id: str, config: dict[str, Any]
     return {"deleted_versions": deleted, "retention_days": retention_days}
 
 
-async def handle_kb_creation_recovery(tenant_id: str, _config: dict[str, Any]) -> dict[str, int]:
-    """Recover stale creation leases and enforce retained-input expiry."""
-    from framework.knowledge.creation import creation_operations_enabled, recover_creation_operations
-
-    if not creation_operations_enabled():
-        return {"recovered": 0, "cleaned": 0, "expired": 0, "escalated": 0}
-    result = await recover_creation_operations(tenant_id)
-    logger.info(
-        "Knowledge-base creation recovery scan completed",
-        event="knowledge_base_creation_recovery_completed",
-        data={"tenant_id": tenant_id, **result},
-    )
-    return result
-
-
 async def handle_system_kb_reindex(tenant_id: str, config: dict[str, Any]) -> dict[str, Any]:
     """Enqueue effectful system-KB work onto the durable batch worker."""
     force_rebuild = config.get("force_rebuild", False)
@@ -529,7 +513,6 @@ def register_all_handlers() -> None:
     register_funder_handlers()
     register_job_handler("usage_summary_daily", handle_usage_summary_daily)
     register_job_handler("kb_processing_reaper", handle_kb_processing_reaper)
-    register_job_handler("kb_creation_recovery", handle_kb_creation_recovery)
     register_job_handler("system_kb_reindex", handle_system_kb_reindex)
     register_job_handler("sleep_time_memory_recovery", handle_sleep_time_memory_recovery)
     register_job_handler("llm_request_snapshot_reaper", handle_llm_request_snapshot_reaper)

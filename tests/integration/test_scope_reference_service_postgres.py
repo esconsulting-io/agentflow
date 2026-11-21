@@ -1,7 +1,6 @@
 """Formal ownership blocks archival without opening or committing a transaction."""
 
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 import os
 import uuid
 
@@ -11,7 +10,6 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 
 from framework.database.migration_models import (
     ArtifactModel,
-    KBCreationOperationModel,
     KnowledgeBaseModel,
     PromptBlock,
     ScopedConfigOverrideModel,
@@ -29,7 +27,6 @@ _SOURCES = {
     "binding": (ScopedResourceBindingModel, ("provider", "scope_type", "scope_id")),
     "mapping": (TenantMappingModel, ("provider", "external_scope_type", "external_scope_id")),
     "kb": (KnowledgeBaseModel, ("owner_provider", "owner_scope_type", "owner_scope_id")),
-    "operation": (KBCreationOperationModel, ("owner_provider", "owner_scope_type", "owner_scope_id")),
     "prompt": (PromptBlock, None),
     "skill": (SkillModel, None),
     "artifact": (ArtifactModel, None),
@@ -85,17 +82,6 @@ class _Store:
             "binding": {"resource_type": "agent", "resource_id": unique},
             "mapping": {"agentflow_tenant": "scope_guard"},
             "kb": {"id": uuid.uuid4(), "name": unique, "config": {}, "is_active": False},
-            "operation": {
-                "tenant_id": "scope_guard",
-                "target_kb_id": uuid.uuid4(),
-                "name": unique,
-                "normalized_name": unique,
-                "source_type": "url",
-                "created_by_user_id": unique,
-                "idempotency_key": unique,
-                "request_fingerprint": unique,
-                "owner_protocol_version": 1,
-            },
             "prompt": {"name": unique, "body": "owned", "is_active": True, "available": False},
             "skill": {
                 "id": uuid.uuid4(),
@@ -207,28 +193,6 @@ async def test_prompt_tombstone_releases_ownership_but_unavailable_active_block_
 ) -> None:
     await store.seed("prompt", is_active=is_active, available=False)
     assert await has_scope_references_in_session(store.session, scopes=[store.scope]) is is_active
-
-
-@pytest.mark.parametrize(
-    "status",
-    [
-        "staging",
-        "queued",
-        "processing",
-        "validating",
-        "publishing",
-        "cleanup_pending",
-        "failed_clean",
-        "escalated",
-        "ready",
-        "expired",
-    ],
-)
-async def test_retained_operation_ownership_only_ends_after_ready_or_expiry(store: _Store, status: str) -> None:
-    await store.seed("operation", status=status, dismissed_at=datetime.now(UTC) if status == "failed_clean" else None)
-    assert await has_scope_references_in_session(store.session, scopes=[store.scope]) is (
-        status not in {"ready", "expired"}
-    )
 
 
 async def test_query_sees_caller_uncommitted_ownership_without_committing_it(store: _Store) -> None:

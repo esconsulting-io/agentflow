@@ -14,7 +14,6 @@ logger = get_logger()
 
 _submodules = [
     "browse",
-    "capabilities",
     "chunk_details",
     "create_from_files",
     "create_from_url",

@@ -41,7 +41,7 @@ Start with the [README](../README.md): it gets a local stack running and sends a
 - [Troubleshooting](troubleshooting.md): common startup, migration, auth, and streaming failures.
 - [Admin authentication providers](admin-auth-providers.md).
 - [Packaging and releases](releasing.md).
-- [System KB operations](system-kb-operations.md) and [KB creation operations](kb-creation-operations.md).
+- [System KB operations](system-kb-operations.md).
 - [Database query telemetry](database-query-telemetry.md).
 - [Provider pricing verification](provider-pricing-verification.md).
 - [Background-maintenance alerts](runbooks/background-maintenance.md) and

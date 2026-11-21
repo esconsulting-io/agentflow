@@ -113,7 +113,7 @@ async def test_provisional_creation_indexes_usable_page_and_persists_child_warni
     vectors.add_document_chunk_batches.assert_awaited_once()
     embedder.embed_documents.assert_awaited_once()
     config, options = saved[0]
-    assert options == {"is_active": False, "creation_ownership": None}
+    assert options == {"is_active": False}
     crawl = config["source_config"]["website_crawl"]
     assert crawl["warning_count"] == 1
     assert crawl["warnings"] == [{"url": CHILD, "status_code": 404, "error": "HTTP 404"}]

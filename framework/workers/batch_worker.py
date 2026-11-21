@@ -36,15 +36,12 @@ from framework.batch.processor import (
     process_provider_batch_submission,
 )
 from framework.batch.provider_batches import ProviderBatchError, is_provider_batch_request
-from framework.context.tool_context import build_internal_proxy_principal, current_auth_principal
-from framework.execution.runtime_scope_snapshot import require_runtime_scope_snapshot
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import MetricsClient
 from framework.security.redaction import redact_text
 from framework.services.goal_continuation_reconciliation import reconcile_stale_goal_continuations
 from framework.services.question_answer_follow_up import QUESTION_ANSWER_FOLLOW_UP_OPERATION
 from framework.utils.datetime_utils import utc_now_aware
-from framework.utils.validation import require_non_empty_str
 from framework.workers.batch_capacity import (
     BatchJobBackgroundCapacity,
     get_batch_job_background_capacity,
@@ -69,7 +66,6 @@ _BACKGROUND_OPERATIONS = (
     frozenset(
         {
             "kb_ingest",
-            "kb_create",
             "system_kb_reindex",
             "slide_deck_prepare",
             "agent_lab_recommendation",
@@ -416,44 +412,12 @@ class BatchJobWorker:
         operation: str,
         metadata: dict[str, Any],
         request_payload: dict[str, Any],
-    ) -> Callable[[], Awaitable[Any]] | None:
-        """Return the processor call for a background operation, or ``None`` while the job must stay queued."""
+    ) -> Callable[[], Awaitable[Any]]:
+        """Return the processor call for a background operation."""
         job_id: str = job["id"]
         user_id: str | None = job["created_by_user_id"]
         if operation == "kb_ingest":
             return lambda: process_kb_ingest_job(job_id=job_id, request_payload=request_payload, tenant_id=self.tenant)
-        if operation == "kb_create":
-            if not isinstance(request_payload.get("operation_id"), str):
-                raise ValueError("KB creation job is missing operation_id")
-            from framework.knowledge.creation import creation_operations_enabled, process_kb_creation_job
-
-            if not creation_operations_enabled():
-                logger.info(
-                    "Deferring KB creation job while lifecycle capability is disabled",
-                    event="kb_creation_job_deferred",
-                    data={"job_id": job_id, "tenant": self.tenant},
-                )
-                return None
-
-            async def run_kb_creation() -> None:
-                scope_snapshot = require_runtime_scope_snapshot(request_payload, owner="KB creation job")
-                principal_token = current_auth_principal.set(
-                    build_internal_proxy_principal(
-                        tenant_id=require_non_empty_str(self.tenant, "tenant_id"),
-                        user_id=require_non_empty_str(user_id, "user_id"),
-                        runtime_scope_snapshot=scope_snapshot,
-                    )
-                )
-                try:
-                    await process_kb_creation_job(
-                        job_id=job_id,
-                        operation_id=request_payload["operation_id"],
-                        tenant_id=self.tenant,
-                    )
-                finally:
-                    current_auth_principal.reset(principal_token)
-
-            return run_kb_creation
         if operation in _KB_INDEX_OPERATIONS:
             return lambda: process_kb_index_job(
                 job_id=job_id,
@@ -558,9 +522,7 @@ class BatchJobWorker:
             await self._mark_dispatch_failed(job_id, str(exc), claim_generation, on_preclaim_failure)
             return
         try:
-            if operation in _BACKGROUND_OPERATIONS:
-                if awaitable_factory is None:
-                    return
+            if awaitable_factory is not None:
                 dispatched = self._dispatch_background_job(
                     job_id=job_id,
                     operation=operation,

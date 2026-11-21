@@ -2,7 +2,7 @@ import io
 from unittest.mock import AsyncMock
 from uuid import UUID
 
-from fastapi import BackgroundTasks, HTTPException, Request, Response, UploadFile
+from fastapi import BackgroundTasks, HTTPException, Request, UploadFile
 from pydantic import ValidationError
 import pytest
 
@@ -88,16 +88,12 @@ async def test_create_from_files_rejects_unsupported_animation_type(
 ) -> None:
     """Creation must enforce the same animation-type contract as update."""
     monkeypatch.chdir(tmp_path)
-    import framework.knowledge.creation as creation_module
-
-    monkeypatch.setattr(creation_module, "creation_operations_enabled", lambda: False)
     validate_kb_config = AsyncMock()
     monkeypatch.setattr(create_files_endpoint, "validate_kb_config", validate_kb_config)
 
     with pytest.raises(HTTPException) as exc:
         await create_files_endpoint.create_kb_from_files(
             request=Request({"type": "http", "headers": []}),
-            response=Response(),
             files=[UploadFile(file=io.BytesIO(b"hello"), filename="notes.txt")],
             archive=None,
             archive_bytes=None,
@@ -123,7 +119,6 @@ async def test_create_from_files_rejects_unsupported_animation_type(
             default_title_alpha=None,
             default_field_alphas=None,
             current_user=_auth_user(),
-            idempotency_key=None,
         )
 
     assert exc.value.status_code == 422
@@ -134,9 +129,6 @@ async def test_create_from_files_rejects_unsupported_animation_type(
 
 @pytest.mark.asyncio
 async def test_create_from_url_rejects_unsupported_animation_type(monkeypatch: pytest.MonkeyPatch) -> None:
-    import framework.knowledge.creation as creation_module
-
-    monkeypatch.setattr(creation_module, "creation_operations_enabled", lambda: False)
     monkeypatch.setattr(create_url_endpoint, "assert_url_fetch_allowed", AsyncMock(return_value="https://example.com"))
     validate_kb_config = AsyncMock()
     monkeypatch.setattr(create_url_endpoint, "validate_kb_config", validate_kb_config)
@@ -145,7 +137,6 @@ async def test_create_from_url_rejects_unsupported_animation_type(monkeypatch: p
         await create_url_endpoint.create_kb_from_url(
             request=Request({"type": "http", "headers": []}),
             background_tasks=BackgroundTasks(),
-            response=Response(),
             name="Animated KB",
             description="",
             website_url="https://example.com",
@@ -174,7 +165,6 @@ async def test_create_from_url_rejects_unsupported_animation_type(monkeypatch: p
             default_title_alpha=None,
             default_field_alphas=None,
             current_user=_auth_user(),
-            idempotency_key=None,
         )
 
     assert exc.value.status_code == 422

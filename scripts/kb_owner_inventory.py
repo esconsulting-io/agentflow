@@ -18,7 +18,6 @@ import os
 from pathlib import Path
 from typing import Any, Callable, Literal
 
-from framework.knowledge.creation import ACTIVE_STATUSES
 from framework.plugins.contracts import TransactionalScopeWriteValidator
 from framework.plugins.registry import PluginProviderNotFoundError, plugin_registry
 from framework.tenant_discovery import build_tenant_database_url, resolve_tenants
@@ -128,7 +127,7 @@ def _load_inventory(
     connection: Any,
     *,
     declared_system_kb_ids: frozenset[str],
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+) -> list[dict[str, Any]]:
     with connection.cursor() as cursor:
         cursor.execute(
             """
@@ -150,18 +149,6 @@ def _load_inventory(
             """
         )
         bindings = [dict(row) for row in cursor.fetchall()]
-        cursor.execute(
-            """
-            SELECT id::text AS operation_id, target_kb_id::text AS target_kb_id,
-                   status, owner_protocol_version,
-                   owner_provider, owner_scope_type, owner_scope_id
-            FROM kb_creation_operations
-            WHERE dismissed_at IS NULL AND status = ANY(%s)
-            ORDER BY id
-            """,
-            (sorted(ACTIVE_STATUSES),),
-        )
-        operations = [dict(row) for row in cursor.fetchall()]
 
     bindings_by_kb: dict[str, list[dict[str, str]]] = {}
     for binding in bindings:
@@ -203,7 +190,7 @@ def _load_inventory(
                 },
             }
         )
-    return inventory, operations
+    return inventory
 
 
 def inventory_tenant(
@@ -212,7 +199,7 @@ def inventory_tenant(
     *,
     declared_system_kb_ids: frozenset[str] | None = None,
 ) -> dict[str, Any]:
-    inventory, operations = _load_inventory(
+    inventory = _load_inventory(
         connection,
         declared_system_kb_ids=(
             _declared_system_kb_ids(tenant) if declared_system_kb_ids is None else declared_system_kb_ids
@@ -221,23 +208,12 @@ def inventory_tenant(
     summary = dict.fromkeys(("owned", "unknown", "quarantined", "invalid"), 0)
     for row in inventory:
         summary[row["classification"]] += 1
-    ownerless_operations = [
-        {
-            "operation_id": row["operation_id"],
-            "target_kb_id": row["target_kb_id"],
-            "status": row["status"],
-        }
-        for row in operations
-        if row["owner_protocol_version"] is None or classify_kb_row(row) != "owned"
-    ]
     unclassified = [row["kb_id"] for row in inventory if row["classification"] == "unknown"]
     return {
         "tenant": tenant,
         "ok_for_strict_read": not unclassified and summary["invalid"] == 0,
-        "ok_for_strict_create": not ownerless_operations,
         "summary": summary,
         "unclassified_kb_ids": unclassified,
-        "ownerless_nonterminal_operations": ownerless_operations,
         "knowledge_bases": inventory,
     }
 
@@ -595,7 +571,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         before = _audit(tenants, env=env, connector=connector)
         result: dict[str, Any] = {
             "audit": "knowledge_base_owner_inventory",
-            "ok": all(report["ok_for_strict_read"] and report["ok_for_strict_create"] for report in before),
+            "ok": all(report["ok_for_strict_read"] for report in before),
             "tenants": before,
         }
         if args.apply:
@@ -631,9 +607,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(json.dumps(result, indent=2, sort_keys=True))
                 return 1
             result["tenants"] = _audit(tenants, env=env, connector=connector)
-            result["ok"] = all(
-                report["ok_for_strict_read"] and report["ok_for_strict_create"] for report in result["tenants"]
-            )
+            result["ok"] = all(report["ok_for_strict_read"] for report in result["tenants"])
         print(json.dumps(result, indent=2, sort_keys=True))
         return 0 if result["ok"] else 1
     except Exception as exc:  # noqa: BLE001 - preserve a non-secret machine-readable failure

@@ -17,7 +17,6 @@ from framework.budget.providers import tenant_budget_context
 from framework.execution.model_policy_snapshot import require_runtime_model_policy_overlay
 from framework.execution.runtime_budget_snapshot import require_runtime_budget_context
 from framework.execution.runtime_scope_snapshot import RuntimeScopeSnapshot, require_runtime_scope_snapshot
-from framework.identity.principal import canonical_principal_id
 from framework.services.goal_continuation_jobs import GOAL_CONTINUATION_FOLLOW_UP_OPERATION
 from framework.services.goal_continuation_reconciliation import GoalContinuationReconciliationResult
 from framework.services.goal_progress_jobs import GOAL_PROGRESS_FOLLOW_UP_OPERATION
@@ -279,56 +278,6 @@ async def test_batch_worker_passes_agent_lab_funding_and_policy_projection():
         tenant_id="tenant_a",
         budget_context=job["metadata"]["budget_context"],
     )
-
-
-@pytest.mark.asyncio
-async def test_kb_creation_worker_restores_the_queued_runtime_scope():
-    from framework.context.tool_context import get_auth_principal
-
-    worker = BatchJobWorker(tenant="tenant_a")
-    scope = RuntimeScopeSnapshot(
-        runtime_provider="bridge",
-        runtime_scope_path=({"provider": "bridge", "scopeType": "account", "scopeId": "account-a"},),
-        runtime_effective_config={"settings": {"model": {"selectedChatAgentId": "agent-a"}}},
-        runtime_context={"provider": "bridge"},
-    )
-    user_id = canonical_principal_id(
-        provider="auth0", issuer="https://tenant.auth0.test", subject="user_123", kind="human"
-    )
-    observed = []
-    dispatched = []
-
-    async def process_creation(**_kwargs):
-        observed.append(get_auth_principal())
-
-    def dispatch(**kwargs):
-        dispatched.append(kwargs["awaitable_factory"])
-        return True
-
-    with (
-        patch("framework.knowledge.creation.creation_operations_enabled", return_value=True),
-        patch("framework.knowledge.creation.process_kb_creation_job", new=AsyncMock(side_effect=process_creation)),
-        patch.object(worker, "_dispatch_background_job", side_effect=dispatch),
-    ):
-        await worker._process_job(
-            {
-                "id": "kb-create-scoped",
-                "claim_generation": 0,
-                "created_by_user_id": user_id,
-                "request_payload": {"operation_id": "operation-1"},
-                "metadata": {
-                    "operation": "kb_create",
-                    "tenant_id": "tenant_a",
-                    "runtime_scope_snapshot": scope.to_payload(),
-                },
-            }
-        )
-        await dispatched.pop()()
-
-    assert len(observed) == 1
-    assert observed[0].runtime_provider == "bridge"
-    assert observed[0].runtime_scope_path == scope.runtime_scope_path
-    assert observed[0].runtime_effective_config == scope.runtime_effective_config
 
 
 @pytest.mark.asyncio

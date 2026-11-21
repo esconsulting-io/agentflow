@@ -31,7 +31,6 @@ from app.endpoints.files import router as files_router
 from app.endpoints.goal_continuations import router as goal_continuations_internal_router
 from app.endpoints.guardrails import router as guardrails_router
 from app.endpoints.integrations import router as integrations_router
-from app.endpoints.kb_creation_operations import router as kb_creation_operations_router
 from app.endpoints.knowledge_bases_catalog import router as knowledge_bases_catalog_router
 from app.endpoints.llm import internal_router as llm_internal_router, router as llm_router
 from app.endpoints.manifests import router as manifests_router
@@ -75,7 +74,6 @@ __all__ = [
     "internal_execution_router",
     "capabilities_router",
     "knowledge_bases_catalog_router",
-    "kb_creation_operations_router",
     "cancellation_router",
     "delegation_events_router",
     "attachments_router",

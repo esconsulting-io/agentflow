@@ -4,9 +4,6 @@ from importlib import import_module
 from typing import Any
 
 import pytest
-from sqlalchemy import CheckConstraint
-
-from framework.database.migration_models import KBCreationResourceLedgerModel
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -43,21 +40,6 @@ def test_upload_custody_migration_extends_current_tenant_head() -> None:
 
     assert migration.revision == "0248_kb_upload_custody_lease"
     assert migration.down_revision == "0247_merge_kb_topic_heads"
-
-
-def test_creation_resource_ledger_models_upload_lease_custody() -> None:
-    columns = KBCreationResourceLedgerModel.__table__.columns
-
-    assert columns["upload_lease_token"].nullable
-    assert columns["upload_lease_token"].type.length == 64
-    assert columns["upload_lease_expires_at"].nullable
-
-    status_constraint = next(
-        constraint
-        for constraint in KBCreationResourceLedgerModel.__table__.constraints
-        if isinstance(constraint, CheckConstraint) and constraint.name == "ck_kb_creation_resource_status"
-    )
-    assert "'uploading'" in str(status_constraint.sqltext)
 
 
 def test_upload_custody_downgrade_refuses_data_loss_before_writes(monkeypatch: pytest.MonkeyPatch) -> None:

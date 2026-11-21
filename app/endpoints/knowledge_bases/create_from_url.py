@@ -9,16 +9,12 @@ import asyncio
 from collections.abc import Coroutine
 from typing import Any, TypeVar
 
-from fastapi import BackgroundTasks, Depends, Form, Header, HTTPException, Request, Response, status
+from fastapi import BackgroundTasks, Depends, Form, HTTPException, Request, status
 
 from app.api_errors import api_error_responses
 from app.endpoints.knowledge_bases import logger, router
-from app.endpoints.knowledge_bases.api_errors import knowledge_base_scope_write_error, knowledge_base_scope_write_errors
-from app.endpoints.knowledge_bases.authorization import (
-    knowledge_base_binding_target,
-    selected_knowledge_base_operation_scope,
-)
-from app.endpoints.knowledge_bases.idempotency import require_idempotency_key
+from app.endpoints.knowledge_bases.api_errors import knowledge_base_scope_write_errors
+from app.endpoints.knowledge_bases.authorization import selected_knowledge_base_operation_scope
 from app.endpoints.knowledge_bases.list_get import authorized_knowledge_base_detail
 from app.endpoints.knowledge_bases.processors import (
     parse_field_alphas,
@@ -33,10 +29,7 @@ from app.endpoints.knowledge_bases.processors import (
     validate_kb_icon_request,
     validate_website_crawl_config,
 )
-from app.endpoints.knowledge_bases.response_models import (
-    KnowledgeBaseCreationOperationResponse,
-    KnowledgeBaseDetail,
-)
+from app.endpoints.knowledge_bases.response_models import KnowledgeBaseDetail
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from config.settings import DEFAULT_CHUNK_CONTEXT_MODEL
 from framework.knowledge.creation_runtime import create_kb_instance, rebuild_provisional_kb, register_kb_in_registry
@@ -48,9 +41,7 @@ from framework.knowledge.kb_persistence import (
     start_provisional_website_ingestion,
     touch_website_processing_heartbeat,
 )
-from framework.knowledge.scope_policy import KnowledgeBaseOwnerError
 from framework.knowledge.sources.url_safety import UnsafeUrlError, assert_url_fetch_allowed
-from framework.plugins.contracts import PluginProviderUnavailableError
 
 _WEBSITE_PROCESSING_HEARTBEAT_SECONDS = 10.0
 _T = TypeVar("_T")
@@ -208,13 +199,12 @@ async def _process_url_kb_in_background(kb, tenant_name: str) -> None:  # noqa: 
 @router.post(
     "/from-url",
     status_code=202,
-    response_model=KnowledgeBaseDetail | KnowledgeBaseCreationOperationResponse,
+    response_model=KnowledgeBaseDetail,
     responses=api_error_responses(400, 503),
 )
 async def create_kb_from_url(
     request: Request,
     background_tasks: BackgroundTasks,
-    response: Response,
     # Basic configuration
     name: str = Form(...),
     description: str = Form(""),
@@ -252,7 +242,6 @@ async def create_kb_from_url(
     default_field_alphas: str | None = Form(None),
     # Auth - needed for tenant-scoped operations
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
-    idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
 ):
     """
     Create knowledge base from website URL.
@@ -270,14 +259,11 @@ async def create_kb_from_url(
     endpoint returns 202 immediately; it becomes an active knowledge base only
     after indexing succeeds.
     """
-    from framework.knowledge.creation import creation_operations_enabled
-
-    operations_enabled = creation_operations_enabled()
     selected_scope_path, current_user = await selected_knowledge_base_operation_scope(request, current_user)
-    if selected_scope_path is not None and not operations_enabled:
+    if selected_scope_path is not None:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Scoped knowledge-base creation requires durable creation operations.",
+            detail="Scoped knowledge-base creation is not supported.",
         )
 
     # Validate URL format
@@ -317,92 +303,8 @@ async def create_kb_from_url(
         overlap_percentage=overlap_percentage,
         vector_db_type=vector_db_type,
         chunking_strategy=chunking_strategy,
-        owner_scope=selected_scope_path[-1] if selected_scope_path is not None else None,
     )
     await validate_kb_embedding_model(embedding_model, current_user.tenant_name)
-
-    from framework.knowledge.creation import (
-        CreationConflictError,
-        CreationLimitError,
-        ManifestInput,
-        submit_operation,
-    )
-
-    if operations_enabled:
-        idempotency_key = require_idempotency_key(idempotency_key)
-        settings = {
-            "name": name,
-            "description": description,
-            "source_type": "website",
-            "tags_list": tags_list,
-            "group": group,
-            "icon": icon,
-            "icon_color": icon_color,
-            "animation_type": animation_type,
-            "chunk_size": chunk_size,
-            "overlap_percentage": overlap_percentage,
-            "chunking_strategy": chunking_strategy,
-            "embedding_model": embedding_model,
-            "vector_db_type": vector_db_type,
-            "kb_meta": kb_meta,
-            "chunk_context_model": chunk_context_model,
-            "enrichment_schema": parsed_enrichment_schema,
-            "multi_vector_fields": fields_list,
-            "reranker_model": reranker_model,
-            "default_title_alpha": default_title_alpha,
-            "default_field_alphas_map": default_field_alphas_map,
-            "is_public": True,
-            "created_by_user_id": current_user.user_id,
-            "source_config": {
-                "website": {
-                    "max_crawl_depth": max_crawl_depth,
-                    "max_crawl_pages": max_crawl_pages,
-                    "crawl_delay": crawl_delay,
-                    "exclude_patterns": exclude_list,
-                    "include_patterns": include_list,
-                }
-            },
-        }
-        try:
-            operation = await submit_operation(
-                tenant_id=current_user.tenant_name,
-                actor_id=current_user.user_id,
-                idempotency_key=idempotency_key,
-                name=name,
-                source_type="website",
-                settings=settings,
-                manifests=[
-                    ManifestInput(
-                        source_type="website",
-                        source_definition={
-                            "url": website_url,
-                            "max_crawl_depth": max_crawl_depth,
-                            "max_crawl_pages": max_crawl_pages,
-                            "crawl_delay": crawl_delay,
-                            "exclude_patterns": exclude_list,
-                            "include_patterns": include_list,
-                        },
-                    )
-                ],
-                runtime_context={
-                    "tenant_id": current_user.tenant_name,
-                    "knowledge_base_binding": knowledge_base_binding_target(selected_scope_path),
-                    "budget_context": (
-                        current_user.runtime_budget_context.model_dump(mode="json", by_alias=True, exclude_none=True)
-                        if current_user.runtime_budget_context is not None
-                        else None
-                    ),
-                },
-            )
-        except CreationConflictError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
-        except CreationLimitError as exc:
-            raise HTTPException(status_code=429, detail=str(exc)) from exc
-        except (PluginProviderUnavailableError, KnowledgeBaseOwnerError) as exc:
-            raise knowledge_base_scope_write_error(exc) from exc
-        response.status_code = status.HTTP_202_ACCEPTED
-        response.headers["Location"] = f"/api/v1/knowledge-base-operations/{operation['id']}"
-        return operation
 
     # Create KB instance
     kb = create_kb_instance(
@@ -435,7 +337,6 @@ async def create_kb_from_url(
         is_public=True,
         created_by_user_id=current_user.user_id,
         tenant=current_user.tenant_name,
-        owner_scope=selected_scope_path[-1] if selected_scope_path is not None else None,
         # Source-specific knobs live under source_config[<source_type>].
         source_config={
             "website": {

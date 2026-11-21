@@ -8,7 +8,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.database.migration_models import (
     ArtifactModel,
-    KBCreationOperationModel,
     KnowledgeBaseModel,
     PromptBlock,
     ScopedConfigOverrideModel,
@@ -23,8 +22,7 @@ async def has_scope_references_in_session(session: AsyncSession, *, scopes: Sequ
     """Check current ownership in one statement, without changing the session.
 
     Archive callers must already hold their provider's exclusive transaction
-    locks. Preclassification catalog owners include retained creation receipts.
-    History and runtime snapshots do not confer resource ownership.
+    locks. History and runtime snapshots do not confer resource ownership.
     """
     if not scopes:
         return False
@@ -93,19 +91,6 @@ async def has_scope_references_in_session(session: AsyncSession, *, scopes: Sequ
                 ),
             ),
         )
-    )
-    sources.append(
-        sa.select(1)
-        .select_from(KBCreationOperationModel)
-        .join(
-            requested,
-            matches(
-                KBCreationOperationModel.owner_provider,
-                KBCreationOperationModel.owner_scope_type,
-                KBCreationOperationModel.owner_scope_id,
-            ),
-        )
-        .where(KBCreationOperationModel.status.not_in({"ready", "expired"}))
     )
     sources.append(
         sa.select(1)

@@ -221,13 +221,6 @@ async def resolve_knowledge_base_scope(
         return getattr(request.state, _SCOPE_STATE_KEY)
 
 
-def knowledge_base_binding_target(scope_path: tuple[ScopeRef, ...] | None) -> dict[str, str] | None:
-    if scope_path is None:
-        return None
-    leaf = scope_path[-1]
-    return {"provider": leaf.provider, "scope_type": leaf.scope_type, "scope_id": leaf.scope_id}
-
-
 async def _is_tenant_admin(current_user: AuthenticatedPrincipal) -> bool:
     return await is_tenant_admin_user_principal(
         current_user,

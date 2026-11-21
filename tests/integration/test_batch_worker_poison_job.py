@@ -39,13 +39,21 @@ async def _claim_generation(job_id: str) -> int:
 
 async def test_poison_job_is_failed_at_its_generation_and_the_queue_keeps_moving(processing_tenant: str) -> None:
     user_id = canonical_test_user_id(f"auth0|{RealTestDataFactory.create_unique_id('poison-user')}")
-    poison_job_id = RealTestDataFactory.create_unique_id("poison-kb-create")
+    poison_job_id = RealTestDataFactory.create_unique_id("poison-system-kb-reindex")
     valid_job_id = RealTestDataFactory.create_unique_id("valid-kb-ingest")
     db = await get_database()
 
     assert (
         await create_job(
-            poison_job_id, user_id, [], JobMetadata(operation="kb_create", tenant_id=processing_tenant, config={})
+            poison_job_id,
+            user_id,
+            [],
+            JobMetadata(
+                operation="system_kb_reindex",
+                tenant_id=processing_tenant,
+                config={"budget_context": {"payload": "copy"}},
+                budget_context={"metadata": "owner"},
+            ),
         )
         is None
     )
@@ -86,6 +94,6 @@ async def test_poison_job_is_failed_at_its_generation_and_the_queue_keeps_moving
     poison = await get_status(poison_job_id)
     assert poison is not None
     assert poison["status"] == "failed"
-    assert poison["error"] == "KB creation job is missing operation_id"
+    assert poison["error"] == "Job config budget_context conflicts with job metadata"
     assert await _claim_generation(poison_job_id) == current_generation
     process_kb_ingest_job.assert_awaited_once_with(job_id=valid_job_id, request_payload={}, tenant_id=processing_tenant)
