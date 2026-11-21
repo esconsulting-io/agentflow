@@ -17,6 +17,7 @@ from framework.models.agent_lab_recommendations import (
 from framework.services import ServiceRegistry
 from framework.services.agent_lab_recommendations import (
     AGENT_LAB_METADATA_KEY,
+    _compile_analyst_result,
     build_evidence_snapshot,
     build_recommendation_prompt,
     recommend_agent_lab_configurations,
@@ -24,6 +25,58 @@ from framework.services.agent_lab_recommendations import (
     update_agent_lab_auto_state,
     validate_recommendation_configuration,
 )
+
+
+@pytest.mark.parametrize("enabled, title", [(True, "Enable reflection"), (False, "Disable reflection")])
+def test_recommendation_names_the_executable_change_instead_of_an_unsupported_memory_policy(enabled, title) -> None:
+    result = _compile_analyst_result(
+        json.dumps(
+            {
+                "proposals": [
+                    {
+                        "id": "memory-routing",
+                        "title": "Enable automatic memory recall",
+                        "hypothesis": "A critique may notice the missed memory search.",
+                        "changes": [
+                            {"path": "enable_reflection", "operation": "set", "rationale": "Critique tool selection."}
+                        ],
+                        "effective_config": {"runtime_overrides": {"enable_reflection": enabled}},
+                        "expected_tradeoffs": "An extra critique costs time and tokens.",
+                    }
+                ]
+            }
+        )
+    )
+    proposal = result.proposals[0]
+    assert proposal.title == title
+    assert proposal.changes[0].value is enabled
+    assert proposal.effective_config.runtime_overrides == {"enable_reflection": enabled}
+    stored = result.model_dump()
+    stored["proposals"][0]["title"] = "Enable automatic memory recall"
+    assert AgentLabRecommendationResult.model_validate(stored).proposals[0].title == title
+
+
+@pytest.mark.parametrize("value", [None, "false", 0, 1])
+def test_stored_reflection_change_distinguishes_inheritance_from_boolean_values(value) -> None:
+    payload = {
+        "proposals": [
+            {
+                "id": "saved-reflection",
+                "title": "Enable automatic memory recall",
+                "hypothesis": "Use the saved agent setting.",
+                "changes": [{"path": "enable_reflection", "operation": "set", "value": value, "rationale": "Reset."}],
+                "effective_config": {"runtime_overrides": {"enable_reflection": value}},
+                "expected_tradeoffs": "Inherits the saved policy.",
+            }
+        ]
+    }
+    if value is None:
+        proposal = AgentLabRecommendationResult.model_validate(payload).proposals[0]
+        assert proposal.title == "Use saved reflection setting"
+        assert proposal.changes[0].value is None
+    else:
+        with pytest.raises(ValidationError, match="enable_reflection must be a boolean or null"):
+            AgentLabRecommendationResult.model_validate(payload)
 
 
 def test_auto_contract_rejects_unknown_feedback_and_more_than_two_proposals() -> None:

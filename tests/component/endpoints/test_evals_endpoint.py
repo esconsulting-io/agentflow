@@ -1199,7 +1199,13 @@ async def test_worker_replay_skips_completed_candidate_and_resumes_pending_judge
     assert len(recorded_judges) == 1
     assert recorded_judges[0].status == "completed"
     expected_verdict = (
-        {"verdict": "fail", "reason": "Required tools were not called: get_account."}
+        {
+            "verdict": "fail",
+            "reason": (
+                "Tool-use requirement failed: Required tools were not called: get_account. "
+                "Judge assessment: The trace supports the answer."
+            ),
+        }
         if required_tool_calls
         else {"verdict": "pass", "reason": "The trace supports the answer."}
     )

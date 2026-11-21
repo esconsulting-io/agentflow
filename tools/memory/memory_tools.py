@@ -315,8 +315,9 @@ async def forget_memory(memory_id: MemoryId, *, runtime: ToolRuntimeContext) -> 
     name="recall_memory",
     label="Recall Memory",
     description=(
-        "Use this for a single stored personal fact, preference, or schedule from an earlier session, including a "
-        "specific meeting detail the user asks you to remember. For questions that combine or reconcile multiple "
+        "Search saved memory when the user asks what they remembered, saved, or noted about a fact, preference, "
+        "schedule, account, or project. Stored facts can concern their work as well as their personal preferences. "
+        "For questions that combine or reconcile multiple "
         "project records, use the Wiki and past-conversation search for source evidence. "
         "Search the current user's saved memories: facts and preferences stored with save_memory or learned from "
         "past chats. Returns JSON {memories: [{id, content, kind, scope, agent_id?, updated_at, valid_until?}], "

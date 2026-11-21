@@ -33,11 +33,13 @@ from framework.models.agent_lab_recommendations import (
     AGENT_LAB_CHANGE_PATHS,
     AgentLabAutoState,
     AgentLabChangeExplanation,
+    AgentLabConfigChange,
     AgentLabEffectiveConfig,
     AgentLabEvidenceMessage,
     AgentLabEvidenceSnapshot,
     AgentLabFeedback,
     AgentLabRecommendationResult,
+    agent_lab_proposal_title,
 )
 from framework.models.inline_prompt_block import InlinePromptBlock
 from framework.observability.usage_context import LLMUsageContext
@@ -184,11 +186,16 @@ available_options:
   guidance without strong evidence.
 </available_levers>
 
+Memory auto-recall policies are not run-scoped levers. Reflection adds a critique pass; it does not enable
+automatic memory recall, change a memory policy, or make an unavailable tool available. If a tool is assigned
+but the agent chose a different source, investigate its routing instructions and the question's source requirements.
+Propose a supported, general prompt change only when that diagnosis is evidenced; otherwise return no proposals.
+
 <output_contract>
 Return JSON only and conform exactly to the supplied schema. Return zero, one,
 or two proposals; do not manufacture a second proposal when the evidence does
 not support one. Each proposal must contain:
-- one falsifiable hypothesis;
+- one falsifiable hypothesis, explicitly distinguished from the settings actually changed;
 - one or more changes, with a unique path per change;
 - an effective_config containing the changed runtime values and/or resource
   selections. Use null for unchanged runtime fields and null for unchanged
@@ -395,7 +402,6 @@ def recommendation_response_format(
         "type": "object",
         "properties": {
             "id": {"type": "string"},
-            "title": {"type": "string"},
             "hypothesis": {"type": "string"},
             "changes": {"type": "array", "items": change, "minItems": 1, "maxItems": 20},
             "effective_config": {
@@ -420,7 +426,7 @@ def recommendation_response_format(
             },
             "expected_tradeoffs": {"type": "string"},
         },
-        "required": ["id", "title", "hypothesis", "changes", "effective_config", "expected_tradeoffs"],
+        "required": ["id", "hypothesis", "changes", "effective_config", "expected_tradeoffs"],
         "additionalProperties": False,
     }
     proposals = {"type": "array", "items": proposal, "maxItems": 2}
@@ -647,8 +653,10 @@ def _compile_analyst_result(content: str) -> AgentLabRecommendationResult:
                 raise ValueError(
                     f"{path} inherits its saved setting. Remove it from changes or provide an explicit supported value."
                 )
-            changes.append({**explanation.model_dump(), "value": value})
-        compiled.append({**proposal, "effective_config": config, "changes": changes})
+            changes.append(AgentLabConfigChange(**explanation.model_dump(), value=value))
+        compiled.append(
+            {**proposal, "title": agent_lab_proposal_title(changes), "effective_config": config, "changes": changes}
+        )
     return AgentLabRecommendationResult.model_validate({**payload, "proposals": compiled})
 
 

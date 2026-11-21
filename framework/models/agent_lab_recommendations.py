@@ -83,6 +83,22 @@ class AgentLabConfigChange(AgentLabChangeExplanation):
     value: Any
 
 
+def agent_lab_proposal_title(changes: list[AgentLabConfigChange]) -> str:
+    labels = []
+    for change in changes:
+        if change.path == AgentLabChangePath.ENABLE_REFLECTION:
+            if change.value is None:
+                labels.append("Use saved reflection setting")
+            elif type(change.value) is not bool:
+                raise ValueError("enable_reflection must be a boolean or null to inherit")
+            else:
+                labels.append("Enable reflection" if change.value else "Disable reflection")
+        else:
+            labels.append(f"Update {change.path.value.replace('_', ' ')}")
+    title = "; ".join(labels)
+    return title if len(title) <= 160 else f"Update {len(changes)} configuration settings"
+
+
 def _prompt_block_value(value: Any) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise ValueError("prompt block changes must contain objects")
@@ -154,6 +170,8 @@ class AgentLabProposal(BaseModel):
                 effective_value = getattr(self.effective_config, change.path.value, None)
             if change.value != effective_value:
                 raise ValueError(f"proposal change value for '{change.path.value}' must match effective_config")
+        # Derive headings on read too: persisted analyst titles may promise a capability the changes never enabled.
+        self.title = agent_lab_proposal_title(self.changes)
         if len(self.model_dump_json()) > MAX_AGENT_LAB_PROPOSAL_CHARS:
             raise ValueError("Agent Lab recommendation proposal is too large")
         return self

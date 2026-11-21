@@ -1664,12 +1664,24 @@ async def _execute_evaluation_run(
             reply = _parse_judge_verdict(judge_response, turn_count=len(question.turns))
             turn_verdicts = [turn.model_dump() for turn in reply.turns]
             for number, reason in tool_failures.items():
-                turn_verdicts[number - 1] = {"turn": number, "verdict": "fail", "reason": reason}
+                turn_verdicts[number - 1] = {
+                    "turn": number,
+                    "verdict": "fail",
+                    "reason": (
+                        f"Tool-use requirement failed: {reason} Judge assessment: {reply.turns[number - 1].reason}"
+                    ),
+                }
             outcome = EvaluationJudgeAttemptUpdate(
                 judge_attempt_id=judge.id,
                 status="completed",
                 conversation_id=judge_conversation_id,
-                verdict={"verdict": "fail", "reason": " ".join(tool_failures.values())}
+                verdict={
+                    "verdict": "fail",
+                    "reason": (
+                        f"Tool-use requirement failed: {' '.join(tool_failures.values())} "
+                        f"Judge assessment: {reply.reason}"
+                    ),
+                }
                 if tool_failures
                 else reply.model_dump(include={"verdict", "reason"}),
                 turn_verdicts=turn_verdicts,
