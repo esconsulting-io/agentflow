@@ -800,6 +800,21 @@ MUTATIONS: tuple[Mutation, ...] = (
             "tests/unit/framework/test_attachment_ingestion_contracts.py::test_build_attachment_excerpt_walks_only_the_prefix_it_can_use",
         ),
     ),
+    Mutation(
+        "M55-rejected-memory-response-releases-claim",
+        "framework/memory/sleep_time.py",
+        "                elif observed_outcome in REJECTED_MEMORY_RESPONSE_OUTCOMES:\n",
+        "                elif False:\n",
+        "One rejected model response keeps the memory claim held forever, so that conversation is never "
+        "reviewed for memory again.",
+        (
+            "tests/integration/test_maintenance_progress.py::"
+            "test_rejected_model_response_is_retried_after_backoff_and_then_completes",
+            "tests/integration/test_maintenance_progress.py::"
+            "test_repeatedly_rejected_model_response_suspends_with_its_outcome_recorded",
+        ),
+        requires_database=True,
+    ),
 )
 
 

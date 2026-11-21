@@ -97,6 +97,7 @@ from framework.database.base import (
     DatabaseConfig,
     ExecutionMetricData,
     GoalBackgroundTurnCountsData,
+    MemoryBudgetExceeded,
     MemoryContentConflict,
     MemoryCreateResult,
     MemoryData,
@@ -6207,7 +6208,7 @@ class PostgreSQLDatabase(
         if replacement_content is not None:
             contents.append(replacement_content)
         if memory_prompt_length(contents) > max_chars:
-            raise ValueError(
+            raise MemoryBudgetExceeded(
                 f"{scope} core memory budget of {max_chars} characters would be exceeded; "
                 "delete or move an existing core memory to archival before adding this memory"
             )

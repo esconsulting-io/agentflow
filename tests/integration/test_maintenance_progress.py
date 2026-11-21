@@ -1295,3 +1295,144 @@ async def test_enrollment_epoch_default_is_utc_naive(conversation):
         utc_now = utc_now_naive()
         assert abs((eligible_since - utc_now).total_seconds()) < 10
         await session.rollback()
+
+
+async def _maintenance_state(db, identity, operation="memory"):
+    async with db.async_session_factory() as session:
+        result = await session.execute(
+            sa.text("""
+            SELECT completed_seq, claim_token, last_outcome, failure_streak, retry_not_before > now() AS backing_off
+            FROM conversation_maintenance_progress WHERE conversation_id = :id AND operation = :operation
+        """),
+            {"id": identity, "operation": operation},
+        )
+        return dict(result.mappings().one())
+
+
+async def _end_backoff(db, identity):
+    async with db.async_session_factory() as session:
+        await session.execute(
+            sa.text(
+                "UPDATE conversation_maintenance_progress SET retry_not_before = now() - interval '1 second' "
+                "WHERE conversation_id = :id AND operation = 'memory'"
+            ),
+            {"id": identity},
+        )
+        await session.commit()
+
+
+def _model_responses(monkeypatch, contents):
+    llm = SimpleNamespace(
+        create_chat_completion=AsyncMock(
+            side_effect=[
+                SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
+                for content in contents
+            ]
+        )
+    )
+    monkeypatch.setattr("framework.services.service_registry.ServiceRegistry.get", lambda *_args: llm)
+    monkeypatch.setattr(
+        "framework.services.tenant_llm_service.resolve_task_model",
+        AsyncMock(return_value=SimpleNamespace(model="openai/gpt-4.1-mini")),
+    )
+    return llm
+
+
+async def _run_maintenance(identity, user, tenant, captured):
+    sleep_time._schedule_counter.clear()
+    sleep_time.schedule_memory_creation(identity, user, tenant)
+    await captured.pop()
+    for continuation in captured:
+        continuation.close()
+    captured.clear()
+
+
+def _core_add(content):
+    import json
+
+    return json.dumps(
+        {
+            "operations": [
+                {
+                    "action": "add",
+                    "memory_number": None,
+                    "scope": "user",
+                    "agent_id": None,
+                    "kind": "core",
+                    "content": content,
+                    "valid_until": None,
+                    "set_valid_until": False,
+                }
+            ]
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    ("rejected_outcome", "first_response"),
+    [
+        ("skipped_malformed", "not json"),
+        ("skipped_empty_response", ""),
+        ("skipped_oversize", _core_add("Report deadline is Friday. " * 24)),
+    ],
+)
+async def test_rejected_model_response_is_retried_after_backoff_and_then_completes(
+    conversation, processing_tenant, monkeypatch, rejected_outcome, first_response
+):
+    import json
+
+    db, identity, user = conversation
+    captured = []
+    _runtime(monkeypatch, captured)
+    monkeypatch.setattr(sleep_time, "_select_archival_candidates", AsyncMock(return_value=([], [])))
+    if rejected_outcome == "skipped_oversize":
+        # Fill the user core scope close to its prompt budget, so the review's one extra core row exceeds it.
+        for index in range(5):
+            await db.create_memory(user, "user", None, "core", f"{index} " + "x" * 3898)
+    llm = _model_responses(monkeypatch, [first_response, json.dumps({"operations": []})])
+
+    await _run_maintenance(identity, user, processing_tenant, captured)
+    state = await _maintenance_state(db, identity)
+    assert state["claim_token"] is None
+    assert state["last_outcome"] == rejected_outcome
+    assert (state["completed_seq"], state["failure_streak"], state["backing_off"]) == (-1, 1, True)
+
+    # Inside the backoff window the slice is not claimed again.
+    await _run_maintenance(identity, user, processing_tenant, captured)
+    assert llm.create_chat_completion.await_count == 1
+
+    await _end_backoff(db, identity)
+    await _run_maintenance(identity, user, processing_tenant, captured)
+    assert llm.create_chat_completion.await_count == 2
+    state = await _maintenance_state(db, identity)
+    assert state["claim_token"] is None
+    assert (state["completed_seq"], state["failure_streak"], state["last_outcome"]) == (1, 0, "unchanged")
+
+
+async def test_repeatedly_rejected_model_response_suspends_with_its_outcome_recorded(
+    conversation, processing_tenant, monkeypatch
+):
+    from framework.utils.background_retry import MAX_NO_PROGRESS_STREAK
+
+    db, identity, user = conversation
+    captured = []
+    _runtime(monkeypatch, captured)
+    monkeypatch.setattr(sleep_time, "_select_archival_candidates", AsyncMock(return_value=([], [])))
+    llm = _model_responses(monkeypatch, ["not json"] * MAX_NO_PROGRESS_STREAK)
+
+    for _ in range(MAX_NO_PROGRESS_STREAK):
+        await _end_backoff(db, identity)
+        await _run_maintenance(identity, user, processing_tenant, captured)
+    await _end_backoff(db, identity)
+    await _run_maintenance(identity, user, processing_tenant, captured)
+
+    assert llm.create_chat_completion.await_count == MAX_NO_PROGRESS_STREAK
+    state = await _maintenance_state(db, identity)
+    assert state["claim_token"] is None
+    assert (state["completed_seq"], state["failure_streak"], state["last_outcome"]) == (
+        -1,
+        MAX_NO_PROGRESS_STREAK,
+        "skipped_malformed",
+    )
+    assert not await progress.has_claimable_maintenance(identity, user)
+    assert await progress.count_suspended_operations() >= 1

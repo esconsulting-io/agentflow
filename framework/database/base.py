@@ -885,6 +885,10 @@ class MemoryContentConflict(ValueError):
     """A conditional memory update was based on an obsolete saved version."""
 
 
+class MemoryBudgetExceeded(ValueError):
+    """A core memory write would push its scope past the core prompt budget."""
+
+
 class MemoryData(BaseModel):
     """Data structure for a user-owned memory row."""
 

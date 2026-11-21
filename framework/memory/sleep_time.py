@@ -19,6 +19,7 @@ from framework.database.base import (
     SYSTEM_EVENT_PART_TYPES,
     TRACE_PHASE_PART_TYPES,
     ConversationPartData,
+    MemoryBudgetExceeded,
     MemoryData,
     ShorthandMemoryError,
 )
@@ -59,6 +60,14 @@ MEMORY_REVIEW_MAX_TOKENS = 3000
 
 # Records one named maintenance outcome: ``outcome(name, level=..., scope_tag=..., **fields)``.
 MaintenanceOutcome = Callable[..., None]
+
+# Memory review outcomes where the model's answer was rejected before any write, or the single memory write
+# transaction rolled back. Nothing was applied, so the claim is released with the no-progress accounting: the
+# slice is retried after the backoff, and after ``MAX_NO_PROGRESS_STREAK`` failures the operation stays
+# suspended with this outcome recorded as its ``last_outcome``.
+REJECTED_MEMORY_RESPONSE_OUTCOMES: frozenset[str] = frozenset(
+    {"skipped_empty_response", "skipped_malformed", "skipped_invariant", "skipped_oversize"}
+)
 
 _FILTERED_PART_TYPES = frozenset(
     {
@@ -719,6 +728,9 @@ def schedule_memory_creation(
                         emit("needs_reconciliation", level=logging.WARNING)
                     else:
                         await abandon_maintenance_safely(claim, outcome=observed_outcome)
+                elif observed_outcome in REJECTED_MEMORY_RESPONSE_OUTCOMES:
+                    if not await finish_maintenance(claim, completed_seq=None, outcome=observed_outcome):
+                        emit("needs_reconciliation", level=logging.WARNING)
                 else:
                     # A failed/partial provider or application outcome is not
                     # completion. Retain its claim for explicit reconciliation.
@@ -858,9 +870,11 @@ async def _run_sleep_time_creation(
                 if not operations:
                     outcome("skipped_invariant", level=logging.WARNING, scope_tag=scope_tag, error=repr(str(e)))
                     return
+    except MemoryBudgetExceeded as e:
+        outcome("skipped_oversize", level=logging.WARNING, scope_tag=scope_tag, error=repr(str(e)))
+        return
     except ValueError as e:
-        outcome_name = "skipped_oversize" if "exceeds maximum size" in str(e) else "skipped_invariant"
-        outcome(outcome_name, level=logging.WARNING, scope_tag=scope_tag, error=repr(str(e)))
+        outcome("skipped_invariant", level=logging.WARNING, scope_tag=scope_tag, error=repr(str(e)))
         return
     outcome(
         "updated",
