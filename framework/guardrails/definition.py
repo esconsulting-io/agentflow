@@ -25,6 +25,7 @@ GuardrailExecutionMode = Literal["blocking", "background"]
 GuardrailEvaluatorType = Literal["llm", "deterministic"]
 GuardrailViolationAction = Literal["correct", "replace"]
 DeterministicGuardrailEvaluator = Callable[[str, Mapping[str, object]], tuple[str, ...]]
+GuardrailSteering = Callable[[Mapping[str, object]], str]
 GUARDRAIL_CADENCES: frozenset[str] = frozenset({"every_turn", "first_message"})
 GUARDRAIL_STAGES: frozenset[str] = frozenset({"prompt", "response"})
 GUARDRAIL_EXECUTION_MODES: frozenset[str] = frozenset({"blocking", "background"})
@@ -132,6 +133,10 @@ class GuardrailDefinition:
     The definition owns the guardrail's identity and behaviour (stage, execution mode, evaluator); agent instances
     read them from the catalog row it converges into. Catalog availability controls new assignment and whether
     assigned instances run; the instance's active flag records the assignment.
+
+    ``uses_conversation_context`` lets a prompt-stage LLM guardrail see the prior dialogue (response-stage LLM
+    guardrails always see it). ``steering`` turns the assignment's config into one instruction the agent adds to its
+    system prompt so the response satisfies the guardrail before it is checked.
     """
 
     slug: str
@@ -150,6 +155,8 @@ class GuardrailDefinition:
     config_schema: dict[str, object] = field(default_factory=empty_guardrail_config_schema)
     deterministic_evaluator: DeterministicGuardrailEvaluator | None = None
     user_prompt_only: bool = False
+    uses_conversation_context: bool = False
+    steering: GuardrailSteering | None = None
 
     def __post_init__(self) -> None:
         if not self.slug or not self.slug.strip():
@@ -174,6 +181,10 @@ class GuardrailDefinition:
             model_required=False,
         )
         _validate_config_schema(self.slug, self.config_schema)
+        if self.uses_conversation_context and (self.stage != "prompt" or self.evaluator_type != "llm"):
+            raise ValueError(
+                f"GuardrailDefinition {self.slug!r} uses_conversation_context applies only to prompt LLM guardrails"
+            )
 
     @property
     def id(self) -> str:

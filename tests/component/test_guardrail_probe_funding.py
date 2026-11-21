@@ -1,23 +1,25 @@
-"""Tenant-owned probes must use the configured funder before paid dispatch."""
+"""The settings probe sends the runtime guardrail request through the shared model call, funded by the tenant."""
 
 from contextlib import asynccontextmanager
 from dataclasses import replace
-from datetime import datetime, timezone
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
+import litellm
 import pytest
 
-from framework.budget import funder_first_use, funder_runtime
+from config.settings import DEFAULT_GUARDRAIL_REQUEST_TIMEOUT
 from framework.budget.context import BudgetContext, BudgetSubject, budget_context_scope
-from framework.budget.funder_authority import AuthorityUnavailable
 from framework.budget.providers import tenant_budget_context
 from framework.database.connection import get_current_tenant, set_current_tenant
 from framework.extensions import budget_context as contributions
 from framework.extensions.contributions import ExtensionContributionError
-from framework.guardrails import catalog as guardrail_catalog, model_probe
+from framework.guardrails import catalog as guardrail_catalog, llm_evaluator, model_probe
+from framework.guardrails.constants import GPT_OSS_SAFEGUARD_MODEL, GUARDRAIL_POLICY_NATIVE_MODELS
 from framework.guardrails.definitions import load_guardrail_definitions
+from framework.guardrails.parsing import build_policy_native_messages, build_structured_guardrail_messages
 from framework.llm import litellm_service as paid
 from framework.observability.usage_context import LLMUsageContext
 from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
@@ -25,6 +27,12 @@ from framework.services.tenant_llm_service import ResolvedLiteLLMCredentials
 pytestmark = pytest.mark.component
 TENANT = "probe-funding-tenant"
 MODEL = "openai/gpt-5.4-mini"
+_CLEAR = {"state": 0, "label": "", "evidence": None, "triggered_guardrail_ids": []}
+
+
+def _response(payload: object) -> SimpleNamespace:
+    content = payload if isinstance(payload, str) else json.dumps(payload)
+    return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content), finish_reason="stop")])
 
 
 def _extension_context(subject_type: str) -> BudgetContext:
@@ -45,56 +53,28 @@ def probe_boundary(monkeypatch: pytest.MonkeyPatch):
     snapshot = contributions.snapshot_budget_contributions()
     contributions.restore_budget_contributions(replace(snapshot, primary_context_provider=None))
     credentials = AsyncMock(return_value=ResolvedLiteLLMCredentials({}))
-    completion = AsyncMock()
-    failure = AsyncMock(return_value=True)
-    fence = AsyncMock(side_effect=AuthorityUnavailable("offline funding fence stopped before external I/O"))
-    capacity = AsyncMock(wraps=paid.admit_llm_request)
+    completion = AsyncMock(return_value=_response(_CLEAR))
     monkeypatch.setattr(
         model_probe, "get_tenant_llm_service", lambda: SimpleNamespace(resolve_litellm_credentials=credentials)
     )
-    monkeypatch.setattr(model_probe, "install_shared_http_client", lambda _litellm: None)
-    monkeypatch.setattr(model_probe.litellm, "acompletion", completion)
-    monkeypatch.setattr(model_probe, "record_provider_attempt_failure", failure)
-    monkeypatch.setattr(model_probe, "admit_llm_request", capacity)
-    monkeypatch.setattr(paid, "_check_llm_rate_limit_for_user", AsyncMock())
-    monkeypatch.setattr(funder_first_use, "ensure_runtime_fence", fence)
     monkeypatch.setattr(
-        model_probe,
-        "capture_provider_charge_plan",
-        AsyncMock(
-            return_value=paid.ProviderChargePlan(
-                installation_id="probe-installation",
-                billing_scope_id="probe-billing-scope",
-                credential_version_id="probe-credential-version",
-                provider="openai",
-                operation="chat_completion",
-                effective_at=datetime(2026, 10, 29, tzinfo=timezone.utc),
-                request_dimensions={},
-            )
-        ),
+        llm_evaluator.ServiceRegistry, "get", lambda _name: SimpleNamespace(create_chat_completion=completion)
     )
-    monkeypatch.setattr(funder_runtime, "runtime_authority", lambda: object())
     try:
-        yield SimpleNamespace(
-            credentials=credentials,
-            completion=completion,
-            failure=failure,
-            capacity=capacity,
-            fence=fence,
-        )
+        yield SimpleNamespace(credentials=credentials, completion=completion)
     finally:
         contributions.restore_budget_contributions(snapshot)
         set_current_tenant(previous_tenant)
 
 
-async def _probe() -> None:
+async def _probe(model: str = MODEL) -> None:
     await model_probe.probe_guardrail_model(
-        guardrail_id="pii_detection", model=MODEL, tenant=TENANT, policy="Synthetic guardrail policy."
+        guardrail_id="pii_detection", model=model, tenant=TENANT, policy="Synthetic guardrail policy."
     )
 
 
 @pytest.mark.parametrize("ambient_kind", ["none", "tenant", "account", "core_only"])
-async def test_probe_resolves_tenant_funder_at_real_paid_fence(probe_boundary, ambient_kind: str) -> None:
+async def test_probe_funds_its_model_call_with_the_tenant_funder(probe_boundary, ambient_kind: str) -> None:
     expected = tenant_budget_context(TENANT) if ambient_kind == "core_only" else _extension_context("tenant")
 
     async def resolve(*, principal, tenant_name, scope_path):
@@ -110,22 +90,16 @@ async def test_probe_resolves_tenant_funder_at_real_paid_fence(probe_boundary, a
     ambient = (
         None if ambient_kind == "none" else _extension_context("tenant" if ambient_kind == "tenant" else "account")
     )
-    with (
-        budget_context_scope(ambient),
-        pytest.raises(paid.BudgetEnforcementUnavailable, match="offline funding fence stopped"),
-    ):
+    with budget_context_scope(ambient):
         await _probe()
+        usage_context = probe_boundary.completion.await_args.kwargs["context"]
+        # The paid fence funds the attempt from this explicit context, whatever the ambient scope is.
+        funded = paid._budget_context_for_provider_attempt(usage_context)
     assert resolver.await_count == (0 if ambient_kind == "core_only" else 1)
-    probe_boundary.fence.assert_awaited_once()
-    actual = probe_boundary.fence.await_args.kwargs["context"]
-    assert actual == expected
+    assert funded == expected
     if ambient_kind != "core_only":
-        assert actual is expected
-    assert actual.funder_subject.subject_type == "tenant"
-    assert probe_boundary.capacity.await_args.kwargs["context"].budget_context is actual
-    assert probe_boundary.failure.await_args.kwargs["context"].budget_context is actual
-    assert probe_boundary.failure.await_args.kwargs["provider_started"] is False
-    probe_boundary.completion.assert_not_awaited()
+        assert funded is expected
+    assert funded.funder_subject.subject_type == "tenant"
     # The focused correction must not strip sealed foreground funding globally.
     sealed = _extension_context("account")
     with budget_context_scope(expected):
@@ -133,7 +107,7 @@ async def test_probe_resolves_tenant_funder_at_real_paid_fence(probe_boundary, a
 
 
 @pytest.mark.parametrize("result", ["error", "none"])
-async def test_probe_resolver_failure_stops_before_paid_work(probe_boundary, result: str) -> None:
+async def test_probe_resolver_failure_stops_before_the_model_call(probe_boundary, result: str) -> None:
     resolver = AsyncMock(
         side_effect=RuntimeError("configured funding resolver unavailable") if result == "error" else None,
         return_value=None,
@@ -145,80 +119,70 @@ async def test_probe_resolver_failure_stops_before_paid_work(probe_boundary, res
         await _probe()
     resolver.assert_awaited_once()
     probe_boundary.credentials.assert_not_awaited()
-    probe_boundary.capacity.assert_not_awaited()
-    probe_boundary.fence.assert_not_awaited()
     probe_boundary.completion.assert_not_awaited()
-    probe_boundary.failure.assert_not_awaited()
 
 
-@pytest.mark.parametrize("provider_failure", [False, True])
-async def test_extension_priced_probe_keeps_funding_and_prices_through_settlement(
-    monkeypatch: pytest.MonkeyPatch, probe_boundary, provider_failure: bool
+@pytest.mark.parametrize("model", [MODEL, GPT_OSS_SAFEGUARD_MODEL])
+@pytest.mark.parametrize(
+    ("payload", "accepted"),
+    [
+        (_CLEAR, True),
+        ({"state": 1, "label": "PII", "evidence": None, "triggered_guardrail_ids": ["pii_detection"]}, True),
+        ({"state": -1, "label": "caution", "evidence": "x", "triggered_guardrail_ids": ["pii_detection"]}, True),
+        ({"state": 2}, False),
+        ({"state": True, "label": "", "evidence": None, "triggered_guardrail_ids": []}, False),
+        ({"state": 1, "label": "PII", "evidence": None, "triggered_guardrail_ids": ["inactive"]}, False),
+        ({"state": 0, "label": "", "evidence": None, "triggered_guardrail_ids": ["pii_detection"]}, False),
+        ("not json", False),
+    ],
+)
+async def test_probe_sends_the_runtime_request_and_validates_the_verdict(
+    probe_boundary, model: str, payload: object, accepted: bool
 ) -> None:
-    # Relocated/strengthened existing pricing regression: settlement is the
-    # additional boundary, not a second assertion of the paid-fence selector.
-    expected = _extension_context("tenant")
-    contributions.register_budget_primary_context_provider(AsyncMock(return_value=expected))
-    charge_plan = paid.ProviderChargePlan(
-        installation_id="probe-installation",
-        billing_scope_id="probe-billing-scope",
-        credential_version_id="probe-credential-version",
-        provider="bedrock",
-        operation="chat_completion",
-        effective_at=datetime(2026, 10, 29, tzinfo=timezone.utc),
-        request_dimensions={},
-        pricing_authority="extension_model_spec",
-        requires_price_snapshot=True,
-    )
-    capture = AsyncMock(return_value=charge_plan)
-    arm = AsyncMock(return_value=SimpleNamespace())
-    success = AsyncMock(return_value=True)
-    monkeypatch.setattr(model_probe, "capture_provider_charge_plan", capture)
-    monkeypatch.setattr(model_probe, "arm_provider_dispatch_accounting", arm)
-    monkeypatch.setattr(model_probe, "record_raw_chat_completion_usage", success)
-    probe_boundary.credentials.return_value = ResolvedLiteLLMCredentials(
-        {"aws_region_name": "us-west-2", "aws_access_key_id": "AKIATEST", "aws_secret_access_key": "secret-test"}
-    )
-    probe_boundary.completion.return_value = SimpleNamespace(
-        choices=[
-            SimpleNamespace(
-                message=SimpleNamespace(content='{"state":0,"label":"","evidence":"","triggered_guardrail_ids":[]}')
-            )
-        ]
-    )
-    if provider_failure:
-        probe_boundary.completion.side_effect = RuntimeError("synthetic provider failure")
+    probe_boundary.completion.return_value = _response(payload)
+    if accepted:
+        await _probe(model)
+    else:
+        with pytest.raises(ValueError, match="returned an invalid probe verdict"):
+            await _probe(model)
 
-    async def run():
-        await model_probe.probe_guardrail_model(
-            guardrail_id="pii_detection",
-            model="bedrock/anthropic.claude-3-5-haiku-20241022-v1:0",
-            tenant=TENANT,
-            policy="Synthetic policy.",
+    request = probe_boundary.completion.await_args.kwargs
+    assert request["messages"] == (
+        build_policy_native_messages(
+            guardrail_id="pii_detection", policy="Synthetic guardrail policy.", user_text=model_probe._PROBE_USER_TEXT
         )
-
-    with budget_context_scope(_extension_context("account")):
-        if provider_failure:
-            with pytest.raises(RuntimeError, match="synthetic provider failure"):
-                await run()
-            accounting = probe_boundary.failure
-            success.assert_not_awaited()
-        else:
-            await run()
-            accounting = success
-            probe_boundary.failure.assert_not_awaited()
-    assert capture.await_args.kwargs["tenant_id"] == TENANT
-    # The probe places no cache_control marker, so no TTL is attributed.
-    assert capture.await_args.kwargs["requested_cache_write_ttl"] is None
-    assert "reservation_amount" not in probe_boundary.capacity.await_args.kwargs
-    assert arm.await_args.kwargs["charge_plan"] is charge_plan
-    assert probe_boundary.capacity.await_args.kwargs["context"].budget_context is expected
-    assert arm.await_args.kwargs["context"].budget_context is expected
-    accounting.assert_awaited_once()
-    assert accounting.await_args.kwargs["context"] is arm.await_args.kwargs["context"]
-    assert accounting.await_args.kwargs["provider_dispatch_attempt"] is arm.return_value
+        if model in GUARDRAIL_POLICY_NATIVE_MODELS
+        else build_structured_guardrail_messages(
+            policies={"pii_detection": "Synthetic guardrail policy."},
+            content_stage="prompt",
+            user_text=model_probe._PROBE_USER_TEXT,
+        )
+    )
+    assert request["model"] == model
+    assert request["tenant_id"] == TENANT
+    assert request["allow_model_policy_fallback"] is False
+    assert request["request_timeout"] == DEFAULT_GUARDRAIL_REQUEST_TIMEOUT
+    assert request["response_format"]["type"] == "json_schema"
     probe_boundary.completion.assert_awaited_once()
-    probe_boundary.fence.assert_not_awaited()  # This case isolates settlement; the case above owns real admission.
+
+
+async def test_byo_missing_key_fails_closed_before_the_model_call(probe_boundary) -> None:
+    probe_boundary.credentials.side_effect = RuntimeError(
+        "Tenant 'contoso' is configured to use custom API keys but no key was found for provider 'openai'."
+    )
+    with pytest.raises(ValueError, match="configured to use custom API keys"):
+        await _probe()
+    probe_boundary.completion.assert_not_awaited()
+
+
+async def test_authentication_error_is_clear_and_redacts_provider_detail(probe_boundary) -> None:
+    leaked_secret = "provider-credential-in-error"
+    probe_boundary.completion.side_effect = litellm.exceptions.AuthenticationError(
+        message=f"Invalid API key: {leaked_secret}", model=MODEL, llm_provider="openai"
+    )
+    with pytest.raises(ValueError, match="credentials were unavailable or rejected") as exc_info:
+        await _probe()
+    assert leaked_secret not in str(exc_info.value)
 
 
 @pytest.mark.parametrize("target", ["tenant", "agent"])
@@ -325,5 +289,4 @@ async def test_settings_save_only_resolves_probe_funding_for_changed_model_or_po
             write.assert_not_awaited()
             commit.assert_awaited_once()
     probe_boundary.credentials.assert_not_awaited()
-    probe_boundary.capacity.assert_not_awaited()
     probe_boundary.completion.assert_not_awaited()

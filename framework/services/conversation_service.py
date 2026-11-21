@@ -1263,14 +1263,16 @@ class ConversationService:
     async def update_guardrail_evaluation_if_status(
         run_id: str,
         *,
-        expected_status: GuardrailEvaluationStatus | None,
+        evaluation_key: str,
+        expected_status: GuardrailEvaluationStatus,
         evaluation_updates: dict[str, Any],
     ) -> ConversationRunData | None:
-        """Atomically merge a guardrail transition when its durable status matches."""
+        """Atomically merge a transition into one keyed guardrail evaluation when its durable status matches."""
         updates = json_object_arg(evaluation_updates, "evaluation_updates")
         db = await get_database()
         return await db.update_conversation_run_guardrail_evaluation_if_status(
             run_id,
+            evaluation_key=evaluation_key,
             expected_status=expected_status,
             evaluation_updates=updates,
         )

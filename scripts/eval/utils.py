@@ -242,7 +242,7 @@ def run_log_key(eval_id: str, run_index: int) -> str:
     return f"{eval_id}#run{run_index}"
 
 
-_GUARDRAIL_BLOCKED_STATUSES = frozenset({"blocked"})
+_GUARDRAIL_BLOCKED_STATUSES = frozenset({"blocked", "block_pending", "block_applying"})
 
 
 def trace_log_key(scenario_id: str, turn_index: int, run_index: int) -> str:
@@ -346,13 +346,10 @@ def guardrail_blocked_run_context(run_context: dict | None) -> bool:
         return False
 
     evaluations = guardrails.get("evaluations")
-    if isinstance(evaluations, dict):
-        for evaluation in evaluations.values():
-            if isinstance(evaluation, dict) and evaluation.get("status") in _GUARDRAIL_BLOCKED_STATUSES:
-                return True
-
-    evaluation = guardrails.get("evaluation")
-    return isinstance(evaluation, dict) and evaluation.get("status") in _GUARDRAIL_BLOCKED_STATUSES
+    return isinstance(evaluations, dict) and any(
+        isinstance(evaluation, dict) and evaluation.get("status") in _GUARDRAIL_BLOCKED_STATUSES
+        for evaluation in evaluations.values()
+    )
 
 
 def response_effectively_empty(response: str | None) -> bool:

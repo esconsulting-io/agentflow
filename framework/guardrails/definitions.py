@@ -47,6 +47,10 @@ def _maximum_response_length_feedback(
     return (f"The response is {length} characters; revise it to at most {maximum} characters.",)
 
 
+def _maximum_response_length_steering(config: Mapping[str, object]) -> str:
+    return f"Keep your final response within {config['max_characters']} characters."
+
+
 _BUILTIN_GUARDRAILS: tuple[GuardrailDefinition, ...] = (
     GuardrailDefinition(
         slug=PII_GUARDRAIL_ID,
@@ -102,6 +106,7 @@ _BUILTIN_GUARDRAILS: tuple[GuardrailDefinition, ...] = (
             "Please revise your request and try again."
         ),
         cadence="first_message",
+        uses_conversation_context=True,
     ),
     GuardrailDefinition(
         slug=ROOST_OPEN_SAFETY_GUARDRAIL_ID,
@@ -157,6 +162,7 @@ _BUILTIN_GUARDRAILS: tuple[GuardrailDefinition, ...] = (
             "additionalProperties": False,
         },
         deterministic_evaluator=_maximum_response_length_feedback,
+        steering=_maximum_response_length_steering,
     ),
     GuardrailDefinition(
         slug=CITATION_MARKUP_GUARDRAIL_ID,

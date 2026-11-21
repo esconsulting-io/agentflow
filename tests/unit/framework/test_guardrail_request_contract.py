@@ -9,8 +9,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from config.settings import DEFAULT_GUARDRAIL_REQUEST_TIMEOUT
-from framework.guardrails import prompt_guardrails
-from framework.guardrails.types import GuardrailRuntimeSettings
+from framework.guardrails import llm_evaluator
 from framework.llm import model_registry
 from framework.llm.model_registry import (
     ModelSpec,
@@ -20,8 +19,16 @@ from framework.llm.reasoning import (
     ReasoningConfig,
     resolve_reasoning,
 )
+from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
 
 pytestmark = pytest.mark.unit
+
+_USAGE = LLMUsageContext(
+    agent_name=SYSTEM_USAGE_AGENT_NAME,
+    conversation_id="conv_guardrail_contract",
+    call_id="call_guardrail_contract",
+    root_call_id="call_guardrail_contract",
+)
 
 
 @pytest.fixture
@@ -38,7 +45,7 @@ def provider(monkeypatch):
         ]
     )
     monkeypatch.setattr(
-        prompt_guardrails.ServiceRegistry,
+        llm_evaluator.ServiceRegistry,
         "get",
         lambda _name: SimpleNamespace(create_chat_completion=completion),
     )
@@ -46,15 +53,15 @@ def provider(monkeypatch):
 
 
 async def _evaluate(ids: tuple[str, ...], *, model: str = "anthropic/claude-sonnet-4-6"):
-    return await prompt_guardrails._evaluate_structured_guardrails(
+    return await llm_evaluator._evaluate_structured_guardrails(
         user_text="What are your store hours?",
-        guardrail_settings={slug: GuardrailRuntimeSettings(policy=f"Evaluate {slug}.", model=model) for slug in ids},
+        policies={slug: f"Evaluate {slug}." for slug in ids},
         model=model,
         tenant="contoso",
-        conversation_id="conv_guardrail_contract",
-        root_call_id="call_guardrail_contract",
+        usage_context=_USAGE,
         content_stage="prompt",
         request_timeout=DEFAULT_GUARDRAIL_REQUEST_TIMEOUT,
+        conversation_context=(),
     )
 
 
@@ -126,7 +133,7 @@ async def test_guardrail_request_uses_least_reasoning_the_selected_model_accepts
     provider, monkeypatch, model, spec, expected
 ):
     monkeypatch.setattr(model_registry, "get_model_spec", lambda _model: spec)
-    monkeypatch.setattr(prompt_guardrails, "get_model_spec", lambda _model: spec, raising=False)
+    monkeypatch.setattr(llm_evaluator, "get_model_spec", lambda _model: spec, raising=False)
 
     await _evaluate(("pii_detection",), model=model)
 
@@ -172,19 +179,14 @@ async def test_policy_native_custom_policy_names_its_active_id_and_preserves_raw
     )
     model = "openrouter/openai/gpt-oss-safeguard-20b"
     raw_input = 'Classify "this" exactly.'
-    verdict = await prompt_guardrails._evaluate_policy_native_guardrails(
+    verdict = await llm_evaluator._evaluate_policy_native_guardrail(
         user_text=raw_input,
-        guardrail_settings={
-            "pii_detection": GuardrailRuntimeSettings(
-                policy="Detect sensitive identifiers.",
-                model=model,
-            )
-        },
+        policies={"pii_detection": "Detect sensitive identifiers."},
         model=model,
         tenant="contoso",
-        conversation_id="conv_guardrail_contract",
-        root_call_id="call_guardrail_contract",
+        usage_context=_USAGE,
         request_timeout=DEFAULT_GUARDRAIL_REQUEST_TIMEOUT,
+        conversation_context=(),
     )
     request = provider.await_args.kwargs
     assert '"pii_detection"' in request["messages"][0]["content"]

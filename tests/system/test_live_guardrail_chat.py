@@ -339,7 +339,7 @@ async def test_llm_prompt_guard_still_replaces_the_durable_response(client, agen
             response = await client.get(f"/conversations/{conversation}/runs")
             assert response.status_code == 200, response.text
             run = response.json()["runs"][0]
-            settlement = run["metadata"].get("guardrails", {}).get("evaluation", {})
+            settlement = run["metadata"].get("guardrails", {}).get("evaluations", {}).get("prompt:background", {})
             if settlement.get("status") == "blocked":
                 break
             assert settlement.get("status") not in {"blocked_not_applied", "superseded"}, settlement

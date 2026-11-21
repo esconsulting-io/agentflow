@@ -15,7 +15,7 @@ import uuid
 import pytest
 from sqlalchemy import text
 
-from framework.guardrails import catalog as guardrail_catalog, prompt_guardrails
+from framework.guardrails import catalog as guardrail_catalog, llm_evaluator
 from framework.guardrails.catalog import (
     GuardrailBuiltInError,
     GuardrailDeleteForbiddenError,
@@ -37,7 +37,7 @@ from framework.guardrails.constants import (
     PII_GUARDRAIL_ID,
 )
 from framework.guardrails.execution import evaluate_guardrails, resolve_guardrail_execution_plan
-from framework.guardrails.prompt_guardrails import GuardrailModelResponse
+from framework.guardrails.llm_evaluator import GuardrailModelResponse
 from framework.services.tenant_llm_service import get_tenant_llm_service
 from tests.fixtures.disposable_guardrail_tenant import disposable_guardrail_tenant
 
@@ -267,7 +267,7 @@ async def test_a_failed_policy_native_evaluation_is_not_rerun_on_another_model(
         clear = {"state": 0, "label": "", "evidence": "", "triggered_guardrail_ids": []}
         return GuardrailModelResponse(content=json.dumps(clear), finish_reason="stop")
 
-    monkeypatch.setattr(prompt_guardrails, "_call_guardrail_model", model_call)
+    monkeypatch.setattr(llm_evaluator, "call_guardrail_model", model_call)
     async with disposable_guardrail_tenant("no-fallback") as (tenant, db):
         agent = await db.upsert_agent({"name": f"Guardrail No Fallback {uuid.uuid4().hex}"})
         for slug in (PII_GUARDRAIL_ID, ADHERENCE_GUARDRAIL_ID):

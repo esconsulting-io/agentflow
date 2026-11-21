@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.guardrails import execution, prompt_guardrails
+from framework.guardrails import execution, llm_evaluator
 from framework.guardrails.definitions import load_guardrail_definitions
 
 pytestmark = pytest.mark.unit
@@ -48,15 +48,13 @@ def provider(monkeypatch):
         )
     )
     monkeypatch.setattr(
-        prompt_guardrails.ServiceRegistry,
+        llm_evaluator.ServiceRegistry,
         "get",
         lambda _name: SimpleNamespace(
             create_chat_completion=completion,
         ),
     )
-    monkeypatch.setattr(
-        prompt_guardrails, "_require_available_guardrail_models", AsyncMock(side_effect=lambda settings, **_: settings)
-    )
+    monkeypatch.setattr(llm_evaluator, "_require_available_guardrail_models", AsyncMock(return_value=None))
     return completion
 
 

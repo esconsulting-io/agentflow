@@ -2208,10 +2208,11 @@ class PostgreSQLDatabase(
         self,
         run_id: str,
         *,
-        expected_status: str | None,
+        evaluation_key: str,
+        expected_status: str,
         evaluation_updates: dict[str, Any],
     ) -> ConversationRunData | None:
-        """Merge guardrail evaluation fields only when its current status matches.
+        """Merge ``evaluation_updates`` into ``guardrails.evaluations[evaluation_key]`` when its status matches.
 
         The row lock makes stale settlement recovery a compare-and-set against
         the same durable row updated by the live guardrail worker. Whichever
@@ -2228,16 +2229,20 @@ class PostgreSQLDatabase(
                     return None
 
                 metadata = dict(typing_cast(dict[str, Any], db_run.extra_metadata))
-                existing_guardrails = metadata.get("guardrails")
-                guardrails = dict(existing_guardrails) if isinstance(existing_guardrails, dict) else {}
-                existing_evaluation = guardrails.get("evaluation")
-                evaluation = dict(existing_evaluation) if isinstance(existing_evaluation, dict) else {}
-                if evaluation.get("status") != expected_status:
+                guardrails = metadata.get("guardrails")
+                if not isinstance(guardrails, dict):
+                    return None
+                evaluations = guardrails.get("evaluations")
+                if not isinstance(evaluations, dict):
+                    return None
+                evaluation = evaluations.get(evaluation_key)
+                if not isinstance(evaluation, dict) or evaluation.get("status") != expected_status:
                     return None
 
-                evaluation.update(evaluation_updates)
-                guardrails["evaluation"] = evaluation
-                metadata["guardrails"] = guardrails
+                metadata["guardrails"] = {
+                    **guardrails,
+                    "evaluations": {**evaluations, evaluation_key: {**evaluation, **evaluation_updates}},
+                }
                 db_run.extra_metadata = typing_cast(Any, metadata)
                 db_run.updated_at = typing_cast(Any, utc_now_naive())
 

@@ -16,7 +16,6 @@ from framework.execution.scoped_runtime import (
     resource_is_enabled_by_runtime_decisions,
     runtime_resource_decisions,
 )
-from framework.guardrails import prompt_guardrails
 from framework.guardrails.config import validate_guardrail_config
 from framework.guardrails.constants import (
     GUARDRAIL_BLOCK_STATE,
@@ -34,13 +33,14 @@ from framework.guardrails.definition import (
     GuardrailEvaluatorType,
     GuardrailExecutionMode,
     GuardrailStage,
+    GuardrailSteering,
     GuardrailViolationAction,
     is_custom_guardrail_slug,
     validate_guardrail_evaluator_settings,
 )
 from framework.guardrails.definitions import get_guardrail_definition
+from framework.guardrails.llm_evaluator import evaluate_guardrail_policies
 from framework.guardrails.review import build_guardrail_evaluation_record
-from framework.guardrails.types import GuardrailRuntimeSettings
 from framework.guardrails.validation import validate_guardrail_check_every_n_messages, validate_guardrail_on_violation
 from framework.services.conversation_service import ConversationService
 
@@ -61,6 +61,8 @@ class GuardrailRuntime:
     replacement_message: str
     deterministic_evaluator: DeterministicGuardrailEvaluator | None = None
     user_prompt_only: bool = False
+    uses_conversation_context: bool = False
+    steering: GuardrailSteering | None = None
     available: bool = True
     check_every_n_messages: int = 1
     on_violation: GuardrailViolationAction = "correct"
@@ -180,6 +182,9 @@ def _runtime_from_row(row: dict[str, object]) -> GuardrailRuntime:
         replacement_message=replacement_message,
         deterministic_evaluator=definition.deterministic_evaluator if definition else None,
         user_prompt_only=definition.user_prompt_only if definition else False,
+        # A tenant-authored guardrail has no definition; it judges a prompt in the context of the dialogue.
+        uses_conversation_context=definition.uses_conversation_context if definition else True,
+        steering=definition.steering if definition else None,
         available=available,
     )
 
@@ -255,37 +260,29 @@ async def evaluate_guardrails(
     model_policy: TenantModelPolicy | None,
     conversation_context: tuple[dict[str, str], ...] = (),
 ) -> GuardrailEvaluation:
-    decisions = runtime_resource_decisions(get_auth_principal())
-    guardrails = tuple(guardrail for guardrail in guardrails if _guardrail_runs_for_caller(guardrail, decisions))
+    """Evaluate ``content`` against guardrails already resolved for this caller by the execution plan.
+
+    When several failing guardrails replace the response, the first in assignment order supplies the replacement.
+    """
     if not guardrails:
         return GuardrailEvaluation(passed=True)
     if any(item.stage != stage for item in guardrails):
         raise ValueError(f"{stage} evaluation received a guardrail for another stage")
 
-    deterministic = [item for item in guardrails if item.evaluator_type == "deterministic"]
-    terminal_rules = {
-        item.slug: item.replacement_message
-        for item in guardrails
-        if item.stage == "response" and item.on_violation == "replace"
-    }
-    llm_guardrails = [item for item in guardrails if item.evaluator_type == "llm"]
-    results = [_evaluate_deterministic(content, item) for item in deterministic]
+    results = [_evaluate_deterministic(content, item) for item in guardrails if item.evaluator_type == "deterministic"]
+    llm_guardrails = tuple(item for item in guardrails if item.evaluator_type == "llm")
     if llm_guardrails:
         if not tenant or not conversation_id or not root_call_id:
             raise ValueError("LLM guardrail evaluation requires tenant, conversation_id, and root_call_id")
-        settings: dict[str, GuardrailRuntimeSettings] = {}
-        for item in llm_guardrails:
-            assert item.policy is not None and item.model is not None
-            settings[item.slug] = GuardrailRuntimeSettings(policy=item.policy, model=item.model)
-        verdict = await prompt_guardrails.evaluate_guardrail_policies(
+        verdict = await evaluate_guardrail_policies(
             user_text=content,
-            guardrail_settings=settings,
+            guardrails=llm_guardrails,
             tenant=tenant,
             conversation_id=conversation_id,
             root_call_id=root_call_id,
             model_policy=model_policy,
             content_stage=stage,
-            **({"conversation_context": conversation_context} if conversation_context else {}),
+            conversation_context=conversation_context,
             # Native strict-output providers may compile a cold schema before
             # returning anything. Only detached checks get that longer window;
             # a blocking or mixed-mode evaluation keeps the interactive budget.
@@ -296,12 +293,8 @@ async def evaluate_guardrails(
             ),
         )
         if verdict.state == GUARDRAIL_BLOCK_STATE:
+            # A non-clear verdict names at least one active guardrail and carries a label or evidence.
             triggered = verdict.triggered_guardrail_ids
-            replacement = next(
-                (item.replacement_message for item in llm_guardrails if item.slug in triggered),
-                llm_guardrails[0].replacement_message,
-            )
-            feedback = verdict.evidence or verdict.label or "The response violated an assigned guardrail."
             results.append(
                 GuardrailEvaluation(
                     passed=False,
@@ -309,8 +302,10 @@ async def evaluate_guardrails(
                     label=verdict.label,
                     evidence=verdict.evidence,
                     triggered_guardrail_ids=triggered,
-                    feedback=(feedback,),
-                    replacement_message=replacement,
+                    feedback=(verdict.evidence if verdict.evidence is not None else verdict.label,),
+                    replacement_message=next(
+                        item.replacement_message for item in llm_guardrails if item.slug in triggered
+                    ),
                 )
             )
         elif verdict.state == GUARDRAIL_CAUTION_STATE:
@@ -330,8 +325,14 @@ async def evaluate_guardrails(
         )
     evidence_result = next((result for result in failed if result.label or result.evidence), failed[0])
     triggered_ids = tuple(guardrail_id for result in failed for guardrail_id in result.triggered_guardrail_ids)
-    terminal_id = next((slug for slug in sorted(terminal_rules) if slug in triggered_ids), None)
-    replacement = terminal_rules[terminal_id] if terminal_id is not None else failed[0].replacement_message
+    terminal = next(
+        (
+            item
+            for item in guardrails
+            if item.stage == "response" and item.on_violation == "replace" and item.slug in triggered_ids
+        ),
+        None,
+    )
     return GuardrailEvaluation(
         passed=False,
         state=GUARDRAIL_BLOCK_STATE,
@@ -339,8 +340,8 @@ async def evaluate_guardrails(
         evidence=evidence_result.evidence,
         triggered_guardrail_ids=triggered_ids,
         feedback=tuple(message for result in failed for message in result.feedback),
-        replacement_message=replacement,
-        end_turn=terminal_id is not None,
+        replacement_message=terminal.replacement_message if terminal is not None else failed[0].replacement_message,
+        end_turn=terminal is not None,
     )
 
 

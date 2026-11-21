@@ -28,7 +28,7 @@ from app.endpoints.execution import (
 from app.endpoints.shared import BaseAgentRequest, ChatResponseVariant
 from framework.database.base import compare_variant_group, compare_variant_index
 from framework.execution.runtime_context import RuntimeContext
-from framework.guardrails.prompt_guardrails import PromptGuardrailJob
+from framework.guardrails.prompt_block import PromptGuardrailJob
 from framework.llm.reasoning import ReasoningConfig
 from framework.models.executable import Event, EventMetadata, EventType
 from framework.services.agent_chat_runtime import is_root_error_event

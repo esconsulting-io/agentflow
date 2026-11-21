@@ -45,13 +45,6 @@ _PAID_EXITS = (
         count=2,
     ),
     _PaidExit(
-        "Guardrail model probe",
-        "framework/guardrails/model_probe.py",
-        "probe_guardrail_model",
-        "litellm.acompletion",
-        "arm_provider_dispatch_accounting",
-    ),
-    _PaidExit(
         "Document and query embedding",
         "framework/knowledge/embedders/litellm_embedder.py",
         "_dispatch_embedding",
@@ -90,7 +83,13 @@ _RAW_PAID_TRANSPORT_OWNERS = {
     ("framework/llm/litellm_service.py", "_litellm_any.aresponses"): Counter(
         {"create_response/_open_responses_stream": 1, "create_response": 1}
     ),
-    ("framework/guardrails/model_probe.py", "litellm.acompletion"): Counter({"probe_guardrail_model": 1}),
+    # Guardrail evaluation and the settings probe dispatch only through the Chat Completions exit above.
+    ("framework/guardrails/model_probe.py", "litellm.acompletion"): Counter(),
+    ("framework/guardrails/llm_evaluator.py", "litellm.acompletion"): Counter(),
+    ("framework/guardrails/model_probe.py", "call_guardrail_model"): Counter({"probe_guardrail_model": 1}),
+    ("framework/guardrails/llm_evaluator.py", "llm_service.create_chat_completion"): Counter(
+        {"call_guardrail_model": 1}
+    ),
     ("framework/knowledge/embedders/litellm_embedder.py", "litellm.aembedding"): Counter(
         {"_aembedding_single_attempt": 1, "aembedding_with_exact_provider_receipt": 2}
     ),

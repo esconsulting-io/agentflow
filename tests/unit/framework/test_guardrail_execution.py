@@ -9,7 +9,7 @@ from framework.context.tool_context import set_auth_principal
 from framework.guardrails import execution
 from framework.guardrails.constants import GUARDRAIL_BLOCK_STATE
 from framework.guardrails.definitions import load_guardrail_definitions
-from framework.guardrails.prompt_guardrails import GuardrailVerdict
+from framework.guardrails.llm_evaluator import GuardrailVerdict
 
 pytestmark = pytest.mark.unit
 
@@ -110,6 +110,36 @@ async def test_resolve_execution_plan_partitions_stage_and_mode(monkeypatch) -> 
 
 
 @pytest.mark.asyncio
+async def test_runtimes_carry_definition_context_use_and_steering(monkeypatch) -> None:
+    custom_slug = "custom_" + "0" * 32
+    rows = [
+        _row("adherence_detection", stage="prompt", execution_mode="background", evaluator_type="llm"),
+        _row("pii_detection", stage="prompt", execution_mode="background", evaluator_type="llm"),
+        _row(custom_slug, stage="prompt", execution_mode="background", evaluator_type="llm"),
+        _row(
+            "maximum_response_length",
+            stage="response",
+            execution_mode="blocking",
+            evaluator_type="deterministic",
+            config={"max_characters": 280},
+        ),
+    ]
+    monkeypatch.setattr(execution, "get_database", AsyncMock(return_value=_GuardrailDB(rows)))
+
+    plan = await execution.resolve_guardrail_execution_plan("agent-1")
+
+    assert {item.slug: item.uses_conversation_context for item in plan.prompt_background} == {
+        "adherence_detection": True,
+        "pii_detection": False,
+        custom_slug: True,
+    }
+    (length,) = plan.response_blocking
+    assert length.steering is not None
+    assert length.steering(length.config) == "Keep your final response within 280 characters."
+    assert all(item.steering is None for item in plan.prompt_background)
+
+
+@pytest.mark.asyncio
 async def test_resolve_execution_plan_uses_assigned_instance_cadence(monkeypatch) -> None:
     rows = [
         _row(
@@ -150,7 +180,7 @@ async def test_resolve_execution_plan_uses_assigned_instance_cadence(monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_scoped_guardrail_remove_filters_execution_plan_and_direct_evaluation(monkeypatch) -> None:
+async def test_scoped_guardrail_remove_filters_execution_plan(monkeypatch) -> None:
     row = _row(
         "maximum_response_length",
         stage="response",
@@ -162,21 +192,10 @@ async def test_scoped_guardrail_remove_filters_execution_plan_and_direct_evaluat
     set_auth_principal(_scoped_guardrail_principal(slug="maximum_response_length", enabled=False))
     try:
         plan = await execution.resolve_guardrail_execution_plan("agent-1")
-        guardrail = execution._runtime_from_row(row)  # noqa: SLF001 - direct-boundary regression
-        result = await execution.evaluate_guardrails(
-            "too long",
-            (guardrail,),
-            stage="response",
-            tenant=None,
-            conversation_id=None,
-            root_call_id=None,
-            model_policy=None,
-        )
     finally:
         set_auth_principal(None)
 
     assert plan.response_blocking == ()
-    assert result.passed is True
 
 
 @pytest.mark.asyncio
@@ -193,20 +212,9 @@ async def test_descendant_enablement_cannot_restore_an_unavailable_guardrail(mon
     set_auth_principal(_scoped_guardrail_principal(slug="maximum_response_length", enabled=True))
     try:
         plan = await execution.resolve_guardrail_execution_plan("agent-1")
-        runtime = execution._runtime_from_row(row)
-        result = await execution.evaluate_guardrails(
-            "too long",
-            (runtime,),
-            stage="response",
-            tenant=None,
-            conversation_id=None,
-            root_call_id=None,
-            model_policy=None,
-        )
     finally:
         set_auth_principal(None)
     assert plan.response_blocking == ()
-    assert result.passed is True
 
 
 @pytest.mark.asyncio
@@ -291,7 +299,7 @@ async def test_llm_response_guardrail_uses_response_stage_and_returns_feedback(m
         )
     )
     monkeypatch.setattr(
-        "framework.guardrails.prompt_guardrails.evaluate_guardrail_policies",
+        "framework.guardrails.execution.evaluate_guardrail_policies",
         evaluate,
     )
     guardrail = execution.GuardrailRuntime(

@@ -13,6 +13,7 @@ from framework.database.base import (
     validate_conversation_grant_source,
     validate_conversation_grant_values,
 )
+from framework.guardrails.constants import GuardrailEvaluationStatus
 from framework.services.agent_lab_conversations import (
     AGENT_LAB_CANDIDATES_KEY,
     AGENT_LAB_CONVERSATION_ID_KEY,
@@ -418,14 +419,16 @@ async def test_guardrail_evaluation_transition_uses_database_compare_and_set():
     with patch("framework.services.conversation_service.get_database", new=AsyncMock(return_value=db)):
         result = await ConversationService.update_guardrail_evaluation_if_status(
             "run_123",
-            expected_status="block_pending",
+            evaluation_key="prompt:background",
+            expected_status=GuardrailEvaluationStatus.BLOCK_PENDING,
             evaluation_updates=updates,
         )
 
     assert result.id == "run_123"
     db.update_conversation_run_guardrail_evaluation_if_status.assert_awaited_once_with(
         "run_123",
-        expected_status="block_pending",
+        evaluation_key="prompt:background",
+        expected_status=GuardrailEvaluationStatus.BLOCK_PENDING,
         evaluation_updates=updates,
     )
 

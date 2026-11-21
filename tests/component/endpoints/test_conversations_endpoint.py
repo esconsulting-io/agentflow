@@ -70,6 +70,7 @@ from framework.services.agent_lab_conversations import (
 from framework.services.artifact_draft_projection import ArtifactPrivacyContext
 from framework.services.conversation_info_service import ConversationInfo
 from framework.services.goal_service import GoalServiceError, GoalVersionConflictError
+from framework.utils.datetime_utils import utc_now_naive
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [
@@ -2201,9 +2202,15 @@ async def test_conversation_stream_waits_for_pending_guardrail_replacement():
         extra_metadata={"guardrail_block": True, "guardrail_label": "off_topic"},
     )
     pending_run = _make_run(conversation_id="conv_guardrail_pending", status="cancelled")
-    pending_run.metadata = {"guardrails": {"evaluation": {"status": "block_pending"}}}
+    pending_run.metadata = {
+        "guardrails": {
+            "evaluations": {
+                "prompt:background": {"status": "block_pending", "evaluated_at": utc_now_naive().isoformat()}
+            }
+        }
+    }
     blocked_run = _make_run(conversation_id="conv_guardrail_pending", status="cancelled")
-    blocked_run.metadata = {"guardrails": {"evaluation": {"status": "blocked"}}}
+    blocked_run.metadata = {"guardrails": {"evaluations": {"prompt:background": {"status": "blocked"}}}}
 
     part_snapshots = [
         [user_part, cancelled_part],

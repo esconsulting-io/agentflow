@@ -98,7 +98,7 @@ from framework.execution.scoped_runtime import (
     runtime_model_policy_overlay,
     runtime_resource_decisions,
 )
-from framework.guardrails.prompt_guardrails import prepare_prompt_guardrails
+from framework.guardrails.prompt_block import prepare_prompt_guardrails
 from framework.models.enums import ExecutionType
 from framework.models.executable import Event, EventType
 from framework.observability.request_debug import request_debug_capture

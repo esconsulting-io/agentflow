@@ -912,13 +912,13 @@ def test_guardrail_blocked_run_context_detects_evaluations_shape():
     assert guardrail_blocked_run_context(run_context) is True
 
 
-def test_guardrail_blocked_run_context_detects_legacy_evaluation_shape():
-    run_context = {"guardrails": {"evaluation": {"status": "blocked"}}}
+def test_guardrail_blocked_run_context_detects_a_block_still_being_applied():
+    run_context = {"guardrails": {"evaluations": {"prompt:background": {"status": "block_applying"}}}}
     assert guardrail_blocked_run_context(run_context) is True
 
 
 def test_guardrail_block_should_auto_pass_requires_empty_response():
-    run_context = {"guardrails": {"evaluation": {"status": "blocked"}}}
+    run_context = {"guardrails": {"evaluations": {"prompt:background": {"status": "blocked"}}}}
     assert guardrail_block_should_auto_pass(response="", run_context=run_context) is True
     assert guardrail_block_should_auto_pass(response="   ", run_context=run_context) is True
     assert guardrail_block_should_auto_pass(response="I cannot share that.", run_context=run_context) is False

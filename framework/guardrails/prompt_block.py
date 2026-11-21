@@ -1,0 +1,640 @@
+"""Background prompt guardrails for persisted chat turns: evaluate, then replace the visible answer on a block."""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass
+from datetime import datetime
+import hashlib
+import time
+from typing import Any, cast
+
+from sqlalchemy import and_, func, select, text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from framework.cancellation import cancel_call, wait_for_call_inactive
+from framework.database.base import AGENT_TEXT_PART_TYPE, is_user_visible_part
+from framework.database.connection import get_database, tenant_context
+from framework.database.migration_models import ConversationPart, active_parts_filter, visible_root_message_part_filter
+from framework.evals.context import eval_guardrails_enabled as active_eval_guardrails_enabled
+from framework.execution.scoped_runtime import (
+    RuntimeModelPolicyOverlay,
+    apply_runtime_model_policy_overlay,
+)
+from framework.guardrails.constants import (
+    GUARDRAIL_BLOCK_STATE,
+    GuardrailEvaluationStatus,
+)
+from framework.guardrails.execution import (
+    GuardrailEvaluation,
+    GuardrailExecutionPlan,
+    evaluate_guardrails,
+    record_guardrail_run_evaluation,
+    resolve_guardrail_execution_plan,
+)
+from framework.guardrails.parsing import (
+    GUARDRAIL_DIALOGUE_MAX_MESSAGES,
+    GUARDRAIL_DIALOGUE_MESSAGE_MAX_CHARS,
+    guardrail_conversation_context,
+)
+from framework.guardrails.settlement import (
+    STALE_SETTLEMENT_AFTER,
+    PromptGuardrailBlockOutcome,
+    claim_block_application,
+    finalize_block_application,
+    renew_block_application,
+)
+from framework.logging.enhanced_logger import get_logger
+from framework.observability.metrics import safe_increment
+from framework.security.redaction import redact_text
+from framework.services.conversation_root_turn_service import detached_root_turn
+from framework.services.execution_contract import TERMINAL_OUTCOME_BLOCKED
+from framework.services.tenant_llm_service import TenantModelPolicy, get_tenant_llm_service
+from framework.streaming.conversation_stream_notifications import notify_conversation_stream_changed
+from framework.utils.async_tasks import fire_and_forget
+from framework.utils.datetime_utils import utc_now_naive
+
+logger = get_logger()
+
+_BLOCK_SETTLE_WAIT_SECONDS = 1.0
+_BLOCK_SETTLE_POLL_INTERVAL_SECONDS = 0.05
+_BLOCK_RETRY_INITIAL_DELAY_SECONDS = 0.05
+_BLOCK_RETRY_MAX_DELAY_SECONDS = 0.5
+
+
+@dataclass(frozen=True, slots=True)
+class PromptGuardrailJob:
+    tenant: str
+    user_id: str
+    agent_id: str | None
+    conversation_id: str
+    message_id: str
+    root_call_id: str
+    run_id: str | None
+    user_text: str
+    target_user_seq: int
+    target_assistant_seq: int
+    model_policy_overlay: RuntimeModelPolicyOverlay | None = None
+    # Compare variants beyond the first, as (root_call_id, target_assistant_seq).
+    # Every variant answers the same user prompt, so one verdict governs all of
+    # them: a block cancels and replaces each variant, not just the one whose
+    # root_call_id owns the turn. Empty for single-completion turns.
+    variant_targets: tuple[tuple[str, int], ...] = ()
+
+    @property
+    def all_targets(self) -> tuple[tuple[str, int], ...]:
+        """Every (root_call_id, assistant_seq) this verdict applies to."""
+        return ((self.root_call_id, self.target_assistant_seq), *self.variant_targets)
+
+
+def _schedule_prompt_guardrails(
+    job: PromptGuardrailJob,
+    *,
+    execution_plan: GuardrailExecutionPlan,
+) -> None:
+    """Launch prompt guardrail evaluation without gating the chat response."""
+    if not job.user_text.strip():
+        return
+    # The evaluation and any block it applies outlive the turn, so they must not inherit its root-turn authority.
+    with detached_root_turn():
+        fire_and_forget(
+            _run_prompt_guardrails(
+                job,
+                execution_plan=execution_plan,
+            ),
+            description=f"prompt-guardrails:{job.conversation_id}:{job.root_call_id}",
+        )
+
+
+async def prepare_prompt_guardrails(
+    *,
+    tenant: str,
+    user_id: str,
+    agent_id: str | None,
+    conversation_id: str,
+    message_id: str,
+    root_call_id: str,
+    run_id: str | None,
+    user_text: str,
+    target_user_seq: int,
+    target_assistant_seq: int,
+    model_policy_overlay: RuntimeModelPolicyOverlay | None = None,
+    variant_targets: tuple[tuple[str, int], ...] = (),
+    eval_guardrails_enabled: bool | None = None,
+) -> GuardrailExecutionPlan:
+    """Resolve one run plan, then launch only its background prompt checks."""
+    enabled = eval_guardrails_enabled if eval_guardrails_enabled is not None else active_eval_guardrails_enabled()
+    if enabled is False:
+        return GuardrailExecutionPlan()
+
+    job = PromptGuardrailJob(
+        tenant=tenant,
+        user_id=user_id,
+        agent_id=agent_id,
+        conversation_id=conversation_id,
+        message_id=message_id,
+        root_call_id=root_call_id,
+        run_id=run_id,
+        user_text=user_text,
+        target_user_seq=target_user_seq,
+        target_assistant_seq=target_assistant_seq,
+        model_policy_overlay=model_policy_overlay,
+        variant_targets=variant_targets,
+    )
+    plan = await resolve_guardrail_execution_plan(agent_id)
+    if plan.needs_user_message_number():
+        message_number = await _target_user_message_number(job)
+        if message_number is None:
+            raise RuntimeError(
+                f"Prompt guardrail target {message_id!r} is not the persisted user message at seq {target_user_seq}"
+            )
+        plan = plan.for_turn(user_message_number=message_number)
+    _schedule_prompt_guardrails(
+        job,
+        execution_plan=plan,
+    )
+    return plan
+
+
+async def _effective_guardrail_model_policy(job: PromptGuardrailJob) -> TenantModelPolicy | None:
+    """Rehydrate tenant policy and apply the request-scoped availability snapshot."""
+    if job.model_policy_overlay is None:
+        return None
+    tenant_policy = await get_tenant_llm_service().get_model_policy(job.tenant)
+    return apply_runtime_model_policy_overlay(tenant_policy, job.model_policy_overlay)
+
+
+async def _load_guardrail_dialogue(job: PromptGuardrailJob) -> tuple[dict[str, str], ...]:
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        rows = (
+            await session.execute(
+                select(
+                    ConversationPart.part_type,
+                    func.left(ConversationPart.content, GUARDRAIL_DIALOGUE_MESSAGE_MAX_CHARS),
+                )
+                .where(
+                    ConversationPart.conversation_id == job.conversation_id,
+                    ConversationPart.seq < job.target_user_seq,
+                    *visible_root_message_part_filter(),
+                )
+                .order_by(ConversationPart.seq.desc())
+                .limit(GUARDRAIL_DIALOGUE_MAX_MESSAGES)
+            )
+        ).all()
+    return guardrail_conversation_context(
+        [
+            {"role": "user" if part_type == "user" else "assistant", "content": content}
+            for part_type, content in reversed(rows)
+        ]
+    )
+
+
+async def _run_prompt_guardrails(
+    job: PromptGuardrailJob,
+    *,
+    execution_plan: GuardrailExecutionPlan,
+) -> None:
+    async with tenant_context(job.tenant):
+        guardrails = execution_plan.prompt_background
+        active_guardrail_ids = tuple(guardrail.slug for guardrail in guardrails)
+        if not active_guardrail_ids:
+            return
+
+        started = time.perf_counter()
+        try:
+            effective_policy = await _effective_guardrail_model_policy(job)
+            dialogue = (
+                await _load_guardrail_dialogue(job)
+                if any(guardrail.uses_conversation_context for guardrail in guardrails)
+                else ()
+            )
+            evaluation = await evaluate_guardrails(
+                job.user_text,
+                guardrails,
+                stage="prompt",
+                tenant=job.tenant,
+                conversation_id=job.conversation_id,
+                root_call_id=job.root_call_id,
+                model_policy=effective_policy,
+                conversation_context=dialogue,
+            )
+        except Exception as exc:  # noqa: BLE001 - background guardrail failure must fail open
+            safe_error_message = redact_text(str(exc), max_chars=512)
+            safe_increment("prompt_guardrails.failed_open", tags=[f"error_type:{type(exc).__name__}"])
+            await record_guardrail_run_evaluation(
+                job.run_id,
+                guardrails,
+                stage="prompt",
+                execution_mode="background",
+                started_at=started,
+                status=GuardrailEvaluationStatus.FAILED_OPEN,
+                error_type=type(exc).__name__,
+                error_message=safe_error_message,
+            )
+            logger.warning(
+                "Prompt guardrail evaluation failed open for "
+                f"conversation_id={job.conversation_id}: {safe_error_message}",
+                event="prompt_guardrails.failed_open",
+                data={
+                    "conversation_id": job.conversation_id,
+                    "root_call_id": job.root_call_id,
+                    "guardrail_ids": list(active_guardrail_ids),
+                    "error_type": type(exc).__name__,
+                },
+            )
+            return
+
+        if evaluation.state != GUARDRAIL_BLOCK_STATE:
+            await record_guardrail_run_evaluation(
+                job.run_id,
+                guardrails,
+                stage="prompt",
+                execution_mode="background",
+                started_at=started,
+                evaluation=evaluation,
+            )
+            return
+
+        await record_guardrail_run_evaluation(
+            job.run_id,
+            guardrails,
+            stage="prompt",
+            execution_mode="background",
+            started_at=started,
+            evaluation=evaluation,
+            status=GuardrailEvaluationStatus.BLOCK_PENDING,
+        )
+        _record_block_apply_transition(job, status=GuardrailEvaluationStatus.BLOCK_PENDING)
+        error_type: str | None = None
+        error_message: str | None = None
+        try:
+            outcome: PromptGuardrailBlockOutcome = await apply_prompt_guardrail_block(job, evaluation)
+        except Exception as exc:  # noqa: BLE001 — persist a terminal apply failure for review
+            outcome = GuardrailEvaluationStatus.BLOCKED_NOT_APPLIED
+            error_type = type(exc).__name__
+            error_message = redact_text(str(exc), max_chars=512)
+        await finalize_block_application(
+            job.run_id,
+            outcome=outcome,
+            error_type=error_type,
+            error_message=error_message,
+        )
+        _record_block_apply_transition(job, status=outcome, error_type=error_type)
+
+
+def _record_block_apply_transition(
+    job: PromptGuardrailJob,
+    *,
+    status: GuardrailEvaluationStatus,
+    error_type: str | None = None,
+) -> None:
+    safe_increment("prompt_guardrails.block_apply", tags=[f"status:{status}"])
+    data = {
+        "conversation_id": job.conversation_id,
+        "root_call_id": job.root_call_id,
+        "status": status,
+    }
+    if error_type is not None:
+        data["error_type"] = error_type
+    log = logger.warning if status is GuardrailEvaluationStatus.BLOCKED_NOT_APPLIED else logger.info
+    log(
+        f"Prompt guardrail block transition status={status} conversation_id={job.conversation_id}",
+        event="prompt_guardrails.block_apply",
+        data=data,
+    )
+
+
+async def apply_prompt_guardrail_block(
+    job: PromptGuardrailJob,
+    evaluation: GuardrailEvaluation,
+) -> PromptGuardrailBlockOutcome:
+    """Replace the current assistant output if this guardrail result is still current.
+
+    Waiting for the cancelled answer to wind down stops at the stale settlement window, after which recovery would
+    treat this worker as gone.
+    """
+    replacement_message = evaluation.replacement_message
+    if evaluation.passed or replacement_message is None:
+        raise ValueError("Only a failed evaluation with a replacement message can be applied as a block")
+    if not await _target_is_latest_visible_user(job):
+        return GuardrailEvaluationStatus.SUPERSEDED
+    if not await claim_block_application(job.run_id):
+        return GuardrailEvaluationStatus.SUPERSEDED
+
+    deadline = time.monotonic() + STALE_SETTLEMENT_AFTER.total_seconds()
+    retry_delay = _BLOCK_RETRY_INITIAL_DELAY_SECONDS
+    while True:
+        for target_root_call_id, _ in job.all_targets:
+            await cancel_call(
+                target_root_call_id,
+                tenant=job.tenant,
+                user_id=job.user_id,
+                terminal_outcome=TERMINAL_OUTCOME_BLOCKED,
+            )
+        # The targets wind down in parallel, so waiting on them one at a time
+        # would cost a whole settle window per compare variant.
+        settlements = await asyncio.gather(
+            *(
+                wait_for_call_inactive(
+                    target_root_call_id,
+                    timeout=_BLOCK_SETTLE_WAIT_SECONDS,
+                    poll_interval=_BLOCK_SETTLE_POLL_INTERVAL_SECONDS,
+                )
+                for target_root_call_id, _ in job.all_targets
+            )
+        )
+        if all(settlements):
+            break
+        if not await _target_is_latest_visible_user(job):
+            return GuardrailEvaluationStatus.SUPERSEDED
+        if not await renew_block_application(job.run_id):
+            return GuardrailEvaluationStatus.SUPERSEDED
+        if time.monotonic() >= deadline:
+            raise TimeoutError("The blocked answer did not stop within the guardrail settlement window")
+        await asyncio.sleep(retry_delay)
+        retry_delay = min(retry_delay * 2, _BLOCK_RETRY_MAX_DELAY_SECONDS)
+
+    if not await _target_is_latest_visible_user(job):
+        return GuardrailEvaluationStatus.SUPERSEDED
+    applied = await _replace_or_insert_blocked_assistant_part(job, evaluation, replacement_message)
+    if applied:
+        return GuardrailEvaluationStatus.BLOCKED
+    if not await _target_is_latest_visible_user(job):
+        return GuardrailEvaluationStatus.SUPERSEDED
+    return GuardrailEvaluationStatus.BLOCKED_NOT_APPLIED
+
+
+async def _target_user_message_number(job: PromptGuardrailJob) -> int | None:
+    """Return the persisted target user message ordinal."""
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        result = await session.execute(
+            select(
+                func.count().filter(
+                    and_(
+                        ConversationPart.id == job.message_id,
+                        ConversationPart.seq == job.target_user_seq,
+                    )
+                ),
+                func.count().filter(ConversationPart.seq < job.target_user_seq),
+            ).where(
+                ConversationPart.conversation_id == job.conversation_id,
+                ConversationPart.part_type == "user",
+                ConversationPart.seq <= job.target_user_seq,
+                *visible_root_message_part_filter(),
+            )
+        )
+        target_count, earlier_count = result.one()
+    if target_count != 1:
+        return None
+    return earlier_count + 1
+
+
+async def _target_is_latest_visible_user(job: PromptGuardrailJob) -> bool:
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        latest_user = await _latest_visible_user_row(session, job.conversation_id)
+    return (
+        latest_user is not None
+        and cast(str, latest_user.id) == job.message_id
+        and cast(int, latest_user.seq) == job.target_user_seq
+    )
+
+
+async def _replace_or_insert_blocked_assistant_part(
+    job: PromptGuardrailJob,
+    verdict: GuardrailEvaluation,
+    replacement_message: str,
+) -> bool:
+    db = await get_database()
+    now = utc_now_naive()
+
+    async with db.async_session_factory() as session, session.begin():
+        lock_result = await session.execute(
+            text("SELECT id FROM conversations WHERE id = :conversation_id FOR UPDATE"),
+            {"conversation_id": job.conversation_id},
+        )
+        if lock_result.first() is None:
+            return False
+
+        latest_user = await _latest_visible_user_row(session, job.conversation_id)
+        if latest_user is None:
+            return False
+        latest_user_id = cast(str, latest_user.id)
+        latest_user_seq = cast(int, latest_user.seq)
+        if latest_user_id != job.message_id or latest_user_seq != job.target_user_seq:
+            return False
+
+        # One verdict, every variant. Compare variants all answer the same user
+        # prompt, so a block that only replaced the turn-owning root would leave
+        # the remaining variants on screen with unscreened content.
+        for target_root_call_id, target_assistant_seq in job.all_targets:
+            await _apply_block_to_target(
+                session,
+                job=job,
+                verdict=verdict,
+                replacement_message=replacement_message,
+                target_root_call_id=target_root_call_id,
+                target_assistant_seq=target_assistant_seq,
+                now=now,
+            )
+        await _bump_conversation_for_visible_guardrail_block(session, job.conversation_id, now)
+
+    await _notify_guardrail_block_applied(job)
+    return True
+
+
+async def _notify_guardrail_block_applied(job: PromptGuardrailJob) -> None:
+    try:
+        await notify_conversation_stream_changed(job.conversation_id, tenant_id=job.tenant)
+    except Exception as exc:  # noqa: BLE001 - background notification failure must not undo the applied block
+        logger.warning(
+            "Prompt guardrail block applied but stream notification failed for "
+            f"conversation_id={job.conversation_id}: {redact_text(str(exc), max_chars=512)}",
+            event="prompt_guardrails.notification_failed",
+            data={
+                "conversation_id": job.conversation_id,
+                "root_call_id": job.root_call_id,
+                "error_type": type(exc).__name__,
+            },
+        )
+
+
+async def _latest_visible_user_row(session: AsyncSession, conversation_id: str) -> ConversationPart | None:
+    result = await session.execute(
+        select(ConversationPart)
+        .where(
+            ConversationPart.conversation_id == conversation_id,
+            ConversationPart.part_type == "user",
+            *visible_root_message_part_filter(),
+        )
+        .order_by(ConversationPart.seq.desc())
+        .limit(1)
+    )
+    return result.scalar_one_or_none()
+
+
+async def _apply_block_to_target(
+    session: AsyncSession,
+    *,
+    job: PromptGuardrailJob,
+    verdict: GuardrailEvaluation,
+    replacement_message: str,
+    target_root_call_id: str,
+    target_assistant_seq: int,
+    now: datetime,
+) -> None:
+    """Replace one root execution's visible answer with the blocked message."""
+    block_part_id = _blocked_part_id(target_root_call_id)
+    assistant_parts = await _assistant_part_rows_for_root(session, job, target_root_call_id)
+    visible_parts = [
+        part
+        for part in assistant_parts
+        if is_user_visible_part(
+            cast(str | None, part.part_type),
+            parent_call_id=cast(str | None, part.parent_call_id),
+            extra_metadata=cast(dict[str, Any] | None, part.extra_metadata),
+        )
+    ]
+    if visible_parts:
+        block_part = visible_parts[0]
+    elif assistant_parts:
+        block_part = assistant_parts[0]
+    else:
+        seq = await _next_available_part_seq(
+            session,
+            conversation_id=job.conversation_id,
+            minimum_seq=target_assistant_seq,
+        )
+        block_part = ConversationPart(
+            id=block_part_id,
+            conversation_id=job.conversation_id,
+            part_type=AGENT_TEXT_PART_TYPE,
+            seq=seq,
+            content=replacement_message,
+            call_id=target_root_call_id,
+            parent_call_id=None,
+            root_call_id=target_root_call_id,
+            status="completed",
+            started_at=now,
+            completed_at=now,
+            display_metadata={},
+            extra_metadata={},
+        )
+        session.add(block_part)
+        assistant_parts = [block_part]
+
+    block_part_row_id = cast(str, block_part.id)
+    _apply_blocked_assistant_row(block_part, verdict, replacement_message, now)
+    for part in assistant_parts:
+        if cast(str, part.id) != block_part_row_id:
+            _hide_assistant_row(part, block_part_id=block_part_row_id, verdict=verdict, now=now)
+
+
+async def _assistant_part_rows_for_root(
+    session: AsyncSession, job: PromptGuardrailJob, root_call_id: str
+) -> list[ConversationPart]:
+    result = await session.execute(
+        select(ConversationPart)
+        .where(
+            active_parts_filter(),
+            ConversationPart.conversation_id == job.conversation_id,
+            ConversationPart.part_type == AGENT_TEXT_PART_TYPE,
+            ConversationPart.parent_call_id.is_(None),
+            ConversationPart.root_call_id == root_call_id,
+        )
+        .order_by(ConversationPart.seq, ConversationPart.id)
+        .with_for_update()
+    )
+    return list(result.scalars().all())
+
+
+async def _next_available_part_seq(session: AsyncSession, *, conversation_id: str, minimum_seq: int) -> int:
+    result = await session.execute(
+        select(func.coalesce(func.max(ConversationPart.seq), minimum_seq - 1) + 1).where(
+            ConversationPart.conversation_id == conversation_id,
+            ConversationPart.seq >= minimum_seq,
+        )
+    )
+    return int(result.scalar_one())
+
+
+def _apply_blocked_assistant_row(
+    part: ConversationPart,
+    verdict: GuardrailEvaluation,
+    replacement_message: str,
+    now: datetime,
+) -> None:
+    row = cast(Any, part)
+    row.content = replacement_message
+    row.status = "completed"
+    row.completed_at = now
+    row.extra_metadata = _blocked_assistant_metadata(verdict)
+
+
+def _hide_assistant_row(
+    part: ConversationPart,
+    *,
+    block_part_id: str,
+    verdict: GuardrailEvaluation,
+    now: datetime,
+) -> None:
+    current_metadata = cast(dict[str, Any] | None, part.extra_metadata)
+    if current_metadata is None:
+        metadata: dict[str, Any] = {}
+    else:
+        metadata = dict(current_metadata)
+    metadata.update(
+        {
+            "ui_hidden": True,
+            "guardrail_block": True,
+            "guardrail_replaced_by": block_part_id,
+            "guardrail_triggered_ids": list(verdict.triggered_guardrail_ids),
+            "stream_state": "completed",
+            "partial": False,
+        }
+    )
+    row = cast(Any, part)
+    row.status = "completed"
+    row.completed_at = now
+    row.extra_metadata = metadata
+
+
+async def _bump_conversation_for_visible_guardrail_block(
+    session: AsyncSession,
+    conversation_id: str,
+    now: datetime,
+) -> None:
+    await session.execute(
+        text(
+            "UPDATE conversations "
+            "SET updated_at = GREATEST(COALESCE(updated_at, 'epoch'::timestamp), :now), "
+            "    last_message_at = GREATEST(COALESCE(last_message_at, 'epoch'::timestamp), :now), "
+            "    replay_version = replay_version + 1, "
+            "    structural_version = structural_version + 1 "
+            "WHERE id = :conversation_id"
+        ),
+        {"now": now, "conversation_id": conversation_id},
+    )
+
+
+def _blocked_assistant_metadata(verdict: GuardrailEvaluation) -> dict[str, Any]:
+    metadata: dict[str, Any] = {
+        "content_type": "text",
+        "stream_state": "completed",
+        "partial": False,
+        "guardrail_block": True,
+        "guardrail_triggered_ids": list(verdict.triggered_guardrail_ids),
+        "guardrail_label": verdict.label,
+        "trace_transcript": True,
+        "trace_phase_name": "text_output",
+    }
+    if verdict.evidence:
+        metadata["guardrail_evidence"] = verdict.evidence
+    return metadata
+
+
+def _blocked_part_id(root_call_id: str) -> str:
+    digest = hashlib.sha256(root_call_id.encode("utf-8")).hexdigest()[:24]
+    return f"guardrail_block_{digest}"

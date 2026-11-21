@@ -12,11 +12,14 @@ from framework.llm.response_formats import strict_json_schema
 from framework.models.enums import ACTIVE_TURN_RUNTIME_CONTEXT_KEY, INJECTED_CONTINUATION_KEY
 
 _WHOLE_JSON_FENCE = re.compile(r"```(?:json)?\s*\r?\n([\s\S]*?)\r?\n```", re.IGNORECASE)
+GUARDRAIL_DIALOGUE_MAX_CHARS = 6000
+GUARDRAIL_DIALOGUE_MESSAGE_MAX_CHARS = 1500
+GUARDRAIL_DIALOGUE_MAX_MESSAGES = 8
 
 
 def guardrail_conversation_context(messages: Sequence[Mapping[str, Any]]) -> tuple[dict[str, str], ...]:
     """Select bounded, user-visible dialogue for a semantic guardrail."""
-    remaining = 6000
+    remaining = GUARDRAIL_DIALOGUE_MAX_CHARS
     selected: list[dict[str, str]] = []
     for message in reversed(messages):
         role, content = message.get("role"), message.get("content")
@@ -28,10 +31,10 @@ def guardrail_conversation_context(messages: Sequence[Mapping[str, Any]]) -> tup
             or message.get(INJECTED_CONTINUATION_KEY)
         ):
             continue
-        excerpt = content[: min(remaining, 1500)]
+        excerpt = content[: min(remaining, GUARDRAIL_DIALOGUE_MESSAGE_MAX_CHARS)]
         selected.append({"role": str(role), "content": excerpt})
         remaining -= len(excerpt)
-        if not remaining or len(selected) == 8:
+        if not remaining or len(selected) == GUARDRAIL_DIALOGUE_MAX_MESSAGES:
             break
     return tuple(reversed(selected))
 
