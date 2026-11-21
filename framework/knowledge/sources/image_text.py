@@ -255,7 +255,7 @@ async def transcribe_document_image(image: bytes, *, config: ImageTextConfig, te
     image_parts = []
     for pixels in images:
         image_part = create_image_content(
-            {"vision_image": {"url": f"data:image/png;base64,{base64.b64encode(pixels).decode('ascii')}"}}, "high"
+            {"url": f"data:image/png;base64,{base64.b64encode(pixels).decode('ascii')}"}, "high"
         )
         if image_part is None:
             raise ImageTextExtractionError("The document image could not be prepared")

@@ -968,7 +968,6 @@ async def test_get_attachment_content_can_include_transient_vision_payload(monke
         return {
             "file_id": file_id,
             "file_type": ".png",
-            "file_path": "/tmp/deleted-upload.png",
             "s3_key": "attachments/file-1.png",
         }
 
@@ -990,7 +989,6 @@ async def test_get_attachment_content_can_include_transient_vision_payload(monke
     payload = await ingestion_module.get_attachment_content("file-1", include_vision_image=True)
 
     assert payload is not None
-    assert payload["metadata"]["file_path"] == "/tmp/deleted-upload.png"
     assert payload["vision_image"]["url"].startswith("data:image/png;base64,")
     assert payload["vision_image"]["mime_type"] == "image/png"
     assert payload["vision_image"]["detail"] in {"low", "high"}
@@ -1036,7 +1034,7 @@ async def test_delete_attachment_raises_on_s3_delete_failure(monkeypatch):
     monkeypatch.setattr(ingestion_module, "get_tenant_id", lambda: "tenant-a")
 
     async def _fake_get_attachment_metadata(file_id: str, tenant: str | None = None):  # noqa: ARG001
-        return {"file_id": file_id, "s3_key": "attachments/key", "file_path": None}
+        return {"file_id": file_id, "s3_key": "attachments/key"}
 
     class _FakeS3Service:
         async def delete_file(self, _s3_key: str):
@@ -1074,9 +1072,7 @@ async def test_pptx_read_requires_checksum_before_accessing_storage(monkeypatch)
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("content_hash", [None, "", "invalid-sha256"])
-async def test_pptx_delete_validates_checksum_before_deleting_any_data(monkeypatch, tmp_path, content_hash):
-    original = tmp_path / "deck.pptx"
-    original.write_bytes(b"retained original")
+async def test_pptx_delete_validates_checksum_before_deleting_any_data(monkeypatch, content_hash):
     storage = Mock()
     db = SimpleNamespace(delete_attachment=AsyncMock())
     monkeypatch.setattr(ingestion_module, "get_s3_service", storage)
@@ -1084,12 +1080,11 @@ async def test_pptx_delete_validates_checksum_before_deleting_any_data(monkeypat
     with pytest.raises(ValueError, match="checksum"):
         await ingestion_module._delete_attachment_data(
             "file-1",
-            {"s3_key": "attachments/deck.pptx", "file_path": str(original), "content_hash": content_hash},
+            {"s3_key": "attachments/deck.pptx", "content_hash": content_hash},
             db=db,
             tenant="tenant-a",
         )
 
-    assert original.read_bytes() == b"retained original"
     storage.assert_not_called()
     db.delete_attachment.assert_not_awaited()
 

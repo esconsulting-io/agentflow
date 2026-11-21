@@ -144,7 +144,7 @@ from framework.services.settings_service import get_settings_service
 from framework.services.tenant_llm_service import resolve_vision_model
 from framework.services.tool_service import ToolService, tool_runtime_from_data
 from framework.skills import filter_skills_for_runtime, list_skills
-from framework.vision.message_formatter import is_ready_vision_file
+from framework.vision.message_formatter import has_ready_vision_attachment, is_ready_vision_file
 from tools.conversations._render import format_conversation_recall_best_effort
 
 router = APIRouter(tags=["prompt-blocks"])
@@ -770,7 +770,9 @@ async def _preview_system_prompt_for_agent(
             prompt_configs = {**prompt_configs, agent_db_id: prompt_config}
 
         file_contents_task = asyncio.create_task(
-            gather_authorized_attachment_contents(request.attachment_ids, current_user)
+            gather_authorized_attachment_contents(
+                request.attachment_ids, current_user, include_vision_image=has_ready_vision_attachment
+            )
         )
         context_refs_task = asyncio.create_task(_resolve_context_refs())
         kb_results_task = asyncio.create_task(_search_kb())

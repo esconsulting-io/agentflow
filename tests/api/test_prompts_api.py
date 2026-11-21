@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from copy import deepcopy
 from datetime import datetime, timezone
 import json
@@ -515,6 +516,8 @@ def prompt_api_harness(monkeypatch):
     async def _gather_authorized_attachment_contents(
         attachment_ids: list[str] | None,
         _current_user: AuthenticatedPrincipal,
+        *,
+        include_vision_image: Callable[[list[dict[str, Any]]], bool],
     ) -> list[dict[str, Any]]:
         if not attachment_ids:
             return []
@@ -1663,6 +1666,8 @@ async def test_full_prompt_preview_image_attachment_overrides_text_only_model(pr
     async def _gather_image_attachment(
         attachment_ids: list[str] | None,
         _current_user: AuthenticatedPrincipal,
+        *,
+        include_vision_image: Callable[[list[dict[str, Any]]], bool],
     ) -> list[dict[str, Any]]:
         return [
             {

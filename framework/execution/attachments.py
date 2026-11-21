@@ -131,7 +131,7 @@ def build_user_content(
     for fc in file_contents:
         if not is_ready_vision_file(fc):
             continue
-        image_part = create_image_content(fc, image_detail or "auto")
+        image_part = create_image_content(fc.get("vision_image"), image_detail or "auto")
         if image_part:
             content_parts.append(image_part)
     return content_parts

@@ -59,7 +59,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.services.s3_service import get_s3_service
 from framework.tools.result_bounding import TRUNCATED_TOOL_RESULT_TYPE
 from framework.utils import pdf_pages
-from framework.vision.message_formatter import create_image_content
+from framework.vision.image_utils import encode_image_to_base64, get_image_mime_type, validate_image_file
 from framework.vision.slide_context import MAX_AUTOMATIC_SLIDES, AutomaticSlideContext
 from framework.vision.slide_selection import relevant_slides, retrieved_slide_context
 from framework.vision.types import MAX_IMAGE_SIZE, VISION_FILE_TYPES
@@ -243,12 +243,14 @@ def _pdf_page_texts(pdf: bytes, numbers: list[int]) -> list[str]:
 
 
 def _image_url(path: str) -> str | None:
-    """Validate and encode a downloaded image through the vision formatter, then remove the download."""
+    """Validate and encode a downloaded image as a data URL, then remove the download."""
     try:
-        part = create_image_content({"metadata": {"file_path": path}}, "high")
+        if not validate_image_file(path):
+            return None
+        base64_image = encode_image_to_base64(path)
     finally:
         Path(path).unlink()
-    return part["image_url"]["url"] if part else None
+    return f"data:{get_image_mime_type(path)};base64,{base64_image}" if base64_image else None
 
 
 async def load_view(resolved: ViewSource, *, prepare: bool) -> ViewedFile | None:

@@ -369,7 +369,6 @@ async def ingest_file(
         "text_excerpt": "",
         "text_excerpt_truncated": False,
         "content_preview_truncated": False,
-        "file_path": file_path,
         "s3_key": s3_key,
         "source": source,
         "source_metadata": source_metadata,
@@ -571,7 +570,7 @@ async def save_attachment_metadata(metadata: dict[str, Any], tenant: str | None 
             file_type=metadata["file_type"],
             file_size=metadata["file_size"],
             content_type=metadata.get("content_type"),
-            file_path=metadata.get("file_path", ""),
+            file_path="",
             metadata=_attachment_extra_metadata(metadata),
             uploaded_at=uploaded_at,
         )
@@ -790,7 +789,6 @@ async def ingest_bytes(
             "summary": f"Materialized {cleaned_source}",
             "text_excerpt": "",
             "text_excerpt_truncated": False,
-            "file_path": "",
             "s3_key": s3_key,
             "source": cleaned_source,
             "content_hash": content_hash,
@@ -841,7 +839,6 @@ def _attachment_metadata(attachment: AttachmentData) -> dict[str, Any]:
         "conversation_id": attachment.conversation_id,
         "metadata": extra,
         "uploaded_at": iso_or_none(attachment.uploaded_at, assume_utc=True),
-        "file_path": attachment.file_path,
         "agent_id": extra.get("agent_id"),
         "uploaded_by_user_id": extra.get("uploaded_by_user_id"),
         "estimated_tokens": extra.get("estimated_tokens"),
@@ -1132,7 +1129,6 @@ _ATTACHMENT_SEARCH_RESULT_KEYS = (
     "file_size",
     "conversation_id",
     "uploaded_at",
-    "file_path",
     "agent_id",
     "uploaded_by_user_id",
     "estimated_tokens",
@@ -1197,14 +1193,6 @@ async def _delete_attachment_data(
         if not isinstance(content_hash, str):
             raise ValueError("PowerPoint attachment is missing its original checksum; re-upload the file")
         slide_asset_key = asset_key(s3_key, content_hash)
-
-    file_path = metadata.get("file_path")
-    if file_path and Path(file_path).exists():
-        try:
-            os.remove(file_path)
-            logger.debug(f"Deleted local file: {file_path}")
-        except OSError as e:
-            raise RuntimeError(f"Failed to delete local attachment file for {file_id}") from e
 
     if s3_key:
         try:

@@ -7,12 +7,6 @@ Handles creation of OpenAI-compatible vision messages with text and images.
 from typing import Any
 
 from framework.logging.enhanced_logger import get_logger
-from framework.vision.image_utils import (
-    determine_detail_level,
-    encode_image_to_base64,
-    get_image_mime_type,
-    validate_image_file,
-)
 from framework.vision.types import VISION_FILE_TYPES
 
 logger = get_logger()
@@ -40,20 +34,9 @@ def is_ready_vision_file(file_content: dict[str, Any]) -> bool:
     return processing_status == "ready" and is_vision_file(file_content)
 
 
-def _create_transient_image_content(file_content: dict[str, Any], detail_level: str) -> dict[str, Any] | None:
-    vision_image = file_content.get("vision_image")
-    if not isinstance(vision_image, dict):
-        return None
-
-    url = vision_image.get("url")
-    if not isinstance(url, str) or not url:
-        return None
-
-    detail = detail_level if detail_level in ["low", "high"] else vision_image.get("detail")
-    if detail not in ["low", "high"]:
-        detail = "low"
-
-    return {"type": "image_url", "image_url": {"url": url, "detail": detail}}
+def has_ready_vision_attachment(attachment_metadata: list[dict[str, Any]]) -> bool:
+    """Return True when any attachment is a ready image, so a content fetch must include its vision image."""
+    return any(is_ready_vision_file({"metadata": metadata}) for metadata in attachment_metadata)
 
 
 def _format_text_attachments(file_contents: list[dict[str, Any]], text: str) -> str:
@@ -92,45 +75,35 @@ def create_vision_message(
 
     content_parts: list[dict[str, Any]] = [{"type": "text", "text": text}]
     for file_content in image_attachments:
-        image_content = create_image_content(file_content, image_detail)
+        image_content = create_image_content(file_content.get("vision_image"), image_detail)
         if image_content:
             content_parts.append(image_content)
     return content_parts
 
 
-def create_image_content(file_content: dict[str, Any], detail_level: str = "auto") -> dict[str, Any] | None:
+def create_image_content(vision_image: dict[str, Any] | None, detail_level: str = "auto") -> dict[str, Any] | None:
     """
-    Create image content part for OpenAI vision API.
+    Create an image content part for the OpenAI vision API.
 
     Args:
-        file_content: File attachment content with metadata
-        detail_level: Detail level ("low", "high", "auto")
+        vision_image: Transient image payload (``url`` data URL and ingestion-chosen ``detail``), as attached by
+            ``get_attachment_content(include_vision_image=True)``; None when the image could not be prepared
+        detail_level: Detail level ("low", "high", "auto"); "auto" keeps the payload's detail
 
     Returns:
-        Image content dict or None if error
+        Image content dict, or None when there is no usable payload
     """
-    try:
-        transient_content = _create_transient_image_content(file_content, detail_level)
-        if transient_content:
-            return transient_content
-
-        file_path = file_content.get("metadata", {}).get("file_path", "")
-        if not file_path or not validate_image_file(file_path):
-            logger.warning(f"Invalid image file: {file_path}")
-            return None
-
-        base64_image = encode_image_to_base64(file_path)
-        if not base64_image:
-            return None
-
-        return {
-            "type": "image_url",
-            "image_url": {
-                "url": f"data:{get_image_mime_type(file_path)};base64,{base64_image}",
-                "detail": determine_detail_level(file_path, detail_level),
-            },
-        }
-
-    except (ValueError, OSError) as e:
-        logger.error(f"Error processing image attachment: {e}")
+    if not isinstance(vision_image, dict):
+        logger.warning("Image attachment has no vision image payload")
         return None
+
+    url = vision_image.get("url")
+    if not isinstance(url, str) or not url:
+        logger.warning("Image attachment vision payload has no data URL")
+        return None
+
+    detail = detail_level if detail_level in ["low", "high"] else vision_image.get("detail")
+    if detail not in ["low", "high"]:
+        detail = "low"
+
+    return {"type": "image_url", "image_url": {"url": url, "detail": detail}}

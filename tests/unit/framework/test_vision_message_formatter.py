@@ -5,7 +5,6 @@ from uuid import uuid4
 import pytest
 
 from framework.models.enums import FileType
-from framework.vision import message_formatter as message_formatter_module
 from framework.vision.message_formatter import create_vision_message, is_ready_vision_file, is_vision_file
 from framework.vision.types import VISION_FILE_TYPES
 
@@ -72,36 +71,12 @@ def test_text_attachment_renderer_escapes_attachment_markup():
     assert result.count("</attached_document>") == 1
 
 
-def test_create_vision_message_formats_local_image_with_mime_and_detail(monkeypatch):
-    monkeypatch.setattr(message_formatter_module, "validate_image_file", lambda _file_path: True)
-    monkeypatch.setattr(message_formatter_module, "encode_image_to_base64", lambda _file_path: "encoded-image")
-    monkeypatch.setattr(message_formatter_module, "determine_detail_level", lambda _file_path, _detail: "high")
-
-    result = create_vision_message(
-        "Describe this",
-        [{"metadata": {"file_type": ".jpg", "file_path": "/uploads/photo.jpg"}}],
-    )
-
-    assert result == [
-        {"type": "text", "text": "Describe this"},
-        {
-            "type": "image_url",
-            "image_url": {"url": "data:image/jpeg;base64,encoded-image", "detail": "high"},
-        },
-    ]
-
-
-def test_create_vision_message_prefers_transient_vision_payload(monkeypatch):
-    def _fail_validate(_file_path: str) -> bool:
-        raise AssertionError("stale metadata file_path should not be validated")
-
-    monkeypatch.setattr(message_formatter_module, "validate_image_file", _fail_validate)
-
+def test_create_vision_message_sends_transient_vision_payload():
     result = create_vision_message(
         "Describe this",
         [
             {
-                "metadata": {"file_type": ".png", "file_path": "/tmp/deleted-upload.png"},
+                "metadata": {"file_type": ".png"},
                 "vision_image": {"url": "data:image/png;base64,abc123", "detail": "high"},
             }
         ],
@@ -117,11 +92,8 @@ def test_create_vision_message_prefers_transient_vision_payload(monkeypatch):
     ]
 
 
-def test_create_vision_message_combines_text_and_image_content(monkeypatch):
+def test_create_vision_message_combines_text_and_image_content():
     file_id = str(uuid4())
-    monkeypatch.setattr(message_formatter_module, "validate_image_file", lambda _file_path: True)
-    monkeypatch.setattr(message_formatter_module, "encode_image_to_base64", lambda _file_path: "encoded-image")
-    monkeypatch.setattr(message_formatter_module, "determine_detail_level", lambda _file_path, _detail: "low")
 
     result = create_vision_message(
         "Analyze both attachments",
@@ -137,7 +109,10 @@ def test_create_vision_message_combines_text_and_image_content(monkeypatch):
                     "content_preview_truncated": False,
                 },
             },
-            {"metadata": {"file_type": ".png", "file_path": "/uploads/chart.png"}},
+            {
+                "metadata": {"file_type": ".png"},
+                "vision_image": {"url": "data:image/png;base64,encoded-image", "detail": "low"},
+            },
         ],
     )
 

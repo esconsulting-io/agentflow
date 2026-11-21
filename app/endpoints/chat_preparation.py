@@ -119,7 +119,7 @@ from framework.services.settings_service import get_settings_service
 from framework.services.tenant_llm_service import resolve_vision_model
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.datetime_utils import as_utc_naive
-from framework.vision.message_formatter import is_ready_vision_file
+from framework.vision.message_formatter import has_ready_vision_attachment, is_ready_vision_file
 from tools.conversations._render import format_conversation_recall_best_effort
 
 # Per-task timeouts for the parallel pre-LLM gather. Critical tasks
@@ -947,12 +947,6 @@ def _prepare_enriched_llm_input(
     return llm_input, user_turn_metadata, has_images
 
 
-def _has_image_attachments(attachment_metadata: list[dict[str, Any]]) -> bool:
-    """Chat attachment fetches include transient image bytes whenever an image is attached; the turn's model is
-    then a vision model (``_use_vision_model_for_images``)."""
-    return any(is_ready_vision_file({"metadata": metadata}) for metadata in attachment_metadata)
-
-
 async def _use_vision_model_for_images(
     request: BaseAgentRequest, file_contents: list[dict[str, Any]], current_user: AuthenticatedPrincipal
 ) -> None:
@@ -1186,7 +1180,7 @@ async def admit_agent_chat_input(
         else await gather_authorized_attachment_contents(
             request.attachment_ids,
             current_user,
-            include_vision_image=_has_image_attachments,
+            include_vision_image=has_ready_vision_attachment,
         )
     )
     if request.attachment_ids and not file_contents:
@@ -1274,7 +1268,7 @@ async def admit_failed_chat_turn_retry(
         file_contents = await gather_authorized_attachment_contents(
             request.attachment_ids,
             current_user,
-            include_vision_image=_has_image_attachments,
+            include_vision_image=has_ready_vision_attachment,
         )
         if request.attachment_ids and not file_contents:
             raise HTTPException(status_code=400, detail="No valid attachments found")
@@ -1772,7 +1766,7 @@ async def _prepare_agent_chat_run(
         return await gather_authorized_attachment_contents(
             request.attachment_ids,
             current_user,
-            include_vision_image=_has_image_attachments,
+            include_vision_image=has_ready_vision_attachment,
         )
 
     file_contents_task = create_preparation_task("attachments", _load_file_contents())
