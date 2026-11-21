@@ -48,10 +48,10 @@ Users can inspect their own grant via `GET /api/v1/mcp-servers/{mcp_server_id}/c
 When a grant dies (refresh token revoked/expired, or the MCP server returns 401), the credential
 flips to `status="needs_reauth"` and surfaces consistently:
 
-- **`POST /api/v1/mcp-servers/{mcp_server_id}/test`** returns **409** with the API error body
-  `{"code": "mcp_reauth_required", "message": "...", "details": {"mcp_server_id", "credential_scope"}}`.
-- **Other HTTP surfaces** that hit the dead grant return **409** from the app-level handler with a
-  top-level `error: "mcp_reauth_required"`, `message`, `server_id`, and `credential_scope`.
+- **HTTP surfaces** (including `POST /api/v1/mcp-servers/{mcp_server_id}/test`) return **409** from the
+  app-level handler with the API error body
+  `{"code": "mcp_reauth_required", "message": "...", "details": {"mcp_server_id", "credential_scope"}}`,
+  independent of `AGENTFLOW_STRUCTURED_ERRORS`.
 - **Agent/tool surfaces**: tool failures carry `error_type="MCP_REAUTH_REQUIRED"` with
   `details.server_id` / `details.credential_scope`, non-retryable.
 - **Credential listings**: `McpCredential.needs_reauth` is a derived boolean for rendering

@@ -190,7 +190,13 @@ async def test_reasoning_budget_fit_handler_returns_structured_nonretryable_vali
 
 
 @pytest.mark.asyncio
-async def test_mcp_reauth_required_handler_preserves_response_body_and_retryable_flag():
+@pytest.mark.parametrize("structured_errors", ["true", "false"])
+async def test_mcp_reauth_required_handler_renders_api_error_body(
+    monkeypatch: pytest.MonkeyPatch, structured_errors: str
+):
+    monkeypatch.setenv("AGENTFLOW_STRUCTURED_ERRORS", structured_errors)
+    asgi._structured_errors_enabled.cache_clear()
+
     response = await asgi.mcp_reauth_required_handler(
         _request("/api/v1/mcp/tools/run"),
         McpReauthRequiredError(
@@ -200,17 +206,11 @@ async def test_mcp_reauth_required_handler_preserves_response_body_and_retryable
         ),
     )
 
-    expected_body = {
-        "error": "mcp_reauth_required",
-        "error_source": "agentflow",
-        "error_category": "mcp_oauth",
-        "retryable": False,
+    assert response.status_code == 409
+    assert json.loads(response.body) == {
+        "code": "mcp_reauth_required",
         "message": (
             "MCP server 'Example MCP' requires OAuth re-authorization; re-authorize the connection to continue"
         ),
-        "server_id": "srv_123",
-        "credential_scope": "user",
+        "details": {"mcp_server_id": "srv_123", "credential_scope": "user"},
     }
-    assert response.status_code == 409
-    assert response.body == _expected_body_bytes(expected_body)
-    assert expected_body["retryable"] is False

@@ -1893,7 +1893,11 @@ async def test_discover_401_from_server_flips_needs_reauth_and_409(
         response = await client.post(f"/api/v1/mcp-servers/{server.id}/test")
 
     assert response.status_code == 409, response.text
-    assert response.json()["code"] == "mcp_reauth_required"
+    assert response.json() == {
+        "code": "mcp_reauth_required",
+        "message": str(McpReauthRequiredError(server_id=server.id, server_name=server.name, credential_scope="tenant")),
+        "details": {"mcp_server_id": server.id, "credential_scope": "tenant"},
+    }
     assert flipped == [credential.id]
 
 

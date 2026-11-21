@@ -1352,13 +1352,6 @@ async def test_mcp_server(mcp_server_id: McpServerIdPath, current_user: CurrentU
         _require_user_principal(current_user, "User MCP discovery requires a user principal.")
     try:
         discovery = await _discover(server=server, credential_scope=credential_scope, current_user=current_user)
-    except McpReauthRequiredError as exc:
-        raise ApiError(
-            status.HTTP_409_CONFLICT,
-            "mcp_reauth_required",
-            str(exc),
-            {"mcp_server_id": server.id, "credential_scope": credential_scope},
-        ) from exc
     except (McpTokenRefreshError, McpClientError, McpServiceError) as exc:
         raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, "mcp_discovery_failed", redact_text(str(exc))) from exc
     provisioned = await _import_mcp_discovery(

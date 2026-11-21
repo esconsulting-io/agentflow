@@ -710,29 +710,24 @@ async def reasoning_budget_too_large_handler(request: Request, exc: ReasoningBud
 
 @app.exception_handler(McpReauthRequiredError)
 async def mcp_reauth_required_handler(request: Request, exc: McpReauthRequiredError):
-    """Map a dead MCP OAuth grant to a structured 409 so any client can route
-    the re-auth prompt: tenant-scoped grants to a tenant admin, user-scoped
-    grants to the affected user. The top-level string ``detail`` plus the
-    ``error``/``server_id``/``credential_scope`` fields are part of the client
-    contract consumed by the SDKs.
+    """Render a dead MCP OAuth grant as a 409 ``ApiErrorBody`` with code ``mcp_reauth_required``.
+
+    ``details.mcp_server_id`` and ``details.credential_scope`` let clients route the re-auth prompt:
+    tenant-scoped grants to a tenant admin, user-scoped grants to the affected user.
     """
-    message = str(exc)
     logger.warning(
         f"MCP OAuth credential requires re-authorization at {request.url.path}: {exc}",
         event="mcp.oauth.reauth_required",
         data={"path": request.url.path, "server_id": str(exc.server_id), "credential_scope": exc.credential_scope},
     )
-    return _structured_error_response(
+    return await api_error_handler(
         request,
-        status_code=409,
-        code="mcp_reauth_required",
-        category="mcp_oauth",
-        message=message,
-        retryable=False,
-        extra_fields={
-            "server_id": str(exc.server_id),
-            "credential_scope": exc.credential_scope,
-        },
+        ApiError(
+            409,
+            "mcp_reauth_required",
+            str(exc),
+            {"mcp_server_id": exc.server_id, "credential_scope": exc.credential_scope},
+        ),
     )
 
 
