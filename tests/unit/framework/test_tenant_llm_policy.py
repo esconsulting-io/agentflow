@@ -1251,6 +1251,8 @@ async def test_embedding_selection_marks_active_knowledge_bases_for_reindex_only
 
     service._database_for_tenant = database_context  # type: ignore[method-assign]
     service._invalidate_tenant_caches = lambda _tenant_id: None  # type: ignore[method-assign]
+    enqueue_reembed = AsyncMock(return_value="memory_reembed_job")
+    monkeypatch.setattr("framework.memory.reembed_job.enqueue_memory_reembed_in_session", enqueue_reembed)
 
     if accessible is not True:
         with pytest.raises(ValueError, match="Provider credentials|Provider access could not be verified"):
@@ -1264,6 +1266,7 @@ async def test_embedding_selection_marks_active_knowledge_bases_for_reindex_only
 
     executed_sql = [str(call.args[0]) for call in session.execute.await_args_list]
     assert any("UPDATE knowledge_bases" in statement and "is_active IS TRUE" in statement for statement in executed_sql)
+    enqueue_reembed.assert_awaited_once_with(session, tenant_id="tenant-a")
     session.commit.assert_awaited_once()
 
 

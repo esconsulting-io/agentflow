@@ -612,55 +612,29 @@ selection, and vector dedup exclude them until they are re-embedded. That
 temporary quality reduction is intentional: unknown vectors are never treated
 as if they belonged to the current model space.
 
-Backfill is an independent, idempotent operational job and must not gate image
-promotion. Start it as soon as `0242` is applied, alongside promotion rather
-than after it. The older image ignores the provenance column, so the job is
-safe while old pods still serve traffic, and every hour it waits widens the
-window in which vector dedup cannot see legacy rows. Inventory each tenant
-first. Exit codes are `0` when complete, `1` while archival rows still require
-embedding, and `2` when the run itself failed (missing configuration, provider
-or database error), so monitoring can tell pending work from a broken job:
-
-```bash
-DATABASE_URL=postgresql+asyncpg://... TENANT=<tenant> \
-  uv run python scripts/backfill_memory_embeddings.py
-DATABASE_URL=postgresql+asyncpg://... TENANT=<tenant> \
-  uv run python scripts/backfill_memory_embeddings.py --apply \
-    --batch-size 16 --pause-seconds 1
-DATABASE_URL=postgresql+asyncpg://... TENANT=<tenant> \
-  uv run python scripts/backfill_memory_embeddings.py
-```
-
-`--batch-size` accepts 1-32 rows per provider request and
-`--pause-seconds` adds pacing after each committed batch. Provider I/O happens
-outside database transactions; each update commits at most one configured
-batch, so the job holds no table lock while waiting on the provider. Use
-`--owner-user-id <user-id>` only for targeted retries; tenant-wide dry-run
-counts remain the completion signal.
+Re-embedding is automatic. Tenant bootstrap queues a `memory_reembed` batch job
+whenever any archival row lacks a vector from the tenant's current memory
+embedding model, and changing the tenant's embedding model queues one in the
+same transaction. The batch worker embeds the rows one 32-row provider request
+at a time, writes a vector only when the row still holds the content that was
+embedded, and fails the job (visible in `batch_jobs`, event
+`memory_reembed.failed`) if any row still lacks a current vector at the end.
+The job is idempotent: a lost lease requeues it, and a queued job absorbs
+further triggers.
 
 Do not infer a historical model from vector width: different models can share
 the same dimension. Do not stamp a model name onto an old vector unless the
 original model is independently proven. Re-embedding is what makes the vector
 and its provenance trustworthy.
 
-During a rolling deployment an old writer may still create another unlabelled
-row. This is safe: the row stays keyword-searchable and the idempotent job will
-pick it up on a later pass. Continue scheduled runs until each tenant reports
-`archival_rows_requiring_embedding=0`, and retain that output in the deployment
-record. Until a tenant's backfill completes, a new archival memory that
-restates a legacy fact is stored as a separate row, because legacy rows are
-excluded from vector dedup. The backfill re-embeds rows but never merges them,
-so those duplicates persist after it finishes; keeping the window short is the
-mitigation.
-
-A run that exits `2` is not pending work: fix the cause and rerun. The job
-retries from the lowest pending id, so a row the provider rejects on every
-attempt blocks that tenant's progress; isolate it with `--owner-user-id` and
-`--batch-size 1`.
+Until a tenant's re-embed completes, a new archival memory that restates a
+legacy fact is stored as a separate row, because legacy rows are excluded from
+vector dedup. Re-embedding never merges rows, so those duplicates persist;
+keeping the window short is the mitigation.
 
 Rollback requires no data rewrite. The older image ignores the nullable
-provenance column, and the newer image can resume later and continue the same
-idempotent backfill. Schema downgrade drops the column but is not required for
+provenance column, and the newer image queues the same idempotent re-embed job
+again at bootstrap. Schema downgrade drops the column but is not required for
 an ordinary image rollback.
 
 ### Personal Wiki partition-schema rollout

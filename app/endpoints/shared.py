@@ -86,7 +86,7 @@ from framework.llm.reasoning import (
 from framework.llm.response_formats import ResponseFormat, validate_response_format
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.recall import (
-    ArchivalRecallMatch,
+    MemoryRecallMatch,
     build_archival_memory_block,
     build_archival_recall_items,
     build_archival_recall_metadata,
@@ -747,7 +747,7 @@ def require_conversation_agent_scope(conversation: Any, expected_agent_id: str) 
 
 
 def _add_memory_recall_to_turn(
-    archival_matches: list[ArchivalRecallMatch] | None,
+    archival_matches: list[MemoryRecallMatch] | None,
     conversation_recall_body: str | None,
     prompt_reminders: list[str],
     user_turn_metadata: dict[str, Any] | None,

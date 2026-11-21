@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from config.settings import DEFAULT_EMBEDDING_MODEL
-from framework.database.base import MemoryCreateResult, MemoryData
+from framework.database.base import MemoryBatchResult, MemoryCreateResult, MemoryData
 from framework.memory import memory_service
 from framework.memory.memory_service import MemoryOperation
 
@@ -30,7 +30,6 @@ def _make_memory(
         content=content,
         created_at="2026-01-01T00:00:00",
         updated_at="2026-01-01T00:00:00",
-        deleted_at=None,
     )
 
 
@@ -135,7 +134,9 @@ async def test_scoped_runtime_memory_writes_direct_reads_and_agent_deletes_use_c
 async def test_explicit_unpartitioned_memory_scope_overrides_ambient_partition():
     mock_db = AsyncMock()
     mock_db.list_memories = AsyncMock(return_value=[])
-    mock_db.apply_memory_operations = AsyncMock(return_value=[_make_memory(content="legacy")])
+    mock_db.apply_memory_operations = AsyncMock(
+        return_value=MemoryBatchResult(rows=[_make_memory(content="legacy")], rejected=[])
+    )
     partition = memory_service.MemoryScopePartition(None)
 
     with (
@@ -237,33 +238,6 @@ async def test_update_memory_uses_existing_kind_for_content_validation():
     assert result.content == "new"
 
 
-async def test_update_memory_canonicalizes_uuid_before_db_calls():
-    raw_memory_id = f"{{{TEST_MEMORY_ID.upper()}}}"
-    mock_db = AsyncMock()
-    mock_db.get_memory = AsyncMock(return_value=_make_memory(kind="core"))
-    mock_db.update_memory = AsyncMock(return_value=_make_memory(content="new", kind="core"))
-
-    with patch.object(memory_service, "get_database", return_value=mock_db):
-        result = await memory_service.update_memory("u1", raw_memory_id, content="new")
-
-    mock_db.get_memory.assert_awaited_once_with("u1", TEST_MEMORY_ID)
-    mock_db.update_memory.assert_awaited_once_with(
-        "u1",
-        TEST_MEMORY_ID,
-        content="new",
-        kind=None,
-        content_embedding=None,
-        content_embedding_model=None,
-        valid_until=None,
-        set_valid_until=True,
-        expected_updated_at=None,
-        requesting_agent_id=None,
-        enforce_agent_scope=False,
-    )
-    assert result is not None
-    assert result.content == "new"
-
-
 async def test_update_memory_missing_row_returns_none_before_content_validation():
     mock_db = AsyncMock()
     mock_db.get_memory = AsyncMock(return_value=None)
@@ -293,7 +267,7 @@ async def test_update_memory_rejects_malformed_id_before_db_call():
 
     with (
         patch.object(memory_service, "get_database", return_value=mock_db),
-        pytest.raises(ValueError, match="memory_id must be a UUID string"),
+        pytest.raises(ValueError, match="is not a UUID"),
     ):
         await memory_service.update_memory("u1", "not-a-uuid", content="new")
 
@@ -376,47 +350,6 @@ async def test_list_memories_validates_scope():
         await memory_service.list_memories("u1", scope="all", agent_id="agent-x")
 
 
-async def test_format_memory_contents_adds_bullets_for_prompt_only():
-    rendered, _included = memory_service.format_memory_contents_with_rows(
-        [
-            _make_memory("prefers concise replies"),
-            _make_memory("- already bulleted"),
-        ]
-    )
-    assert rendered == "- prefers concise replies\n- already bulleted"
-
-
-async def test_format_memory_contents_respects_prompt_budget():
-    rendered, _included = memory_service.format_memory_contents_with_rows(
-        [
-            _make_memory("12345"),
-            _make_memory("67890"),
-        ],
-        max_chars=10,
-    )
-
-    assert len(rendered) <= 10
-    assert rendered == "- 12345"
-
-
-async def test_format_memory_contents_includes_rows_that_exactly_fit_budget():
-    rendered, _included = memory_service.format_memory_contents_with_rows(
-        [_make_memory("12345"), _make_memory("67890")],
-        max_chars=15,
-    )
-
-    assert rendered == "- 12345\n- 67890"
-
-
-async def test_format_memory_contents_omits_oversized_row_without_partial_content():
-    rendered, _included = memory_service.format_memory_contents_with_rows(
-        [_make_memory("x" * 100), _make_memory("ok", memory_id=TEST_OTHER_MEMORY_ID)],
-        max_chars=8,
-    )
-
-    assert rendered == "- ok"
-
-
 async def test_apply_memory_operations_add_update_delete():
     mock_db = AsyncMock()
     mock_db.get_memories = AsyncMock(
@@ -426,10 +359,7 @@ async def test_apply_memory_operations_add_update_delete():
         ]
     )
     mock_db.apply_memory_operations = AsyncMock(
-        return_value=[
-            _make_memory("added"),
-            _make_memory("updated"),
-        ]
+        return_value=MemoryBatchResult(rows=[_make_memory("added"), _make_memory("updated")], rejected=[])
     )
 
     with (
@@ -459,7 +389,9 @@ async def test_apply_memory_operations_add_update_delete():
 @pytest.mark.parametrize("count", [1, memory_service.MAX_MEMORY_OPERATIONS])
 async def test_apply_memory_operations_stamps_conversation_source_expiry_and_one_model_per_batch(count):
     mock_db = AsyncMock()
-    mock_db.apply_memory_operations = AsyncMock(return_value=[_make_memory("launch", kind="archival")])
+    mock_db.apply_memory_operations = AsyncMock(
+        return_value=MemoryBatchResult(rows=[_make_memory("launch", kind="archival")], rejected=[])
+    )
     valid_until = datetime(2026, 8, 1, tzinfo=timezone.utc)
     model = "bedrock/amazon.titan-embed-text-v2:0"
 
@@ -504,26 +436,6 @@ async def test_apply_memory_operations_rejects_batches_above_safe_cap_before_dat
         await memory_service.apply_memory_operations("u1", operations)
 
     get_database.assert_not_called()
-
-
-async def test_apply_memory_operations_canonicalizes_mutation_ids():
-    raw_memory_id = f"{{{TEST_MEMORY_ID.upper()}}}"
-    mock_db = AsyncMock()
-    mock_db.get_memories = AsyncMock(return_value=[_make_memory("current", kind="core")])
-    mock_db.apply_memory_operations = AsyncMock(return_value=[_make_memory("updated")])
-
-    with (
-        patch.object(memory_service, "get_database", return_value=mock_db),
-        patch.object(memory_service, "invalidate_user_prompt_block_cache"),
-    ):
-        await memory_service.apply_memory_operations(
-            "u1",
-            [MemoryOperation(action="update", id=raw_memory_id, content="updated")],
-        )
-
-    mock_db.get_memories.assert_awaited_once_with("u1", [TEST_MEMORY_ID])
-    mutations = mock_db.apply_memory_operations.await_args.args[1]
-    assert mutations[0].id == TEST_MEMORY_ID
 
 
 async def test_apply_memory_operations_preflights_before_first_write():

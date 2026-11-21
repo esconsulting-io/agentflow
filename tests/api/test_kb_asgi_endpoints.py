@@ -41,6 +41,7 @@ from framework.knowledge.automatic_search import AutomaticKnowledgeSearch
 from framework.knowledge.base import Document as KBDocument
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.vectordb.pgvector_db import PGVectorDB
+from framework.memory.auto_recall import AutoRecallOutcome
 from framework.models.memory_policy import MemoryPolicy
 from framework.plugins import ScopeOption, ScopePath, ScopeRef
 from framework.services.catalog_agent_associations import AgentRef
@@ -916,11 +917,13 @@ def _patch_chat_endpoint_dependencies(monkeypatch, *, assigned_kb_ids: list[str]
         "prime_tenant_artifact_types_best_effort",
         _fake_prime_tenant_artifact_types_best_effort,
     )
-    monkeypatch.setattr(chat_preparation_endpoints, "auto_recall_archival_memory", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        chat_preparation_endpoints, "auto_recall_archival_memory", AsyncMock(return_value=AutoRecallOutcome(()))
+    )
     monkeypatch.setattr(
         chat_preparation_endpoints,
         "auto_recall_conversations",
-        AsyncMock(return_value=None),
+        AsyncMock(return_value=AutoRecallOutcome(())),
     )
     monkeypatch.setattr(execution_endpoints, "try_acquire_request_lock", AsyncMock(side_effect=grant_request_lock))
     monkeypatch.setattr(request_dedup_module, "_release_lock", release_lock)

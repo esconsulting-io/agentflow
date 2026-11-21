@@ -1,54 +1,61 @@
 """User memory service."""
 
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
-from typing import TYPE_CHECKING, Annotated, Literal, get_args
+from typing import Annotated, Literal, get_args
 from uuid import UUID
 
 from pydantic import AwareDatetime, BeforeValidator, Field
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from framework.cancellation import OperationCancelled
 from framework.database.base import (
     MemoryContentConflict,
     MemoryCreateResult,
     MemoryData,
     MemoryMutationData,
-    memory_prompt_line,
-    memory_prompt_line_length,
 )
 from framework.database.connection import get_database
-from framework.exceptions import ToolError
 from framework.execution.runtime_partition import current_personal_scope_partition
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.embedding import embed_memory_contents, embed_memory_query, resolve_memory_embedding_model
-from framework.memory.recall import ArchivalRecall, CoreRecall
+from framework.memory.maintenance_progress import MaintenanceClaim, record_maintenance_application_in_session
+from framework.memory.recall import ArchivalRecall, CoreRecall, MemorySearchUnavailable
 from framework.prompts.block_registry import invalidate_user_prompt_block_cache
 from framework.security.redaction import redact_text
 from framework.utils.datetime_utils import as_utc_naive
 from framework.utils.prompt_read_budget import prompt_database_read
-from framework.utils.validation import validate_iso_datetime_tz
+from framework.utils.validation import require_iso_datetime_tz
 
 logger = get_logger()
-
-if TYPE_CHECKING:
-    from framework.memory.maintenance_progress import MaintenanceClaim
 
 MemoryKind = Literal["core", "archival"]
 Scope = Literal["user", "agent"]
 
 MEMORY_KINDS: frozenset[str] = frozenset(get_args(MemoryKind))
 MEMORY_SCOPES: frozenset[str] = frozenset(get_args(Scope))
-MEMORY_CONTENT_LIMITS: dict[MemoryKind, int] = {"core": 4000, "archival": 4000}
-MAX_MEMORY_CONTENT_CHARS = max(MEMORY_CONTENT_LIMITS.values())
+MAX_MEMORY_CONTENT_CHARS = 4000
 MAX_MEMORY_QUERY_CHARS = 500
 MAX_MEMORY_OPERATIONS = 20
 
 
 def validate_memory_expiry(value: str, *, field_name: str = "valid_until") -> datetime:
     """Parse an archival memory expiry: an exact ISO 8601 timestamp with a timezone offset or ``Z``."""
+    return require_iso_datetime_tz(value, field_name=field_name)
+
+
+def validate_memory_id(value: object) -> str:
+    """Return ``value`` when it is a canonical lowercase hyphenated UUID string, as memory ids are issued."""
+    if not isinstance(value, str) or not value:
+        raise ValueError("memory id is required")
     try:
-        return validate_iso_datetime_tz(value, field_name=field_name, tool_name="memory")
-    except ToolError as exc:
-        raise ValueError(exc.message) from exc
+        parsed = UUID(value)
+    except ValueError as e:
+        raise ValueError(f"memory id {value!r} is not a UUID") from e
+    if str(parsed) != value:
+        raise ValueError(f"memory id {value!r} is not in canonical form; copy the id exactly as returned")
+    return value
 
 
 def _validate_expiry_input(value: object) -> object:
@@ -110,7 +117,7 @@ class MemoryOperation:
         if self.action == "update" and self.valid_until is not None and not self.set_valid_until:
             raise ValueError("updating valid_until requires set_valid_until=true")
         if self.id is not None:
-            self.id = _validate_memory_id(self.id)
+            self.id = validate_memory_id(self.id)
         if self.kind is not None:
             self.kind = _validate_kind(self.kind)
         self.scope = _validate_scope(self.scope, self.agent_id)
@@ -166,19 +173,8 @@ def _validate_scope(scope: str, agent_id: str | None) -> Scope:
 def _validate_content(content: str, kind: MemoryKind) -> None:
     if not isinstance(content, str) or not content.strip():
         raise ValueError("memory content is required")
-    limit = MEMORY_CONTENT_LIMITS[kind]
-    if len(content) > limit:
-        raise ValueError(f"{kind} memory cannot exceed {limit} characters")
-
-
-def _validate_memory_id(memory_id: str) -> str:
-    if not isinstance(memory_id, str) or not memory_id:
-        raise ValueError("memory_id must be a UUID string")
-    try:
-        parsed = UUID(memory_id)
-    except ValueError as e:
-        raise ValueError("memory_id must be a UUID string") from e
-    return str(parsed)
+    if len(content) > MAX_MEMORY_CONTENT_CHARS:
+        raise ValueError(f"{kind} memory cannot exceed {MAX_MEMORY_CONTENT_CHARS} characters")
 
 
 async def _embed_archival_content(content: str, kind: MemoryKind) -> tuple[list[float] | None, str | None]:
@@ -243,7 +239,7 @@ async def update_memory(
     enforce_agent_scope: bool = False,
 ) -> MemoryData | None:
     """Update one active memory row."""
-    checked_memory_id = _validate_memory_id(memory_id)
+    checked_memory_id = validate_memory_id(memory_id)
     checked_kind = _validate_kind(kind) if kind is not None else None
     if content is None and checked_kind is None and not set_valid_until:
         raise ValueError("at least one of content, kind, or valid_until is required")
@@ -304,8 +300,8 @@ async def delete_memory(
     enforce_agent_scope: bool = False,
     partition: MemoryScopePartition | None = None,
 ) -> MemoryData | None:
-    """Soft-delete one active memory row; return it as forgotten, or None when no active row matched."""
-    checked_memory_id = _validate_memory_id(memory_id)
+    """Delete one memory row and its embedding; return it as it was, or None when no row matched."""
+    checked_memory_id = validate_memory_id(memory_id)
     db = await get_database()
     deleted = await db.delete_memory(
         user_id,
@@ -325,8 +321,8 @@ async def get_memory(
     *,
     partition: MemoryScopePartition | None = None,
 ) -> MemoryData | None:
-    """Return one active memory row, or None when no active row matches."""
-    checked_memory_id = _validate_memory_id(memory_id)
+    """Return one memory row, or None when no row matches."""
+    checked_memory_id = validate_memory_id(memory_id)
     db = await get_database()
     return await db.get_memory(user_id, checked_memory_id, **_resolved_partition_kwargs(partition))
 
@@ -357,7 +353,7 @@ async def list_memories(
     offset: int = 0,
     partition: MemoryScopePartition | None = None,
 ) -> list[MemoryData]:
-    """List active memories visible under a user, agent, or all owned scopes."""
+    """List memories, expired archival rows included, under a user, agent, or all owned scopes."""
     db_scope, checked_kind = _resolve_list_filters(scope=scope, agent_id=agent_id, kind=kind)
     db = await get_database()
     async with prompt_database_read(db):
@@ -380,7 +376,7 @@ async def count_memories(
     kind: MemoryKind | None = None,
     partition: MemoryScopePartition | None = None,
 ) -> int:
-    """Count active memories visible under a user, agent, or all owned scopes."""
+    """Count memories, expired archival rows included, under a user, agent, or all owned scopes."""
     db_scope, checked_kind = _resolve_list_filters(scope=scope, agent_id=agent_id, kind=kind)
     db = await get_database()
     return await db.count_memories(
@@ -399,7 +395,7 @@ async def list_core_memories(
     agent_id: str | None = None,
     partition: MemoryScopePartition | None = None,
 ) -> list[MemoryData]:
-    """List active core memories in one scope."""
+    """List the core memories of one scope."""
     return await list_memories(user_id, scope=scope, agent_id=agent_id, kind="core", partition=partition)
 
 
@@ -432,41 +428,20 @@ async def select_archival_candidates(
     )
 
 
-def format_memory_contents_with_rows(
-    memories: list[MemoryData], *, max_chars: int | None = None
-) -> tuple[str, list[MemoryData]]:
-    """Render memory rows as a compact prompt list, returning the rows included.
-
-    The included rows are the ones whose complete content appears in the
-    rendered text. Rows are never partially rendered: an oversized row is
-    omitted so the caller can disclose it explicitly.
-    """
-    lines: list[str] = []
-    included: list[MemoryData] = []
-    used_chars = 0
-    for memory in memories:
-        content = memory.content.strip()
-        line = memory_prompt_line(content)
-        if max_chars is not None:
-            separator_chars = 1 if lines else 0
-            line_length = memory_prompt_line_length(content)
-            if used_chars + separator_chars + line_length > max_chars:
-                continue
-            used_chars += separator_chars + line_length
-        lines.append(line)
-        included.append(memory)
-    return "\n".join(lines), included
-
-
 async def apply_memory_operations(
     user_id: str,
     operations: list[MemoryOperation],
     *,
     source_conversation_id: str | None = None,
-    maintenance_claim: "MaintenanceClaim | None" = None,
+    maintenance_claim: MaintenanceClaim | None = None,
     partition: MemoryScopePartition | None = None,
 ) -> list[MemoryData]:
-    """Validate and atomically apply one bounded memory batch."""
+    """Validate and atomically apply one bounded memory batch; return the rows it wrote, in operation order.
+
+    An operation that breaks the shorthand row contract is left out (logged) and the rest apply in the same
+    transaction with the embeddings computed once here. When every operation is left out, ``ShorthandMemoryError`` is
+    raised and nothing is written. A ``maintenance_claim`` records its application in the same transaction.
+    """
     if len(operations) > MAX_MEMORY_OPERATIONS:
         raise ValueError(f"memory operations cannot exceed {MAX_MEMORY_OPERATIONS} items")
     if not operations:
@@ -543,14 +518,29 @@ async def apply_memory_operations(
         )
         for index, (operation, (valid_until, set_valid_until)) in enumerate(zip(operations, expiries, strict=True))
     ]
-    operation_results = await db.apply_memory_operations(
-        user_id,
-        mutations,
-        maintenance_claim=maintenance_claim,
-        **partition_kwargs,
-    )
+    on_applied: Callable[[AsyncSession], Awaitable[None]] | None = None
+    if maintenance_claim is not None:
+        claim = maintenance_claim
+
+        async def record_application(session: AsyncSession) -> None:
+            await record_maintenance_application_in_session(session, claim, outcome="updated")
+
+        on_applied = record_application
+    result = await db.apply_memory_operations(user_id, mutations, on_applied=on_applied, **partition_kwargs)
     invalidate_user_prompt_block_cache(user_id=user_id)
-    return operation_results
+    for rejected in result.rejected:
+        operation = operations[rejected.operation_index]
+        logger.warning(
+            f"Memory operation left out of the batch: {rejected.reason}",
+            event="memory_operation_rejected",
+            data={
+                "operation_index": rejected.operation_index,
+                "action": operation.action,
+                "memory_id": operation.id,
+                "reason": redact_text(rejected.reason),
+            },
+        )
+    return result.rows
 
 
 async def recall_archival_matches(
@@ -564,24 +554,20 @@ async def recall_archival_matches(
 ) -> ArchivalRecall | None:
     """Structured hybrid archival recall across user scope plus optional agent scope.
 
-    Returns ``None`` when the user has no active archival memory in that scope union; that check runs before the
-    query is embedded, so an empty store costs no provider call.
+    Returns ``None`` when the user has no unexpired archival memory in that scope union; that check runs before the
+    query is embedded, so an empty store costs no provider call. An empty/whitespace query lists rows without
+    embedding. A non-empty query that cannot be embedded raises ``MemorySearchUnavailable``: recall never answers a
+    semantic question with keyword matches alone.
 
     ``min_score`` is the pre-fusion relevance floor on the semantic (cosine,
     0..1) branch ONLY; the keyword (FTS) branch is returned unfiltered, so a high
     floor never discards a strong keyword-only hit. The returned ``score`` is the
-    fused/branch score for whichever path produced a match and is NOT comparable
-    across the hybrid, keyword-degraded, and empty-query ("view all") paths.
+    fused score in the hybrid path and 1.0 in the empty-query listing.
     """
     db = await get_database()
     partition_kwargs = _resolved_partition_kwargs(partition)
     if not await db.has_recallable_archival_memories(user_id, agent_id=agent_id, **partition_kwargs):
         return None
-    # Embed the query for the semantic branch; empty/whitespace queries are the
-    # "view all" path and skip the vector branch. A read-path embedding failure
-    # degrades to keyword-only recall, which the result reports as
-    # search="keyword_only" so callers can tell a miss from an outage.
-    # Writes still fail loudly — they must never persist a NULL archival vector.
     search_text = query.strip()
     query_embedding: list[float] | None = None
     embedding_model: str | None = None
@@ -589,12 +575,15 @@ async def recall_archival_matches(
         try:
             embedding_model = await resolve_memory_embedding_model()
             query_embedding = await embed_memory_query(search_text, model=embedding_model)
-        except Exception as exc:  # noqa: BLE001 — degrade to keyword-only when the embedder is unavailable
+        except OperationCancelled:
+            raise
+        except Exception as exc:
             logger.warning(
-                "archival recall query embedding failed; falling back to keyword-only",
+                "Memory recall query could not be embedded",
                 event="memory_recall_embedding_failed",
                 data={"error_type": type(exc).__name__, "message": redact_text(str(exc))},
             )
+            raise MemorySearchUnavailable(f"the memory embedding provider failed ({type(exc).__name__})") from exc
     return await db.recall_archival_memories(
         user_id,
         search_text,
@@ -602,7 +591,7 @@ async def recall_archival_matches(
         limit=limit,
         min_score=min_score,
         query_embedding=query_embedding,
-        query_embedding_model=embedding_model if query_embedding is not None else None,
+        query_embedding_model=embedding_model,
         **partition_kwargs,
     )
 

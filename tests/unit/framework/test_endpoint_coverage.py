@@ -42,6 +42,7 @@ from framework.llm.model_registry import (
     is_supported_model,
 )
 from framework.memory.auto_recall import (
+    AutoRecallOutcome,
     auto_recall_archival_memory,
     auto_recall_conversations,
 )
@@ -472,7 +473,7 @@ class TestRemovedFieldsRejected:
             label="test archival_recall",
         )
 
-        assert result == [match]
+        assert result == AutoRecallOutcome((match,))
         recall_archival_mock.assert_awaited_once_with(
             "auth0|user",
             "What about Acme?",
@@ -482,7 +483,7 @@ class TestRemovedFieldsRejected:
         )
 
     @pytest.mark.asyncio
-    async def test_auto_recall_archival_memory_empty_query_returns_none(self, monkeypatch):
+    async def test_auto_recall_archival_memory_empty_query_recalls_nothing(self, monkeypatch):
         """Whitespace turns must not trigger archival recall's view-all empty-query mode."""
         recall_archival_mock = AsyncMock(return_value=[_archival_match("unrelated stored memory")])
         monkeypatch.setattr("framework.memory.memory_service.recall_archival_matches", recall_archival_mock)
@@ -495,7 +496,7 @@ class TestRemovedFieldsRejected:
             timeout_sec=1.0,
         )
 
-        assert result is None
+        assert result == AutoRecallOutcome(())
         recall_archival_mock.assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -530,7 +531,7 @@ class TestRemovedFieldsRejected:
             timeout_sec=1.0,
         )
 
-        assert result == [match_sentinel]
+        assert result == AutoRecallOutcome((match_sentinel,))
         search_mock.assert_awaited_once()
         _, kwargs = search_mock.call_args
         assert kwargs["user_id"] == "auth0|user"
@@ -540,7 +541,7 @@ class TestRemovedFieldsRejected:
         assert kwargs["exclude_conversation_id"] == "conv-current"
 
     @pytest.mark.asyncio
-    async def test_auto_recall_conversations_empty_query_returns_none(self, monkeypatch):
+    async def test_auto_recall_conversations_empty_query_recalls_nothing(self, monkeypatch):
         """Whitespace queries can't produce useful FTS matches — short-circuit early."""
         search_mock = AsyncMock(return_value=[object()])
         monkeypatch.setattr(
@@ -555,12 +556,12 @@ class TestRemovedFieldsRejected:
             query="   \t  \n",
         )
 
-        assert result is None
+        assert result == AutoRecallOutcome(())
         search_mock.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_auto_recall_conversations_swallows_exceptions(self, monkeypatch):
-        """Best-effort enrichment: any FTS failure logs + returns None, never raises."""
+        """A failed FTS search is logged (redacted) and reported as a failed outcome, never raised."""
         search_mock = AsyncMock(side_effect=RuntimeError("password=supersecret"))
         warning_mock = MagicMock()
         monkeypatch.setattr(
@@ -576,7 +577,7 @@ class TestRemovedFieldsRejected:
             query="anything",
         )
 
-        assert result is None
+        assert result == AutoRecallOutcome((), failure="failed")
         assert warning_mock.call_args.kwargs["data"]["error"] == "password=[REDACTED]"
 
     @pytest.mark.asyncio
@@ -617,7 +618,7 @@ class TestRemovedFieldsRejected:
             timeout_sec=0.05,
         )
 
-        assert result is None
+        assert result == AutoRecallOutcome((), failure="timed_out")
 
 
 class TestModelOverrideValidation:

@@ -90,6 +90,7 @@ def _stub_bootstrap_steps(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(tenant_bootstrap, "_sync_sub_agent_counts", AsyncMock(return_value=0))
     monkeypatch.setattr(tenant_bootstrap, "_sync_prompt_defaults", AsyncMock(return_value=0))
     monkeypatch.setattr(tenant_bootstrap, "_seed_scheduled_jobs", AsyncMock(return_value=0))
+    monkeypatch.setattr(tenant_bootstrap, "queue_memory_reembed_if_needed", AsyncMock(return_value=False))
     monkeypatch.setattr(tenant_bootstrap, "_report_reserved_attribution_name_collisions", AsyncMock(return_value=0))
 
 

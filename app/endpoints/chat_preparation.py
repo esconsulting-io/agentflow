@@ -73,6 +73,7 @@ from framework.knowledge.automatic_search import automatic_knowledge_search
 from framework.knowledge.query_media import build_retrieval_query_text
 from framework.knowledge.retrieval_mode import resolve_retrieval_mode, validate_retrieval_tool_access
 from framework.memory.auto_recall import (
+    AutoRecallOutcome,
     auto_recall_archival_memory,
     auto_recall_conversations,
 )
@@ -716,12 +717,14 @@ def _build_persisted_turn_input(
     return build_turn_input_artifact(replay_content)
 
 
-ContextLoadingWarningSource = Literal["context_refs", "knowledge_bases", "system_prompt"]
+ContextLoadingWarningSource = Literal["context_refs", "knowledge_bases", "memory", "system_prompt"]
 ContextLoadingWarningCode = Literal[
     "resolution_failed",
     "resolution_timeout",
     "search_failed",
     "search_timeout",
+    "recall_failed",
+    "recall_timeout",
     "prompt_blocks_degraded",
     "image_caption_failed",
 ]
@@ -878,6 +881,25 @@ def _context_loading_timeout_warning(
             requested_count=requested_count,
         )
     raise ValueError(f"Unsupported context warning source: {source}")
+
+
+def auto_recall_warnings(subject: str, outcome: AutoRecallOutcome[Any] | None) -> list[ContextLoadingWarning]:
+    """The context-loading warning for an automatic recall that did not run; ``subject`` names what it searches."""
+    if outcome is None or outcome.failure is None:
+        return []
+    if outcome.failure == "timed_out":
+        return [
+            ContextLoadingWarning(
+                source="memory",
+                code="recall_timeout",
+                message=f"{subject} timed out before they could be searched for this turn.",
+            )
+        ]
+    return [
+        ContextLoadingWarning(
+            source="memory", code="recall_failed", message=f"{subject} could not be searched for this turn."
+        )
+    ]
 
 
 def context_loading_warning_block(warnings: list[ContextLoadingWarning]) -> str | None:
@@ -1491,8 +1513,8 @@ async def _build_conversation_recall_body(
     query: str,
     exclude_conversation_id: str | None,
     gather_label: str,
-) -> str | None:
-    matches = await auto_recall_conversations(
+) -> tuple[str | None, list[ContextLoadingWarning]]:
+    recall = await auto_recall_conversations(
         memory_policy=memory_policy,
         user_id=user_id,
         agent_id=agent_id,
@@ -1501,13 +1523,14 @@ async def _build_conversation_recall_body(
         timeout_sec=_GATHER_TIMEOUT_CONVERSATION_RECALL,
         label=f"{gather_label} conversation_recall",
     )
-    return await format_conversation_recall_best_effort(
-        matches,
+    body = await format_conversation_recall_best_effort(
+        list(recall.matches),
         max_total_chars=memory_policy.conversation_max_chars,
         max_matches=memory_policy.conversation_limit,
         timeout_sec=_GATHER_TIMEOUT_CONVERSATION_RECALL,
         label=f"{gather_label} format_conversation_recall",
     )
+    return body, auto_recall_warnings("Past conversations", recall)
 
 
 async def _prepare_agent_chat_run(
@@ -1932,8 +1955,11 @@ async def _prepare_agent_chat_run(
     ) = [result for task, result in zip(fixed_tasks, gathered, strict=False) if task is not kb_search_task]
     kb_search = kb_search_task.result() if kb_search_task is not None else KnowledgeSearchOutcome(None, [])
     user_profile = user_profile_task.result() if user_profile_task is not None else None
-    archival_recall_matches = archival_recall_task.result() if archival_recall_task is not None else None
-    conversation_recall_body = conversation_recall_task.result() if conversation_recall_task is not None else None
+    archival_recall = archival_recall_task.result() if archival_recall_task is not None else None
+    archival_recall_matches = list(archival_recall.matches) if archival_recall is not None else None
+    conversation_recall_body, conversation_recall_warnings = (
+        conversation_recall_task.result() if conversation_recall_task is not None else (None, [])
+    )
     fire_and_forget(
         _warm_sub_agent_prompt_blocks(
             agent,
@@ -1975,7 +2001,12 @@ async def _prepare_agent_chat_run(
     # possibly empty). Treat that — and a degraded prompt-config / db-block
     # load that feeds it — as silent system-prompt degradation worth warning
     # the model about, so it doesn't answer as if its full instructions loaded.
-    context_loading_warnings = [*context_resolution.warnings, *kb_search.warnings]
+    context_loading_warnings = [
+        *context_resolution.warnings,
+        *kb_search.warnings,
+        *auto_recall_warnings("Saved memories", archival_recall),
+        *conversation_recall_warnings,
+    ]
     if context_blocks_snapshot is None:
         context_loading_warnings.append(
             ContextLoadingWarning(

@@ -1,17 +1,20 @@
-"""Best-effort automatic recall shared by direct and delegated agent runs.
+"""Automatic recall before an agent run, shared by direct and delegated runs.
 
 Callers own the policy decision: they schedule a recall only when the policy's matching auto-recall flag is on, so
-a disabled recall creates no task. These functions apply the policy's limits and thresholds.
+a disabled recall creates no task. These functions apply the policy's limits and thresholds. A recall that fails or
+times out does not fail the run: its outcome names the failure so the caller can tell the model the context is
+missing (chat surfaces it as a context-loading warning).
 """
 
 import asyncio
 from collections.abc import Awaitable
-from typing import TypeVar
+from dataclasses import dataclass
+from typing import Generic, Literal, TypeVar
 
 from framework.cancellation import OperationCancelled
 from framework.database.base import EXPERIMENT_ORIGIN_TYPE, ConversationRecallMatch
 from framework.logging.enhanced_logger import get_logger
-from framework.memory.recall import ArchivalRecallMatch
+from framework.memory.recall import MemoryRecallMatch
 from framework.models.enums import NON_INTERACTIVE_ORIGIN_TYPE_FILTER
 from framework.models.memory_policy import MemoryPolicy
 from framework.security.redaction import redact_text
@@ -20,10 +23,19 @@ logger = get_logger()
 
 CONVERSATION_RECALL_OVERFETCH_BUFFER = 3
 RecallMatch = TypeVar("RecallMatch")
+AutoRecallFailure = Literal["failed", "timed_out"]
 
 
-async def _run_optional_recall(
-    recall: Awaitable[list[RecallMatch] | None],
+@dataclass(frozen=True, slots=True)
+class AutoRecallOutcome(Generic[RecallMatch]):
+    """What an automatic recall found, or why it found nothing: ``failure`` is set when the recall did not run."""
+
+    matches: tuple[RecallMatch, ...]
+    failure: AutoRecallFailure | None = None
+
+
+async def _run_auto_recall(
+    recall: Awaitable[list[RecallMatch]],
     *,
     timeout_sec: float | None,
     user_id: str,
@@ -31,16 +43,16 @@ async def _run_optional_recall(
     scope: str,
     query_len: int,
     label: str,
-) -> list[RecallMatch] | None:
+) -> AutoRecallOutcome[RecallMatch]:
     try:
         if timeout_sec is None:
-            return await recall
-        return await asyncio.wait_for(recall, timeout=timeout_sec)
-    except (asyncio.CancelledError, OperationCancelled):
+            return AutoRecallOutcome(tuple(await recall))
+        return AutoRecallOutcome(tuple(await asyncio.wait_for(recall, timeout=timeout_sec)))
+    except OperationCancelled:
         raise
     except TimeoutError:
         logger.warning(
-            f"{scope.title()} memory recall timed out (non-fatal): {label}",
+            f"{scope.title()} memory recall timed out: {label}",
             event="memory_recall_timeout",
             data={
                 "user_id": user_id,
@@ -51,9 +63,10 @@ async def _run_optional_recall(
                 "label": label,
             },
         )
-    except Exception as exc:  # noqa: BLE001 - optional recall must not fail the run
+        return AutoRecallOutcome((), failure="timed_out")
+    except Exception as exc:  # noqa: BLE001 - the outcome reports the failure; the run continues without it
         logger.warning(
-            "memory recall failed (non-fatal)",
+            f"{scope.title()} memory recall failed: {label}",
             event="memory_recall_failure",
             data={
                 "user_id": user_id,
@@ -65,7 +78,7 @@ async def _run_optional_recall(
                 "label": label,
             },
         )
-    return None
+        return AutoRecallOutcome((), failure="failed")
 
 
 async def auto_recall_archival_memory(
@@ -76,13 +89,13 @@ async def auto_recall_archival_memory(
     agent_id: str | None = None,
     timeout_sec: float | None = None,
     label: str = "archival_recall",
-) -> list[ArchivalRecallMatch] | None:
+) -> AutoRecallOutcome[MemoryRecallMatch]:
     if not message or not message.strip():
-        return None
+        return AutoRecallOutcome(())
 
     from framework.memory.memory_service import recall_archival_matches
 
-    async def _recall() -> list[ArchivalRecallMatch] | None:
+    async def _recall() -> list[MemoryRecallMatch]:
         recall = await recall_archival_matches(
             user_id,
             message,
@@ -90,9 +103,9 @@ async def auto_recall_archival_memory(
             limit=memory_policy.archival_limit,
             min_score=memory_policy.min_score,
         )
-        return recall.matches if recall is not None and recall.matches else None
+        return recall.matches if recall is not None else []
 
-    return await _run_optional_recall(
+    return await _run_auto_recall(
         _recall(),
         timeout_sec=timeout_sec,
         user_id=user_id,
@@ -112,13 +125,13 @@ async def auto_recall_conversations(
     exclude_conversation_id: str | None = None,
     timeout_sec: float | None = None,
     label: str = "conversation_recall",
-) -> list[ConversationRecallMatch] | None:
+) -> AutoRecallOutcome[ConversationRecallMatch]:
     if not query.strip():
-        return None
+        return AutoRecallOutcome(())
 
     from framework.services.conversation_service import ConversationService
 
-    return await _run_optional_recall(
+    return await _run_auto_recall(
         # Keyword ranks use the search service's default cutoff, not archival similarity.
         ConversationService.search_conversations_for_recall(
             query,

@@ -11,7 +11,6 @@ from app.endpoints.personal_scope import PersonalResourceContext, get_personal_r
 from framework.database.base import MemoryContentConflict, MemoryData
 from framework.memory.memory_service import (
     MAX_MEMORY_CONTENT_CHARS,
-    MAX_MEMORY_QUERY_CHARS,
     MemoryKind,
     MemoryScopePartition,
     Scope,
@@ -20,10 +19,8 @@ from framework.memory.memory_service import (
     delete_memory,
     get_memory,
     list_memories as list_memories_service,
-    recall_archival_matches,
     update_memory,
 )
-from framework.models.memory_policy import MemoryPolicy
 from framework.utils.datetime_utils import iso_or_none
 
 router = APIRouter(prefix="/memories", tags=["Memory"])
@@ -51,12 +48,13 @@ class MemoryListResponse(BaseModel):
 
 
 class MemoryCreateRequest(BaseModel):
+    """A user-scope memory the user adds; agent-scope memories come only from agents."""
+
     model_config = ConfigDict(extra="forbid")
 
     kind: MemoryKind = "core"
     content: str = Field(min_length=1, max_length=MAX_MEMORY_CONTENT_CHARS)
-    scope: Scope = "user"
-    agent_id: str | None = None
+    scope: Literal["user"] = "user"
     valid_until: AwareDatetime | None = None
 
     @field_validator("content")
@@ -95,26 +93,6 @@ class MemoryUpdateRequest(BaseModel):
         if self.kind is None and self.content is None and "valid_until" not in self.model_fields_set:
             raise ValueError("at least one of kind, content, or valid_until is required")
         return self
-
-
-class MemoryRecallRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    query: str = Field(max_length=MAX_MEMORY_QUERY_CHARS)
-    agent_id: str | None = None
-    limit: int = Field(default=10, ge=1, le=50)
-
-
-class MemoryRecallMatchResponse(BaseModel):
-    id: str
-    content: str
-    score: float
-    kind: MemoryKind
-    scope: Scope
-    agent_id: str | None = None
-    source_conversation_id: str | None = None
-    valid_until: str | None = None
-    updated_at: str
 
 
 class MemoryDeleteResponse(BaseModel):
@@ -182,8 +160,6 @@ async def create_memory_endpoint(
             context.principal.user_id,
             request.content,
             request.kind,
-            scope=request.scope,
-            agent_id=request.agent_id,
             valid_until=request.valid_until,
             partition=MemoryScopePartition(context.scope_partition_key),
         )
@@ -246,33 +222,3 @@ async def delete_memory_endpoint(
     if deleted is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Memory not found")
     return MemoryDeleteResponse(status="deleted")
-
-
-@router.post("/recall", response_model=list[MemoryRecallMatchResponse])
-async def recall_memory_endpoint(
-    request: MemoryRecallRequest,
-    context: PersonalResourceContext = Depends(get_personal_resource_context),
-):
-    recall = await recall_archival_matches(
-        context.principal.user_id,
-        request.query,
-        agent_id=request.agent_id,
-        limit=request.limit,
-        min_score=MemoryPolicy().min_score,
-        partition=MemoryScopePartition(context.scope_partition_key),
-    )
-    matches = recall.matches if recall is not None else []
-    return [
-        MemoryRecallMatchResponse(
-            id=match.id,
-            content=match.content,
-            score=match.score,
-            kind=match.kind,
-            scope=match.scope,
-            agent_id=match.agent_id,
-            source_conversation_id=match.source_conversation_id,
-            valid_until=iso_or_none(match.valid_until, assume_utc=True),
-            updated_at=match.updated_at.isoformat(),
-        )
-        for match in matches
-    ]

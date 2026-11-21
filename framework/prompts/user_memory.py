@@ -86,8 +86,7 @@ def _render_memory_sections(
     user_memories: list[MemoryData],
     agent_memories: list[MemoryData],
 ) -> list[str]:
-    from framework.database.base import CORE_MEMORY_SCOPE_MAX_CHARS
-    from framework.memory.memory_service import format_memory_contents_with_rows
+    from framework.memory.core_budget import core_memories_within_budget
     from framework.prompts.system_context import escape_context_body
 
     sections: list[str] = []
@@ -109,8 +108,8 @@ def _render_memory_sections(
     ):
         if not memories:
             continue
-        # Each scope renders against the same per-scope budget its core writes are checked against.
-        row_content, included = format_memory_contents_with_rows(memories, max_chars=CORE_MEMORY_SCOPE_MAX_CHARS)
+        # Each scope renders against the same per-scope token budget its core writes are checked against.
+        row_content, included = core_memories_within_budget(memories)
         omitted_count = len(memories) - len(included)
         content = row_content
         if omitted_count:

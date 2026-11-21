@@ -31,7 +31,8 @@ from framework.execution.runtime_context import AgentInvocationMode, RuntimeCont
 from framework.guardrails.execution import GuardrailExecutionPlan
 from framework.knowledge.automatic_search import AutomaticKnowledgeSearch
 from framework.llm.reasoning import ReasoningConfig
-from framework.memory.recall import ArchivalRecallMatch
+from framework.memory.auto_recall import AutoRecallOutcome
+from framework.memory.recall import MemoryRecallMatch
 from framework.models.executable import Event, ExecutionContext, ExecutionMetrics
 from framework.services.prompt_config_service import PromptConfigReadTimeout
 from framework.services.runtime_resource_catalog import RuntimeResourceCatalog
@@ -237,11 +238,13 @@ def test_registry(monkeypatch):
         "prime_tenant_artifact_types_best_effort",
         AsyncMock(return_value=None),
     )
-    monkeypatch.setattr(chat_preparation_endpoints, "auto_recall_archival_memory", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        chat_preparation_endpoints, "auto_recall_archival_memory", AsyncMock(return_value=AutoRecallOutcome(()))
+    )
     monkeypatch.setattr(
         chat_preparation_endpoints,
         "auto_recall_conversations",
-        AsyncMock(return_value=None),
+        AsyncMock(return_value=AutoRecallOutcome(())),
     )
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
@@ -516,18 +519,20 @@ async def test_subagent_run_direct_auto_memory_policy_injects_archival_memory(te
     master.get_sub_agent = _get_sub_agent  # type: ignore[method-assign]
     agent_id = test_registry.register(master)
     recall_archival_mock = AsyncMock(
-        return_value=[
-            ArchivalRecallMatch(
-                id="memory-acme",
-                content="Acme renewal deadline is May 12.",
-                score=0.9,
-                scope="user",
-                agent_id=None,
-                kind="archival",
-                updated_at="2026-07-01T00:00:00",
-                source_conversation_id="conv-source",
+        return_value=AutoRecallOutcome(
+            (
+                MemoryRecallMatch(
+                    id="memory-acme",
+                    content="Acme renewal deadline is May 12.",
+                    score=0.9,
+                    scope="user",
+                    agent_id=None,
+                    kind="archival",
+                    updated_at="2026-07-01T00:00:00",
+                    source_conversation_id="conv-source",
+                ),
             )
-        ]
+        )
     )
     user_parts: list[dict[str, object]] = []
 
@@ -548,7 +553,7 @@ async def test_subagent_run_direct_auto_memory_policy_injects_archival_memory(te
     monkeypatch.setattr(
         chat_preparation_endpoints,
         "auto_recall_conversations",
-        AsyncMock(return_value=None),
+        AsyncMock(return_value=AutoRecallOutcome(())),
     )
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
@@ -1106,11 +1111,11 @@ async def test_subagent_run_direct_persists_conversation_under_sub_agent_id(test
 
     async def _capture_archival_recall(**kwargs):
         recall_archival_calls.append(kwargs)
-        return None
+        return AutoRecallOutcome(())
 
     async def _capture_conversation_recall(**kwargs):
         recall_conversation_calls.append(kwargs)
-        return None
+        return AutoRecallOutcome(())
 
     monkeypatch.setattr(execution_endpoints.ConversationService, "create_conversation", _mock_create_conversation)
     monkeypatch.setattr(execution_endpoints.ConversationService, "add_user_message_part", _mock_add_user_message_part)

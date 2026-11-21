@@ -96,7 +96,7 @@ delta for rows updated after that snapshot. The relevant paths are:
 - `framework/prompts/user_memory.py` — renders the current active core rows.
 - `app/endpoints/chat_preparation.py` — persists the unrelated conversation-start
   task snapshot and its metadata.
-- `framework/memory/memory_service.py` — soft-deletes memories and invalidates
+- `framework/memory/memory_service.py` — deletes memories and invalidates
   the prompt cache.
 
 That delta model cannot naturally represent “this previously injected memory
@@ -330,9 +330,11 @@ The initial deterministic slice is implemented:
   and kind. The database transaction preserves the existing row ID, refreshes
   `updated_at`, and records a new source conversation when one is supplied.
   The same rule applies to single-row writes and memory batches.
-- Exact same-content core updates coalesce within the same owner, scope, and
-  agent. The explicitly updated row remains canonical and the pre-existing
-  duplicate is soft-deleted in the same transaction. A batch rejects multiple
+- A single core edit (`save_memory` correction, `PATCH /memories/{id}`) that
+  would repeat another core row of the same owner, scope, and agent is refused
+  with the other row's id. In a maintenance batch, exact same-content core
+  updates coalesce: the explicitly updated row remains canonical and the
+  pre-existing duplicate is deleted in the same transaction. A batch rejects multiple
   explicit core updates that would converge to the same key rather than
   guessing which row's provenance should win.
 - Core and archival dedup never cross user/agent scope boundaries. No content

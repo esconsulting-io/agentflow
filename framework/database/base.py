@@ -904,7 +904,6 @@ class MemoryData(BaseModel):
     content_embedding_model: str | None = None
     created_at: datetime
     updated_at: datetime
-    deleted_at: datetime | None = None
 
 
 MemoryCreateOutcome = Literal["created", "unchanged_duplicate"]
@@ -921,26 +920,6 @@ class MemoryCreateResult(BaseModel):
     outcome: MemoryCreateOutcome
 
 
-# Core memory budget of one scope (the user, or one agent for the user): enforced on every core write and applied
-# to each scope when the prompt renders it.
-CORE_MEMORY_SCOPE_MAX_CHARS = 20_000
-
-
-def memory_prompt_line(content: str) -> str:
-    return content if content.startswith("- ") else f"- {content}"
-
-
-def memory_prompt_line_length(content: str) -> int:
-    line = memory_prompt_line(content.strip())
-    return len(line) + line.count("</")
-
-
-def memory_prompt_length(contents: Sequence[str]) -> int:
-    if not contents:
-        return 0
-    return sum(memory_prompt_line_length(content) for content in contents) + len(contents) - 1
-
-
 SHORTHAND_MEMORY_PREFIX = "Shorthand:"
 
 
@@ -952,7 +931,7 @@ class ShorthandMemoryError(ValueError):
         self.operation_index = operation_index
 
 
-def shorthand_terms(content: str, *, operation_index: int | None = None) -> tuple[frozenset[str], str] | None:
+def shorthand_terms(content: str) -> tuple[frozenset[str], str] | None:
     """Return a ``Shorthand:`` row's case-folded names and meaning, or None for any other memory."""
     if not content.startswith(SHORTHAND_MEMORY_PREFIX):
         return None
@@ -961,8 +940,7 @@ def shorthand_terms(content: str, *, operation_index: int | None = None) -> tupl
     canonical_meaning = " ".join(meaning.split()).rstrip(".").casefold()
     if not separator or not terms or not canonical_meaning:
         raise ShorthandMemoryError(
-            "shorthand memory must use 'Shorthand: <term>[, <alias>...] = <canonical meaning> (<brief context>)'",
-            operation_index=operation_index,
+            "shorthand memory must use 'Shorthand: <term>[, <alias>...] = <canonical meaning> (<brief context>)'"
         )
     return terms, canonical_meaning
 
@@ -984,6 +962,20 @@ class MemoryMutationData(BaseModel):
     # service before the write so provenance and vector land in one transaction.
     content_embedding: list[float] | None = None
     content_embedding_model: str | None = None
+
+
+class RejectedMemoryOperation(BaseModel):
+    """A batch operation left out because it broke the shorthand row contract."""
+
+    operation_index: int
+    reason: str
+
+
+class MemoryBatchResult(BaseModel):
+    """The rows a memory batch wrote, in operation order, and the operations it left out."""
+
+    rows: list[MemoryData]
+    rejected: list[RejectedMemoryOperation]
 
 
 class WikiPageData(BaseModel):

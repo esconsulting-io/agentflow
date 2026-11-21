@@ -122,16 +122,24 @@ def validate_exact_string(
     return value
 
 
-def validate_iso_datetime_tz(value: Any, *, field_name: str, tool_name: str) -> datetime:
-    """Parse a timezone-aware ISO 8601 datetime."""
+def require_iso_datetime_tz(value: Any, *, field_name: str) -> datetime:
+    """Parse an exact timezone-aware ISO 8601 datetime, or raise ``ValueError``."""
     if not isinstance(value, str) or not value:
-        raise _validation_error(f"{field_name} is required", tool_name=tool_name)
+        raise ValueError(f"{field_name} is required")
     if value != value.strip():
-        raise _validation_error(f"{field_name} cannot contain surrounding whitespace", tool_name=tool_name)
+        raise ValueError(f"{field_name} cannot contain surrounding whitespace")
     try:
         parsed = datetime.fromisoformat(value)
     except ValueError as exc:
-        raise _validation_error(f"{field_name} must be a valid ISO 8601 datetime", tool_name=tool_name) from exc
+        raise ValueError(f"{field_name} must be a valid ISO 8601 datetime") from exc
     if parsed.tzinfo is None or parsed.utcoffset() is None:
-        raise _validation_error(f"{field_name} must include a timezone offset or Z", tool_name=tool_name)
+        raise ValueError(f"{field_name} must include a timezone offset or Z")
     return parsed
+
+
+def validate_iso_datetime_tz(value: Any, *, field_name: str, tool_name: str) -> datetime:
+    """Parse a timezone-aware ISO 8601 datetime or raise a non-retryable ``ToolError``."""
+    try:
+        return require_iso_datetime_tz(value, field_name=field_name)
+    except ValueError as exc:
+        raise _validation_error(str(exc), tool_name=tool_name) from exc

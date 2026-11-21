@@ -12,6 +12,7 @@ from framework.agents.conversation_memory import MemoryConfig
 from framework.agents.message_seq import SEQ_KEY
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
 from framework.guardrails.execution import GuardrailExecutionPlan
+from framework.memory.auto_recall import AutoRecallOutcome
 from framework.models.agent_models import AgentConfig
 from framework.models.enums import ExecutionType
 from framework.models.executable import EventType
@@ -744,8 +745,8 @@ async def test_chat_endpoint_preserves_owned_prompt_without_admitted_root_checkp
     monkeypatch.setattr("framework.agents.agent.fire_and_forget", _close_fire_and_forget)
     monkeypatch.setattr("framework.agents.conversation_memory.fire_and_forget", _capture_background_summary)
     monkeypatch.setattr(exec_mod, "schedule_memory_creation", _noop_schedule_memory_creation)
-    monkeypatch.setattr(prep_mod, "auto_recall_archival_memory", AsyncMock(return_value=None))
-    monkeypatch.setattr(prep_mod, "auto_recall_conversations", AsyncMock(return_value=None))
+    monkeypatch.setattr(prep_mod, "auto_recall_archival_memory", AsyncMock(return_value=AutoRecallOutcome(())))
+    monkeypatch.setattr(prep_mod, "auto_recall_conversations", AsyncMock(return_value=AutoRecallOutcome(())))
     monkeypatch.setattr(
         exec_mod.agent_chat_runtime,
         "start_conversation_run",
@@ -923,8 +924,8 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
     )
     monkeypatch.setattr(prep_mod, "_build_request_context", _empty_request_context)
     monkeypatch.setattr(det_mod, "schedule_memory_creation", _noop_schedule_memory_creation)
-    monkeypatch.setattr(prep_mod, "auto_recall_archival_memory", AsyncMock(return_value=None))
-    monkeypatch.setattr(prep_mod, "auto_recall_conversations", AsyncMock(return_value=None))
+    monkeypatch.setattr(prep_mod, "auto_recall_archival_memory", AsyncMock(return_value=AutoRecallOutcome(())))
+    monkeypatch.setattr(prep_mod, "auto_recall_conversations", AsyncMock(return_value=AutoRecallOutcome(())))
     monkeypatch.setattr(
         exec_mod.agent_chat_runtime,
         "start_conversation_run",

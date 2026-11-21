@@ -18,13 +18,13 @@ from framework.knowledge.chunking import (
     ChunkingStrategy,
     DocumentSplitter,
     SemanticChunkingUnavailableError,
-    _count_tokens,
     get_supported_chunking_strategies,
     parse_chunking_strategy,
 )
 from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.sources.file import FileKnowledgeSource
+from framework.utils.token_count import count_text_tokens
 
 pytestmark = pytest.mark.unit
 
@@ -105,14 +105,14 @@ def test_semantic_chunking_enforces_chunk_size_budget_in_cl100k_tokens() -> None
     docs = _semantic_chunker(chunk_size=100).chunk_text(single_topic, metadata={"source_file": "budget.txt"})
 
     assert len(docs) > 1
-    assert all(_count_tokens(doc.content) <= 100 for doc in docs)
+    assert all(count_text_tokens(doc.content) <= 100 for doc in docs)
 
 
 def test_semantic_chunker_budget_tokenizer_matches_tiktoken() -> None:
     """chonkie must count chunk_size in the same cl100k units as every other chunker."""
     inner = _semantic_chunker()._chonkie_chunker()
     sample = "The quarterly earnings report exceeded analyst expectations by a wide margin."
-    assert inner.tokenizer.count_tokens(sample) == _count_tokens(sample)
+    assert inner.tokenizer.count_tokens(sample) == count_text_tokens(sample)
 
 
 def test_semantic_chunking_attributes_page_numbers_from_markers() -> None:

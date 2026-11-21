@@ -8,7 +8,7 @@ from sqlalchemy import and_, desc, exists, func, or_, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from framework.database._postgresql_helpers import _validate_optional_scope_filter
+from framework.database._postgresql_helpers import FTS_QUERY_TSQUERY_SQL, _validate_optional_scope_filter
 from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
     CONVERSATION_ATTENTION_PRIORITIES,
@@ -27,7 +27,6 @@ from framework.database.migration_models import (
     visible_root_message_sql,
 )
 from framework.logging.enhanced_logger import get_logger
-from framework.memory.recall import FTS_QUERY_TSQUERY_SQL
 from framework.services.execution_contract import EXECUTION_REQUEST_PART_TYPES, EXECUTION_RESPONSE_PART_TYPES
 
 logger = get_logger()

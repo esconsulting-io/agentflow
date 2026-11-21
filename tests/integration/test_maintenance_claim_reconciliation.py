@@ -304,13 +304,16 @@ async def test_memory_effect_and_application_evidence_commit_before_cursor_compl
     frozen = await _freeze(db, claim)
     content = f"Pricing review {identity} ships Tuesday."
 
-    rows = await db.apply_memory_operations(
+    async def record_application(session) -> None:
+        await progress.record_maintenance_application_in_session(session, frozen, outcome="updated")
+
+    result = await db.apply_memory_operations(
         user,
         [MemoryMutationData(action="add", scope="user", kind="core", content=content)],
-        maintenance_claim=frozen,
+        on_applied=record_application,
     )
 
-    assert len(rows) == 1
+    assert len(result.rows) == 1
     parked = await _row(db, identity)
     assert parked["completed_seq"] == -1
     assert parked["application_outcome"] == "updated"

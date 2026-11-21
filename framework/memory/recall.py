@@ -1,6 +1,7 @@
-"""Hybrid (pgvector + Postgres FTS) archival memory recall.
+"""Memory recall shapes and the fusion of the hybrid archival search.
 
-The recall blends two branches over the ``memories`` table:
+Archival recall blends two branches over the ``memories`` table (their SQL lives in
+``framework.database._memory_mixin``):
 
 * a **semantic** branch — cosine similarity against ``content_embedding``,
   floored by ``min_score`` (the same pre-fusion threshold KB hybrid search
@@ -20,20 +21,17 @@ from typing import Any, Literal
 
 # NOTE: the knowledge-base ``Document`` / ``ReciprocalRankFusion`` imports are
 # deferred into ``fuse_archival_matches`` on purpose. This module is imported by
-# the database layer (``framework.database.postgresql``) during connection
+# the database layer (``framework.database._memory_mixin``) during connection
 # bootstrap; keeping it free of top-level KB imports avoids coupling that
 # bootstrap to the heavier knowledge/embedder import graph.
 
 
 @dataclass(frozen=True, kw_only=True)
-class ArchivalRecallMatch:
-    """One ranked archival-memory result from the database recall layer.
+class MemoryRecallMatch:
+    """One ranked memory row from a recall query (archival or core).
 
-    This is the single recall match shape shared across the DB layer, the
-    ``memory_service`` recall functions, and the ``/memories/recall`` endpoint.
-    ``score`` is the per-row relevance score for the path that produced it (RRF
-    in the hybrid path, ts_rank/1.0 in the keyword path) and is not comparable
-    across paths.
+    ``score`` is the per-row relevance score for the path that produced it (RRF in the hybrid path, ``ts_rank`` in
+    the keyword-only core path, 1.0 in the empty-query listing) and is not comparable across paths.
     """
 
     id: str
@@ -47,30 +45,34 @@ class ArchivalRecallMatch:
     valid_until: datetime | None = None
 
 
-RecallSearchMode = Literal["hybrid", "keyword_only", "list"]
+ArchivalSearchMode = Literal["hybrid", "list"]
+
+
+class MemorySearchUnavailable(RuntimeError):
+    """Semantic memory search could not run because the recall query could not be embedded."""
 
 
 @dataclass(frozen=True, kw_only=True)
 class ArchivalRecall:
     """Ranked archival matches plus the search that produced them.
 
-    ``search`` is ``hybrid`` when the semantic and keyword branches were fused, ``keyword_only`` when the query
-    embedding or the semantic branch was unavailable, and ``list`` for the empty-query view-all ordering.
+    ``search`` is ``hybrid`` when the semantic and keyword branches were fused, and ``list`` for the empty-query
+    view-all ordering.
     """
 
-    matches: list[ArchivalRecallMatch]
-    search: RecallSearchMode
+    matches: list[MemoryRecallMatch]
+    search: ArchivalSearchMode
 
 
 @dataclass(frozen=True, kw_only=True)
 class CoreRecall:
     """Core memories matching a query (every core memory for an empty query), and whether any core memory exists."""
 
-    matches: list[ArchivalRecallMatch]
+    matches: list[MemoryRecallMatch]
     stored: bool
 
 
-def build_archival_recall_items(matches: list[ArchivalRecallMatch]) -> list[dict[str, Any]]:
+def build_archival_recall_items(matches: list[MemoryRecallMatch]) -> list[dict[str, Any]]:
     """Project ranked matches into the runtime archival-recall contract."""
     return [
         {
@@ -123,189 +125,12 @@ def build_archival_recall_metadata(
     }
 
 
-def vector_literal(vector: list[float]) -> str:
-    """Render a vector as a pgvector text literal for ``CAST(... AS vector)`` binds.
-
-    The codebase has no SQLAlchemy vector type, so all vector I/O binds the text
-    literal and casts (mirrors ``framework.knowledge.vectordb.pgvector_db``).
-    """
-    return "[" + ",".join(str(float(component)) for component in vector) + "]"
-
-
-# SQL fragment that rewrites a bind-parameter query string into a tsquery
-# with OR semantics, with two guards baked in:
-#  * ``replace(..., '&', '|')`` turns the default AND join from
-#    ``plainto_tsquery`` into an OR — matches the looser ranking the KB
-#    pgvector keyword path uses.
-#  * ``NULLIF(..., '')`` traps stopword-only queries (e.g. ``"what is the"``)
-#    that ``plainto_tsquery`` returns as the empty tsquery: ``''::tsquery``
-#    raises ``syntax error in tsquery``, but ``NULL::tsquery`` is fine and
-#    ``tsvector @@ NULL`` evaluates to NULL → the row is excluded by the
-#    surrounding WHERE.
-#
-# The fragment references the same ``:query`` bind every site uses; embed it
-# inline wherever a tsquery is built so both recall paths stay in sync.
-FTS_QUERY_TSQUERY_SQL = "NULLIF(replace(plainto_tsquery('english', :query)::text, '&', '|'), '')::tsquery"
-
-
-# Shared WHERE predicate for the recall queries: the active base filter for one memory kind plus the
-# user-or-matching-agent scope union. The agent-scope arm is guarded by ``CAST(:agent_id AS TEXT) IS NOT NULL`` so
-# callers without an agent bind ``None`` and the OR collapses to the user-scope arm only. Every recall query
-# f-string-embeds this so their scope semantics stay character-identical.
-def _recall_scope_filter(kind: Literal["core", "archival"]) -> str:
-    return f"""\
-owner_user_id = :user_id
-  AND scope_partition_key IS NOT DISTINCT FROM CAST(:scope_partition_key AS TEXT)
-  AND kind = '{kind}'
-  AND deleted_at IS NULL
-  AND (valid_until IS NULL OR valid_until > (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'))
-  AND (
-      scope = 'user'
-      OR (
-          CAST(:agent_id AS TEXT) IS NOT NULL
-          AND scope = 'agent'
-          AND agent_id = :agent_id
-      )
-  )"""
-
-
-_ARCHIVAL_SCOPE_FILTER = _recall_scope_filter("archival")
-
-
-# Keyword (FTS) branch. Empty query returns memories in stable scope-priority +
-# updated_at order with score 1.0 (the score is meaningless for "view all" but
-# the ranking still needs to be deterministic); the semantic branch is skipped
-# in that case so this ordering stands alone.
-#
-# User-scope rows rank above agent-scope rows on score ties via the secondary
-# sort key.
-#
-# No ``min_score`` floor is applied here: the floor lives on the semantic
-# branch (``ARCHIVAL_VECTOR_SQL``) so a high threshold never discards a strong
-# keyword-only hit, mirroring KB hybrid search.
-ARCHIVAL_RECALL_SQL = f"""
-SELECT
-    id::text AS id,
-    scope,
-    agent_id,
-    kind,
-    content,
-    source_conversation_id,
-    scope_partition_key,
-    valid_until,
-    updated_at,
-    CASE
-        WHEN :query = '' THEN 1.0
-        ELSE ts_rank(content_tsvector, {FTS_QUERY_TSQUERY_SQL})
-    END AS score
-FROM memories
-WHERE {_ARCHIVAL_SCOPE_FILTER}
-  AND (
-      :query = ''
-      OR content_tsvector @@ {FTS_QUERY_TSQUERY_SQL}
-  )
-ORDER BY
-    score DESC,
-    CASE WHEN scope = 'user' THEN 0 ELSE 1 END,
-    updated_at DESC,
-    id
-LIMIT :limit
-"""
-
-
-# Core memories have no embeddings, so they are matched by keyword only. Every active core row in the scope union
-# is returned with a ``matched`` flag (always true for an empty query): the caller keeps the matching rows and still
-# learns whether any core memory exists. The row count is bounded by the per-scope core character budget.
-CORE_RECALL_SQL = f"""
-SELECT
-    id::text AS id,
-    scope,
-    agent_id,
-    kind,
-    content,
-    source_conversation_id,
-    valid_until,
-    updated_at,
-    CASE
-        WHEN :query = '' THEN 1.0
-        ELSE COALESCE(ts_rank(content_tsvector, {FTS_QUERY_TSQUERY_SQL}), 0.0)
-    END AS score,
-    (:query = '' OR COALESCE(content_tsvector @@ {FTS_QUERY_TSQUERY_SQL}, false)) AS matched
-FROM memories
-WHERE {_recall_scope_filter("core")}
-ORDER BY
-    score DESC,
-    CASE WHEN scope = 'user' THEN 0 ELSE 1 END,
-    updated_at DESC,
-    id
-"""
-
-
-# Semantic branch. Cosine similarity (``1 - distance``) against the archival
-# row embeddings, ordered by raw distance so the HNSW ``vector_cosine_ops``
-# index is usable. ``min_score`` is the pre-fusion relevance floor on the
-# cosine scale (0..1). Rows without an embedding (e.g. not yet backfilled) are
-# excluded here but still reachable via the keyword branch.
-ARCHIVAL_VECTOR_SQL = f"""
-SELECT
-    id::text AS id,
-    scope,
-    agent_id,
-    kind,
-    content,
-    source_conversation_id,
-    valid_until,
-    updated_at,
-    (1 - (content_embedding <=> CAST(:query_embedding AS vector))) AS score
-FROM memories
-WHERE {_ARCHIVAL_SCOPE_FILTER}
-  AND content_embedding IS NOT NULL
-  AND content_embedding_model = :embedding_model
-  AND (1 - (content_embedding <=> CAST(:query_embedding AS vector))) >= CAST(:min_score AS double precision)
-ORDER BY content_embedding <=> CAST(:query_embedding AS vector), id
-LIMIT :limit
-"""
-
-
-# Sleep-time consolidation candidate selection. Returns the active archival rows in exactly one scope (``agent_id``
-# is NULL for user scope and matched exactly for agent scope) nearest the conversation slice's embedding, projecting
-# the full ``MemoryData`` shape so the caller renders them exactly like a listed row.
-ARCHIVAL_SCOPE_CANDIDATES_SQL = """
-SELECT
-    id::text AS id,
-    owner_user_id,
-    scope,
-    agent_id,
-    kind,
-    content,
-    source_conversation_id,
-    scope_partition_key,
-    valid_until,
-    content_embedding_model,
-    created_at,
-    updated_at,
-    deleted_at
-FROM memories
-WHERE owner_user_id = :user_id
-  AND scope_partition_key IS NOT DISTINCT FROM CAST(:scope_partition_key AS TEXT)
-  AND kind = 'archival'
-  AND deleted_at IS NULL
-  AND content_embedding IS NOT NULL
-  AND content_embedding_model = :embedding_model
-  AND scope = :scope
-  AND agent_id IS NOT DISTINCT FROM CAST(:agent_id AS TEXT)
-  AND (valid_until IS NULL OR valid_until > (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'))
-ORDER BY content_embedding <=> CAST(:query_embedding AS vector), id
-LIMIT :limit
-"""
-
-
 def fuse_archival_matches(
-    semantic_matches: list[ArchivalRecallMatch],
-    keyword_matches: list[ArchivalRecallMatch],
+    semantic_matches: list[MemoryRecallMatch],
+    keyword_matches: list[MemoryRecallMatch],
     *,
     limit: int,
-) -> list[ArchivalRecallMatch]:
+) -> list[MemoryRecallMatch]:
     """Fuse the semantic and keyword branches via Reciprocal Rank Fusion.
 
     Each branch is wrapped as ``Document``s keyed by ``memory_id`` so the shared
@@ -317,9 +142,9 @@ def fuse_archival_matches(
     from framework.knowledge.base import Document
     from framework.knowledge.mixins.result_fusion import ReciprocalRankFusion
 
-    matches_by_id: dict[str, ArchivalRecallMatch] = {}
+    matches_by_id: dict[str, MemoryRecallMatch] = {}
 
-    def _wrap(matches: list[ArchivalRecallMatch]) -> list[tuple[Document, float]]:
+    def _wrap(matches: list[MemoryRecallMatch]) -> list[tuple[Document, float]]:
         wrapped: list[tuple[Document, float]] = []
         for match in matches:
             matches_by_id.setdefault(match.id, match)

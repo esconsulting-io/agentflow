@@ -40,6 +40,7 @@ from framework.execution.request_lock import RequestLockLease
 from framework.execution.runtime_context import RuntimeContext
 from framework.guardrails.execution import GuardrailExecutionPlan
 from framework.knowledge.automatic_search import AutomaticKnowledgeSearch
+from framework.memory.auto_recall import AutoRecallOutcome
 from framework.models.agent_models import AgentConfig
 from framework.models.enums import ExecutionType
 from framework.models.kb_retrieval_options import KBRetrievalOptions
@@ -252,11 +253,11 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
     async def _stub_load_db_prompt_blocks(*_args: Any, **_kwargs: Any) -> list[Any]:
         return []
 
-    async def _stub_recall_archival(**_kwargs: Any) -> list[Any]:
-        return []
+    async def _stub_recall_archival(**_kwargs: Any) -> AutoRecallOutcome[Any]:
+        return AutoRecallOutcome(())
 
-    async def _stub_recall_conversations(**_kwargs: Any) -> None:
-        return None
+    async def _stub_recall_conversations(**_kwargs: Any) -> AutoRecallOutcome[Any]:
+        return AutoRecallOutcome(())
 
     async def _stub_fetch_user_profile() -> None:
         return None

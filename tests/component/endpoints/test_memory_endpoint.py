@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from types import SimpleNamespace
 from typing import Literal
 from unittest.mock import AsyncMock, patch
 
@@ -16,7 +15,6 @@ from app.endpoints.personal_scope import PersonalResourceContext
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.database.base import MemoryCreateResult, MemoryData
 from framework.memory.memory_service import MemoryScopePartition
-from framework.models.memory_policy import MemoryPolicy
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.core, pytest.mark.unit]
@@ -195,40 +193,27 @@ def test_create_memory_delegates_to_service():
         canonical_test_user_id("auth0|user_test"),
         "new fact",
         "core",
-        scope="user",
-        agent_id=None,
         valid_until=None,
         partition=TEST_PARTITION,
     )
 
 
-def test_create_agent_memory_delegates_scope_to_service():
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-    new_memory = _make_memory("archival", "agent fact", scope="agent", agent_id="agent-x")
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"kind": "archival", "content": "agent fact", "scope": "agent"},
+        {"kind": "archival", "content": "agent fact", "agent_id": "agent-x"},
+    ],
+)
+def test_create_memory_accepts_only_user_scope(body: dict[str, str]):
+    """Fails when the REST create writes an agent-scope row: agent-scope memories come only from agents."""
+    client = TestClient(_build_test_app(_test_user))
 
-    with patch.object(
-        memory,
-        "create_memory",
-        new=AsyncMock(return_value=MemoryCreateResult(memory=new_memory, outcome="created")),
-    ) as mock_create:
-        response = client.post(
-            "/memories",
-            json={"kind": "archival", "content": "agent fact", "scope": "agent", "agent_id": "agent-x"},
-        )
+    with patch.object(memory, "create_memory", new=AsyncMock()) as mock_create:
+        response = client.post("/memories", json=body)
 
-    assert response.status_code == 201
-    assert response.json()["scope"] == "agent"
-    assert response.json()["agent_id"] == "agent-x"
-    mock_create.assert_awaited_once_with(
-        canonical_test_user_id("auth0|user_test"),
-        "agent fact",
-        "archival",
-        scope="agent",
-        agent_id="agent-x",
-        valid_until=None,
-        partition=TEST_PARTITION,
-    )
+    assert response.status_code == 422
+    mock_create.assert_not_awaited()
 
 
 def test_create_archival_memory_preserves_instant_and_returns_utc_offset():
@@ -260,8 +245,6 @@ def test_create_archival_memory_preserves_instant_and_returns_utc_offset():
         canonical_test_user_id("auth0|user_test"),
         "temporary fact",
         "archival",
-        scope="user",
-        agent_id=None,
         valid_until=datetime.fromisoformat("2026-08-01T12:00:00-04:00"),
         partition=TEST_PARTITION,
     )
@@ -387,71 +370,11 @@ def test_delete_memory_returns_deleted_status():
     )
 
 
-def test_recall_memory_returns_lightweight_metadata():
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-    updated_at = datetime(2026, 1, 1, tzinfo=timezone.utc)
+def test_recall_route_does_not_exist():
+    """Fails when ``POST /memories/recall`` answers: recall belongs to the recall_memory tool only."""
+    response = TestClient(_build_test_app(_test_user)).post("/memories/recall", json={"query": "launch"})
 
-    with patch.object(
-        memory,
-        "recall_archival_matches",
-        new=AsyncMock(
-            return_value=SimpleNamespace(
-                matches=[
-                    SimpleNamespace(
-                        id=TEST_MEMORY_ID,
-                        content="launch date is May 1",
-                        score=1.25,
-                        kind="archival",
-                        scope="user",
-                        agent_id=None,
-                        source_conversation_id="conv-source",
-                        valid_until=None,
-                        updated_at=updated_at,
-                    )
-                ],
-                search="hybrid",
-            )
-        ),
-    ) as mock_recall:
-        response = client.post("/memories/recall", json={"query": "launch", "limit": 5})
-
-    assert response.status_code == 200
-    assert response.json() == [
-        {
-            "id": TEST_MEMORY_ID,
-            "content": "launch date is May 1",
-            "score": 1.25,
-            "kind": "archival",
-            "scope": "user",
-            "agent_id": None,
-            "source_conversation_id": "conv-source",
-            "valid_until": None,
-            "updated_at": updated_at.isoformat(),
-        }
-    ]
-    mock_recall.assert_awaited_once_with(
-        canonical_test_user_id("auth0|user_test"),
-        "launch",
-        agent_id=None,
-        limit=5,
-        min_score=MemoryPolicy().min_score,
-        partition=TEST_PARTITION,
-    )
-
-
-def test_recall_memory_rejects_oversized_query():
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-
-    with patch.object(memory, "recall_archival_matches", new=AsyncMock()) as mock_recall:
-        response = client.post(
-            "/memories/recall",
-            json={"query": "x" * (memory.MAX_MEMORY_QUERY_CHARS + 1)},
-        )
-
-    assert response.status_code == 422
-    mock_recall.assert_not_awaited()
+    assert response.status_code == 405
 
 
 def test_patch_memory_requires_a_read_version_and_reports_conflict_without_success():

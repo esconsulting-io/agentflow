@@ -24,6 +24,7 @@ from app.endpoints.agent_assignment_routes import AgentIdPath
 from app.endpoints.attachment_access import gather_authorized_attachment_contents
 from app.endpoints.chat_preparation import (
     KnowledgeSearchOutcome,
+    auto_recall_warnings,
     context_loading_warning_block,
     search_knowledge_bases_best_effort,
 )
@@ -91,10 +92,11 @@ from framework.knowledge.retrieval_mode import resolve_retrieval_mode
 from framework.knowledge.scope_policy import runtime_principal_can_read_owner
 from framework.knowledge_bases import list_knowledge_bases
 from framework.memory.auto_recall import (
+    AutoRecallOutcome,
     auto_recall_archival_memory,
     auto_recall_conversations,
 )
-from framework.memory.recall import ArchivalRecallMatch
+from framework.memory.recall import MemoryRecallMatch
 from framework.models.inline_prompt_block import InlinePromptBlock
 from framework.models.kb_retrieval_options import resolve_agent_retrieval_options
 from framework.models.memory_policy import resolve_memory_policy
@@ -868,16 +870,17 @@ async def _preview_system_prompt_for_agent(
                 raise _saved_prompt_configuration_invalid(exc) from exc
             raise _composition_invalid("Invalid prompt composition.", exc) from exc
         user_profile = cast(RequestUserProfile | None, preview_results[4])
-        archival_recall_matches = (
-            cast(list[ArchivalRecallMatch] | None, archival_recall_task.result())
+        archival_recall = (
+            cast(AutoRecallOutcome[MemoryRecallMatch], archival_recall_task.result())
             if archival_recall_task is not None
             else None
         )
-        conversation_recall_matches = (
-            cast(list[ConversationRecallMatch] | None, conversation_recall_task.result())
+        conversation_recall = (
+            cast(AutoRecallOutcome[ConversationRecallMatch], conversation_recall_task.result())
             if conversation_recall_task is not None
             else None
         )
+        archival_recall_matches = list(archival_recall.matches) if archival_recall is not None else None
 
         if request.attachment_ids and not file_contents:
             raise _preview_invalid("No valid attachments found.")
@@ -900,9 +903,9 @@ async def _preview_system_prompt_for_agent(
             )
             llm_input = packed.llm_input
 
-        if request.memory_policy is not None and conversation_recall_matches:
+        if request.memory_policy is not None and conversation_recall is not None and conversation_recall.matches:
             conversation_recall_body = await format_conversation_recall_best_effort(
-                conversation_recall_matches,
+                list(conversation_recall.matches),
                 max_total_chars=request.memory_policy.conversation_max_chars,
                 max_matches=request.memory_policy.conversation_limit,
                 timeout_sec=_PREVIEW_FORMAT_CONVERSATION_RECALL_TIMEOUT,
@@ -920,9 +923,15 @@ async def _preview_system_prompt_for_agent(
             None,
             recall_owner_user_id=current_user.user_id,
         )
-        kb_warning_block = context_loading_warning_block(kb_search.warnings)
-        if kb_warning_block is not None:
-            memory_prompt_reminders.append(kb_warning_block)
+        warning_block = context_loading_warning_block(
+            [
+                *kb_search.warnings,
+                *auto_recall_warnings("Saved memories", archival_recall),
+                *auto_recall_warnings("Past conversations", conversation_recall),
+            ]
+        )
+        if warning_block is not None:
+            memory_prompt_reminders.append(warning_block)
 
         user_message_content: Any | None = build_user_content(
             enriched_text=llm_input,

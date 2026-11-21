@@ -9,14 +9,14 @@ from fastapi import HTTPException
 import pytest
 
 from app.endpoints.shared import _add_memory_recall_to_turn, _resolve_agent_db_id
-from framework.memory.recall import ArchivalRecallMatch
+from framework.memory.recall import MemoryRecallMatch
 from tools.conversations._render import CONVERSATION_SECTION_HEADER_PREFIX
 
 RECALL_OWNER_USER_ID = "auth0|memory-owner"
 
 
-def _archival_match(content: str, memory_id: str = "memory-1") -> ArchivalRecallMatch:
-    return ArchivalRecallMatch(
+def _archival_match(content: str, memory_id: str = "memory-1") -> MemoryRecallMatch:
+    return MemoryRecallMatch(
         id=memory_id,
         scope="user",
         agent_id=None,
@@ -70,7 +70,7 @@ def test_add_memory_recall_to_turn_returns_none_without_recall():
 def test_add_memory_recall_to_turn_appends_archival_only():
     prompt_reminders: list[str] = []
     archival_matches = [
-        ArchivalRecallMatch(
+        MemoryRecallMatch(
             id="memory-1",
             scope="user",
             agent_id=None,
@@ -80,7 +80,7 @@ def test_add_memory_recall_to_turn_appends_archival_only():
             updated_at="2026-07-01T00:00:00",
             source_conversation_id="conv-source",
         ),
-        ArchivalRecallMatch(
+        MemoryRecallMatch(
             id="memory-2",
             scope="user",
             agent_id=None,

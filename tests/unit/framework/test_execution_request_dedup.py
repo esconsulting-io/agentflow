@@ -37,6 +37,7 @@ from framework.llm.reasoning import (
     ReasoningBudgetTooLargeError,
     ReasoningNotSupportedError,
 )
+from framework.memory.auto_recall import AutoRecallOutcome
 from framework.models.agent_models import AgentConfig
 from framework.models.enums import ExecutionType
 from framework.models.executable import Event
@@ -637,8 +638,8 @@ def _patch_common_chat_dependencies(
     monkeypatch.setattr(det_mod, "fire_and_forget", _close_fire_and_forget)
     monkeypatch.setattr(exec_mod, "schedule_memory_creation", _noop_schedule_memory_creation)
     monkeypatch.setattr(det_mod, "schedule_memory_creation", _noop_schedule_memory_creation)
-    monkeypatch.setattr(prep_mod, "auto_recall_archival_memory", AsyncMock(return_value=None))
-    monkeypatch.setattr(prep_mod, "auto_recall_conversations", AsyncMock(return_value=None))
+    monkeypatch.setattr(prep_mod, "auto_recall_archival_memory", AsyncMock(return_value=AutoRecallOutcome(())))
+    monkeypatch.setattr(prep_mod, "auto_recall_conversations", AsyncMock(return_value=AutoRecallOutcome(())))
     monkeypatch.setattr(
         exec_mod.agent_chat_runtime,
         "start_conversation_run_best_effort",
@@ -1585,8 +1586,8 @@ async def test_direct_subagent_binds_catalog_scopes_before_dynamic_blocks(monkey
             _apply_runtime_resources,
         )
         monkeypatch.setattr(direct_run_mod, "prime_tenant_artifact_types_best_effort", AsyncMock(return_value=None))
-        monkeypatch.setattr(prep_mod, "auto_recall_archival_memory", AsyncMock(return_value=None))
-        monkeypatch.setattr(prep_mod, "auto_recall_conversations", AsyncMock(return_value=None))
+        monkeypatch.setattr(prep_mod, "auto_recall_archival_memory", AsyncMock(return_value=AutoRecallOutcome(())))
+        monkeypatch.setattr(prep_mod, "auto_recall_conversations", AsyncMock(return_value=AutoRecallOutcome(())))
         monkeypatch.setattr(prep_mod, "_fetch_user_profile", AsyncMock(return_value=None))
         monkeypatch.setattr(prep_mod, "_load_prompt_configs", AsyncMock(return_value={}))
         monkeypatch.setattr(prep_mod, "load_db_prompt_blocks", AsyncMock(return_value=[]))
@@ -1689,8 +1690,8 @@ async def test_direct_subagent_cancels_started_profile_read_when_prompt_configs_
     monkeypatch.setattr(prep_mod, "load_db_prompt_blocks", AsyncMock(return_value=[]))
     monkeypatch.setattr(prep_mod, "build_registered_prompt_blocks", AsyncMock(return_value=({}, [])))
     monkeypatch.setattr(direct_run_mod, "resolve_requested_agent_knowledge_base_scope", AsyncMock(return_value=None))
-    monkeypatch.setattr(prep_mod, "auto_recall_archival_memory", AsyncMock(return_value=None))
-    monkeypatch.setattr(prep_mod, "auto_recall_conversations", AsyncMock(return_value=None))
+    monkeypatch.setattr(prep_mod, "auto_recall_archival_memory", AsyncMock(return_value=AutoRecallOutcome(())))
+    monkeypatch.setattr(prep_mod, "auto_recall_conversations", AsyncMock(return_value=AutoRecallOutcome(())))
     monkeypatch.setattr(prep_mod, "gather_authorized_attachment_contents", AsyncMock(return_value=[]))
     monkeypatch.setattr(prep_mod, "_reserve_seq_and_persist_user_message", AsyncMock(return_value=(1, None)))
     monkeypatch.setattr(prep_mod, "_fetch_user_profile", pending_profile)

@@ -112,24 +112,12 @@ async def test_empty_store_reports_nothing_stored_without_embedding(tenant: Tena
 
     assert envelope == {
         "memories": [],
-        "search": "hybrid",
+        "search": "none",
         "truncated": False,
         "stored": False,
         "content_trust": "stored_user_data",
     }
     assert tenant.provider.requests == []
-
-
-async def test_embedder_outage_reports_keyword_only_search(tenant: Tenant) -> None:
-    """Fails when an embedder outage is reported as an ordinary (hybrid) search, or loses the keyword match."""
-    ids = await _seed_world(tenant)
-    tenant.provider.fail_with = 503
-
-    envelope = await _recall(tenant, "Acme renewal")
-
-    assert envelope["search"] == "keyword_only"
-    assert [memory["id"] for memory in envelope["memories"]] == [ids["acme"]]
-    assert tenant.provider.requests
 
 
 async def test_scopes_and_identity_are_isolated(tenant: Tenant) -> None:

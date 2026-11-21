@@ -237,20 +237,20 @@ async def _apply_delegated_agent_memory(
         if agent_id and memory_policy.conversation_auto_recall
         else None
     )
-    archival_matches, conversation_matches = await asyncio.gather(
+    archival_recall, conversation_recall = await asyncio.gather(
         archival_task or asyncio.sleep(0, result=None),
         conversation_task or asyncio.sleep(0, result=None),
     )
-    if archival_matches:
-        child_context.set_archival_recall_items(build_archival_recall_items(archival_matches))
-    if conversation_matches:
+    if archival_recall is not None and archival_recall.matches:
+        child_context.set_archival_recall_items(build_archival_recall_items(list(archival_recall.matches)))
+    if conversation_recall is not None and conversation_recall.matches:
         # Local import avoids a framework/tools bootstrap cycle.
         from tools.conversations._render import (
             format_conversation_recall_best_effort,
         )
 
         body = await format_conversation_recall_best_effort(
-            conversation_matches,
+            list(conversation_recall.matches),
             max_total_chars=memory_policy.conversation_max_chars,
             max_matches=memory_policy.conversation_limit,
             timeout_sec=_DELEGATED_MEMORY_RECALL_TIMEOUT_SEC,

@@ -1,24 +1,13 @@
 """Sanity tests for the archival recall SQL constants and fusion helper."""
 
 from datetime import datetime
-from typing import Any
 
-import pytest
-
-from config.settings import DEFAULT_EMBEDDING_MODEL
-from framework.memory.recall import (
-    ARCHIVAL_RECALL_SQL,
-    ARCHIVAL_SCOPE_CANDIDATES_SQL,
-    ARCHIVAL_VECTOR_SQL,
-    ArchivalRecall,
-    ArchivalRecallMatch,
-    fuse_archival_matches,
-)
-from tests.utils.postgresql_helpers import make_postgresql_db
+from framework.database._memory_mixin import ARCHIVAL_RECALL_SQL, ARCHIVAL_SCOPE_CANDIDATES_SQL, ARCHIVAL_VECTOR_SQL
+from framework.memory.recall import MemoryRecallMatch, fuse_archival_matches
 
 
 def _match(memory_id: str, content: str, score: float, *, scope: str = "user", agent_id: str | None = None):
-    return ArchivalRecallMatch(
+    return MemoryRecallMatch(
         id=memory_id,
         scope=scope,
         agent_id=agent_id,
@@ -72,7 +61,6 @@ def test_archival_recall_sql_threads_keyword_bind_params():
 def test_archival_recall_sql_targets_memory_rows():
     assert "FROM memories" in ARCHIVAL_RECALL_SQL
     assert "kind = 'archival'" in ARCHIVAL_RECALL_SQL
-    assert "deleted_at IS NULL" in ARCHIVAL_RECALL_SQL
     assert "source_conversation_id" in ARCHIVAL_RECALL_SQL
     assert "valid_until IS NULL OR valid_until >" in ARCHIVAL_RECALL_SQL
 
@@ -93,7 +81,6 @@ def test_archival_recall_sql_guards_agent_branch_against_null_agent_id():
 def test_archival_vector_sql_targets_memory_rows_with_embedding():
     assert "FROM memories" in ARCHIVAL_VECTOR_SQL
     assert "kind = 'archival'" in ARCHIVAL_VECTOR_SQL
-    assert "deleted_at IS NULL" in ARCHIVAL_VECTOR_SQL
     assert "content_embedding IS NOT NULL" in ARCHIVAL_VECTOR_SQL
     assert "content_embedding_model = :embedding_model" in ARCHIVAL_VECTOR_SQL
     assert "source_conversation_id" in ARCHIVAL_VECTOR_SQL
@@ -123,143 +110,3 @@ def test_embedding_model_filter_is_semantic_only() -> None:
     assert "content_embedding_model" not in ARCHIVAL_RECALL_SQL
     assert "content_embedding_model = :embedding_model" in ARCHIVAL_VECTOR_SQL
     assert "content_embedding_model = :embedding_model" in ARCHIVAL_SCOPE_CANDIDATES_SQL
-
-
-class _RecordingSession:
-    def __init__(self) -> None:
-        self.calls: list[tuple[Any, dict[str, Any]]] = []
-
-    async def execute(self, statement, params: Any | None = None):
-        self.calls.append((statement, params or {}))
-
-        class _Result:
-            def scalar_one(self_inner) -> int:  # noqa: N805
-                return 1
-
-            def mappings(self_inner):  # noqa: N805
-                class _Empty:
-                    def all(self_inner2) -> list[Any]:  # noqa: N805
-                        return []
-
-                return _Empty()
-
-        return _Result()
-
-
-class _SessionCtx:
-    def __init__(self, session: _RecordingSession) -> None:
-        self._session = session
-
-    async def __aenter__(self) -> _RecordingSession:
-        return self._session
-
-    async def __aexit__(self, exc_type, exc, tb) -> None:
-        return None
-
-
-@pytest.mark.asyncio
-async def test_recall_archival_memories_binds_none_for_agent_id_when_no_agent():
-    db = make_postgresql_db()
-    session = _RecordingSession()
-    db._async_session_factory = lambda: _SessionCtx(session)  # type: ignore[assignment]
-
-    await db.recall_archival_memories("u1", "renewal", agent_id=None, limit=10, min_score=0.25)
-
-    _, fts_params = session.calls[-1]
-    assert fts_params["agent_id"] is None
-
-
-@pytest.mark.asyncio
-async def test_recall_archival_memories_runs_keyword_only_without_embedding():
-    db = make_postgresql_db()
-    session = _RecordingSession()
-    db._async_session_factory = lambda: _SessionCtx(session)  # type: ignore[assignment]
-
-    await db.recall_archival_memories("u1", "renewal", agent_id=None, limit=10, min_score=0.25)
-
-    executed = "\n".join(str(statement) for statement, _ in session.calls)
-    assert "content_tsvector" in executed
-    assert "content_embedding <=>" not in executed
-
-
-@pytest.mark.asyncio
-async def test_recall_archival_memories_runs_both_branches_with_embedding():
-    db = make_postgresql_db()
-    session = _RecordingSession()
-    db._async_session_factory = lambda: _SessionCtx(session)  # type: ignore[assignment]
-
-    await db.recall_archival_memories(
-        "u1",
-        "renewal",
-        agent_id=None,
-        limit=10,
-        min_score=0.25,
-        query_embedding=[0.1, 0.2, 0.3],
-        query_embedding_model=DEFAULT_EMBEDDING_MODEL,
-    )
-
-    executed = [(str(statement), params) for statement, params in session.calls]
-    blob = "\n".join(sql for sql, _ in executed)
-    assert "content_tsvector" in blob  # keyword branch ran
-    assert "content_embedding <=>" in blob  # semantic branch ran
-    vector_params = [params for sql, params in executed if "content_embedding <=>" in sql][0]
-    # Embedding is bound as a pgvector text literal for the CAST(... AS vector).
-    assert vector_params["query_embedding"] == "[0.1,0.2,0.3]"
-    assert vector_params["embedding_model"] == DEFAULT_EMBEDDING_MODEL
-
-
-@pytest.mark.asyncio
-async def test_recall_archival_memories_degrades_to_keyword_when_vector_branch_fails():
-    from sqlalchemy.exc import SQLAlchemyError
-
-    class _VectorFailsSession(_RecordingSession):
-        async def execute(self, statement, params=None):
-            if "content_embedding <=>" in str(statement):
-                raise SQLAlchemyError("hnsw index broken")
-            return await super().execute(statement, params)
-
-    db = make_postgresql_db()
-    session = _VectorFailsSession()
-    db._async_session_factory = lambda: _SessionCtx(session)  # type: ignore[assignment]
-
-    # A vector-branch failure must degrade to keyword-only rather than raising —
-    # the keyword branch already ran, so the result is its (here empty) matches.
-    result = await db.recall_archival_memories(
-        "u1",
-        "renewal",
-        agent_id=None,
-        limit=10,
-        min_score=0.25,
-        query_embedding=[0.1, 0.2],
-        query_embedding_model=DEFAULT_EMBEDDING_MODEL,
-    )
-
-    assert result == ArchivalRecall(matches=[], search="keyword_only")
-    blob = "\n".join(str(statement) for statement, _ in session.calls)
-    assert "content_tsvector" in blob  # keyword branch ran before the vector failure
-
-
-@pytest.mark.asyncio
-async def test_recall_archival_memories_binds_agent_id_when_agent_present():
-    db = make_postgresql_db()
-    session = _RecordingSession()
-    db._async_session_factory = lambda: _SessionCtx(session)  # type: ignore[assignment]
-
-    await db.recall_archival_memories("u1", "renewal", agent_id="agent-x", limit=10, min_score=0.25)
-
-    _, fts_params = session.calls[-1]
-    assert fts_params["agent_id"] == "agent-x"
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("bad_limit", [0, -1, -100])
-async def test_recall_archival_memories_rejects_non_positive_limit(bad_limit: int):
-    db = make_postgresql_db()
-    with pytest.raises(ValueError, match="limit must be a positive integer"):
-        await db.recall_archival_memories(
-            "u1",
-            "query",
-            agent_id=None,
-            limit=bad_limit,
-            min_score=0.0,
-        )

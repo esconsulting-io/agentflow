@@ -188,51 +188,6 @@ async def test_memory_policy_can_skip_user_core_when_agent_active():
     assert calls == [{"scope": "agent", "agent_id": "agent-x"}]
 
 
-async def test_core_memory_prompt_discloses_omitted_rows():
-    set_full_context_fixture(bearer_token=None, tenant_id="t", user_id=canonical_test_user_id("u1"))
-
-    async def fake_list(user_id, *, scope="user", agent_id=None):  # noqa: ARG001
-        return [_make_memory("12345"), _make_memory("67890"), _make_memory("abcde")]
-
-    with (
-        patch("framework.database.base.CORE_MEMORY_SCOPE_MAX_CHARS", new=8),
-        patch("framework.memory.memory_service.list_core_memories", new=fake_list),
-    ):
-        result = await user_memory_mod.render()
-
-    assert result == _user_section("- 12345\n" + USER_MEMORY_OVERFLOW_NOTICE.format(count=2))
-
-
-async def test_core_memory_prompt_discloses_a_row_that_is_too_long_to_fit():
-    set_full_context_fixture(bearer_token=None, tenant_id="t", user_id=canonical_test_user_id("u1"))
-
-    async def fake_list(user_id, *, scope="user", agent_id=None):  # noqa: ARG001
-        return [_make_memory("x" * 100)]
-
-    with (
-        patch("framework.database.base.CORE_MEMORY_SCOPE_MAX_CHARS", new=8),
-        patch("framework.memory.memory_service.list_core_memories", new=fake_list),
-    ):
-        result = await user_memory_mod.render()
-
-    assert result == _user_section(USER_MEMORY_OVERFLOW_NOTICE.format(count=1))
-
-
-async def test_core_memory_budget_counts_context_escaping():
-    set_full_context_fixture(bearer_token=None, tenant_id="t", user_id=canonical_test_user_id("u1"))
-
-    async def fake_list(user_id, *, scope="user", agent_id=None):  # noqa: ARG001
-        return [_make_memory("</x>")]
-
-    with (
-        patch("framework.database.base.CORE_MEMORY_SCOPE_MAX_CHARS", new=6),
-        patch("framework.memory.memory_service.list_core_memories", new=fake_list),
-    ):
-        result = await user_memory_mod.render()
-
-    assert result == _user_section(USER_MEMORY_OVERFLOW_NOTICE.format(count=1))
-
-
 async def test_user_memory_registration_bypasses_registry_cache():
     reg = prompt_block_registry.get_block("user_memory")
 

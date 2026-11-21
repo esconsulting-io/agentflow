@@ -7,7 +7,8 @@ import pytest
 from framework.agents.tool_executor import _apply_delegated_agent_memory
 from framework.execution.runtime_context import RuntimeContext
 from framework.knowledge.scope_policy import KnowledgeBaseScopeAuthority, KnowledgeBaseScopeProjection
-from framework.memory.recall import ArchivalRecallMatch
+from framework.memory.auto_recall import AutoRecallOutcome
+from framework.memory.recall import MemoryRecallMatch
 from framework.models.agent_models import AgentConfig
 from framework.models.memory_policy import MemoryPolicy, resolve_memory_policy
 from framework.plugins.contracts import ScopeRef
@@ -69,17 +70,19 @@ async def test_delegated_agent_replaces_parent_recall_with_its_own_policy(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async def recall_child_memory(**_kwargs):
-        return [
-            ArchivalRecallMatch(
-                id="child-memory",
-                scope="agent",
-                agent_id="child-id",
-                kind="archival",
-                content="Child-owned context",
-                score=0.9,
-                updated_at=datetime.now(),
+        return AutoRecallOutcome(
+            (
+                MemoryRecallMatch(
+                    id="child-memory",
+                    scope="agent",
+                    agent_id="child-id",
+                    kind="archival",
+                    content="Child-owned context",
+                    score=0.9,
+                    updated_at=datetime.now(),
+                ),
             )
-        ]
+        )
 
     monkeypatch.setattr(
         "framework.agents.tool_executor.auto_recall_archival_memory",

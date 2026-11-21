@@ -1388,9 +1388,15 @@ async def test_rejected_model_response_is_retried_after_backoff_and_then_complet
     _runtime(monkeypatch, captured)
     monkeypatch.setattr(sleep_time, "_select_archival_candidates", AsyncMock(return_value=([], [])))
     if rejected_outcome == "skipped_oversize":
-        # Fill the user core scope close to its prompt budget, so the review's one extra core row exceeds it.
-        for index in range(5):
-            await db.create_memory(user, "user", None, "core", f"{index} " + "x" * 3898)
+        # Fill the user core scope close to its token budget, so the review's one extra core row exceeds it.
+        from framework.memory.core_budget import CORE_MEMORY_SCOPE_MAX_TOKENS, core_memory_scope_tokens
+
+        filler = [f"{index}" + " cat" * 990 for index in range(5)]
+        review_row = json.loads(first_response)["operations"][0]["content"]
+        assert core_memory_scope_tokens(filler) <= CORE_MEMORY_SCOPE_MAX_TOKENS
+        assert core_memory_scope_tokens([*filler, review_row]) > CORE_MEMORY_SCOPE_MAX_TOKENS
+        for content in filler:
+            await db.create_memory(user, "user", None, "core", content)
     llm = _model_responses(monkeypatch, [first_response, json.dumps({"operations": []})])
 
     await _run_maintenance(identity, user, processing_tenant, captured)

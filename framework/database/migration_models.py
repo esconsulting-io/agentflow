@@ -2664,7 +2664,6 @@ class Memory(Base):
     content_embedding_model = Column(String(255), nullable=True)
     created_at = Column(DateTime, default=func.now(), nullable=False)
     updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
-    deleted_at = Column(DateTime, nullable=True)
 
     __table_args__ = (
         CheckConstraint("scope IN ('user', 'agent')", name="ck_memories_scope"),
@@ -2681,7 +2680,6 @@ class Memory(Base):
             "owner_user_id",
             "scope_partition_key",
             "kind",
-            postgresql_where=sa.text("deleted_at IS NULL"),
         ),
         Index("idx_memories_fts", "content_tsvector", postgresql_using="gin"),
     )

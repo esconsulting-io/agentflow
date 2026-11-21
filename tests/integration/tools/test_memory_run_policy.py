@@ -36,7 +36,7 @@ MEMORY_OFF = ("MEMORY_DISABLED", "Memory is turned off for this conversation.", 
 
 
 async def _active_contents(tenant: Tenant) -> list[str]:
-    rows = await tenant.sql("SELECT content FROM memories WHERE deleted_at IS NULL ORDER BY created_at")
+    rows = await tenant.sql("SELECT content FROM memories ORDER BY created_at")
     return [row["content"] for row in rows]
 
 

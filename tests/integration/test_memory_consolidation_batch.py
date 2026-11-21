@@ -17,12 +17,12 @@ from sqlalchemy import event, text
 from sqlalchemy.exc import SQLAlchemyError
 
 from config.settings import DEFAULT_EMBEDDING_MODEL
+from framework.database._memory_mixin import vector_literal
 from framework.database.base import MemoryData, MemoryMutationData
 from framework.database.connection import parse_database_url
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.memory import memory_service
 from framework.memory.memory_service import MAX_MEMORY_OPERATIONS, MemoryOperation, MemoryScopePartition
-from framework.memory.recall import vector_literal
 from framework.utils.datetime_utils import utc_now_naive
 
 pytestmark = [
@@ -45,7 +45,8 @@ def _vector(position: int) -> list[float]:
 
 
 def _full_core_contents() -> list[str]:
-    return [f"{index}" + "x" * 3997 for index in range(4)]
+    """Six core rows of about 785 budget tokens each: the user scope sits just under its token budget."""
+    return [f"Fact {index}:" + " note" * 780 for index in range(6)]
 
 
 @pytest.fixture
@@ -84,7 +85,7 @@ async def _seed(
     user_id: str,
     operations: list[MemoryMutationData],
 ) -> list[MemoryData]:
-    return await database.apply_memory_operations(user_id, operations)
+    return (await database.apply_memory_operations(user_id, operations)).rows
 
 
 async def test_tenant_embedding_write_batch_and_recall_preserve_model_and_partition(
@@ -217,7 +218,7 @@ async def _insert_archival_with_model(
     return str(memory_id)
 
 
-async def test_expired_archival_is_excluded_from_active_list_and_count(
+async def test_expired_archival_stays_listed_and_counted(
     memory_case: MemoryTestCase,
 ) -> None:
     database, user_id = memory_case.database, memory_case.user_id
@@ -236,8 +237,9 @@ async def test_expired_archival_is_excluded_from_active_list_and_count(
         ],
     )
 
-    assert await database.list_memories(user_id, kind="archival") == []
-    assert await database.count_memories(user_id, kind="archival") == 0
+    [expired] = await database.list_memories(user_id, kind="archival")
+    assert expired.valid_until is not None and expired.valid_until < utc_now_naive()
+    assert await database.count_memories(user_id, kind="archival") == 1
 
 
 async def test_memory_mutations_return_committed_embedding_provenance(
@@ -265,18 +267,20 @@ async def test_memory_mutations_return_committed_embedding_provenance(
     assert updated is not None
     assert updated.content_embedding_model is None
 
-    [batched] = await database.apply_memory_operations(
-        user_id,
-        [
-            MemoryMutationData(
-                action="add",
-                kind="archival",
-                content="batched with provenance",
-                content_embedding=_vector(1),
-                content_embedding_model=DEFAULT_EMBEDDING_MODEL,
-            )
-        ],
-    )
+    [batched] = (
+        await database.apply_memory_operations(
+            user_id,
+            [
+                MemoryMutationData(
+                    action="add",
+                    kind="archival",
+                    content="batched with provenance",
+                    content_embedding=_vector(1),
+                    content_embedding_model=DEFAULT_EMBEDDING_MODEL,
+                )
+            ],
+        )
+    ).rows
     assert batched.content_embedding_model == DEFAULT_EMBEDDING_MODEL
 
 
@@ -569,19 +573,21 @@ async def test_archival_mutation_waits_for_exact_duplicate_lookup(
                 content_embedding_model=DEFAULT_EMBEDDING_MODEL,
             )
         if mutation == "batch_update":
-            [result] = await database.apply_memory_operations(
-                user_id,
-                [
-                    MemoryMutationData(
-                        action="update",
-                        id=existing.id,
-                        scope="user",
-                        content="explicit update",
-                        content_embedding=vector,
-                        content_embedding_model=DEFAULT_EMBEDDING_MODEL,
-                    )
-                ],
-            )
+            [result] = (
+                await database.apply_memory_operations(
+                    user_id,
+                    [
+                        MemoryMutationData(
+                            action="update",
+                            id=existing.id,
+                            scope="user",
+                            content="explicit update",
+                            content_embedding=vector,
+                            content_embedding_model=DEFAULT_EMBEDDING_MODEL,
+                        )
+                    ],
+                )
+            ).rows
             return result
         return await database.delete_memory(user_id, existing.id)
 
@@ -679,7 +685,7 @@ async def test_archival_add_does_not_revive_an_expired_row(
 
 async def test_core_budget_rejects_service_create_without_partial_write(memory_case: MemoryTestCase) -> None:
     database, user_id = memory_case.database, memory_case.user_id
-    content = "new" + "x" * 3995
+    content = "New fact:" + " word" * 700
     await _seed(
         database,
         user_id,
@@ -693,12 +699,12 @@ async def test_core_budget_rejects_service_create_without_partial_write(memory_c
         await memory_service.create_memory(user_id, content, "core")
 
     rows = await database.list_memories(user_id, scope="user", kind="core")
-    assert len(rows) == 4
+    assert len(rows) == 6
 
 
 async def test_core_budget_rejects_a_batch_without_partial_write(memory_case: MemoryTestCase) -> None:
     database, user_id = memory_case.database, memory_case.user_id
-    content = "new" + "x" * 3995
+    content = "New fact:" + " word" * 700
     await _seed(
         database,
         user_id,
@@ -712,12 +718,12 @@ async def test_core_budget_rejects_a_batch_without_partial_write(memory_case: Me
         )
 
     rows = await database.list_memories(user_id, scope="user", kind="core")
-    assert len(rows) == 4
+    assert len(rows) == 6
 
 
 async def test_core_budget_rejects_an_update_without_partial_write(memory_case: MemoryTestCase) -> None:
     database, user_id = memory_case.database, memory_case.user_id
-    content = "new" + "x" * 3995
+    content = "New fact:" + " word" * 700
     seeded = await _seed(
         database,
         user_id,
@@ -734,28 +740,6 @@ async def test_core_budget_rejects_an_update_without_partial_write(memory_case: 
     assert unchanged.content == "x"
 
 
-async def test_single_core_update_retires_exact_duplicate(memory_case: MemoryTestCase) -> None:
-    database, user_id = memory_case.database, memory_case.user_id
-    seeded = await _seed(
-        database,
-        user_id,
-        [
-            MemoryMutationData(action="add", kind="core", content="old preference"),
-            MemoryMutationData(action="add", kind="core", content="new preference"),
-        ],
-    )
-    target, duplicate = seeded
-
-    updated = await database.update_memory(user_id, target.id, content=duplicate.content)
-
-    assert updated is not None
-    assert updated.id == target.id
-    assert updated.content == duplicate.content
-    assert await database.get_memory(user_id, duplicate.id) is None
-    rows = await database.list_memories(user_id, scope="user", kind="core")
-    assert [(row.id, row.content) for row in rows] == [(target.id, "new preference")]
-
-
 async def test_batch_core_update_retires_exact_duplicate(memory_case: MemoryTestCase) -> None:
     database, user_id = memory_case.database, memory_case.user_id
     seeded = await _seed(
@@ -768,10 +752,12 @@ async def test_batch_core_update_retires_exact_duplicate(memory_case: MemoryTest
     )
     target, duplicate = seeded
 
-    results = await database.apply_memory_operations(
-        user_id,
-        [MemoryMutationData(action="update", id=target.id, kind="core", content=duplicate.content)],
-    )
+    results = (
+        await database.apply_memory_operations(
+            user_id,
+            [MemoryMutationData(action="update", id=target.id, kind="core", content=duplicate.content)],
+        )
+    ).rows
 
     assert [row.id for row in results] == [target.id]
     assert await database.get_memory(user_id, duplicate.id) is None
@@ -817,17 +803,19 @@ async def test_exact_core_add_refreshes_existing_row_without_cross_scope_dedup(
     assert second.updated_at >= first.updated_at
     assert second.source_conversation_id == "conv-2"
 
-    [batch_result] = await database.apply_memory_operations(
-        user_id,
-        [
-            MemoryMutationData(
-                action="add",
-                kind="core",
-                content=content,
-                source_conversation_id="conv-3",
-            )
-        ],
-    )
+    [batch_result] = (
+        await database.apply_memory_operations(
+            user_id,
+            [
+                MemoryMutationData(
+                    action="add",
+                    kind="core",
+                    content=content,
+                    source_conversation_id="conv-3",
+                )
+            ],
+        )
+    ).rows
     assert batch_result.id == first.id
     assert batch_result.source_conversation_id == "conv-3"
     assert await database.count_memories(user_id, scope="user", kind="core") == 1
@@ -848,13 +836,15 @@ async def test_identical_core_adds_in_one_batch_share_a_row(memory_case: MemoryT
     database, user_id = memory_case.database, memory_case.user_id
     content = "User prefers concise replies."
 
-    results = await database.apply_memory_operations(
-        user_id,
-        [
-            MemoryMutationData(action="add", kind="core", content=content, source_conversation_id="conv-1"),
-            MemoryMutationData(action="add", kind="core", content=content, source_conversation_id="conv-2"),
-        ],
-    )
+    results = (
+        await database.apply_memory_operations(
+            user_id,
+            [
+                MemoryMutationData(action="add", kind="core", content=content, source_conversation_id="conv-1"),
+                MemoryMutationData(action="add", kind="core", content=content, source_conversation_id="conv-2"),
+            ],
+        )
+    ).rows
 
     assert len(results) == 2
     assert results[0].id == results[1].id
@@ -870,19 +860,21 @@ async def test_explicit_core_correction_updates_the_canonical_row(memory_case: M
         [MemoryMutationData(action="add", kind="core", content="I live in Boston.")],
     )
 
-    [updated] = await database.apply_memory_operations(
-        user_id,
-        [
-            MemoryMutationData(
-                action="update",
-                id=existing.id,
-                scope="user",
-                kind="core",
-                content="I live in New York.",
-                source_conversation_id="conversation-correction",
-            )
-        ],
-    )
+    [updated] = (
+        await database.apply_memory_operations(
+            user_id,
+            [
+                MemoryMutationData(
+                    action="update",
+                    id=existing.id,
+                    scope="user",
+                    kind="core",
+                    content="I live in New York.",
+                    source_conversation_id="conversation-correction",
+                )
+            ],
+        )
+    ).rows
 
     assert updated.id == existing.id
     assert updated.content == "I live in New York."
@@ -1006,6 +998,7 @@ async def test_archival_recall_persists_user_and_agent_scope_isolation(memory_ca
         limit=10,
         min_score=0.0,
         query_embedding=None,
+        query_embedding_model=None,
     )
     visible_to_b = await database.recall_archival_memories(
         user_id,
@@ -1014,6 +1007,7 @@ async def test_archival_recall_persists_user_and_agent_scope_isolation(memory_ca
         limit=10,
         min_score=0.0,
         query_embedding=None,
+        query_embedding_model=None,
     )
     visible_to_other_user = await database.recall_archival_memories(
         other_user_id,
@@ -1022,6 +1016,7 @@ async def test_archival_recall_persists_user_and_agent_scope_isolation(memory_ca
         limit=10,
         min_score=0.0,
         query_embedding=None,
+        query_embedding_model=None,
     )
 
     assert [(match.scope, match.agent_id, match.content) for match in visible_to_a.matches] == [

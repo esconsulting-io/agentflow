@@ -47,6 +47,7 @@ from framework.llm.reasoning import (
     resolve_reasoning,
 )
 from framework.logging.enhanced_logger import get_logger
+from framework.memory.reembed_job import queue_memory_reembed_if_needed
 from framework.models.agent_models import TENANT_CONFIGURABLE_LLM_METADATA_KEY, AgentConfig
 from framework.models.enums import ExecutionType
 from framework.observability.metrics import safe_increment
@@ -789,6 +790,7 @@ async def bootstrap_tenant(db: PostgreSQLDatabase) -> BootstrapResult:
         ("sub-agent counts", lambda: _sync_sub_agent_counts(db)),
         ("prompt snapshots", lambda: _sync_prompt_defaults(db, tenant)),
         ("scheduled jobs", lambda: _seed_scheduled_jobs(db, tenant)),
+        ("memory embeddings", lambda: queue_memory_reembed_if_needed(tenant)),
     )
     outcomes: dict[str, Any] = {}
     for step, run in steps:

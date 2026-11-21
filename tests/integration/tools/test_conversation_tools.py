@@ -855,16 +855,17 @@ async def test_auto_recall_shares_scope_and_record_shape_with_the_tool(tenant: T
     policy = MemoryPolicy(conversation_auto_recall=True)
 
     async with tenant_context(tenant.name):
-        own_matches = await auto_recall_conversations(
+        own_recall = await auto_recall_conversations(
             memory_policy=policy, user_id=user, agent_id=tenant.agent, query="Acme renewal pricing"
         )
-        other_matches = await auto_recall_conversations(
+        other_recall = await auto_recall_conversations(
             memory_policy=policy, user_id=user, agent_id=tenant.other_agent, query="Acme renewal pricing"
         )
+        own_matches, other_matches = list(own_recall.matches), list(other_recall.matches)
         reminder = await format_conversation_recall(own_matches, max_total_chars=3_000, max_matches=1)
 
-    assert [match.conversation.id for match in own_matches or []] == [own]
-    assert [match.conversation.id for match in other_matches or []] == [other]
+    assert [match.conversation.id for match in own_matches] == [own]
+    assert [match.conversation.id for match in other_matches] == [other]
     assert reminder == f"{_PREFACE}\n\n{await _acme_section(tenant, own)}"
 
     for seq in range(3, 10):
@@ -890,7 +891,7 @@ async def test_auto_recall_shares_scope_and_record_shape_with_the_tool(tenant: T
     assert "The final approver is Mira." not in excerpt
     page = _result(await _run(read_conversation, {"target_conversation_id": own}, tenant, user=user))
     assert "The final approver is Mira." in page and page.endswith("[end_of_conversation]")
-    assert excluded == []
+    assert excluded.matches == ()
 
 
 async def test_current_search_bounds_one_large_merged_window(tenant: Tenant) -> None:

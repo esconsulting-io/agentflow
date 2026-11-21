@@ -98,5 +98,7 @@ async def test_correction_rejects_a_racing_writer_and_preserves_embedding_and_pr
             text("SELECT content_embedding::text FROM memories WHERE id = :id"), {"id": UUID(original.id)}
         )
     assert vector.startswith("[0,1,")
-    recalled = await db.recall_archival_memories(owner, "", agent_id="agent-a", limit=10, min_score=0.0)
+    recalled = await db.recall_archival_memories(
+        owner, "", agent_id="agent-a", limit=10, min_score=0.0, query_embedding=None, query_embedding_model=None
+    )
     assert [(match.id, match.content) for match in recalled.matches] == [(original.id, saved.content)]

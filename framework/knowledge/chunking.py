@@ -18,9 +18,6 @@ from langchain_text_splitters import (
     RecursiveJsonSplitter,
 )
 from pydantic import BaseModel, ConfigDict, Field
-
-# tiktoken for token counting (cl100k_base — used by all OpenAI models)
-import tiktoken
 import yaml
 
 from framework.knowledge.base.document import Document
@@ -35,20 +32,12 @@ from framework.knowledge.constants import (
 from framework.knowledge.exceptions import ChunkingError
 from framework.knowledge.metadata_extractor import DocumentMetadata
 from framework.logging.enhanced_logger import get_logger
-
-_TIKTOKEN_ENC = tiktoken.get_encoding("cl100k_base")
+from framework.utils.token_count import count_text_tokens, fixed_tokenizer
 
 # Page markers emitted by the PDF reader (framework/knowledge/sources/pdf.py).
 _PAGE_MARKER_RE = re.compile(r"^--- Page (\d+) ---$", re.MULTILINE)
 
 logger = get_logger()
-
-
-def _count_tokens(text: str) -> int:
-    """Count tokens using tiktoken cl100k_base encoding."""
-    if not text:
-        return 0
-    return len(_TIKTOKEN_ENC.encode(text))
 
 
 def extract_chunk_provenance(text: str, chunk_start: int, chunk_end: int) -> dict[str, Any]:
@@ -319,7 +308,7 @@ class BaseChunker(ABC):
     def _get_length_function(self) -> Callable[[str], int]:
         """Get the appropriate length function based on configuration."""
         if self._use_token_counting:
-            return _count_tokens
+            return count_text_tokens
         if self.config.length_function == LengthFunction.WORD:
             return lambda x: len(x.split())
         return len
@@ -369,7 +358,7 @@ class BaseChunker(ABC):
         current_tokens = 0
 
         for chunk_start, chunk in chunks:
-            chunk_tokens = _count_tokens(chunk)
+            chunk_tokens = count_text_tokens(chunk)
 
             if not current_chunk:
                 current_start, current_chunk, current_tokens = chunk_start, chunk, chunk_tokens
@@ -382,7 +371,7 @@ class BaseChunker(ABC):
 
             if current_tokens < self.config.min_tokens_per_chunk:
                 current_chunk = current_chunk + "\n\n" + chunk
-                current_tokens = _count_tokens(current_chunk)
+                current_tokens = count_text_tokens(current_chunk)
             else:
                 merged_chunks.append((current_start, current_chunk))
                 current_start, current_chunk, current_tokens = chunk_start, chunk, chunk_tokens
@@ -415,7 +404,7 @@ class BaseChunker(ABC):
                     id=f"{source_file}_{index}",
                     content=span.content,
                     metadata=chunk_metadata,
-                    token_count=_count_tokens(span.content) if self._use_token_counting else None,
+                    token_count=count_text_tokens(span.content) if self._use_token_counting else None,
                     character_count=len(span.content),
                     chunk_index=index,
                     total_chunks=total,
@@ -463,7 +452,7 @@ class CharacterChunker(BaseChunker):
     def _unit_starts(self, text: str) -> list[int]:
         """Character offset where each length unit of ``text`` starts."""
         if self.config.length_function == LengthFunction.TOKEN:
-            _, offsets = _TIKTOKEN_ENC.decode_with_offsets(_TIKTOKEN_ENC.encode(text))
+            _, offsets = fixed_tokenizer().decode_with_offsets(fixed_tokenizer().encode(text, disallowed_special=()))
             return offsets
         if self.config.length_function == LengthFunction.WORD:
             return [match.start() for match in re.finditer(r"\S+", text)]
@@ -516,7 +505,7 @@ class TokenAwareChunker(BaseChunker):
         chunk_size = min(self.config.chunk_size, self.config.max_tokens_per_chunk)
         overlap = min(self._calculate_overlap(chunk_size), chunk_size - 1)
         chonkie_chunks = ChonkieTokenChunker(
-            tokenizer=cast(Any, _TIKTOKEN_ENC),
+            tokenizer=cast(Any, fixed_tokenizer()),
             chunk_size=chunk_size,
             chunk_overlap=overlap,
         ).chunk(text)
@@ -749,7 +738,7 @@ def semantic_boundary_embeddings() -> Any:
                     """
 
                     def get_tokenizer(self):  # noqa: D102 — contract documented on the class
-                        return _TIKTOKEN_ENC
+                        return fixed_tokenizer()
 
                 path = snapshot_download(
                     SEMANTIC_BOUNDARY_MODEL,

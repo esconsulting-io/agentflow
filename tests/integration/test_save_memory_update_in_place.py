@@ -89,7 +89,7 @@ async def test_memory_id_cannot_rewrite_another_agents_row(memory_case: SaveMemo
         )
     ).memory
 
-    with pytest.raises(ToolError, match="not found in this user's active agent scope"):
+    with pytest.raises(ToolError, match="Memory not found: "):
         await _save("Hijacked", memory_id=other.id, expected_updated_at=other.updated_at.isoformat())
     scopes: tuple[Literal["agent", "user"], ...] = ("agent", "user")
     for scope in scopes:
@@ -105,7 +105,7 @@ async def test_unknown_memory_id_is_rejected_without_writing(memory_case: SaveMe
     """Fails if an unknown memory_id silently creates a row instead of raising."""
     missing_id = "00000000-0000-4000-8000-00000000abcd"
 
-    with pytest.raises(ToolError, match="not found in this user's active agent scope"):
+    with pytest.raises(ToolError, match="Memory not found: "):
         await _save("Shorthand: XYZ = Something", memory_id=missing_id, expected_updated_at="2026-01-01T00:00:00")
 
     assert await memory_service.list_memories(memory_case.user_id) == []
@@ -113,15 +113,15 @@ async def test_unknown_memory_id_is_rejected_without_writing(memory_case: SaveMe
 
 async def test_memory_id_update_still_enforces_the_core_budget(memory_case: SaveMemoryCase) -> None:
     """Fails if rewriting a core row in place can grow user core memory past the budget."""
-    for index in range(4):
-        await memory_service.create_memory(memory_case.user_id, f"{index}" + "x" * 3997, "core")
+    for index in range(6):
+        await memory_service.create_memory(memory_case.user_id, f"Fact {index}:" + " note" * 780, "core")
     target = (
         await memory_service.create_memory(memory_case.user_id, "Shorthand: ABC = Alpha Beta Chart", "core")
     ).memory
 
     with pytest.raises(ToolError, match="user core memory budget"):
         await _save(
-            "Shorthand: ABC = " + "y" * 3983, memory_id=target.id, expected_updated_at=target.updated_at.isoformat()
+            "Shorthand: ABC =" + " chart" * 650, memory_id=target.id, expected_updated_at=target.updated_at.isoformat()
         )
 
     contents = dict(await _active_core(memory_case.user_id))

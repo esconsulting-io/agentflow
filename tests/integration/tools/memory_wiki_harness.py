@@ -210,7 +210,7 @@ class Tenant:
 
     async def memory_row(self, memory_id: str) -> dict[str, Any]:
         [row] = await self.sql(
-            "SELECT id::text AS id, owner_user_id, scope, agent_id, kind, content, deleted_at FROM memories "
+            "SELECT id::text AS id, owner_user_id, scope, agent_id, kind, content FROM memories "
             "WHERE id = CAST(:id AS uuid)",
             {"id": memory_id},
         )

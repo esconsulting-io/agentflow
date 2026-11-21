@@ -67,6 +67,7 @@ _BACKGROUND_OPERATIONS = (
         {
             "kb_ingest",
             "system_kb_reindex",
+            "memory_reembed",
             "slide_deck_prepare",
             "agent_lab_recommendation",
             "evaluation_run",
@@ -431,6 +432,10 @@ class BatchJobWorker:
             return lambda: process_system_kb_reindex_job(
                 job_id=job_id, request_payload=request_payload, tenant_id=self.tenant
             )
+        if operation == "memory_reembed":
+            from framework.memory.reembed_job import process_memory_reembed_job
+
+            return lambda: process_memory_reembed_job(job_id=job_id, tenant_id=self.tenant)
         if operation == "slide_deck_prepare":
             from framework.services.slide_deck_jobs import process_slide_deck_job
 

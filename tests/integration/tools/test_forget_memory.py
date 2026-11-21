@@ -31,20 +31,24 @@ async def _recalled_ids(tenant: Tenant, *, agent_id: str | None = None) -> list[
     return [memory["id"] for memory in envelope["memories"]]
 
 
-async def test_forget_soft_deletes_and_echoes_the_memory(tenant: Tenant) -> None:
-    """Fails when forgetting does not soft-delete exactly the named row (keeping its content), still recalls it, or
-    omits the forgotten memory from the result the agent needs to undo it."""
+async def _stored_ids(tenant: Tenant) -> set[str]:
+    rows = await tenant.sql("SELECT id::text AS id FROM memories WHERE content_embedding IS NOT NULL OR kind = 'core'")
+    return {row["id"] for row in rows}
+
+
+async def test_forget_deletes_the_row_and_its_embedding_and_echoes_the_memory(tenant: Tenant) -> None:
+    """Fails when forgetting leaves the named row's content or embedding stored, touches another row, still recalls
+    it, or omits the forgotten memory from the result the agent needs to save it again."""
     content = "User lives in Lisbon. " * 20
     lisbon = await tenant.seed_memory(content.strip())
     tea = await tenant.seed_memory("User prefers green tea.")
+    assert await _stored_ids(tenant) == {lisbon, tea}
 
     result = tool_result(await tenant.run(forget_memory, {"memory_id": lisbon}))
 
     assert result == f"Memory forgotten. id={lisbon} kind=archival scope=user content={content.strip()[:300]}"
-    row = await tenant.memory_row(lisbon)
-    assert row["deleted_at"] is not None
-    assert row["content"] == content.strip()
-    assert (await tenant.memory_row(tea))["deleted_at"] is None
+    assert await tenant.sql("SELECT id FROM memories WHERE id = CAST(:id AS uuid)", {"id": lisbon}) == []
+    assert await _stored_ids(tenant) == {tea}
     assert await _recalled_ids(tenant) == [tea]
 
     again = tool_error(await tenant.run(forget_memory, {"memory_id": lisbon}))
@@ -76,14 +80,14 @@ async def test_other_owners_rows_are_not_found_and_untouched(tenant: Tenant) -> 
     for memory_id in targets:
         error = tool_error(await tenant.run(forget_memory, {"memory_id": memory_id}, agent_id=agent_id))
         assert error_summary(error) == _not_found(memory_id)
-        assert (await tenant.memory_row(memory_id))["deleted_at"] is None
+        assert (await tenant.memory_row(memory_id))["id"] == memory_id
 
     other_users_row = targets[0]
     as_runtime_user = tool_error(
         await tenant.run(forget_memory, {"memory_id": other_users_row}, ambient_user_id=tenant.other_user_id)
     )
     assert error_summary(as_runtime_user) == _not_found(other_users_row)
-    assert (await tenant.memory_row(other_users_row))["deleted_at"] is None
+    assert (await tenant.memory_row(other_users_row))["id"] == other_users_row
 
 
 async def test_malformed_ids_and_storage_failures_are_typed(tenant: Tenant) -> None:
@@ -93,7 +97,7 @@ async def test_malformed_ids_and_storage_failures_are_typed(tenant: Tenant) -> N
     for malformed, reason in (("not-a-uuid", "a malformed memory id"), (memory_id.upper(), "a malformed memory id")):
         error = tool_error(await tenant.run(forget_memory, {"memory_id": malformed}))
         assert error_summary(error) == ("VALIDATION_ERROR", f"forget_memory received {reason}", False)
-    assert (await tenant.memory_row(memory_id))["deleted_at"] is None
+    assert (await tenant.memory_row(memory_id))["id"] == memory_id
 
     await tenant.sql("ALTER TABLE memories RENAME TO memories_unavailable")
     storage = tool_error(await tenant.run(forget_memory, {"memory_id": memory_id}))
@@ -105,4 +109,4 @@ async def test_malformed_ids_and_storage_failures_are_typed(tenant: Tenant) -> N
         False,
     )
     assert "SELECT" not in json.dumps(storage)
-    assert (await tenant.memory_row(memory_id))["deleted_at"] is None
+    assert (await tenant.memory_row(memory_id))["id"] == memory_id

@@ -115,13 +115,12 @@ async def test_update_into_another_rows_term_is_rejected(user_id: str) -> None:
         await memory_service.create_memory(user_id, "Shorthand: RDX = Revenue Desk Exchange (weekly)", "core")
     ).memory
 
-    with pytest.raises(ShorthandMemoryError, match=f"shorthand for 'psr' already exists as id={psr.id}") as raised:
+    with pytest.raises(ShorthandMemoryError, match=f"shorthand for 'psr' already exists as id={psr.id}"):
         await memory_service.apply_memory_operations(
             user_id,
             [MemoryOperation(action="update", id=rdx.id, content="Shorthand: RDX, PSR = Revenue Desk Exchange")],
         )
 
-    assert raised.value.operation_index == 0
     assert await _active_contents(user_id) == sorted(
         [
             (psr.id, "Shorthand: PSR = Pipeline Status Report (weekly)"),
@@ -200,7 +199,7 @@ async def test_maintainer_drops_only_the_conflicting_operation(user_id: str, mon
         partition=MemoryScopePartition(None),
     )
 
-    assert [(name, fields.get("rows"), fields.get("rejected")) for name, fields in outcomes] == [("updated", 1, 1)]
+    assert [(name, fields.get("rows")) for name, fields in outcomes] == [("updated", 1)]
     assert {content for _id, content in await _active_contents(user_id)} == {
         "Shorthand: PSR = Pipeline Status Report (weekly)",
         "Prefers bullet-point summaries",

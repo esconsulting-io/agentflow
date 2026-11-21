@@ -1546,6 +1546,9 @@ class TenantLLMService:
                         """
                     )
                 )
+                from framework.memory.reembed_job import enqueue_memory_reembed_in_session
+
+                await enqueue_memory_reembed_in_session(session, tenant_id=tenant_id)
 
             await session.execute(
                 sa.text(
