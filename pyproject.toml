@@ -144,6 +144,9 @@ constraint-dependencies = [
     # unbounded allocation or catastrophic regex backtracking. Reaches us
     # through Beautiful Soup.
     "soupsieve>=4.0",
+    # CVE-2026-132275: svg2rlg() expands <use> references without a limit on
+    # total expansions. Reaches us through xhtml2pdf.
+    "svglib>=2.3.1",
     # CVE-2026-113713 and GHSA-cx6f-vjhg-g3cc: unsafe seeding and shell prompts.
     # Reaches us through pre-commit.
     "virtualenv>=21.14.13",
