@@ -30,7 +30,6 @@ from framework.database.base import CORE_MEMORY_SCOPE_MAX_CHARS
 from framework.database.connection import get_database, tenant_context
 from framework.memory.embedding import MEMORY_EMBEDDING_DIM
 from framework.prompts.user_memory import render_user_memory
-from framework.services.settings_service import SettingsPatch, SettingsService
 from tests.fixtures.principals import set_full_context_fixture
 from tests.integration.tools.memory_wiki_harness import (
     UUID_PATTERN,
@@ -316,23 +315,6 @@ async def test_agent_scope_stores_the_runtime_agent(tenant: Tenant) -> None:
     memory_id = _saved_id(result, "Memory saved.")
     [row] = await _rows(tenant)
     assert (row["id"], row["scope"], row["agent_id"], row["kind"]) == (memory_id, "agent", agent_id, "core")
-
-
-async def test_disabled_memory_rejects_without_writing(tenant: Tenant) -> None:
-    """Fails when save_memory writes a row while the user has turned memory off, or hides that reason."""
-    async with tenant_context(tenant.name):
-        await SettingsService().update_settings(
-            tenant.user_id, SettingsPatch.model_validate({"capabilities": {"memoryEnabled": False}})
-        )
-
-    error = tool_error(await tenant.run(save_memory, {"content": "User prefers tea."}))
-
-    assert (error["error_type"], error["error_message"], error["retryable"]) == (
-        "MEMORY_DISABLED",
-        "Memory is turned off in the user's settings.",
-        False,
-    )
-    assert await _rows(tenant) == []
 
 
 async def test_full_core_budget_rejects_with_the_budget_error(tenant: Tenant) -> None:

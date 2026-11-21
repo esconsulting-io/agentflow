@@ -109,7 +109,7 @@ async def test_process_tool_job_skips_when_job_not_queued():
             message_id=None,
             parent_call_id="parent_1",
             root_call_id="root_1",
-            runtime_snapshot=ToolRuntimeSnapshot(),
+            runtime_snapshot=ToolRuntimeSnapshot(memory_enabled=True),
         )
 
     assert tool.called is False
@@ -388,7 +388,7 @@ async def test_process_tool_job_cancels_running_job_when_token_is_set():
             message_id=None,
             parent_call_id="parent_1",
             root_call_id="root_1",
-            runtime_snapshot=ToolRuntimeSnapshot(),
+            runtime_snapshot=ToolRuntimeSnapshot(memory_enabled=True),
         )
 
     register_mock.assert_awaited_once_with("tool_job_cancelled", require_distributed=True)
@@ -485,7 +485,7 @@ async def test_process_tool_job_leaves_scheduler_cancelled_job_recoverable():
             message_id=None,
             parent_call_id="parent_1",
             root_call_id="root_1",
-            runtime_snapshot=ToolRuntimeSnapshot(),
+            runtime_snapshot=ToolRuntimeSnapshot(memory_enabled=True),
         )
 
     save_results.assert_not_awaited()

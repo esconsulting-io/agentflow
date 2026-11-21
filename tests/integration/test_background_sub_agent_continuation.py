@@ -111,6 +111,7 @@ async def test_competing_continuations_keep_one_successor_and_own_history(
     call_id = f"child_{uuid4().hex}"
     job_id = sub_agent_async_job_id(conv.id, call_id)
     runtime = ToolRuntimeContext(
+        memory_enabled=True,
         execution=ToolExecutionContext(call_id="message", parent_call_id="parent_next", root_call_id="parent_next"),
         conversation=ToolConversationContext(conversation_id=conv.id),
         identity=ToolPrincipalContext(tenant_id=tenant, user_id=user_id, agent_id=parent_agent_id),
@@ -347,6 +348,7 @@ async def test_approval_gated_continuation_of_an_attempt_stored_with_a_model_arg
         "completion_mode": "automatic",
     }
     runtime = ToolRuntimeContext(
+        memory_enabled=True,
         execution=ToolExecutionContext(call_id="message", parent_call_id="parent_next", root_call_id="parent_next"),
         conversation=ToolConversationContext(conversation_id=conv.id),
         identity=ToolPrincipalContext(tenant_id=tenant, user_id=user_id, agent_id=parent_agent_id),
@@ -455,6 +457,7 @@ async def test_continuation_rolls_back_job_and_request_when_query_persistence_fa
         "request_context": RuntimeContext(background_task_id=job_id).to_payload(),
     }
     runtime = ToolRuntimeContext(
+        memory_enabled=True,
         execution=ToolExecutionContext(call_id="message", parent_call_id="parent_next", root_call_id="parent_next"),
         conversation=ToolConversationContext(conversation_id=conv.id),
         identity=ToolPrincipalContext(tenant_id=get_current_tenant(), user_id=user_id, agent_id=parent_agent_id),
@@ -547,6 +550,7 @@ async def test_continuation_rechecks_current_editor_scope_before_exposing_or_cop
             successor_call_id = f"continue_{sha256(task_id.encode()).hexdigest()[:32]}"
             successor_id = sub_agent_async_job_id(conv.id, successor_call_id)
             runtime = ToolRuntimeContext(
+                memory_enabled=True,
                 execution=ToolExecutionContext(call_id="message", parent_call_id=parent, root_call_id=root),
                 conversation=ToolConversationContext(conversation_id=conv.id),
                 identity=ToolPrincipalContext(tenant_id=tenant, user_id=actor, agent_id=parent_agent_id),
@@ -684,6 +688,7 @@ async def test_continuation_rechecks_current_editor_scope_before_exposing_or_cop
             with bound_scope_partition("foreign-partition"):
                 await rejected(runtime)
             foreign_tenant = ToolRuntimeContext(
+                memory_enabled=True,
                 execution=runtime.execution,
                 conversation=runtime.conversation,
                 identity=ToolPrincipalContext(tenant_id="foreign-tenant", user_id=actor, agent_id=parent_agent_id),
@@ -692,6 +697,7 @@ async def test_continuation_rechecks_current_editor_scope_before_exposing_or_cop
             for caller_parent, caller_root in [("sibling", root), (parent, "foreign-root"), (root, root)]:
                 await rejected(
                     ToolRuntimeContext(
+                        memory_enabled=True,
                         execution=ToolExecutionContext(
                             call_id="message", parent_call_id=caller_parent, root_call_id=caller_root
                         ),

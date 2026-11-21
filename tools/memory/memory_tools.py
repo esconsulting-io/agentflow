@@ -25,7 +25,6 @@ from framework.memory.memory_service import (
 from framework.memory.recall import ArchivalRecallMatch
 from framework.memory.sleep_time import suppress_memory_creation
 from framework.security.redaction import redact_text
-from framework.services.settings_service import SettingsService
 from framework.tools.runtime_context import require_runtime_user_id
 
 logger = get_logger()
@@ -34,6 +33,9 @@ logger = get_logger()
 MAX_FORGOTTEN_CONTENT_CHARS = 300
 # Total memory content one recall returns; at least one memory is always returned.
 MAX_RECALL_CONTENT_CHARS = 8_000
+
+# Memory is off for the run: the user's setting, a scoped runtime session, or an evaluation turned it off.
+MEMORY_OFF_MESSAGE = "Memory is turned off for this conversation."
 
 MemoryErrorType = Literal[
     "MEMORY_NOT_FOUND",
@@ -123,19 +125,6 @@ def _validate_memory_id(raw_memory_id: object, *, tool_name: str, source: str) -
     return memory_id
 
 
-async def _require_memory_enabled(user_id: str, *, tool_name: str) -> None:
-    try:
-        settings = await SettingsService().get_settings(user_id)
-    except SQLAlchemyError:
-        _raise_memory_error(
-            tool_name,
-            "STORAGE_UNAVAILABLE",
-            "Memory settings could not be loaded because of a database error; do not retry in this turn.",
-        )
-    if not settings["capabilities"]["memoryEnabled"]:
-        _raise_memory_error(tool_name, "MEMORY_DISABLED", "Memory is turned off in the user's settings.")
-
-
 @tool(
     name="save_memory",
     label="Remember",
@@ -205,7 +194,8 @@ async def save_memory(
     agent_id = runtime.identity.agent_id if scope == "agent" else None
     if scope == "agent" and not agent_id:
         _raise_memory_error("save_memory", "MISSING_CONTEXT", "save_memory with scope='agent' requires an agent.")
-    await _require_memory_enabled(user_id, tool_name="save_memory")
+    if not runtime.memory_enabled:
+        _raise_memory_error("save_memory", "MEMORY_DISABLED", MEMORY_OFF_MESSAGE)
     conversation_id = runtime.conversation.conversation_id
     try:
         if memory_id is not None:
@@ -281,6 +271,8 @@ async def save_memory(
 )
 async def forget_memory(memory_id: MemoryId, *, runtime: ToolRuntimeContext) -> str:
     user_id = require_runtime_user_id(runtime, "forget_memory")
+    if not runtime.memory_enabled:
+        _raise_memory_error("forget_memory", "MEMORY_DISABLED", MEMORY_OFF_MESSAGE)
     validated_memory_id = _validate_memory_id(memory_id, tool_name="forget_memory", source="forget_memory received")
     try:
         deleted = await delete_memory(
@@ -336,7 +328,8 @@ async def forget_memory(memory_id: MemoryId, *, runtime: ToolRuntimeContext) -> 
 )
 async def recall_memory(query: MemoryQuery = "", *, runtime: ToolRuntimeContext) -> str:
     user_id = require_runtime_user_id(runtime, "recall_memory")
-    await _require_memory_enabled(user_id, tool_name="recall_memory")
+    if not runtime.memory_enabled:
+        _raise_memory_error("recall_memory", "MEMORY_DISABLED", MEMORY_OFF_MESSAGE)
     agent_id = runtime.identity.agent_id
     policy = runtime.memory_policy
     try:

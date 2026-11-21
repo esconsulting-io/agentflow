@@ -6,6 +6,7 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.execution.runtime_context import AgentInvocationMode, RuntimeContext
+from framework.execution.scoped_runtime import merge_runtime_effective_settings
 from framework.extensions.request_profiles import (
     RequestUserProfile,
     request_user_profile_provider_registry,
@@ -43,6 +44,15 @@ async def _load_user_settings(user_id: str, *, session: AsyncSession | None = No
     if session is None:
         return await settings_service.get_settings(user_id=user_id)
     return await settings_service.get_settings(user_id=user_id, session=session)
+
+
+async def load_run_memory_enabled(user_id: str, principal: Any) -> bool:
+    """Whether memory is on for a run that skips chat preparation (direct tool runs, artifact tool actions).
+
+    The user's settings with the principal's scoped runtime settings merged over them, as chat preparation reads them.
+    """
+    user_settings = merge_runtime_effective_settings(await _load_user_settings(user_id), principal)
+    return user_settings["capabilities"]["memoryEnabled"]
 
 
 def _extract_personalization(user_settings: dict[str, Any]) -> dict[str, str] | None:

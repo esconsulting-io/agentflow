@@ -51,11 +51,6 @@ async def test_recall_stops_its_embedding_before_returning_a_failure(
         memory_service, "resolve_memory_embedding_model", AsyncMock(return_value=DEFAULT_EMBEDDING_MODEL)
     )
     monkeypatch.setattr(memory_service, "embed_memory_query", held_embedding)
-    monkeypatch.setattr(
-        memory_tools.SettingsService,
-        "get_settings",
-        AsyncMock(return_value={"capabilities": {"memoryEnabled": True}}),
-    )
     runtime = build_tool_runtime_context(
         call_id="memory-recall-lifecycle",
         user_id=canonical_test_user_id("memory-recall-lifecycle"),

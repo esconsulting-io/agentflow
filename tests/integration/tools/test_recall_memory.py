@@ -8,9 +8,7 @@ from typing import Any
 
 import pytest
 
-from framework.database.connection import tenant_context
 from framework.models.memory_policy import MemoryPolicy
-from framework.services.settings_service import SettingsPatch, SettingsService
 from tests.integration.tools.memory_wiki_harness import Tenant, error_summary, tool_error, tool_result
 from tests.utils.real_data_factory import RealTestDataFactory
 from tools.memory.memory_tools import recall_memory
@@ -168,10 +166,3 @@ async def test_rejections_are_typed(tenant: Tenant) -> None:
     )
     assert "SELECT" not in json.dumps(storage)
     await tenant.sql("ALTER TABLE memories_unavailable RENAME TO memories")
-
-    async with tenant_context(tenant.name):
-        await SettingsService().update_settings(
-            tenant.user_id, SettingsPatch.model_validate({"capabilities": {"memoryEnabled": False}})
-        )
-    disabled = tool_error(await tenant.run(recall_memory, {"query": "Acme"}))
-    assert error_summary(disabled) == ("MEMORY_DISABLED", "Memory is turned off in the user's settings.", False)

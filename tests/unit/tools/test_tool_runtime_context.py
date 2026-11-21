@@ -169,6 +169,7 @@ def test_tool_runtime_snapshot_round_trips_only_queued_tool_capabilities() -> No
             user_email="must-not-be-queued@example.com",
             user_timezone="America/New_York",
             budget_context=tenant_budget_context("tenant-a"),
+            memory_enabled=False,
         )
     )
 
@@ -188,7 +189,10 @@ def test_tool_runtime_snapshot_round_trips_only_queued_tool_capabilities() -> No
         "tool_approval_policies",
         "user_timezone",
         "budget_context",
+        "memory_enabled",
     }
+    assert restored.memory_enabled is False
+    assert restored.to_request_context().memory_enabled is False
     assert restored.client.timezone == "America/New_York"
     assert restored.budget_context == tenant_budget_context("tenant-a")
     assert "user_email" not in str(payload)

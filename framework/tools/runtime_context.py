@@ -106,6 +106,8 @@ class ToolRuntimeContext:
     """The only hidden dependency-injection contract exposed to tool functions."""
 
     execution: ToolExecutionContext
+    # Whether memory is on for this run: the user's setting after scoped-session and evaluation overrides.
+    memory_enabled: bool
     conversation: ToolConversationContext = field(default_factory=ToolConversationContext)
     identity: ToolPrincipalContext = field(default_factory=ToolPrincipalContext)
     resources: ToolResourceScopes = field(default_factory=ToolResourceScopes)
@@ -124,6 +126,7 @@ class ToolRuntimeContext:
 class ToolRuntimeSnapshot:
     """Serializable, non-secret runtime state for queued tool execution."""
 
+    memory_enabled: bool
     resources: ToolResourceScopes = field(default_factory=ToolResourceScopes)
     client: ToolClientContext = field(default_factory=ToolClientContext)
     budget_context: BudgetContext | None = None
@@ -131,8 +134,14 @@ class ToolRuntimeSnapshot:
 
     @classmethod
     def from_request_context(cls, request: RuntimeContext | None) -> ToolRuntimeSnapshot:
-        resources, client, budget_context, memory_policy = _project_request_context(request)
-        return cls(resources=resources, client=client, budget_context=budget_context, memory_policy=memory_policy)
+        resources, client, budget_context, memory_policy, memory_enabled = _project_request_context(request)
+        return cls(
+            memory_enabled=memory_enabled,
+            resources=resources,
+            client=client,
+            budget_context=budget_context,
+            memory_policy=memory_policy,
+        )
 
     @classmethod
     def from_payload(cls, payload: Mapping[str, Any] | None) -> ToolRuntimeSnapshot:
@@ -181,6 +190,7 @@ class ToolRuntimeSnapshot:
             ),
             budget_context=self.budget_context,
             memory_policy=self.memory_policy.model_dump() if self.memory_policy is not None else None,
+            memory_enabled=self.memory_enabled,
         )
 
 
@@ -205,6 +215,7 @@ _TOOL_RUNTIME_SNAPSHOT_FIELDS = frozenset(
         "owner_pre_authorized_tools",
         "budget_context",
         "memory_policy",
+        "memory_enabled",
     }
 )
 
@@ -239,7 +250,7 @@ def require_runtime_user_id(runtime: ToolRuntimeContext, tool_name: str) -> str:
 
 def _project_request_context(
     request_context: RuntimeContext | None,
-) -> tuple[ToolResourceScopes, ToolClientContext, BudgetContext | None, MemoryPolicy | None]:
+) -> tuple[ToolResourceScopes, ToolClientContext, BudgetContext | None, MemoryPolicy | None, bool]:
     request = request_context.copy() if request_context is not None else RuntimeContext()
     browser_location = (
         MappingProxyType(copy.deepcopy(request.browser_location)) if request.browser_location is not None else None
@@ -286,6 +297,7 @@ def _project_request_context(
         ),
         request.budget_context,
         MemoryPolicy.model_validate(request.memory_policy) if request.memory_policy is not None else None,
+        request.memory_enabled,
     )
 
 
@@ -322,7 +334,7 @@ def build_tool_runtime_context(
         raise ValueError("result_model and result_budget_tokens must be supplied together")
     if result_budget_tokens is not None and (type(result_budget_tokens) is not int or result_budget_tokens <= 0):
         raise ValueError("result_budget_tokens must be a positive integer")
-    resources, client, budget_context, memory_policy = _project_request_context(request_context)
+    resources, client, budget_context, memory_policy, memory_enabled = _project_request_context(request_context)
     background_task_id = _optional_exact_id(
         request_context.background_task_id if request_context is not None else None,
         "background_task_id",
@@ -346,6 +358,7 @@ def build_tool_runtime_context(
                 MappingProxyType(dict(turn_budget_checkpoint)) if turn_budget_checkpoint is not None else None
             ),
         ),
+        memory_enabled=memory_enabled,
         conversation=ToolConversationContext(
             conversation_id=conversation_id,
             message_id=message_id,

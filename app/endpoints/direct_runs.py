@@ -86,6 +86,7 @@ from framework.context.tool_context import (
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, constraint_name, sqlstate
 from framework.database.connection import get_database
 from framework.execution.request_lock import RequestLockUnavailable
+from framework.execution.request_preparation import load_run_memory_enabled
 from framework.execution.root_turn import RootTurnBusy, hold_root_turn
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution.scoped_runtime import (
@@ -158,8 +159,10 @@ def _direct_tool_runtime_context(
     request: ToolCallRequest,
     *,
     origin_type: str,
+    memory_enabled: bool,
 ) -> RuntimeContext:
     return RuntimeContext(
+        memory_enabled=memory_enabled,
         knowledge_base_scope=get_knowledge_base_scope(),
         tool_approval_policies=_direct_tool_approval_policy_context(request.tool_approval_policies),
         automated=_resolve_automated_turn(request, origin_type),
@@ -611,6 +614,7 @@ async def run_tool_directly(
             request_context = _direct_tool_runtime_context(
                 request,
                 origin_type=origin_type,
+                memory_enabled=await load_run_memory_enabled(current_user.user_id, current_user),
             )
             run_kwargs: dict[str, Any] = {
                 "input": request.arguments,

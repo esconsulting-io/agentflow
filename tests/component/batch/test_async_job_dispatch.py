@@ -331,7 +331,7 @@ async def test_process_async_job_uses_database_registry_for_parent_agent():
         "raw_args": '{"query":"test","blocking":false}',
         "tool_auth": "service",
         "tool_supports_async": True,
-        "tool_runtime": ToolRuntimeSnapshot().to_payload(),
+        "tool_runtime": ToolRuntimeSnapshot(memory_enabled=True).to_payload(),
     }
 
     with (
@@ -502,7 +502,7 @@ async def test_process_async_job_preserves_empty_tool_assignment_snapshot():
         "raw_args": "{}",
         "tool_auth": "service",
         "tool_supports_async": True,
-        "tool_runtime": ToolRuntimeSnapshot().to_payload(),
+        "tool_runtime": ToolRuntimeSnapshot(memory_enabled=True).to_payload(),
     }
 
     with (
@@ -549,7 +549,7 @@ async def test_process_async_job_falls_back_to_agent_factory_when_registry_unava
         "raw_args": '{"query":"test","blocking":false}',
         "tool_auth": "service",
         "tool_supports_async": True,
-        "tool_runtime": ToolRuntimeSnapshot().to_payload(),
+        "tool_runtime": ToolRuntimeSnapshot(memory_enabled=True).to_payload(),
     }
 
     with (
@@ -754,7 +754,7 @@ async def test_process_async_job_normalizes_empty_tool_raw_args_to_empty_object(
         "raw_args": "",
         "tool_auth": "service",
         "tool_supports_async": True,
-        "tool_runtime": ToolRuntimeSnapshot().to_payload(),
+        "tool_runtime": ToolRuntimeSnapshot(memory_enabled=True).to_payload(),
     }
 
     with (
@@ -797,7 +797,7 @@ async def test_process_async_job_preserves_tool_approval_override_from_parent_ag
         "raw_args": '{"query":"test","blocking":false}',
         "tool_auth": "service",
         "tool_supports_async": True,
-        "tool_runtime": ToolRuntimeSnapshot().to_payload(),
+        "tool_runtime": ToolRuntimeSnapshot(memory_enabled=True).to_payload(),
     }
 
     with (
@@ -843,7 +843,7 @@ async def test_process_async_job_rejects_tool_async_support_drift():
         "raw_args": '{"query":"test","blocking":false}',
         "tool_auth": "service",
         "tool_supports_async": True,
-        "tool_runtime": ToolRuntimeSnapshot().to_payload(),
+        "tool_runtime": ToolRuntimeSnapshot(memory_enabled=True).to_payload(),
     }
 
     with (
@@ -880,7 +880,7 @@ async def test_process_async_job_rejects_tool_auth_policy_drift():
         "raw_args": '{"query":"test","blocking":false}',
         "tool_auth": "service",
         "tool_supports_async": True,
-        "tool_runtime": ToolRuntimeSnapshot().to_payload(),
+        "tool_runtime": ToolRuntimeSnapshot(memory_enabled=True).to_payload(),
     }
 
     with (

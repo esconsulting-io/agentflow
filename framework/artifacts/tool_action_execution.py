@@ -13,9 +13,10 @@ from framework.artifacts.action_metadata import (
 from framework.artifacts.action_specs import ArtifactToolActionConfig
 from framework.artifacts.json_contract import canonical_json_hash, json_values_equal
 from framework.artifacts.specs import get_artifact_tool_action_config
-from framework.context.tool_context import get_knowledge_base_scope
+from framework.context.tool_context import get_auth_principal, get_knowledge_base_scope
 from framework.database.base import ArtifactData, ConversationMarkerData
 from framework.exceptions import ToolError
+from framework.execution.request_preparation import load_run_memory_enabled
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.executable import USER_INTERACTION_EVENT_TYPES, EventMetadata, EventType
 from framework.registry import tool_registry
@@ -490,6 +491,10 @@ async def execute_artifact_tool(
 
     call_id = build_call_id("artifact_tool")
     try:
+        memory_enabled = await load_run_memory_enabled(user_id, get_auth_principal())
+    except Exception as exc:
+        raise ArtifactToolPreparationError("Could not load the user's memory setting.") from exc
+    try:
         runtime = build_tool_runtime_context(
             call_id=call_id,
             root_call_id=call_id,
@@ -498,6 +503,7 @@ async def execute_artifact_tool(
             tenant_id=tenant_id,
             user_id=user_id,
             request_context=RuntimeContext(
+                memory_enabled=memory_enabled,
                 knowledge_base_scope=get_knowledge_base_scope(),
                 interactive_client=False,
                 automated=False,
