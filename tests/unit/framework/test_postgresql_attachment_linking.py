@@ -16,7 +16,6 @@ def _attachment(*, conversation_id: str | None = None, part_id: str | None = Non
         filename="doc.txt",
         file_type="txt",
         file_size=12,
-        file_path="/tmp/doc.txt",
     )
 
 

@@ -98,7 +98,6 @@ async def asset_world():
                     filename=f"{kind}{extension}",
                     file_type=extension,
                     file_size=10,
-                    file_path=f"fixtures/{kind}",
                     extra_metadata={"conversation_id": conversation_id},
                 )
             )
@@ -132,7 +131,6 @@ async def test_reference_metadata_reads_stay_constant_for_repeated_and_many_imag
                 filename="evidence.png",
                 file_type=".png",
                 file_size=10,
-                file_path=f"fixtures/{file_id}",
             )
             for file_id in file_ids[1:]
         )

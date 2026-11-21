@@ -294,7 +294,6 @@ async def test_file_delivery_resumes_saved_upload_without_regenerating_and_rejec
                     content_type=content_type,
                     file_type=extension,
                     file_size=3,
-                    file_path="",
                     extra_metadata={"s3_key": "test-only"},
                 )
                 for file_id, filename, content_type, extension in (

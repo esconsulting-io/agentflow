@@ -43,7 +43,6 @@ async def _create_attachment(*, file_id: str, conversation_id: str, filename: st
             filename=filename,
             file_type="txt",
             file_size=1,
-            file_path=f"attachments/{file_id}/{filename}",
             metadata={"uploaded_by_user_id": "auth0|attachment-test"},
             uploaded_at=utc_now_naive(),
         )

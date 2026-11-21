@@ -560,7 +560,6 @@ async def save_attachment_metadata(metadata: dict[str, Any], tenant: str | None 
             file_type=metadata["file_type"],
             file_size=metadata["file_size"],
             content_type=metadata.get("content_type"),
-            file_path="",
             metadata=_attachment_extra_metadata(metadata),
             uploaded_at=uploaded_at,
         )

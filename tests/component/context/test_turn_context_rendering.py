@@ -90,7 +90,6 @@ def _metadata(file_id: str, name: str, file_type: str, **extra: Any) -> dict[str
             file_type=file_type,
             file_size=123,
             content_type=None,
-            file_path="",
             metadata={"processing_status": "ready", "content_preview_truncated": False, **extra},
             uploaded_at=datetime(2026, 11, 1, 12, 0, 0),
         )

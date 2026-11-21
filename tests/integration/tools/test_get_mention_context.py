@@ -98,7 +98,6 @@ def _attachment_row(filename: str, *, owner: str) -> Attachment:
         file_type="md",
         file_size=2048,
         content_type="text/markdown",
-        file_path=f"attachments/{file_id}/{filename}",
         extra_metadata={"uploaded_by_user_id": owner, "s3_key": f"attachments/{file_id}/{filename}"},
     )
 

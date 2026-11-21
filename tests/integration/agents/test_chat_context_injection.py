@@ -1153,7 +1153,6 @@ async def test_llm_receives_combined_context(monkeypatch, tmp_path):
                 filename="doc.txt",
                 file_type=".txt",
                 file_size=21,
-                file_path=attachment_key,
                 uploaded_at=utc_now_naive(),
                 metadata={
                     "uploaded_by_user_id": TEST_USER.user_id,

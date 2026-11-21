@@ -3207,7 +3207,6 @@ class PostgreSQLDatabase(
                     file_type=attachment.file_type,
                     file_size=attachment.file_size,
                     content_type=attachment.content_type,
-                    file_path=attachment.file_path,
                     extra_metadata=attachment.metadata,
                     uploaded_at=attachment.uploaded_at,
                 )
@@ -5976,7 +5975,6 @@ class PostgreSQLDatabase(
             file_type=db_attachment.file_type,
             file_size=db_attachment.file_size,
             content_type=db_attachment.content_type,
-            file_path=db_attachment.file_path,
             metadata=db_attachment.extra_metadata,
             uploaded_at=db_attachment.uploaded_at,
         )

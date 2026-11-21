@@ -331,8 +331,8 @@ async def test_search_pagination_never_advertises_an_offset_outside_its_schema(w
         async with db.async_session_factory() as session:
             await session.execute(
                 sa.text("""
-                    INSERT INTO attachments (id, conversation_id, filename, file_type, file_size, file_path)
-                    SELECT gen_random_uuid()::text, :conversation_id, 'bulk-' || n || '.txt', '.txt', 0, 'unused'
+                    INSERT INTO attachments (id, conversation_id, filename, file_type, file_size)
+                    SELECT gen_random_uuid()::text, :conversation_id, 'bulk-' || n || '.txt', '.txt', 0
                     FROM generate_series(1, 10051) AS n
                 """),
                 {"conversation_id": world.conversation_a},
@@ -940,9 +940,8 @@ async def test_files_without_searchable_text_are_reported_as_skipped(world: Worl
             ):
                 await session.execute(
                     sa.text("""
-                        INSERT INTO attachments (id, conversation_id, filename, file_type, file_size, file_path,
-                                                 extra_metadata)
-                        VALUES (:id, :conversation_id, :filename, :file_type, 10, 'unused', CAST(:metadata AS json))
+                        INSERT INTO attachments (id, conversation_id, filename, file_type, file_size, extra_metadata)
+                        VALUES (:id, :conversation_id, :filename, :file_type, 10, CAST(:metadata AS json))
                     """),
                     {
                         "id": str(uuid.uuid4()),

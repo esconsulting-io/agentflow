@@ -270,7 +270,6 @@ async def test_custom_agent_finds_and_reads_deferred_attachment_without_write_to
                 filename="evidence.txt",
                 file_type="txt",
                 file_size=len(content),
-                file_path="test/evidence.txt",
                 extra_metadata={
                     "uploaded_by_user_id": user_id,
                     "s3_key": "test/evidence.txt",

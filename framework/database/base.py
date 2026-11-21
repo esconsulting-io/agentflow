@@ -761,7 +761,6 @@ class AttachmentData(BaseModel):
     file_type: str
     file_size: int
     content_type: str | None = None
-    file_path: str
     metadata: dict[str, Any] | None = None
     uploaded_at: datetime
 

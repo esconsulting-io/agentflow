@@ -1968,7 +1968,6 @@ class Attachment(Base):
     file_type = Column(String(50), nullable=False)
     file_size = Column(Integer, nullable=False)
     content_type = Column(String(255))
-    file_path = Column(String(1000), nullable=False)
     extra_metadata = Column(JSON)
     uploaded_at = Column(DateTime, default=func.now(), nullable=False)
 

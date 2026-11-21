@@ -220,7 +220,6 @@ async def test_timeline_preserves_filtered_data_with_one_lease_and_decodes_after
                     filename="Fixture.pdf",
                     file_type="pdf",
                     file_size=10,
-                    file_path="fixture.pdf",
                     uploaded_at=now,
                 ),
             ]
@@ -352,7 +351,6 @@ async def test_timeline_projection_preserves_rendered_metrics_and_uploads(proces
                 filename="Fixture.pdf",
                 file_type="pdf",
                 file_size=10,
-                file_path="storage/path.pdf",
                 uploaded_at=now,
                 extra_metadata={"estimated_tokens": 25, "summary": "Upload summary"},
             )

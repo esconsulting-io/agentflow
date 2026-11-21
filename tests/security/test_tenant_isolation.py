@@ -411,9 +411,8 @@ async def _seed_attachment(
             await session.execute(
                 sa.text(
                     "INSERT INTO attachments "
-                    "(id, conversation_id, filename, file_type, file_size, file_path, extra_metadata) "
-                    "VALUES (:id, :conversation_id, :filename, :file_type, :file_size, :file_path, "
-                    "CAST(:extra_metadata AS json))"
+                    "(id, conversation_id, filename, file_type, file_size, extra_metadata) "
+                    "VALUES (:id, :conversation_id, :filename, :file_type, :file_size, CAST(:extra_metadata AS json))"
                 ),
                 {
                     "id": attachment_id,
@@ -421,7 +420,6 @@ async def _seed_attachment(
                     "filename": filename,
                     "file_type": ".txt",
                     "file_size": 12,
-                    "file_path": f"/tmp/seed-{attachment_id}.txt",
                     "extra_metadata": f'{{"agent_id": "{agent_id}", "summary": "seeded for {tenant}"}}',
                 },
             )

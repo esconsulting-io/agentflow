@@ -58,7 +58,6 @@ def attachment_row(agent_id, suffix, user_id, *, conversation_id=None):
         filename=f"narrow-{suffix}.txt",
         file_type=".txt",
         file_size=12,
-        file_path="owned-local-fixture",
         extra_metadata={
             "agent_id": agent_id,
             "uploaded_by_user_id": user_id,
