@@ -68,6 +68,7 @@ _SUMMARY_FIELDS = {
     "integration_dependencies",
     "integration_availability",
     "locked_arguments",
+    "bound_arguments",
     "lockable_arguments",
 }
 _DETAIL_FIELDS = _SUMMARY_FIELDS | {
@@ -415,7 +416,11 @@ async def test_argument_locks_are_validated_replaced_and_reported_with_resolved_
             {"aspect_ratio": None},
             "Locked value for argument 'aspect_ratio' of tool 'create_motion_html_canvas' is invalid",
         ),
-        (f"/api/v1/tools/{custom['id']}", {"value": "fixed"}, f"Tool '{custom['name']}' is not a code-defined tool"),
+        (
+            f"/api/v1/tools/{custom['id']}",
+            {"value": 5},
+            f"Locked value for argument 'value' of tool '{custom['name']}' is invalid",
+        ),
     ]:
         refused = await client.patch(target, json={"locked_arguments": locked_arguments})
         assert refused.status_code == 422, refused.text

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from uuid import UUID, uuid4
 
 import pytest
@@ -14,6 +15,7 @@ from framework.database.postgresql import PostgreSQLDatabase
 from framework.extensions import register_catalog_exposure_policy
 from framework.extensions.contributions import extension_contribution_registry
 from framework.integrations import custom_api_service
+from framework.services.tool_service import ToolService, tool_runtime_from_data
 
 pytestmark = [
     pytest.mark.integration,
@@ -463,5 +465,120 @@ async def test_tool_save_rejects_missing_and_unconfigured_integration_references
         async with database.async_session_factory() as session:
             await session.execute(text("DELETE FROM tools WHERE name=:name"), {"name": name})
             await session.execute(text("DELETE FROM custom_api_integrations WHERE id=:id"), {"id": UUID(created.id)})
+            await session.commit()
+        await database.close()
+
+
+async def test_custom_api_parameters_reach_agent_schema_blocking_is_refused_and_bindings_survive_replace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    database = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
+    await database.initialize()
+    suffix = uuid4().hex
+    slug = f"params_{suffix}"
+    integration_id: str | None = None
+
+    async def fake_get_database() -> PostgreSQLDatabase:
+        return database
+
+    monkeypatch.setattr(custom_api_service, "get_database", fake_get_database)
+    service = custom_api_service.CustomApiIntegrationService()
+
+    async def create(operation: dict) -> custom_api_service.CustomApiIntegrationRecord:
+        return await service.create_integration(
+            tenant_id="custom-api-params-test",
+            slug=slug,
+            display_name="Params API",
+            description="Parameter name probe.",
+            base_url="https://api.example.com/v1",
+            auth_type="none",
+            auth_header_name=None,
+            api_key=None,
+            operations=[operation],
+            agent_ids=[],
+            user_id="auth0|custom-api-params-test",
+        )
+
+    async def tool_rows() -> list:
+        async with database.async_session_factory() as session:
+            return (
+                await session.execute(text("SELECT * FROM tools WHERE name LIKE :prefix"), {"prefix": f"api_{slug}_%"})
+            ).all()
+
+    try:
+        with pytest.raises(
+            ValueError, match=re.escape(f"Tool 'api_{slug}_list_orders' parameter 'blocking' is reserved")
+        ):
+            await create(
+                {
+                    "key": "list_orders",
+                    "description": "List orders.",
+                    "method": "GET",
+                    "path": "/orders",
+                    "parameters": [
+                        {"name": "blocking", "location": "query", "required": False, "schema": {"type": "boolean"}}
+                    ],
+                }
+            )
+        assert await tool_rows() == []
+
+        created = await create(
+            {
+                "key": "list_user_orders",
+                "description": "List one user's orders.",
+                "method": "GET",
+                "path": "/users/{user_id}/orders",
+                "parameters": [
+                    {"name": "user_id", "location": "path", "required": True, "schema": {"type": "string"}},
+                    {"name": "verbose", "location": "query", "required": False, "schema": {"type": "boolean"}},
+                ],
+            }
+        )
+        integration_id = created.id
+        (row,) = await tool_rows()
+        runtime = tool_runtime_from_data(ToolService._row_to_tool_data(row))
+
+        properties = runtime.input_schema_openai["properties"]
+        assert set(properties) == {"user_id", "verbose"}
+        assert properties["user_id"]["type"] == "string"
+        assert properties["verbose"]["type"] == "boolean"
+        assert runtime.input_schema_openai["required"] == ["user_id"]
+
+        async with database.async_session_factory() as session:
+            assert await ToolService.set_tool_argument_settings(
+                str(row.id),
+                locked_arguments={},
+                bound_arguments={"user_id": "current_user_id"},
+                session=session,
+            )
+            await session.commit()
+        with pytest.raises(ValueError, match="argument 'user_id'"):
+            await service.replace_operations(
+                tenant_id="custom-api-params-test",
+                integration_id=integration_id,
+                expected_revision=created.revision,
+                operations=[
+                    {
+                        "key": "list_user_orders",
+                        "description": "List the caller's orders.",
+                        "method": "GET",
+                        "path": "/orders",
+                        "parameters": [],
+                    }
+                ],
+                agent_ids=[],
+                user_id="auth0|custom-api-params-test",
+            )
+        (kept,) = await tool_rows()
+        assert kept.configuration["custom_api"]["path"] == "/users/{user_id}/orders"
+        assert kept.configuration["bound_arguments"] == {"user_id": "current_user_id"}
+    finally:
+        async with database.async_session_factory() as session:
+            await session.execute(text("DELETE FROM tools WHERE name LIKE :prefix"), {"prefix": f"api_{slug}_%"})
+            if integration_id is not None:
+                await session.execute(
+                    text("DELETE FROM custom_api_integrations WHERE id = :integration_id"),
+                    {"integration_id": UUID(integration_id)},
+                )
             await session.commit()
         await database.close()

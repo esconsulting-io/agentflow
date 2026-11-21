@@ -671,8 +671,8 @@ async def _run_member_turn_with_model(
     ``error`` is set when the attempt failed (either via exception during
     iteration or via an ``EventType.ERROR`` event surfaced by the sub-agent).
 
-    ``cancellation_token`` is the parent's token (from the framework kwargs the
-    tool runner injects). Forwarding it into ``execute_as_tool`` ensures a root
+    ``cancellation_token`` is the parent's token (``runtime.cancellation_token``
+    of the council tool call). Forwarding it into ``execute_as_tool`` ensures a root
     ``cancel_call`` propagates into each council member sub-agent's ``_do`` loop instead
     of letting the debate run to completion on a cancelled session.
     """

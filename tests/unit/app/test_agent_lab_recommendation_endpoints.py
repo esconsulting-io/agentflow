@@ -16,6 +16,7 @@ from framework.llm.model_registry import get_code_model_spec
 from framework.models.agent_lab_recommendations import AgentLabEffectiveConfig, AgentLabFeedback
 from framework.services.agent_lab_recommendations import MAX_RECOMMENDATION_EVIDENCE_CHARS
 from framework.services.agent_lab_resource_reads import AgentLabResourceCatalog
+from framework.services.tool_service import ToolData
 from tests.fixtures.principals import authenticated_principal_fixture
 
 
@@ -124,17 +125,19 @@ def _install_evidence_sources(
     if assigned_tool_definitions is None:
         definitions = {"search": _TOOL_DEFINITION}
         catalog = [
-            SimpleNamespace(
+            ToolData(
                 id="tool-1",
                 name="search",
                 description="Search records",
+                function_code=None,
                 source="custom",
                 created_at=datetime(2026, 1, 1),
             ),
-            SimpleNamespace(
+            ToolData(
                 id="tool-2",
                 name="unassigned",
                 description="Must not be exposed",
+                function_code=None,
                 source="custom",
                 created_at=datetime(2026, 1, 1),
             ),
@@ -143,10 +146,11 @@ def _install_evidence_sources(
     else:
         definitions = {definition["function"]["name"]: definition for definition in assigned_tool_definitions}
         catalog = [
-            SimpleNamespace(
+            ToolData(
                 id=f"tool-{name}",
                 name=name,
                 description=f"The {name} tool",
+                function_code=None,
                 source="custom",
                 created_at=datetime(2026, 1, 1),
             )
@@ -768,7 +772,7 @@ async def test_recommendation_resources_require_exact_assigned_ids(monkeypatch):
     monkeypatch.setattr(
         agent_lab.ToolService,
         "list_tools",
-        AsyncMock(return_value=[SimpleNamespace(id="tool-1", name="Search")]),
+        AsyncMock(return_value=[ToolData(id="tool-1", name="Search", description=None, function_code=None)]),
     )
     monkeypatch.setattr(
         agent_lab,

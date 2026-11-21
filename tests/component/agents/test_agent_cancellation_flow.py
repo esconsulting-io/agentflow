@@ -23,6 +23,7 @@ from framework.execution.runtime_context import RuntimeContext
 from framework.models.enums import USER_TURN_STARTED_AT_KEY, MessageRole
 from framework.models.executable import Event, EventType, ExecutionContext
 from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED
+from framework.tools.runtime_context import ToolRuntimeContext
 from framework.tools.tool import Tool
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
 
@@ -182,7 +183,7 @@ async def test_root_agent_run_stops_promptly_during_silent_blocking_tool():
     started = asyncio.Event()
     cancelled = asyncio.Event()
 
-    async def search_web(query: str, cancellation_token: asyncio.Event | None = None):  # noqa: ARG001
+    async def search_web(query: str, *, runtime: ToolRuntimeContext):  # noqa: ARG001
         started.set()
         try:
             await asyncio.sleep(60)
@@ -199,6 +200,7 @@ async def test_root_agent_run_stops_promptly_during_silent_blocking_tool():
             description="Hanging search tool",
             func=search_web,
             secure_execution=False,
+            strict_runtime_contract=True,
         )
     )
     token = asyncio.Event()
@@ -262,7 +264,7 @@ async def test_root_agent_run_stops_promptly_during_sync_blocking_tool():
     started = threading.Event()
     release = threading.Event()
 
-    def search_web(query: str, cancellation_token: asyncio.Event | None = None):  # noqa: ARG001
+    def search_web(query: str, *, runtime: ToolRuntimeContext):  # noqa: ARG001
         started.set()
         release.wait(timeout=5.0)
         return {"released": release.is_set()}
@@ -275,6 +277,7 @@ async def test_root_agent_run_stops_promptly_during_sync_blocking_tool():
             description="Sync hanging search tool",
             func=search_web,
             secure_execution=False,
+            strict_runtime_contract=True,
         )
     )
     token = asyncio.Event()

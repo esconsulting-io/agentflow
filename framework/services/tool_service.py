@@ -2,6 +2,7 @@
 Tool service for managing persistent user-created tools.
 """
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 import json
@@ -17,7 +18,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import validate_approval_timeout_seconds
 from framework.services.agent_tool_requirements import RequiredToolError, get_agent_tool_requirements
 from framework.services.execution_guard import acquire_locks, tool_lock_key
-from framework.tools.argument_locks import LOCKED_ARGUMENTS_KEY
+from framework.tools.argument_locks import BOUND_ARGUMENTS_KEY, LOCKED_ARGUMENTS_KEY
 from framework.tools.auth import validate_tool_execution_policy
 from framework.tools.catalog import (
     CUSTOM_TOOL_SOURCE,
@@ -45,6 +46,7 @@ _MCP_TOOL_CONFIGURATION_KEYS: frozenset[str] = frozenset(
     {
         "animation_type",
         "auth",
+        BOUND_ARGUMENTS_KEY,
         "display_name",
         "evictable",
         "execution_timeout",
@@ -53,6 +55,7 @@ _MCP_TOOL_CONFIGURATION_KEYS: frozenset[str] = frozenset(
         "icon_color",
         "icon_variant",
         "integration_dependencies",
+        LOCKED_ARGUMENTS_KEY,
         "mcp",
         "approval_timeout",
         "require_approval",
@@ -68,8 +71,10 @@ _CUSTOM_API_TOOL_CONFIGURATION_KEYS: frozenset[str] = frozenset(
     {
         "approval_timeout",
         "auth",
+        BOUND_ARGUMENTS_KEY,
         "custom_api",
         "execution_timeout",
+        LOCKED_ARGUMENTS_KEY,
         "require_approval",
         "supports_async",
     }
@@ -325,6 +330,30 @@ def tool_runtime_from_data(tool_data: "ToolData"):
     elif uses_toolkit_deps:
         register_customer_tool_integration_dependencies(tool_data.name, raw_integration_deps)
     return tool
+
+
+def validate_stored_argument_settings(tool_data: "ToolData") -> None:
+    """Refuse a tool definition whose stored fixed or system-value arguments no longer fit its arguments.
+
+    A definition change (a custom API operation replace, a toolkit re-import, a custom tool edit) keeps the tool
+    row's argument settings; one that names a removed argument or one whose new type refuses it would otherwise
+    take the tool away from every agent when it next loads.
+
+    Raises:
+        ValueError: A setting does not validate against the tool's new arguments.
+    """
+    from framework.tools.argument_locks import configured_locked_arguments
+
+    configuration = tool_data.configuration
+    if LOCKED_ARGUMENTS_KEY not in configuration and BOUND_ARGUMENTS_KEY not in configuration:
+        return
+    try:
+        configured_locked_arguments(tool_runtime_from_data(tool_data), configuration)
+    except ValueError as exc:
+        raise ValueError(
+            f"Tool '{tool_data.name}' keeps its fixed and system-value arguments across definition changes, and "
+            f"they do not fit the new definition: {exc}. Change those settings first."
+        ) from exc
 
 
 def _validate_tool_runtime_contract(
@@ -973,7 +1002,8 @@ class ToolService:
                            ELSE value END), '{}'::jsonb)
                         FROM jsonb_each(configuration::jsonb)
                         WHERE key IN ('display_name', 'group', 'tags', 'icon', 'icon_color', 'icon_variant',
-                                      'require_approval', 'approval_timeout', 'locked_arguments', 'mcp'))
+                                      'require_approval', 'approval_timeout', 'locked_arguments',
+                                      'bound_arguments', 'mcp'))
                        ELSE COALESCE(configuration::jsonb, '{}'::jsonb) END AS configuration
             FROM tools
             WHERE archived_at IS NULL
@@ -1127,17 +1157,26 @@ class ToolService:
             return updated
 
     @staticmethod
-    async def set_tool_locked_arguments(
+    async def set_tool_argument_settings(
         tool_id: str,
-        locked_arguments: dict[str, Any],
         *,
+        locked_arguments: Mapping[str, Any] | None,
+        bound_arguments: Mapping[str, Any] | None,
         session: AsyncSession,
     ) -> ToolData | None:
-        """Replace the workspace argument locks of an unarchived tool; ``None`` when no such tool exists.
+        """Replace the fixed and system-value arguments of an unarchived tool; ``None`` when no such tool exists.
 
-        ``locked_arguments`` is the whole validated map; an empty map removes every lock. The caller owns the
-        transaction.
+        Each given map is whole (an empty map removes every entry of its kind); ``None`` keeps the stored map. Both
+        maps are validated together against the tool row read under the tool's lock in this transaction, so a
+        definition change made earlier in the same transaction is what they are checked against. The caller owns
+        the transaction.
+
+        Raises:
+            ValueError: A setting does not fit the tool's arguments, or an argument is both fixed and bound.
         """
+        from framework.registry import tool_registry
+        from framework.tools.argument_locks import validate_bound_arguments, validate_locked_arguments
+
         tool = await ToolService._get_tool_in_session(session, tool_id)
         if tool is None:
             return None
@@ -1147,9 +1186,27 @@ class ToolService:
             return None
         if not isinstance(tool.configuration, dict):
             raise ValueError("tools.configuration must be a JSON object")
-        updated_configuration = {key: value for key, value in tool.configuration.items() if key != LOCKED_ARGUMENTS_KEY}
-        if locked_arguments:
-            updated_configuration[LOCKED_ARGUMENTS_KEY] = locked_arguments
+        runtime = tool_registry.get_tool(tool.name) if tool.source == SYSTEM_TOOL_SOURCE else None
+        if runtime is None:
+            runtime = tool_runtime_from_data(tool)
+        fixed = validate_locked_arguments(
+            runtime,
+            locked_arguments if locked_arguments is not None else tool.configuration.get(LOCKED_ARGUMENTS_KEY, {}),
+        )
+        bound = validate_bound_arguments(
+            runtime,
+            bound_arguments if bound_arguments is not None else tool.configuration.get(BOUND_ARGUMENTS_KEY, {}),
+            locked_arguments=fixed,
+        )
+        updated_configuration = {
+            key: value
+            for key, value in tool.configuration.items()
+            if key not in {LOCKED_ARGUMENTS_KEY, BOUND_ARGUMENTS_KEY}
+        }
+        if fixed:
+            updated_configuration[LOCKED_ARGUMENTS_KEY] = fixed
+        if bound:
+            updated_configuration[BOUND_ARGUMENTS_KEY] = bound
         result = await session.execute(
             sa.text("""
                 UPDATE tools

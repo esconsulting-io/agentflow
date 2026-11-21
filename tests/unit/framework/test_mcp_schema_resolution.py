@@ -14,6 +14,7 @@ from framework.mcp.client import StreamableHttpMcpClient
 from framework.mcp.models import McpToolConfiguration
 from framework.mcp.runtime_tool import McpTool
 from framework.models.executable import ExecutionContext
+from framework.tools.runtime_context import build_tool_runtime_context
 
 pytestmark = pytest.mark.unit
 
@@ -39,7 +40,7 @@ def _validate(tool, arguments, *, output):
     if output:
         tool._validate_output({"structuredContent": arguments}, ExecutionContext(call_id="schema-test"))
     else:
-        return tool._parse_and_validate_input(arguments)
+        return tool._parse_and_validate_input(runtime=build_tool_runtime_context(call_id="call_test"), input=arguments)
 
 
 @pytest.mark.parametrize("output", [False, True], ids=["input-before-approval", "output"])

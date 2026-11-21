@@ -64,11 +64,22 @@ class ToolConversationContext:
 
 @dataclass(frozen=True, slots=True)
 class ToolPrincipalContext:
-    """Authenticated tenant, user, and executing-agent identity."""
+    """Authenticated tenant, user, and executing-agent identity.
+
+    ``user_id`` is the canonical principal id of whoever the call runs for. ``account_user_id`` is that id when it
+    names a person's own account: the human principal every sign-in method resolves to (web, auth-service
+    delegation, and a Slack or Teams member linked to their account). A service principal or an unlinked Slack or
+    Teams member leaves it ``None``. ``user_email`` and ``user_display_name`` come from the authenticated human
+    principal's credential (for a Slack or Teams turn, the workspace profile); a principal without them, such as
+    a background worker, leaves them ``None``.
+    """
 
     agent_id: str | None = None
     tenant_id: str | None = None
     user_id: str | None = None
+    account_user_id: str | None = None
+    user_email: str | None = None
+    user_display_name: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -364,7 +375,7 @@ def build_tool_runtime_context(
             message_id=message_id,
             history=tuple(MappingProxyType(item) for item in (conversation_history or [])),
         ),
-        identity=ToolPrincipalContext(
+        identity=_principal_context(
             agent_id=agent_id if agent_id is not None else get_agent_id(),
             tenant_id=tenant_id if tenant_id is not None else get_tenant_id(),
             user_id=user_id if user_id is not None else get_user_id(),
@@ -375,6 +386,28 @@ def build_tool_runtime_context(
         memory_policy=memory_policy if memory_policy is not None else MemoryPolicy(),
         cancellation_token=cancellation_token,
         consumed_seqs=consumed_seqs if consumed_seqs is not None else [],
+    )
+
+
+# Identity providers of chat-workspace members not linked to an account; a linked member runs as the account.
+_CHAT_WORKSPACE_PROVIDERS: frozenset[str] = frozenset({"slack", "teams"})
+
+
+def _principal_context(*, agent_id: str | None, tenant_id: str | None, user_id: str | None) -> ToolPrincipalContext:
+    """The call's identity, with the verified human details of the authenticated principal ``user_id`` names."""
+    principal = get_auth_principal()
+    human = principal if principal is not None and principal.user_id == user_id else None
+    if human is not None and human.principal_kind != "human":
+        human = None
+    return ToolPrincipalContext(
+        agent_id=agent_id,
+        tenant_id=tenant_id,
+        user_id=user_id,
+        account_user_id=(
+            user_id if human is not None and human.identity.provider not in _CHAT_WORKSPACE_PROVIDERS else None
+        ),
+        user_email=human.email if human is not None else None,
+        user_display_name=human.name if human is not None else None,
     )
 
 

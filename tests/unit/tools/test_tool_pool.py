@@ -5,7 +5,6 @@ import time
 
 import pytest
 
-from framework.models.executable import ExecutionContext
 from framework.tools import tool as tool_module, tool_pool
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool import Tool
@@ -129,7 +128,6 @@ async def test_sync_tool_execution_uses_dedicated_pool_not_default_executor(monk
         return "ok"
 
     tool = Tool(name="dedicated_pool_probe", description="probe", func=sync_tool)
-    context = ExecutionContext(call_id="call-1")
     loop = asyncio.get_running_loop()
     original_run_in_executor = loop.run_in_executor
 
@@ -140,11 +138,7 @@ async def test_sync_tool_execution_uses_dedicated_pool_not_default_executor(monk
     monkeypatch.setattr(tool_module, "get_tool_executor", lambda: sentinel_executor)
     monkeypatch.setattr(loop, "run_in_executor", fake_run_in_executor)
     try:
-        result = await tool._execute_function_directly(
-            {},
-            context,
-            build_tool_runtime_context(call_id="call-1"),
-        )
+        result = await tool._execute_function_directly({}, build_tool_runtime_context(call_id="call-1"))
     finally:
         sentinel_executor.shutdown(wait=True, cancel_futures=True)
 

@@ -44,7 +44,8 @@ logger = get_logger()
 ToolRegistrationHook = Callable[[Tool], None]
 
 # The proposed configuration for a system-tool convergence: the registered definition
-# merged with the operator-owned approval overrides and argument locks preserved from the DB row.
+# merged with the operator-owned approval overrides, argument locks and system-value bindings preserved from the
+# DB row.
 # Shared by the SET clause and the change-detection guard so a no-op convergence
 # leaves ``updated_at`` untouched (unconditional bumps busted every cached
 # agent-tree fingerprint on every startup).
@@ -63,6 +64,11 @@ _SYSTEM_TOOL_MERGED_CONFIGURATION_SQL = """
         || CASE
             WHEN tools.configuration ? 'locked_arguments'
             THEN jsonb_build_object('locked_arguments', tools.configuration->'locked_arguments')
+            ELSE '{}'::jsonb
+        END
+        || CASE
+            WHEN tools.configuration ? 'bound_arguments'
+            THEN jsonb_build_object('bound_arguments', tools.configuration->'bound_arguments')
             ELSE '{}'::jsonb
         END
 """

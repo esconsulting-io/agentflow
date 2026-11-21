@@ -1078,3 +1078,82 @@ async def _build_tool_data(row: Any) -> Any:
         source=mapping["source"],
         metadata=metadata or {},
     )
+
+
+# ---------------------------------------------------------------------------
+# 13. Parameter names the framework reserves
+# ---------------------------------------------------------------------------
+
+
+def _parameter_probe_source(tool_name: str, signature: str, param_block: str, returned: str) -> str:
+    return f"""
+/**
+ * @tool
+ * @name {tool_name}
+ * @description ITK parameter-name probe {tool_name}.
+{param_block} */
+export async function {tool_name}({signature}) {{
+  return {{ {returned} }};
+}}
+"""
+
+
+async def test_toolkit_declaring_reserved_blocking_parameter_is_refused_before_persistence(
+    admin_client: AsyncClient,
+    test_agent: str,
+) -> None:
+    tool_name = f"itk_reserved_{uuid.uuid4().hex[:8]}"
+    module_name = _fresh_module_name("-reserved")
+    source = _parameter_probe_source(
+        tool_name, "query: string, blocking: boolean", " * @param query - Query\n * @param blocking - Flag\n", "query"
+    )
+    expected_detail = f"Tool '{tool_name}' parameter 'blocking' is reserved for framework use"
+
+    validate_response = await admin_client.post(
+        "/api/v1/toolkits/validate",
+        json={"source": source, "module_name": module_name, "filename": "module.ts"},
+    )
+    assert validate_response.status_code == 422, validate_response.text
+    assert validate_response.json()["detail"] == expected_detail
+
+    import_response = await _import_module(admin_client, agent_id=test_agent, module_name=module_name, source=source)
+    assert import_response.status_code == 422, import_response.text
+    assert import_response.json()["detail"] == expected_detail
+    assert await _tool_rows_for_module(module_name) == []
+
+
+@requires_deno
+async def test_toolkit_parameters_named_like_framework_context_reach_agent_schema_and_function(
+    admin_client: AsyncClient,
+    test_agent: str,
+    initialized_agent_registry: None,
+) -> None:
+    tool_name = f"itk_context_names_{uuid.uuid4().hex[:8]}"
+    module_name = _fresh_module_name("-context-names")
+    source = _parameter_probe_source(
+        tool_name,
+        "user_id: string, verbose: boolean",
+        " * @param user_id - CRM user id\n * @param verbose - Include details\n",
+        "user_id, verbose",
+    )
+    response = await _import_module(admin_client, agent_id=test_agent, module_name=module_name, source=source)
+    assert response.status_code == 200, response.text
+
+    tool_data = await ToolService.get_tool_by_name(tool_name)
+    assert tool_data is not None
+    properties = tool_runtime_from_data(tool_data).input_schema_openai["properties"]
+    assert properties["user_id"] == {"type": "string", "description": "CRM user id"}
+    assert properties["verbose"] == {"type": "boolean", "description": "Include details"}
+
+    run_response = await admin_client.post(
+        f"/api/v1/agents/{test_agent}/tools/{tool_name}/run",
+        json={
+            "arguments": {"user_id": "crm-user-42", "verbose": True},
+            "message_id": f"msg_{tool_name}",
+            "stream": False,
+        },
+    )
+    assert run_response.status_code == 200, run_response.text
+    end_event = run_response.json()["events"][-1]
+    assert end_event["type"] == "end", end_event
+    assert end_event["content"]["result"] == {"user_id": "crm-user-42", "verbose": True}

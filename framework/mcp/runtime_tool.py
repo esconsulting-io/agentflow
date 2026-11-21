@@ -39,11 +39,7 @@ from framework.models.executable import ExecutionContext
 from framework.security.redaction import redact_text, redact_value
 from framework.tools.clean_validation import compact_tool_schema
 from framework.tools.runtime_context import ToolRuntimeContext
-from framework.tools.tool import (
-    RESERVED_TOOL_EXECUTION_PARAM_NAMES,
-    Tool,
-    _strip_reserved_params_from_schema,
-)
+from framework.tools.tool import Tool, reject_reserved_tool_parameters
 
 T = TypeVar("T")
 
@@ -200,11 +196,10 @@ class McpTool(Tool):
             read_timeout_seconds=float(execution_timeout),
         )
         approval_config = ApprovalConfig(enabled=True, timeout_seconds=approval_timeout) if require_approval else None
-        self._mcp_input_schema = _strip_reserved_params_from_schema(
-            self.mcp_config.input_schema,
-            reserved_param_names=RESERVED_TOOL_EXECUTION_PARAM_NAMES,
-        )
-        # MCP parameter names are remote-owned; AgentFlow reserves only its execution controls.
+        # MCP parameter names are remote-owned; AgentFlow reserves only its execution controls, so a remote tool
+        # that declares one cannot receive its own argument and is refused.
+        reject_reserved_tool_parameters(name, self.mcp_config.input_schema)
+        self._mcp_input_schema = self.mcp_config.input_schema
         super().__init__(
             name=name,
             description=description or "",
@@ -237,23 +232,14 @@ class McpTool(Tool):
         """Expose the remote JSON Schema without losing MCP-owned constraints."""
         schema = copy.deepcopy(self._mcp_input_schema)
         properties = schema.setdefault("properties", {})
-        if isinstance(properties, dict):
-            if self.supports_async:
-                properties.setdefault(
-                    "blocking",
-                    {
-                        "type": "boolean",
-                        "description": (
-                            "Whether to wait for this tool result in the current turn. Set false to run in background."
-                        ),
-                        "default": True,
-                    },
-                )
-            else:
-                properties.pop("blocking", None)
-        required = schema.get("required")
-        if isinstance(required, list):
-            schema["required"] = [name for name in required if name != "blocking"]
+        if isinstance(properties, dict) and self.supports_async:
+            properties["blocking"] = {
+                "type": "boolean",
+                "description": (
+                    "Whether to wait for this tool result in the current turn. Set false to run in background."
+                ),
+                "default": True,
+            }
         return compact_tool_schema(schema)
 
     def _eval_environment_arguments(self, validated_args: dict[str, Any]) -> dict[str, Any]:
@@ -274,6 +260,19 @@ class McpTool(Tool):
     def _parse_and_validate_input(self, input: str | dict[str, Any], **kwargs: Any) -> dict[str, Any]:
         args = super()._parse_and_validate_input(input, **kwargs)
         return self.validate_parameters(args)
+
+    def validate_argument_value(self, name: str, value: Any) -> Any:
+        """``value`` once argument ``name`` of the remote schema accepts it, checked as remote validation checks it."""
+        properties = self._mcp_input_schema.get("properties")
+        if not isinstance(properties, dict) or name not in properties:
+            raise ValueError(f"tool '{self.name}' has no argument '{name}'")
+        try:
+            mcp_schema_validator({**self._mcp_input_schema, "required": []}).validate({name: value})
+        except (ValidationError, Unresolvable) as exc:
+            raise ValueError(
+                exc.message if isinstance(exc, ValidationError) else "schema references must resolve locally"
+            ) from exc
+        return copy.deepcopy(value)
 
     def validate_parameters(self, args: dict[str, Any]) -> dict[str, Any]:
         """Validate remote JSON keys directly, without Python field names or coercion."""

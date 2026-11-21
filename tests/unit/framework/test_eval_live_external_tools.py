@@ -259,7 +259,9 @@ async def test_live_external_tool_scope_survives_drive_with_progress_anext_polli
         metadata=EventMetadata(),
         cancellation_token=runtime.cancellation_token,
     )
-    validated_args = tool._parse_and_validate_input({"query": "nvidia"})
+    validated_args = tool._parse_and_validate_input(
+        runtime=build_tool_runtime_context(call_id="call_test"), input={"query": "nvidia"}
+    )
     collected = []
     work_iter = tool._drive_with_progress_emission(validated_args, context, runtime)
     next_work_task: asyncio.Task | None = asyncio.create_task(_next_event(work_iter))

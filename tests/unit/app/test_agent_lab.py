@@ -72,6 +72,7 @@ from framework.services.agent_lab_conversations import (
 )
 from framework.services.agent_lab_reads import AgentLabCandidateData, AgentLabRunState
 from framework.services.agent_tool_assignment_service import ActiveAgentToolAssignments
+from framework.services.tool_service import ToolData
 
 agent_lab_origin_migration = importlib.import_module("migrations.versions.0104_agent_lab_origin_types")
 
@@ -168,7 +169,7 @@ def test_agent_lab_tool_evidence_uses_registered_definition_for_system_tools(mon
             lambda _tool: pytest.fail("system tool rows must not be rehydrated as executable tools"),
         )
 
-        tool = SimpleNamespace(name="search", source="system", function_code=None)
+        tool = ToolData(id="tool-search", name="search", description=None, function_code=None, source="system")
 
         assert _agent_lab_tool_definition(tool) == {
             "type": "function",

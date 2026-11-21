@@ -303,7 +303,9 @@ async def _lock(arguments: dict[str, Any]) -> None:
     tool = await ToolService.get_tool_by_name("create_html_canvas")
     assert tool is not None
     async with (await get_database()).async_session_factory() as session:
-        assert await ToolService.set_tool_locked_arguments(tool.id, arguments, session=session)
+        assert await ToolService.set_tool_argument_settings(
+            tool.id, locked_arguments=arguments, bound_arguments={}, session=session
+        )
         await session.commit()
 
 

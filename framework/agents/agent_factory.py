@@ -612,14 +612,16 @@ class AgentFactory:
 
         ``message_parent`` only works in a background run of the worker itself,
         so it never belongs to the parent's scope. The worker's own active rows
-        (``sub_agent`` was built from them) grant it, and the executor rechecks
-        those names against the worker's own agent id.
+        (``sub_agent`` was built from them) grant it, with the tool's fixed and
+        system-value arguments, and the executor rechecks those names against
+        the worker's own agent id.
         """
         own_names: set[str] = set()
         for tool in sub_agent.tool_manager.get_filtered_tools(format="objects"):
             if tool.role != ExecutionType.TOOL or not getattr(tool, "requires_background_run", False):
                 continue
             scoped.register_tool(tool)
+            scoped.tool_manager.set_locked_arguments(tool.name, sub_agent.tool_manager.get_locked_arguments(tool.name))
             own_names.add(tool.name)
         scoped._own_assignment_tool_names = frozenset(own_names)
 

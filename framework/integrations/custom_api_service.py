@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 import json
 from typing import Any, cast
@@ -34,7 +34,8 @@ from framework.services.tenant_external_api_key_service import (
     INTEGRATION_STATUS_UNCONFIGURED,
     get_tenant_external_api_key_service,
 )
-from framework.services.tool_service import ToolService
+from framework.services.tool_service import ToolService, validate_stored_argument_settings
+from framework.tools.tool import reject_reserved_tool_parameters
 from framework.utils.datetime_utils import utc_now_naive
 
 _UNSET = object()
@@ -475,6 +476,7 @@ class CustomApiIntegrationService:
                 request_body_required=operation.get("request_body_required", False),
             )
             name = build_custom_api_tool_name(slug, key)
+            reject_reserved_tool_parameters(name, input_schema)
             description = self._required_text(operation["description"], f"operation {key!r} description")
             prepared[key] = (name, description, config, input_schema)
 
@@ -542,6 +544,9 @@ class CustomApiIntegrationService:
                 **existing.configuration,
                 CUSTOM_API_CONFIG_KEY: config,
             }
+            validate_stored_argument_settings(
+                replace(existing, name=name, description=description, configuration=configuration)
+            )
             metadata = {**existing.metadata, "version": int(existing.metadata.get("version") or 1) + 1}
             await session.execute(
                 sa.text(

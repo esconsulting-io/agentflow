@@ -37,6 +37,7 @@ from framework.cancellation import (
 from framework.models.enums import MessageRole
 from framework.models.executable import Event, EventType, ExecutionContext
 from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED
+from framework.tools.runtime_context import ToolRuntimeContext
 from framework.tools.tool import Tool
 from framework.utils.kwargs_utils import build_call_id
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
@@ -225,7 +226,7 @@ async def test_execute_as_tool_cancels_sync_tool_called_by_sub_agent_without_wai
         AsyncMock(return_value=[]),
     )
 
-    def blocking_lookup(query: str, cancellation_token: asyncio.Event | None = None):  # noqa: ARG001
+    def blocking_lookup(query: str, *, runtime: ToolRuntimeContext):  # noqa: ARG001
         loop.call_soon_threadsafe(started.set)
         release.wait()
         loop.call_soon_threadsafe(finished.set)
@@ -239,6 +240,7 @@ async def test_execute_as_tool_cancels_sync_tool_called_by_sub_agent_without_wai
             description="Sync blocking lookup",
             func=blocking_lookup,
             secure_execution=False,
+            strict_runtime_contract=True,
         )
     )
     parent_token = asyncio.Event()

@@ -18,10 +18,10 @@ import json
 import math
 import os
 import time
-from typing import Any, Literal, Optional, Protocol, TypeGuard, cast, get_type_hints, runtime_checkable
+from typing import Annotated, Any, Literal, Optional, Protocol, TypeGuard, cast, get_type_hints, runtime_checkable
 import uuid
 
-from pydantic import BaseModel
+from pydantic import BaseModel, TypeAdapter, ValidationError as PydanticValidationError
 
 from framework.artifacts.child_drafts import child_scope_live_payload, current_artifact_authoring_scope
 from framework.artifacts.defaults import normalize_progress_phrases
@@ -65,7 +65,13 @@ from framework.services.executable_approval import (
     handle_executable_approval_workflow,
 )
 from framework.skills.validation import validate_required_skill_names
-from framework.tools.argument_locks import apply_locked_arguments, framework_filled_arguments
+from framework.tools.argument_locks import (
+    SystemValueBinding,
+    apply_locked_arguments,
+    conceal_bound_values,
+    framework_filled_arguments,
+    shown_locked_arguments,
+)
 from framework.tools.auth import ToolAuth, validate_tool_execution_policy
 from framework.tools.clean_validation import (
     compact_tool_schema,
@@ -156,21 +162,9 @@ def _noninteractive_prompt_tool_error(
 PreApprovalCheck = Callable[[dict[str, Any], ToolRuntimeContext], Awaitable["dict[str, Any] | RequiredApproval | None"]]
 
 
-RESERVED_TOOL_CONTEXT_PARAM_NAMES: frozenset[str] = frozenset(
-    {
-        "conversation_id",
-        "message_id",
-        "conversation_history",
-        "call_id",
-        "parent_call_id",
-        "root_call_id",
-        "user_id",
-        "verbose",
-        "cancellation_token",
-    }
-)
+# The executor control every tool reserves: an async-capable tool's schema offers ``blocking`` and the tool executor
+# reads it to choose background execution. No tool definition may declare it.
 RESERVED_TOOL_EXECUTION_PARAM_NAMES: frozenset[str] = frozenset({"blocking"})
-RESERVED_TOOL_PARAM_NAMES: frozenset[str] = RESERVED_TOOL_CONTEXT_PARAM_NAMES | RESERVED_TOOL_EXECUTION_PARAM_NAMES
 STRICT_TOOL_RUNTIME_PARAM_NAMES: frozenset[str] = frozenset(
     {
         "call_id",
@@ -314,46 +308,27 @@ def _resolve_tool_type_hints(tool_name: str, func: Callable[..., Any]) -> dict[s
         raise MalformedSchemaError(f"Tool {tool_name!r} has unresolved type annotations for {fields}: {exc}") from exc
 
 
-def _validate_schema_has_no_reserved_execution_params(tool_name: str, schema: dict[str, Any]) -> None:
+def reject_reserved_tool_parameters(tool_name: str, schema: dict[str, Any]) -> None:
+    """Refuse an author-declared JSON argument schema that declares a parameter the framework reserves."""
+    declared: set[str] = set()
     properties = schema.get("properties")
     if isinstance(properties, dict):
-        for param_name in RESERVED_TOOL_EXECUTION_PARAM_NAMES:
-            if param_name in properties:
-                raise _reserved_param_error(tool_name, param_name)
+        declared.update(properties)
     required = schema.get("required")
     if isinstance(required, list):
-        for param_name in RESERVED_TOOL_EXECUTION_PARAM_NAMES:
-            if param_name in required:
-                raise _reserved_param_error(tool_name, param_name)
+        declared.update(name for name in required if isinstance(name, str))
+    reserved = sorted(declared & RESERVED_TOOL_EXECUTION_PARAM_NAMES)
+    if reserved:
+        raise _reserved_param_error(tool_name, reserved[0])
 
 
 def _validate_model_has_no_reserved_params(tool_name: str, schema: Any) -> None:
     model_fields = getattr(schema, "model_fields", None)
     if not isinstance(model_fields, Mapping):
         return
-    for param_name in RESERVED_TOOL_PARAM_NAMES:
+    for param_name in RESERVED_TOOL_EXECUTION_PARAM_NAMES:
         if param_name in model_fields:
             raise _reserved_param_error(tool_name, param_name)
-
-
-def _strip_reserved_params_from_schema(
-    schema: dict[str, Any],
-    *,
-    reserved_param_names: frozenset[str],
-) -> dict[str, Any]:
-    """Remove reserved framework-owned params from a caller-provided tool argument schema."""
-    stripped = dict(schema)
-    properties = schema.get("properties")
-    if isinstance(properties, dict):
-        stripped["properties"] = {
-            param_name: param_schema
-            for param_name, param_schema in properties.items()
-            if param_name not in reserved_param_names
-        }
-    required = schema.get("required")
-    if isinstance(required, list):
-        stripped["required"] = [name for name in required if name not in reserved_param_names]
-    return stripped
 
 
 @runtime_checkable
@@ -624,12 +599,8 @@ class Tool(Executable):
             if isinstance(provided_schema, dict):
                 # UI-created tools may provide an OpenAI/JSON-schema-like args dict.
                 # Convert it to a Pydantic model so validation is consistently enforced.
-                _validate_schema_has_no_reserved_execution_params(self.name, provided_schema)
-                public_schema = _strip_reserved_params_from_schema(
-                    provided_schema,
-                    reserved_param_names=self._reserved_param_names,
-                )
-                converted = create_model_from_openai_schema(public_schema, model_name=f"{name}ParametersFromSchema")
+                reject_reserved_tool_parameters(self.name, provided_schema)
+                converted = create_model_from_openai_schema(provided_schema, model_name=f"{name}ParametersFromSchema")
                 self.args_schema = converted
             else:
                 _validate_model_has_no_reserved_params(self.name, provided_schema)
@@ -710,12 +681,8 @@ class Tool(Executable):
             raise ValueError(f"Tool {self.name!r} cache must be one of: always, never, threshold")
         self.cache = mode
 
-    @property
-    def _reserved_param_names(self) -> frozenset[str]:
-        return RESERVED_TOOL_EXECUTION_PARAM_NAMES if self.strict_runtime_contract else RESERVED_TOOL_PARAM_NAMES
-
     def _is_public_param_name(self, param_name: str) -> bool:
-        return param_name not in self._reserved_param_names
+        return param_name not in RESERVED_TOOL_EXECUTION_PARAM_NAMES
 
     def _analyze_function_signature(self) -> None:
         """Cache the callable signature and validate the injected runtime contract."""
@@ -789,7 +756,7 @@ class Tool(Executable):
                 func=self.func,
                 func_name=self.name,
                 param_descriptions=self.param_descriptions,
-                exclude_parameters=self._reserved_param_names
+                exclude_parameters=RESERVED_TOOL_EXECUTION_PARAM_NAMES
                 | ({self._runtime_param_name} if self._runtime_param_name is not None else set()),
             )
         except (ValueError, TypeError, RuntimeError) as e:
@@ -873,6 +840,21 @@ class Tool(Executable):
                 },
             )
             raise
+
+    def validate_argument_value(self, name: str, value: Any) -> Any:
+        """``value`` as plain JSON data once argument ``name``'s own type accepts it.
+
+        Raises:
+            ValueError: The tool has no such argument, or its type refuses ``value``.
+        """
+        field = self.args_schema.model_fields.get(name) if self.args_schema is not None else None
+        if field is None:
+            raise ValueError(f"tool '{self.name}' has no argument '{name}'")
+        adapter = TypeAdapter(Annotated[field.annotation, *field.metadata] if field.metadata else field.annotation)
+        try:
+            return adapter.dump_python(adapter.validate_python(value), mode="json")
+        except PydanticValidationError as exc:
+            raise ValueError("; ".join(error["msg"] for error in exc.errors())) from exc
 
     @cached_property
     def parameter_type_hints(self) -> dict[str, str]:
@@ -1230,11 +1212,7 @@ class Tool(Executable):
                     execution_timeout=call_timeout,
                 )
             elif self.func:
-                return await self._execute_function_directly(
-                    validated_args,
-                    context,
-                    runtime=runtime,
-                )
+                return await self._execute_function_directly(validated_args, runtime=runtime)
             else:
                 raise ValueError("No function or function code available for execution")
 
@@ -1515,46 +1493,17 @@ class Tool(Executable):
     async def _execute_function_directly(
         self,
         validated_args: dict[str, Any],
-        context: ExecutionContext,
         runtime: ToolRuntimeContext,
     ) -> Any:
         """Execute function directly (non-secure)."""
         func = self.func
         if func is None:
             raise ValueError("No function available for direct execution")
-        # Runtime dependencies belong to the invocation, never public error inputs.
-        validated_args = dict(validated_args)
-
-        # Custom persisted tools retain their explicit hidden framework parameters.
-        # cancellation_token is included so tools that dispatch their
-        # own sub-agents (e.g. model_council → ModelCouncilAgent via execute_as_tool)
-        # can thread the parent's cancel signal into the child — otherwise
-        # a root cancel never reaches the nested sub-agent because
-        # execute_as_tool registers a fresh token under the child's call_id.
-        framework_kwargs: dict[str, Any] = {
-            "conversation_id": context.conversation_id,
-            "message_id": context.message_id,
-            "conversation_history": context.conversation_history,
-            "call_id": context.call_id,
-            "parent_call_id": context.parent_call_id,
-            "root_call_id": context.root_call_id,
-            "user_id": context.user_id,
-            "verbose": context.verbose,
-            "cancellation_token": context.cancellation_token,
-        }
-
         # The function receives its declared types; ``validated_args`` stays the plain-data record the caller
-        # reports as the call's inputs on failure, so runtime objects are injected only into the call's own copy.
+        # reports as the call's inputs on failure, so the runtime is injected only into the call's own copy.
         call_args = self._declared_call_arguments(validated_args)
-        if self.strict_runtime_contract:
-            if self._runtime_param_name is not None:
-                call_args[self._runtime_param_name] = runtime
-        elif self._accepts_var_kwargs:
-            call_args.update(framework_kwargs)
-        else:
-            for key, value in framework_kwargs.items():
-                if key in self._param_names:
-                    call_args[key] = value
+        if self._runtime_param_name is not None:
+            call_args[self._runtime_param_name] = runtime
 
         # Execute function (empty call_args is harmless for **-unpacking)
         if self._is_async:
@@ -1600,12 +1549,16 @@ class Tool(Executable):
         self,
         input: str | dict[str, Any],
         *,
+        runtime: ToolRuntimeContext,
         locked_arguments: Mapping[str, Any] | None = None,
         filled_arguments: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Parse input, refuse a supplied locked argument, fill in the framework's values, and validate.
 
-        ``filled_arguments`` is :func:`framework_filled_arguments` for this call: the locks plus resolved defaults.
+        Every caller that runs a tool (the model, an approver's edit, a direct run, an artifact action and a
+        background job) reaches this one entry point. ``filled_arguments`` is :func:`framework_filled_arguments`
+        for this call: the fixed values, bound-value labels and resolved defaults. A bound argument takes the value
+        ``runtime`` resolves, never its recorded label.
         """
         args = dict(
             parse_tool_input_to_args(
@@ -1613,12 +1566,18 @@ class Tool(Executable):
                 raw_input=input,
             )
         )
-        for param_name in self._reserved_param_names:
+        for param_name in RESERVED_TOOL_EXECUTION_PARAM_NAMES:
             args.pop(param_name, None)
-        if locked_arguments:
-            args = apply_locked_arguments(self.name, args, locked_arguments)
+        locked = locked_arguments or {}
         if filled_arguments:
-            args = {**args, **filled_arguments}
+            bound = {name for name, value in locked.items() if isinstance(value, SystemValueBinding)}
+            filled = {name: value for name, value in filled_arguments.items() if name not in bound}
+        else:
+            filled = {}
+        if locked:
+            args = apply_locked_arguments(self.name, args, locked, runtime=runtime)
+        if filled:
+            args = {**args, **filled}
 
         if self.args_schema is not None:
             validated_args = self.validate_parameters(args)
@@ -1703,17 +1662,30 @@ class Tool(Executable):
         if not (effective_config and effective_config.enabled):
             return
 
+        locked = locked_arguments or {}
+        shown_locked = shown_locked_arguments(locked)
+
         def _validate_modified_arguments(modified_arguments: dict[str, Any]) -> dict[str, Any]:
             from framework.citations.egress import expand_citation_arguments
 
             # Approver edits are user-authored, not model-admitted evidence.
             expand_citation_arguments(modified_arguments, None)
-            return self._parse_and_validate_input(modified_arguments, locked_arguments=locked_arguments)
+            # The card shows each locked argument as it is shown everywhere (a fixed value, a bound value's label);
+            # an edit that sends it back unchanged is not an attempt to set it.
+            edited = {
+                name: value
+                for name, value in modified_arguments.items()
+                if not (name in shown_locked and json_values_equal(value, shown_locked[name]))
+            }
+            approved = self._parse_and_validate_input(edited, runtime=runtime, locked_arguments=locked)
+            validated_args.clear()
+            validated_args.update(approved)
+            return {**approved, **shown_locked}
 
         async for event in handle_executable_approval_workflow(
             tool_id=self.id,
             tool_name=self.name,
-            arguments=validated_args,
+            arguments={**validated_args, **shown_locked},
             description=self.description,
             approval_config=effective_config,
             context=context,
@@ -1974,6 +1946,19 @@ class Tool(Executable):
         )
 
     async def _do(self, input: str, context: ExecutionContext, **kwargs) -> AsyncIterator[Event]:
+        """Run one call; a tool error leaves carrying each bound system value's label, never its value."""
+        locked_arguments = kwargs.get("locked_arguments")
+        runtime = kwargs.get("runtime")
+        try:
+            async with contextlib.aclosing(self._do_call(input, context, **kwargs)) as events:
+                async for event in events:
+                    yield event
+        except ToolError as exc:
+            if locked_arguments and isinstance(runtime, ToolRuntimeContext):
+                conceal_bound_values(exc, locked_arguments, runtime)
+            raise
+
+    async def _do_call(self, input: str, context: ExecutionContext, **kwargs) -> AsyncIterator[Event]:
         """
         Execute the wrapped function using Executable protocol.
 
@@ -2043,7 +2028,7 @@ class Tool(Executable):
                 yield prepare_phase.start_event()
 
             validated_args = self._parse_and_validate_input(
-                input, locked_arguments=locked_arguments, filled_arguments=filled_arguments
+                input, runtime=runtime, locked_arguments=locked_arguments, filled_arguments=filled_arguments
             )
 
             if runtime.client.automated and not self.automated_runs:
@@ -2132,14 +2117,19 @@ class Tool(Executable):
                             or approved_request.user_id != runtime.identity.user_id
                             or approved_request.conversation_id != runtime.conversation.conversation_id
                             or approved_request.call_id != context.call_id
-                            or not json_values_equal(approved_request.arguments, validated_args)
+                            or not json_values_equal(
+                                approved_request.arguments,
+                                {**validated_args, **shown_locked_arguments(locked_arguments or {})},
+                            )
                             or evidence is None
                             or evidence.tenant != get_current_tenant()
                             or evidence.actor_id != runtime.identity.user_id
                             or evidence.conversation_id != runtime.conversation.conversation_id
                             or evidence.call_id != context.call_id
                             or evidence.tool_name != self.name
-                            or not json_values_equal(evidence.arguments, validated_args)
+                            or not json_values_equal(
+                                evidence.arguments, {**validated_args, **shown_locked_arguments(locked_arguments or {})}
+                            )
                         ):
                             raise ToolExecutionError(
                                 message="Approved evidence is missing or belongs to a different invocation. "

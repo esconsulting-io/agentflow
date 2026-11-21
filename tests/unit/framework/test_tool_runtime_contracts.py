@@ -35,38 +35,6 @@ async def test_failed_runtime_tool_reports_public_inputs_without_serializing_pri
     assert error["retryable"] is False
 
 
-@pytest.mark.asyncio
-async def test_framework_injected_tool_kwargs_are_hidden_from_public_schema_but_supplied_at_runtime():
-    seen: dict[str, str | None] = {}
-
-    def needs_runtime_call_id(query: str, call_id: str) -> dict[str, str | None]:
-        seen["query"] = query
-        seen["call_id"] = call_id
-        return {"call_id": call_id}
-
-    tool = Tool(name="needs_runtime_call_id", description="Runtime kwarg probe", func=needs_runtime_call_id)
-
-    schema = tool.input_schema_openai
-    assert "query" in schema["properties"]
-    assert "call_id" not in schema["properties"]
-    assert schema["required"] == ["query"]
-
-    events = [
-        event
-        async for event in tool.run(
-            runtime=build_tool_runtime_context(call_id="tool_runtime_1", conversation_id="conv_runtime"),
-            input={"query": "hello"},
-            call_id="tool_runtime_1",
-            conversation_id="conv_runtime",
-            stream=False,
-        )
-    ]
-
-    assert seen == {"query": "hello", "call_id": "tool_runtime_1"}
-    assert events[-1].type == EventType.END
-    assert events[-1].content["result"] == {"call_id": "tool_runtime_1"}
-
-
 def test_domain_specific_conversation_filter_remains_public_tool_parameter():
     def filters_by_conversation(target_conversation_id: str, query: str = "") -> dict[str, str]:
         return {"target_conversation_id": target_conversation_id, "query": query}
@@ -184,10 +152,12 @@ def test_persisted_function_code_tool_validates_provided_args_schema():
         )
     )
 
-    assert tool._parse_and_validate_input({"value": "hello"}) == {"value": "hello"}
+    assert tool._parse_and_validate_input(
+        runtime=build_tool_runtime_context(call_id="call_test"), input={"value": "hello"}
+    ) == {"value": "hello"}
 
     with pytest.raises(ToolValidationError, match="Missing required parameter 'value'"):
-        tool._parse_and_validate_input({})
+        tool._parse_and_validate_input(runtime=build_tool_runtime_context(call_id="call_test"), input={})
 
 
 def test_persisted_function_code_tool_preserves_primitive_union_validation() -> None:
@@ -218,9 +188,15 @@ def test_persisted_function_code_tool_preserves_primitive_union_validation() -> 
         )
     )
 
-    assert tool._parse_and_validate_input({"value": "renewals"}) == {"value": "renewals"}
-    assert tool._parse_and_validate_input({"value": 7}) == {"value": 7}
-    assert tool._parse_and_validate_input({"value": None}) == {"value": None}
+    assert tool._parse_and_validate_input(
+        runtime=build_tool_runtime_context(call_id="call_test"), input={"value": "renewals"}
+    ) == {"value": "renewals"}
+    assert tool._parse_and_validate_input(
+        runtime=build_tool_runtime_context(call_id="call_test"), input={"value": 7}
+    ) == {"value": 7}
+    assert tool._parse_and_validate_input(
+        runtime=build_tool_runtime_context(call_id="call_test"), input={"value": None}
+    ) == {"value": None}
     assert {branch.get("type") for branch in tool.input_schema_openai["properties"]["value"]["anyOf"]} == {
         "string",
         "integer",
@@ -228,9 +204,9 @@ def test_persisted_function_code_tool_preserves_primitive_union_validation() -> 
     }
 
     with pytest.raises(ToolValidationError, match="valid string.*valid integer"):
-        tool._parse_and_validate_input({"value": []})
+        tool._parse_and_validate_input(runtime=build_tool_runtime_context(call_id="call_test"), input={"value": []})
     with pytest.raises(ToolValidationError):
-        tool._parse_and_validate_input({"value": True})
+        tool._parse_and_validate_input(runtime=build_tool_runtime_context(call_id="call_test"), input={"value": True})
 
 
 @pytest.mark.parametrize(

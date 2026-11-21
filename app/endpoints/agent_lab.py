@@ -77,6 +77,7 @@ from framework.models.evaluation_lab import EvaluationLabRunReference, Evaluatio
 from framework.prompts.catalog import build_prompt_block_catalog
 from framework.prompts.catalog_projection import load_agent_prompt_block_catalog
 from framework.registry import tool_registry
+from framework.security.redaction import redact_text
 from framework.services import conversation_title_store
 from framework.services.access_control_service import require_conversation_access
 from framework.services.agent_lab_conversations import (
@@ -122,7 +123,8 @@ from framework.services.tenant_llm_service import (
     TenantModelPolicyError,
     resolve_tenant_model,
 )
-from framework.services.tool_service import ToolService, tool_runtime_from_data
+from framework.services.tool_service import ToolData, ToolService, tool_runtime_from_data
+from framework.tools.argument_locks import configured_locked_arguments
 from framework.tools.catalog import SYSTEM_TOOL_SOURCE
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.icon_resolver import get_icon_metadata
@@ -495,17 +497,33 @@ def _stored_message_response_payload(response: AgentLabStoredMessageResponse) ->
     return payload
 
 
-def _agent_lab_tool_definition(tool: Any) -> dict[str, Any]:
-    """Read an assigned tool's public schema without rehydrating system rows."""
-    runtime_tool = (
-        tool_registry.get_tool(tool.name) if tool.source == SYSTEM_TOOL_SOURCE else tool_runtime_from_data(tool)
-    )
+def _agent_lab_tool_definition(tool: ToolData) -> dict[str, Any]:
+    """An assigned tool's schema as the agent receives it: without its fixed and system-value arguments."""
+    try:
+        runtime_tool = (
+            tool_registry.get_tool(tool.name) if tool.source == SYSTEM_TOOL_SOURCE else tool_runtime_from_data(tool)
+        )
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Assigned tool '{tool.name}' cannot be loaded: {redact_text(str(exc), max_chars=500)}",
+        ) from exc
     if runtime_tool is None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"The definition for assigned tool '{tool.name}' is unavailable",
         )
-    return runtime_tool.get_tool_definition()
+    definition = runtime_tool.get_tool_definition()
+    hidden = configured_locked_arguments(runtime_tool, tool.configuration)
+    if not hidden:
+        return definition
+    return {
+        **definition,
+        "function": {
+            **definition["function"],
+            "parameters": runtime_tool.parameters_schema_without(frozenset(hidden)),
+        },
+    }
 
 
 def _iso(value: datetime | None) -> str:

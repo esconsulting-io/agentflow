@@ -56,6 +56,7 @@ from framework.security.redaction import redact_text
 from framework.services.agent_tool_assignment_service import session_scope
 from framework.services.execution_guard import acquire_locks, tool_lock_key
 from framework.services.tool_service import ToolService
+from framework.tools.tool import reject_reserved_tool_parameters
 from framework.utils.datetime_utils import utc_now_naive
 
 
@@ -2165,6 +2166,13 @@ class McpService:
             )
             if not is_tool_exposed_in_catalog(agentflow_tool_name):
                 raise McpServiceError("MCP tool was not found in the server catalog")
+            try:
+                reject_reserved_tool_parameters(agentflow_tool_name, discovered.input_schema)
+            except ValueError as exc:
+                raise McpServiceError(
+                    f"MCP tool '{discovered.remote_tool_name}' cannot be imported: {exc}; the framework owns that "
+                    "argument, so the remote tool could never receive it"
+                ) from exc
 
             try:
                 return await ToolService.create_mcp_tool(
@@ -2221,6 +2229,15 @@ class McpService:
                 remote_tool_name=discovered.remote_tool_name,
             )
             if not is_tool_exposed_in_catalog(agentflow_tool_name):
+                continue
+            try:
+                reject_reserved_tool_parameters(agentflow_tool_name, discovered.input_schema)
+            except ValueError as exc:
+                logger.warning(
+                    f"Skipped MCP tool '{discovered.remote_tool_name}' on server '{server.name}': {exc}",
+                    event="mcp.catalog_tool_reserved_parameter",
+                    data={"server_id": server.id, "remote_tool_name": discovered.remote_tool_name},
+                )
                 continue
             try:
                 tool_data = await cls.import_tool(

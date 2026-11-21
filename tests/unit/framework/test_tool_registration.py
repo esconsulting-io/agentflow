@@ -28,11 +28,7 @@ from framework.tools.integration_dependencies import (
     ToolIntegrationDependency,
 )
 from framework.tools.runtime_context import build_tool_runtime_context
-from framework.tools.tool import (
-    RESERVED_TOOL_PARAM_NAMES,
-    Tool,
-    _strip_reserved_params_from_schema,
-)
+from framework.tools.tool import Tool
 from framework.tools.tool_manager import ToolManager
 from tests.conftest import create_unique_tool_copy
 from tests.fixtures.tenant_model_policy import platform_model_policy, use_tenant_model_policy
@@ -937,69 +933,6 @@ class TestGlobalToolRegistry:
         assert async_tool.input_schema_openai["properties"]["blocking"]["default"] is True
         assert "blocking" not in async_tool.args_schema.model_fields
 
-    def test_framework_injected_params_are_hidden_from_schema_by_default(self):
-        def schema_tool(query: str, conversation_id: str, message_id: str | None = None) -> str:
-            return f"{query}:{conversation_id}:{message_id}"
-
-        instance = Tool(name="hidden_context_schema_tool", description="schema", func=schema_tool)
-
-        properties = instance.input_schema_openai["properties"]
-        assert set(properties) == {"query"}
-        assert "conversation_id" not in instance.args_schema.model_fields
-        assert "message_id" not in instance.args_schema.model_fields
-
-    def test_reserved_context_names_are_hidden_and_domain_specific_names_are_public(self):
-        def hidden_context_tool(conversation_id: str) -> str:
-            return conversation_id
-
-        def public_filter_tool(target_conversation_id: str) -> str:
-            return target_conversation_id
-
-        hidden = Tool(name="hidden_conversation_schema_tool", description="schema", func=hidden_context_tool)
-        public = Tool(name="public_conversation_filter_tool", description="schema", func=public_filter_tool)
-
-        assert hidden.input_schema_openai["properties"] == {}
-        assert hidden._has_public_params is False
-        assert set(public.input_schema_openai["properties"]) == {"target_conversation_id"}
-        assert public._has_public_params is True
-
-    def test_schema_strip_preserves_refs_without_mutating_source(self):
-        address_definition = {"type": "object", "properties": {"city": {"type": "string"}}}
-        schema = {
-            "type": "object",
-            "properties": {
-                "conversation_id": {"type": "string"},
-                "address": {"$ref": "#/$defs/Address"},
-            },
-            "required": ["conversation_id", "address"],
-            "$defs": {"Address": address_definition},
-        }
-
-        stripped = _strip_reserved_params_from_schema(
-            schema,
-            reserved_param_names=RESERVED_TOOL_PARAM_NAMES,
-        )
-
-        assert "conversation_id" in schema["properties"]
-        assert stripped["properties"] == {"address": {"$ref": "#/$defs/Address"}}
-        assert stripped["required"] == ["address"]
-        assert stripped["$defs"] is schema["$defs"]
-
-    def test_pydantic_schema_rejects_reserved_context_params(self):
-        class HiddenContextSchema(BaseModel):
-            conversation_id: str
-
-        def schema_tool(conversation_id: str) -> str:
-            return conversation_id
-
-        with pytest.raises(ValueError, match="parameter 'conversation_id' is reserved for framework use"):
-            Tool(
-                name="hidden_context_pydantic_schema_tool",
-                description="schema",
-                func=schema_tool,
-                args_schema=HiddenContextSchema,
-            )
-
     def test_signature_tool_rejects_unknown_optional_argument_name(self):
         def schema_tool(query: str, limit: int = 10) -> str:
             return f"{query}:{limit}"
@@ -1048,35 +981,6 @@ class TestGlobalToolRegistry:
         assert "Optional parameters" in message
         assert exc_info.value.details["valid_fields"] == ["query", "limit"]
 
-    def test_tool_input_strips_framework_context_args_not_declared_by_tool(self):
-        def schema_tool(query: str) -> str:
-            return query
-
-        instance = Tool(name="strict_framework_context_tool", description="schema", func=schema_tool)
-
-        assert instance._parse_and_validate_input(
-            {
-                "query": "status",
-                "blocking": False,
-                "call_id": "call_1",
-                "parent_call_id": "parent_1",
-                "root_call_id": "root_1",
-                "user_id": "auth0|user_1",
-                "verbose": True,
-                "conversation_history": [],
-            }
-        ) == {"query": "status"}
-
-    def test_model_supplied_reserved_conversation_id_is_not_treated_as_business_arg(self):
-        def schema_tool(query: str) -> str:
-            return query
-
-        instance = Tool(name="strict_reserved_conversation_tool", description="schema", func=schema_tool)
-
-        assert instance._parse_and_validate_input(
-            {"query": "status", "conversation_id": "model_supplied_conversation"}
-        ) == {"query": "status"}
-
     def test_var_kwargs_tool_rejects_undeclared_business_argument(self):
         def schema_tool(query: str, **kwargs) -> dict[str, object]:
             return {"query": query, **kwargs}
@@ -1084,54 +988,12 @@ class TestGlobalToolRegistry:
         instance = Tool(name="strict_var_kwargs_extra_tool", description="schema", func=schema_tool)
 
         with pytest.raises(ToolValidationError) as exc_info:
-            instance._parse_and_validate_input({"query": "status", "extra_business_arg": "surprise"})
+            instance._parse_and_validate_input(
+                runtime=build_tool_runtime_context(call_id="call_test"),
+                input={"query": "status", "extra_business_arg": "surprise"},
+            )
 
         assert "Unknown parameter 'extra_business_arg'" in exc_info.value.message
-
-    @pytest.mark.asyncio
-    async def test_var_kwargs_tool_receives_framework_context_from_run_after_input_stripping(self):
-        seen: dict[str, object] = {}
-
-        def schema_tool(query: str, **kwargs) -> dict[str, object]:
-            seen.update(kwargs)
-            return {
-                "query": query,
-                "conversation_id": kwargs.get("conversation_id"),
-                "message_id": kwargs.get("message_id"),
-            }
-
-        instance = Tool(name="strict_var_kwargs_context_tool", description="schema", func=schema_tool)
-        events = []
-        async for event in instance.run(
-            runtime=build_tool_runtime_context(
-                call_id="call_1", conversation_id="ctx_conversation", message_id="ctx_message"
-            ),
-            input={
-                "query": "status",
-                "call_id": "model_supplied_call",
-                "user_id": "model_supplied_user",
-            },
-            stream=False,
-            verbose=False,
-            call_id="call_1",
-            conversation_id="ctx_conversation",
-            message_id="ctx_message",
-            user_id="auth0|ctx_user",
-        ):
-            events.append(event)
-
-        assert seen["conversation_id"] == "ctx_conversation"
-        assert seen["message_id"] == "ctx_message"
-        assert seen["call_id"] == "call_1"
-        assert seen["user_id"] == "auth0|ctx_user"
-        assert "model_supplied_call" not in seen.values()
-        assert "model_supplied_user" not in seen.values()
-        assert any(
-            event.type == EventType.END
-            and isinstance(event.content, dict)
-            and event.content.get("result", {}).get("conversation_id") == "ctx_conversation"
-            for event in events
-        )
 
     def test_tool_execution_policy_validates_auth_and_async_contract(self):
         def schema_tool(query: str) -> str:

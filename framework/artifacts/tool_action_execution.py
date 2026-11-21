@@ -471,24 +471,6 @@ async def execute_artifact_tool(
             f"{artifact.artifact_type}.{action_name} lease_timeout_seconds must exceed tool {tool_name!r} "
             f"timeout by more than {_MIN_LEASE_TIMEOUT_MARGIN_SECONDS} seconds."
         )
-    try:
-        locked_arguments = configured_locked_arguments(tool, persisted_tool.configuration)
-        validated_arguments = tool.validate_parameters(apply_locked_arguments(tool.name, arguments, locked_arguments))
-    except ValueError as exc:
-        raise ArtifactToolPreparationError(redact_text(str(exc), max_chars=500)) from exc
-    except ToolError as exc:
-        raise ArtifactToolInputValidationError(
-            redact_text(str(exc), max_chars=500),
-            error_type=exc.error_type or type(exc).__name__,
-        ) from exc
-
-    try:
-        artifact = await renew_artifact_tool_action_lease(artifact, config=config)
-    except ArtifactToolActionError:
-        raise
-    except Exception as exc:
-        raise ArtifactToolPreparationError("Could not renew the artifact action lease.") from exc
-
     call_id = build_call_id("artifact_tool")
     try:
         memory_enabled = await load_run_memory_enabled(user_id, get_auth_principal())
@@ -513,6 +495,24 @@ async def execute_artifact_tool(
         )
     except Exception as exc:
         raise ArtifactToolPreparationError("Could not build artifact tool execution context.") from exc
+    try:
+        locked_arguments = configured_locked_arguments(tool, persisted_tool.configuration)
+        tool.validate_parameters(apply_locked_arguments(tool.name, arguments, locked_arguments, runtime=runtime))
+    except ValueError as exc:
+        raise ArtifactToolPreparationError(redact_text(str(exc), max_chars=500)) from exc
+    except ToolError as exc:
+        raise ArtifactToolInputValidationError(
+            redact_text(str(exc), max_chars=500),
+            error_type=exc.error_type or type(exc).__name__,
+        ) from exc
+
+    try:
+        artifact = await renew_artifact_tool_action_lease(artifact, config=config)
+    except ArtifactToolActionError:
+        raise
+    except Exception as exc:
+        raise ArtifactToolPreparationError("Could not renew the artifact action lease.") from exc
+
     metadata = EventMetadata(
         icon=tool.icon,
         display_name=tool.label or tool.name,
@@ -532,7 +532,13 @@ async def execute_artifact_tool(
     )
 
     return await _run_artifact_tool(
-        tool, tool_name=tool_name, arguments=validated_arguments, runtime=runtime, metadata=metadata, call_id=call_id
+        tool,
+        tool_name=tool_name,
+        arguments=arguments,
+        locked_arguments=locked_arguments,
+        runtime=runtime,
+        metadata=metadata,
+        call_id=call_id,
     )
 
 
@@ -541,6 +547,7 @@ async def _run_artifact_tool(
     *,
     tool_name: str,
     arguments: dict[str, Any],
+    locked_arguments: dict[str, Any],
     runtime: ToolRuntimeContext,
     metadata: EventMetadata,
     call_id: str,
@@ -550,6 +557,7 @@ async def _run_artifact_tool(
         async with aclosing(
             tool.run(
                 input=arguments,
+                locked_arguments=locked_arguments,
                 stream=False,
                 runtime=runtime,
                 metadata=metadata,

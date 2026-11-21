@@ -2,9 +2,13 @@
 
 from framework.database.connection import get_current_tenant
 from framework.integrations.availability import filter_required_integration_tools
+from framework.logging.enhanced_logger import get_logger
 from framework.registry import tool_registry
+from framework.security.redaction import redact_text
 from framework.services.tool_service import ToolData, ToolService, tool_runtime_from_data
 from framework.tools.tool import Tool
+
+logger = get_logger()
 
 
 async def resolve_assigned_tools(
@@ -22,9 +26,23 @@ async def resolve_assigned_tools(
         tool = registered_tools[tool_name]
         if tool is None:
             persisted_tool = persisted_tools.get(tool_name)
-            tool = tool_runtime_from_data(persisted_tool) if persisted_tool is not None else None
-        if tool is None:
-            raise ValueError(f"Active assignment for tool '{tool_name}' on agent '{agent_name}' has no catalog tool")
+            if persisted_tool is None:
+                raise ValueError(
+                    f"Active assignment for tool '{tool_name}' on agent '{agent_name}' has no catalog tool"
+                )
+            try:
+                tool = tool_runtime_from_data(persisted_tool)
+            except (ValueError, TypeError) as exc:
+                # One stored tool that no longer loads (the tools API reports it as tool_unloadable) is left out
+                # of the agent; it never stops the agent's other tools from loading.
+                tenant = get_current_tenant()
+                logger.error(
+                    f"Excluded tool '{tool_name}' from agent '{agent_name}' in tenant '{tenant}': it cannot be "
+                    f"loaded: {redact_text(str(exc), max_chars=500)}",
+                    event="tool.unloadable_excluded",
+                    data={"tool_name": tool_name, "agent_name": agent_name, "tenant": tenant},
+                )
+                continue
         tools.append(tool)
     available = await filter_required_integration_tools(tools, tenant_id=get_current_tenant())
     return tools, available

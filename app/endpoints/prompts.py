@@ -127,7 +127,6 @@ from framework.prompts.user_templates import (
     render_prompt_block_templates,
     render_runtime_prompt_block_bodies,
 )
-from framework.registry import tool_registry
 from framework.services.admin_audit_log_service import record_audit_event
 from framework.services.agent_catalog_service import (
     AgentCatalogEntry,
@@ -142,8 +141,9 @@ from framework.services.prompt_config_service import (
 )
 from framework.services.settings_service import get_settings_service
 from framework.services.tenant_llm_service import resolve_vision_model
-from framework.services.tool_service import ToolService, tool_runtime_from_data
+from framework.services.tool_service import ToolService
 from framework.skills import filter_skills_for_runtime, list_skills
+from framework.tools.assigned_catalog import resolve_assigned_tools
 from framework.vision.message_formatter import has_ready_vision_attachment, is_ready_vision_file
 from tools.conversations._render import format_conversation_recall_best_effort
 
@@ -576,7 +576,13 @@ async def _build_draft_preview_agent(
     agent._db_agent_id = agent_id
     if saved_agent is not None:
         agent.register_sub_agents(list(saved_agent.sub_agents.values()))
-    agent.register_tools([tool_registry.get_tool(tool.name) or tool_runtime_from_data(tool) for tool in tool_rows])
+    loaded_tools, _available = await resolve_assigned_tools(
+        definition.name, [tool.name for tool in tool_rows], persisted_tools={tool.name: tool for tool in tool_rows}
+    )
+    agent.register_tools(loaded_tools)
+    loaded_names = {tool.name for tool in loaded_tools}
+    # The preview offers each tool's schema as the agent's runs do: without its fixed and system-value arguments.
+    agent.tool_manager.apply_catalog_policies(agent_id, [tool for tool in tool_rows if tool.name in loaded_names])
     set_runtime_resources(
         RuntimeResourceCatalog(
             skills=skills,

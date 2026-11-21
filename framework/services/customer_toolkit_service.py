@@ -16,7 +16,7 @@ from framework.integrations.tool_dependencies import register_customer_tool_inte
 from framework.logging.enhanced_logger import get_logger
 from framework.services.execution_guard import acquire_locks, tool_lock_key
 from framework.services.s3_service import get_s3_service
-from framework.services.tool_service import ToolData, ToolService
+from framework.services.tool_service import ToolData, ToolService, validate_stored_argument_settings
 from framework.tools.catalog import TOOLKIT_TOOL_SOURCE
 from framework.tools.jsdoc_tool_parser import (
     JSDocToolParserError,
@@ -25,6 +25,7 @@ from framework.tools.jsdoc_tool_parser import (
     validate_module_name,
 )
 from framework.tools.sandbox.module_source import load_module_source
+from framework.tools.tool import reject_reserved_tool_parameters
 
 logger = get_logger()
 
@@ -134,6 +135,10 @@ async def import_customer_toolkit(
                 )
                 if tool_data is None:
                     raise CustomerToolkitError(f"Tool disappeared during update: {tool_spec.name}")
+                try:
+                    validate_stored_argument_settings(tool_data)
+                except ValueError as exc:
+                    raise CustomerToolkitError(str(exc)) from exc
                 if existing.archived_at is not None:
                     await _restore_tool(session, existing.id)
                     tool_data = await ToolService.get_tool(existing.id, session=session)
@@ -289,9 +294,15 @@ def _parse_module_source(source: str, *, filename: str) -> list[ParsedSandboxToo
     if len(encoded) > CUSTOMER_TOOLKIT_MODULE_MAX_BYTES:
         raise CustomerToolkitError(f"source exceeds {CUSTOMER_TOOLKIT_MODULE_MAX_BYTES} bytes")
     try:
-        return parse_sandbox_tools_from_source(source, filename=filename)
+        discovered = parse_sandbox_tools_from_source(source, filename=filename)
     except JSDocToolParserError as exc:
         raise CustomerToolkitError(str(exc)) from exc
+    for tool in discovered:
+        try:
+            reject_reserved_tool_parameters(tool.name, tool.args_schema())
+        except ValueError as exc:
+            raise CustomerToolkitError(str(exc)) from exc
+    return discovered
 
 
 def _require_catalog_exposed_toolkit(discovered: list[ParsedSandboxTool]) -> None:

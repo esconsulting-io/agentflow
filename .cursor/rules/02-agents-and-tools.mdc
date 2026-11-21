@@ -229,19 +229,45 @@ Model-facing tools use one vocabulary for reading part of something:
 
 Renaming a model-facing parameter needs no alias: stored tool calls are never re-executed.
 
-### Workspace argument locks
+### Workspace argument locks and system-value bindings
 
-A tenant admin can fix any argument of a code-defined `@tool` to one value. The lock is tenant state, not a
-decorator option: `tools.configuration["locked_arguments"]` holds `{argument: value}`, written whole by
-`PATCH /api/v1/tools/{tool_id}` (`locked_arguments`; `{}` clears) and validated against the argument's own type by
-`framework/tools/argument_locks.py`. `blocking` and `runtime` cannot be locked; `null` is a valid lock only for an
-argument whose type accepts `None`.
+Who fills a tool argument is a per-tool, per-argument tenant setting on every tool kind (code-defined `@tool`,
+JavaScript and customer toolkit, custom API, MCP); argument names carry no meaning. An argument is filled by the
+agent (the default), **fixed** to one value (`tools.configuration["locked_arguments"]`, `{argument: value}`), or
+**bound** to a system value (`tools.configuration["bound_arguments"]`, `{argument: system value name}`). Both maps
+are written whole by `PATCH /api/v1/tools/{tool_id}` (`locked_arguments` / `bound_arguments`; `{}` clears) and
+validated together by `framework/tools/argument_locks.py`: a fixed value against the argument's own validation
+(`Tool.validate_argument_value`), a binding against the list in `framework/tools/system_values.py` (served by
+`GET /api/v1/tool-system-values`) and the argument's JSON schema type. An argument is never both fixed and bound.
+`blocking` and `runtime` cannot be fixed or bound; `null` is a valid lock only for an argument whose type accepts
+`None`. A definition change (custom tool edit, custom API operation replace, toolkit re-import) is refused when the
+stored settings no longer fit the new arguments (`validate_stored_argument_settings`).
 
-- **Schema:** `ToolManager` offers the model the tool's cached schema variant without the locked arguments
+System values resolve only from the call's `ToolRuntimeContext`. `current_user_id` is
+`runtime.identity.account_user_id`: the canonical principal id every sign-in method resolves to (web, auth-service
+delegation, a Slack or Teams member linked to the account), never a provider subject; an unlinked Slack or Teams
+member or a service run has none. Email and display name come from the human principal's credential (on Slack and
+Teams, the workspace profile); a background worker principal carries neither. A value the call does not carry
+refuses the call with a `ToolValidationError`; nothing is substituted. A binding is saved only when the argument's
+schema admits every value of the system value (type, no enum/const/pattern/maxLength, no other format) and the
+argument's own validation accepts the value's representative example; the settings are validated against the
+tool row read under its lock in the write transaction. Add a system value only for a real need; there is no
+extension registration.
+
+Approval cards (the stored request and APPROVAL_REQUIRED), tool errors (`inputs`, `details`, message) and the Input
+view show a bound argument as its label and a fixed one as its value; an approver edit that sends them back
+unchanged is accepted, and one that changes them is refused. An agent never fails to build because one stored tool
+no longer loads: the tool is left out and logged (`tool.unloadable_excluded`), and the tools API reports it as
+`tool_unloadable`. Agent Lab, the prompt preview and a worker's own background-only tools offer the same
+agent-facing schema.
+
+- **Schema:** `ToolManager` offers the model the tool's cached schema variant without the fixed and bound arguments
   (`Tool.parameters_schema_without`); the shared `Tool._openai_parameters_schema` is never mutated.
-- **Execution:** every caller that runs an assigned tool passes `ToolManager.get_locked_arguments(name)` to
-  `Tool.run(locked_arguments=...)`. `Tool` refuses a call (or an approver's edit) that names a locked argument, then
-  fills the locked values in before validation, so the function receives them as ordinary arguments.
+- **Execution:** every caller that runs an assigned tool passes `ToolManager.get_locked_arguments(name)` (fixed
+  values plus a `SystemValueBinding` per bound argument) to `Tool.run(locked_arguments=...)`. `Tool` refuses a call
+  (model, approver edit, direct run, artifact action, background job) that names a fixed or bound argument, then
+  fills fixed values and resolves bound ones from the runtime before validation, so the tool receives them as
+  ordinary arguments.
 - **Resolved defaults:** a `JsonSchemaModelArgument` the call and the locks leave unset (omitted, `null`, or locked
   to `null`) is filled with the workspace default model before the tool runs, and an unset `ReasoningEffortValue`
   argument with the background effort of the model that runs, so the tool receives concrete values.
@@ -251,9 +277,10 @@ argument whose type accepts `None`.
   the tool then resolves an unset model itself, which raises the reason.
 - **Input shown to people:** the tool call's START event (`content.input`), live and in the reloaded timeline,
   is the arguments the call ran with: what the model emitted plus the values the framework filled in (locks and
-  resolved defaults). They are saved on the `tool_request` row's `extra_metadata["filled_arguments"]` at dispatch;
+  resolved defaults). A bound argument shows its system value's label (for example "Current user id"); the
+  resolved value is never recorded. They are saved on the `tool_request` row's `extra_metadata["filled_arguments"]` at dispatch;
   `input_data` stays what the model emitted because it replays to the model.
-- **Catalog:** tool list and detail responses carry `locked_arguments` and `lockable_arguments` (optional
+- **Catalog:** tool list and detail responses carry `locked_arguments`, `bound_arguments` and `lockable_arguments` (optional
   `JsonSchemaModelArgument` / `JsonSchemaModelId` arguments as `chat_model`, optional string `Literal`/enum
   arguments as `enum`, each with
   `nullable` and the `resolved_default` an omitted argument runs with). Classification reads the type, never the name.

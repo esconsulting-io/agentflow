@@ -80,13 +80,19 @@ from framework.services.approval_manager import get_approval_manager
 from framework.services.catalog_agent_associations import AgentRef, visible_agent_associations
 from framework.services.resource_dependencies import ResourceGraph, required_resource_names, tool_companions
 from framework.services.tenant_llm_service import get_tenant_llm_service
-from framework.services.tool_service import ToolCatalogRow, ToolData, ToolService, tool_runtime_from_data
+from framework.services.tool_service import (
+    ToolCatalogRow,
+    ToolData,
+    ToolService,
+    tool_runtime_from_data,
+    validate_stored_argument_settings,
+)
 from framework.tools.argument_locks import (
+    BOUND_ARGUMENTS_KEY,
     LOCKED_ARGUMENTS_KEY,
     LockableArgument,
     lockable_arguments,
     resolve_default_model,
-    validate_locked_arguments,
 )
 from framework.tools.catalog import (
     CUSTOM_TOOL_SOURCE,
@@ -102,6 +108,7 @@ from framework.tools.integration_dependencies import (
     integration_dependencies_to_dicts,
     normalize_tool_integration_dependencies,
 )
+from framework.tools.system_values import SYSTEM_VALUES, SystemValueJsonType, SystemValueName
 from framework.tools.tool import Tool
 from framework.utils.db_session import session_scope
 
@@ -198,6 +205,12 @@ class _ToolFields(CatalogResourceBase):
         description=(
             "Arguments the workspace fixes to a value: hidden from the agent and filled in on every run. "
             "Empty for a reader who is not a tool admin."
+        )
+    )
+    bound_arguments: dict[str, SystemValueName] = Field(
+        description=(
+            "Arguments the workspace binds to a system value (see GET /tool-system-values): hidden from the agent "
+            "and filled from the run on every call. Empty for a reader who is not a tool admin."
         )
     )
     lockable_arguments: list[LockableArgument] = Field(
@@ -361,8 +374,8 @@ _DENO_RUNTIME_FIELDS = (
 
 
 class ToolUpdateRequest(_ToolDefinitionValidators):
-    """Partial update. Only custom tools accept definition fields; every tool accepts ``available`` and approval;
-    code-defined tools accept ``locked_arguments``."""
+    """Partial update. Only custom tools accept definition fields; every tool accepts ``available``, approval,
+    ``locked_arguments`` and ``bound_arguments``."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -370,6 +383,13 @@ class ToolUpdateRequest(_ToolDefinitionValidators):
     locked_arguments: dict[str, Any] | None = Field(
         default=None,
         description="Replaces the whole map of arguments fixed to a value; {} removes every lock.",
+    )
+    bound_arguments: dict[str, Any] | None = Field(
+        default=None,
+        description=(
+            "Replaces the whole map of arguments bound to a system value name (GET /tool-system-values); "
+            "{} removes every binding. An argument cannot be both fixed and bound."
+        ),
     )
     approval_required: StrictBool | None = Field(
         default=None,
@@ -417,6 +437,8 @@ class ToolUpdateRequest(_ToolDefinitionValidators):
             raise ValueError("approval_required must be a boolean")
         if "locked_arguments" in self.model_fields_set and self.locked_arguments is None:
             raise ValueError("locked_arguments must be an object; {} removes every lock")
+        if "bound_arguments" in self.model_fields_set and self.bound_arguments is None:
+            raise ValueError("bound_arguments must be an object; {} removes every binding")
         return self
 
     @property
@@ -428,8 +450,8 @@ class ToolUpdateRequest(_ToolDefinitionValidators):
         return bool(self.model_fields_set & {"approval_required", "approval_timeout"})
 
     @property
-    def changes_locked_arguments(self) -> bool:
-        return "locked_arguments" in self.model_fields_set
+    def changes_argument_settings(self) -> bool:
+        return bool(self.model_fields_set & {"locked_arguments", "bound_arguments"})
 
 
 class ToolValidationIssue(BaseModel):
@@ -600,6 +622,7 @@ def _tool_fields(
     runtime = tool_registry.get_tool(row.name)
     config = row.configuration
     locked_arguments = config.get(LOCKED_ARGUMENTS_KEY, {}) if shows_locks else {}
+    bound_arguments = config.get(BOUND_ARGUMENTS_KEY, {}) if shows_locks else {}
     if row.is_custom_api:
         from framework.integrations.custom_api_runtime import CustomApiTool
 
@@ -654,6 +677,7 @@ def _tool_fields(
         "integration_dependencies": dependencies.payload,
         "integration_availability": _integration_availability(dependencies, integrations),
         "locked_arguments": locked_arguments,
+        "bound_arguments": bound_arguments,
         "lockable_arguments": (
             lockable_arguments(runtime, locked_arguments, default_model) if runtime is not None and shows_locks else []
         ),
@@ -1004,6 +1028,29 @@ def _definition_patch(tool: ToolData, request: ToolUpdateRequest) -> tuple[Any, 
 # =============================================================================
 
 
+class ToolSystemValue(BaseModel):
+    """A value a workspace can bind a tool argument to; the run fills it in and the agent never sees it."""
+
+    name: SystemValueName = Field(description="The name a tool's bound_arguments map uses.")
+    label: str = Field(description="What a person reading a call's input sees in place of the value.")
+    description: str
+    json_type: SystemValueJsonType = Field(description="The JSON type of every value it fills in.")
+
+
+@router.get(
+    "/tool-system-values",
+    summary="List the system values a tool argument can be bound to",
+    response_model=list[ToolSystemValue],
+    responses=api_error_responses(403),
+)
+async def list_tool_system_values(current_user: CurrentUser) -> list[ToolSystemValue]:
+    await _require_tool_admin(current_user)
+    return [
+        ToolSystemValue(name=value.name, label=value.label, description=value.description, json_type=value.json_type)
+        for value in SYSTEM_VALUES
+    ]
+
+
 @router.get(
     "/tools",
     summary="List tools",
@@ -1201,9 +1248,9 @@ async def _missing_agent_ids(session: AsyncSession, agent_ids: list[str]) -> lis
     responses=api_error_responses(403, 404, 409, 422, 503),
 )
 async def update_tool(request: ToolUpdateRequest, tool_id: ToolIdPath, current_user: CurrentUser) -> ToolDetail:
-    """Atomically update a tool's workspace availability, approval default, argument locks, and (custom tools)
-    definition."""
-    if request.changes_definition or request.available is not None or request.changes_locked_arguments:
+    """Atomically update a tool's workspace availability, approval default, fixed and system-value arguments, and
+    (custom tools) definition."""
+    if request.changes_definition or request.available is not None or request.changes_argument_settings:
         await _require_tool_write(current_user)
     if request.changes_approval:
         await _require_tool_approval_write(current_user)
@@ -1221,12 +1268,6 @@ async def update_tool(request: ToolUpdateRequest, tool_id: ToolIdPath, current_u
     description, function_code, configuration_patch = (
         await asyncio.to_thread(_definition_patch, tool, request) if request.changes_definition else (None, None, {})
     )
-    locked_arguments: dict[str, Any] = {}
-    if request.changes_locked_arguments:
-        try:
-            locked_arguments = validate_locked_arguments(_runtime_tool(tool), request.locked_arguments)
-        except ValueError as exc:
-            raise _tool_invalid(str(exc)) from exc
     db = await get_database()
     async with db.async_session_factory() as session:
         try:
@@ -1241,6 +1282,8 @@ async def update_tool(request: ToolUpdateRequest, tool_id: ToolIdPath, current_u
                 )
                 if updated is None:
                     raise _tool_not_found(tool_id)
+                if not request.changes_argument_settings:
+                    validate_stored_argument_settings(updated)
             if request.changes_approval:
                 if request.approval_required is None:
                     raise RuntimeError("ToolUpdateRequest admitted approval_timeout without approval_required")
@@ -1254,9 +1297,14 @@ async def update_tool(request: ToolUpdateRequest, tool_id: ToolIdPath, current_u
                     is None
                 ):
                     raise _tool_not_found(tool_id)
-            if (
-                request.changes_locked_arguments
-                and await ToolService.set_tool_locked_arguments(tool.id, locked_arguments, session=session) is None
+            if request.changes_argument_settings and (
+                await ToolService.set_tool_argument_settings(
+                    tool.id,
+                    locked_arguments=request.locked_arguments,
+                    bound_arguments=request.bound_arguments,
+                    session=session,
+                )
+                is None
             ):
                 raise _tool_not_found(tool_id)
             if (

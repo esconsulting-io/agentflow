@@ -563,7 +563,9 @@ def test_mcp_tool_rejects_args_not_allowed_by_exact_input_schema() -> None:
     )
 
     with pytest.raises(ToolValidationError, match="Additional properties are not allowed"):
-        tool._parse_and_validate_input({"unexpected": "nope"})
+        tool._parse_and_validate_input(
+            runtime=build_tool_runtime_context(call_id="call_test"), input={"unexpected": "nope"}
+        )
 
 
 @pytest.mark.parametrize("arguments", [{}, {"_confirm": "true"}, {"_confirm": 1}, {"_confirm": True, "extra": 1}])
@@ -582,7 +584,7 @@ def test_mcp_schema_rejects_missing_coerced_and_extra_underscore_arguments(argum
         ),
     )
     with pytest.raises(ToolValidationError, match="arguments failed schema validation"):
-        tool._parse_and_validate_input(arguments)
+        tool._parse_and_validate_input(runtime=build_tool_runtime_context(call_id="call_test"), input=arguments)
 
 
 @pytest.mark.parametrize("modified_value", [False, "false"])
@@ -1137,7 +1139,8 @@ def test_mcp_tool_public_schema_preserves_remote_params_and_injects_blocking() -
     assert set(schema["properties"]) == {"query", "conversation_history", "credentials", "blocking"}
     assert schema["required"] == ["query", "conversation_history"]
     assert tool._parse_and_validate_input(
-        {"query": "return policy", "conversation_history": "hidden", "credentials": {}, "blocking": False}
+        runtime=build_tool_runtime_context(call_id="call_test"),
+        input={"query": "return policy", "conversation_history": "hidden", "credentials": {}, "blocking": False},
     ) == {"query": "return policy", "conversation_history": "hidden", "credentials": {}}
 
 
